@@ -45,12 +45,15 @@ from clicks import HERE, Red, new_folder, throwaway
 from ok_bad import Walker, ended
 
 CASES = ('refused', 'protected', 'older', 'held', 'read', 'copies')
-SAY = dict(place='Install location', make='Create desktop shortcut', again='Create desktop shortcut again',
+# The launcher's plain lines are not told to UI Automation, its keys are. So a line is known by the keys that come with it, close below the
+# key of the installation: each has Close, the one for a blocked icon also Windows Security, the one for the folder also Open folder.
+SAY = dict(make='Create desktop shortcut', again='Create desktop shortcut again',
            menu='The desktop icon was not added. You can open FreeVideo from the Start menu.',
            folder='The desktop icon was not added. You can open FreeVideo from its install folder.',
            blocked='Windows blocked the icon. Allow FreeVideo in Controlled folder access and retry.',
-           retry='The desktop icon was not added. Try again.', security='Open Windows Security')
+           retry='The desktop icon was not added. Try again.', security='Open Windows Security', open='Open folder', close='Close')
 LINES = ('menu', 'folder', 'blocked', 'retry')
+UNDER = (*LINES, 'security', 'open', 'close')
 FOLDERS = FROZEN + '''
 from freevideo_engine import desktop_shortcut as d
 print(json.dumps([str(d.desktop_directory()), str(d.start_menu_directory())]))'''
@@ -189,7 +192,7 @@ class Desk(Walker):
         except (OSError, ValueError):
             return {}
 
-    def recorded(self, good, seconds=90):
+    def record_once(self, good, seconds=90):
         """The launcher's record once it is as asked; as it is after so many seconds otherwise."""
         end = time.monotonic() + seconds
         while not good(row := self.record()) and time.monotonic() < end:
@@ -213,7 +216,7 @@ class Desk(Walker):
         """What can be seen of the launcher's words, after it was scrolled to the card of the installation; then the key is pressed."""
         path = self.screen(how)
         out, words = self.logs / ('card %02d.json' % self.step), self.logs / ('card words %02d.json' % self.step)
-        words.write_text(json.dumps(dict(until=self.say['place'], names=list(self.say.values()), press=self.say[press] if press else ''), ensure_ascii=False), encoding='utf-8')
+        words.write_text(json.dumps(dict(until=[self.say['make'], self.say['again']], under=[self.say[name] for name in UNDER], names=list(self.say.values()), press=self.say[press] if press else ''), ensure_ascii=False), encoding='utf-8')
         env = {key: value for key, value in os.environ.items() if key.upper() not in ('PSMODULEPATH', 'FREEVIDEO_LAUNCHER_HOME')}
         program = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         done = subprocess.run([str(program), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(HERE / 'card.ps1'), '-Exe', str(file),
@@ -226,21 +229,33 @@ class Desk(Walker):
             raise CannotTell('%s: the page was not read: %s' % (how, row))
         back = {words: name for name, words in self.say.items()}
         seen = {back[words] for words in row['seen'] if words in back}
-        if 'place' not in seen or not seen & {'make', 'again'}:
+        if not seen & {'make', 'again'}:
             raise CannotTell('%s: the card of the installation and its key are not in sight: %s' % (how, row))
         print('   %s: in sight %s, there but hidden %s' % (how, sorted(seen), sorted(back.get(words, words) for words in row['hidden'])), flush=True)
         return seen
+
+    @staticmethod
+    def line(seen):
+        """Which line about the icon is there, by its words where they can be read, else by its keys."""
+        words = seen & set(LINES)
+        if len(words) == 1:
+            return words.pop()
+        if words or 'close' not in seen:
+            return 'several' if words else None
+        return 'blocked' if 'security' in seen else 'folder' if 'open' in seen else 'menu'
 
     def lines(self, how, file, wanted, seconds=30):
         """Exactly the wanted one of the launcher's lines about the icon is on the page, or none."""
         end = time.monotonic() + seconds
         while True:
             seen = self.page(how, file)
-            now = sorted(seen & set(LINES))
-            if now == ([wanted] if wanted else []) or time.monotonic() > end:
+            now = self.line(seen)
+            if now == wanted or time.monotonic() > end:
                 break
             time.sleep(3)
-        self.check('%s: the page says %s' % (how, '"%s"' % self.say[wanted] if wanted else 'nothing about the icon'), now == ([wanted] if wanted else []), now)
+        self.check('%s: the page says %s' % (how, '"%s"' % self.say[wanted] if wanted else 'nothing about the icon'), now == wanted, now, sorted(seen))
+        if wanted == 'menu' and not seen & set(LINES):
+            print('   NOTE its words are not read, only that there is one line, without a key to Windows Security or to a folder: see the picture', flush=True)
         return seen
 
     def names(self, version, *paths):
@@ -264,7 +279,7 @@ def refused_first(person, newest):
     person.refusal.on()
     person.click(newest.runs)
     person.runs('1 opened, the desktop refused', newest, newest.runs)
-    row = person.recorded(lambda row: row.get('desktop_failed'))
+    row = person.record_once(lambda row: row.get('desktop_failed'))
     if person.refusal.real and not row.get('desktop_failed') and person.added():
         raise CannotTell('Windows let the launcher write to the protected desktop: %s' % person.added())
     person.must('1 opened, the desktop refused: the record says that Windows denied it', row.get('desktop_failed') == 'denied', row)
@@ -294,7 +309,7 @@ def refused(person, first, newest):
 
     person.refusal.off()
     person.page('4 before the key', program, press='make')
-    row = person.recorded(lambda row: row.get('path') and not row.get('desktop_failed'), 60)
+    row = person.record_once(lambda row: row.get('path') and not row.get('desktop_failed'), 60)
     person.must('4 the key, allowed: the icon is there, and only that one', person.added() == ['FreeVideo.lnk'] and not row.get('desktop_failed'), person.added(), row)
     person.lines('4 the key, allowed', program, None)
     person.close()
@@ -340,7 +355,7 @@ def older(person, first, newest):
     person.refusal.on()
     person.click(first.runs)
     person.runs('1 the update, the desktop refused', newest, newest.runs)
-    row = person.recorded(lambda row: row.get('desktop_failed'))
+    row = person.record_once(lambda row: row.get('desktop_failed'))
     person.must('1 the update, the desktop refused: the record says that Windows denied it', row.get('desktop_failed') == 'denied', row)
     person.lines('1 the page', newest.runs, None)
     person.check('1 the update, the desktop refused: the older icon is as it was, and alone', person.added() == [icon.name] and icon.read_bytes() == before, person.added())
@@ -388,14 +403,14 @@ def held(person, first, newest, share=0):
     with Held(icon, share):
         person.click(first.runs)
         person.runs('1 the update, the icon in use', newest, newest.runs)
-        row = person.recorded(lambda row: (row.get('start_menu') or {}).get('target') and row.get('desktop_failed') or len(person.added()) != 1)
+        row = person.record_once(lambda row: (row.get('start_menu') or {}).get('target') and row.get('desktop_failed') or len(person.added()) != 1)
         person.check('1 the update, the icon in use: nothing is added to the desktop', person.added() == [icon.name], person.added(), row)
         person.check('1 the update, the icon in use: that counts as something that passes', row.get('desktop_failed') == 'other', row)
         person.lines('1 the page', newest.runs, None)
         person.close()
     person.click(first.runs)
     person.runs('2 the icon is free', newest, newest.runs)
-    person.recorded(lambda row: row.get('target') and not row.get('desktop_failed'))
+    person.record_once(lambda row: row.get('target') and not row.get('desktop_failed'))
     target = person.names(newest, icon).get(str(icon))
     person.must('2 the icon is free: it starts %s now' % newest.name, bool(target) and Path(target).is_file() and sha(target) == newest.sha, target, person.record())
     person.check('2 the icon is free: it is the only one', person.added() == [icon.name], person.added())

@@ -167,6 +167,21 @@ class CannotTell(Exception):
     pass
 
 
+class NotClosed(CannotTell):
+    """A launcher this check opened runs on after everything was closed: what opens next says nothing."""
+
+
+def plain(path):
+    """A path without Windows' long form (\\\\?\\), written the same way each time. A launcher that a small update opened is given its folder
+    in that form; compared as it stands it would not be known for one of this check's, and would stay open."""
+    text = str(path)
+    for long, short in (('\\\\?\\UNC\\', '\\\\'), ('\\\\?\\', '')):
+        if text.upper().startswith(long):
+            text = short + text[len(long):]
+            break
+    return os.path.normcase(os.path.normpath(text)) if text else ''
+
+
 def sha(path):
     value = hashlib.sha256()
     with open(path, 'rb') as stream:
@@ -224,7 +239,7 @@ class Computer:
             (work / 'LocalAppData').mkdir(exist_ok=True)
         else:
             self.env.update(APPIMAGE_EXTRACT_AND_RUN='1', QT_QPA_PLATFORM='offscreen', HOME=str(work), XDG_DATA_HOME=str(work / 'share'), XDG_CONFIG_HOME=str(work / 'config'))
-        self.failed, self.told, self.icons, self.count, self.asks, self.hashes, self.silent, self.known = [], 0, [], 0, None, {}, None, {}
+        self.failed, self.told, self.icons, self.count, self.asks, self.hashes, self.silent, self.known, self.folders = [], 0, [], 0, None, {}, None, {}, set()
 
     def check(self, text, good, *facts):
         if FACTS:
@@ -238,6 +253,7 @@ class Computer:
 
     def code(self, version, code, *arguments):
         self.count += 1
+        self.folders.add(version.folder)
         out, err = self.logs / ('code %02d.txt' % self.count), self.logs / ('code %02d.err.txt' % self.count)
         # Files, not pipes: the launcher that a switch opens keeps the pipes of the one that opened it.
         with out.open('w', encoding='utf-8') as stdout, err.open('w', encoding='utf-8') as stderr:
@@ -268,11 +284,40 @@ class Computer:
         rows, mine = [], {os.getpid(), *(p.pid for p in psutil.Process().parents())}
         for process in psutil.process_iter():
             try:
-                if process.pid not in mine and process.environ().get('FREEVIDEO_LAUNCHER_HOME') == str(self.home):
+                if process.pid not in mine and plain(process.environ().get('FREEVIDEO_LAUNCHER_HOME', '')) == plain(self.home):
                     rows.append(process)
             except (psutil.Error, OSError):
                 pass
         return rows
+
+    def left_open(self):
+        """The launchers of this check that still run, told by the program itself: whatever folder they were given. (Windows)"""
+        import psutil
+        found, here = [], [plain(folder) + os.sep for folder in (self.home.parent, *self.folders)]
+        for process in psutil.process_iter() if WINDOWS else ():
+            try:
+                path = process.exe()
+                if Path(path).name.lower().startswith('freevideo') and plain(path).startswith(tuple(here)):
+                    found.append('process %d of %d, since %s, %s' % (process.pid, process.ppid(), time.strftime('%H:%M:%S', time.gmtime(process.create_time())), path))
+            except (psutil.Error, OSError):
+                pass
+        return found
+
+    def all_closed(self):
+        left = self.left_open()
+        for _ in range(10):         # one that was ended may be listed for a moment, and one that began just now is known only a moment later
+            if not left:
+                return
+            for process in self.launchers():
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                except Exception as error:      # psutil's own, which are no OSError
+                    print('NOTE not ended:', repr(error), flush=True)
+            time.sleep(1)
+            left = self.left_open()
+        raise NotClosed('NOT CLOSED, a launcher of this check still runs: ' + '; '.join(left))
 
     def shown(self):
         """The packages whose launcher runs now, by the content of the file."""
@@ -300,8 +345,9 @@ class Computer:
             psutil.wait_procs(rows, timeout=20)
             time.sleep(1)
             if not self.launchers():
+                self.all_closed()
                 return
-        raise CannotTell('a launcher could not be closed')
+        raise NotClosed('NOT CLOSED, a launcher could not be ended')
 
     def opened(self, start):
         """The revision that runs in the end after `start`; every version notes itself at each start."""

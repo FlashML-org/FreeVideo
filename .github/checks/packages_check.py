@@ -7,8 +7,12 @@ A stand-in engine gets an environment of its own with the packages the version b
   plain    all follow, and load.
   deep     the same in a folder with a long path and Chinese names.
   held     another program uses Pillow meanwhile: nothing may be missing afterwards, and the next start brings the new ones.
-  killed   the update is ended while it replaces files: the next start has all of them, old or new.
+  killed   the update is ended while it replaces files, old ones gone and new ones not there yet: the next start has all of them. Tried
+           again in a new environment when the end came too late.
   failed   the installer cannot run: the old ones stay; seven hours later the next start brings the new ones.
+
+Where both versions hold the packages to the same versions nothing is replaced and nothing is seen: that is CANNOT TELL, never a pass.
+Take an older version to start from then.
 
 The last line is VERDICT: PASS, FAIL or CANNOT TELL."""
 import json
@@ -24,6 +28,7 @@ PACKAGES = ('av', 'pillow', 'urllib3', 'certifi', 'cryptography', 'aiohttp', 'ya
 MODULES = {'av': 'av', 'pillow': 'PIL.Image, PIL._imaging', 'urllib3': 'urllib3', 'certifi': 'certifi',
            'cryptography': 'cryptography.hazmat.bindings._rust', 'aiohttp': 'aiohttp', 'yarl': 'yarl', 'multidict': 'multidict'}
 CASES = ('plain', 'deep', 'held', 'killed', 'failed')
+TRIES = 8
 # One step of the new version's code: what an update or a start does. `how`: start, or start with an installer that is not there.
 STEP = '''import json, sys, time
 sys.path.insert(0, sys.argv[1])
@@ -71,16 +76,22 @@ def run(command, **options):
     return subprocess.run([str(item) for item in command], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=400, **options)
 
 
+def pins(source):
+    lines = (source / 'constraints/unified.txt').read_text(encoding='utf-8').splitlines()
+    rows = dict(line.strip().lower().split('==', 1) for line in lines if '==' in line and not line.startswith('#'))
+    return {name: rows[name] for name in PACKAGES if name in rows}
+
+
 class Engine:
     def __init__(self, folder, old, new, uv):
         self.folder, self.new, self.uv = folder, new, uv
         self.python = folder / 'envs/unified' / ('Scripts/python.exe' if WINDOWS else 'bin/python')
         (folder / 'launcher').mkdir(parents=True)
-        lines = (old / 'constraints/unified.txt').read_text(encoding='utf-8').splitlines()
-        pins = dict(line.strip().lower().split('==', 1) for line in lines if '==' in line and not line.startswith('#'))
-        self.imports = 'import ' + ', '.join(MODULES[name] for name in PACKAGES if name in pins)      # what this environment ever had
+        had, wanted = pins(old), pins(new)
+        self.replaced = {name: (had[name], wanted[name]) for name in had if wanted.get(name, had[name]) != had[name]}
+        self.imports = 'import ' + ', '.join(MODULES[name] for name in had)      # what this environment ever had
         for command in ([uv, 'venv', '--python', sys.executable, folder / 'envs/unified'],
-                        [uv, 'pip', 'install', '--python', self.python, *('%s==%s' % (name, pins[name]) for name in PACKAGES if name in pins)]):
+                        [uv, 'pip', 'install', '--python', self.python, *('%s==%s' % item for item in had.items())]):
             made = run(command)
             if made.returncode:
                 raise CannotTell('the environment was not made: ' + made.stderr[-900:])
@@ -128,24 +139,10 @@ def walk(case, engine, check):
         row = engine.step()
         check('the next start brings the new ones', fresh(row) and not row['note'], row, engine.log())
     elif case == 'killed':
-        site = next(engine.folder.glob('envs/unified/[Ll]ib/**/site-packages'))
-        old = {path.name for path in site.glob('*.dist-info')}
-        child = subprocess.Popen([str(item) for item in [*engine.command, 'start']], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=not WINDOWS)
-        end, cut = time.monotonic() + 120, False
-        while child.poll() is None and time.monotonic() < end:
-            if old - {path.name for path in site.glob('*.dist-info')}:
-                import psutil
-                for process in [*psutil.Process(child.pid).children(recursive=True), psutil.Process(child.pid)]:
-                    try:
-                        process.kill()
-                    except psutil.Error:
-                        pass
-                cut = True
-                break
-        child.wait(30)
-        print('   ended in the middle:', cut, '| loads then:', engine.loads()[0], flush=True)
+        cut, whole = cut_midway(engine)
         if not cut:
-            raise CannotTell('the update was over before it could be ended')
+            return False
+        check('it was ended with packages missing', not whole, 'they load')
         row = engine.step('without')
         check('the next start has all of them, without the network', *engine.loads(), row)
     elif case == 'failed':
@@ -156,6 +153,41 @@ def walk(case, engine, check):
         row = engine.step()
         check('seven hours later they follow', fresh(row) and not row['note'], row, engine.log())
     check('they load in the end', *engine.loads())
+
+
+def cut_midway(engine):
+    """(whether the update was ended while an old package was gone and its new one was not there yet, whether all of them load then)."""
+    import psutil
+    site = next(engine.folder.glob('envs/unified/[Ll]ib/**/site-packages'))
+    records = {name: ['%s-%s.dist-info' % (name, version) for version in both] for name, both in engine.replaced.items()}
+    child = psutil.Popen([str(item) for item in [*engine.command, 'start']], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=not WINDOWS)
+    started, end, gone = [], time.monotonic() + 120, []
+    # Looking for the installer takes Windows long, so it is known before the first file goes; from then on only the folder is read.
+    while child.poll() is None and time.monotonic() < end and not gone:
+        if not any(process.name().lower().startswith('uv') for process in started if process.is_running()):
+            try:
+                started = child.children(recursive=True)
+            except psutil.Error:
+                break
+        there = {name.lower() for name in os.listdir(site)}
+        gone = [name for name, (old, new) in records.items() if old not in there and new not in there]
+    for process in [child, *started]:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+    for process in started:
+        try:
+            process.wait(30)
+        except psutil.Error:
+            pass
+    child.wait(30)
+    there = {name.lower() for name in os.listdir(site)}
+    left = [name for name, (old, new) in records.items() if old not in there and new not in there]
+    note = (engine.folder / 'launcher/package-update.json').is_file()
+    whole = engine.loads()[0]
+    print('   ended while these were gone:', gone or 'none', '| gone afterwards:', left or 'none', '| its note is there:', note, '| loads then:', whole, flush=True)
+    return bool(gone and note and not whole), whole
 
 
 def later(note):
@@ -171,6 +203,12 @@ def main():
     if work.exists():
         raise SystemExit('the work folder must be new')
     failed, unsure = [], False
+    replaced = {name: '%s -> %s' % (version, pins(new).get(name)) for name, version in pins(old).items() if pins(new).get(name, version) != version}
+    print('replaced by this update:', replaced or 'nothing', flush=True)
+    if 'pillow' not in replaced:
+        print('STOPPED both versions hold Pillow, which the cases need, to the same version: start from an older one')
+        print('VERDICT: CANNOT TELL')
+        return 2
     for case in cases:
         folder = work / case
         if case == 'deep':
@@ -182,7 +220,12 @@ def main():
             if not good:
                 failed.append(case + ': ' + text)
         try:
-            walk(case, Engine(folder / 'FreeVideo-engine', old, new, uv), check)     # the name every installation gives it
+            for number in range(1, TRIES + 1):      # only `killed` ever asks for another one
+                where = folder if number == 1 else folder / ('again %d' % number)
+                if walk(case, Engine(where / 'FreeVideo-engine', old, new, uv), check) is not False:     # the name every installation gives it
+                    break
+            else:
+                raise CannotTell('the update was never ended midway, in %d tries' % TRIES)
         except (CannotTell, OSError, subprocess.SubprocessError, StopIteration) as error:
             print('STOPPED', type(error).__name__, error, flush=True)
             unsure = True

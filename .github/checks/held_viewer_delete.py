@@ -227,6 +227,12 @@ def files(folder):
     return {path.relative_to(folder).as_posix(): (path.stat().st_size, sha(path)) for path in sorted(folder.rglob('*')) if path.is_file()}
 
 
+def differs(folder, whole):
+    """What is not as it was: files that are gone or changed, and new ones. The small picture the library makes for itself is none."""
+    now = files(folder) if folder.is_dir() else {}
+    return sorted(name for name in {*now, *whole} if now.get(name) != whole.get(name) and not (name == 'video.thumbnail.jpg' and name not in whole))
+
+
 def work(output, number, name, **how):
     folder = output / 'FreeVideo' / DAY / ('%032x' % number)
     folder.mkdir(parents=True)
@@ -234,6 +240,7 @@ def work(output, number, name, **how):
     film(video, **how)
     video.with_suffix('.request.json').write_text(json.dumps(dict(success=True, prompt=name, preview=False, geometry=dict(
         width=how['width'], height=how['height'], frames=how['seconds'] * how['rate']))), encoding='utf-8')
+    (folder / 'prompt.txt').write_text(name, encoding='utf-8')         # what the library calls it
     video.with_suffix('.debug.json').write_text('{}', encoding='utf-8')
     (folder / 'comfy-request.json').write_text(json.dumps(dict(status='complete')), encoding='utf-8')
     when = time.time() - 600 - number * 60          # the library shows the newest first
@@ -327,7 +334,7 @@ def steps(page, url, say, folder, name):
         time.sleep(.2)
     row = page.until(lambda row: row['name'] and row['layers'] == 1, 10)
     check('1 deleted while it plays: another one is shown after it', row['name'] and row['name'] != name, row)
-    must('2 Undo: every file is back as it was', folder.is_dir() and files(folder) == whole, sorted(whole))
+    must('2 Undo: every file is back as it was', not differs(folder, whole), differs(folder, whole))
     shown('2 Undo')
     page.picture('2 Undo, it plays again')
 
@@ -343,7 +350,7 @@ def steps(page, url, say, folder, name):
             page.picture(how)
             must(how + ': the page says why it was not deleted', refused(row), row)
             check(how + ': it was tried again for some seconds first', 2 <= took <= 15, '%.1f s' % took)
-            check(how + ': every file is there', files(folder) == whole)
+            check(how + ': every file is there', not differs(folder, whole), differs(folder, whole))
             good = lambda row: (row['name'] == name and row['video'] and row['video']['src'] == before['src'] and row['video']['ready'] >= 2 and not row['video']['error']
                                 and row['video']['paused'] is paused and (abs(row['video']['at'] - before['at']) < .5 if paused else before['at'] <= row['video']['at'] < before['at'] + 20))
             row = page.until(good, 15)
@@ -368,7 +375,7 @@ def steps(page, url, say, folder, name):
         page.picture(how)
         check(how + ': the reason is said', refused(row), row)
         check(how + ': the person is left where they went', last['name'] == on['name'], on['name'], last)
-        check(how + ': every file is there', files(folder) == whole)
+        check(how + ': every file is there', not differs(folder, whole), differs(folder, whole))
 
         shown('5 before full screen')
         page.press('f')
@@ -381,7 +388,7 @@ def steps(page, url, say, folder, name):
         row = page.look()
         page.picture(how)
         check(how + ': the reason is seen on top of it, and it stays full', refused(row) and row['seen'] and bool(row['full']), row)
-        check(how + ': the video is still the one shown, and every file is there', row['name'] == name and files(folder) == whole, row)
+        check(how + ': the video is still the one shown, and every file is there', row['name'] == name and not differs(folder, whole), row, differs(folder, whole))
         page.press('f')
         if page.until(lambda row: not row['full'], 5)['full']:
             raise CannotTell('full screen could not be left')
@@ -422,7 +429,7 @@ def main():
     service = page = None
     verdict = 'CANNOT TELL'
     try:
-        name = 'The long film of this check'
+        name = 'The long film'         # the page may cut a name after 24 letters
         began = time.monotonic()
         try:
             folder = work(base / 'output', 1, name, seconds=LONG, rate=24, width=1280, height=720, bits=60_000_000)

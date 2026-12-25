@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 
-from back_check import FROZEN, INSTALL, OPENS, CannotTell, Computer, free_port, name_of, sha
+from back_check import FROZEN, INSTALL, OPENS, CannotTell, Computer, NotClosed, free_port, name_of, sha
 
 HERE = Path(__file__).resolve().parent
 STEADY = 10         # seconds a version must run on its own before it counts as the one that opened
@@ -128,8 +128,9 @@ class Person(Computer):
             psutil.wait_procs(rows, timeout=20)
             time.sleep(1)
             if not self.launchers():
+                self.all_closed()
                 return
-        raise CannotTell('a launcher could not be closed')
+        raise NotClosed('NOT CLOSED, a launcher could not be ended')
 
     # --- what a person does ----------------------------------------------------------------------------------------------------
 
