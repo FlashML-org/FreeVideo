@@ -296,7 +296,7 @@ def _make(engine, base, uv, repair, cancelled, run):
     check()
     uv = Path(uv) if uv else restore(engine, system, cancelled=cancelled)
     env = isolated_environment(engine, Path(__file__).resolve().parents[1])
-    env.update(UV_LINK_MODE='hardlink', UV_CACHE_DIR=plain(engine / 'downloads' / 'uv-cache'), PYTHONUNBUFFERED='1')
+    env.update(network.own_addresses(), UV_LINK_MODE='hardlink', UV_CACHE_DIR=plain(engine / 'downloads' / 'uv-cache'), PYTHONUNBUFFERED='1')
     settings = engine / 'download-settings.json'
     proxy_mode = read(settings)['proxy_mode']
     plan = dict(_network_plan(engine, system, proxy_mode), quiet=True, download_settings_path=plain(settings),
@@ -336,7 +336,9 @@ def _install(install, plan, env, engine, run, check=lambda: None):
         pass
 
     def sources(names):
-        return list(names) + ([] if plan.get('mode') == 'official' else [name for name in PYPI_MIRRORS if name not in names])
+        # The person's own source may be named by a setup of before, and not be set now.
+        names = [name for name in names if name != 'user' or network.configured_source('pypi', env)]
+        return names + ([] if plan.get('mode') == 'official' else [name for name in PYPI_MIRRORS if name not in names])
 
     def attempt(name, route, retry_mode, native_tls=False):
         row = network.package_environment(plan, 'pypi', name if name in network.SOURCES['pypi'] or name == 'user' else 'official',

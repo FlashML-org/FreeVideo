@@ -8,6 +8,7 @@ import shutil
 import sys
 import time
 
+from . import shared_file
 from .monitoring import save as _save
 from .long_paths import io_path, plain_data
 
@@ -15,6 +16,9 @@ TEXT = ('comfy', 'destination', 'engine', 'models', 'python', 'url', 'language',
 SELECTION = ('root', 'engine', 'source', 'python', 'url')
 ARCHIVE = ('path', 'bytes', 'mtime_ns', 'kind', 'root')
 ARCHIVE_IDENTITY = ('path', 'bytes', 'mtime_ns')
+# What may come from another computer through a Documents folder both share (OneDrive, iCloud Drive). Everything else is
+# a folder, an address or a choice about the files of one computer.
+TRAVELS = ('language', 'auto_update', 'auto_update_asked', 'prompt_hint_dismissed')
 
 
 def save(path, value):
@@ -111,6 +115,8 @@ def sanitize(value):
     for key in ('saved_at_ns', 'lan_switched_at_ns'):       # the second: when the page's switch was last used
         if type(value.get(key)) is int:
             result[key] = value[key]
+    if isinstance(value.get('computer'), str) and re.fullmatch('[0-9a-f]{32}', value['computer']):
+        result['computer'] = value['computer']
     resume = value.get('setup')
     if isinstance(resume, dict):
         result['setup'] = {k: resume[k] for k in ('status', 'action', 'phase') if isinstance(resume.get(k), str)}
@@ -125,7 +131,7 @@ def sanitize(value):
 
 def read(path):
     try:
-        return sanitize(json.loads(io_path(path).read_text(encoding='utf-8')))
+        return sanitize(json.loads(shared_file.read_text(io_path(path), tries=3)))
     except (OSError, ValueError):
         return {}
 
@@ -214,14 +220,59 @@ class Store:
             self.primary = self.local
         self.paths = list(dict.fromkeys((self.primary, self.local)))
 
+    def _here(self, shared):
+        """The settings in this computer's own folders, one by one: the launcher's, this store's, and those of the
+        installations they and `shared` name (the page service keeps its copy there)."""
+        from .desktop_runtime import launcher_root
+        engines = [shared]
+        for path in dict.fromkeys((launcher_root() / self.local.name, self.local)):
+            value = read(path)
+            if value:
+                engines.append(value)
+                yield value
+        for engine in dict.fromkeys(value['installation']['engine'] for value in engines if value.get('installation')):
+            value = read(Path(engine) / self.local.name)
+            if value:
+                yield value
+
+    def foreign(self, shared):
+        """Whether a copy in Documents was written by another computer. Each save writes the same copy into a folder of
+        its own computer, so one of this computer has its mark or, from a version without marks, its time here. Without
+        the launcher's own file (Windows installed again) the copy is what finds the installation: not foreign."""
+        from .desktop_runtime import launcher_root
+        for value in self._here(shared) if 'saved_at_ns' in shared else ():
+            if value.get('saved_at_ns') == shared['saved_at_ns'] or 'computer' in shared and value.get('computer') == shared['computer']:
+                return False
+        return 'saved_at_ns' in shared and bool(read(launcher_root() / self.local.name))
+
     def read(self):
-        candidates = [read(p) for path in self.paths for p in (path, path.with_suffix('.previous.json'))]
-        candidates = [value for value in candidates if value]
-        return max(candidates, key=lambda v: v.get('saved_at_ns', 0)) if candidates else {}
+        candidates = [(path, p, read(p)) for path in self.paths for p in (path, path.with_suffix('.previous.json'))]
+        # What another computer wrote counts while it is the file there, not as the copy kept of it when this one saved.
+        candidates = [(path, value) for path, p, value in candidates
+                      if value and (p == path or path == self.local or not self.foreign(value))]
+        if not candidates:
+            return {}
+        age = lambda value: value.get('saved_at_ns', 0)
+        path, newest = max(candidates, key=lambda row: age(row[1]))
+        if path == self.local or not self.foreign(newest):
+            return newest
+        own = [value for path, value in candidates if path == self.local or not self.foreign(value)]
+        return dict(max([*own, *self._here({})], key=age), **{key: newest[key] for key in TRAVELS if key in newest})
+
+    def current(self):
+        """The settings files as they are now, an empty one for each that is missing, without what another computer wrote."""
+        values = [(path, read(path)) for path in self.paths]
+        return [value for path, value in values if path == self.local or not self.foreign(value)]
+
+    def _mark(self):
+        """This computer's mark: random, says nothing about it, and lives in the settings files alone."""
+        from .desktop_runtime import launcher_root
+        kept = (read(path).get('computer') for path in (launcher_root() / self.local.name, self.local))
+        return next(filter(None, kept), None) or os.urandom(16).hex()
 
     def currently_allows(self, key):
         """Permissions require explicit current copies; recovery preferences cannot grant access."""
-        values = [read(path) for path in self.paths]
+        values = self.current()
         return bool(values) and all(value.get(key) is True for value in values)
 
     @contextmanager
@@ -260,7 +311,7 @@ class Store:
                 if key in current:
                     values[key] = current[key]
         payload = sanitize(dict(values, language=language, installation=selection,
-                                setup=setup, saved_at_ns=time.time_ns()))
+                                setup=setup, saved_at_ns=time.time_ns(), computer=self._mark()))
         failures, written = [], []
         for path in self.paths:
             try:

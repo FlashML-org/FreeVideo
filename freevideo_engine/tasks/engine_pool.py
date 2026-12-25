@@ -12,7 +12,10 @@ decides is decided by 0.6's own code:
 - the estimate: pool_resources.PromptEnvelope, given the run's inputs as the one-node graph it reads; a run it cannot
   read gets none;
 - the card's lease: the worker's engine takes it (comfy_bridge._device_generation_lease);
-- nothing is dispatched while the prompt model or the picture service is busy (auxiliary_busy);
+- nothing is dispatched while the picture service is busy, or the prompt model without a card of its own (auxiliary_busy):
+  where a card has nothing on it the prompt model borrows it (borrow) and the others go on;
+- a card the person leaves to other programs (use_card, kept in lent-cards.json) takes no new run; what it is making is
+  finished, then its models give their memory back. At least one card stays;
 - a worker that exits: its card takes nothing more; its run moves to another card once and fails the second time
   (EXITED_AGAIN), a cancelled one ends cancelled, a chain part that reported its end fails; with no card
   left, what waits fails (NO_EXECUTOR) and nothing new is taken (Front._reap_exited, _fail_unplaceable);
@@ -22,6 +25,7 @@ Everything else is EngineExecutor's: the records, what the job store, the chain 
 A run's events come back from its worker in order and are handled by EngineHost, as on one card.
 """
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from http.client import HTTPException
 import itertools
 import json
@@ -38,7 +42,8 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
 
-from .. import processes
+from .. import comfy_environment, processes
+from ..long_paths import io_path
 from .engine_executor import EngineExecutor, EngineHost
 
 _LOG = logging.getLogger(__name__)
@@ -48,6 +53,7 @@ EXITED_AGAIN = 'The GPU process exited again while running this task, so it was 
 READY_SECONDS = 60
 READ_AGAIN_SECONDS = (3, 10)
 RELEASE_SECONDS = 10               # a card's worker stops its idle engine process within this
+LENT_FILE = 'lent-cards.json'
 USED_JOBS = 64                     # jobs whose cards are remembered (release_gpu_after)
 DISPATCH_SECONDS = .5              # Front's poll
 EVENT_SECONDS = 1.                 # a lost event poll is asked again after this
@@ -75,10 +81,10 @@ def envelope_graph(inputs):
 
 
 def auxiliary_busy(server):
-    """The prompt model or the picture service is working on the GPU."""
+    """The prompt model (on no card of its own) or the picture service is working on the GPU."""
     try:
         service = getattr(server, '_freevideo_prompt_vlm', None)
-        if service is not None and service.busy():
+        if service is not None and service.busy() and getattr(service, 'card', None) is None:
             return True
         from ..agent.comfy import ComfyPort
         port = ComfyPort.__new__(ComfyPort)
@@ -87,6 +93,15 @@ def auxiliary_busy(server):
     except Exception:   # an optional service that cannot be read holds nothing back
         _LOG.debug('[FreeVideo] Could not read the GPU helpers', exc_info=True)
         return False
+
+
+def read_lent(root):
+    """The uuids of the cards left to other programs; what cannot be read is none."""
+    try:
+        cards = json.loads((io_path(root) / LENT_FILE).read_text(encoding='utf-8'))['cards']
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    return {uuid for uuid in cards if isinstance(uuid, str)} if isinstance(cards, list) else set()
 
 
 class Card:
@@ -198,7 +213,7 @@ class PooledEngineExecutor(EngineExecutor):
     pooled = True   # the chain runner runs several chains at once (EngineChainHost.concurrent), as with 0.6's front
 
     def __init__(self, owner, folders, *, scheduler, cards, server=None, notify=None, envelope=None, clock=time.time,
-                 auxiliary=None, holding=None, activity=None):
+                 auxiliary=None, holding=None, activity=None, root=None, helpers=None):
         super().__init__(owner, folders, server=server, notify=notify, run=lambda *_: None, clock=clock)
         # Reentrant: add() holds it around EngineExecutor.add, which takes it too (the scheduler must have the run
         # before the dispatcher can see it).
@@ -221,6 +236,13 @@ class PooledEngineExecutor(EngineExecutor):
         self.activity = activity
         self._holds = {}                  # run id -> its token in the register
         self.used = OrderedDict()         # chain id (else run id) -> the cards its runs went to, newest jobs last
+        self.root, self.helpers = root, helpers     # the installation's folder; the card this process's own work uses
+        self.lent = read_lent(root) if root is not None else set()     # also cards that are not in the computer now
+        self._owed, self._giving = set(), set()     # lent cards whose memory is still to be given back; being asked to
+        # The card this process's own models start on now; those they started on before and may still hold.
+        self.home, self._left_on, self._moving = helpers, set(), False
+        self._set_aside()
+        self._left_on.clear()       # nothing is loaded yet
 
     # Requests -------------------------------------------------------------------------------------------
     def add(self, inputs, extra=None, *, node=None, run_id=None, runner=None, shown=None, named=False):
@@ -368,6 +390,153 @@ class PooledEngineExecutor(EngineExecutor):
                 self._release(run_id)
             self.wake.notify_all()
 
+    # Cards left to other programs, and the prompt model's -------------------------------------------------
+    def _aside(self):
+        """Under the lock: the cards in this computer that are left to other programs. When no other card is left to
+        work (its worker stopped, or it was taken out), none is: what waits is made on what there is."""
+        there = {uuid for uuid in self.cards if uuid not in self.unavailable}
+        return there & self.lent if there - self.lent else set()
+
+    def _set_aside(self):
+        """Under the lock: the scheduler and this process's own work keep off the lent cards."""
+        aside = self._aside()
+        self.scheduler.lend(aside)
+        self._owed &= aside
+        other = next((card.device for uuid, card in self.cards.items() if uuid not in aside
+                      and uuid not in self.unavailable), None) if self.helpers in aside else None
+        comfy_environment.STAND_IN = other
+        home = self.helpers if other is None else other.uuid
+        if home != self.home:
+            # The next picture is decided for this card: a model that stays on another would be used there all the same.
+            self._left_on = (self._left_on | {self.home}) - {home, None}
+            self.home = home
+
+    def use_card(self, uuid, use):
+        """Leave a card to other programs (use=False) or take it back; kept for the next start."""
+        if uuid not in self.cards or type(use) is not bool:
+            raise ValueError('Choose one of this computer\'s graphics cards')
+        with self.lock:
+            lent = self.lent - {uuid} if use else self.lent | {uuid}
+            if not use and not {key for key in self.cards if key not in self.unavailable} - lent:
+                raise ValueError('Keep at least one graphics card')
+            if self.root is not None:
+                from ..monitoring import save
+                save(Path(self.root) / LENT_FILE, dict(cards=sorted(lent)), durable=True)
+            self.lent = lent
+            self._set_aside()
+            if uuid in self._aside():
+                self._owed.add(uuid)
+            self._ensure_thread()
+            self.wake.notify_all()
+        return self.card_rows()
+
+    def _empty_lent(self):
+        """Ask the lent cards that make nothing (more) for their memory, each in a thread of its own."""
+        with self.lock:
+            working, aside = self._working() | self.scheduler.guests(), self._aside()
+            self._owed = (self._owed | working) & aside
+            ready = [self.cards[uuid] for uuid in self._owed - working - self._giving - self._left_on]
+            self._giving.update(card.device.uuid for card in ready)
+            left_on, home = set(self._left_on) if not self._moving else set(), self.home
+            self._moving = self._moving or bool(left_on)
+        if left_on:
+            threading.Thread(target=self._move_helpers, args=(left_on, home), name='FreeVideo models moved', daemon=True).start()
+        for card in ready:
+            threading.Thread(target=self._empty, args=(card,), name='FreeVideo card given up', daemon=True).start()
+
+    def _empty(self, card):
+        uuid, gone = card.device.uuid, False
+        try:
+            gone = self._release_card(card, 'card_lent')['reason'] not in ('busy', 'no_answer')
+        except Exception:   # asked again on the next pass
+            _LOG.warning('[FreeVideo] GPU %s was not given up', card.device.index, exc_info=True)
+        with self.lock:
+            self._giving.discard(uuid)
+            if gone:                # else asked again after the loop's own pause
+                self._owed.discard(uuid)
+                self.wake.notify_all()
+
+    def _move_helpers(self, cards, home):
+        gone = False
+        try:
+            gone = self._helpers_left(cards)
+        except Exception:   # asked again on the next pass
+            _LOG.warning('[FreeVideo] The models on an earlier GPU were not given up', exc_info=True)
+        with self.lock:
+            self._moving = False
+            if gone and self.home == home:      # else they may have started on yet another card meanwhile
+                self._left_on -= cards
+            if gone:
+                self.wake.notify_all()
+
+    def _helpers_left(self, cards):
+        """Whether this process's own models are off these cards. Work under way ends first; the next starts on the card
+        in use now (comfy_environment.stand_in)."""
+        if any(self.activity.busy('image', 'vlm', 'audio', yielding=True, device='local:cuda:' + uuid) for uuid in cards):
+            return False
+        prompts, pictures = (getattr(self.server, name, None) for name in ('_freevideo_prompt_vlm', '_freevideo_image_gen'))
+        if prompts is not None:
+            prompts.stop_prestart('card_lent')   # it was started to see one of these cards
+        if pictures is not None and pictures.loaded() and not pictures.stop_for_generation(only_idle=True, reason='card_lent'):
+            return False
+        from ..resident_process import OWNER
+        return OWNER.release_idle('card_lent')['reason'] != 'busy'
+
+    @staticmethod
+    def _needs(ram):
+        """What the work holds of the host memory on a card, from ram(device): a small card leaves more of a model there."""
+        from ..admission import Envelope
+
+        def needs(device):
+            size = ram(device)
+            return Envelope(size, size, 0)
+        return needs
+
+    def could_borrow(self, ram):
+        return self.scheduler.could_borrow(self._needs(ram))
+
+    @contextmanager
+    def borrow(self, kind, ram):
+        """A card with nothing on it for one piece of this process's work, its idle models gone, or None: then the card
+        is given back first, so the videos go on while the work waits for its turn. Nothing is dispatched to a borrowed
+        card; the others go on."""
+        uuid = self.scheduler.borrow(self._needs(ram))
+        if uuid is None:
+            yield None
+            return
+        token = self.activity.begin(kind, owner=self, device='local:cuda:' + uuid)
+
+        def give_back():
+            self.activity.end(token)
+            self.scheduler.give_back(uuid)
+            self._wake()
+        try:
+            empty = self._release_card(self.cards[uuid], 'prompt_model')['reason'] not in ('busy', 'no_answer')
+        except BaseException:
+            give_back()
+            raise
+        if not empty:
+            give_back()
+            yield None
+            return
+        try:
+            yield self.cards[uuid].device
+        finally:
+            give_back()
+
+    def card_rows(self):
+        """The cards for Settings: 'busy' or 'idle', 'leaving' while a lent one still makes something or holds its models,
+        'lent', 'exited'. last: the only one left, which cannot be given up."""
+        with self.lock:
+            working, aside, guests = self._working(), self._aside(), self.scheduler.guests()
+            on = [uuid for uuid in self.cards if uuid not in aside and uuid not in self.unavailable]
+            return [dict(device=uuid, index=card.device.index, name=card.device.name, total_bytes=card.device.total_bytes,
+                         use=uuid not in aside, last=on == [uuid],
+                         state='exited' if uuid in self.unavailable or card.exited()
+                         else 'leaving' if uuid in aside and (uuid in working or uuid in guests or uuid in self._owed or uuid in self._left_on)
+                         else 'lent' if uuid in aside else 'busy' if uuid in working else 'idle')
+                    for uuid, card in self.cards.items()]
+
     # Dispatch -------------------------------------------------------------------------------------------
     def _wake(self):
         with self.lock:
@@ -380,9 +549,10 @@ class PooledEngineExecutor(EngineExecutor):
                 if self.closed:
                     self.dispatcher = None
                     return
-                if not self.waiting and not self.running:
+                if not self.waiting and not self.running and not self._owed and not self._left_on:
                     # A run added while the wait was timing out is seen here, before the thread leaves.
-                    if not self.wake.wait(timeout=60) and not self.waiting and not self.running:
+                    if not self.wake.wait(timeout=60) and not self.waiting and not self.running and not self._owed \
+                            and not self._left_on:
                         self.dispatcher = None
                         return
                     continue
@@ -404,9 +574,10 @@ class PooledEngineExecutor(EngineExecutor):
         self._reap_exited()
         self._fail_unplaceable()
         self._tell_queued()
+        self._empty_lent()
         with self.lock:
             line = list(self.waiting)
-        # A batch of queued rewrites, the prompt model or the picture service on the GPU: nothing starts this pass.
+        # A batch of queued rewrites, the prompt model without a card of its own or the picture service: nothing starts this pass.
         if not line or self.holding() or self.auxiliary():
             return []
         aside = set(self.paused_out(line)) if self.paused_out is not None else set()
@@ -421,14 +592,14 @@ class PooledEngineExecutor(EngineExecutor):
                 card = self.cards.get(device.uuid)
                 if self._carries(task.id):
                     # Its rewrite comes first, when it reaches the head of the line (Front.pump): nothing was sent.
-                    self.scheduler.finished(task.id, False, retry=True)
+                    self.scheduler.returned(task.id)
                     moved = True
                     continue
                 if card is None or card.exited() or device.uuid in self.unavailable:
                     # Nothing was sent: back for another card (Front.pump).
                     if card is not None:
                         self._mark_unavailable(card)
-                    self.scheduler.finished(task.id, False, retry=True)
+                    self.scheduler.returned(task.id)
                     moved = True
                     continue
                 self.waiting.remove(task.id)
@@ -443,7 +614,7 @@ class PooledEngineExecutor(EngineExecutor):
                 while len(self.used) > USED_JOBS:
                     self.used.popitem(last=False)
                 assignments.append((record, card))
-            if moved:   # a retry joins the scheduler's tail: its turn is kept
+            if moved:   # one handed back joins the scheduler's tail: its turn is kept
                 self.scheduler.reprioritize(list(self.waiting))
         for record, card in assignments:
             self._tell(record, 'started')
@@ -654,6 +825,7 @@ class PooledEngineExecutor(EngineExecutor):
             return
         self.unavailable.add(card.device.uuid)
         self.scheduler.mark_unavailable(card.device.uuid)
+        self._set_aside()
         left = [other for other in self.cards.values() if other.device.uuid not in self.unavailable and not other.exited()]
         _LOG.warning('[FreeVideo] The worker for GPU %s stopped (exit code %s); %s', card.device.index,
                      card.process.poll(), 'its runs move to the other cards' if left else 'no GPU remains')
@@ -727,6 +899,9 @@ class PooledEngineExecutor(EngineExecutor):
                          else 'busy' if uuid in running else 'idle')
                     for uuid, card in self.cards.items()]
             busy = bool(self.running or self.waiting)
+            for row in rows:
+                if row['state'] == 'idle' and row['device'] in self._aside():
+                    row['state'] = 'lent'
         return dict(confirmed=True, busy=busy, workers=rows, dispatch='pool')
 
 
@@ -773,8 +948,9 @@ def start(server, folders, *, notify=None, cards_factory=Cards, sleep=time.sleep
         envelope_root = installation_root()
     executor = PooledEngineExecutor(None, folders, scheduler=Scheduler(ready_devices, AdmissionLedger(probe_host_memory)),
                                     cards=ready, server=server, notify=notify,
-                                    envelope=PromptEnvelope(envelope_root, ready_devices))
-    _routes(server, executor.status)
+                                    envelope=PromptEnvelope(envelope_root, ready_devices), root=envelope_root,
+                                    helpers=_installed_card(envelope_root))
+    _routes(server, executor.status, executor.card_rows)
     app = getattr(server, 'app', None)
     if app is not None:
         async def stopped(app):
@@ -784,6 +960,22 @@ def start(server, folders, *, notify=None, cards_factory=Cards, sleep=time.sleep
         app.on_cleanup.append(stopped)
     _LOG.info('[FreeVideo] One generation per card on %d graphics cards.', len(ready))
     return executor
+
+
+def _installed_card(root):
+    """The card the installation names: this process's own work (pictures, the prompt model, music) uses it."""
+    try:
+        return json.loads((io_path(root) / 'machine.json').read_text(encoding='utf-8')).get('gpu_uuid')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def choose_card(uuid, use):
+    from .engine_executor import pool
+    cards = pool()
+    if cards is None:
+        raise ValueError('This computer generates on one graphics card')
+    return dict(cards=cards.use_card(uuid, use))
 
 
 def _single(server, reason, found, tries):
@@ -802,7 +994,7 @@ def _single(server, reason, found, tries):
     _routes(server, status)
 
 
-def _routes(server, status):
+def _routes(server, status, cards=lambda: []):
     routes = getattr(server, 'routes', None)
     if routes is None or getattr(server, '_freevideo_pool_route', False):
         return
@@ -813,3 +1005,7 @@ def _routes(server, status):
     async def pool(request):
         import asyncio
         return web.json_response(await asyncio.to_thread(status), headers={'Cache-Control': 'no-store'})
+
+    @routes.get('/freevideo/cards')
+    async def card_list(request):
+        return web.json_response(dict(cards=cards()), headers={'Cache-Control': 'no-store'})

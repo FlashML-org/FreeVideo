@@ -70,6 +70,9 @@ def collect(root, since):
         return {}
 
 
+# The steps that build or install SageAttention, as a report may name them.
+SAGE_STEPS = ('portable-gcc', 'portable-gcc-check', 'sage2-toolchain-check', 'sage2-build', 'sage2-wheel-install',
+              'sage2-windows-wheel-install')
 SOURCE_KEYS = ('category', 'source', 'route', 'host', 'error_class', 'message', 'elapsed_seconds',
                'error_type', 'returncode', 'summary', 'proxy_from')
 
@@ -240,6 +243,7 @@ def enrich(result, value):
     plan = d.mapping(state.get('plan'))
     estimate = d.mapping(plan.get('installation_resources') or plan.get('policy_estimate'))
     result['budgets'].update(d.numbers({'ram': estimate.get('ram_budget_bytes')}, ('ram',)))
+    sage = d.mapping(state.get('sage'))         # there only when the optional SageAttention was left out
     for row in d.sequence(state.get('steps'))[-32:]:
         row = d.mapping(row)
         # Step labels are implementation-owned, but still use an explicit list.
@@ -250,7 +254,7 @@ def enrich(result, value):
         item['resources'] = d.resources(dict(ram=row.get('memory')))
         item['state'] = row.get('status') if row.get('status') in ('running', 'complete', 'failed') else 'unknown'
         result['stages'].append(item)
-        if item['state'] == 'failed':
+        if item['state'] == 'failed' and not (sage and row.get('log') == sage.get('log')):
             result['failure_stage'] = stage
     reason = str(state.get('resource_guard', ''))
     if 'RAM monitoring failed' in reason:
@@ -279,6 +283,8 @@ def enrich(result, value):
               and isinstance(row[0], str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,40}', row[0])]
     if value.get('git_url_rewrite') is True:
         notes.append(dict(note="git addresses rewritten by this computer's settings"))
+    if sage.get('installed') is False:
+        notes.append(dict(note='SageAttention not installed', step=sage.get('step') if sage.get('step') in SAGE_STEPS else 'other'))
     if notes:
         result['notes'] = notes
     result['diagnostic_revision'] = 6

@@ -15,6 +15,7 @@ import math
 import functools
 import hashlib
 import json
+import logging
 import re
 import threading
 from pathlib import Path
@@ -252,6 +253,9 @@ class Objects:
             try:
                 result[ref] = getattr(self, 'imported' if kind == 'import' else kind)(identity)
             except (KeyError, LookupError, OSError, ValueError, JobError):  # JobError: a character deleted from the library
+                result[ref] = missing(kind)
+            except (AttributeError, TypeError):  # a field of an old record is not of the kind it should be
+                logging.getLogger(__name__).warning('[FreeVideo] A record the canvas shows could not be read', exc_info=True)
                 result[ref] = missing(kind)
         return result
 
@@ -608,6 +612,10 @@ def failure(error):
         for key, short in (('system_memory', 'ram'), ('paging_stop', 'paging')):
             if any(isinstance(detail, dict) and detail.get(key) is True for detail in error['details']):
                 value['fits_short'] = short
+    # Or, when nothing smaller fits either, the graphics memory it needs free and what is free (GiB, numbers only).
+    vram = free_vram(error.get('details'))
+    if vram:
+        value['vram'] = vram
     # A sampling table that did not download: its numbers (the size, the levels that can be used now), never text.
     try:
         from .failure_details import sampling_table_details
@@ -617,6 +625,16 @@ def failure(error):
     if table:
         value['table'] = table
     return value
+
+
+def free_vram(details):
+    for detail in details if isinstance(details, list) else []:
+        found = detail.get('free_vram') if isinstance(detail, dict) else None
+        if isinstance(found, dict):
+            numbers = {key: found.get(key) for key in ('needed', 'free', 'total')}
+            if all(type(n) in (int, float) and 0 <= n < 1e6 for n in numbers.values()):
+                return numbers
+    return None
 
 
 def fits_now(details):
@@ -993,12 +1011,14 @@ def enhance_request(info, canvas, ref, pictures_of):
 
 
 def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, shot_prompt=None, versions=None,
-                  mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, starts=None, without_words=()):
+                  mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, starts=None, without_words=(),
+                  many_to_h3=None):
     """(requests, rows, skipped). requests is the batch for Jobs; rows says which card and new version each request
     is (with the link problems found); skipped lists cards left out with a stable reason. `explicit` are the cards
     the person named. A locked card never runs, named or not (canvas item 23): it is skipped as locked. A card whose links ask what a request cannot take
     is skipped as invalid_links, unless `keep_problems` (plan shows them on the card's row instead). `cast_card(id)` reads a cast card; `shot_prompt(document, card, cast)` builds a
     script shot's prompt. `one_run(request)` says whether a request is made in one generation (one_generation).
+    `many_to_h3()` says whether more pictures than Qwen-Image takes go to H3 Image here (most_pictures).
     `without_words` are the shots the person agreed to make with an empty prompt, for this run alone."""
     table = card_table(document)
     into = incoming_index(document)
@@ -1019,8 +1039,8 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
         if reason is None and any(follows(link) and link['from']['card'] in dropped for link in links):
             reason = 'missing_upstream'
         picture = card['type'] == 'image'
-        problems = ((image_link_problems(document, card, links) if picture else link_problems(document, card, links, mac=mac))
-                    if reason is None else [])
+        problems = ((image_link_problems(document, card, links, many_to_h3=many_to_h3) if picture
+                     else link_problems(document, card, links, mac=mac)) if reason is None else [])
         if problems and not keep_problems:
             reason = 'invalid_links'
         if reason is None:
@@ -1115,10 +1135,16 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                          **(dict(enhance=written_first) if written_first else {})))
         for info in written_first:  # the longest of the videos written for sets how long the rewrite is
             if picture:
-                info['picture'] = info.get('picture') or {k: request[k] for k in ('model', 'aspect', 'width', 'height') if k in request}
+                info['picture'] = info.get('picture') or picture_made(request, len(request.get('images') or ()), bool(request.get('mask')), bool(request.get('loras')))
             else:
                 info['seconds'] = max(info['seconds'] or 0, request.get('seconds') or DEFAULT_SECONDS)
     return requests, rows, skipped
+
+
+def picture_made(settings, count, masked, loras):
+    """What the words of a picture card are written for (Jobs.picture_rewrite): its shape, and what decides its model."""
+    return dict({k: settings[k] for k in ('model', 'aspect', 'width', 'height') if settings.get(k) is not None},
+                **(dict(images=count) if count else {}), **(dict(mask=True, model=MASK_MODEL) if masked else {}), **(dict(loras=True) if loras else {}))
 
 
 def next_version(card, taken=None):
@@ -1422,10 +1448,10 @@ def link_problems(document, card, links, *, mac=False):
 
 
 # Picture cards: an image request (agent schema.image) from the card's prompt and the pictures linked into it, the
-# picture to change (refine) first, then the references, at most four; a refine link's mask (a picture of the area to
-# draw again, white where it changes) makes it an edit of that area, which only Qwen-Image does.
+# picture to change (refine) first, then the references, as many as the model takes (most_pictures); a refine link's
+# mask (a picture of the area to draw again, white where it changes) makes it an edit of that area, which only
+# Qwen-Image does.
 IMAGE_USES = ('refine', 'reference', 'prompt')
-IMAGE_PICTURES = 4
 IMAGE_SETTINGS = ('width', 'height', 'aspect', 'model', 'tier', 'seed', 'loras')
 MASK_MODEL = 'qwen-image-2.1-turbo'
 WORDS_ONLY_MODEL = 'moss-image-sft'  # reads no pictures
@@ -1440,7 +1466,21 @@ def loras_on(settings):
     return [row for row in rows if not lora_unused(row)]
 
 
-def image_link_problems(document, card, links):
+def most_pictures(model, masked, loras, count=0, many_to_h3=None):
+    """How many pictures a picture card's request takes, by the model that will make it (`model`: the one the card
+    names). An area to change is Qwen-Image's, and so are LoRAs, the card's own rows and the LoRA cards linked in; a
+    card that names no model goes to H3 Image when it has more pictures than Qwen-Image takes (agent jobs
+    made_with), where that can be (`many_to_h3()`, asked only when `count` needs it). MOSS-Image reads none, which
+    image_link_problems names on its own."""
+    from .image_gen.service import H3_MAX_IMAGES, MAX_IMAGES
+    if masked or model == MASK_MODEL or not model and loras:
+        return MAX_IMAGES
+    if not model and count > MAX_IMAGES and many_to_h3 is not None and not many_to_h3():
+        return MAX_IMAGES
+    return H3_MAX_IMAGES
+
+
+def image_link_problems(document, card, links, *, many_to_h3=None):
     """What the links into a picture card ask that an image request cannot take (codes as link_problems)."""
     table = card_table(document)
     problems, pictures, refines = [], 0, 0
@@ -1473,10 +1513,12 @@ def image_link_problems(document, card, links):
     if pictures and settings.get('model') == WORDS_ONLY_MODEL and not masked:
         problems.append(dict(code='model_takes_no_pictures'))
     # LoRAs are Qwen-Image's alone: another model named on the card would make the picture without them.
-    if (loras_on(settings) or linked_loras(document, links, 'image')) and settings.get('model') not in (None, MASK_MODEL) and not masked:
+    loras = loras_on(settings) or linked_loras(document, links, 'image')
+    if loras and settings.get('model') not in (None, MASK_MODEL) and not masked:
         problems.append(dict(code='model_takes_no_loras'))
-    if pictures > IMAGE_PICTURES:
-        problems.append(dict(code='too_many_references'))
+    most = most_pictures(settings.get('model'), masked, loras, pictures, many_to_h3)
+    if pictures > most:
+        problems.append(dict(code='too_many_references', most=most))
     if refines > 1:
         problems.append(dict(code='one_refine'))
     return problems + lora_problems(document, links)
@@ -1537,7 +1579,7 @@ def image_request(document, card, links, names, pictures, prompts=None):
     if prompt:
         request['prompt'] = prompt
     if images:
-        request['images'] = images[:IMAGE_PICTURES]
+        request['images'] = images
     for key in IMAGE_SETTINGS:
         if settings.get(key) is not None:
             request[key] = settings[key]
@@ -2125,6 +2167,8 @@ def request_problem(problem):
     the compile names them as unsupported_setting)."""
     found = dict(code='invalid_request', path=problem.get('path'), message=problem.get('message'))
     found.update((key, problem[key]) for key in ('most', 'no_length') if key in problem)  # a length too long to make
+    if problem.get('reason') in ('fast_parts', 'fast_continue'):  # the fastest level makes no video in parts, and extends none
+        found[problem['reason']] = True
     return found
 
 
@@ -2206,13 +2250,22 @@ class Runner:
         if without_words is not None and not (isinstance(without_words, list) and all(isinstance(card, str) for card in without_words)):
             raise RunError('invalid_cards', 'without_words is a list of card ids', path='/without_words')
         from . import accel_use
+        from .audio_use_request import inside
         from .comfy_bridge import installation_root
         order = expand(document, cards, scope)
-        return compile_cards(document, order, canvas=canvas, explicit=cards if scope == 'card' else (),
+        compiled = compile_cards(document, order, canvas=canvas, explicit=cards if scope == 'card' else (),
                              cast_card=self.cast_card, shot_prompt=self.shot_prompt, mac=self.on_mac(),
                              keep_problems=keep_problems, accepts=accepted_settings(), pictures=self.pictures(document), starts=accel_use.card_start(installation_root),
                              one_run=lambda request: one_generation(request, getattr(self.jobs, 'port', None)),
-                             without_words=frozenset(without_words or ()))
+                             without_words=frozenset(without_words or ()), many_to_h3=self.many_to_h3())
+        for request in compiled[0]:
+            inside(request.get('media'), self.objects.input_root)
+        return compiled
+
+    def many_to_h3(self):
+        """For one reading of the cards: whether many pictures go to H3 Image here, asked once and only when a card has them."""
+        ask = getattr(getattr(self.jobs, 'port', None), 'image_many_to_h3', None)
+        return functools.cache(ask) if ask is not None else None
 
     def pictures(self, document):
         """{job ref: input file} of the finished picture jobs the picture cards' sources show (their files are what
@@ -2563,12 +2616,15 @@ class Runner:
         return infos, enhances
 
     def enhance_picture(self, document, identity):
-        """What the first picture card after an enhance card is made with: the model, the shape."""
-        table = card_table(document)
+        """What the first picture card after an enhance card is made with (picture_made)."""
+        table, into = card_table(document), incoming_index(document)
         for link in link_list(document):
             target = table.get(link['to']['card'])
             if link['from']['card'] == identity and link['use'] == 'prompt' and target is not None and target['type'] == 'image':
-                made = {k: v for k, v in (target.get('settings') or {}).items() if k in ('model', 'aspect', 'width', 'height') and v is not None}
+                settings, links = target.get('settings') or {}, [row for row in into.get(target['id'], ()) if row.get('enabled') is not False]
+                made = picture_made(settings, sum(row['use'] in ('refine', 'reference') for row in links),
+                                    any(row['use'] == 'refine' and row.get('mask') for row in links),
+                                    bool(loras_on(settings) or linked_loras(document, links, 'image')))
                 return made if 'aspect' in made or 'width' in made and 'height' in made else dict(made, aspect=DEFAULT_FRAME['image'])
         return {}
 
@@ -2623,7 +2679,8 @@ class Runner:
                 row = None
             if row is not None and row.get('status') not in ENHANCE_ENDED:
                 continue
-            words = ((row or {}).get('result') or {}).get('text') if row is not None and row.get('status') == 'succeeded' else None
+            result = row.get('result') if row is not None and row.get('status') == 'succeeded' else None
+            words = result.get('text') if isinstance(result, dict) else None
             if self.finish_enhance(job, origin, words.strip() if isinstance(words, str) and words.strip() else None,
                                    stopped=row is not None and row.get('status') == 'cancelled'):
                 with self.lock:
@@ -2802,27 +2859,40 @@ class Runner:
                                      **({'ended': True} if ended else {}))
 
     def recover(self):
-        """After a restart: watch again the canvas jobs still running, and finish swapping the ones that ended."""
+        """After a restart, or once this process has the jobs of another one: watch again the canvas jobs still running, and finish swapping the ones that ended. One whose
+        record cannot be read is left out and the others go on; one watched since (a run on the page) stays as it is."""
         if self.jobs is None:
             return
         horizon = self.clock() - WATCH_DAYS * 86400
         for row in self.jobs.list(limit=None):
-            metadata = (row.get('spec') or {}).get('metadata') or {}
-            origin = metadata.get('canvas')
-            rewrite = metadata.get('canvas_enhance')
-            if isinstance(rewrite, dict) and rewrite.get('canvas') and rewrite.get('card'):
-                finished = row.get('finished_at')
-                if row.get('status') not in ENHANCE_ENDED or (isinstance(finished, (int, float)) and finished >= horizon):
-                    self.watch_enhance(row['id'], rewrite['canvas'], rewrite['card'], rewrite.get('sig'), rewrite.get('force'), rewrite.get('marks'), rewrite.get('turn'))
+            with self.lock:
+                known = row.get('id') in self.watched or row.get('id') in self.enhancing
+            if known:
                 continue
-            if not isinstance(origin, dict) or not origin.get('canvas'):
-                continue
-            ended = row.get('status') in ('succeeded', 'failed', 'cancelled', 'interrupted')
-            if ended and not isinstance(row.get('finished_at'), (int, float)) or ended and row['finished_at'] < horizon:
-                continue
-            repeat = origin.get('repeat') if isinstance(origin.get('repeat'), dict) else {}
-            batch = repeat.get('versions') if isinstance(repeat.get('versions'), list) else None
-            self.watch(row['id'], origin['canvas'], origin.get('card'), origin.get('version'), batch=batch, ended=ended)
+            try:
+                self.recover_job(row, horizon)
+            except Exception:
+                logging.getLogger(__name__).warning('[FreeVideo] An earlier job of a canvas could not be followed', exc_info=True)
+
+    def recover_job(self, row, horizon):
+        def named(value, *keys):    # names are text: another kind would stop the one task that follows every canvas (tick)
+            return isinstance(value, dict) and all(isinstance(value.get(key), str) and value[key] for key in keys)
+        metadata = (row.get('spec') or {}).get('metadata') or {}
+        origin = metadata.get('canvas')
+        rewrite = metadata.get('canvas_enhance')
+        if named(rewrite, 'canvas', 'card'):
+            finished = row.get('finished_at')
+            if row.get('status') not in ENHANCE_ENDED or (isinstance(finished, (int, float)) and finished >= horizon):
+                self.watch_enhance(row['id'], rewrite['canvas'], rewrite['card'], rewrite.get('sig'), rewrite.get('force'), rewrite.get('marks'), rewrite.get('turn'))
+            return
+        if not named(origin, 'canvas') or not isinstance(origin.get('card'), (str, type(None))):
+            return
+        ended = row.get('status') in ('succeeded', 'failed', 'cancelled', 'interrupted')
+        if ended and not isinstance(row.get('finished_at'), (int, float)) or ended and row['finished_at'] < horizon:
+            return
+        repeat = origin.get('repeat') if isinstance(origin.get('repeat'), dict) else {}
+        batch = repeat.get('versions') if isinstance(repeat.get('versions'), list) else None
+        self.watch(row['id'], origin['canvas'], origin.get('card'), origin.get('version'), batch=batch, ended=ended)
 
     def tick(self, only=None):
         """Send each watched job's view when it changed; a finished job's version becomes its saved work."""
@@ -2971,7 +3041,6 @@ def register(server=None):
     """Give the canvas routes their object views and add plan, run and cancel; call after canvas_routes.register.
     Does nothing when the canvas routes are off."""
     import asyncio
-    import logging
     if server is None:
         from . import host
         server = host.server()  # ComfyUI's server, or FreeVideo's own page service
@@ -3248,8 +3317,16 @@ def register(server=None):
             raise CanvasError('not_found', 'No such job.') from None
 
     async def follow():
-        await asyncio.to_thread(runner.recover)
+        recovered = None    # the Jobs.takeovers the earlier jobs were last looked for at
         while True:
+            # Read before the look: a job store taken over during it is looked through again.
+            takeovers = getattr(runner.jobs, 'takeovers', 0) if runner.jobs is not None else None
+            if recovered != takeovers:
+                try:
+                    await asyncio.to_thread(runner.recover)
+                    recovered = takeovers
+                except Exception:   # tried again before the next look; what was started since is followed meanwhile
+                    log.warning('[FreeVideo] The earlier jobs of the canvases could not be read', exc_info=True)
             await asyncio.sleep(TICK_SECONDS)
             try:
                 await asyncio.to_thread(runner.tick)

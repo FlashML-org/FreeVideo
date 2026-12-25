@@ -4,7 +4,9 @@ is work:<id>).
 
 - GET  /works/<day>/<hex>        {recipe, settings, check: {same, differences}} or 404 {error: {code: 'no_recipe',
                                  state?}}; settings are a shot card's settings for "reuse settings" (None for a
-                                 second pass)
+                                 second pass). ?stored=1: {recipe, settings} as kept with the work, read and nothing
+                                 else (no check, which reads whole model files; no older work converted); 404 too
+                                 where none is kept
 - POST /works/<day>/<hex>/redo   {key?} -> {job}: the recipe's request sent again through the queue with the result
                                  cache bypassed, so a new video is made. For the library and the Agent: a canvas card's
                                  new version comes only from the canvas's own run, which records it on the card.
@@ -108,6 +110,9 @@ def register(server=None, *, output_root=None, input_root=None, home=None, lora_
         outputs, inputs, installation, loras = folders()
 
         def load():
+            if request.query.get('stored') == '1':
+                document = recipe.read(outputs, work)
+                return document and dict(recipe=document, settings=recipe.card_settings(document)), None
             document = recipe.for_work(outputs, work, input_root=inputs)
             if document is None:
                 return None, recipe.converted(outputs, work, input_root=inputs)[1]

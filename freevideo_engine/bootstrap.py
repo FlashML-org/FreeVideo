@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import csv
+from collections import deque
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -35,7 +36,7 @@ from .terminal_ui import TerminalUI, LogProgress
 from .locking import runtime_lock, LOCK_ENV
 from .installed_entry import INSTALLED_ONLY
 from .environments import (ENVIRONMENTS, environment_spec, windows_arm64, environment_native_arm64, environment_names, select_layout, role_pythons, constraints_file, setup_supported, uv_folder, conda_lock, conda_triple,
-                           bootstrap_versions, uv_file_arguments, uv_build_environment)
+                           bootstrap_versions, uv_file_arguments, folder_stops_uv, uv_build_environment)
 from . import disk_space
 from . import network
 from .comfy_environment import with_private_compiler
@@ -99,6 +100,23 @@ WINDOWS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
 # failure_details reads the size back from this sentence; 8 GB is the published minimum (README).
 GPU_MEMORY_TOO_SMALL = 'This graphics card has %d GB of graphics memory, which is not enough for FreeVideo; it needs at least 8 GB.'
 MACOS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
+# Another program can take the free memory for a moment. Setup stops when this many of the last samples, one a second,
+# found the computer out of memory; until then the running steps go on and no new step starts.
+SETUP_LOW_MEMORY_SAMPLES = 30
+SETUP_LOW_MEMORY_WINDOW = 60
+# What a normal setup uses at its peak: the 0.93 GiB measured on Windows that WINDOWS_SETUP_MIN_PROCESS_BUDGET above is
+# based on, rounded up. A computer with little free memory can have a planned budget below it, even 0.
+SETUP_NORMAL_USE = 1 * GiB
+
+
+def setup_memory_waits(pressure):
+    """Whether low free memory may come back by itself: not when setup took it (it uses more than was planned, before
+    the budget was raised, and more than a normal setup needs), nor when less than half of the stop line is left."""
+    used, half = pressure['working_bytes'], pressure['emergency_floor_bytes'] // 2
+    commit = pressure['commit_available_bytes']
+    return ('process_budget' not in pressure['reasons']
+            and (used is None or used <= max(pressure['planned_budget_bytes'], SETUP_NORMAL_USE))
+            and pressure['available_bytes'] >= half and (commit is None or commit >= half))
 
 
 def setup_memory_pressure(row, budget, system):
@@ -336,6 +354,16 @@ def environment_in_place(row, python_version):
 ENVIRONMENT_MARGIN_GIB = 5
 
 
+def uv_folder_problem(root, layout, system):
+    """Whether uv would end at the first package list of this installation because of its folder's name."""
+    if system == 'Windows':
+        from . import runtime_alias
+        if runtime_alias.needs_view(root, spelling_only=True) or runtime_alias.online_loaded_too_long(root):
+            return False        # uv sees the short folder
+    return any(folder_stops_uv(python, [constraints_file(name, system)]) for name, python in
+               ((name, venv_python(Path(root) / 'envs' / name, system)) for name in environment_names(layout)))
+
+
 def environment_allowance_gib(dependencies, *, mac, layout, python_version, linux=False):
     """Disk for the Python environments, by what setup will actually install."""
     ready = all(r['exists'] and not r['missing'] and not r['mismatched'] for r in dependencies.values())
@@ -484,6 +512,8 @@ ENVIRONMENT_BUSY_WAITS = (3, 10, 30)
 # Creating the environment waits longer: security software that scans the freshly
 # unpacked Python can hold its file for minutes on a slow disk.
 ENVIRONMENT_VENV_WAITS = (3, 10, 30, 60, 60)
+# Times an environment that cannot be deleted is moved out of the way before that counts as a held file.
+ENVIRONMENT_MOVES = 2
 # What Windows' Python launcher answers when the interpreter an environment points to is gone.
 WINDOWS_NO_PYTHON_EXIT = 103
 ORPHANED_PYTHON_TEXT = 'No Python at'
@@ -550,7 +580,8 @@ def pinned_compiler_identity(spec=None):
 
 
 def existing_parent(path):
-    while not path.exists():
+    """The nearest folder that exists; the root itself, there or not, when its whole drive is gone."""
+    while not path.exists() and path != path.parent:
         path = path.parent
     return path
 
@@ -592,6 +623,28 @@ def installation_model_files(prepared, reuse_cache, sampling_caches, model_dir=N
     if prepared or (reuse_cache and usable_with(reuse_cache)):
         files += install_files(bool(sampling_caches))
     return files
+
+
+def first_download_bytes(root):
+    """What a new installation's video model is still to download, for a page to say before anything was checked: the files of the
+    int8 model a new installation takes, less those already at their place with their size. The check itself may find more to
+    use (a cache of another program) or, on a card that takes FP8, plan another model: this is "about"."""
+    from . import prepared_model
+    from .long_paths import io_path
+    root = Path(root)
+    # Where the check looks too: a place for the models chosen as this was installed is in its record.
+    saved = read_state(root / 'machine.json')
+    model_dir = Path(saved.get('model_root') or root / 'models' / 'vdn').expanduser()
+    encoder_dir = Path(saved.get('encoder_model_root') or root / 'models' / 'encoder').expanduser()
+    prepared = prepared_model.select(capability=(0, 0), root=root, scale_granularity='int8_convrot')
+    left = 0
+    for row in installation_model_files(prepared, None, True, model_dir):
+        try:
+            there = io_path(Path(model_target(row, model_dir, encoder_dir, prepared['directory']))).stat().st_size == row['bytes']
+        except OSError:
+            there = False
+        left += 0 if there else row['bytes']
+    return left
 
 
 def resolve_prepared_format(requested, saved, hardware):
@@ -858,8 +911,14 @@ def plan(args, *, local_progress=None, stage=None):
                                else 'fp8')
         if prepared_format == 'int8_convrot':
             cache_format['scale_granularity'] = 'int8_convrot'
+    if uv_folder_problem(root, layout, system):
+        errors.append('The path of the installation folder has a character such as \u2160 or \u2460. Setup cannot use it '
+                      'while the FreeVideo source is in a folder with a space in its path. Choose another installation folder.')
     model_dir = Path(args.models or saved.get('model_root') or root / 'models' / 'vdn').expanduser().resolve()
     encoder_dir = Path(args.encoder_models or saved.get('encoder_model_root') or prior.get('encoder_dir') or root / 'models' / 'encoder').expanduser().resolve()
+    for folder in (root, model_dir, encoder_dir):
+        if not existing_parent(folder).exists():   # a Windows drive that is gone: nothing below can be measured
+            raise ValueError(disk_space.NOT_CONNECTED % folder)
     reuse_cache = args.cache.expanduser().resolve() if args.cache else None
     own_model = False
     if reuse_cache is None and not getattr(args, 'rebuild_cache', False):
@@ -1412,7 +1471,8 @@ def confirmed(args, value, ask=input, ui=None):
 def download(url, path, sha, progress=None, *, networking=None, env=None):
     networking = networking or {}
     family = 'github' if url.startswith(network.SOURCES['github']['official'] + '/') else 'cuda'
-    return network.download(network.urls(networking, family, url, env), path, sha, progress, network=networking, env=env, category=family)
+    return network.download(network.urls(networking, family, url, env), path, sha, progress, network=networking, env=env, category=family,
+                            replace_wrong=True)
 
 
 def unpack(archive, destination):
@@ -1705,6 +1765,7 @@ class Installer:
             self.state['damaged_before'] = self.damaged_before
         self.state_lock = threading.Lock()
         self.cancel = threading.Event()
+        self.memory_low = threading.Event()
         self.versions = bootstrap_versions(json.loads((PACKAGE / 'bootstrap_versions.json').read_text(encoding='utf-8')), self.system)
         self.spec = json.loads((PACKAGE / 'dependencies.json').read_text(encoding='utf-8'))
         self.ui = ui or TerminalUI('Setup', plain=True)
@@ -1742,6 +1803,7 @@ class Installer:
         memory = ProcessMemory()
         def sample():
             unreadable = failures = recoveries = 0
+            low, told = deque(maxlen=SETUP_LOW_MEMORY_WINDOW), False
             try:
                 with (self.run_dir / 'ram.jsonl').open('w', buffering=1, encoding='utf-8') as stream:
                     while not self.monitor_stop.is_set():
@@ -1811,13 +1873,28 @@ class Installer:
                         # sampled. Allow two resamples, while checking the live
                         # exhaustion floor on every attempt. The larger planning
                         # reserve is not a reason to kill a bounded download.
-                        if pressure['reasons']:
+                        first = not any(low)
+                        low.append(bool(pressure['reasons']))
+                        if pressure['reasons'] and setup_memory_waits(pressure) and sum(low) < SETUP_LOW_MEMORY_SAMPLES:
+                            if not self.memory_low.is_set():
+                                self.memory_low.set()
+                                self.memory_notice(True)
+                            if first:       # memory that comes and goes is told once
+                                told = True
+                                self.ui.write('Free memory is low. Setup is waiting for memory to become available.\n')
+                        elif pressure['reasons']:
                             self.state['installation_guard'] = pressure
                             self.state['resource_guard'] = setup_memory_failure(pressure)
                             if pressure.get('preflight_memory'):
                                 self.state['preflight_memory'] = pressure['preflight_memory']
                             self.cancel.set()
                             break
+                        elif self.memory_low.is_set():
+                            self.memory_low.clear()
+                            self.memory_notice(False)
+                            if told:
+                                told = False
+                                self.ui.write('Memory is available again. Setup continues.\n')
                         if available < pressure['planning_reserve_bytes']:
                             self.state['memory_headroom_warning'] = pressure
                         self.monitor_stop.wait(1)
@@ -1825,6 +1902,9 @@ class Installer:
                 self.state['resource_guard'] = 'Installation RAM monitoring failed: ' + repr(error)
                 self.cancel.set()
             finally:
+                if self.memory_low.is_set():
+                    self.memory_low.clear()   # a step waiting for memory goes on, or finds setup cancelled
+                    self.memory_notice(False)
                 self.state['memory'] = memory.result()
                 self.state['memory'].update(monitor_unreadable_samples=failures,
                     monitor_recoveries=recoveries, monitor_consecutive_unreadable=unreadable)
@@ -1832,6 +1912,14 @@ class Installer:
                     self.state['memory']['process_tree_guard_complete'] = False
         self.monitor_thread = threading.Thread(target=sample, name='setup-memory', daemon=True)
         self.monitor_thread.start()
+
+    def say_set_aside(self, folder, row):
+        """Name in the setup log a file that was in the download folder already and is not the expected one."""
+        if row.get('reason') != 'set-aside':
+            return False
+        self.ui.write('%s is not the expected file. It is kept as %s, and FreeVideo downloads the right one.\n' %
+                      (Path(folder) / row['file'], row['copy']))
+        return True
 
     def fetch(self, url, path, sha, *, size=None, candidates=None, category=None,
               low_speed_limit=1024, max_seconds=None, cycles=2, patient=False, skip_unresolved=False):
@@ -1857,6 +1945,8 @@ class Installer:
                     ' · ' + rate_text + source_detail())
         try:
             def feedback(row):
+                if self.say_set_aside(path.parent, row):
+                    return
                 transfer.update(row)
                 self.ui.update(key, activity='resume' if row['action'] in ('retry', 'route-retry') else '', name=path.name,
                                detail=path.name + source_detail() + ' · ' + row['action'] +
@@ -1868,7 +1958,7 @@ class Installer:
                 network.download(candidates, path, sha, progress, network=networking, env=self.env,
                                  size=size, category=category or 'download',
                                  low_speed_limit=low_speed_limit, max_seconds=max_seconds, cycles=cycles,
-                                 patient=patient, skip_unresolved=skip_unresolved)
+                                 patient=patient, skip_unresolved=skip_unresolved, replace_wrong=True)
         except BaseException:
             self.ui.end(key, success=False)
             raise
@@ -1903,12 +1993,16 @@ class Installer:
     def command(self, label, args, env=None, cwd=None):
         from .ram import ProcessMemory
         from .package_progress import PackageOutput
+        memory_low = getattr(self, 'memory_low', None)   # the offline importer has no memory monitor
+        while memory_low is not None and memory_low.is_set() and not self.cancel.wait(.5):
+            pass
         if self.cancel.is_set():
             raise RuntimeError(self.state.get('resource_guard', 'Installation cancelled.'))
         from .triton_compat import temporary_environment
         env = temporary_environment(self.root, env or self.env)
         env = dict(env, FREEVIDEO_INSTALL_PROGRESS='1')
         env = with_private_compiler(self.root, env)
+        named = [str(item) for item in args]        # with whole paths, for what an error says
         args, cwd = uv_file_arguments(args, cwd)
         if args and str(args[0]) == self.env.get('FREEVIDEO_UV'):
             self.ensure_uv()
@@ -1917,6 +2011,8 @@ class Installer:
             index = len(self.state['steps'])
             log = self.run_dir / ('%02d-%s.log' % (index, label))
             row = {'label': label, 'command': args, 'log': str(log), 'status': 'running'}
+            if args != named:
+                row['folder'] = str(cwd)        # what the relative names in the command start from
             self.state['steps'].append(row)
             save(self.run_dir / 'status.json', self.state)
         key = str(index) + '-' + label
@@ -2005,7 +2101,7 @@ class Installer:
         if child.returncode:
             from .failure_details import setup_command_failure, environment_python_removed
             report = args[args.index('--out') + 1] if '--out' in args[:-1] else None
-            raise RuntimeError(environment_python_removed(args, getattr(self, 'pythons', {}).values())
+            raise RuntimeError(environment_python_removed(named, getattr(self, 'pythons', {}).values())
                                + setup_command_failure(label, log, child.returncode, report=report))
         return log
 
@@ -2036,15 +2132,20 @@ class Installer:
                 orphaned = orphaned or foreign
                 if executable.exists() and environment_seeded(folder) and not orphaned:
                     return None
-                from .failure_details import environment_python_removed, file_in_use
-                for attempt, wait in enumerate((*ENVIRONMENT_VENV_WAITS, None)):
+                from .environment_aside import not_cleared, set_aside
+                from .failure_details import ENVIRONMENT_HELD, environment_python_removed, file_in_use
+                from .file_holders import held_by
+                from .long_paths import plain
+                waits, attempt, moved, emptied = [*ENVIRONMENT_VENV_WAITS, None], 0, 0, False
+                while True:
                     command = [uv, 'venv', '--seed', '--python', self.python_request()]
                     # The Python file came back (restored from quarantine) without
                     # the seed packages: keep it and add them. Without the file, the
                     # folder is a leftover that uv replaces.
                     # The file is there but the interpreter behind it is gone: the folder is a leftover too.
                     # After a failed attempt the file may be a half-written copy: the folder is a leftover as well.
-                    if executable.exists() and not orphaned and not attempt:
+                    # An empty folder that could not go itself is filled as it is.
+                    if emptied or executable.exists() and not orphaned and not attempt:
                         command.append('--allow-existing')
                     elif folder.exists():
                         command.append('--clear')
@@ -2059,9 +2160,27 @@ class Installer:
                         # Another program (usually security software scanning the
                         # Python file just unpacked) held it open while uv copied it.
                         busy = file_in_use(error) and not self.cancel.is_set()
-                        held = self.python_holders(executable) if busy else ''
-                        if wait is not None and busy:
-                            self.ui.write('A file is in use by another program; trying again in %d s.\n' % wait)
+                        attempt, emptied, stays = attempt + 1, False, None
+                        if self.system == 'Windows' and '--clear' in command and not self.cancel.is_set() and not_cleared(error):
+                            # The folder was given up already and a program in it still runs: what is there is moved out of the
+                            # way instead. One that was to be kept (--allow-existing) is left as it is.
+                            try:
+                                set_aside(folder)
+                                emptied = folder.exists()
+                            except OSError as denied:
+                                busy, stays = True, denied
+                            else:
+                                if moved < ENVIRONMENT_MOVES:
+                                    moved += 1
+                                    self.ui.write('The earlier environment could not be deleted; it was moved out of the way.\n')
+                                    continue
+                        held = '' if not busy else held_by([plain(stays.filename)]) if stays else self.python_holders(executable)
+                        # Refused, and nobody has it open: a scanner may still look at it, else waiting changes nothing.
+                        refused = stays is not None and not held and getattr(stays, 'winerror', None) != 32
+                        wait = waits.pop(0) if busy and not (refused and len(waits) <= len(ENVIRONMENT_VENV_WAITS) - 1) else None
+                        if wait is not None:
+                            self.ui.write(('Windows did not let setup replace a file of the earlier environment; trying again in %d s.\n'
+                                           if refused else 'A file is in use by another program; trying again in %d s.\n') % wait)
                             if held:
                                 self.ui.write(held + '\n')
                             if not self.cancel.wait(wait):
@@ -2069,7 +2188,11 @@ class Installer:
                             raise
                         if held:
                             # Still held after every wait: the error names who holds it.
-                            raise RuntimeError(str(error) + '\n' + held) from error
+                            raise RuntimeError((ENVIRONMENT_HELD + '\n' if stays else '') + str(error) + '\n' + held) from error
+                        if stays:
+                            if getattr(stays, 'winerror', None) == 32:
+                                raise RuntimeError(ENVIRONMENT_HELD + '\n' + str(error)) from error       # open, though not known by whom
+                            raise       # nobody has it open: this account may not change it
                         # uv failed while the new interpreter was disappearing.
                         removed = '' if executable.exists() else environment_python_removed([executable], [executable])
                         if not removed:
@@ -2261,6 +2384,12 @@ class Installer:
         return network.clone(self.root / 'vendor' / name, url, commit, sparse=sparse, run=self.command,
                              network=self.network, env=self.env)
 
+    def memory_notice(self, waiting):
+        """The line in the launcher's progress area while setup waits for memory; the key is of the notices that
+        setup_progress keeps above the running steps."""
+        self.ui.event('progress', key='download-patient-memory', label='',
+                      **(dict(detail='Waiting for free memory') if waiting else dict(detail='', state='complete')))
+
     @contextmanager
     def download_notice(self, key):
         """Keep the patient-round notice visible across command heartbeats."""
@@ -2451,14 +2580,24 @@ class Installer:
                     raise
 
     def install_sage_optional(self, uv, python):
-        """Sage2 is an optional speed-up: where FreeVideo's own compiler builds it, a failure leaves it out."""
+        """Sage2 is an optional speed-up: a failure to download, build or install it leaves it out. A setup that was
+        cancelled or stopped for memory still ends here."""
         try:
             return self.install_sage(uv, python)
         except Exception as error:
-            if (self.system == 'Windows' or self.cancel.is_set()
-                    or shutil.which('g++', path=self.env['PATH'])):
+            if self.cancel.is_set():
                 raise
-            self.ui.write('Sage2 could not be built (%s); continuing without it.\n' % type(error).__name__)
+            text = str(error)
+            step = re.search(r'^Failed step: ([\w.-]+) \(', text, re.M)
+            log = re.search(r'^Retained step log: (.+)$', text, re.M)
+            missing = dict(installed=False, step=step[1] if step else None, log=log[1] if log else None,
+                           error=type(error).__name__)
+            with self.state_lock:
+                self.state['sage'] = missing
+            self.ui.write('SageAttention could not be installed. Setup continues without this optional speed-up%s.\n' %
+                          ('; FreeVideo tries again at the next start' if self.system == 'Windows' else '')
+                          + ('The step that failed: %s. Its log: %s\n' % (missing['step'], missing['log']) if step and log else
+                             'The reason: %s: %s\n' % (missing['error'], text[:1000])))
             return None
 
     def install_sage(self, uv, python):
@@ -2717,12 +2856,13 @@ class Installer:
                     self.ui.update(key, done=before + current, total=total, rate=speed, unit='bytes', scope=label.lower(),
                                    activity='download', name=label,
                                    detail='%.1f MiB / %.1f MiB' % ((before + current) / 2**20, total / 2**20))
-                def feedback(event):
-                    if event['action'] in ('retry', 'route-retry'):
+                def feedback(event, folder=path.parent):
+                    if not self.say_set_aside(folder, event) and event['action'] in ('retry', 'route-retry'):
                         self.ui.update(key, activity='resume', name=label)
                 network.download(candidates, path, row['sha256'], progress,
                                  network=dict(self.network, quiet=True, event_callback=feedback),
-                                 env=self.env, size=row['bytes'], category='github' if path == micromamba else 'download')
+                                 env=self.env, size=row['bytes'], category='github' if path == micromamba else 'download',
+                                 replace_wrong=True)
                 done += row['bytes']
         except BaseException:
             self.ui.end(key, success=False)
@@ -2807,6 +2947,8 @@ class Installer:
             'vram_gib': self.plan.get('vram_gib'), 'ram_gib': self.plan.get('ram_gib'),
             'model_revision': self.spec['models']['vdn_revision'],
             'prepared_format': self.plan.get('prepared_format', 'fp8'),
+            # Only when the optional SageAttention was left out: which step failed, and its log.
+            **({'sage': self.state['sage']} if self.state.get('sage') else {}),
             'setup_run': str(self.run_dir), 'ready': True, **installed_beside(self.root)}
 
     def device_configuration(self):
@@ -2908,8 +3050,9 @@ class Installer:
             self.command('prepare', [python, '-m', 'freevideo_engine.provision', '--plan', self.run_dir / 'plan.json',
                                     '--prepare', '--out', prepared])
         self.ui.phase('Verify installation on your GPU', total - 2, total)
+        from .dependency_check import command as dependency_check
         for name, executable in pythons.items():
-            self.command(name + '-dependency-check', [uv, 'pip', 'check', '--python', executable])
+            self.command(name + '-dependency-check', dependency_check(uv, executable))
             self.command(name + '-freeze', [uv, 'pip', 'freeze', '--python', executable])
         kernel_report = self.run_dir / 'kernel-capabilities.json'
         self.check_kernels(python, kernel_report)

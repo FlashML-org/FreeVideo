@@ -24,6 +24,20 @@ def executor_device(environ=None):
     return (os.environ if environ is None else environ).get(EXECUTOR_DEVICE, '')
 
 
+# In the control process of several cards: the card (gpu_pool.Device) its own work (pictures, the prompt model, music) uses
+# while the person has left the installation's to other programs; None for the installation's. Set by tasks/engine_pool.
+STAND_IN = None
+
+
+def stand_in(environ=None):
+    return STAND_IN if STAND_IN is not None and control_process(environ) else None
+
+
+def show_only(env, device):
+    env.update(CUDA_VISIBLE_DEVICES=device.uuid, CUDA_DEVICE_ORDER='PCI_BUS_ID')
+    return env
+
+
 def control_process(environ=None):
     env = os.environ if environ is None else environ
     return not executor_device(env) and env.get(POOL_CONTROL) == '1'
@@ -113,9 +127,12 @@ def isolated_environment(root, source, environ=None):
         # Another program's compiler and torch settings are its own: FreeVideo sets what it needs itself.
         from .triton_compat import without_foreign_settings
         env = without_foreign_settings(env)
+    other = stand_in(environ)
     # A CUDA_VISIBLE_DEVICES that hides every card would only stop FreeVideo; one that chooses cards stays.
     from .cuda_visible import repair
     repair(env)
+    if other is not None:
+        show_only(env, other)
     env.update(FREEVIDEO_HOME=str(root), FREEVIDEO_PROXY_MODE=proxy_mode, PYTHONPATH=str(source), PYTHONNOUSERSITE='1',
                PYTHONUTF8='1', PYTHONIOENCODING='utf-8', NO_COLOR='1', FREEVIDEO_UI_EVENTS='1')
     with_private_compiler(root, env)

@@ -170,11 +170,15 @@ def _after(data, skip):
     return data[:, dropped:], skip - dropped
 
 
-def _audio(path, destination, seconds, start=0.):
+def _audio(path, destination, seconds, start=0., *, beside_picture=False):
     """`seconds` of the clip from `start` at 32 kHz stereo; the official pipeline truncates reference audio.
 
     A mono clip has its channel repeated, as the official pipeline upmixes it;
     a stereo resampler would place it in both channels at -3 dB.
+
+    `beside_picture`: a video's own sound, counted from the video's first picture
+    as `start` is, so sound that begins later or earlier than the picture keeps
+    its place; a track that holds no sound is then a silent video, not an error.
 
     Returns the saved path (None without an audio stream, or none from `start`
     on), whether the clip ran more than 50 ms longer, and its length from the
@@ -186,6 +190,16 @@ def _audio(path, destination, seconds, start=0.):
     limit, count = int(seconds * 32000), 0
     # Counted in resampled samples from the first one, so the chosen stretch is sample exact.
     skip = int(round(start * 32000))
+    by = 0.
+    if beside_picture:
+        from .footage import sound_late  # Needs numpy, which an installation that is only checking the computer has not got yet.
+        by = sound_late(path)
+    if by:
+        skip = int(round((start - by) * 32000))
+    silence, skip = max(0, -skip), max(0, skip)  # Before the sound begins.
+    if silence >= limit:
+        return None, False, None
+    count = silence
     with av.open(str(path)) as container:
         if not container.streams.audio:
             return None, False, None
@@ -208,9 +222,11 @@ def _audio(path, destination, seconds, start=0.):
                     count += data.shape[1]
                     chunks.append(data)
     if not chunks:
-        if start:
-            return None, False, length  # A video whose sound ends before the chosen stretch.
+        if start or beside_picture:
+            return None, False, length  # A video whose sound ends before the chosen stretch, or holds none.
         raise ValueError('Reference audio is empty')
+    if silence:
+        chunks.insert(0, np.zeros((chunks[0].shape[0], silence), chunks[0].dtype))
     data = np.concatenate(chunks, axis=1)[:, :limit]
     if data.shape[0] == 1:
         data = np.repeat(data, 2, axis=0)
@@ -373,7 +389,8 @@ def prepare(media, canvas, directory):
                 used = count / 24.
                 # The clip's own sound is a reference too, unless the request turned it off.
                 soundtrack, longer_audio, _ = (None, False, None) if row.get('sound') is False or row.get('guide') else \
-                    _audio(path, directory / ('reference-%02d-audio.npy' % index), limit / 24., begin)
+                    _audio(path, directory / ('reference-%02d-audio.npy' % index), limit / 24., begin,
+                           beside_picture=True)
                 longer = longer or longer_audio
                 if soundtrack:
                     ref['audio'] = soundtrack

@@ -1,6 +1,7 @@
 // The launcher starts from the bundled graph. Keep creation choices by name,
 // alongside the existing schema-1 prompt draft; ordinary reloads keep their graph.
 import {cardWords} from './cast_mention.js';
+import {MAX_LISTED} from './model_limits.js';
 const FILE = '/userdata/' + encodeURIComponent('freevideo/prompt-draft.json');
 const WIDGETS = ['text', 'width', 'height', 'seconds', 'seed', 'control_after_generate', 'two_pass',
     'base_steps', 'refine_steps', 'force_regenerate', 'preview', 'refine_from', 'continue_from', 'frames', 'first_frame_reference',
@@ -43,7 +44,7 @@ function cleanAssets(value, whole = false) {
     if (typeof rows === 'string') { try { rows = JSON.parse(rows || '[]'); } catch { return null; } }
     if (!Array.isArray(rows)) return null;
     return rows.filter(row => row && typeof row === 'object' && !Array.isArray(row) && typeof row.file === 'string' && row.file
-        && !row.slot).slice(0, LIST_MAX).map(row => ({...Object.fromEntries(ASSET_KEYS.filter(key => row[key] !== undefined).map(key => [key, clone(row[key])])),
+        && !row.slot).slice(0, MAX_LISTED).map(row => ({...Object.fromEntries(ASSET_KEYS.filter(key => row[key] !== undefined).map(key => [key, clone(row[key])])),
         ...(typeof row.cast?.id === 'string' && row.cast.id ? {cast: whole ? clone(row.cast) : {id: row.cast.id,
             ...(row.cast.setting === true ? {setting: true} : {}), ...(row.cast.prop === true ? {prop: true} : {})}} : {})}));
 }

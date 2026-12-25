@@ -55,11 +55,16 @@ ENCODER_DTYPES = ('uint8', 'int8', 'int16', 'int32', 'int64', 'float16', 'bfloat
 TENSOR_VARIABLES = ('input', 'output', 'x', 'q', 'scale', 'indices', 'qdata', 'weight', 'mat1', 'mat2')
 
 
+# PyTorch without main memory is a plain RuntimeError; the first words are Windows', where it means the paging file is spent.
+CPU_ALLOCATOR = re.compile(r"DefaultCPUAllocator: (?:not enough|can't allocate) memory", re.I)
+
+
 def commit_exhausted(error):
     """Windows error 1455 anywhere in the chain: the system commit limit is spent.
 
     Rust-backed file readers raise a plain OSError carrying only the localized
-    system message plus "(os error 1455)", so the numeric attributes are unset.
+    system message plus "(os error 1455)", so the numeric attributes are unset;
+    a library that could not load is an ImportError with the message alone.
     A different numeric code wins over the text, which may be a file name.
     """
     seen = set()
@@ -68,7 +73,7 @@ def commit_exhausted(error):
         code = getattr(error, 'winerror', None)
         if code == 1455:
             return True
-        if code is None and re.search(r'(?:os error|winerror)\s*1455\b', str(error), re.I):
+        if code is None and re.search(r'(?:os error|winerror)\s*1455\b|paging file is too small|页面文件太小|DefaultCPUAllocator: not enough memory', str(error), re.I):
             return True
         error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
     return False
@@ -86,7 +91,7 @@ def error_details(error):
         result.update(category='cuda_out_of_memory', error_code=2)
     elif 'CUDA out of memory' in message:
         result['category'] = 'torch_allocator_out_of_memory'
-    elif isinstance(error, MemoryError) or commit_exhausted(error):
+    elif isinstance(error, MemoryError) or commit_exhausted(error) or CPU_ALLOCATOR.search(message):
         result['category'] = 'host_memory_allocation'
     elif 'CUDA error:' in message:
         result['category'] = 'cuda_error'
@@ -141,7 +146,7 @@ def encoder_runtime(value):
 
 PREWARM_FAILURE_KINDS = ('cuda_error', 'worker_stop_unconfirmed', 'cancelled', 'timeout', 'gpu_oom',
                          'ram_pressure', 'unknown_worker_exit', 'code_error', 'install_unreadable', 'kernel_failed',
-                         'local_build_refused')
+                         'local_build_refused', 'not_finite')
 
 
 # The Quality level a request ran at; custom is any other step plan.
@@ -862,8 +867,11 @@ def failure(value):
         result['memory_at_start'] = clean_sample(value['memory_at_start'])
     if value.get('kind') in ('gpu_oom', 'ram_pressure', 'cuda_error', 'timeout', 'cancelled',
                             'code_error', 'unknown_worker_exit', 'worker_stop_unconfirmed', 'install_unreadable',
-                            'kernel_failed', 'local_build_refused'):
+                            'kernel_failed', 'local_build_refused', 'not_finite'):
         result['kind'] = value['kind']
+    from .finite_steps import clean
+    if clean(value.get('not_finite')):
+        result['not_finite'] = clean(value['not_finite'])
     for key in ('exception', 'controller_exception'):
         result[key] = [trace(row) for row in sequence(value.get(key))[:4]]
     return result

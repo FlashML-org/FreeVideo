@@ -3,12 +3,13 @@
 // label of a row left out becomes the removed-media word, as the prompt box writes it when a card is removed.
 import {labelsOf} from './batch_line_media.js';
 import {mediaName} from './media_upload.js';
+import {MAX_LISTED} from './model_limits.js';
 
 const LABEL = /<(?:Picture|Video|Audio) \d+>/g;
 
 // The media part of /freevideo/library/prompt's reply ({rows, missing}), or null when it is missing or malformed.
 export function savedMedia(value) {
-    if (!value || !Array.isArray(value.rows) || value.rows.length > 32 || !value.rows.every(row => row && typeof row.file === 'string')) return null;
+    if (!value || !Array.isArray(value.rows) || value.rows.length > MAX_LISTED || !value.rows.every(row => row && typeof row.file === 'string')) return null;
     const missing = Array.isArray(value.missing) ? value.missing.filter(index => Number.isInteger(index) && index >= 0 && index < value.rows.length) : [];
     return {rows: value.rows, missing: [...new Set(missing)]};
 }

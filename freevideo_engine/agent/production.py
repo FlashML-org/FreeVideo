@@ -659,6 +659,8 @@ def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, n
     _optional_text(reason, '/reason')
     source = draft['screenplay']['shots'][row['index'] - 1]
     changes = dict(changes or {})
+    if drama.recording(source) and changes.get('seconds', source.get('seconds')) != source.get('seconds'):
+        _invalid([dict(path='/changes/seconds', message='While the audio is set to "Use as is", the duration matches it.')])
     opening = changes.pop('continue', None) is False or bool(row.get('opens_from'))
     if opening and 'seconds' not in changes and 'seconds' not in source:
         # Keep the length the shot had: a continuing shot's default length is not a new shot's.

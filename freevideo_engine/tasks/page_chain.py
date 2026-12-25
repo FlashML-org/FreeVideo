@@ -13,6 +13,8 @@ import unicodedata
 from copy import deepcopy
 from pathlib import Path
 
+from ..chain_store import ACTIVE
+
 log = logging.getLogger(__name__)
 
 VIEWS = ('edit', 'create')
@@ -92,12 +94,13 @@ def record(server, runner, chain_id, task=None):
             before = (chain.get('redo_of') or {}).get('chain')
             inputs = deepcopy(chain['snapshot']['prompt'][chain['node']]['inputs'])
             frames = sum(block['new_frames'] for block in chain['blocks'])
+            goes_on = chain.get('state', 'queued') in ACTIVE or chain.get('output_state') == 'joining'
         if task is None and before:
             row = next((r for r in jobs.rows() if r.get('page_chain') and r.get('chain_id') == before), None)
             task = {key: row['spec'].get(key) for key in NOWHERE} if row else None
         task = dict(task or NOWHERE)
         task['project'] = _existing_project(jobs, task['project'])
-        return jobs.adopt_chain(chain_id, spec(inputs, frames, task))['id']
+        return jobs.adopt_chain(chain_id, spec(inputs, frames, task), goes_on)['id']
     except Exception:  # noqa: BLE001 - the generation goes on whatever happens here
         log.exception('Could not record the video as a task')
         return None

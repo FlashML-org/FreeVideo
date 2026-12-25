@@ -18,6 +18,8 @@ SESSION_KEY_LENGTH = 33
 APP_NAME_LENGTH = 256
 SERVICE_NAME_LENGTH = 64
 LIMIT = 3
+# RM_APP_TYPE of what a person cannot simply close (a service, Explorer, a critical process), and the words the line gives it.
+NOT_CLOSED_BY_HAND = {3: 'service', 4: 'part of Windows', 1000: 'part of Windows'}
 TIMEOUT = 5.0
 
 
@@ -72,7 +74,7 @@ def _query(paths, library):
             count = ctypes.c_uint32(room)
             status = library.RmGetList(session, ctypes.byref(needed), ctypes.byref(count), found, ctypes.byref(reasons))
             if status == 0:
-                return [(int(found[i].process.pid), str(found[i].name)) for i in range(count.value)]
+                return [(int(found[i].process.pid), str(found[i].name), int(found[i].kind)) for i in range(count.value)]
         return []
     finally:
         library.RmEndSession(session)
@@ -85,7 +87,7 @@ def _program_name(name):
 
 
 def holders(paths, library=None):
-    """[(pid, name)] of the programs using any of the existing files in paths; [] when unknown."""
+    """[(pid, name, kind)] of the programs using any of the existing files in paths, those a person can close first; [] when unknown."""
     if os.name != 'nt' and library is None:
         return []
     try:
@@ -103,18 +105,21 @@ def holders(paths, library=None):
         worker.join(TIMEOUT)
         found = outcome[0] if outcome else []
         seen, unique = set(), []
-        for pid, name in found:
+        for pid, name, kind in found:
             if pid not in seen and pid != os.getpid():
                 seen.add(pid)
-                unique.append((pid, _program_name(name)))
-        return unique[:LIMIT]
+                unique.append((pid, _program_name(name), kind))
+        return sorted(unique, key=lambda row: row[2] in NOT_CLOSED_BY_HAND)[:LIMIT]
     except Exception:
         return []
 
 
 def held_by(paths, library=None):
-    """The line for an error text, or '' when no holder is known."""
+    """The line for an error text, or '' when no holder is known. failure_details.programs_to_close reads it: one that a person
+    cannot close (a security service, Windows itself) says so behind its number."""
     found = holders(paths, library)
     if not found:
         return ''
-    return 'Held by: ' + ', '.join('%s (pid %d)' % (name or 'unknown program', pid) for pid, name in found)
+    return 'Held by: ' + ', '.join(
+        '%s (pid %d%s)' % (name or 'unknown program', pid, ', ' + NOT_CLOSED_BY_HAND[kind] if kind in NOT_CLOSED_BY_HAND else '')
+        for pid, name, kind in found)

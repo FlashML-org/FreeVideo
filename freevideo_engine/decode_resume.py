@@ -145,9 +145,16 @@ def same_identity(left, right):
 
 
 def _portable(value):
-    """The conditioning is named by its content: the same file in another run's folder is the same."""
-    if isinstance(value, dict) and value.get('conditioning_sha256'):
-        return {key: item for key, item in value.items() if key != 'conditioning'}
+    """The conditioning and a continuation's first-frame picture are named by their content: the same file in another
+    folder is the same. Only the comparison leaves the paths out, so identities saved with them still match."""
+    if not isinstance(value, dict):
+        return value
+    if value.get('conditioning_sha256'):
+        value = {key: item for key, item in value.items() if key != 'conditioning'}
+    continuation = value.get('continuation')
+    anchor = continuation.get('anchor') if isinstance(continuation, dict) else None
+    if isinstance(anchor, dict) and anchor.get('sha256'):
+        value = dict(value, continuation=dict(continuation, anchor={key: item for key, item in anchor.items() if key != 'path'}))
     return value
 
 
@@ -371,6 +378,9 @@ def load_first_pass(request, torch):
     previous = json.loads(paths['metrics'].read_text(encoding='utf-8'))
     if not isinstance(prior, dict) or not first_pass_complete(previous):
         raise ValueError('Upscaling requires a finished preview')
+    # The files it was made from are beside it, also after the folder of creations was moved.
+    from .moved_works import here
+    prior = here(prior, prior.get('output'), paths['request'].parent.with_suffix('.mp4'))
     provenance = refine_provenance(request)
     if (not same_identity(provenance, refine_provenance(prior))
             or not same_identity(provenance, previous['refine_provenance'])):

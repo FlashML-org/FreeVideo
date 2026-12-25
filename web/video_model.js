@@ -5,10 +5,10 @@
 export async function videoModelState(fetchApi) {
     try {
         const response = await fetchApi('/freevideo/launcher/models', {cache: 'no-store'});
-        if (!response.ok) return {installed: true, launcher: false};
+        if (!response.ok) return {installed: true, launcher: false, unread: true};
         const value = await response.json();
         return {installed: value?.video !== false, launcher: value?.launcher === true};
-    } catch { return {installed: true, launcher: false}; }
+    } catch { return {installed: true, launcher: false, unread: true}; }
 }
 
 // The line shown after the click: where the user continues.

@@ -2,13 +2,13 @@
 
 [English](Linux.md) · 中文
 
-FreeVideo 支持 x86_64 Linux，需要 NVIDIA 显卡和 580 及以上版本的驱动。桌面环境下，AppImage 的用法与 Windows 启动器相同；在终端或服务器上，运行 `./setup.sh` 即可一次装好，之后用 `freevideo` 命令打开。
+FreeVideo 支持 x86_64 Linux，需要 NVIDIA 显卡和 580 及以上版本的驱动，目前不能使用 AMD 和 Intel 显卡。桌面环境下，AppImage 的用法与 Windows 启动器相同；在终端或服务器上，运行 `./setup.sh` 会一次装好，之后用 `freevideo` 命令打开。
 
 ## 桌面：AppImage
 
 1. [下载 FreeVideo-Linux-x86_64.AppImage](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Linux-x86_64.AppImage)。
 2. 在文件属性中勾选**允许作为程序执行**，或运行 `chmod +x FreeVideo-Linux-x86_64.AppImage`，然后打开它。
-3. 选择新安装的文件夹，点击**安装并启动**。FreeVideo 会在浏览器中打开。
+3. 保持**自动安装**，选择安装的文件夹，点击**安装**。FreeVideo 会在浏览器中打开，模型在首次需要时下载。要使用以前下载过的模型，安装完成后在启动器里点**模型 → 使用已有模型文件夹**，添加它们所在的文件夹。
 
 安装完成后，应用菜单和桌面上会出现 FreeVideo，启动器也会像 Windows 版一样自动更新。AppImage 需要 2022 年以后的发行版（Ubuntu 22.04、Debian 12、Fedora 36、RHEL 9 或更新版本）；更老的系统请使用下面的终端安装方式。如果系统缺少 Git 或 C++ 编译器，FreeVideo 会在安装时自行下载，不需要管理员权限。
 
@@ -28,7 +28,7 @@ git clone https://github.com/FlashML-org/FreeVideo.git && cd FreeVideo
 | `freevideo` | 打开 FreeVideo；服务没有运行时先启动它 |
 | `freevideo status` | 查看是否在运行，以及访问地址 |
 | `freevideo stop` | 停止 FreeVideo 服务；有视频正在生成时需加 `--force` |
-| `freevideo restart` | 重启 FreeVideo 服务 |
+| `freevideo restart` | 重启 FreeVideo 服务；正在生成的视频会停止 |
 
 执行 `git pull` 后，再运行 `freevideo` 会重启服务加载新版本；如果有视频正在生成，则保持运行，并提示稍后重启。服务默认使用 8188 端口，被其他程序占用时自动改用下一个空闲端口；也可以用 `freevideo open --port 8190` 指定端口。
 

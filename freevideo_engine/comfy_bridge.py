@@ -81,13 +81,14 @@ def progress_history_forecast(root, machine, canvas):
     import sqlite3
     from contextlib import closing
     from statistics import median
+    from .compatibility import _read_uri
     path = Path(root) / 'resource-history.sqlite3'
     if not machine.get('gpu_uuid') or not path.is_file():
         return {}
     try:
         # SQLite's transaction context commits/rolls back but does not close.
         # Close this read-only handle immediately, including on query failure.
-        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.1)) as db:
+        with closing(sqlite3.connect(_read_uri(path), uri=True, timeout=.1)) as db:
             rows = db.execute("SELECT identity_json,geometry_json,observation_json FROM attempts "
                               "WHERE state='success' AND observation_json IS NOT NULL "
                               "ORDER BY started DESC LIMIT 64").fetchall()
@@ -1217,13 +1218,24 @@ def installation(source=None, environ=None):
         device = next((item for item in enumerate_devices(env) if item.uuid == device_id), None)
         if device is None:
             raise ValueError('Executor device is unavailable')
-        machine = dict(machine, gpu_uuid=device.uuid, gpu_name=device.name)
-        if isinstance(machine.get('hardware'), dict):
-            hardware = dict(machine['hardware'], gpu_uuid=device.uuid, gpu_name=device.name,
-                            capability=device.capability, vram_total=device.total_bytes)
-            hardware.pop('vram_free', None)
-            machine['hardware'] = hardware
+        machine = on_device(machine, device)
+    else:
+        from .comfy_environment import stand_in
+        other = stand_in(environ)
+        if other is not None and machine.get('gpu_uuid'):
+            machine = on_device(machine, other)
     return root, plain_data(machine)
+
+
+def on_device(machine, device):
+    """The installation as it is on another of the computer's cards (gpu_pool.Device)."""
+    machine = dict(machine, gpu_uuid=device.uuid, gpu_name=device.name)
+    if isinstance(machine.get('hardware'), dict):
+        hardware = dict(machine['hardware'], gpu_uuid=device.uuid, gpu_name=device.name,
+                        capability=device.capability, vram_total=device.total_bytes)
+        hardware.pop('vram_free', None)
+        machine['hardware'] = hardware
+    return machine
 
 
 def validate_request(prompt, width, height, seconds, seed, *, continue_from=None, frames=None,
@@ -1408,9 +1420,10 @@ def progress_message(event):
     if name == 'resource_retry':
         retry = event.get('retry') if isinstance(event.get('retry'), dict) else {}
         slept = 'goes_on' in retry and retry.get('slept') is True
+        again = retry.get('kind') == 'not_finite'
         return {'phase': 'recovery', 'retry': retry, 'label': 'The last try was interrupted. Retrying.'
-                if 'goes_on' in retry and not slept else 'Adjusting memory placement and retrying',
-                **({'route_note': SLEPT[retry['goes_on'] is True]} if slept else {})}
+                if 'goes_on' in retry and not slept and not again else 'Adjusting memory placement and retrying',
+                **({'route_note': SLEPT[retry['goes_on'] is True]} if slept else {'route_note': 'numbers_again'} if again else {})}
     labels = {'encoding_start': 'Encoding prompt', 'encoder_load_start': 'Loading text encoder',
               'encoder_cache_lookup': 'Checking text encoder cache',
               'encoder_cache_hit': 'Reusing text encoder',
@@ -1509,7 +1522,9 @@ def progress_message(event):
 
 
 def preview_request(output_directory, relative):
-    """The saved request of a finished preview in this output folder."""
+    """The saved request of a finished preview in this output folder, its paths as they are now (moved_works);
+    `made_as` is the video's path when it was made."""
+    from .moved_works import here, same_work
     if not isinstance(relative, str) or not relative.strip() or on_network(relative):
         raise ValueError('Choose a preview to upscale')
     output_root = Path(output_directory).resolve()
@@ -1521,12 +1536,12 @@ def preview_request(output_directory, relative):
     path = video.parent / 'comfy-request.json'
     state = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
     if (not isinstance(state, dict) or state.get('preview') is not True or state.get('status') != 'complete'
-            or Path(state.get('output', '')).resolve() != video or not isinstance(state.get('command'), list)
+            or not same_work(state.get('output'), video) or not isinstance(state.get('command'), list)
             or 'generate' not in state['command']):
         raise ValueError('This video is not a finished FreeVideo preview')
     if not video.is_file():
         raise ValueError('The preview video is no longer there; generate it again')
-    return video, state
+    return video, dict(here(state, state['output'], video), output=str(video), made_as=state['output'])
 
 
 def upscale_command(state, output, video, resources):
@@ -1815,11 +1830,58 @@ def model_file_not_found(machine, run):
     return model_manifest.missing_in(cache, '\n'.join(texts))
 
 
-def repair_model_files(machine, *, root, environ, interrupted, send, before_run=False):
+# When a prepared model was last read whole and found right: the Light run after a Fast one that went wrong does not
+# read it again.
+_MODEL_WHOLE, MODEL_WHOLE_SECONDS = {}, 3600.
+
+
+def calculation_not_finite(run):
+    """Whether the worker of `run` gave up because its numbers were not finite, on PyTorch's own kernels too
+    (adaptive.execute_attempts). Read only after a failed run."""
+    from .failure_details import _read
+    try:
+        report = json.loads(_read(run / 'video.request.json', 4 * 2**20) or '{}')
+        last = report['resource_attempts'][-1]
+        return last['failure']['kind'] == 'not_finite'
+    except (ValueError, KeyError, IndexError, TypeError):
+        return False
+
+
+def read_model_files(machine, *, interrupted, send):
+    """The prepared video model read whole, after a run whose calculation went wrong: ('whole', {}), ('damaged',
+    {name: catalog row}), or ('not_checked', {}) for an image-only installation, a folder FreeVideo did not download, or
+    files that could not be looked at. A stop raises as it is."""
+    cache = machine.get('cache')
+    if not cache:
+        return 'not_checked', {}
+    if time.monotonic() - _MODEL_WHOLE.get(str(cache), -math.inf) <= MODEL_WHOLE_SECONDS:
+        return 'whole', {}
+    from . import model_manifest
+    said = [-1]
+
+    def reading(done, total):
+        percent = 100 * done // max(1, total)
+        if percent != said[0]:
+            said[0] = percent
+            send(dict(label='Checking the model files', timing_phase='load', phase='load', stage='model_check',
+                      done=done, total=total, unit='bytes'))
+    try:
+        wrong = model_manifest.damaged(cache, progress=reading, interrupted=interrupted)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        logging.warning('[FreeVideo] Could not read the model files: %s', error)
+        return 'not_checked', {}
+    if wrong is None:
+        return 'not_checked', {}
+    if not wrong:
+        _MODEL_WHOLE[str(cache)] = time.monotonic()
+    return ('damaged' if wrong else 'whole'), wrong
+
+
+def repair_model_files(machine, *, root, environ, interrupted, send, before_run=False, damaged=None):
     """Download again the prepared video model's files that are missing or have another size (model_manifest.repair):
     names and sizes only, so a complete model costs a few stats. Called before a generation (before_run), and after a
     run stopped on a missing file of the model (model_file_not_found), when the caller makes the same request once
-    more. Returns what was done, or None for an image-only installation, a folder FreeVideo did not download, or
+    more. `damaged`: files read_model_files found, to replace as well. Returns what was done, or None for an image-only installation, a folder FreeVideo did not download, or
     nothing to fetch. A download that cannot be made raises the model-files error; a stop raises as it is. The check
     itself never stops a generation: when it cannot look, the request goes on as before."""
     cache = machine.get('cache')
@@ -1828,6 +1890,8 @@ def repair_model_files(machine, *, root, environ, interrupted, send, before_run=
     from . import model_manifest
     try:
         missing = model_manifest.incomplete(cache)
+        if damaged and missing is not None:
+            missing = {**missing, **damaged}
     except (OSError, ValueError, KeyError, TypeError) as error:
         logging.warning('[FreeVideo] Could not check the model files: %s', error)
         return None
@@ -1835,6 +1899,7 @@ def repair_model_files(machine, *, root, environ, interrupted, send, before_run=
         return None
     logging.warning('[FreeVideo] %s; downloading %d missing or incomplete model files again (for example %s).',
                     'Model files are missing before the generation' if before_run
+                    else 'The calculation went wrong' if damaged
                     else 'The run stopped on a missing model file', len(missing), sorted(missing)[0])
 
     def progress(done, total, speed):
@@ -2071,7 +2136,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             return None
     if goes_on and text_only:
         request_identity = identified()
-    run = stopped_run(output_directory, resume_run) if resume_run else None
+    # A Mac's engine takes only a folder of its own: a part that stopped there is made again in a new one.
+    run = stopped_run(output_directory, resume_run) if resume_run and machine.get('device_backend') != 'mps' else None
     if run is not None and (_finished(run / 'video.mp4') or not _same_request(run, prompt, seed, canvas)):
         # A finished work is never written into, nor handed back without the full request check (the saved-result
         # lookup below does that); another request's folder (a new seed, other words or size) is not continued.
@@ -2256,9 +2322,16 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         if upscale:
             # The preview's retained inputs, exactly as its request used them.
             arguments = command[command.index('generate') + 1:]
+            from .moved_works import here
             media_base = Path(upscale[1]['output']).parent
             if '--media' in arguments:
-                extra['media'] = json.loads(Path(argument(arguments, '--media')).read_text(encoding='utf-8'))
+                kept = json.loads(Path(argument(arguments, '--media')).read_text(encoding='utf-8'))
+                extra['media'] = here(kept, upscale[1]['made_as'], upscale[0])
+                if extra['media'] != kept:
+                    # The folder of creations was moved since: the list the engine reads names the files where they are.
+                    save(run / 'media.json', extra['media'])
+                    command[command.index('--media') + 1] = str(run / 'media.json')
+                    state['command'] = command
             if '--conditioning' in arguments:
                 extra['conditioning'] = argument(arguments, '--conditioning')
         elif work:
@@ -2500,7 +2573,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                         pass
                 poll()
                 # Only a failed run is looked at, and only once: the second run's failure is reported as it is.
-                repairable = bool(process.returncode) and attempt == 1 and model_file_not_found(machine, run)
+                went_wrong = bool(process.returncode) and attempt == 1 and calculation_not_finite(run)
+                repairable = went_wrong or bool(process.returncode) and attempt == 1 and model_file_not_found(machine, run)
                 if process.returncode and not repairable:
                     from .comfy_launcher_api import repair_hint, request_repair
                     from .failure_details import generation_failure, runtime_explanation
@@ -2515,8 +2589,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             if not process.returncode:
                 break
             # Outside the device lease: a download does not hold the GPU from other work.
+            wrong = {}
+            if went_wrong:
+                state['model_files_checked'], wrong = read_model_files(machine, interrupted=interrupted, send=send_progress)
+                save(run / 'comfy-request.json', state)
             repaired = repair_model_files(machine, root=root, environ=environment, interrupted=interrupted,
-                                          send=send_progress)
+                                          send=send_progress, damaged=wrong)
             if not repaired:
                 from .comfy_launcher_api import repair_hint
                 from .failure_details import generation_failure

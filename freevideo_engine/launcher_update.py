@@ -1182,7 +1182,8 @@ def launch_download(candidate, root, *, token='', popen=None):
         save(Path(root) / 'updates' / 'active.json', dict(approved=True, candidate=candidate), durable=True)
         return process
     from .linux_bundle import child_environment
-    env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)))
+    # PYINSTALLER_RESET_ENVIRONMENT: opened again from the same file, it unpacks its own files (relaunch_self).
+    env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)), PYINSTALLER_RESET_ENVIRONMENT='1')
     if token:
         env['GITHUB_TOKEN'] = token  # Session only; never stored in a receipt or command.
     kwargs = dict(cwd=path.parent, env=env, close_fds=True)

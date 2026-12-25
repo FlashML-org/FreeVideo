@@ -658,6 +658,29 @@ def work_running(url):
         return False
 
 
+def pictures_left(url, timeout=3):
+    """How many pictures are being made or wait to be: they stand in no queue of ComfyUI's, and ending the service ends
+    them. A version that does not say, or no picture service, has none."""
+    try:
+        value = get_json(loopback_url(url) + '/freevideo/image-gen/line', timeout=timeout)
+        return int(value.get('making') is True) + int(value.get('waiting') or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0
+
+
+def pictures_held(url, timeout=3):
+    """How many of the pictures that wait are kept back by the paused queue: they are not made before a resume."""
+    try:
+        return int(get_json(loopback_url(url) + '/freevideo/image-gen/line', timeout=timeout).get('held') or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0
+
+
+def ends_work(url, timeout=3):
+    """Whether ending the service at `url` would end something being made or waiting: a video or a picture."""
+    return queue_busy(url, timeout) or pictures_left(url, timeout) > 0
+
+
 def queue_busy(url, timeout=3):
     """Preserve the legacy check; a pool must confirm every executor is idle, so an unreadable pool counts as busy. So does
     an address this program cannot connect to at all: something listens there, and a video may be under way."""
@@ -1225,7 +1248,8 @@ class Controller:
             raise RuntimeError('The launcher is closing')
         if self.busy:
             raise ValueError('A launcher task is already running')
-        if operation not in ('inspect', 'install', 'connect', 'launch', 'shortcut', 'configure_access', 'stop_engine', 'first_use'):
+        if operation not in ('inspect', 'install', 'connect', 'launch', 'shortcut', 'configure_access', 'stop_engine', 'first_use',
+                             'stop_first_use'):
             raise ValueError('Unknown launcher action')
         if operation == 'install' and (self.state.get('status') != 'review' or self.state.get('errors')):
             raise ValueError('Inspect and review a valid installation plan first')
@@ -1471,7 +1495,7 @@ class Controller:
             stopped_for_it = True
             # Whoever started it (another launcher, the freevideo command), a FreeVideo of this installation
             # that is generating keeps its packages: the switch waits for the job.
-            if queue_busy(loopback_url(self.server_address or self.selection['url'])):
+            if ends_work(loopback_url(self.server_address or self.selection['url'])):
                 raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
             self._stop_server_for_setup(selected['url'])
         self.stage('files', label='Finishing the installation')
@@ -1542,7 +1566,25 @@ class Controller:
                               url=local_url(values.get('url', '')), ready=False, page_only=True,
                               lan_access=values.get('lan_access') is True)
         self.state = dict(self.state, selection=dict(self.selection))
-        self._connect()
+        try:
+            self._connect()
+        except StartStopped:
+            # Cancel while the page was starting: the install behind it stops too. Closing the launcher does not stop it.
+            if not self._closed and self.cancelled.is_set() and self.stop_reason == 'stop':
+                self._stop_first_use()
+            raise
+
+    def _stop_first_use(self):
+        """Cancel during the first installation: the install behind the page ends, then the page itself, which has nothing
+        to work with. The folder keeps what was downloaded, and Install goes on from there."""
+        if not engine_install.stop(self.selection['engine']):
+            self.state = dict(self.state, status='open' if self.owns_server() else 'idle', install_stopped=False)
+            return
+        if self.owns_server():
+            self._stop_engine()
+        self.selection = None
+        self.state = {key: value for key, value in dict(self.state, status='idle', url=None, task={}, overall={},
+                                                        install_stopped=True).items() if key != 'selection'}
 
     def adopt_finished_first_use(self):
         """The engine installed behind the page is finished: the selection is a completed installation from now on
@@ -1567,7 +1609,7 @@ class Controller:
         machine = json.loads((io_path(selected['engine']) / 'machine.json').read_text(encoding='utf-8'))
         unfinished = package_updates.unfinished(selected['engine'])
         if unfinished or engine_binding.pending(machine, source):
-            if queue_busy(loopback_url(self.server_address or selected['url'])):
+            if ends_work(loopback_url(self.server_address or selected['url'])):
                 raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
             self._stop_server_for_setup(selected['url'])
         if unfinished:
@@ -1605,7 +1647,7 @@ class Controller:
         _fused.pyd), and a model switch must not leave the old model in that
         worker. Stop our own idle server; connecting after setup starts it
         again. A running job is never stopped, in a server another program started either."""
-        if queue_busy(loopback_url(self.server_address or url)):
+        if ends_work(loopback_url(self.server_address or url)):
             raise RuntimeError(SETUP_WAITS_FOR_JOB)
         if self.owns_server():
             self.stop_owned_server()
@@ -1757,7 +1799,7 @@ class Controller:
 
     def _stopped(self):
         if self._closed or self.cancelled.is_set():
-            raise RuntimeError('FreeVideo startup cancelled')
+            raise StartStopped('FreeVideo startup cancelled')
 
     def _other_service(self, selected, url):
         """The FreeVideo that already runs this installation's tasks, at any port (one_service): (its address, its answer)
@@ -1821,7 +1863,7 @@ class Controller:
             return
         if (self.owns_server() and self.server_address is not None
                 and self.server_address != selected['url']):
-            if queue_busy(loopback_url(self.server_address or self.selection['url'])):
+            if ends_work(loopback_url(self.server_address or self.selection['url'])):
                 raise RuntimeError('A generation is running. Change the address after it finishes.')
             self.stop_owned_server()
             info = dict(status='offline')
@@ -1872,7 +1914,7 @@ class Controller:
                 return
             elif not self.owns_server():
                 raise ValueError(PORT_TAKEN)
-            if queue_busy(loopback_url(self.server_address or self.selection['url'])):
+            if ends_work(loopback_url(self.server_address or self.selection['url'])):
                 self.state = dict(self.state, status='restart-required', url=url, error=RUNNING_JOB)
                 return
             # Our own idle service still runs the previous source: restart it.

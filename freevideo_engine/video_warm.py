@@ -311,7 +311,8 @@ class VideoWarmer:
         except Exception:
             return skipped('busy')
         held = OWNER.process is not None and OWNER.process.poll() is None
-        if mode == 'conservative' and not held:
+        from .idle_release import let_go
+        if (mode == 'conservative' or let_go()) and not held:
             return skipped('not_loaded')
         try:
             root, machine = self.installation()

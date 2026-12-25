@@ -19,7 +19,7 @@ from . import processes
 from .geometry import geometry
 from .locking import LOCK_ENV, runtime_lock
 from .monitoring import save
-from .music_request import without_music
+from .music_request import for_model
 from .paths import data_root
 
 GiB = 2**30
@@ -354,11 +354,12 @@ def run(args):
                 if not prompt.strip() and not getattr(args, 'allow_empty_prompt', False):
                     raise ValueError('A nonempty prompt is required')
                 prompt_file = Path(args.prompt_file).resolve()
-                encoder_prompt = prompt
+                encoder_prompt, told = for_model(prompt)
+                if told:
+                    report['prompt_rules'] = told
                 if report.get('first_frame_reference', {}).get('used'):
                     from .continuation import first_frame_prompt
                     encoder_prompt = first_frame_prompt(encoder_prompt)
-                encoder_prompt = without_music(encoder_prompt)
                 if encoder_prompt != prompt:
                     prompt = encoder_prompt
                     prompt_file = artifacts / 'encoder-prompt.txt'
@@ -549,7 +550,7 @@ def dispatch(args):
         from .macos_encoder import encode
         resource = policy(args)
         with runtime_lock():
-            result = encode(args.prompt_file.read_text(encoding='utf-8'), args.out,
+            result = encode(for_model(args.prompt_file.read_text(encoding='utf-8'))[0], args.out,
                 root=data_root(), library=args.comfy_root, checkpoint=encoder_checkpoint(args),
                 budget_bytes=resource['encoder_bytes'], reserve_bytes=resource['reserve_bytes'],
                 weight_decoder=resource['encoder_weight_decoder'])

@@ -19,7 +19,7 @@ SPEECH = re.compile(r'^@?([^:：' + SP + r'][^:：]{0,11}?)[ \t　]*[:：][ \t�
 NAME_BREAK = re.compile(r'[,.;!?，。；！？]')
 WRITTEN = re.compile(r'\[Shot [0-9]+\]|\bAt [0-9]{2,}:[0-9]{2}\.[0-9]{3}', re.ASCII)
 CJK = re.compile('[぀-ヿ㐀-鿿]')
-ENDS = '.!?。！？…"”'
+ENDS = '.!?。！？…"”؟۔।'
 
 
 # Cyrillic lines: Ukrainian or Russian, decided by weighing the words (tests/test_prompt_vlm_dialogue.py lists cases).
@@ -137,6 +137,51 @@ LATIN_WORD = re.compile('%s+(?:-%s+)*' % (LETTER, LETTER))
 LATIN_WEAK = frozenset('ha ho la um er yo'.split())
 ARABIC = re.compile('[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufefc]')
 PERSIAN = re.compile('[\u067e\u0686\u0698\u06a9\u06af\u06cc]')
+# Urdu writes the letters Persian has and more: ٹ ڈ ڑ ں ے ہ. Its ھ is also a way to write the Arabic ه, so that one counts
+# beside a letter Arabic has not. Letters only Kurdish, Uyghur, Pashto or Sindhi write: such a line is not Urdu.
+URDU = re.compile('[\u0679\u0688\u0691\u06ba\u06c1-\u06c3\u06d2\u06d3]')
+URDU_HE = '\u06be'
+NOT_URDU = re.compile('[\u067a-\u067d\u067f\u0680\u0681\u0683-\u0685\u0687\u0689-\u068f\u0693\u0695\u0696\u0699\u069a\u06a6\u06aa'
+                      '\u06ad\u06b1\u06b3\u06b5\u06bb\u06c6-\u06c8\u06cb\u06cd\u06ce\u06d0\u06d5]')
+# What Urdu does not write and Arabic or Persian does: ي ك ة ى إ ه, the joiner inside می‌آیی, and common Persian words. Such
+# a line stays what it is, also in a scene with Urdu in it.
+OTHER_THAN_URDU = re.compile('[\u064a\u0643\u0629\u0649\u0625\u0647\u200c]|(?<![\u0621-\u064a\u0671-\u06d3])(?:است|را|می|من|این|کجا|کجاست|چیست)(?![\u0621-\u064a\u0671-\u06d3])')
+URDU_NAMED = re.compile('(?<![A-Za-z])Urdu(?![A-Za-z])|乌尔都|烏爾都')
+# Letters that show the language, or the one it is mostly written for. Letters only: the danda, ฿ and ৳ stand in others too.
+SCRIPTS = tuple((name, re.compile(letters)) for name, letters in (
+    ('Hindi', '[\u0904-\u0939]'),
+    ('Bengali', '[\u0985-\u09b9]'),
+    ('Punjabi', '[\u0a05-\u0a39]'),
+    ('Gujarati', '[\u0a85-\u0ab9]'),
+    ('Tamil', '[\u0b85-\u0bb9]'),
+    ('Telugu', '[\u0c05-\u0c39]'),
+    ('Kannada', '[\u0c85-\u0cb9]'),
+    ('Malayalam', '[\u0d05-\u0d39]'),
+    ('Sinhala', '[\u0d85-\u0dc6]'),
+    ('Thai', '[\u0e01-\u0e2e]'),
+    ('Lao', '[\u0e81-\u0eae]'),
+    ('Burmese', '[\u1000-\u1021]'),
+    ('Khmer', '[\u1780-\u17a2]'),
+    ('Hebrew', '[\u05d0-\u05ea]'),
+    ('Georgian', '[\u10d0-\u10f0]'),
+    ('Armenian', '[\u0531-\u0587]'),
+    ('Amharic', '[\u1200-\u135a]'),
+    ('Greek', '[\u0370-\u03ff\u1f00-\u1fff]{2}'),    # one alone is a sign: Ω, π
+))
+LATIN_LETTERS_IN = re.compile('[A-Za-z\u00c0-\u024f]')
+
+
+def script(words):
+    """The language of the script a line is written in, None for Latin letters. One foreign word in a line of Latin words
+    (How do you say नमस्ते?) does not make it that language's: it needs as many words, or as many letters, as they have."""
+    for name, letters in SCRIPTS:
+        if letters.search(words):
+            parts = re.split('[' + SP + ']+', words)
+            own = [part for part in parts if letters.search(part)]
+            others = [part for part in parts if part not in own and LATIN_LETTERS_IN.search(part)]
+            if len(own) >= len(others) or sum(map(len, own)) >= sum(map(len, others)):
+                return name
+    return None
 
 
 def latin_counts(words):
@@ -186,9 +231,13 @@ def latin(words, context=''):
     return tied[0]
 
 
+def urdu(words):
+    return not NOT_URDU.search(words) and bool(URDU.search(words) or URDU_HE in words and PERSIAN.search(words))
+
+
 def language(words, context=''):
     """The language a spoken line is tagged with: by its letters, and for Latin or Cyrillic letters by its words; a
-    Latin line that does not decide takes the language of its context (the text around it)."""
+    Latin line that does not decide takes the language of its context (the text around it), and so does an Urdu one."""
     if re.search('[぀-ヿ]', words):
         return 'Japanese'
     if re.search('[가-힯]', words):
@@ -198,8 +247,12 @@ def language(words, context=''):
     if re.search('[Ѐ-ӿ]', words):
         return 'Ukrainian' if ukrainian(words) else 'Russian'
     if ARABIC.search(words):
+        # Many short Urdu lines (کیا؟) have no letter of their own: they take the language of the lines around them.
+        if urdu(words) or not OTHER_THAN_URDU.search(words) and not NOT_URDU.search(words) and (
+                urdu(context) or URDU_NAMED.search(context)):
+            return 'Urdu'
         return 'Persian' if PERSIAN.search(words) else 'Arabic'
-    return latin(words, context)
+    return script(words) or latin(words, context)
 
 
 def clock(ms):

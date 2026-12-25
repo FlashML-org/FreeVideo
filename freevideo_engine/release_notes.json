@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.7.9",
+  "product_version": "0.7.10",
   "en": {
-    "summary": "Prompts show the media they name, the canvas is clearer, and with enough memory the next video starts sooner.",
+    "summary": "Add videos and images first, then start them together; use just a part of a sound; and the first video takes a single press.",
     "changes": [
-      "A sooner start: on NVIDIA cards with enough memory, after changing the size, length, first frame, references or LoRAs, the next video usually no longer reads the whole video model again.",
-      "Media in prompts: pictures, videos and sounds named in a prompt show as chips with a small picture, and their numbers follow a new order. A prompt that names removed media says so first; one key takes those words out and generates.",
-      "Auto edit: say what you want in Edit, and the connected AI assistant picks, orders and trims the clips. Each sentence can be undone as a whole.",
-      "Canvas, viewing: point at a card or select it, and its links light up and say what they are for. Tidy up leaves fewer crossings. Zooming and moving are smoother with many cards.",
-      "Generating: video cards on the canvas can be set to Fast in Details. A card without a prompt gets a reminder in its input box first. With Enhance on, a queued video has its prompt rewritten when its turn comes.",
-      "Canvas, AI: \"clear the canvas\", \"tidy up\", \"undo\" and the like happen at once. An assistant at work on something else says so.",
-      "Not enough memory: the reason, a size that fits and a way to free memory are on one card; one press continues.",
-      "Creations: several selected creations download in one go. Info shows time, size, length and seed at once. On phones, finished videos show their picture and finishing time.",
-      "Languages: German, Spanish, French, Indonesian, Brazilian Portuguese, Russian, Turkish and Ukrainian are added; choose one in Settings › Appearance.",
-      "Setup and updates: on Windows the first setup no longer downloads Git. A blocked download continues another way. When a disk fails, is disconnected or cannot be written to, the message says which. Models can be downloaded into very deep Windows folders.",
-      "Disk space: finished videos leave smaller records, and the temporary files of the setup are removed once everything has been checked.",
-      "Fixed: a new launcher opens when an old one has stopped responding; once a canvas is deleted for good, the words written on it are cleared from the canvas records as well; cleaning up and deleting conversations keep the pictures that creations still use. Security checks for local access are improved."
+      "Add first, start together: choose \"Don't start yet\" in the menu beside Generate, and the videos and images added after that wait. \"Start all\" makes them in order.",
+      "Audio set to \"Use as is\": choose a part of it, and the video is as long as that part. A reference video set to \"Composition only\" or \"Depth only\" can be used together with it.",
+      "First use: write a prompt and choose \"Download and generate\". The video is made once the video model has downloaded.",
+      "Canvas: video cards offer Fast under \"Quality\". Without an image model, an image card can install one itself. Comparing two versions lists the settings that differ. Exported images and videos carry no prompt or workflow.",
+      "Autopilot: add videos, audio and text files as well as images. The side and back views of its characters are cleaner.",
+      "Creations and tags: when you delete several creations, favorites are marked and can be kept. Tags are the same in every browser. Small videos can be upscaled 1.5 times with added detail.",
+      "Edit: press I and O to mark the start and end at the playhead. When videos of different shapes are joined on the canvas, the empty space is filled with a blurred copy of the picture; in Edit, choosing \"Fit all\" when exporting does the same.",
+      "Generating and viewing: watch the video in the full window while it is made, with Stop beside it. The task panel shows how much memory this computer is using. A long video made in parts is shown and downloaded as one whole video once it is done, and images made one after another all appear among your creations.",
+      "Video memory: under Settings › Advanced, choose how long FreeVideo stays idle before it frees video memory. With several graphics cards, one can be left to other programs.",
+      "Spoken lines and music: Hindi, Thai, Greek, Hebrew and other languages are tagged with their own language. When a prompt asks for no background music, videos have it less often.",
+      "Setup and exit: the first installation can be cancelled and continues from there next time, and the download source you set is kept. Stopping or exiting FreeVideo asks first about images that are not finished.",
+      "Fixed: canvases and creations are kept when the disk is full, and work goes on once there is space. A video being made continues after the network drops. When video memory is short, you can see how much is needed and how much is free. A result with invalid numbers is made again once."
     ]
   },
   "zh": {
-    "summary": "提示词里能直接看到素材，画布更清楚；内存充足时，接着生成下一条开始得更快。",
+    "summary": "可以先加好视频和图片，再一起开始；声音能只用其中一段；第一次使用，按一下就开始下载并生成。",
     "changes": [
-      "开始得更快：使用 NVIDIA 显卡、内存充足时，换尺寸、时长、首帧、参考或 LoRA 后接着生成，通常不再重新读取整个视频模型。",
-      "提示词里的素材：提到的图片、视频和声音会显示成带小图的标记，换了次序，编号跟着改；提到已移除的素材时会先提醒，一键去掉这几个字再生成。",
-      "自动剪辑：在剪辑视图说一句话，已连接的 AI 助手会挑选片段、调整顺序和长短；每一句都能整句撤销。",
-      "画布 · 查看：指向或选中一张卡时，和它相连的线会亮出并写明用途；“整理”会让连线少交叉；卡片很多时，缩放和移动更流畅。",
-      "生成：画布的视频卡可以在“详情”里选“极速”档；没写提示词时，输入框里会先提醒；开着提示词增强时，排队的视频会在轮到时先改写提示词。",
-      "画布 · AI：“清空画布”“整理”“撤销”这类话会马上执行；AI 助手正在处理别的事情时会写明。",
-      "内存不够时：说明、能做的尺寸和清理都在同一张卡片上，按一下就能接着做。",
-      "作品：选中的多个作品可以一次下载；“信息”里一眼能看到用时、尺寸、时长和种子；手机上会显示成片的缩略图和完成时间。",
-      "语言：新增德语、西班牙语、法语、印尼语、葡萄牙语（巴西）、俄语、土耳其语和乌克兰语，可在“设置 › 外观”里选择。",
-      "安装和更新：Windows 上第一次安装不再下载 Git；下载被挡住时会换一种方式接着下；磁盘出错、断开或没有写入权限时，会写明是哪一种；很深的 Windows 文件夹里也能下载模型。",
-      "磁盘占用：做完的视频留下的记录更小；安装时用过的临时文件，检查通过后会自动清理。",
-      "修复：启动器停止响应时，可以直接打开新的启动器；永久删除画布后，画布上写过的文字也会从画布记录中清除；清理文件和删除对话时，会保留作品仍在使用的图片。另外改进了本机访问的安全检查。"
+      "先加好，再一起开始：在生成键旁的菜单里选“先不开始”，之后加入的视频和图片先等着；点“全部开始”后，按顺序生成。",
+      "声音“原样使用”：可以只选其中一段，视频和这一段一样长。参考视频选“仅参考构图”或“仅参考深度”时，也能同时使用这样的声音。",
+      "第一次使用：写好提示词，点“下载并生成”，视频模型下载完成后会接着生成这段视频。",
+      "画布：视频卡的“质量”里可以选“极速”；没有图像模型时，在图片卡上就能安装；对比两个版本时，会列出设置上不同的地方；导出的图片和视频不带提示词和工作流。",
+      "Autopilot：除图片外，还能添加视频、声音和文本文件；它做的角色，侧面和背面更干净。",
+      "作品和标签：多选删除时会标出收藏的作品，可以留下它们；换一个浏览器打开，标签还是同一套。小尺寸的视频可以放大 1.5 倍并补出细节。",
+      "剪辑：按 I 和 O，把播放头的位置定为起点和终点。画幅不同的视频在画布上拼接时，空出的地方用画面自身的模糊背景填满；在剪辑里，导出时选“全部完整显示”也是这样。",
+      "生成和查看：生成时，画面可以铺满窗口观看，“停止”就在旁边；任务面板里能看到这台电脑的内存用量。分段生成的长视频做完后，直接显示和下载完整的一条；接连生成的图片，每一张都会出现在作品里。",
+      "显存：可以在“设置 › 高级”里选择空闲多久后让出显存；有多张显卡时，可以留出一张给其他程序。",
+      "台词和配乐：印地语、泰语、希腊语、希伯来语等语言的台词，会标注成各自的语言；提示词里写了不要配乐时，成片更少出现配乐。",
+      "安装和退出：首次安装可以取消，下次从停下的地方接着装；会保留你设置的下载源；停止或退出 FreeVideo 时，还没有做完的图片也会先问一声。",
+      "修复：磁盘已满时，画布和作品照常保留，腾出空间后就能继续；网络断开后，生成中的视频会接着做；显存不够时，可以看到需要多少、现在空闲多少；计算结果有误时，会自动重新生成一次。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.9",
+      "en": {
+        "summary": "Prompts show the media they name, the canvas is clearer, and with enough memory the next video starts sooner.",
+        "changes": [
+          "A sooner start: on NVIDIA cards with enough memory, after changing the size, length, first frame, references or LoRAs, the next video usually no longer reads the whole video model again.",
+          "Media in prompts: pictures, videos and sounds named in a prompt show as chips with a small picture, and their numbers follow a new order. A prompt that names removed media says so first; one key takes those words out and generates.",
+          "Auto edit: say what you want in Edit, and the connected AI assistant picks, orders and trims the clips. Each sentence can be undone as a whole.",
+          "Canvas, viewing: point at a card or select it, and its links light up and say what they are for. Tidy up leaves fewer crossings. Zooming and moving are smoother with many cards.",
+          "Generating: video cards on the canvas can be set to Fast in Details. A card without a prompt gets a reminder in its input box first. With Enhance on, a queued video has its prompt rewritten when its turn comes.",
+          "Canvas, AI: \"clear the canvas\", \"tidy up\", \"undo\" and the like happen at once. An assistant at work on something else says so.",
+          "Not enough memory: the reason, a size that fits and a way to free memory are on one card; one press continues.",
+          "Creations: several selected creations download in one go. Info shows time, size, length and seed at once. On phones, finished videos show their picture and finishing time.",
+          "Languages: German, Spanish, French, Indonesian, Brazilian Portuguese, Russian, Turkish and Ukrainian are added; choose one in Settings › Appearance.",
+          "Setup and updates: on Windows the first setup no longer downloads Git. A blocked download continues another way. When a disk fails, is disconnected or cannot be written to, the message says which. Models can be downloaded into very deep Windows folders.",
+          "Disk space: finished videos leave smaller records, and the temporary files of the setup are removed once everything has been checked.",
+          "Fixed: a new launcher opens when an old one has stopped responding; once a canvas is deleted for good, the words written on it are cleared from the canvas records as well; cleaning up and deleting conversations keep the pictures that creations still use. Security checks for local access are improved."
+        ]
+      },
+      "zh": {
+        "summary": "提示词里能直接看到素材，画布更清楚；内存充足时，接着生成下一条开始得更快。",
+        "changes": [
+          "开始得更快：使用 NVIDIA 显卡、内存充足时，换尺寸、时长、首帧、参考或 LoRA 后接着生成，通常不再重新读取整个视频模型。",
+          "提示词里的素材：提到的图片、视频和声音会显示成带小图的标记，换了次序，编号跟着改；提到已移除的素材时会先提醒，一键去掉这几个字再生成。",
+          "自动剪辑：在剪辑视图说一句话，已连接的 AI 助手会挑选片段、调整顺序和长短；每一句都能整句撤销。",
+          "画布 · 查看：指向或选中一张卡时，和它相连的线会亮出并写明用途；“整理”会让连线少交叉；卡片很多时，缩放和移动更流畅。",
+          "生成：画布的视频卡可以在“详情”里选“极速”档；没写提示词时，输入框里会先提醒；开着提示词增强时，排队的视频会在轮到时先改写提示词。",
+          "画布 · AI：“清空画布”“整理”“撤销”这类话会马上执行；AI 助手正在处理别的事情时会写明。",
+          "内存不够时：说明、能做的尺寸和清理都在同一张卡片上，按一下就能接着做。",
+          "作品：选中的多个作品可以一次下载；“信息”里一眼能看到用时、尺寸、时长和种子；手机上会显示成片的缩略图和完成时间。",
+          "语言：新增德语、西班牙语、法语、印尼语、葡萄牙语（巴西）、俄语、土耳其语和乌克兰语，可在“设置 › 外观”里选择。",
+          "安装和更新：Windows 上第一次安装不再下载 Git；下载被挡住时会换一种方式接着下；磁盘出错、断开或没有写入权限时，会写明是哪一种；很深的 Windows 文件夹里也能下载模型。",
+          "磁盘占用：做完的视频留下的记录更小；安装时用过的临时文件，检查通过后会自动清理。",
+          "修复：启动器停止响应时，可以直接打开新的启动器；永久删除画布后，画布上写过的文字也会从画布记录中清除；清理文件和删除对话时，会保留作品仍在使用的图片。另外改进了本机访问的安全检查。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.8",
       "en": {
@@ -386,43 +423,6 @@
           "重新配音：清空的台词行在新的识别结果里找不到时，“重新配音”会说明这一点，再按一次才会配音。",
           "音视频读写库：更新了媒体库，修复了读取特殊声道布局的音频时崩溃的问题。已安装的用户在启动 FreeVideo 时就会更新，不需要重新安装。",
           "latent upscaler 下载：连不上 Hugging Face 时，latent upscaler 模型改从魔搭下载。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.27",
-      "en": {
-        "summary": "0.6.27 makes several pictures with one press on the Picture page, lets a Studio batch hold any number of videos, keeps the scene, shot and sound in every part of a long video, tags spoken lines with their language in more scripts, and fixes setup, model files, reports and using a clip's own sound on Mac.",
-        "changes": [
-          "Picture page: A new Generation mode offers Single or Batch. In Batch, one press of Generate makes several pictures; Stop ends the current picture and cancels the rest. When the batch ends, the page lists which pictures finished and why any did not, and the batch appears in history once.",
-          "Studio batches: A batch can hold any number of videos, including more than 100, and every result is kept. While a batch is being added, Stop adding ends it, and the message then says how many videos were added.",
-          "Long videos in parts: The scene, the shot and the sound written in the description stay in every part, including a scene written after the shot and sound. A story with fewer events than parts is spread over the whole video, a story crowded into one part after Part 1 is shared across the parts, and the whole story is kept when the split stops early.",
-          "Spoken lines in long videos: A spoken line the split leaves out goes back after its own sentence, in order. A quotation right after the speaker's sentence stays with that speaker, while a sign or a name after it is not read as speech.",
-          "Spoken-line language: Lines in Latin and Arabic script are tagged with their language, and a Japanese quotation without its own full stop now continues correctly.",
-          "Mac: When a clip's own sound is set to be used as is, that sound is kept, also from the command line and with two-pass sampling.",
-          "Model files: When a prepared model is missing its manifest, FreeVideo fetches it instead of stopping, also on Mac and with long Windows paths.",
-          "Windows setup: Setup picks a Python that can load every module FreeVideo needs, so a Python whose ssl module cannot load is skipped. If the Python named in Settings cannot be used, setup says why.",
-          "Installation folders: When a folder in the installation cannot be read during a run, the page says so in plain words and gives the repair step.",
-          "Going back to this version: After going back from a later version, the app no longer prompts you to update to it; Settings still offers it. Cleanup keeps the later version's environment and launcher copy.",
-          "Long videos with their own sound: A part whose sound ends at the nearest audio sample after its last frame is no longer rejected after it is made.",
-          "Reports: The path of your home folder is hidden before the end of a log or program output goes into a report."
-        ]
-      },
-      "zh": {
-        "summary": "0.6.27 让图片页按一次“生成”就能出多张图，创作室的批量不再限个数，长视频的每一段都保留场景、镜头和声音，台词能识别更多文字的语言，并修复了安装、模型文件、报告，以及 Mac 上直接使用视频原声的问题。",
-        "changes": [
-          "图片页：新增“生成方式”，可选“单张”或“批量”。批量时按一次“生成”会出多张图；“停止”会结束正在生成的这一张，并取消其余几张。批量结束后，页面会列出哪些图已完成，以及未完成的原因；历史记录里这一批只记一次。",
-          "创作室批量：一批可以放任意多个视频，超过 100 个也可以，每个结果都会保留。批量正在加入时可以点“停止加入”，停止后的提示会写明已加入几个视频。",
-          "分段生成的长视频：描述里写的场景、镜头和声音会保留在每一段，写在镜头和声音之后的场景也一样。事件比段数少的故事会分布到整个视频；第 1 段之后堆在一段里的故事会分到各段；分段结果中途截断时，故事也会完整保留。",
-          "长视频里的台词：分段时漏掉的台词会按顺序放回它自己那句之后。紧跟在说话人句子后面的引语，仍算这个人的台词；句子后面的招牌或名字不会被当成台词。",
-          "台词语言：拉丁字母和阿拉伯字母写的台词会标上对应的语言；没有句号的日文引语也能正确接续。",
-          "Mac：选择直接使用视频原声时，会保留这段原声，用命令行或两遍采样时也一样。",
-          "模型文件：准备好的模型缺少清单文件时，FreeVideo 会去获取它，不再停下；Mac 上和 Windows 长路径下也一样。",
-          "Windows 安装：安装程序会挑选能加载全部所需模块的 Python，ssl 等模块加载不了的会被跳过。设置里指定的 Python 用不了时，会写明原因。",
-          "安装文件夹：运行时如果安装里的某个文件夹读不了，页面会用直白的话说明，并给出修复步骤。",
-          "退回到这一版：从更新的版本退回后，页面不再主动提示更新到那个版本，设置里仍可选择。清理时会保留更新版本的运行环境和启动器副本。",
-          "带原声的长视频：某一段结束在最后一帧之后最近的音频采样点上时，生成后不会再被拒收。",
-          "报告：在把日志或程序输出的末尾放进报告之前，会先隐去用户主文件夹的路径。"
         ]
       }
     }

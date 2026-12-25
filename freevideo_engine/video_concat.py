@@ -7,7 +7,8 @@ sound format from the first frame to the last. Clips whose pictures were all enc
 videos of one size and length made here are, keep their pictures as they are: nothing is encoded again but the sound.
 
 - Picture size: the first clip's, unless width and height are given. A clip of another shape is scaled to fit inside
-  it with its proportions kept and black bars on the other two sides, never stretched or cut.
+  it with its proportions kept, never stretched or cut; the room left is filled by the same picture, enlarged, blurred
+  and darkened, as the editor's export fills it.
 - Frame rate: the first clip's, unless fps is given. Frames are dropped or repeated by their times; each clip keeps its
   own length (to within half a frame).
 - Sound: 48 kHz stereo AAC. Every clip's sound is made exactly as long as its picture (cut, or silence added at the
@@ -18,6 +19,7 @@ The result is saved the way every creation is: FreeVideo/<day>/<id>/video.mp4 wi
 where it came from in "concat" (each source: kind, what it was called, and its own size, rate, length and whether it had
 sound; then what they were made into). Nothing is changed or removed in a source.
 """
+from contextlib import contextmanager
 from datetime import datetime
 from fractions import Fraction
 import json
@@ -31,6 +33,7 @@ import uuid
 
 from . import video_threads
 from .editor_frames import orientation, shown_size
+from .editor_picture import BED_BLUR, BED_LIGHT, BED_PART
 from .hdr_frames import is_hdr, sdr
 from .keep_awake import awake_for
 from .request_paths import on_network
@@ -58,6 +61,18 @@ class ConcatError(ValueError):
 
 class ConcatCancelled(InterruptedError):
     pass
+
+
+@contextmanager
+def my_turn(stopped):
+    """Hold ONE_AT_A_TIME; ConcatCancelled as soon as stopped() while another join has it."""
+    while not ONE_AT_A_TIME.acquire(timeout=.25):
+        if stopped():
+            raise ConcatCancelled('Joining was stopped')
+    try:
+        yield
+    finally:
+        ONE_AT_A_TIME.release()
 
 
 def _check(cancelled):
@@ -159,9 +174,27 @@ def _target(infos, width, height, fps):
 
 # ---------------------------------------------------------------- the picture
 
+def _bed(picture, width, height, level):
+    """One plane of the bed: `picture` covering width x height from its middle, blurred and darkened towards `level`
+    (the plane's black or grey), so the colours are never converted."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from . import picture_size
+    small = (-(-width // BED_PART), -(-height // BED_PART))
+    own_h, own_w = picture.shape
+    ratio = max(small[0] / own_w, small[1] / own_h)
+    w, h = min(own_w, small[0] / ratio), min(own_h, small[1] / ratio)
+    box = ((own_w - w) / 2, (own_h - h) / 2, (own_w + w) / 2, (own_h + h) / 2)
+    bed = picture_size.resize(Image.fromarray(np.ascontiguousarray(picture)), small, Image.Resampling.BILINEAR, box=box)
+    radius = min(width, height) / BED_BLUR * min(small[0] / width, small[1] / height)
+    bed = bed.filter(ImageFilter.GaussianBlur(radius))
+    bed = bed.point([round(level + (value - level) * BED_LIGHT) for value in range(256)])
+    return np.asarray(picture_size.resize(bed, (width, height), Image.Resampling.BILINEAR))
+
+
 def _letterbox(frame, width, height, pixel=None):
     """`frame`, upright and with square pixels (`pixel`: the width of one to its height), fitted inside width x height,
-    proportions kept, black on the rest (yuv420p)."""
+    proportions kept, the rest filled by its own bed (yuv420p)."""
     import av
     import numpy as np
     lying, upside, mirrored = turned = orientation(frame)
@@ -177,12 +210,14 @@ def _letterbox(frame, width, height, pixel=None):
     whole = av.VideoFrame(width, height, 'yuv420p')
     left, top = (width - inner_w) // 2 // 2 * 2, (height - inner_h) // 2 // 2 * 2
     # Each plane by its own rows and row length: U and V are half as wide and half as high as Y, and FFmpeg pads the rows.
-    for source, target, part, black in zip(small.planes, whole.planes, (1, 2, 2), (16, 128, 128)):
+    for source, target, part, level in zip(small.planes, whole.planes, (1, 2, 2), (16, 128, 128)):
         rows = np.frombuffer(target, np.uint8).reshape(-1, target.line_size)
-        rows[:] = black
         w, h, x, y = inner_w // part, inner_h // part, left // part, top // part
         picture = np.frombuffer(source, np.uint8).reshape(-1, source.line_size)[:w if lying else h, :h if lying else w]
-        rows[y:y + h, x:x + w] = (picture.T if lying else picture)[::-1 if upside else 1, ::-1 if mirrored else 1]
+        picture = (picture.T if lying else picture)[::-1 if upside else 1, ::-1 if mirrored else 1]
+        if (w, h) != (width // part, height // part):
+            rows[:height // part, :width // part] = _bed(picture, width // part, height // part, level)
+        rows[y:y + h, x:x + w] = picture
     return whole
 
 
@@ -461,7 +496,7 @@ def register():
 
         def progress(written, expected):
             entry.update(written=int(written), expected=int(expected))
-        with ONE_AT_A_TIME:
+        with my_turn(lambda: stop is not None and stop.is_set()):
             if stop is not None and stop.is_set():
                 raise ConcatCancelled('Joining was stopped')
             if entry is not None:

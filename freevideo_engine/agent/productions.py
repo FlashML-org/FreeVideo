@@ -201,6 +201,7 @@ class Productions:
         jobs.parent_allowed = self.allows
 
     def load(self):
+        shared_file.retry_set_aside(self.directory)
         try:
             paths = sorted(self.directory.glob('*.json'))
         except OSError:
@@ -454,6 +455,43 @@ class Productions:
             earlier = (parts, short)
         return problems
 
+    def _recorded(self, request, *, local=True):
+        """The request with every shot that uses a recording as it is as long as the selected part of that recording.
+
+        Read before anything else looks at the lengths, so cuts, limits, estimates and the board all go by it. A part
+        that ends after the file does, is too short, or cannot be read is refused here: never cut without a word."""
+        play = request.get('screenplay') if isinstance(request, dict) else None
+        shots = play.get('shots') if isinstance(play, dict) else None
+        found = [(i, *drama.recording(shot)) for i, shot in enumerate(shots if isinstance(shots, list) else [])
+                 if isinstance(shot, dict) and not shot.get('continue') and drama.recording(shot)]
+        if not found:
+            return request
+        from ..original_audio import AudioUseError, inspect
+        request, problems = deepcopy(request), []
+        for i, j, ref in found:
+            path = '/screenplay/shots/%d/references/%d' % (i, j)
+            try:
+                item = spec.media_item(ref, path, early=True)
+            except spec.SpecError:
+                continue  # The screenplay's own check reports it.
+            if 'path' in item and not local:
+                continue  # Refused with the other local files (_material); never read for an outside caller.
+            try:
+                file = self.jobs.port.input_path(item['file']) if 'file' in item else Path(item['path']).expanduser()
+                if not file.is_file():
+                    problems.append(dict(path=path, message='must be a file that is there: upload the recording first'))
+                    continue
+                info = inspect(dict(kind='audio', path=str(file), use='original',
+                                    **({'range': item['range']} if 'range' in item else {})), max_seconds=chain_plan.MAX_SECONDS)
+            except AudioUseError as error:
+                problems.append(dict(path=path, message='must be a recording that can be used as it is: ' + error.message_en))
+            except (JobError, ValueError, OSError):
+                problems.append(dict(path=path, message='must be a recording that can be read'))
+            else:
+                request['screenplay']['shots'][i]['seconds'] = (info['end_sample'] - info['start_sample']) / info['sample_rate']
+        _domain(production._invalid, problems)
+        return request
+
     def _single_seconds(self, request):
         """The longest shot this machine generates at once for the film's size and quality; unknown keeps 15 s."""
         play = request.get('screenplay') if isinstance(request, dict) else None
@@ -499,6 +537,7 @@ class Productions:
         return drama.seconds_range(state['screenplay'], source, single_seconds)
 
     def plan(self, request, *, local=True):
+        request = self._recorded(request, local=local)
         single_seconds = self._single_seconds(request)
         result = _domain(production.plan, {k: v for k, v in request.items() if k != 'ref'},
                          single_seconds=single_seconds)
@@ -729,11 +768,12 @@ class Productions:
         if ref and alias and ref != alias:
             raise JobError('idempotency_conflict', 'Conflicting keys')
         ref = ref or alias
-        began = time.monotonic()
-        single_seconds = self._single_seconds(request)  # May wait, so not under the lock.
+        began, asked = time.monotonic(), request
+        request = self._recorded(request, local=local)  # Reads files, so not under the lock.
+        single_seconds = self._single_seconds(request)  # May wait too.
         self._english(request.get('screenplay'), began)  # May wait too, within the call's time.
         with self.changed:
-            digest, replay = self._receipt('start', dict(request=request, by=by), ref, client)
+            digest, replay = self._receipt('start', dict(request=asked, by=by), ref, client)
             if replay is not None:
                 return replay
             identity = 'd' + uuid.uuid4().hex[:12]

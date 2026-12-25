@@ -62,6 +62,16 @@ def choose(info, remembered_model=None):
     return remembered_model if remembered_model in ready else (H3 if H3 in ready else ready[0])
 
 
+def many_to_h3(info):
+    """Whether a request that names no model goes to H3 Image when it has more pictures than Qwen-Image takes, from the
+    service's `info()`: where H3 Image is installed, or no model is yet and it is one this computer runs."""
+    rows = [row for row in (info or {}).get('models') or () if row.get('id') in MODELS]
+    h3 = next((row for row in rows if row['id'] == H3), None)
+    if h3 is None:
+        return False
+    return bool(h3.get('ready')) or not h3.get('unavailable_reason') and not any(row.get('ready') for row in rows)
+
+
 def size_for(model, ratio, area):
     """Width and height at about this area and shape (width over height), in steps of 32 inside the model's limits.
 

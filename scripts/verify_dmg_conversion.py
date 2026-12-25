@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.verify_macos_build import snapshot
+from scripts.verify_macos_build import snapshot, when_free
 
 
 def verify_conversion(original, converted, out, *, command_runner=None):
@@ -18,8 +18,10 @@ def verify_conversion(original, converted, out, *, command_runner=None):
     result = dict(success=False)
 
     def command(args):
-        commands.append(args)
-        return run(args, check=True, capture_output=True, text=True, timeout=180)
+        def once():
+            commands.append(args)
+            return run(args, check=True, capture_output=True, text=True, timeout=180)
+        return when_free(once) if args[0].endswith('hdiutil') else once()
 
     try:
         for label, image in (('original', original), ('converted', converted)):

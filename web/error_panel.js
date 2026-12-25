@@ -623,7 +623,7 @@ const RETRY_REPORT = ['Try again. Send us the report and we\'ll tune FreeVideo f
 // The engine's refusal of a preview with other first-pass steps (preview.validate_flags).
 const PREVIEW_STEPS = [/A preview uses two-pass generation, which runs only with 8 first-pass steps/,
     'preview-steps', ['Preview first needs 8 first-pass steps', '先出预览需一采 8 步'], ['', ''],
-    ['Set the first-pass steps to 8, or turn off Preview first, then generate again.', '请将一采步数改为 8，或关闭“先出预览”，再重新生成。']];
+    ['Set the first-pass steps to 8, or generate the full video instead of a preview, then generate again.', '请将一采步数改为 8，或不要只生成预览，再重新生成。']];
 // A redo whose name was already used with other settings (chain_errors.py redo_request_changed): what happened and where
 // to look first, instead of a plain "try again".
 const REDO_CHANGED = [/This redo was already submitted with the earlier settings\./,
@@ -666,7 +666,7 @@ const REFERENCE_FAILURES = [
 ];
 
 // The disk card's errors; a model download that found no room (model_manifest.repair) is one.
-const DISK_FULL = /No space left on device|WinError 112|disk (?:is )?full|Not enough disk space to download them again/i;
+const DISK_FULL = /No space left on device|WinError 112|(?<!Host is down \()os error 112\b|not enough space on the disk|磁盘空间不足|disk (?:is )?full|Not enough disk space to download them again/i;
 
 // Match explicit failure signatures, not a guessed GPU/RAM capacity. Keep the
 // original error separately so an explanation never replaces diagnostic data.
@@ -747,7 +747,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
                 [...PLAN_FITS, { sizes }]);
         }
         // Nothing smaller fits: what to free, from the planner's own numbers. A smaller size would not help here.
-        const short = /Free VRAM needed: about ([\d.]+) GiB; free now: ([\d.]+) GiB of ([\d.]+) GiB/.exec(text);
+        // A figure that only holds once Reserved VRAM is automatic is not said: other programs are not the cause.
+        const short = /Free VRAM needed: about ([\d.]+) GiB; free now: ([\d.]+) GiB of ([\d.]+) GiB(?!\. Set Reserved VRAM)/.exec(text);
         if (short)
             return row('resources', ['Not enough GPU memory', '显存不足'],
                 ['This GPU has {free}\u00a0GB of {total}\u00a0GB memory free. A generation needs about {needed}\u00a0GB to start.',
@@ -764,7 +765,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('ram', ['System memory headroom is too low', '系统可用内存不足'],
             ['Generation stopped because available memory was too low.', '可用内存不足，生成已停止。'],
             RETRY_REPORT);
-    if (/commit headroom exhausted|paging file is too small|WinError 1455|os error 1455/i.test(text))
+    if (/commit headroom exhausted|paging file is too small|页面文件太小|WinError 1455|os error 1455|DefaultCPUAllocator: not enough memory/i.test(text))
         return row('commit', ['Not enough Windows memory', 'Windows 内存不足'],
             ['Windows cannot provide enough memory for generation right now.', 'Windows 暂时无法提供生成所需的内存。'],
             ['To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.',
@@ -806,7 +807,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('memory-limit', ['Memory limit reached', '已达到内存上限'],
             ['This generation needs more memory than the limit set for FreeVideo.', '这次生成需要的内存超过了为 FreeVideo 设定的上限。'],
             RETRY_REPORT);
-    if (/RAM guard:|crossed its RAM budget|Insufficient currently available memory/i.test(text))
+    if (/RAM guard:|crossed its RAM budget|Insufficient currently available memory|DefaultCPUAllocator: can't allocate memory/i.test(text))
         return row('ram', ['Memory is low or its limit was reached', '内存不足或已达到上限'],
             ['Generation stopped because memory was low or its configured limit was reached.', '内存不足或已达到设置的上限，生成已停止。'],
             RETRY_REPORT);
@@ -882,6 +883,11 @@ export function failureAdvice(value, t, known = knownError(value)) {
         return row('upscale-memory', ['Not enough GPU memory to upscale', '显存不足，放大未能完成'],
             ['Upscaling needs about 1.5 GB of free GPU memory, and other programs were using it.', '放大需要约 1.5 GB 空闲显存，当时被其他程序占用。'],
             ['Try again.', '请重试。']);
+    // freevideo_engine/finite_steps.py: the calculation gave values that are not numbers, on both kinds of kernels.
+    if (/Sampling gave values that are not finite numbers|Non-finite (?:video\/audio|first-pass) latents|Latent upscaling requires finite|Latent upscaler produced nonfinite values/i.test(text))
+        return row('not-finite', ['Generation did not finish', '生成未完成'],
+            ['The graphics card did not produce a usable picture. If it is overclocked, set it back to its default speed and try again.', '显卡没有得出可用的画面。如果显卡已超频，请恢复默认频率后重试。'],
+            ['Send us the report and we\'ll tune FreeVideo for your device.', '把报告发给我们，我们会针对你的设备专门优化。']);
     // freevideo_engine/decoded_pixels.py and macos_decode.py: the decoder returned values that are not numbers.
     if (/video decoder produced (?:invalid|nonfinite) pixels/i.test(text))
         return row('decode-pixels', ['The video could not be decoded', '视频未能解码'],

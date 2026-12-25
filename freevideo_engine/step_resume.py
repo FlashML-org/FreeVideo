@@ -39,6 +39,8 @@ from pathlib import Path
 import threading
 import time
 
+from . import shared_file
+
 VERSION = 1
 VIDEO_SHIFT, AUDIO_SHIFT = 12., 3.        # the vendored sampler's defaults
 
@@ -183,7 +185,7 @@ class StepState:
         try:
             import torch
             torch.save(value, temporary)
-            os.replace(temporary, self.path)
+            shared_file.replace(temporary, self.path)
         except Exception as error:
             # Saving is an optimization: without it a retry starts over. A failed
             # write is an OSError from the rename but a RuntimeError from torch.save.

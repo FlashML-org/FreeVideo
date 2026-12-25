@@ -613,7 +613,9 @@ def setup_command_failure(label, log, exit_code, report=None):
             causes = re.findall(r'^[\w.]+(?:Error|Exception):[^\n]*', output, re.M)
             if causes:
                 lines.append(causes[-1])
-    lost = lost_downloads(log.parent / 'network.jsonl')
+    from .environment_aside import not_cleared
+    # A folder of this computer that could not be deleted: a download that was cut off beside it did not cause that.
+    lost = [] if not_cleared(output) else lost_downloads(log.parent / 'network.jsonl')
     if lost:
         # What the step needed could not be fetched: the network was gone. Said first, so the card names the network
         # (the 'download' guidance: check the network, then retry) and not what failed because of it (A9).
@@ -629,7 +631,8 @@ _CONNECTION_LOST = re.compile(r'^(?:curl-(?:5|6|7|28|35|52|55|56)|network-fetch-
 
 def lost_downloads(events):
     """The files this setup run tried to download whose last word was a source failing for want of a connection, and
-    which no source delivered afterwards (network.jsonl: one line per attempt, no URLs)."""
+    which no source delivered afterwards (network.jsonl: one line per attempt, no URLs). SageAttention itself is not
+    among them: setup goes on without it (bootstrap.install_sage_optional), so a later step fails for another reason."""
     last = {}
     try:
         with Path(events).open(encoding='utf-8', errors='replace') as stream:
@@ -642,8 +645,8 @@ def lost_downloads(events):
                     last[str(row['file'])] = row
     except OSError:
         return []
-    return [name for name, row in last.items()
-            if row.get('action') in ('fallback', 'route-retry') and _CONNECTION_LOST.match(str(row.get('reason') or ''))]
+    return [name for name, row in last.items() if not name.lower().startswith('sageattention')
+            and row.get('action') in ('fallback', 'route-retry') and _CONNECTION_LOST.match(str(row.get('reason') or ''))]
 
 
 BUNDLED_GIT_NOT_STARTED = 'The bundled Git could not start'
@@ -701,9 +704,23 @@ def environment_python_removed(args, pythons):
     return ''
 
 
+# Leads the error when a file of the earlier environment could be neither deleted nor moved, and the program that has it open is known.
+ENVIRONMENT_HELD = 'A file of the earlier FreeVideo environment is in use by another program'
+
+
 # Windows sharing violation: another program (often security software scanning
 # a file that was just written) holds a file open. It is usually released within seconds.
 FILE_IN_USE = r'os error 32\b|WinError 32\b|being used by another process|另一个程序正在使用'
+
+
+def programs_to_close(text):
+    """The programs a 'Held by:' line (file_holders.held_by) names, for the person to close. Those of FreeVideo itself, its Python
+    and uv among them, are left out: nobody is told to close FreeVideo to install it. So is what nobody can close: a service
+    (security software mostly), Windows Explorer, a part of Windows."""
+    lines = re.findall(r'^Held by: (.+)$', str(text), re.M)
+    rows = re.findall(r'(.+?) \(pid \d+(, [\w ]+)?\)(?:, |$)', lines[-1].strip()) if lines else []
+    return list(dict.fromkeys(name for name, fixed in rows
+                              if not fixed and not re.match(r'(?:unknown program$|freevideo|python|uv(?:\.exe)?$)', name, re.I)))[:3]
 
 
 def file_in_use(text):
@@ -783,6 +800,9 @@ PLACE_RULES = (
       'reserves for devices, or ends with a space or a dot. Rename it or choose another folder.',
       '安装位置中有一个文件夹名含有 Windows 不允许的字符、是 Windows 为设备保留的名称，或以空格或句点结尾。'
       '请修改该名称，或另选一个文件夹。')),
+    (r'The path of the installation folder has a character such as', 'folder-name-invalid',
+     ('Setup cannot use this installation folder', '这个安装位置用不了'),
+     ('Its path has a character such as \u2160 or \u2460. Choose another folder.', '路径里有 \u2160、\u2460 这类字符。请另选一个文件夹。')),
     (r'Missing or incomplete bundled file: ', 'missing-file',
      ('The installation files are incomplete', '安装文件不完整'),
      ('Extract the whole package again, and check that security software has not removed any files.',
@@ -998,7 +1018,7 @@ TORCHVISION_UNLOADED = r'operator torchvision::\w+ does not exist'
 # Error lines ComfyUI may end on, as a sentence for the card; any other line stays in the technical details.
 STARTUP_ERRORS = (
     (r'CUDA (?:error: )?out of memory|OutOfMemoryError', ('Not enough video memory', '显存不足')),
-    (r'^MemoryError|paging file is too small|WinError 1455', ('Not enough memory', '内存不足')),
+    (r"^MemoryError|paging file is too small|页面文件太小|WinError 1455|DefaultCPUAllocator: (?:not enough|can't allocate) memory", ('Not enough memory', '内存不足')),
     (r'ModuleNotFoundError|No module named|DLL load failed|' + TORCHVISION_UNLOADED, ('A required component is missing', '缺少必需的组件')),
     (r'PermissionError|Access is denied|WinError 5\b', ('Access was denied', '访问被拒绝')),
 )
@@ -1068,11 +1088,13 @@ def _startup_cause(summary, zh):
 
 
 def _stopped_on_missing_module(text):
-    """ComfyUI itself stopped on an import, not a custom node that logged one and loaded on."""
+    """ComfyUI itself stopped on an import, not a custom node that logged one and loaded on. A library that found no memory
+    to load is there: repairing changes nothing."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     errors = [i for i, line in enumerate(lines) if re.match(r'^[\w.]+(?:Error|Exception)\b', line)]
     return bool(errors) and bool(re.match(r'^(?:ModuleNotFoundError|ImportError): (?:No module named|DLL load failed)',
                                           lines[errors[-1]])) \
+        and not re.search(r'paging file is too small|页面文件太小|WinError 1455', lines[errors[-1]]) \
         and not any('for custom nodes' in line for line in lines[errors[-1] + 1:])
 
 
@@ -1273,7 +1295,8 @@ DETECTED_DRIVER = ('Detected: {model}, driver {version}', '检测到：{model}�
 DETECTED = ('Detected: {model}', '检测到：{model}')
 DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
 INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
-VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, *IMAGE_PACK_UNEXPECTED.values())
+IN_USE_BY = ('In use by: {name}. Close and try again.', '占用文件的程序：{name}。关闭后再重试。')
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, IN_USE_BY, *IMAGE_PACK_UNEXPECTED.values())
 # A card found only in the PCI list has no model name: the line names it in words of the interface language.
 DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
@@ -1296,17 +1319,45 @@ DOWNLOAD_INTERRUPTED = (
     ('Check your network or change the source or connection mode in Settings → Downloads, then retry.',
      '检查网络，或在“设置 → 下载”中切换下载源、连接模式后重试。'))
 
+# A source answered, but its certificate was refused: a wrong clock, or a program that opens HTTPS connections with a
+# certificate of its own. A revocation check that found no server is a network failure, and a handshake alone says nothing.
+CERTIFICATE_REFUSED = re.compile(
+    r'certificate (?:problem|verify failed|verify result|verification failed|has expired|is not yet valid|chain was issued)|'
+    r'SSL certificate OpenSSL verify result|(?:invalid peer|self[- ]signed|local issuer) certificate|'
+    r'certificate not trusted|no alternative certificate subject name|\bCERT_TRUST_IS_UNTRUSTED_ROOT\b|'
+    r'\bSEC_E_(?:UNTRUSTED_ROOT|CERT_EXPIRED|CERT_UNKNOWN|WRONG_PRINCIPAL)\b|\bcurl-60\b|\bcurl: \(60\)', re.I)
+# What else ends a download, as curl, Git, uv, pip and the model check (prepared_model.preflight_reason) write it.
+OTHER_DOWNLOAD_REASON = re.compile(
+    r'time(?:d[ -]?)?out|could not resolve|DNS lookup failed|failed to connect|connection (?:was )?(?:refused|reset|closed|aborted)|'
+    r'handshake failed|SSL_ERROR_SYSCALL|unexpected eof|CRYPT_E_\w+|too many redirects|\bHTTP (?:error )?[45]\d\d\b', re.I)
+
+
+def certificate_refused(text, lines):
+    """Whether the last source tried refused its certificate: an earlier one that did is not why the download ended."""
+    if lines:
+        return bool(CERTIFICATE_REFUSED.search(lines[-1]))
+    last = lambda pattern: max((found.start() for found in pattern.finditer(text)), default=-1)
+    return last(CERTIFICATE_REFUSED) > last(OTHER_DOWNLOAD_REASON)
+
+
+CERTIFICATE_FAILED = (
+    ('The security certificate of a download source could not be verified', '下载源的安全证书未能通过验证'),
+    ('Check that the date and time of this computer are correct, then retry. If it happens again, check whether security '
+     'software or a proxy inspects HTTPS connections, or change the source or connection mode in Settings → Downloads.',
+     '请检查这台电脑的日期和时间是否正确，然后重试。如果仍然出现，请检查安全软件或代理是否在扫描 HTTPS 连接，'
+     '或在“设置 → 下载”中切换下载源、连接模式。'))
+
 
 def launcher_failure(value, *, zh=False, **options):
     """Short guidance; a download that failed on every source also lists what each source returned."""
     text, lines = _sources_block(str(value)) if value else ('', [])
     if not lines:
-        return _launcher_failure(value, zh=zh, **options)
+        return _launcher_failure(value, zh=zh, certificate=certificate_refused(text, lines), **options)
     # The source lines never change which guidance applies, except a full disk:
     # no other source can help, so the card keeps the disk space guidance.
     if any((found := _SOURCE_LINE.match(line)) and found['cls'] == 'disk-full' for line in lines):
         text += '\nNot enough disk space'
-    failure = _launcher_failure(text, zh=zh, **options)
+    failure = _launcher_failure(text, zh=zh, certificate=certificate_refused(text, lines), **options)
     sources = source_lines(lines, zh) if failure.get('kind') != SETUP_TOOL_DOWNLOAD else []
     if sources:
         failure['sources'] = '\n'.join(sources)
@@ -1379,7 +1430,8 @@ def setup_stopped(text):
 
 
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_page=False,
-                      unavailable='none', model_package='', exception=None, launch=False, reuse_folders=(), crowded_folder='', offline=False):
+                      unavailable='none', model_package='', exception=None, launch=False, reuse_folders=(), crowded_folder='', offline=False,
+                      certificate=False):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1395,6 +1447,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         check can be removed there.
     crowded_folder: that folder as the unredacted error names it; the card shows it whole (the text handed in is redacted).
     offline: the failure is of preparing offline packages, which download nothing: the folder cannot be skipped there.
+    certificate: a source of the "Sources tried" block, which is not in the text handed in, had its certificate refused.
     """
     if not value:
         return dict(title='', detail='', action='', kind='')
@@ -1731,15 +1784,18 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           '请把 FreeVideo 安装到路径较短的文件夹，例如 D:\\FreeVideo，然后点击“重试安装”。')),
         (r'Installation paused: Windows commit headroom', 'memory-commit',
          ('Windows is low on available memory', 'Windows 可用内存不足'),
-         ('Retry. Downloaded files are retained.', '请重试，已下载的文件会保留。')),
+         ('Once enough memory is free, click "Retry installation". Downloaded files are kept.',
+          '可用内存足够后，点击“重试安装”。已下载的文件会保留。')),
         (r'Installation paused: system RAM is nearly exhausted', 'memory-system',
          ('Available system RAM is low', '系统可用内存不足'),
-         ('Retry. Downloaded files are retained.', '请重试，已下载的文件会保留。')),
+         ('Once enough memory is free, click "Retry installation". Downloaded files are kept.',
+          '可用内存足够后，点击“重试安装”。已下载的文件会保留。')),
         (r'Installation RAM monitoring failed|Cannot read process-tree memory', 'memory-monitor',
          ('Memory usage could not be read', '暂时无法读取内存用量'),
          ('Download progress is saved. Retry installation; copy the details if it happens again.',
           '下载进度已保留，请点“重试安装”。')),
-        (r'No space left on device|WinError 112|disk (?:is )?full|Not enough disk space|Insufficient disk space', 'disk',
+        # uv ends its line with the number; the words before it are the system's, in its language.
+        (r'No space left on device|WinError 112|(?<!Host is down \()os error 112\b|not enough space on the disk|磁盘空间不足|disk (?:is )?full|Not enough disk space|Insufficient disk space', 'disk',
          ('Not enough disk space', '磁盘空间不足'),
          ('Free up space on the installation drive, then retry.', '清理安装盘空间后，点击重试。')),
         (r'Could not reach the pinned prepared model sources', 'model-source',
@@ -1770,7 +1826,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          _joined(CHANGED_WHY['files'], CHANGED_REPAIR)),
         (r'The installation plan changed\. Detect configuration again', 'plan-changed', CHANGED_TITLE,
          _joined(CHANGED_WHY['other'], CHANGED_REPAIR)),
-        (FILE_IN_USE, 'file-in-use',
+        (FILE_IN_USE + '|' + re.escape(ENVIRONMENT_HELD), 'file-in-use',
          ('A file is in use by another program', '文件被其他程序占用'),
          ('Security software or another program is holding a file that setup needs. Wait a moment and click Retry installation; '
           'if it happens again, allow the FreeVideo install location in the security software.',
@@ -1806,12 +1862,14 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('Runtime files have been changed', '运行组件已被更改'),
          ('Click Repair to reinstall a complete copy of PyTorch. Models and videos are kept.',
           '请点“修复”，FreeVideo 会重新安装运行组件，模型和视频都会保留。')),
+        # Before the packages: a library that found no memory to load also says "DLL load failed".
+        (r'CUDA (?:error: )?out of memory|torch\.OutOfMemoryError|Insufficient currently available memory|crossed its RAM budget|paging file is too small|页面文件太小|WinError 1455|os error 1455|'
+         r"DefaultCPUAllocator: (?:not enough|can't allocate) memory", 'memory',
+         ('Memory is unavailable for this step', '这一步可用内存不足'),
+         ('Retry.', '请重试。')),
         # runtime_libraries.summary names packages whose files are gone (a numpy extension that cannot load).
         (r'ModuleNotFoundError|No module named|DLL load failed|Files of these Python packages are missing or have changed|'
          + TORCHVISION_UNLOADED, 'dependencies', *DEPENDENCIES),
-        (r'CUDA (?:error: )?out of memory|torch\.OutOfMemoryError|Insufficient currently available memory|crossed its RAM budget|paging file is too small|WinError 1455|os error 1455', 'memory',
-         ('Memory is unavailable for this step', '这一步可用内存不足'),
-         ('Retry.', '请重试。')),
         # POSIX "Operation not permitted" / [Errno 1|13]: after the specific causes above, so a missing module or an
         # out-of-memory line that also carries such a line keeps its own card.
         (r'Operation not permitted|\[Errno (?:1|13)\]', 'permission',
@@ -1889,6 +1947,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                 if found:
                     detail = fill(DETECTED[zh], dict(model=found[1]))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
+            if kind == 'file-in-use':
+                names = programs_to_close(text)
+                if names:
+                    return dict(title=title[zh], detail=detail, action=fill(IN_USE_BY[zh], dict(name=('、' if zh else ', ').join(names))), kind=kind)
             if kind == 'package-resolution':
                 found = re.search(r'Required packages cannot be installed on this computer: ([^\r\n]+?)\.(?:\r?\n|$)', text)
                 if found:
@@ -1906,6 +1968,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                     version, model = found.groups()
                     detail = fill(DETECTED_DRIVER[zh], dict(model=model, version=version))
                     return dict(title=title[zh], detail=detail + '\n' + action[zh], action='', kind=kind)
+            if kind in ('download', 'model-source', SETUP_TOOL_DOWNLOAD) and certificate:
+                # Still a download that stopped (the kind); only the words name what to check.
+                title, action = CERTIFICATE_FAILED
             if kind in ('download', 'model-source'):
                 # A setup that stopped on its network names the step first; the cause and the next step follow.
                 failed = re.search(r'^Failed step: ([\w.-]+) \(exit code (-?\w+)\)', text, re.M)

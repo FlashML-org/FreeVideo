@@ -91,8 +91,17 @@ export function layoutColumns({t, controls, consoleUI, parts, fold, rail}) {
         tray.open = true; tray.dataset.pinned = 'true';
     });
     const advanced = section('advanced', t('Advanced options', '高级选项'), 'sliders', trays, {fixed: false, open: false});
-    // Opened at the foot of the column, the new rows would stand below the fold: bring the section's head to the top once it has grown.
-    advanced.element.addEventListener('fv-iv-section', () => { if (advanced.isOpen()) setTimeout(() => advanced.element.scrollIntoView?.({block: 'start', behavior: 'smooth'}), 230); });
+    // Opened at the foot of the column, the new rows would stand below the fold: bring the section's head to the top once it
+    // has grown (before that there is nothing to scroll to). Opened by Generate for a field left empty in it, which has the
+    // focus: that field, with its sentence, in place of the head.
+    advanced.element.addEventListener('fv-iv-section', async () => {
+        if (!advanced.isOpen()) return;
+        await Promise.allSettled(advanced.body.parentElement.getAnimations?.().map(growing => growing.finished) ?? []);
+        if (!advanced.isOpen()) return;
+        const field = document.activeElement;
+        if (field?.matches('input') && advanced.body.contains(field)) field.scrollIntoView?.({block: 'center'});
+        else advanced.element.scrollIntoView?.({block: 'start', behavior: 'smooth'});
+    });
     scroll.append(
         // The rewrite's line stands right under the key row, by the rewrite key it is about.
         section('prompt', t('Prompt', '提示词'), 'prompt', [prompt, tools, parts.enhanceStatus, bar, mediaTray].filter(Boolean), {fixed: true, actions: [promptTools].filter(Boolean)}).element,

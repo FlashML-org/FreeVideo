@@ -7,6 +7,7 @@ import sys
 import time
 
 NOTICED = 5.   # seconds; less is the clocks' own difference
+LATE = 60.     # the most that counts between two calls of an Awake clock, unless it is given another
 
 
 def total():
@@ -32,3 +33,23 @@ def since(before):
     if before is None or now is None or now - before < NOTICED:
         return None
     return round(now - before)
+
+
+class Awake:
+    """Seconds since it was made in which this program could work, for a limit on how long something may take. To be called
+    often, from the loop that waits: the computer's sleep is taken off (time.monotonic goes on during it on Windows only),
+    and of a longer pause between two calls only `late` counts, since this program stood still then too, as in a laptop's
+    connected standby, which `total` may not know."""
+
+    def __init__(self, late=LATE):
+        self.late = late
+        self.at, self.asleep, self.seconds = time.monotonic(), total(), 0.
+
+    def __call__(self):
+        at, asleep = time.monotonic(), total()
+        passed = at - self.at
+        if asleep is not None and self.asleep is not None and NOTICED <= asleep - self.asleep <= passed + 1.:
+            passed -= asleep - self.asleep
+        self.seconds += min(max(passed, 0.), self.late)
+        self.at, self.asleep = at, asleep
+        return self.seconds

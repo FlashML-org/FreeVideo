@@ -10,6 +10,7 @@ import struct
 
 from .admission import Envelope, HostMemory
 from .hardware import Hardware, cgroup_memory
+from .media_request import MAX_LISTED
 from .policy import (BLOCK_BYTES, ENCODER_HOST_BYTES, adaln_extra_bytes, decoder_workspace,
                      resource_budget)
 from .preparation import expected_groups
@@ -135,7 +136,7 @@ class PromptEnvelope:
                     or not isinstance(media.get('assets', '[]'), str)):
                 return None
             rows = json.loads(media.get('assets', '[]'))
-            if (not isinstance(rows, list) or len(rows) > 32
+            if (not isinstance(rows, list) or len(rows) > MAX_LISTED
                     or any(not isinstance(row, dict) or not isinstance(row.get('file'), str) for row in rows)):
                 return None
             assets += [row for row in rows if row.get('enabled', True) is True]

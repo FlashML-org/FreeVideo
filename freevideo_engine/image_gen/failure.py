@@ -14,7 +14,7 @@ from .image_model import H3, QWEN
 
 MODEL_IDS = (H3, QWEN)
 from ..exit_diagnostics import clean_reading, clean_sample, clean_memory_during_request
-from ..diagnostic_resources import commit_exhausted
+from ..diagnostic_resources import CPU_ALLOCATOR, commit_exhausted
 from ..failure_details import KERNEL_CHECKS_FAILED, Redactor
 from .loras import ERRORS as LORA_ERRORS, MESSAGES as LORA_MESSAGES
 
@@ -155,7 +155,7 @@ def classify_exception(error, *, stage='start', cancelled=False):
         return 'no_memory'
     for item in chain:
         names = {cls.__name__ for cls in type(item).__mro__}
-        if isinstance(item, MemoryError) or 'OutOfMemoryError' in names or _MPS_MEMORY.search(str(item)):
+        if isinstance(item, MemoryError) or 'OutOfMemoryError' in names or _MPS_MEMORY.search(str(item)) or CPU_ALLOCATOR.search(str(item)):
             return 'no_memory'
     if chain and ran_out(chain[0]):
         return 'disk_full'

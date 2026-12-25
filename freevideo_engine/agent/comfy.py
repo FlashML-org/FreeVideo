@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
 from urllib.parse import urlencode
@@ -290,6 +291,10 @@ class ComfyPort:
         service = getattr(self.server, '_freevideo_prompt_vlm', None)
         return service is not None and service.busy()
 
+    def vlm_beside(self):
+        """Whether the prompt model works on a card of its own: a video on another card need not wait for it."""
+        return getattr(getattr(self.server, '_freevideo_prompt_vlm', None), 'card', None) is not None
+
     def vlm_start(self, action, value):
         try:
             return self.vlm.start(action, value)['job']
@@ -374,7 +379,16 @@ class ComfyPort:
             return image_model.QWEN
         choice = image_model.choose(info, image_model.remembered(root) if root else None)
         ready = [row.get('id') for row in (info or {}).get('models') or () if row.get('ready')]
-        return prefer if prefer in ready else choice
+        return prefer if prefer in ready or prefer == image_model.H3 and image_model.many_to_h3(info) else choice
+
+    def image_many_to_h3(self):
+        """image_model.many_to_h3 of this computer; yes when that cannot be read (the run then says what is missing)."""
+        from ..image_gen import image_model
+        try:
+            service = self._image()
+            return service is None or image_model.many_to_h3(service.info())
+        except Exception:  # noqa: BLE001 - as said above
+            return True
 
     def image_start(self, action, value):
         try:
@@ -467,6 +481,13 @@ def run_error(port, text, run):
             short = details.get('ram_requirement') if details.get('insufficient') == ['ram'] else None
             if short in ('host_staging', 'paging_stop'):
                 error['system_memory' if short == 'host_staging' else 'paging_stop'] = True
+            # The line the refusal says when other programs hold the graphics card (policy.describe_free_vram), as
+            # numbers: a canvas card has no engine text to read it from. A figure that only holds once Reserved VRAM is
+            # automatic is left out: other programs are not the cause.
+            free = re.search(r'Free VRAM needed: about ([\d.]+) GiB; free now: ([\d.]+) GiB of ([\d.]+) GiB(?!\. Set Reserved VRAM)',
+                             str(report.get('error_message') or ''))
+            if free:
+                error['free_vram'] = dict(zip(('needed', 'free', 'total'), map(float, free.groups())))
         failure = engine.get('failure') or {}
         if failure.get('kind') in ('gpu_oom', 'ram_pressure'):
             error.update(code='out_of_memory', retryable=True)

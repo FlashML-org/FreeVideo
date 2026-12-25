@@ -58,7 +58,7 @@ def base(root=None):
     return Path(root) / 'subtitles'
 
 
-def claim(root=None, wait=False):
+def claim(root=None, wait=False, check=None):
     """Move what 0.7.0's model table downloaded to <engine models>/subtitles/subtitles here (pack_claim).
 
     Only the folder every reader uses (root None: the pages, recognition, activate and the model table) takes them."""
@@ -69,8 +69,9 @@ def claim(root=None, wait=False):
     if models is None:
         return []
     # 0.7.0's table left them one level too deep (<models>/subtitles/subtitles); a single level is taken as well.
-    moved = pack_claim.claim(base(), models / 'subtitles' / 'subtitles', ledger=LEDGER, wait=wait)
-    return moved + pack_claim.claim(base(), models / 'subtitles', ledger=LEDGER, exclude=('subtitles',), wait=wait)
+    moved = pack_claim.claim(base(), models / 'subtitles' / 'subtitles', ledger=LEDGER, wait=wait, check=check)
+    return moved + pack_claim.claim(base(), models / 'subtitles', ledger=LEDGER, exclude=('subtitles',), wait=wait,
+                                    check=check)
 
 
 def wheel_row(spec=None):
@@ -220,6 +221,17 @@ def activate(root=None):
         return False
 
 
+def put_in_place(work, folder, mark):
+    """The new unpacked folder under its own name, also while a virus scanner holds one of its files on Windows. Where it is
+    copied instead, `mark`, the file that says the folder is whole, comes last."""
+    from .network import rename_when_released
+
+    def copy(source, target):
+        shutil.copytree(source, target, ignore=lambda at, names: {mark} & set(names) if Path(at) == Path(source) else ())
+        shutil.copyfile(source / mark, target / mark)
+    rename_when_released(work, folder, copy=copy)
+
+
 def _unpack(root, row, check):
     """Extract the verified wheel into unpacked/<sha12>/ and drop older unpacked runtimes."""
     folder = runtime_folder(root)
@@ -252,7 +264,7 @@ def _unpack(root, row, check):
             raise PackError('failed')
         (work / COMPLETE).write_text(json.dumps(dict(sha256=row['sha256'], bytes=total)), encoding='utf-8')
         shutil.rmtree(folder, ignore_errors=True)
-        os.replace(work, folder)
+        put_in_place(work, folder, COMPLETE)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for other in parent.iterdir():
@@ -276,7 +288,7 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
     from . import network, provision
     from .adaln_assets import _download_plan
     from .monitoring import save
-    claim(root, wait=True)
+    claim(root, wait=True, check=check)
     spec = catalog()
     progress = progress or (lambda value: None)
     check = check or (lambda: None)
@@ -318,7 +330,8 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
                 progress(dict(phase='download', done=done + current, total=total))
             network.download(network.model_urls(plan, remote), path, row['sha256'], moved,
                              network=plan, size=row['bytes'], keep_partial=True, stall_seconds=30,
-                             slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True)
+                             slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True,
+                             replace_wrong=True)
             ledger[str(path)] = provision.file_identity(path, row)
             save(folder / LEDGER, ledger)
             done += row['bytes']

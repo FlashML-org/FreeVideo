@@ -68,9 +68,8 @@ def run_open(run, engine=None):
     network access is turned off, here or in the launcher, after it started."""
     from .comfy_bridge import installation_root
     from .desktop_runtime import launcher_root
-    from .launcher_settings import read as saved_copy
     try:
-        at, on = last_switched(saved_copy(path) for root in (engine or installation_root(), launcher_root()) for path in Store(root).paths)
+        at, on = last_switched(value for root in (engine or installation_root(), launcher_root()) for value in Store(root).current())
     except (OSError, ValueError):
         return False
     return at <= run['since'] or on

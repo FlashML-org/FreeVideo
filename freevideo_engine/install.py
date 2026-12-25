@@ -8,7 +8,7 @@ import sys
 import time
 from . import build_temp, execution_paths, model_code
 from .log_tail import tail as log_tail
-from .environments import uv_build_environment
+from .environments import uv_build_environment, uv_file_arguments
 from .long_paths import io_path
 from .paths import data_root, vdn_root
 from . import network, subprocess_output
@@ -53,8 +53,9 @@ def install(root=None, *, packages=False):
                                             else ['--force-reinstall'])]
             command = [*command, *target, '--no-deps']
             # Windows can hold a file the build has just written: the build runs again in a new temporary folder.
+            arguments, folder = uv_file_arguments(command)
             for attempt in range(build_temp.TRIES):
-                result = run(command, env=uv_build_environment(command, data_root(), env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                result = run(arguments, cwd=folder, env=uv_build_environment(command, data_root(), env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 print(result.stdout, flush=True)
                 if not result.returncode:
                     return

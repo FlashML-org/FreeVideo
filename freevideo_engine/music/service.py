@@ -160,7 +160,7 @@ def compose(out, caption, frames, *, seed, quiet=(), fps=24, server=None, cancel
 def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, root, machine, avoid=(), mode=None):
     from ..image_gen import image_pack
     from ..locking import runtime_lock
-    from .. import processes, resident_process
+    from .. import processes, resident_process, slept
     _yield_gpu(server)
     with runtime_lock(Path(root) / 'engine.lock', inherit=False, wait_seconds=10) as descriptor:
         env = environment(root)
@@ -194,10 +194,10 @@ def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, roo
                     words.write((json.dumps(caption) + '\n').encode())
             except OSError:
                 pass    # it ended already: its result says why
-            began, timed_out = time.monotonic(), False
+            clock, timed_out = slept.Awake(), False
             try:
                 while process.poll() is None:
-                    timed_out = time.monotonic() - began > WORKER_SECONDS
+                    timed_out = clock() > WORKER_SECONDS
                     if cancelled() or timed_out:
                         break
                     time.sleep(POLL_SECONDS)

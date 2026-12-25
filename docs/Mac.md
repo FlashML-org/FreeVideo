@@ -2,13 +2,13 @@
 
 English · [中文](Mac.zh-CN.md)
 
-FreeVideo runs MiniMax H3 locally on Apple silicon Macs with macOS 14 or later and the Xcode Command Line Tools. Mac support is experimental and still being optimized.
+FreeVideo runs MiniMax H3 locally on Apple silicon Macs with macOS 14 or later. Nothing else has to be installed first: if the Mac has no Git, FreeVideo downloads its own copy. Mac support is experimental and still being optimized.
 
 ## Installation
 
 1. [Download FreeVideo-Mac-arm64.dmg](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Mac-arm64.dmg) and drag FreeVideo into Applications.
 2. Open FreeVideo. It needs your approval the first time; see [First open](#first-open).
-3. Choose an install location (to reuse models downloaded before, choose **Reuse models**), and click **Get started**. The Mac environment is prepared automatically and missing models are downloaded when they are first needed.
+3. Keep **Automatic install**, choose an install location, and click **Install**. The environment is prepared automatically and FreeVideo opens in the browser; models are downloaded when they are first needed. To use models downloaded before, choose **Models → Use existing models** in the launcher after the installation and add their folder.
 
 ## First open
 
@@ -26,7 +26,8 @@ This approves FreeVideo only. It doesn't turn off Gatekeeper or change your othe
 - Before each stage, attention head groups, chunk sizes and the number of resident transformer layers are set from the unified memory available at that moment.
 - Macs download ConvRot int8 weights. On Apple M5 and newer, the large projections run as int8 on the GPU's Metal 4 tensor units; earlier Macs decode them to BF16 on the GPU as each layer loads.
 - Layers that are not kept in memory stream from disk with read-ahead.
-- Text prompts, first-frame input and two-pass sampling are supported.
+- Text prompts, first, middle and last frames, reference images, videos and audio, extending a video, longer videos in parts and two-pass sampling are supported. A request uses either frames or references, not both.
+- Images are made with Qwen-Image 2.1, on a Mac with 16 GB of memory or more.
 
 ## Generation time
 

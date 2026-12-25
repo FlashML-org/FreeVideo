@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import threading
 import time
@@ -136,18 +137,36 @@ def _copy_stream(container, template):
 PRIVATE_KEYS = ('prompt', 'workflow')
 
 
+# The containers a copy without them can be written in, and the pictures whose text parts can be left out.
+CONTAINERS = {'.mp4': 'mp4', '.m4v': 'mp4', '.mov': 'mov', '.webm': 'webm', '.mkv': 'matroska'}
+LEFTOVER = re.compile(r'\.download-[0-9a-f]{32}\.(mp4|m4v|mov|webm|mkv|png|webp|jpg|jpeg)')
+PICTURES = ('.png', '.webp', '.jpg', '.jpeg')
+
+
+def _tells(metadata):
+    """Whether a video's metadata has the prompt or the workflow: under their own names in either case (Matroska
+    writes capitals), or as one JSON text in the comment, as some video nodes save both."""
+    for key, value in metadata.items():
+        if value and (key.lower() in PRIVATE_KEYS or key.lower() in ('comment', 'description') and value.lstrip().startswith('{')
+                      and any('"%s"' % name in value for name in PRIVATE_KEYS)):
+            return True
+    return False
+
+
 def carries_graph(path):
-    """Whether the MP4 at `path` carries the prompt or the workflow. A file PyAV cannot open is searched for
+    """Whether the video at `path` carries the prompt or the workflow. A file PyAV cannot open is searched for
     the QuickTime key names themselves, so an unreadable file is never taken for one without them."""
     try:
         import av
         with av.open(str(path)) as reader:
-            return any(reader.metadata.get(key) for key in PRIVATE_KEYS)
+            return _tells(reader.metadata)
     except ImportError:
         pass
     except Exception:
         logging.info('FreeVideo searched an unreadable video for its workflow keys.')
     markers = [b'mdta' + key.encode() for key in PRIVATE_KEYS]
+    if CONTAINERS.get(Path(path).suffix.lower()) in ('webm', 'matroska'):       # a tag's name: its element, its length, the text
+        markers += [b'\x45\xa3' + bytes([0x80 | len(key)]) + name.encode() for key in PRIVATE_KEYS for name in (key, key.upper())]
     tail = b''
     with open(path, 'rb') as stream:
         for block in iter(lambda: stream.read(4 * 1024 * 1024), b''):
@@ -157,8 +176,116 @@ def carries_graph(path):
     return False
 
 
+def _says(body):
+    """Whether a picture's Exif, XMP or comment has the prompt or workflow, in the encodings a user comment comes in."""
+    return any(text.encode(code) in body for key in PRIVATE_KEYS for text in (key + ':', '"%s"' % key)
+               for code in ('ascii', 'utf-16-le', 'utf-16-be'))
+
+
+def _picture_parts(source):
+    """The parts of a PNG, WebP or JPEG one after another, whatever the file is called: (kind, bytes, whether the
+    prompt or workflow may be in it). Raises for a file that ends early or is none of them."""
+    import struct
+    whole = os.fstat(source.fileno()).st_size
+
+    def read(size):
+        if size > whole - source.tell():        # asked for first: a wrong length would take its memory before it reads
+            raise ValueError('The picture ends early')
+        return source.read(size)
+
+    head = source.read(12)
+    if head[:8] == b'\x89PNG\r\n\x1a\n':
+        yield b'head', head[:8], False
+        source.seek(8)
+        kind = b''
+        while kind != b'IEND':      # what follows the end is no part of the picture
+            size = read(4)
+            body = read(struct.unpack('>I', size)[0] + 8)
+            kind = body[:4]
+            yield kind, size + body, kind in (b'tEXt', b'zTXt', b'iTXt') or kind == b'eXIf' and _says(body)
+    elif head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        yield b'head', head, False
+        left = struct.unpack('<I', head[4:8])[0] - 4
+        while left >= 8:
+            start = read(8)
+            size = struct.unpack('<I', start[4:])[0]
+            body = read(size + size % 2)
+            left -= 8 + size + size % 2
+            told = start[:4] == b'XMP ' or start[:4] == b'EXIF' and _says(body)
+            yield start[:4], start + body, told
+    elif head[:3] == b'\xff\xd8\xff':
+        yield b'head', head[:2], False
+        source.seek(2)
+        while True:
+            kind = read(2)
+            if kind[0] != 0xff or kind[1] in (0x00, 0xff):
+                raise ValueError('Not a JPEG this reads')
+            size = read(2)
+            body = read(max(0, struct.unpack('>H', size)[0] - 2))
+            yield kind, kind + size + body, kind in (b'\xff\xe1', b'\xff\xfe') and _says(body)     # Exif or XMP, a comment
+            if kind == b'\xff\xda':
+                break
+        while block := source.read(1024 * 1024):        # the picture itself, to the end of the file
+            yield b'scan', block, False
+    else:
+        raise ValueError('Not a PNG, WebP or JPEG picture')
+
+
+def without_graph(path, target):
+    """The picture or video at `path` for somebody else: `path` itself when it carries no prompt or workflow, else
+    `target`, written without them with every pixel and packet as it was. Raises when no such copy can be made."""
+    path, target = Path(path), Path(target)
+    kind = path.suffix.lower()
+    if kind in CONTAINERS:
+        return stripped_copy(path, target) if carries_graph(path) else path
+    if kind not in PICTURES:
+        return path
+    try:
+        with open(path, 'rb') as source:
+            if not any(told for _, _, told in _picture_parts(source)):
+                return path
+    except ValueError:
+        return path     # another kind of file under this name: nothing in it is known to be a prompt
+    import struct
+    try:
+        with open(path, 'rb') as source, open(target, 'xb') as out:
+            dropped, extended = set(), None
+            for name, part, told in _picture_parts(source):
+                if told:
+                    dropped.add(name)
+                    continue
+                if name == b'VP8X':
+                    extended = out.tell() + 8, part[8]
+                out.write(part)
+            size = out.tell()
+            if dropped & {b'EXIF', b'XMP '}:        # a WebP, also under another name: its length
+                out.seek(4)
+                out.write(struct.pack('<I', size - 8))
+                if extended:        # the flags that say that these parts are there
+                    out.seek(extended[0])
+                    out.write(bytes([extended[1] & ~((8 if b'EXIF' in dropped else 0) | (4 if b'XMP ' in dropped else 0))]))
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def remove_leftovers(folders, now=None):
+    """Copies made for a download that a stopped program left beside their files, once they are a day old."""
+    now = time.time() if now is None else now
+    for folder in set(folders):
+        try:
+            with os.scandir(folder) as entries:
+                old = [entry.path for entry in entries if LEFTOVER.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+                       and now - entry.stat(follow_symlinks=False).st_mtime > 24 * 3600]
+            for path in old:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
 def stripped_copy(path, target):
-    """Write the MP4 at `path` to `target` without its prompt and workflow, every packet copied unchanged.
+    """Write the video at `path` to `target` without its prompt and workflow, every packet copied unchanged.
 
     For a video that leaves this machine: the library's own file keeps both, so dropping it on the canvas
     still restores the graph. Raises when the copy does not match the original packet for packet and in
@@ -171,8 +298,10 @@ def stripped_copy(path, target):
         with av.open(str(path)) as source:
             video = next(iter(source.streams.video), None)
             timescale = video.time_base.denominator if video is not None and video.time_base is not None else None
-            options = {'movflags': 'faststart', **({'video_track_timescale': str(timescale)} if timescale else {})}
-            with av.open(str(target), 'w', format='mp4', options=options) as writer:
+            container = CONTAINERS.get(path.suffix.lower(), 'mp4')
+            options = ({'movflags': 'faststart', **({'video_track_timescale': str(timescale)} if timescale else {})}
+                       if container in ('mp4', 'mov') else {})
+            with av.open(str(target), 'w', format=container, options=options) as writer:
                 if not source.streams or any(stream.type not in ('video', 'audio') or stream.codec_context is None
                                              for stream in source.streams):
                     raise ValueError('Only videos with nothing but audio and video streams are copied')

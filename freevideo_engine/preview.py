@@ -63,12 +63,18 @@ def source(output, native=False):
     return result
 
 
+def _request(source_paths):
+    """The request a kept preview ran with, its paths as they are now (moved_works)."""
+    from .moved_works import here
+    value = json.loads(Path(source_paths['request']).read_text(encoding='utf-8'))
+    return here(value, value.get('output'), source_paths['output'])
+
+
 def continuation_snapshot(source_paths, continue_from=None):
     """The ending a continued preview was made from: (path, sha256, encoded from the file).
 
     Its second pass continues that same record, whatever the store holds now."""
-    request = json.loads(Path(source_paths['request']).read_text(encoding='utf-8'))
-    value = request.get('continuation')
+    value = _request(source_paths).get('continuation')
     if not isinstance(value, dict):
         raise ValueError('This preview does not continue a video. Generate the preview again.')
     if continue_from is not None and Path(value.get('source_video', '')).resolve() != Path(continue_from).resolve():
@@ -82,8 +88,7 @@ def continuation_snapshot(source_paths, continue_from=None):
 
 def continuation_anchor(source_paths):
     """The first-frame picture a continued preview was made with, when it was and is still there."""
-    request = json.loads(Path(source_paths['request']).read_text(encoding='utf-8'))
-    anchor = (request.get('continuation') or {}).get('anchor')
+    anchor = (_request(source_paths).get('continuation') or {}).get('anchor')
     path = Path(anchor['path']) if isinstance(anchor, dict) and anchor.get('path') else None
     return path if path is not None and path.is_file() else None
 

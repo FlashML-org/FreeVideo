@@ -12,6 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode
 
+from . import shared_file
+
 FPS = 24
 RATE = 48000
 SAMPLES_PER_FRAME = RATE // FPS
@@ -368,7 +370,7 @@ def reverse_copy(path, target, cancelled=None):
         _check(cancelled)
         _checked_target(target)
         _checked_target(partial)
-        os.replace(partial, target)
+        shared_file.replace(partial, target)
         published = True
         _check(cancelled)
         complete = True

@@ -49,7 +49,7 @@ const GROUPS = [
 ];
 // The figure is a finished example, not a screenshot of the interface (screenshots go stale; "Take me there" points at the real control).
 const FIG = {
-    'quick-start': {k: 'one', p: 'c11-s1'}, 'text-to-video': {k: 'one', p: 'c1-s2'}, 'timed-lines': {k: 'one', p: 'cd-narration', w: 'cd-narration-wave'}, 'quality-tiers': {k: 'quad'}, refine: {k: 'pair', a: 'c7-src-s1', b: 'c7-s1'},
+    'quick-start': {k: 'one', p: 'c11-s1'}, 'text-to-video': {k: 'one', p: 'c1-s2'}, 'timed-lines': {k: 'one', p: 'cb-source'}, 'quality-tiers': {k: 'quad'}, refine: {k: 'pair', a: 'c7-src-s1', b: 'c7-s1'},
     'first-last-frame': {k: 'pair', a: 'anime-first', b: 'anime-last'}, 'reference-video': {k: 'pair', a: 'fox-sheet', b: 'c5-forest-s1'}, 'cast-sheet': {k: 'one', p: 'fox-sheet'}, 'scenes-props': {k: 'tiles', ps: ['sample-fjord', 'sample-window', 'sample-perfume']},
     'replace-person': {k: 'pair', a: 'c10-source', b: 'c10-s1'}, 'image-gen': {k: 'tiles', ps: ['sample-fox', 'sample-jazz', 'sample-perfume']}, 'image-references': {k: 'pair', a: 'sample-fox', b: 'sample-window'},
     'edit-image': {k: 'pair', a: 'c8-original', b: 'c8-s1'}, 'local-image-edit': {k: 'pair', a: 'c8-original', b: 'c8-s1'},

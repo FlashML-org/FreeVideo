@@ -11,6 +11,7 @@ import time
 
 import torch
 
+from . import shared_file
 from .decode import DECODE_LABELS
 
 # The phase the pixel head reports while it runs.
@@ -101,7 +102,7 @@ def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, ar
         from .output_fit import fit_frames
         picture = fit_frames(frames, *output_size)
     encode_video(picture, fps=FPS, output_path=str(temporary), audio=audio, audio_sample_rate=rate)
-    temporary.replace(destination)
+    shared_file.replace(temporary, destination)
     return {'vae_load_seconds': 0., 'video_decode_seconds': video_decode_seconds, 'pixel_head': head,
             'vae_linear_compute_cache': False, 'vae_compute_cache_preparation': None,
             'resident_vae_cache_hit': False, 'resident_audio_vae_cache_hit': audio_cache_hit,

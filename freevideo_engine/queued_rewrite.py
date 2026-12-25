@@ -2,7 +2,7 @@
 
 A request sent while the queue was busy carries its rewrite (the prompt as it was when Generate was pressed, and what
 the rewrite reads) in the FreeVideoGenerate node's inputs under ENHANCE_KEY. When the first such request reaches the
-head of the queue and no video is running, every waiting request that carries one is rewritten, one after another,
+head of the queue and no video is running (or a card has nothing on it), every waiting request that carries one is rewritten, one after another,
 before any is run: the prompt model and the video model take the GPU in turn, and a queue of rewritten videos loads the
 video model again only once. Each request then generates with its rewrite, or with the prompt as it was when its rewrite
 could not be made, and says why on its own result.
@@ -23,6 +23,8 @@ ENHANCE_KEY = 'freevideo_enhance'
 RUNNING = ('submitting', 'running', 'cancelling', 'unconfirmed')
 # How long a batch waits for the prompt model while something else (another window's rewrite) holds it.
 WAIT_LIMIT = 600
+# What a rewrite made beside running videos can fail with only because of them: it is made once they are done.
+BESIDE = ('busy', 'ram_space')
 
 
 # The definitions a prompt with characters opens with.
@@ -75,6 +77,7 @@ class QueuedRewrites:
         self.front, self._service, self.clock, self._settle = front, service, clock, settle
         self.batch, self.index, self.job, self.waiting_since = [], 0, None, None
         self._stopping = None
+        self._beside = self._refused = frozenset()   # the videos running when the rewrite started; when one found no room
 
     def service(self):
         return self._service if self._service is not None else getattr(self.front.server, '_freevideo_prompt_vlm', None)
@@ -92,15 +95,21 @@ class QueuedRewrites:
                                   and row.task.id not in aside), key=lambda row: row.number)
                 if not pending or enhancement(pending[0]) is None:
                     return False
-                if front.paused or front.closed or any(row.state in RUNNING for row in front.records.values()):
+                if front.paused or front.closed or (any(row.state in RUNNING for row in front.records.values())
+                                                    and not self._card_for_it()):
                     return True
                 self.batch = [row.task.id for row in pending if enhancement(row) is not None]
                 self.index, self.job, self.waiting_since = 0, None, None
+                self._beside = self._refused = frozenset()
                 for position, identity in enumerate(self.batch, 1):
                     self._mark(front.records[identity], 'waiting', position=position, total=len(self.batch))
         front.updated()
         self._drive()
         return bool(self.batch)
+
+    def _card_for_it(self):
+        """Whether the prompt model can work beside the running videos: on a card of its own (engine_pool.borrow)."""
+        return False
 
     def cancelled(self, identity):
         """The page cancelled or removed a request: its rewrite stops if it is the one being made."""
@@ -150,6 +159,11 @@ class QueuedRewrites:
                     self._fall_back(row, 'busy')
                     continue
                 self.waiting_since = None
+                with front.lock:
+                    running = frozenset(key for key, other in front.records.items() if other.state in RUNNING)
+                if running and (running == self._refused or not self._card_for_it()):
+                    return   # the card or the memory the one before had is gone: this one waits for the videos
+                self._beside = running
                 found = enhancement(row)
                 try:
                     if self._settle is not None:
@@ -176,6 +190,13 @@ class QueuedRewrites:
                 return
             if done == 'complete' and str(status.get('text') or '').strip():
                 self._apply(row, status)
+            elif done == 'failed' and self._beside and status.get('error') in BESIDE:
+                # No room beside the videos after all. Tried again once one of them is done, not on every pass.
+                with front.lock:
+                    self.job, self._refused, self._beside = None, self._beside, frozenset()
+                    self._mark(row, 'waiting', position=self.index + 1, total=len(self.batch))
+                front.updated()
+                return
             else:
                 self._fall_back(row, status.get('error') or ('cancelled' if done == 'cancelled' else 'rewrite_failed'))
         with front.lock:
@@ -400,6 +421,15 @@ class EngineRewrites(QueuedRewrites):
 
     def carries(self, run_id):
         return self.front.carries(run_id)
+
+    def _card_for_it(self):
+        executor, service = self.front.executor, self.service()
+        if service is None or not getattr(executor, 'pooled', False):
+            return False
+        try:
+            return executor.could_borrow(service.ram_on)
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def _apply(self, row, status):
         super()._apply(row, status)

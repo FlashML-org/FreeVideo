@@ -7,7 +7,7 @@ import math
 import re
 
 from ..chain_plan import MAX_SECONDS
-from ..music_request import asks_for_no_music, writes_own_music
+from ..music_request import NOTE, asks_for_no_music, no_music, writes_own_music
 from . import names
 from .. import reference_words
 from ..timed_prompt import language  # the tag timed lines get, so both paths agree
@@ -1273,14 +1273,21 @@ def part_source(text, said=None):
     """(body, sound sections, lines): the description with each spoken line as [L1], [L2], ...
 
     H3 prompts keep their sound sections apart; they describe the whole video and are repeated as written. A list
-    given as said gets, for each line, whether it may be written as dialogue (said_at).
+    given as said gets, for each line, whether it may be written as dialogue (said_at). A description that asks for no
+    music gives every part a score section that says so: the sentence itself would end up in one part only.
     """
     said = [] if said is None else said
     body, sound = text.strip(), ''
-    found = re.search(r'(?m)^overall_soundscape:', body)
-    if body.startswith('integrated_multimodal_description:') and found:
+    headed = body.startswith('integrated_multimodal_description:')
+    told = no_music(body)
+    changed = told != body and (headed or not re.search(r'(?m)^[ \t]*\w+_\w+[ \t]*:', body))
+    body = told if changed else body
+    found = re.search(r'(?m)^overall_soundscape:', body) if headed else None
+    if changed and not found:
+        found = re.search(r'(?m)^%s$' % re.escape(NOTE), body)
+    if found:
         body, sound = body[:found.start()].strip(), body[found.start():].strip()
-        body = body[len('integrated_multimodal_description:'):].strip()
+        body = body[len('integrated_multimodal_description:'):].strip() if headed else body
         body = re.sub(r'^\[Shot 1\]\s*', '', body)
     lines = []
     def tagged(match):

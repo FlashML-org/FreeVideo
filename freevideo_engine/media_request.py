@@ -7,6 +7,7 @@ from pathlib import Path
 
 MAX_MIDDLE = 3
 MAX_REFERENCES = 32  # reference rows one request may hold
+MAX_LISTED = 256  # cards a media list may hold, those switched off included
 TASKS = ('t2va', 'i2va', 'l2va', 'fl2va', 'ref2va', 'ref2va_audio', 'ref2va_av')
 
 
@@ -277,6 +278,7 @@ def cache_key(prompt, media, canvas, first_pass=None):
             if key == 'references':
                 from .original_audio import identity as audio_identity
                 from .editor_frames import shown_mark
+                from .footage import sound_late
                 for row, source in zip(identity[key], value):
                     if row.get('original_audio'):
                         row['original_audio'] = audio_identity(row['original_audio'])
@@ -285,6 +287,10 @@ def cache_key(prompt, media, canvas, first_pass=None):
                         shown = shown_mark(source['path'])
                         if shown:
                             row['shown'] = shown
+                        # The same for sound that does not begin with the picture, once put at its beginning.
+                        late = sound_late(source['path']) if row.get('sound') is not False and not row.get('guide') else 0
+                        if late:
+                            row['sound_late'] = round(late, 3)
     return 'multimodal:' + json.dumps(identity, sort_keys=True, ensure_ascii=False)
 
 

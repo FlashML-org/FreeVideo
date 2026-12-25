@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from . import __version__
 from . import disk_space, installed_files, lan_page, windows_names
 from .comfy_launcher_runtime import (ENGINE_UPDATE_WAITS, announce_stop, SETUP_WAITS_FOR_JOB, Controller, local_url, network_access,
-                                     paused_waiting, queue_busy, queue_state)
+                                     paused_waiting, pictures_left, queue_busy, queue_state)
 from .desktop_runtime import launcher_root, materialize_source
 from .download_settings import Probe, read as download_preferences, speed_text
 from .launcher_settings import Store, default_language
@@ -145,7 +145,7 @@ def _qr_rows(text):
 
 # Why an install step stopped and what is kept: network, disk space, permission.
 STEP_CAUSES = (
-    (r'No space left|Not enough disk space|ENOSPC|disk[ -]full',
+    (r'No space left|Not enough disk space|not enough space on the disk|(?<!Host is down \()os error 112\b|磁盘空间不足|ENOSPC|disk[ -]full',
      ('The disk is full. The downloaded files are kept; free some space and the retry continues from where it stopped.',
       '磁盘空间不足。已下载的文件都已保留，腾出空间后重试会从中断处继续。')),
     (r'Permission denied|Access is denied|EACCES|EPERM|read-only file system',
@@ -618,6 +618,16 @@ class Session:
         if self.form['comfy'].strip():
             return Path(plain(installed_files.engine_beside(installed_files.existing(self.form['comfy']))))
         raise ValueError(self.t('Choose your installation folder first.', '请先选择安装位置。'))
+
+    def install_continues(self):
+        """The first page's folder holds an installation the person cancelled: its key goes on with it."""
+        if self.page != 'comfy' or not self.first_start():
+            return False
+        from . import engine_install
+        try:
+            return engine_install.stopped(self.engine_root())
+        except (OSError, ValueError):
+            return False
 
     def install_location(self):
         """The installation folder the setup page shows: the one that holds the engine and the files folder."""
@@ -1184,7 +1194,8 @@ class Session:
         return True
 
     def action(self, name, accepted=False, *, retry=None):
-        if self.action_notice in ('installation_unavailable', 'engine_current', 'start_stopped'):
+        if self.action_notice in ('installation_unavailable', 'engine_current', 'start_stopped',
+                                  'install_stopped', 'install_goes_on'):
             self.action_notice = ''
         if name == 'stop':
             self.pending_action = None
@@ -1228,6 +1239,9 @@ class Session:
         if self.controller.busy:
             if name == 'stop':
                 self.controller.cancel()
+            return
+        if name == 'stop' and self.first_use_installing():
+            self.controller.run('stop_first_use')   # the first install runs behind the page, in a process of its own
             return
         self.error = ''
         if name == 'stop-engine':
@@ -1811,7 +1825,8 @@ class Session:
         url = (self.controller.selection or self.selected or {}).get('url') or self.form['url']
         return queue_busy(url)
 
-    close_waiting = 0   # the videos the last close_choice() found waiting in a paused queue
+    close_waiting = 0   # the videos the last close_choice() found waiting in a paused queue, or all that is unfinished
+    close_pictures = 0  # the pictures among them
 
     def models_downloading(self):
         """Whether the downloader has a model to fetch: it goes on after this program and FreeVideo have closed."""
@@ -1825,35 +1840,49 @@ class Session:
         '' when there is nothing to keep (none running, or one started elsewhere, which is never stopped),
         'running' when it is up, 'generating' when it is also making a video, 'unknown' when its queue cannot be read
         (it may or may not be making one), 'paused' when none is being made and close_waiting videos wait in a paused
-        queue. Read when the window is closed, so the queue is asked directly rather than taken from the cached poll."""
-        self.close_waiting = 0
+        queue; 'unfinished' as soon as pictures are being made or wait: close_waiting of them and of videos. Read when the window is closed, so the queue is asked directly rather than taken from the cached poll."""
+        self.close_waiting = self.close_pictures = 0
         owns = getattr(self.controller, 'owns_server', None)
         if not callable(owns) or owns() is not True:
             return ''
         url = (self.controller.selection or self.selected or {}).get('url') or self.form['url']
         state = queue_state(url, timeout=1)
+        pictures = 0 if state == 'unknown' else pictures_left(url, timeout=1)
+        if pictures:
+            self.close_pictures = pictures
+            self.close_waiting = pictures + (max(1, sum(self._queue_rows(url))) if state == 'busy' else 0)
+            return 'unfinished'
         if state == 'busy':
             self.close_waiting = paused_waiting(url, timeout=1)
         if self.close_waiting:
             return 'paused'
         return 'running' if state == 'idle' else 'unknown' if state == 'unknown' else 'generating'
 
+    @staticmethod
+    def _queue_rows(url):
+        """How many videos wait and how many are being made; one being made where the queue cannot be read."""
+        from .comfy_launcher_runtime import get_json
+        try:
+            queue = get_json(url.split('/?')[0].rstrip('/') + '/queue', timeout=1)
+            return len(queue['queue_pending']), len(queue['queue_running'])
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0, 1
+
     def stop_choice(self):
         """What the ready page's Stop would end: kind '' (no ComfyUI of ours), 'idle', 'generating', 'queued' (count
-        waiting), 'both' (one being made and count waiting) or 'unknown' (the queue cannot be read)."""
+        waiting), 'both' (one being made and count waiting), 'unfinished' (pictures, or pictures and videos: count of
+        all, and as `videos` what would be said without the pictures) or 'unknown' (the queue cannot be read)."""
         state = self.close_choice()
         if state in ('', 'unknown'):
             return dict(kind=state, count=0)
         if state == 'running':
             return dict(kind='idle', count=0)
-        from .comfy_launcher_runtime import get_json
-        try:
-            queue = get_json(((self.controller.selection or self.selected or {}).get('url') or self.form['url']).split('/?')[0].rstrip('/') + '/queue', timeout=1)
-            waiting, running = len(queue['queue_pending']), len(queue['queue_running'])
-        except (OSError, ValueError, KeyError, TypeError):
-            waiting, running = 0, 1
-        kind = 'generating' if not waiting else 'both' if running else 'queued'
-        return dict(kind=kind, count=waiting)
+        waiting, running = self._queue_rows((self.controller.selection or self.selected or {}).get('url') or self.form['url'])
+        videos = dict(kind='generating' if not waiting else 'both' if running else 'queued', count=waiting)
+        if state != 'unfinished':
+            return videos
+        return dict(kind=state, count=self.close_waiting,
+                    videos=videos if self.close_waiting > self.close_pictures else dict(kind='idle', count=0))
 
     def image_disk_fits(self, total):
         """Whether the disk the image model downloads to has room for it, by the margin that
@@ -2835,22 +2864,24 @@ class Session:
             self.queue_state = None
         if (self.queue_thread is None or not self.queue_thread.is_alive()) and (
                 self.queue_state is None or now - self.queue_polled >= QUEUE_POLL_SECONDS):
-            from .comfy_launcher_runtime import held_waiting, queue_busy
+            from .comfy_launcher_runtime import held_waiting, pictures_held, pictures_left, queue_busy
             url = (self.controller.selection or self.selected or {}).get('url') or self.form['url']
             self.queue_polled = now
             def poll():
                 # Off the UI thread: a stalled server must not freeze the window.
-                busy = queue_busy(url)
-                self.queue_held = held_waiting(url) if busy else 0
-                self.queue_state = busy
+                videos = queue_busy(url)
+                self.queue_pictures = not videos and pictures_left(url) > 0
+                self.queue_held = held_waiting(url) if videos else pictures_held(url) if self.queue_pictures else 0
+                self.queue_state = videos or self.queue_pictures
             self.queue_thread = threading.Thread(target=poll, name='freevideo-queue', daemon=True)
             self.queue_thread.start()
         return self.queue_state
 
-    queue_held = 0   # of the queue the last poll found busy: the videos a paused queue holds back
+    queue_held = 0   # of the queue the last poll found busy: the videos, or the pictures alone, a paused queue holds back
+    queue_pictures = False   # it is busy with pictures alone
 
     def held_videos(self):
-        """The videos a paused queue holds back, for what is waiting for that queue to empty."""
+        """The videos or pictures a paused queue holds back, for what is waiting for that queue to empty."""
         return self.queue_held if self.queue_state else 0
 
     def _foreign_server(self):
@@ -3521,7 +3552,7 @@ class Session:
             self.version_waiting = None
             if queue is True and not self.task_busy() and self._back_waits(revision):
                 return
-            self._refuse_version(direction, video=queue is True)
+            self._refuse_version(direction, video=queue is True and not self.queue_pictures)
             return
         if queue is None:
             # The queue is being asked right now (the first ask takes up to a few seconds): the click is kept and
@@ -3596,7 +3627,9 @@ class Session:
                 owns = getattr(self.controller, 'owns_server', None)
                 url = getattr(self.controller, 'server_url', None)
                 if callable(owns) and owns() is True and url:
-                    if queue_busy(url):     # a video that started since the check above: before the pages are told
+                    videos = queue_busy(url)
+                    self.queue_pictures = not videos and pictures_left(url) > 0
+                    if videos or self.queue_pictures:     # started since the check above: before the pages are told
                         raise RuntimeError(ENGINE_UPDATE_WAITS)
                     announce_stop(url, 'back' if direction == 'earlier' else direction)
                 def waiting(other):     # another launcher is changing this installation
@@ -3617,8 +3650,8 @@ class Session:
                 if reason == 'cancelled':
                     self.version_switch = None      # asked for by the user: no failure row
                 elif str(error).startswith(ENGINE_UPDATE_WAITS):
-                    self.version_switch = None      # nothing failed: it waits for the video, as when the check above saw it
-                    self._refuse_version(direction, video=True)
+                    self.version_switch = None      # nothing failed: it waits for the work, as when the check above saw it
+                    self._refuse_version(direction, video=not self.queue_pictures)
                 elif isinstance(error, BlockingIOError) and self._changed_elsewhere():
                     self.version_switch = None      # it began since the check above
                     self._refuse_version(direction, video=False)
@@ -4176,6 +4209,15 @@ class Session:
                 self.page = 'launcher'
             elif self.page == 'progress' and self.first_use_run and not self.first_use_installing():
                 self.page, self.first_use_run = 'comfy', False
+        if not busy and row.get('install_stopped') is not None:
+            # Cancel during the first installation: back to the page that starts it, or the line that it goes on.
+            stopped = row['install_stopped']
+            self.controller.state = row = {key: value for key, value in row.items() if key not in ('install_stopped', 'start_stopped')}
+            self.action_notice = 'install_stopped' if stopped else 'install_goes_on'
+            if stopped:
+                self.first_use_run = False
+                if self.page in ('progress', 'launcher'):
+                    self.page = 'comfy'
         if row.get('action') == 'install':
             saved = dict(status=row.get('status', ''), action='install', phase=row.get('overall', {}).get('label', ''))
             if self.saved_setup != saved:
@@ -4609,7 +4651,9 @@ class Session:
         if first_use and not self.controller.busy and not self.importer.busy:
             from . import engine_install
             step = engine_install.read(self.controller.selection['engine'])
-            overall = dict(label=display(step['step'], language) or self.t('Installing FreeVideo', '正在安装 FreeVideo'),
+            named = ENV_ONLY_PHASES.get(step['step'])   # this install downloads no model, so its phase does not say so
+            overall = dict(label=self.t(*named) if named else
+                           display(step['step'], language) or self.t('Installing FreeVideo', '正在安装 FreeVideo'),
                            done=step['done'], total=step['total'])
         shortcut = row.get('shortcut') or {}
         # The offline import reports through self.error; what the idle installer last reported stays off its page.
@@ -4940,7 +4984,7 @@ class Session:
                                model_list=launcher_models.model_list(self, image_pack, prompt_model),
             prompt_model=prompt_model, bytes_per_second=speed,
             disk=disk, decimal_sizes=True, zh=self.chinese(), ui_language=self.ui_language(), **self.language_view(),
-            form=dict(self.form), start_mode=self.start_mode(), first_start=self.first_start(), first_models=self.first_start('models'), environment_alone=self.page == 'comfy' and self.environment_alone(), env_only_steps=bool((self.page == 'comfy' and self.environment_alone()) or self.first_use_run or self.first_use_installing() or self.first_use_failure()),
+            form=dict(self.form), start_mode=self.start_mode(), first_start=self.first_start(), install_continues=self.install_continues(), first_models=self.first_start('models'), environment_alone=self.page == 'comfy' and self.environment_alone(), env_only_steps=bool((self.page == 'comfy' and self.environment_alone()) or self.first_use_run or self.first_use_installing() or self.first_use_failure()),
             model_choice=self.model_choice(), image_only=self.image_only_choice(),
             image_installed=self.installed_machine().get('video_model') is False,
             image_models_installed=self.image_models_installed(),
@@ -4991,7 +5035,7 @@ class Session:
                           and isinstance(self.controller.access_links, list) else []),
             lan_qr=self.lan_qr_rows(), lan_password_set=self.lan_password_state()[1],
             can_stop_engine=row.get('status') == 'open' and getattr(self.controller, 'owns_server', lambda: False)() is True,
-            stopping=bool(busy and row.get('action') == 'stop_engine'),
+            stopping=bool(busy and row.get('action') in ('stop_engine', 'stop_first_use')),
             lan_password_available=self.lan_password_state()[0], lan_password_min=self.lan_password_min(),
             lan_message=(self.t('LAN access has stopped. Turn it on again.', '局域网访问已停止，请重新开启。')
                          if row.get('lan_status') == 'stopped' else

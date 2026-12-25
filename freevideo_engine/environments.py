@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import unicodedata
 
 ENVIRONMENTS = {
     'unified': {'cuda': 'cu130', 'torch': ['torch==2.13.0', 'torchvision==0.28.0', 'torchaudio==2.11.0']},
@@ -150,37 +151,70 @@ def uv_build_environment(command, root, environ):
                 **{key: str(temporary) for key in (*TEMP_KEYS, TEMP_ROOT_ENV)})
 
 
+def _stops_uv(python):
+    """uv 0.9.0 first tries a --python value as a version and cuts it one byte after its last digit. Every digit of
+    Unicode counts (\u2160, \u2460, \u00b2, \uff12): one that takes more than one byte is cut in two and uv ends with exit code 101."""
+    last = next((char for char in reversed(python) if unicodedata.category(char) in ('Nd', 'Nl', 'No')), '')
+    return last > '\x7f'
+
+
 def uv_file_arguments(command, cwd=None):
-    """Return (command, cwd) for which uv reads constraint files in folders with spaces.
+    """Return (command, cwd) for which uv reads constraint files in folders with spaces, and takes a Python whose
+    folders have a digit it cannot read (_stops_uv).
 
     Such a file is named relative to its folder, which becomes uv's working
-    directory. FreeVideo passes every other path to uv as an absolute path.
+    directory; with such a Python, to the nearest folder above the Python that
+    serves them all. FreeVideo passes every other path to uv as an absolute path.
     """
     command = [str(item) for item in command]
-    if not command or Path(command[0]).name.lower() not in ('uv', 'uv.exe') or command[1:2] != ['pip']:
+    if not command or Path(command[0]).name.lower() not in ('uv', 'uv.exe'):
         return command, cwd
+    python = command.index('--python') + 1 if '--python' in command[:-1] else None
+    if python and not (os.path.isabs(command[python]) and _stops_uv(command[python])):
+        python = None
     values = {}
-    for index, item in enumerate(command):
+    for index, item in enumerate(command if command[1:2] == ['pip'] else ()):
         option, equals, value = item.partition('=')
         if item in UV_FILE_LIST_OPTIONS and index + 1 < len(command):
             values[index + 1] = ('', command[index + 1])
         elif equals and option.startswith('--') and option in UV_FILE_LIST_OPTIONS:
             values[index] = (option + '=', value)
     spaced = {index: row for index, row in values.items() if ' ' in row[1]}
-    if not spaced:
+    if not spaced and not python:
         return command, cwd
     base = Path(cwd or os.getcwd())
-    folder = (base / next(iter(spaced.values()))[1]).parent
-    result = list(command)
-    for index, (prefix, value) in spaced.items():
-        try:
-            relative = os.path.relpath(base / value, folder)
-        except ValueError:  # Another Windows drive; uv reports the original path.
-            return command, cwd
-        if ' ' in relative:
-            return command, cwd
-        result[index] = prefix + relative
-    return result, str(folder)
+    folders = list(Path(command[python]).parents)[1:] if python else [(base / next(iter(spaced.values()))[1]).parent]
+    for folder in folders:
+        result = list(command)
+        for index, (prefix, value) in spaced.items():
+            try:
+                relative = os.path.relpath(base / value, folder)
+            except ValueError:  # Another Windows drive; uv reports the original path.
+                break
+            # Beside a Python only folders below: .. leads elsewhere when the folder is a link.
+            if ' ' in relative or python and relative.startswith(os.pardir):
+                break
+            result[index] = prefix + relative
+        else:
+            if python:
+                # With ./ in front it is always a path, never a name like python3.12.
+                result[python] = os.path.join(os.curdir, os.path.relpath(command[python], folder))
+                if _stops_uv(result[python]):
+                    break
+            return result, str(folder)
+    if python and spaced:
+        # No folder serves both: the lists alone, as with any other Python. A short installation folder still helps the
+        # Python on Windows; elsewhere setup says so before it downloads anything (folder_stops_uv).
+        lists, folder = uv_file_arguments([*command[:python - 1], *command[python + 1:]], cwd)
+        return [*lists[:python - 1], *command[python - 1:python + 1], *lists[python - 1:]], folder
+    return command, cwd
+
+
+def folder_stops_uv(python, lists):
+    """Whether uv cannot take this Python together with these lists of packages, however they are named: a digit like
+    \u2160 in the installation folder and a space in the folder of the FreeVideo source, which is not inside it."""
+    command, _ = uv_file_arguments(['uv', 'pip', 'install', '--python', python, *(item for row in lists for item in ('-c', row))])
+    return _stops_uv(command[command.index('--python') + 1])
 
 
 # Linux processors setup installs on, by the names platform.machine() and uname -m give them.

@@ -17,6 +17,8 @@ export async function admittedFrames(fetchApi, width, height, wait = () => new P
         if (!response.ok) return null;
         const reply = await response.json();
         if (reply?.status === 'computing') { await wait(); continue; }
+        // A Mac's answer (fast_only, no sizes) is a full one: this step is not made there at any size.
+        if (reply?.fast_only === true) return 0;
         return reply && (!reply.status || reply.status === 'ready')
             ? capabilityPoints(reply, {width, height, settings: UPSCALE_PLAN}).maxRequestFrames : null;
     }

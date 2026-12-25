@@ -89,6 +89,7 @@ def decode_to_file(latents, audio_latents, output, *, base, artifacts_dir,
     import torch
     import numpy as np
     from diffusers import AutoencoderKLMiniMaxH3
+    from . import shared_file
     from .video_threads import encode_video
     from src.inference.render import PIXEL_MEAN, PIXEL_STD, FPS
     from .backends import get_backend
@@ -201,7 +202,7 @@ def decode_to_file(latents, audio_latents, output, *, base, artifacts_dir,
                                                       fps=FPS, encode=encode_video)
             else:
                 encode_video(picture, fps=FPS, output_path=str(temporary), audio=audio, audio_sample_rate=rate)
-                temporary.replace(output)
+                shared_file.replace(temporary, output)
             completed = True
             return dict(device_backend='mps', output=str(output), frames=len(frames),
                 **(dict(original_audio=original_receipt) if original_receipt is not None else {}),

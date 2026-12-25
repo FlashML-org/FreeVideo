@@ -8,7 +8,7 @@ from .generate import child
 from .hardware import detect
 from .kernel_capabilities import available_backends
 from .locking import runtime_lock, LOCK_ENV
-from .music_request import without_music
+from .music_request import for_model
 from .paths import comfy_root
 from .policy import choose
 from .resident_process import credit
@@ -23,6 +23,9 @@ def run(args):
     if destination.exists():
         raise FileExistsError(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    prompt = args.prompt_file.read_text(encoding='utf-8')
+    if not getattr(args, 'picture', False):  # A picture has no sound, and its prompt no sections.
+        prompt = for_model(prompt)[0]
     # A resident worker that already holds the encoder on the card gives that card memory back to this plan, as
     # the video plan counts it: only its own idle allocations, never what another program holds. The encoding then
     # reuses that encoder in the same worker (one copy on the card), making room by releasing other idle models.
@@ -36,7 +39,7 @@ def run(args):
     try:
         with runtime_lock() as descriptor, tempfile.TemporaryDirectory(prefix='freevideo-encode-', dir=destination.parent) as directory:
             request = Path(directory) / 'request.json'
-            request.write_text(json.dumps({'prompt': without_music(args.prompt_file.read_text(encoding='utf-8')), 'encoder': args.encoder,
+            request.write_text(json.dumps({'prompt': prompt, 'encoder': args.encoder,
                 'comfy_root': str(args.comfy_root or comfy_root()),
                 'model_paths': str(args.model_paths.resolve()) if args.model_paths else None,
                 'output': str(destination), 'gpu_budget_gb': policy.gpu_budget_bytes / 1e9,

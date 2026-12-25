@@ -450,8 +450,9 @@ def _moved_stamp(ledger, path, row):
 def _intact(path, row, ledger):
     try:
         prior = ledger.get(str(path), {})
+        # The device's number alone is no change: an external disk gets another one each time it is connected.
         return path.is_file() and path.stat().st_size == row['bytes'] and isinstance(prior, dict) and all(
-            prior.get(k) == v for k, v in provision.file_identity(path, row).items())
+            prior.get(k) == v for k, v in provision.file_identity(path, row).items() if k != 'device')
     except OSError:
         return False
 

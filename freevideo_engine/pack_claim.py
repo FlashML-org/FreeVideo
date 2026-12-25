@@ -9,7 +9,7 @@ A file the reading folder already has stays as it is there; the moved one's veri
 its change time differs (a rename on the same disk), so it counts as verified at once. A file that has to go to another
 disk (a model folder on a second drive) is copied in the background, under a temporary name until it is whole, so a check
 never waits for gigabytes and a stopped copy never leaves a short file under the real name; an install waits for it
-(wait=True) instead of downloading the file again, and the pack's own check hashes it once before it is used.
+(wait=True, until it is cancelled) instead of downloading the file again, and the pack's own check hashes it once before it is used.
 """
 import json
 import logging
@@ -85,9 +85,10 @@ def _copied(source, destination):
         return False
 
 
-def claim(target, legacy, *, ledger='download-verified.json', names=None, exclude=(), wait=False):
+def claim(target, legacy, *, ledger='download-verified.json', names=None, exclude=(), wait=False, check=None):
     """Move what `legacy` holds into `target`; returns the relative names moved by rename. `names` limits it to those
     files, `exclude` leaves out first-level names; files for another disk are copied in the background (`wait` joins it).
+    `check` is called while it waits and raises to give up waiting: the copy goes on by itself under its temporary name.
 
     Nothing happens when `legacy` is not a folder or is `target` itself, so a caller may ask on every check."""
     target, legacy = Path(target), Path(legacy)
@@ -147,8 +148,10 @@ def claim(target, legacy, *, ledger='download-verified.json', names=None, exclud
             thread = _copies[key] = threading.Thread(target=_copy, args=(later, legacy, ledger),
                                                      name='freevideo-claim-copy', daemon=True)
             thread.start()
-    if wait:
-        thread.join()
+    while wait and thread.is_alive():
+        if check is not None:
+            check()
+        thread.join(.25)
     return moved
 
 

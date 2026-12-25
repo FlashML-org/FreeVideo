@@ -137,7 +137,8 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
     refinement), unless the first pass itself is wanted (a preview or its upscale: staged).
     Memory pressure never changes this math. `scale` below 2 samples a larger
     first pass (SCALES) on canvases of at least 512 on the short side; 2 is the
-    original plan, byte for byte. `schedule` names another three-step refinement
+    original plan, byte for byte; the upscale of a finished video keeps its
+    factor at every size. `schedule` names another three-step refinement
     clock (refine_schedule.SIGMAS); None is the community one.
     """
     from .geometry import geometry
@@ -162,9 +163,10 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
         # A preview and its upscale keep the first pass they were made with; the
         # receipt says so, because a replay without the flag would take the one-pass rule.
         result['staged'] = True
-    if min(target['width'], target['height']) < 512:
-        scale = 2  # a small canvas keeps its own factor below
-    if min(target['width'], target['height']) >= 512:
+    from .refine_schedule import UPSCALE
+    # A small canvas has its own factor, except when a finished video is upscaled: its first pass is that video
+    # itself, so the factor asked for is the only one that fits (work_upscale.check).
+    if min(target['width'], target['height']) >= 512 or schedule == UPSCALE:
         first = dict(width=((target['width'] + 63) // 64) * 32,
                      height=((target['height'] + 63) // 64) * 32, frames=target['frames'])
         lift = dict(first, width=2 * first['width'], height=2 * first['height'])
@@ -175,7 +177,7 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
         unit_w, unit_h = w // divisor, h // divisor
         multiple = max((divisor + 1) // 2, (8 + unit_w - 1) // unit_w, (8 + unit_h - 1) // unit_h)
         first = dict(width=32 * unit_w * multiple, height=32 * unit_h * multiple, frames=target['frames'])
-        lift = dict(shape)
+        lift, scale = dict(shape), 2
     upscaling = first != lift
     if upscaling and first['width'] * first['height'] < SMALL_FIRST_PASS_PIXELS:
         # Judged on the 2x first pass, so a smaller factor never samples less than 2x does.
@@ -202,7 +204,7 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
     if default:
         result['reason'] = '8 steps on a smaller canvas, learned latent upscale, then the original DMD8 schedule tail (2 steps).'
     if refine_steps == 3:
-        from .refine_schedule import COMMUNITY, UPSCALE, sigmas
+        from .refine_schedule import COMMUNITY, sigmas
         result.update(version=3, mode='vdn%d-lbh-community3' % base_steps,
             refine_schedule=COMMUNITY, video_sigmas=list(sigmas(COMMUNITY)),
             reason='%d steps on a smaller canvas, learned latent upscale, then three independent refinement steps.' % base_steps)

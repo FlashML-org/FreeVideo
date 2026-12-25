@@ -9,6 +9,7 @@ grants, and, through the sign-in proxy, the device's CSRF proof.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 from pathlib import Path
@@ -147,6 +148,20 @@ def measured(ref):
         return None
 
 
+def half_character(value, path=''):
+    """Where `value` (parsed JSON) holds half of a character pair, as the store's errors name a place; None when all is whole."""
+    if isinstance(value, str):
+        return path if re.search('[\ud800-\udfff]', value) else None
+    rows = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for name, item in rows:
+        if isinstance(name, str) and half_character(name) is not None:
+            return path                          # a name that is itself cut cannot be sent back
+        found = half_character(item, f"{path}/{'operations' if (path, name) == ('', 'ops') else name}")
+        if found is not None:
+            return found
+    return None
+
+
 def register(server=None, *, path=None, held_dir=None):
     from aiohttp import WSMsgType, web
     from .agent import access
@@ -158,16 +173,30 @@ def register(server=None, *, path=None, held_dir=None):
     if server is None or getattr(server, '_freevideo_canvas', None) is not None:
         return getattr(server, '_freevideo_canvas', None)
     try:
-        store = CanvasStore(path or default_path(), held_dir=held_dir if held_dir is not None else default_held(), measure=measured)
+        store = CanvasStore(path or default_path(), held_dir=held_dir if held_dir is not None else default_held(), measure=measured, later=True)
     except Exception as error:
+        log.warning('[FreeVideo] Canvas storage unavailable (%s); canvas routes are off.', type(error).__name__)
+        return None
+    try:
+        store.db
+    except (OSError, sqlite3.OperationalError) as error:
+        log.warning('[FreeVideo] Canvas storage cannot be opened now (%s); it is tried again when it is used.', type(error).__name__)
+    except sqlite3.Error as error:       # a damaged file stays so
         log.warning('[FreeVideo] Canvas storage unavailable (%s); canvas routes are off.', type(error).__name__)
         return None
 
     def rebuild():
-        try:
-            store.rebuild_held()
-        except Exception:
-            log.warning('[FreeVideo] The list of files the canvases use could not be rebuilt.', exc_info=True)
+        details = True      # once: a database that stays broken is tried each minute
+        while True:
+            try:
+                return store.rebuild_held()
+            except Exception:
+                log.warning('[FreeVideo] The list of files the canvases use could not be rebuilt.', exc_info=details)
+                details = False
+            # A database that cannot be opened now (a full disk) is tried again: here, and by each request.
+            if 'db' in vars(store):
+                return
+            time.sleep(60)
     import threading
     rebuilding = threading.Thread(target=rebuild, name='freevideo-canvas-held', daemon=True)
     rebuilding.start()
@@ -212,6 +241,11 @@ def register(server=None, *, path=None, held_dir=None):
             raise CanvasError('invalid', 'The body is not JSON.', path='') from None
         if not isinstance(value, dict):
             raise CanvasError('invalid', 'The body is a JSON object.', path='')
+        # Only an escape can spell half of a character pair (a page writes a text cut inside an emoji so). The database and
+        # every file refuse it, so the change is refused here for good: as a failed save the page would send it for ever.
+        cut = half_character(value) if b'\\u' in data else None
+        if cut is not None:
+            raise CanvasError('invalid', 'text made of whole characters (half of a character pair cannot be stored)', path=cut)
         return value
 
     def guarded(write, most=None):
@@ -232,9 +266,11 @@ def register(server=None, *, path=None, held_dir=None):
                     return reply(dict(error='too_large', message='The change is larger than the database can store.'), 413)
                 except Exception as error:
                     log.warning('[FreeVideo] Canvas request failed', exc_info=True)
-                    if isinstance(error, sqlite3.OperationalError) and 'disk is full' in str(error):
+                    if isinstance(error, sqlite3.OperationalError) and 'disk is full' in str(error) or getattr(error, 'errno', None) == errno.ENOSPC:
                         return reply(dict(error='disk_full', message='The canvas could not be saved: the disk is full.'), 507)
-                    return reply(dict(error='unavailable', message='The canvas could not be read or saved.'), 503)
+                    # 503 says "starting" to the page, which waits: a database that never opened is an error, unless it is only in use.
+                    waits = 'db' in vars(store) or isinstance(error, sqlite3.OperationalError) and 'locked' in str(error)
+                    return reply(dict(error='unavailable', message='The canvas could not be read or saved.'), 503 if waits else 500)
             return wrapped
         return wrap
 

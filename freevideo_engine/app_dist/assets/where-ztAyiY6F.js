@@ -1,0 +1,1 @@
+export{oa as goTo,sa as placeOf,ca as placeWord}from"./opening-JhngNBJM.js";

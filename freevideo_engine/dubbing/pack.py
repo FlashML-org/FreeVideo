@@ -70,7 +70,7 @@ def directory(root=None):
     return base(root) / NAME
 
 
-def claim(root=None, wait=False):
+def claim(root=None, wait=False, check=None):
     """Move what 0.7.0's model table downloaded to <engine models>/dubbing into the installation's folder (pack_claim).
 
     Only for the installation folder the dubbing service reads (comfy_bridge.installation()[0])."""
@@ -85,7 +85,7 @@ def claim(root=None, wait=False):
         return []
     if models is None or not pack_claim._same(root, home):
         return []
-    return pack_claim.claim(base(root), models / 'dubbing', ledger=LEDGER, wait=wait)
+    return pack_claim.claim(base(root), models / 'dubbing', ledger=LEDGER, wait=wait, check=check)
 
 
 def _ledger(folder):
@@ -259,6 +259,7 @@ def runtime_remote(row):
 def _unpack(root, wheels, check):
     """Extract the verified wheels into runtime/<id>/ and drop older runtimes. A file that two wheels
     both carry, an unsafe name, or too much data fails the whole unpack."""
+    from ..subtitle_pack import put_in_place
     folder = runtime_folder(root)
     parent = folder.parent
     parent.mkdir(parents=True, exist_ok=True)
@@ -292,7 +293,7 @@ def _unpack(root, wheels, check):
         write_licenses(root, work, wheels)
         (work / COMPLETE).write_text(json.dumps(dict(id=folder.name, bytes=total)), encoding='utf-8')
         shutil.rmtree(folder, ignore_errors=True)
-        os.replace(work, folder)
+        put_in_place(work, folder, COMPLETE)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for other in parent.iterdir():
@@ -326,7 +327,7 @@ def install(root=None, progress=None, check=None):
     from .. import network, provision
     from ..adaln_assets import _download_plan
     from ..monitoring import save
-    claim(root, wait=True)
+    claim(root, wait=True, check=check)
     spec = catalog()
     progress = progress or (lambda value: None)
     check = check or (lambda: None)
@@ -376,7 +377,8 @@ def install(root=None, progress=None, check=None):
             progress(dict(phase='download', done=done + current, total=total))
         network.download(network.model_urls(plan, remote_row), path, row['sha256'], moved,
                          network=plan, size=row['bytes'], category=FAMILY, keep_partial=True,
-                         stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True)
+                         stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True,
+                         replace_wrong=True)
         stamps[str(path)] = provision.file_identity(path, row)
         save(ledger_file, stamps)
         done += row['bytes']

@@ -140,6 +140,11 @@ a `kind`, and a status that moves through
 | `enhance` | Rewrites a rough idea, in any language, as a full H3 prompt | GPU, local VLM |
 | `vlm` | Answers questions about images or sampled video frames, as text or JSON | GPU, local VLM |
 | `assemble` | Joins finished clips with cuts or crossfades | CPU |
+| `image` | Makes a picture from a prompt, with optional reference pictures | GPU |
+
+Editing a project or a picture submits jobs of further kinds, read and waited for in the
+same way: `export`, `listen`, `music`, `stems`, `finish_sound`, `voice_lines`, `voice`,
+`voice_say` and `image_edit`.
 
 **Dependencies.** A job can read what another job made: a frame of its video
 (`{"from_job": id, "frame": "last"}`), its whole clip, or its enhanced prompt
@@ -194,7 +199,7 @@ released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` re
 | `prompt` | required | H3 prompt text, or `{"from_job": id}` of an `enhance` job; add `"fallback": text` to generate from that text when the rewrite fails (the job then has `prompt_fallback: true`). `GET /guide` explains the format. |
 | `width`, `height` | 1344 × 768 | Multiples of 32, 256 to 4096. For another size, use the nearest multiple on each side (1000 × 560 → 992 × 544 or 992 × 576). |
 | `aspect`, `megapixels` | 16:9, 0.98 | Instead of width/height, computed exactly as the studio does. 9:16 gives 768 × 1344. |
-| `seconds` | 10 | 1.625 to 7200, at most 8 parts (see below). Under 30 s defaults to one generation when the device supports the size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s, and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Single-block output keeps its 17n+5 canvas; multi-block output is cut to the planned duration. `POST /plan` shows the plan. |
+| `seconds` | 10 | 1.625 to 7200, at most 8 parts (see below). Under 30 s defaults to one generation when the device supports the size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s (the last part can be 2 s when `continue_from` continues a saved video), and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Single-block output keeps its 17n+5 canvas; multi-block output is cut to the planned duration. `POST /plan` shows the plan. |
 | `single` | false | `true`: one generation however long, when this device fits the size and length. |
 | `block_seconds` | | The length of each part of a video in parts, whole seconds from 5. |
 | `seed` | random | The job reports the seed it used. |
@@ -202,7 +207,7 @@ released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` re
 | `sampling` | | `{two_pass, base_steps, refine_steps}` overrides `quality`. Two passes run only with `base_steps` 8; any other count runs in one pass of that many steps, and the job result carries a `notice` saying so. |
 | `media.first`, `media.last` | | Keyframes (images). First only = image to video; last only = last frame; both = first and last frames. |
 | `media.middle` | | Up to 3 pictures the video passes through between its first and last frame, each `{file, at}` with `at` in seconds. Needs both `first` and `last`; references may be given too (not on a Mac). A continued video does not use them. |
-| `media.references` | | Up to 32 ordered images, video clips or audio (experimental). Not combined with keyframes. A video clip may add `depth: true` (only its depth guides the first three steps), `lines: true` (only its outlines), `sound: false` (its sound is not used), or `guide: true` (followed frame for frame, as in Replace person; with `keep_source_audio: true` the new video keeps its sound). A picture may add `cast: {id}` with `setting: true` or `prop: true` for the card it shows. A generation uses as much of a reference clip or audio as it makes, at most 15 s (the model's budget): `start` (seconds) picks where that stretch begins; if less is left after it, the stretch moves earlier to end with the file. The job result lists what was used. |
+| `media.references` | | Up to 32 ordered images, video clips or audio (experimental). May be combined with first, last and middle frames, except on a Mac. A video clip may add `depth: true` (only its depth guides the first three steps), `lines: true` (only its outlines), `sound: false` (its sound is not used), or `guide: true` (followed frame for frame, as in Replace person; with `keep_source_audio: true` the new video keeps its sound). A picture may add `cast: {id}` with `setting: true` or `prop: true` for the card it shows. A generation uses as much of a reference clip or audio as it makes, at most 15 s (the model's budget): `start` (seconds) picks where that stretch begins; if less is left after it, the stretch moves earlier to end with the file. The job result lists what was used. |
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`, names from ComfyUI's `loras` folders (listed in `GET /`; trigger words saved for a LoRA are in `lora_trigger_words` and are added to the prompt unless `add_trigger_words` is false). Strength −100 to 100. |
 | `allow_empty_prompt` | false | `true` with `"prompt": ""` generates without a description. |
 | `add_trigger_words` | true | `false`: the prompt is generated exactly as written. |
@@ -240,7 +245,9 @@ While it runs, `progress` gives `block: {index, total, done}` (index starts at 1
 the time of the engine's latest message, with or without sampling steps; a long
 model load can pass without one.
 
-HTTP `?wait=N` and each MCP wait are clamped to 25 seconds (the inbox: 50). A timed wait returns
+HTTP `?wait=N` on a job or a film is clamped to 25 seconds; on session events, ask for 25 at most.
+`GET P/inbox` waits up to 600 seconds. `freevideo_wait` waits up to 45 seconds for a job
+and up to 50 seconds for the user; in Claude Code it waits up to 600 seconds for either. A timed wait returns
 200 with the current state and `poll_after_ms`; poll the same ID, do not resubmit.
 Disconnecting a wait or SSE stream leaves the job running. The Python/CLI wait
 loop can continue polling with separate bounded HTTP requests.
@@ -299,7 +306,7 @@ tool's "Captions only" mode.
 
 Clips are job ids, saved video ids or files, with optional `start`/`end` trims.
 Different sizes are letterboxed to the first clip (or `width`/`height`). Crossfades
-blend picture and sound. The result is saved in My works (`output/FreeVideo/<date>/`),
+blend picture and sound. The result is saved in Creations (`output/FreeVideo/<date>/`),
 next to a JSON manifest of its sources. Assembly takes about 0.4 s per second of video on 8 CPU
 cores; three 6.6 s clips took 7–8 s.
 
@@ -307,7 +314,7 @@ cores; three 6.6 s clips took 7–8 s.
 
 The drama tools are for a film of several shots, each picked from takes. One video, however many parts it takes, is one `generate` job; 30 s or more, or beyond the device limit, continues and joins automatically. One video has at most 8 parts: continuing a saved video counts the parts it already has, and a request past the limit is refused with the longest `seconds` that still fits. To polish an idea first, run `enhance`, then `generate`.
 
-Cut by default. Wherever the film can change shot, make the new shot from the reference pictures it should have (cast cards, scene pictures) instead of continuing the previous video. Continue a video only for a long take that cannot be cut, an action that must stay unbroken, or sound that must stay unbroken, and continuing again and again is not recommended. Each continued part is at least 5 seconds. One video has at most 8 parts (the first and 7 continuations, about 110 seconds in all) when every continued part is at least 10 seconds; with a continued part shorter than 10 seconds it has at most 4 parts, unless first_frame_reference is true. Filling that is not recommended. Past it, cut to a new shot.
+Cut by default. Wherever the film can change shot, make the new shot from the reference pictures it should have (cast cards, scene pictures) instead of continuing the previous video. Continue a video only for a long take that cannot be cut, an action that must stay unbroken, or sound that must stay unbroken, and continuing again and again is not recommended. Each continued part is at least 5 seconds, and the last one can be as short as 2 seconds. One video has at most 8 parts (the first and 7 continuations, about 110 seconds in all) when every continued part is at least 10 seconds; with a continued part shorter than 10 seconds it has at most 4 parts, unless first_frame_reference is true. Filling that is not recommended. Past it, cut to a new shot.
 
 ```json
 {"jobs": [
@@ -359,6 +366,14 @@ Save this request as `film.json`. Previewing does not save or submit anything:
 ./freevideo agent drama finish d0123456789ab --ref join-1
 ./freevideo agent drama list --status active
 ```
+
+A shot can use a recorded line as it is: put `{"file": "line.wav", "use": "original", "range":
+{"start_sample": 48000, "end_sample": 192000}}` in its `references` (samples of the file; without
+`range`, all of it). The shot is then exactly as long as that part and `seconds` is ignored. One
+recording per shot (WAV, FLAC or M4A, at least 1.7 s), in a shot without `continue` or `first`;
+pictures may go with it, voice clips of cast cards are not sent. `plan` and `start` refuse a part
+that ends after the file, or that is longer than one shot can be on this machine; nothing is cut.
+A reshoot cannot change `seconds` of such a shot.
 
 The `freevideo_drama_plan`, `_start`, `_get`, `_sheet`, `_choose`, `_reshoot`,
 `_finish`, `_cancel` MCP tools perform these same operations. `_get` accepts
@@ -757,8 +772,9 @@ sees what you are doing; a write with no session yet opens one. Send
 When the user has written to you since your last call, the next JSON answer
 carries `inbox` with those messages, an error answer too; read them before
 continuing.
-`GET P/inbox?wait=50` (MCP: `freevideo_wait` without `id`) waits for the user, at
-most 50 seconds; it always names your `session`, opening one if you have none, and
+`GET P/inbox?wait=50` (MCP: `freevideo_wait` without `id`) waits for the user, up
+to the seconds given: at most 600 over HTTP, and 50 through `freevideo_wait` (600 in
+Claude Code). It always names your `session`, opening one if you have none, and
 `"again": true` means nothing new yet, so call it again. The Autopilot view shows the
 agent as listening only while a wait is open or within 90 seconds of its last call;
 what the user sends at other times is kept and arrives in the next answer's `inbox`.
@@ -883,12 +899,13 @@ against the complete rules. Unknown fields are
 rejected. Validation reports every invalid field in `error.details`; the entire
 batch (including takes, dependencies and media checks) must pass before any
 receipt is committed. Batch dependencies reference earlier rows; a row with
-multiple takes names its first take. At most 64 expanded jobs are accepted.
+multiple takes names its first take. At most 100 expanded jobs are accepted.
 
 Submit or resume with `Idempotency-Key`, or with the equivalent body `ref`.
 When both are present, they must match. The same key and request returns the
 original job IDs with HTTP 200, including after a restart; changed content gets
-409 `idempotency_conflict`. Keys are installation-wide across operations. For a
+409 `idempotency_conflict`. Keys are kept per client name
+and apply across operations. For a
 batch, a top-level `ref` identifies the submission; each row's `ref` remains a
 dependency name. Use a new key for an intentional new take or later resume.
 
@@ -923,6 +940,12 @@ The same attachment objects survive saved-session reloads and appear in the page
 `GET /freevideo/agent/chat`, session JSON/SSE events, inbox, MCP
 `freevideo_session_events` / `freevideo_wait`, and CLI `sessions events` output.
 A user message may have empty `text` when it includes an attachment.
+
+A message can also carry files, in its `context`: `files`, at most eight `input:<path>`
+(videos, sounds, images; `file_names` says what the user calls each, and for a copy of a saved video its `library` value, which `continue_from` takes), and `documents`, at most four `{name, text}` (material, not
+instructions). The files of the whole conversation come with the newest message in
+`conversation_files`, newest first, each with `ref`, `kind`, `title` and `length`, so a
+later message can mean them without naming them.
 
 The page uploads raw image bytes to `POST /freevideo/agent/chat/attach?name=<original_name>`
 with its `freevideo_agent_page` cookie and `X-FreeVideo-CSRF` header. A connected agent

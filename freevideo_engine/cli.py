@@ -216,8 +216,13 @@ def main():
         raise ValueError('Redrawing an area is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.upscale_from is not None:
         raise ValueError('Upscaling a finished video is not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.redo_sound is not None:
+        # Nothing on the Mac path reads it: an ordinary new video would be made instead.
+        raise ValueError('Making new sound for a finished video is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.shifts is not None:
         raise ValueError('Time shifts are not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.model_lora is not None:
+        raise ValueError('An acceleration LoRA of the model is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.sparse_attention is not None:
         raise ValueError('Sparse attention is not available on Mac yet')
     if sys.platform == 'darwin' and args.command in ('plan', 'generate', 'encode', 'doctor'):

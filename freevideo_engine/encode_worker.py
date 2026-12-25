@@ -13,7 +13,7 @@ import time
 from .monitoring import save
 from .processes import worker_signals
 from .encoder_checkpoint import resolve_encoder
-from . import gpu_memory
+from . import gpu_memory, shared_file
 from .picture_open import open_picture
 
 
@@ -679,7 +679,7 @@ def _encode(args, request, resident, trace):
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix('.partial')
     torch.save(value, temporary)
-    temporary.replace(output)
+    shared_file.replace(temporary, output)
     from .input_cache import used as cache_receipts
     metrics = {'scope': 'Native H3 encoder library in an isolated worker; no UI/server',
                # The cached latents this request read or wrote, so deleting the work removes what only it used.

@@ -132,9 +132,9 @@ class ProgressState:
                     value.setdefault('low_memory', old['message']['low_memory'])
                 if old and not fresh and old['message'].get('compatibility'):
                     value.setdefault('compatibility', old['message']['compatibility'])
-                # What sleep did is said until another retry says why it is one.
+                # What sleep did, or a calculation that went wrong, is said until another retry says why it is one.
                 note = old['message'].get('route_note') if old else None
-                if note and not fresh and not (value.get('phase') == 'recovery' and note.startswith('slept_')):
+                if note and not fresh and not (value.get('phase') == 'recovery' and note.startswith(('slept_', 'numbers_'))):
                     value.setdefault('route_note', note)
                 if old and not fresh and 'references' in old['message']:
                     value.setdefault('references', old['message']['references'])
@@ -503,7 +503,10 @@ def register():
                 data = await asyncio.to_thread(REPORTS.snapshot, request.match_info['report_id'])
             except KeyError:
                 raise web.HTTPNotFound(text='Report unavailable') from None
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError) as error:
+                # The page says only that the report is not ready: why is kept in the log (no path, no text of the error's).
+                logging.getLogger(__name__).warning('[FreeVideo] The diagnostic report could not be read (%s %s).',
+                                                    type(error).__name__, getattr(error, 'errno', None) or '')
                 raise web.HTTPServiceUnavailable(text='Report not ready; try again') from None
         return web.Response(body=data, content_type='application/json', headers={
             'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',

@@ -682,6 +682,9 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
                     pythons.append(io_path(host['python']))
                 except (OSError, ValueError, KeyError, TypeError):
                     pass
+                # What setup moved out of the way when Windows did not let it delete an environment.
+                from .environment_aside import NAMES
+                result['released_bytes'] += finish_retired(engine / 'envs', engine, NAMES)
                 if current is not None and current.is_dir() and local_path(engine, current):
                     # An environment records no release, so after going back none can be told to be an earlier one.
                     for path in environments(engine, current) if left is None else ():

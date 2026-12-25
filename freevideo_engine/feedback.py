@@ -130,20 +130,24 @@ def scrub(value):
     return _tokens_removed(EMAIL.sub('<email>', value))
 
 
-def summary(report, machine=None, engine_exit=None):
+def summary(report, machine=None, engine_exit=None, latest=False):
     """The diagnostic summary: the same redacted fields the report form uses, no prompt or picture.
 
     report is the parsed diagnostic report of the latest generation (or None);
     machine is the installation's machine record (or None);
     engine_exit is why the ComfyUI before this one stopped (engine_exit.public: numbers and fixed words), or None.
+    latest says report was not asked for by name: it is whatever ran last, not necessarily what failed.
     """
     out = {}
+    analysis = report.get('analysis') if isinstance(report, dict) else None
+    if latest and isinstance(analysis, dict):
+        # First, so an address cut to length keeps it.
+        out['summary_of'] = 'latest generation, not necessarily the failed task'
     if isinstance(engine_exit, dict) and engine_exit:
         out['engine_exit'] = engine_exit
     hardware = {}
     if isinstance(machine, dict) and isinstance(machine.get('hardware'), dict):
         hardware.update({k: v for k, v in machine['hardware'].items() if k in HARDWARE_KEYS})
-    analysis = report.get('analysis') if isinstance(report, dict) else None
     if isinstance(analysis, dict):
         if isinstance(analysis.get('hardware'), dict):
             hardware.update({k: v for k, v in analysis['hardware'].items() if k in HARDWARE_KEYS})
@@ -193,10 +197,12 @@ def setup_hardware(machine):
 def collect(report_id=None):
     """The diagnostic summary for the latest generation, or for this machine alone before any."""
     report = machine = None
+    latest = False
     try:
         from .comfy_progress import REPORTS
         with REPORTS.lock:
-            token = report_id if report_id in REPORTS.runs else next(reversed(REPORTS.runs), None)
+            latest = report_id not in REPORTS.runs
+            token = next(reversed(REPORTS.runs), None) if latest else report_id
         if token:
             report = json.loads(REPORTS.snapshot(token))
     except (KeyError, OSError, RuntimeError, ValueError, TypeError):
@@ -217,4 +223,4 @@ def collect(report_id=None):
         stopped = public(current(installation_root()))
     except Exception:
         stopped = None
-    return summary(report, machine, stopped)
+    return summary(report, machine, stopped, latest)

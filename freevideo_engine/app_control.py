@@ -14,6 +14,8 @@ import threading
 
 # ERROR_ACCESS_DISABLED_BY_POLICY, the code behind "An Application Control policy has blocked this file."
 BLOCKED_BY_POLICY = 4551
+# ERROR_COMMITMENT_LIMIT: no memory was left to load the file; nothing about the installation is wrong.
+COMMIT_LIMIT = 1455
 
 # The SciPy modules each library imports when it finds SciPy.
 SCIPY_USERS = {
@@ -26,8 +28,8 @@ _installed = False
 _unusable = {}
 
 
-def blocked_file(error):
-    """The path Windows refused to load for this ImportError, or None."""
+def _load_code(error):
+    """The Windows code that loading this ImportError's file once more gives, or None."""
     if sys.platform != 'win32' or not isinstance(error, ImportError) or not getattr(error, 'path', None):
         return None
     if 'DLL load failed' not in str(error):
@@ -36,22 +38,29 @@ def blocked_file(error):
         import ctypes
         ctypes.WinDLL(str(error.path))
     except OSError as refusal:
-        return str(error.path) if getattr(refusal, 'winerror', None) == BLOCKED_BY_POLICY else None
+        return getattr(refusal, 'winerror', None)
     return None
 
 
+def blocked_file(error):
+    """The path Windows refused to load for this ImportError, or None."""
+    return str(error.path) if _load_code(error) == BLOCKED_BY_POLICY else None
+
+
 def describe(error):
-    """The error text, with the Windows code appended when application control refused the file."""
+    """The error text, with the Windows code appended when application control refused the file or no memory was left for it."""
     text = str(error)
-    path = blocked_file(error)
-    if path:
-        text += ' [WinError %d: Windows application control blocked %s]' % (BLOCKED_BY_POLICY, path)
+    code = _load_code(error)
+    if code == BLOCKED_BY_POLICY:
+        text += ' [WinError %d: Windows application control blocked %s]' % (code, error.path)
+    elif code == COMMIT_LIMIT:
+        text += ' [WinError %d: The paging file is too small for this operation to complete]' % code
     return text
 
 
 def annotate(error):
     """Put the Windows code into a refused file's ImportError itself, for the traceback a worker logs."""
-    if 'WinError %d' % BLOCKED_BY_POLICY in str(error):
+    if any('WinError %d' % code in str(error) for code in (BLOCKED_BY_POLICY, COMMIT_LIMIT)):
         return
     text = describe(error)
     if text != str(error):

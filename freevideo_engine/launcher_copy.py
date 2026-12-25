@@ -19,6 +19,8 @@ ACTION_COPY = {
     'installation_missing': ('There is no installation information yet. Complete installation first.',
                              '尚无安装信息，请先完成安装'),
     'start_stopped': ('Startup canceled.', '已取消启动。'),
+    'install_stopped': ('Installation stopped', '安装已停止'),
+    'install_goes_on': ('Setup could not be stopped and is still running.', '未能停止安装，安装会继续。'),
     # An engine update the user clicked found the engine already up to date: said, not silent.
     'engine_current': ('The engine is already up to date', '引擎已是最新版本'),
     'installation_unavailable': ('FreeVideo’s folder could not be opened. It may have been moved or renamed, or its drive may be disconnected. Connect the drive, or choose the folder’s current location below.',
@@ -63,6 +65,7 @@ SOURCES = {
 
 ZH = dict([
     ('The network is slow. Downloading again; this may take a while.', '网络较慢，正在重试'),
+    ('Waiting for free memory', '正在等待可用内存'),
     ('Prepare Python', '准备运行环境'), ('Install Python', '安装运行环境'),
     ('Prepare download tools', '准备下载工具'), ('Tsinghua mirror', '清华镜像'),
     ('Preparing installation', '准备安装'), ('Checking the environment', '正在检查运行环境'),

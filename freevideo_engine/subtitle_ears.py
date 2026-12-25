@@ -36,13 +36,15 @@ MAX_LINE_CHARS = 2000
 MAX_JOBS = 200
 _JOB_ID = re.compile(r's-[0-9a-f]{32}')
 _LANGUAGE = re.compile(r'auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})?')
-_REASONS = ('no_engine', 'no_sound', 'language', 'too_long', 'source_missing', 'unreadable', 'disk_full', 'failed')
+_REASONS = ('no_engine', 'no_sound', 'language', 'too_long', 'source_missing', 'unreadable', 'disk_full', 'memory', 'failed')
 
 
 class EarsError(Exception):
-    """A public reason code; engines and decoders never leak their own messages."""
-    def __init__(self, reason='failed'):
+    """A public reason code; engines and decoders never leak their own messages. `cause`: the class name of the error
+    behind it, for a report."""
+    def __init__(self, reason='failed', cause=None):
         self.reason = reason if reason in _REASONS else 'failed'
+        self.cause = cause
         super().__init__(self.reason)
 
 
@@ -170,6 +172,8 @@ def decode_mono(path, *, cancelled=None):
         raise
     except FileNotFoundError:
         raise EarsError('source_missing') from None
+    except MemoryError as error:
+        raise EarsError('memory', type(error).__name__) from None
     except Exception:
         raise EarsError('unreadable') from None
     if not total:
@@ -333,11 +337,12 @@ def run_job(request, *, root, loader=None, resolver=None, mixer=None, engine=Non
                 lines = shape_transcript(found, offset, bound)
         except (EarsError, Cancelled):
             raise
-        except MemoryError:
-            raise EarsError('failed') from None
-        except Exception:
+        except MemoryError as error:
+            raise EarsError('memory', type(error).__name__) from None
+        except Exception as error:
             logging.getLogger(__name__).exception('Subtitle ears (%s) failed', kind)
-            raise EarsError('failed') from None
+            # The speech part is there but does not load: a missing file, or a library this computer refuses.
+            raise EarsError('no_engine' if isinstance(error, ImportError) else 'failed', type(error).__name__) from None
     check()
     return dict(kind=kind, language=language, fps=FPS, range=dict(start=offset, frames=bound),
                 lines=lines, matched=sum(1 for l in lines if l['matched']), total=len(lines),
@@ -357,12 +362,12 @@ class EarsQueue:
 
     @staticmethod
     def _view(job):
-        return {key: job[key] for key in ('id', 'kind', 'state', 'fraction', 'reason', 'result')}
+        return {key: job[key] for key in ('id', 'kind', 'state', 'fraction', 'reason', 'class', 'result')}
 
     def submit(self, body):
         request = validate_request(body)
         job = dict(id='s-' + uuid.uuid4().hex, kind=request['kind'], state='running', fraction=0.,
-                   reason=None, result=None, request=request, stop=threading.Event())
+                   reason=None, result=None, request=request, stop=threading.Event(), **{'class': None})
         with self.lock:
             if len(self.jobs) >= MAX_JOBS:
                 for old in list(self.jobs):
@@ -375,9 +380,16 @@ class EarsQueue:
             self.jobs[job['id']] = job
             self.pending.append(job['id'])
             initial = self._view(job)
-            if self.worker is None:
+            if self.worker is None or not self.worker.is_alive():
                 self.worker = threading.Thread(target=awake_for('subtitles', self._run), name='freevideo-subtitle-ears', daemon=True)
-                self.worker.start()
+                try:
+                    self.worker.start()
+                except (RuntimeError, MemoryError) as error:
+                    # The system has no room for a thread just now: this one is refused, and the next one tries again.
+                    self.worker = None
+                    self.pending.remove(job['id'])
+                    del self.jobs[job['id']]
+                    raise EarsError('failed') from error
             return initial
 
     def get(self, identity):
@@ -393,10 +405,11 @@ class EarsQueue:
             self.get(identity)
             job = self.jobs[identity]
             if job['state'] == 'running':
+                # Said at once: a speech model looks up only between two pieces of sound, and what it still returns is dropped.
                 job['stop'].set()
+                job.update(state='cancelled', reason=None)
                 if identity in self.pending:
                     self.pending.remove(identity)
-                    job['state'] = 'cancelled'
             return self._view(job)
 
     def _run(self):
@@ -427,10 +440,12 @@ class EarsQueue:
                     if isinstance(error, Cancelled) or job['stop'].is_set():
                         job.update(state='cancelled', reason=None)
                     elif isinstance(error, export.ExportConflict):
-                        job.update(state='failed', reason='failed')
+                        job.update(state='failed', reason='failed', **{'class': type(error).__name__})
+                    elif isinstance(error, EarsError):
+                        job.update(state='failed', reason=error.reason, **{'class': error.cause})
                     else:
-                        job.update(state='failed', reason=export._reason(error) if not isinstance(error, EarsError)
-                                   else error.reason)
+                        job.update(state='failed', reason='memory' if isinstance(error, MemoryError) else export._reason(error),
+                                   **{'class': type(error).__name__})
 
 
 def register():

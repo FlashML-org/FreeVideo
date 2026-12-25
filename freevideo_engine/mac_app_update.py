@@ -27,21 +27,25 @@ SWAP_SCRIPT = r'''#!/bin/sh
 pid="$1"; app="$2"; staged="$3"; backup="$4"; failure="$5"; inject="$6"
 opener="${FREEVIDEO_OPEN:-/usr/bin/open}"
 note() { printf '{"reason": "%s", "at": %s}\n' "$1" "$(date +%s)" > "$failure"; }
+# The staged app goes when the swap does not happen, except the earlier version kept for going back: that is its only copy.
+drop() {
+    case "$staged" in "$(dirname "$app")/.FreeVideo-earlier.noindex/"*) ;; *) rm -rf "$staged" ;; esac
+}
 waited=0
 while kill -0 "$pid" 2>/dev/null; do
     waited=$((waited + 1))
-    if [ "$waited" -gt 600 ]; then note "old app did not exit"; rm -rf "$staged"; exit 1; fi
+    if [ "$waited" -gt 3000 ]; then note "old app did not exit"; drop; exit 1; fi
     sleep 0.2
 done
 restore() {
     rm -rf "$app"
     if [ -d "$backup" ]; then /bin/mv "$backup" "$app"; fi
     rmdir "$(dirname "$backup")" "$(dirname "$(dirname "$backup")")" 2>/dev/null
-    rm -rf "$staged"
+    drop
     "$opener" "$app"
 }
-[ "$inject" = "before_backup" ] && { note "injected failure"; rm -rf "$staged"; "$opener" "$app"; exit 1; }
-if ! { /bin/mkdir -p "$(dirname "$backup")" && /bin/mv "$app" "$backup"; }; then note "could not set the old app aside"; rm -rf "$staged"; "$opener" "$app"; exit 1; fi
+[ "$inject" = "before_backup" ] && { note "injected failure"; drop; "$opener" "$app"; exit 1; }
+if ! { /bin/mkdir -p "$(dirname "$backup")" && /bin/mv "$app" "$backup"; }; then note "could not set the old app aside"; drop; "$opener" "$app"; exit 1; fi
 if [ "$inject" = "after_backup" ] || ! /bin/mv "$staged" "$app"; then note "could not put the new app in place"; restore; exit 1; fi
 if [ "$inject" = "after_swap" ] || ! "$opener" "$app"; then
     note "the new app did not open"; /bin/mv "$app" "$staged" && restore; exit 1
@@ -171,15 +175,36 @@ def kept_copy(executable, size, mtime_ns, *, waiting=False):
     return None
 
 
-def prepare(dmg, app, directory, *, run=subprocess.run):
+# What hdiutil says while another program (the search index, a virus check) holds the image: gone in some seconds.
+IN_USE, IN_USE_TRIES, IN_USE_PAUSE = (b'Resource busy', b'Resource temporarily unavailable'), 4, 5
+
+
+def _image_refused(error):
+    return isinstance(error, subprocess.CalledProcessError) and error.cmd[0] == HDIUTIL
+
+
+def _in_use(error):
+    return _image_refused(error) and any(word in (error.stderr or b'') + (error.stdout or b'') for word in IN_USE)
+
+
+def prepare(dmg, app, directory, *, run=subprocess.run, sleep=time.sleep):
     """Copy and check the app inside dmg next to `app`; returns the staged path. A step that is stuck or fails on the
-    system's side (a timeout, an I/O error) is let go of and the whole preparation made once more before it raises."""
-    for attempt in (1, 2):
+    system's side (a timeout, an I/O error) is let go of and the whole preparation made once more before it raises; an
+    image that is in use is waited for, and tried up to three times more."""
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             return _prepare_once(dmg, app, directory, run=run)
         except (subprocess.SubprocessError, OSError) as stuck:
-            if attempt == 2 or (isinstance(stuck, OSError) and stuck.errno == errno.ENOSPC):
+            if _in_use(stuck):
+                if attempt >= IN_USE_TRIES:
+                    raise
+                sleep(IN_USE_PAUSE)
+            elif attempt >= 2 or (isinstance(stuck, OSError) and stuck.errno == errno.ENOSPC):
                 raise
+            elif _image_refused(stuck):
+                sleep(IN_USE_PAUSE)         # it may be the same in the words of another language
             _LOG.warning('Preparing the Mac update failed (%s); trying once more', type(stuck).__name__)
 
 
@@ -206,8 +231,9 @@ def _prepare_once(dmg, app, directory, *, run=subprocess.run):
             raise
         attached = True
         apps = sorted(p for p in mount.iterdir() if p.suffix == '.app')
-        if len(apps) != 1 or apps[0].name != app.name:
-            raise ValueError('The downloaded image does not contain %s' % app.name)
+        # Not told by its name: the person may have renamed theirs, which keeps its name. The identifier is checked below.
+        if len(apps) != 1:
+            raise ValueError('The downloaded image does not contain one app')
         source = apps[0]
         free = shutil.disk_usage(app.parent).free
         if free < _size(source) + MARGIN_BYTES:

@@ -53,9 +53,20 @@ def prefetch():
                                          delay=PREFETCH_DELAY)
 
 
+def sage_repair():
+    """Try again to install the optional SageAttention that setup left out; see sage_repair.py. Music and sound separation
+    count as work here: they need the card that its check takes."""
+    from . import sage_repair as sage
+    from .tasks.activity import ACTIVITY
+    root, machine = comfy_bridge.installation()
+    source = comfy_bridge.source_root()
+    return sage.begin(root, machine, cwd=str(source), busy=lambda: ACTIVITY.busy(yielding=True), environment=lambda: dict(
+        comfy_bridge.engine_environment(root, source), FREEVIDEO_HOME=str(root), PYTHONPATH=str(source)))
+
+
 def begin():
-    """Start both. Each is optional: without an engine yet, or when it cannot start, the first request does the work."""
-    for work in (prefetch, background_compile):
+    """Start them. Each is optional: without an engine yet, or when it cannot start, the first request does the work."""
+    for work in (prefetch, background_compile, sage_repair):
         try:
             work()
         except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:

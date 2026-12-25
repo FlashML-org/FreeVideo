@@ -21,7 +21,7 @@ from .locking import runtime_lock, LOCK_ENV
 from .paths import vdn_root, comfy_root
 from .monitoring import save
 from .encoder_checkpoint import preflight_encoder
-from .music_request import without_music
+from .music_request import for_model
 from . import tuning
 from . import processes
 from .system import (inference_headroom, inference_memory_sample, inference_environment, memory_sample,
@@ -262,12 +262,23 @@ def suggest_alternatives(error, hardware, options):
     if staging or 'gpu_budget_with_automatic_reserve_bytes' in error.details:
         return
     try:
-        needed = free_vram_needed(hardware, **options)
-        line = needed and describe_free_vram(hardware, needed)
+        needed, advice = free_vram_needed(hardware, **options), ''
+        # A card too small only because of the Reserved VRAM the user set is not a small card.
+        if not needed and options.get('gpu_reserve_gib') is not None:
+            needed = free_vram_needed(hardware, **dict(options, gpu_reserve_gib=None))
+            advice = ' Set Reserved VRAM to automatic as well.' if needed else ''
+        if not needed:
+            needed = free_vram_needed(hardware, larger_card=True, **options)
+            if options.get('gpu_reserve_gib') is not None:
+                # The reserve the user set is not the request's: the smaller card that does without it is named.
+                automatic = free_vram_needed(hardware, larger_card=True, **dict(options, gpu_reserve_gib=None))
+                if automatic and (not needed or automatic < needed):
+                    needed, advice = automatic, ' Set Reserved VRAM to automatic as well.'
+        line = needed and describe_free_vram(hardware, needed) + advice
     except Exception:
         return
     if line:
-        error.details['gpu_free_needed_bytes'] = needed
+        error.state_free_vram_needed(needed)
         error.args = (str(error) + '\n' + line,)
 
 
@@ -1248,11 +1259,15 @@ def _run(args):
                 # Checked before any cache lookup: a cached conditioning never stands in for the explicit permission.
                 if not prompt_text.strip() and getattr(args, 'allow_empty_prompt', False) is not True:
                     raise ValueError('A nonempty prompt is required')
+                # What the prompt asks to leave out, in the form the model follows: read as the user wrote it. The changed text
+                # is what every cache below is asked with; the report names the rules, never the words.
+                prompt_text, told = for_model(prompt_text)
+                if told:
+                    report['prompt_rules'] = told
                 if first_frame is not None and first_frame['used']:
                     # The saved prompt stays the user's own; the model is also told what the picture is.
                     from .continuation import first_frame_prompt
                     prompt_text = first_frame_prompt(prompt_text)
-                prompt_text = without_music(prompt_text)
                 encoding = {'prompt': prompt_text, 'encoder': args.encoder,
                             'comfy_root': str(args.comfy_root or comfy_root()),
                             'model_paths': str(args.model_paths.resolve()) if args.model_paths else None,
@@ -1583,6 +1598,13 @@ def _run(args):
                                                               env.get('PYTHONPATH', ''))))
             def persist():
                 save(destination.with_suffix('.request.json'), report)
+            def went_wrong():
+                # Nothing of a calculation that went wrong is taken up again, by this request or by one that goes on
+                # in its folder: not its saved steps, nor a first pass it finished.
+                from .step_resume import discard
+                discard(artifacts)
+                for name in ('refine-input.pt', 'refine-progress.pt'):
+                    (artifacts / name).unlink(missing_ok=True)
             def launch(selected, attempt):
                 nonlocal preview_pass, resume_decode
                 selected_env = inference_environment(engine_env, selected['inference_ram_budget_gb'] * 1e9)
@@ -1590,7 +1612,8 @@ def _run(args):
                     # Builds nothing on this computer (local_build), whether or not its record could be written.
                     from .local_build import ENV
                     selected_env = dict(selected_env, **{ENV: '1'})
-                    if not profile.get('portable'):
+                    if not profile.get('portable') or any(row.get('failure', {}).get('kind') == 'not_finite'
+                                                          for row in report['resource_attempts']):
                         # The try that switched within this video goes to a fresh worker: the resident one tried the
                         # kernels a moment ago. Later videos start on the route and keep the resident worker (its
                         # engine is kept apart by resident_models.engine_parts).
@@ -1737,6 +1760,9 @@ def _run(args):
                                 error.metrics['sampling_memory'] = observed
                         except (OSError, ValueError):
                             pass
+                    from .adaptive import classify_failure
+                    if classify_failure(error, getattr(error, 'metrics', None))['kind'] == 'not_finite':
+                        went_wrong()
                     raise
                 return json.loads(destination.with_suffix('.engine.json').read_text(encoding='utf-8')), telemetry
             def archive(index, row):
@@ -1801,6 +1827,11 @@ def _run(args):
                 return str(retained)
             take_off = []
             def retry(index, row, selected, decision):
+                nonlocal resume_decode, resume_refine
+                if decision.get('sampled_again'):
+                    # As the files (went_wrong): nothing an earlier attempt kept is taken up again either. A first pass
+                    # from an earlier video of its own (a preview's) stays.
+                    resume_decode = resume_refine = None
                 if decision.get('kernels_renewed'):
                     from .triton_compat import renew_for_retry
                     renew_for_retry(engine_env)
@@ -1853,7 +1884,10 @@ def _run(args):
                     memory_take_on(take_off[0])
             if profile.get('portable'):
                 # Made without modules built on this computer (local_build): the result says so once, the report names the route.
-                report['compat_route'] = 'no-local-build'
+                # Not when it only started over because its numbers went wrong: nothing here blocks the kernels.
+                from .local_build import refused
+                again = any(row.get('failure', {}).get('kind') == 'not_finite' for row in report['resource_attempts'])
+                report['compat_route'] = 'plain-kernels' if again and not refused() else 'no-local-build'
             report['gpu_card'] = {**report['gpu_card'], **(report['video'].get('gpu_card') or {})}
             if continuation is not None:
                 report['continuation']['audio_lead_in_samples'] = report['video'].get('continuation', {}).get(

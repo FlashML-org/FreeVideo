@@ -52,7 +52,7 @@ def build_parser():
     command = commands.add_parser('install-skill', help='Copy the FreeVideo skill where Codex, Gemini CLI, Cursor and Claude Code read skills')
     command.add_argument('--target', choices=('agents', 'claude'), action='append', help='Default: both')
     command = commands.add_parser('capabilities', help='Read the studio capability cache')
-    schema.cli_arguments(command, schema.contracts()['GET', '/capabilities']['query'])
+    schema.cli_arguments(command, schema.contract('GET', '/capabilities')['query'])
     command = commands.add_parser('asset', help='Download a saved library video or thumbnail over HTTP')
     command.add_argument('id')
     command.add_argument('target', type=Path, help='Where to save it; a file already there stays unless --overwrite is given')
@@ -74,11 +74,11 @@ def build_parser():
         if name == 'wait':
             schema.cli_arguments(command, schema.obj({'timeout': schema.CLIENT_WAIT}))
         elif name == 'job':
-            schema.cli_arguments(command, schema.contracts()['GET', '/jobs/{id}']['query'])
+            schema.cli_arguments(command, schema.contract('GET', '/jobs/{id}')['query'])
         elif name == 'resume':
-            schema.cli_arguments(command, schema.contracts()['POST', '/jobs/{id}/resume']['body'])
+            schema.cli_arguments(command, schema.contract('POST', '/jobs/{id}/resume')['body'])
     command = commands.add_parser('jobs')
-    schema.cli_arguments(command, schema.contracts()['GET', '/jobs']['query'])
+    schema.cli_arguments(command, schema.contract('GET', '/jobs')['query'])
     command = commands.add_parser('upload', help='Copy a local media file into FreeVideo inputs')
     command.add_argument('path')
     command = commands.add_parser('imports', help='Bring local video or audio into the editing timeline')
@@ -167,10 +167,10 @@ def build_parser():
             schema.cli_arguments(sub, schema.session_schema(name))
     command = commands.add_parser('frame', help='Save a frame of a job or saved video')
     command.add_argument('source')
-    schema.cli_arguments(command, schema.contracts()['POST', '/media/frame']['body'], exclude=('source',))
+    schema.cli_arguments(command, schema.contract('POST', '/media/frame')['body'], exclude=('source',))
     for name, (method, path) in EXTRA_COMMANDS.items():
         command = commands.add_parser(name)
-        definition = schema.contracts(local=True)[method, path]
+        definition = schema.contract(method, path, local=True)
         schema.cli_arguments(command, definition['query'] if method == 'GET' else definition['body'])
     return parser
 
@@ -228,7 +228,7 @@ def main(argv=None):
         client = Client(args.url, root=args.root, name='freevideo-cli')
         if args.command in EXTRA_COMMANDS:
             method, path = EXTRA_COMMANDS[args.command]
-            definition = schema.contracts(local=True)[method, path]
+            definition = schema.contract(method, path, local=True)
             shape = definition['query'] if method == 'GET' else definition['body']
             value = {k: values[k] for k in shape['properties'] if k in values}
             schema.validate(shape, value)
@@ -240,7 +240,7 @@ def main(argv=None):
         elif args.command == 'schema':
             result = client.schema()
         elif args.command == 'capabilities':
-            fields = schema.contracts()['GET', '/capabilities']['query']['properties']
+            fields = schema.contract('GET', '/capabilities')['query']['properties']
             result = client.capability_table(**{k: values[k] for k in fields if k in values})
         elif args.command == 'asset':
             result = dict(id=args.id, path=str(client.asset(args.id, args.target, thumbnail=args.thumbnail,
@@ -275,7 +275,7 @@ def main(argv=None):
         elif args.command == 'resume':
             result = client.resume(args.id, **({'ref': values['ref']} if 'ref' in values else {}))
         elif args.command == 'jobs':
-            result = {'jobs': client.jobs(**{k: values[k] for k in schema.contracts()['GET', '/jobs']['query']['properties'] if k in values})}
+            result = {'jobs': client.jobs(**{k: values[k] for k in schema.contract('GET', '/jobs')['query']['properties'] if k in values})}
         elif args.command == 'drama':
             method, path, _ = schema.DRAMA_OPERATIONS[args.operation]
             shape = schema.drama_schema(args.operation)

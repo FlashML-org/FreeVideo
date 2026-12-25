@@ -25,7 +25,8 @@ async def receive(reader, input_directory, *, store_root=None):
     if part is None or part.name != 'file' or not part.filename:
         raise UploadError('Choose a media file', 'unsupported')
     name = PureWindowsPath(part.filename).name
-    if not name or name in ('.', '..') or any(c in name for c in ('/', '\\', ':', '\x00')):
+    # Only the ending names anything on this disk, so a colon is no matter (a Mac writes a "/" in a file's name so).
+    if not name or name in ('.', '..') or any(c in name for c in ('/', '\\', '\x00')):
         raise UploadError('Invalid media filename', 'invalid')
     try:
         media_kind(name)
@@ -200,13 +201,13 @@ def register():
 
     @server.routes.post('/freevideo/media/audio-use')
     async def audio_use(request):
-        from .audio_use_request import selection
+        from .audio_use_request import refusal, selection
         from .original_audio import AudioUseError
         try:
             value = await request.json()
             result = await asyncio.to_thread(selection, value, folder_paths.get_input_directory())
         except AudioUseError as error:
-            return web.json_response(error.as_dict(), status=400)
+            return web.json_response(await asyncio.to_thread(refusal, error, value, folder_paths.get_input_directory()), status=400)
         except (OSError, ValueError) as error:
             return web.json_response({'error': str(error)}, status=400)
         return web.json_response(result, headers={'Cache-Control': 'no-store'})

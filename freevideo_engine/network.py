@@ -90,6 +90,14 @@ def configured_source(family, env):
     return next((env[k].rstrip('/') for k in names if env.get(k)), None)
 
 
+def own_addresses(environ=None):
+    """Where the person has this computer download packages and Python from. An environment without the computer's other
+    Python, uv and pip settings keeps these: they are among the sources that are measured."""
+    environ = os.environ if environ is None else environ
+    names = ('UV_DEFAULT_INDEX', 'UV_INDEX_URL', 'PIP_INDEX_URL', 'UV_PYTHON_INSTALL_MIRROR')
+    return {name: environ[name] for name in names if environ.get(name)}
+
+
 def source_url(family, name, env=None):
     family = 'torch' if family.startswith('torch-') else 'github' if family == 'git' else family
     env = os.environ if env is None else env
@@ -640,6 +648,9 @@ def event(network, **details):
 
 
 def retryable(message):
+    from .environment_aside import not_cleared
+    if not_cleared(message):
+        return False            # this computer kept a file: no other source changes that
     message = str(message).lower()
     return any(s in message for s in ('timed out', 'timeout', 'connection', 'could not resolve', 'failed to download',
         'failed to fetch', 'network is unreachable', 'ssl', 'tls', 'http status', 'status code',
@@ -800,9 +811,12 @@ def _package_failure(error):
 # software or disk) without the full command output.
 SOURCE_LINES = 8
 SOURCES_TRIED = '\nSources tried:'
+# uv ends its line with the system's number: a full disk on Windows, and on Linux a host that is down.
+DISK_CODE = r'(?<!Host is down \()os error 112\b'
+
 # Checked in order on each output line; the last line that names a cause wins.
 FAILURE_CLASSES = (
-    ('disk-full', r'no space left on device|winerror 112\b|disk (?:is )?full|not enough space on the disk|errno 28\b'),
+    ('disk-full', r'no space left on device|winerror 112\b|disk (?:is )?full|not enough space on the disk|磁盘空间不足|errno 28\b|' + DISK_CODE),
     # A word of its own: a host name that holds it (a mirror named like ghproxy) says nothing about a proxy.
     ('proxy', r'(?<![A-Za-z0-9.-])proxy|\b407\b'),
     ('dns', r'could not resolve|name or service not known|nodename nor servname|getaddrinfo|dns error|'
@@ -1005,7 +1019,9 @@ def slow_download_failure(detail):
                         ('certificate verify failed', 'certificate_verify_failed',
                          'invalid peer certificate', 'unknown issuer', 'not found',
                          'resolutionimpossible', 'failed to build', 'invalid wheel',
-                         'permission denied', 'no space left on device', 'disk full')))
+                         'permission denied', 'no space left on device', 'disk full',
+                         'not enough space on the disk'))
+            and not re.search(DISK_CODE, detail, re.I))
 
 
 def _access_denied(detail):
@@ -1230,7 +1246,8 @@ PATIENT_WAITS = (5, 15, 30)
 PATIENT_CONNECT_SECONDS = (None, 15, 30, 60)
 
 
-def retry_wait(network, attempt, *, delays=RETRY_DELAYS, **details):
+def retry_wait(network, attempt, *, delays=None, **details):
+    delays = RETRY_DELAYS if delays is None else delays   # read here, not when the module loads: tests set it to no wait
     delay = delays[min(attempt, len(delays)-1)]
     event(network, action='retry', retry_number=attempt+1, wait_seconds=delay, **details)
     deadline = time.monotonic() + delay
@@ -1470,8 +1487,14 @@ def room_for_download(folder, scratch, size):
 def download_here(candidates, path, expected, progress=None, *, network=None, env=None, size=None,
              algorithm='sha256', git_blob=False, headers_for=None, stall_seconds=None, category='download',
              low_speed_limit=1024, max_seconds=None, cycles=2, slow_seconds=None, keep_partial=False,
-             validate_url=None, verify=None, fallbacks=None, patient=False, skip_unresolved=False):
+             validate_url=None, verify=None, fallbacks=None, patient=False, skip_unresolved=False,
+             replace_wrong=False):
     """Resume ranked sources; defaults retain rejected bytes.
+
+    replace_wrong is for FreeVideo's own download folders: a finished file there that fails its check is set aside
+    (renamed, not removed: a person may have put it there; the one set aside before it goes) and fetched again. Without it the wrong file stays in
+    place and the call fails, as in a model folder, and so would every later one. Only checked bytes are ever put at
+    `path`, so one call sets aside at most one file.
 
     patient adds waiting and longer connect times to the rounds after the
     first, but only while the previous round failed for connection reasons.
@@ -1584,8 +1607,13 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         if matches(path):
             forget_failed(path, network, category=category)
             return
-        from .runtime_alias import real_path     # a short name of the folder tells the reader nothing
-        raise ValueError('Existing file failed integrity check; retained without overwrite: ' + str(real_path(path)))
+        if not replace_wrong:
+            from .runtime_alias import real_path     # a short name of the folder tells the reader nothing
+            raise ValueError('Existing file failed integrity check; retained without overwrite: ' + str(real_path(path)))
+        from . import failed_copies
+        failed_copies.drop_set_aside(path)
+        retain_partial(path, 'set-aside', observed=observed.pop('digest', None),
+                       algorithm=algorithm + ('-git-blob' if git_blob else ''), network=network, category=category)
     io_path(path.parent).mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(path.suffix + '.partial')
     if partial.is_file() and (size is None or partial.stat().st_size == size):

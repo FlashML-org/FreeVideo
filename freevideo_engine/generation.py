@@ -27,6 +27,7 @@ This module imports nothing from ComfyUI (a test checks it). host provides:
     warm_notifier()           -> warmed(value): tells whoever is watching now that a warm-up finished
 """
 import logging
+import sys
 from pathlib import Path
 
 from . import comfy_bridge, usage_habit, workflow_repairs
@@ -216,6 +217,9 @@ LATER = {'upscale_from': '', 'upscale_to': '', 'fast_mode': 'none', 'shown_estim
          'requested_level': None, 'region_edit': '', 'attention': '', 'chosen_set': ''}
 
 
+NO_REDRAW_ON_MAC = 'Redrawing an area is not available on Mac yet'
+
+
 def region_request(value):
     """The Redraw area request (region_video.parse) with its part resolved inside the output or input folder as a
     continued part's video is, or None when the request redraws nothing."""
@@ -273,6 +277,9 @@ def run(inputs, host):
         two_pass, preview, base_steps, refine_steps, step_cache = True, False, 8, 3, 'none'
         refine_from = continue_from = ''
         frames = 0
+    if sys.platform == 'darwin' and optional_text(region_edit):
+        # Refused here, before any model is stopped or loaded.
+        raise ValueError(NO_REDRAW_ON_MAC)
     region = region_request(region_edit)
     if region is not None:
         # Redraw area: one full-size pass over the part's own video, nothing continued; removing writes no prompt.

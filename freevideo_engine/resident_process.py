@@ -81,13 +81,39 @@ class WorkerStillRunning(RuntimeError):
 # How long to wait for a worker that was told to stop. Ending a process that holds a large CUDA context can take
 # far longer than a few seconds on Windows; a worker that leaves sooner ends the wait at once.
 EXIT_WAIT = 60.
+# How long after its end a worker may still be giving back what it held.
+RETURN_WAIT = 20.
 
 
 def _exited(pid, created, seconds=EXIT_WAIT):
     deadline = time.monotonic() + seconds
     while alive(pid, created) and time.monotonic() < deadline:
         time.sleep(.025)
-    return not alive(pid, created)
+    if alive(pid, created):
+        return False
+    _given_back(pid, created)
+    return True
+
+
+def _given_back(pid, created, seconds=RETURN_WAIT):
+    """Waits until an ended worker has given back its memory and the card's; never a reason to refuse.
+
+    Linux calls a process a zombie as soon as its first thread has ended, but what it held goes with the last one: with
+    14 GB of locked weights that took two seconds more, and a retry planned in between saw a quarter of the memory.
+    """
+    deadline = time.monotonic() + seconds
+    while _ending(pid, created) and time.monotonic() < deadline:
+        time.sleep(.025)
+
+
+def _ending(pid, created):
+    import psutil
+    try:
+        process = psutil.Process(pid)
+        return (process.create_time() == created and process.status() == psutil.STATUS_ZOMBIE
+                and process.num_threads() > 1)
+    except (psutil.Error, OSError, ValueError):
+        return False
 
 
 def _still_running(why):
@@ -305,8 +331,21 @@ def credit(hardware, environment=None, *, reuse_encoder=False, keep_worker=False
                    ram_available=available), state
 
 
+def _exit_handle(pid):
+    """Windows tells the exit code of a process that has gone only to a handle opened while it ran."""
+    if os.name != 'nt':
+        return None
+    import _winapi
+    try:
+        return subprocess.Handle(_winapi.OpenProcess(0x101000, False, pid))  # SYNCHRONIZE, PROCESS_QUERY_LIMITED_INFORMATION
+    except OSError:
+        return None
+
+
 class RemoteProcess:
     """Popen-shaped active request; pid is the measured GPU worker, not an RPC shim."""
+    exit_handle = None
+
     def __init__(self, endpoint, command, environment, descriptor, log, *, required_capabilities=(), operation='run'):
         import psutil
         if operation not in ('run', 'release', 'trim'):
@@ -321,6 +360,7 @@ class RemoteProcess:
                 raise _still_running('it no longer accepts requests: %s' % error) from error
             raise SessionRestarted('The previous resident worker has stopped; resume in a fresh worker') from error
         self.pid, self.created = hello['pid'], hello['created']
+        self.exit_handle = _exit_handle(self.pid)
         self.returncode = None
         self.settled = False
         self.args = command
@@ -366,6 +406,21 @@ class RemoteProcess:
             self.connection.close()
             raise
 
+    def _lost(self):
+        """The exit code of a worker that went without an answer: the status Windows ended it with, or its abort (3).
+        Every other code would be read as the request's own result, so it stays -1, as where no code is known."""
+        handle, self.exit_handle = self.exit_handle, None
+        if handle is None:
+            return -1
+        import _winapi
+        try:
+            if _winapi.WaitForSingleObject(handle, 5000) != 0:   # the pipe closes a moment before the process has gone
+                return -1
+            code = _winapi.GetExitCodeProcess(handle)
+        except OSError:
+            return -1
+        return code if code == 3 or code > 0x7FFFFFFF else -1
+
     def poll(self):
         if self.returncode is not None:
             return self.returncode
@@ -374,12 +429,13 @@ class RemoteProcess:
                 result = receive(self.connection)
                 self.returncode = int(result['returncode'])
                 self.settled = True
+                self.exit_handle = None
                 self.connection.close()
             elif not alive(self.pid, self.created):
-                self.returncode = -1
+                self.returncode = self._lost()
                 self.connection.close()
         except (EOFError, OSError):
-            self.returncode = -1
+            self.returncode = self._lost()
             self.connection.close()
         return self.returncode
 
@@ -434,6 +490,7 @@ class RemoteProcess:
             _exited(self.pid, self.created)
         if alive(self.pid, self.created):
             raise subprocess.TimeoutExpired(self.args, grace+EXIT_WAIT)
+        _given_back(self.pid, self.created)
         self.poll()
         self.connection.close()
 
@@ -802,7 +859,8 @@ class SessionOwner:
                 '--endpoint', str(self.endpoint)], env=env, cwd=source, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
         self.identity = identity
-        deadline = time.monotonic() + 15
+        # A cold disk or a virus scanner can hold up the first import; a worker that fails ends, which is seen at once.
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError('Resident worker could not start; see ' + str(directory/'session.log'))

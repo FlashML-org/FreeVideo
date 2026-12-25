@@ -130,12 +130,14 @@ def first_pass_identity(value):
 
 
 def reuse_preview(value, artifacts, result):
-    """Start an upscale from its preview's first pass when it still matches."""
+    """Start an upscale from its preview's first pass when it still matches. The conditioning is compared by its content,
+    so a preview whose folder was moved since still does."""
     import shutil
+    from .decode_resume import same_identity
     source = value['refine_from']
     receipt = json.loads(Path(source['metrics']).read_text(encoding='utf-8'))
     passes = receipt.get('sampling_passes')
-    if (receipt.get('preview') is not True or receipt.get('first_pass_identity') != first_pass_identity(value)
+    if (receipt.get('preview') is not True or not same_identity(receipt.get('first_pass_identity'), first_pass_identity(value))
             or not isinstance(passes, list) or len(passes) != 1
             or len(passes[0].get('step_seconds', [])) != value['sampling']['base_steps']):
         result['upscaled_preview'] = dict(first_pass_reused=False,
