@@ -284,11 +284,18 @@ def _renamed(folder, entry, target):
     return None
 
 
+def _can_be_read(path):
+    """Raises when it cannot: another program may have our own link open so that nobody else reads it. What it starts is not
+    known then, and taking it for the user's own put a FreeVideo (2) next to it. That passes: the next start tries again."""
+    with path.open('rb'):
+        return True
+
+
 def _link_path(folder, entry, target):
     """Select the managed link without changing it or preparing a launcher copy."""
     path = folder / 'FreeVideo.lnk'
     old = Path(entry['path']) if entry.get('path') else None
-    if old is not None and old.parent == folder and old.is_file() and _ours(old, entry, target):
+    if old is not None and old.parent == folder and old.is_file() and (_ours(old, entry, target) or _can_be_read(old) and _ours(old, entry, target)):
         path = old
     elif not (path.is_file() and _ours(path, entry, target)):
         path = _renamed(folder, entry, target) or path

@@ -57,6 +57,7 @@ LOOK = '''(() => { const q = s => document.querySelector(s), v = q('.fv-library-
     seen: !!n && n.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
     full: !!root && document.fullscreenElement === root ? 'the browser\\'s own' : root && root.dataset.full === 'true' ? 'the window filled' : '',
     dialog: [...document.querySelectorAll('[aria-modal=true]')].map(d => d.textContent.slice(0, 200))}; })()'''
+SMALL = ['Small film number %d' % number for number in (2, 3, 4)]
 bad, told = [], 0
 
 
@@ -282,12 +283,14 @@ def steps(page, url, say, folder, name):
 
     def shown(how, key='ArrowLeft'):
         """The long video in the large view, playing, not read to its end, at ten seconds."""
-        for _ in range(5):
-            row = page.look()
+        for _ in range(8):
+            # A work is called by its kind until its own name has been read: which one it is cannot be told before.
+            row = page.until(lambda row: row['name'] in (name, *SMALL) and row['layers'] == 1)
             if row['name'] == name:
                 break
             page.press(key)
-            page.until(lambda now: now['name'] != row['name'] and now['layers'] == 1, 5)
+            if page.until(lambda now: now['name'] != row['name'] and now['layers'] == 1, 5)['name'] == row['name']:
+                key = 'ArrowLeft' if key == 'ArrowRight' else 'ArrowRight'          # the last one that way
         row = page.until(lambda row: row['name'] == name and row['layers'] == 1 and row['video'] and row['video']['ready'] >= 3)
         page.value("(() => { const v = document.querySelector('.fv-library-viewer-stage > .fv-layer video'); if (v && v.paused) v.play(); })()")
         row = page.until(playing)
@@ -433,8 +436,8 @@ def main():
         began = time.monotonic()
         try:
             folder = work(base / 'output', 1, name, seconds=LONG, rate=24, width=1280, height=720, bits=60_000_000)
-            for number in (2, 3, 4):
-                work(base / 'output', number, 'Small film number %d' % number, seconds=2, rate=24, width=640, height=352, bits=1_000_000)
+            for number, small in enumerate(SMALL, 2):
+                work(base / 'output', number, small, seconds=2, rate=24, width=640, height=352, bits=1_000_000)
         except ImportError as error:
             raise CannotTell('the packages of the page\'s own Python are not here: %s' % error)
         size = (folder / 'video.mp4').stat().st_size

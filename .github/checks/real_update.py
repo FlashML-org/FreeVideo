@@ -318,6 +318,9 @@ def desk(work, folder, new):
                     computer.check('double-clicked while it is open', False, error)
                 computer.close()
                 computer.came = [double_click(computer, evidence, mine, 'closed, then the downloaded file, time %d' % time_, new) for time_ in (1, 2, 3)]
+                if set(computer.came) != {'PASS'}:       # that is the answer; the other ways would only wait as long again and hide it
+                    print('NOTE the other ways to open it, the page and the works were not looked at', flush=True)
+                    return computer
             computer.close()
             ways = [('the downloaded file', mine)] + [(Path(path).parent.name, computer.icon(path)) for path in computer.icons]
             if not back_check.WINDOWS:
