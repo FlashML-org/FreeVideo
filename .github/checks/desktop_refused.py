@@ -258,6 +258,22 @@ class Desk(Walker):
             print('   NOTE its words are not read, only that there is one line, without a key to Windows Security or to a folder: see the picture', flush=True)
         return seen
 
+    def desktop_as_seen(self, how):
+        """For a person to look at, never judged: the bare desktop, and the names Explorer shows on it. No launcher of ours is open then.
+        The windows of others (the browser) are put away first in one way, then in the other: one of the two pictures shows the icons."""
+        shell = '$s = New-Object -ComObject Shell.Application; '
+        for number, code in enumerate(('$s.MinimizeAll(); Start-Sleep 3; $s.NameSpace(0).Items() | ForEach-Object { $_.Name }', '$s.ToggleDesktop(); Start-Sleep 3'), 1):
+            try:
+                program = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+                env = {key: value for key, value in os.environ.items() if key.upper() != 'PSMODULEPATH'}
+                done = subprocess.run([str(program), '-NoProfile', '-NonInteractive', '-Command', shell + code], env=env, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, errors='replace', timeout=60)
+                if number == 1:
+                    print('   NOTE %s, Explorer shows on the desktop: %s' % (how, done.stdout.split('\n') if done.stdout.strip() else done.stderr[-300:]), flush=True)
+            except (OSError, KeyError, subprocess.SubprocessError) as error:
+                print('   NOTE %s: the windows were not put away: %r' % (how, error), flush=True)
+            self.picture('%s, the desktop %d' % (how, number))
+
     def names(self, version, *paths):
         """The program each icon starts, read by Windows."""
         done = self.code(version, ICON, *paths)
@@ -400,21 +416,28 @@ class Held:
 
 def held(person, first, newest, share=0):
     icon = with_icon(person, first, newest)
+    old = person.names(newest, icon).get(str(icon))
     with Held(icon, share):
-        person.click(first.runs)
-        person.runs('1 the update, the icon in use', newest, newest.runs)
-        row = person.record_once(lambda row: (row.get('start_menu') or {}).get('target') and row.get('desktop_failed') or len(person.added()) != 1)
-        person.check('1 the update, the icon in use: nothing is added to the desktop', person.added() == [icon.name], person.added(), row)
-        person.check('1 the update, the icon in use: that counts as something that passes', row.get('desktop_failed') == 'other', row)
-        person.lines('1 the page', newest.runs, None)
-        person.close()
-    person.click(first.runs)
-    person.runs('2 the icon is free', newest, newest.runs)
+        for how, program in (('1 the update, the icon in use', first.runs), ('1 once more, the icon still in use', newest.runs)):
+            person.click(program)
+            person.runs(how, newest, newest.runs)
+            row = person.record_once(lambda row: (row.get('start_menu') or {}).get('target') and row.get('desktop_failed') or len(person.added()) != 1)
+            person.check(how + ': nothing is added to the desktop', person.added() == [icon.name], person.added(), row)
+            person.check(how + ': that counts as something that passes', row.get('desktop_failed') == 'other', row)
+            person.lines(how + ', the page', newest.runs, None)
+            person.close()
+        person.desktop_as_seen('1 the icon in use')
+    if not old or person.names(newest, icon).get(str(icon)) != old:
+        raise CannotTell('the icon was changed while it was held: %s, before %s' % (person.names(newest, icon).get(str(icon)), old))
+    # Let go, it still starts the earlier version's copy: the person double-clicks it as it is.
+    person.click(icon)
+    person.runs('2 the icon is free, and opened as it was', newest, newest.runs)
     person.record_once(lambda row: row.get('target') and not row.get('desktop_failed'))
     target = person.names(newest, icon).get(str(icon))
     person.must('2 the icon is free: it starts %s now' % newest.name, bool(target) and Path(target).is_file() and sha(target) == newest.sha, target, person.record())
     person.check('2 the icon is free: it is the only one', person.added() == [icon.name], person.added())
     person.close()
+    person.desktop_as_seen('2 the icon is free')
     person.click(icon)
     person.runs('2 the icon', newest, Path(target))
     person.close()
