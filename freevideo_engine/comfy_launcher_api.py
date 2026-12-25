@@ -97,6 +97,15 @@ def video_model_installed(engine_root):
     return not (isinstance(machine, dict) and machine.get('video_model') is False)
 
 
+def video_model_there(engine_root):
+    """As video_model_installed, and False too while a first start puts FreeVideo's components in: that installation takes no
+    model (bootstrap's 'engine' setup), so the page can say before a press what comes after it."""
+    from . import engine_install
+    if not engine_install.installed(engine_root) and engine_install.read(engine_root)['state'] == 'installing':
+        return False
+    return video_model_installed(engine_root)
+
+
 def request_add_video(server, now=None):
     """The page asks the launcher reading this server to open its installation with the video model.
     Returns whether a launcher is reading, so the page can say where to continue."""
@@ -222,7 +231,7 @@ def register():
 
     @server.routes.get('/freevideo/launcher/models')
     async def installed_models(request):
-        return web.json_response(dict(video=video_model_installed(info['engine_root']), launcher=launcher_watching(server)),
+        return web.json_response(dict(video=video_model_there(info['engine_root']), launcher=launcher_watching(server)),
                                  headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/launcher/add-video')

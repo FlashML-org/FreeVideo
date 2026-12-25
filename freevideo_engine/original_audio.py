@@ -232,6 +232,18 @@ def inspect(row, *, max_seconds=MAX_SECONDS):
                 library_versions={k: list(v) for k, v in av.library_versions.items()})
 
 
+def length(path, *, max_seconds):
+    """(samples, sample rate) of a whole audio file, counted as inspect() counts them; None past max_seconds."""
+    import av
+    with av.open(str(path)) as container:
+        rate, count = container.streams.audio[0].rate, 0
+        for frame in container.decode(audio=0):
+            count += frame.samples
+            if count > rate * max_seconds:
+                return None
+    return count, rate
+
+
 def identity(info):
     return {key: value for key, value in info.items() if key != 'path'}
 
@@ -618,6 +630,7 @@ def mux(video, output, info, *, trim_video=True, video_frames=None):
     import numpy as np
     import tempfile
     from itertools import chain
+    from . import shared_file
     verify(info)
     destination = Path(output)
     rate, count = info['sample_rate'], info['end_sample'] - info['start_sample']
@@ -668,7 +681,7 @@ def mux(video, output, info, *, trim_video=True, video_frames=None):
             if not saved_as_aac(temporary):
                 raise ValueError('Original audio export did not keep the sound; no output was saved')
         verify(info)
-        temporary.replace(destination)
+        shared_file.replace(temporary, destination)
     return dict(use='original', mode='stream_copy' if copied else 'aac320',
                 sample_identical=copied, stored_as=None if copied else ('AAC 320 kbps' if stored_rate == rate else '48 kHz AAC 320 kbps'),
                 stored_sample_rate=rate if copied else stored_rate,

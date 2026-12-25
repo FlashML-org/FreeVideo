@@ -11,6 +11,21 @@ import subprocess
 import time
 import traceback
 
+BUSY, TRIES, PAUSE = ('Resource busy', 'Resource temporarily unavailable'), 4, 5
+
+
+def when_free(act):
+    """What act() returns. Another program of the computer (the search index, a virus check) may hold a disk image for a
+    moment, and hdiutil then ends with one of BUSY: it is asked again, three times more. Every other failure is one at once.
+    act raises CalledProcessError with what hdiutil wrote."""
+    for left in reversed(range(TRIES)):
+        try:
+            return act()
+        except subprocess.CalledProcessError as error:
+            if not left or not any(word in '%s%s' % (error.stdout or '', error.stderr or '') for word in BUSY):
+                raise
+            print('The disk image is in use, tried again in %d s' % PAUSE, flush=True)
+            time.sleep(PAUSE)
 
 
 def digest(path):
@@ -76,9 +91,9 @@ def verify(build_directory, report_directory):
                     hashlib.sha256(guide_payload).hexdigest() != guide['sha256']):
                 raise ValueError('First-open guide differs from build receipt')
         original = snapshot(Path(build['app']))
-        run(['/usr/bin/hdiutil', 'verify', build['dmg']])
-        run(['/usr/bin/hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen',
-             '-mountpoint', str(mount), build['dmg']])
+        when_free(lambda: run(['/usr/bin/hdiutil', 'verify', build['dmg']]))
+        when_free(lambda: run(['/usr/bin/hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen',
+                               '-mountpoint', str(mount), build['dmg']]))
         mounted = True
         if not (mount / 'Applications').is_symlink() or os.readlink(mount / 'Applications') != '/Applications':
             raise ValueError('DMG Applications shortcut changed')
@@ -102,7 +117,7 @@ def verify(build_directory, report_directory):
     finally:
         if mounted:
             try:
-                run(['/usr/bin/hdiutil', 'detach', str(mount)], timeout=60)
+                when_free(lambda: run(['/usr/bin/hdiutil', 'detach', str(mount)], timeout=60))
                 result['mounted_image_detached'] = True
             except BaseException:
                 result.update(success=False, detach_error=traceback.format_exc())

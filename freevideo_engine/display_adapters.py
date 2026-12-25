@@ -7,9 +7,11 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 DISPLAY_CLASS = r'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
 PCI_ENUM = r'SYSTEM\CurrentControlSet\Enum\PCI'
+PCI_DEVICES = Path('/sys/bus/pci/devices')
 NVIDIA_VENDOR = '10de'
 # PCI vendors whose cards are never NVIDIA's, for naming a driverless card the display class lists without a vendor.
 OTHER_VENDOR_IDS = {'1002': 'AMD graphics', '8086': 'Intel graphics'}
@@ -139,8 +141,36 @@ def vendor_of_unknown_adapter():
     return ' / '.join(OTHER_VENDOR_IDS.get(item, 'Other graphics ' + item) for item in sorted(vendors))
 
 
+def sysfs_names():
+    """The display devices the Linux kernel itself lists, named by vendor only, for a computer without lspci.
+
+    A device that cannot be read raises OSError: a partial list could make an unreadable NVIDIA card look absent. The
+    graphics device Windows gives its Linux subsystem (vendor 1414) says nothing of the card behind it: not answered.
+    Nor does a list of vendors none of which is known here (the display chip of a virtual machine or a server board).
+    """
+    vendors = set()
+    for device in PCI_DEVICES.iterdir():
+        if int((device / 'class').read_text().strip(), 16) >> 16 == 3:
+            vendors.add('%04x' % int((device / 'vendor').read_text().strip(), 16))
+    if NVIDIA_VENDOR in vendors:
+        return [NVIDIA]
+    if '1414' in vendors or not vendors & OTHER_VENDOR_IDS.keys():
+        return []
+    return [OTHER_VENDOR_IDS.get(item, 'Other graphics ' + item) for item in sorted(vendors)]
+
+
 def linux_names():
-    out = subprocess.run(['lspci', '-mm'], capture_output=True, text=True, timeout=10, check=True).stdout
+    try:
+        out = subprocess.run(['lspci', '-mm'], capture_output=True, text=True, timeout=10, check=True).stdout
+    except FileNotFoundError:
+        # A computer without pciutils: the kernel's own list, else the failure as it is.
+        try:
+            names = sysfs_names()
+        except (OSError, ValueError):
+            names = []
+        if not names:
+            raise
+        return names
     names = []
     for line in out.splitlines():
         fields = re.findall(r'"([^"]*)"', line)
@@ -160,7 +190,7 @@ def adapters():
     try:
         names = windows_names() if os.name == 'nt' else linux_names()
     except FileNotFoundError as error:
-        # Outside Windows the only program run is lspci; a computer without pciutils has none.
+        # Outside Windows the only program run is lspci, and the kernel's own list did not answer in its place.
         LAST_FAILURE = 'adapter list unreadable: FileNotFoundError' if os.name == 'nt' else 'lspci not installed'
         return None
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as error:

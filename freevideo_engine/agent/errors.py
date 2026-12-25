@@ -146,6 +146,8 @@ ERRORS.update({
                        'again with another quality such as "light"; do not retry with "fast" until it is downloaded.'),
     'voice_model_missing': (409, False, 'The dubbing model is not ready on this machine.',
                             'Tell the user to install the dubbing model first; do not retry.'),
+    'music_unavailable': (409, False, 'Music cannot be generated on a Mac yet.',
+                          'Lay a music file the user has on the second sound track instead; do not retry.'),
     'no_speech': (409, False, 'No speech was found in the selection.',
                   'Do not retry; choose a stretch of sound with someone speaking.'),
     'shorten_unavailable': (409, False, 'Lines cannot be shortened here yet.',
@@ -318,6 +320,7 @@ def safe_details(value):
                     else safe_details(v)) for k, v in value.items() if k == 'kind' and v in ('shorter', 'smaller') or k in {
             'field', 'path', 'allowed', 'got', 'limit_bytes', 'block', 'total',
             'width', 'height', 'frames', 'seconds', 'failure_kind', 'alternatives', 'system_memory', 'paging_stop',
+            'free_vram', 'needed', 'free',
             'owner', 'agent', 'ui', 'count',
             'confirm', 'reason', 'port'}}
     if value is None or type(value) in (bool, int):
@@ -533,6 +536,8 @@ FAILURE_REASONS = {
                        '项目中的文字含有内置字体无法显示的字符'),
     'clip_source_unusable': ('A clip\'s source file is missing, or cannot be read over the part the clip uses',
                              '有片段的源文件缺失，或在片段使用的范围内无法读取'),
+    'music_unavailable': ('Music cannot be generated on Mac yet',
+                          'Mac 上暂不支持生成配乐'),
     'shorten_unavailable': ('Lines cannot be shortened automatically here yet',
                             '这里暂时不能自动缩短台词'),
     'no_speech_model': ('No speech recognition model is installed on this computer',
@@ -605,6 +610,8 @@ FAILURE_NEXT = {
                        '修改这些文字后再导出'),
     'clip_source_unusable': ('Restore or replace the source file, then export again',
                              '找回或替换源文件后再导出'),
+    'music_unavailable': ('Add a music file of your own to the timeline',
+                          '可以把自己的音乐文件添加到时间线'),
     'shorten_unavailable': ('Write a shorter line by hand',
                             '手动改写较短的台词'),
     'no_speech_model': ('Write the subtitles by hand',

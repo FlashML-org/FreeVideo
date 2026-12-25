@@ -6,7 +6,8 @@ failed or running one, a text card, an import that has only a preview) is left o
 
 The files go in the order they sit on the canvas, top to bottom and then left to right, named "{nn} {title}.{ext}",
 with manifest.json saying what each one is. An export leaves this machine, so like every download it has no prompt in
-it: the manifest names none, and a video that carries its prompt and workflow goes as a copy without them. The zip is written while it is sent (stored, not compressed: video and
+it: the manifest names none (nor does a file name: a card with no title of its own is named by its kind, a number
+before it), and a video that carries its prompt and workflow goes as a copy without them. The zip is written while it is sent (stored, not compressed: video and
 pictures are compressed already), never whole in memory, so an export holds any number of cards and bytes.
 An export names cards, or particular versions of them (item 14's review: several versions of one card); several
 versions of one card are told apart by the version after the title, and a version's review mark (its `flag` in the
@@ -108,6 +109,91 @@ def cards_of(document):
     return dict(table) if isinstance(table, dict) else {c['id']: c for c in table}
 
 
+KIND_NAMES = {'video': 'Video', 'image': 'Picture', 'sound': 'Sound', 'audio': 'Sound'}
+
+
+# The parts of a card that hold what somebody wrote for the model, wherever in the document they are.
+WRITTEN = {'prompt', 'words', 'told', 'line', 'text', 'action', 'idea'}
+RUN, RUN_CJK = 4, 6     # words, or letters of a script without spaces, that a title may not share in a row with any prompt or script
+MADE = ' \u00b7 '       # the page names a frame or a larger copy after the title shown, often a prompt's start (app/src/grow/tools.tsx)
+_CJK = '\u3040-\u30ff\u3400-\u9fff'
+_WORD = re.compile('[%s]|[^\\W%s]+' % (_CJK, _CJK))     # in a script without spaces each letter counts
+_SHOWCASE_CARD = re.compile(r's\d{4}')      # the first canvas's cards (canvas_objects.showcase_document)
+
+
+def _words(text):
+    return tuple(_WORD.findall(text.casefold()))
+
+
+def _size(title):
+    return RUN_CJK if re.search('[%s]' % _CJK, title) else RUN
+
+
+def _runs(text, size):
+    words = _words(text)
+    return {tuple(words[at:at + size]) for at in range(len(words) - size + 1)}
+
+
+def _written(value):
+    found, stack = set(), [value]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            found.update(text for key, text in value.items() if key in WRITTEN and isinstance(text, str))
+            stack += value.values()
+        elif isinstance(value, list):
+            stack += value
+    return found
+
+
+class Titles:
+    """The titles to send out. No words of a prompt or a script go with them: a title that may hold some, from now or from
+    when it was made, is left out, and the file is named by its kind. A title of a few words is a name, though the prompt
+    has them too ("Fox"), unless it is the whole of a prompt."""
+
+    def __init__(self, document, roots):
+        self.output = roots.get('output')
+        titles = {(card.get('title') or '') for card in cards_of(document).values()}
+        wanted = set().union(*(_runs(title, _size(title)) for title in titles))
+        self.elsewhere = {run for text in _written(document) for size in (RUN, RUN_CJK) for run in wanted & _runs(text, size)} if wanted else wanted
+
+    def of(self, card, view, ref):
+        """The title of a card whose `ref` is shown as `view`; '' for none."""
+        title, shown = (card.get('title') or '').strip(), (view.get('title') or '').strip()
+        if not title:       # a saved or a running work is titled by its prompt, a file by its own name
+            return '' if ref.startswith(('work:', 'job:')) else shown
+        if ref.startswith(('input:', 'import:')) and shown in (title, title.rpartition('.')[0]):
+            return title
+        # Titles the program makes from the words of a shot or a prompt, which may have been others then.
+        if (MADE in title or (card.get('settings') or {}).get('drama') or str(card.get('ref') or '').startswith('shot:')
+                or card.get('type') == 'shot' and _SHOWCASE_CARD.fullmatch(card['id'])):
+            return ''
+        size, words = _size(title), _words(title)
+        runs = _runs(title, size)       # none for a title of a few words
+        if not words or runs & self.elsewhere:
+            return ''
+        found, gone = self.prompts(card)
+        texts = _written(card) | found | ({shown} if ref.startswith('work:') else set())
+        # The prompt of a video that is gone went with it: a longer title may be from there.
+        return '' if runs and gone or any(words == _words(text) or runs & _runs(text, size) for text in texts) else title
+
+    def prompts(self, card):
+        """What the card's saved videos were made from, as sent and as typed; whether one of them is gone."""
+        from .comfy_library import prompt_text, typed_prompt
+        found, gone = set(), False
+        for version in card.get('versions') or ():
+            ref = version.get('ref') if isinstance(version, dict) else None
+            if isinstance(ref, str) and ref.startswith('work:'):
+                try:
+                    sent = prompt_text(self.output, ref[5:]) or ''
+                    found |= {sent, typed_prompt(self.output, ref[5:], sent, letters=None) or ''}
+                except FileNotFoundError:
+                    gone = True
+                except (OSError, ValueError, TypeError):
+                    continue
+        return found, gone
+
+
 def plan(document, items, views, roots):
     """(entries, skipped): what an export of `items` holds, in canvas order (top to bottom, then left to right; a card's
     versions in its own order). entries: [{card, version, flag (the version's review mark), file, path, bytes, view, ref, title}]; skipped:
@@ -115,7 +201,7 @@ def plan(document, items, views, roots):
     table = cards_of(document)
     chosen = chosen_items(document, items)
     rect = lambda c: table[c].get('rect') or {}
-    places = {}
+    places, titles = {}, Titles(document, roots)
 
     def order(card, version):  # a card may hold any number of versions: read its list once
         if card not in places:
@@ -140,13 +226,12 @@ def plan(document, items, views, roots):
             continue
         shown = version if version is not None else card.get('current')
         found.append(dict(card=identity, version=shown, flag=version_flag(card, shown), path=path,
-                          bytes=path.stat().st_size, view=view, ref=ref,
-                          title=(card.get('title') or view.get('title') or '').strip()))
+                          bytes=path.stat().st_size, view=view, ref=ref, title=titles.of(card, view, ref)))
     several = {card for card, count in Counter(e['card'] for e in found).items() if count > 1}
     digits = max(2, len(str(len(found))))
     taken = set()
     for number, entry in enumerate(found, 1):
-        stem = '%0*d %s' % (digits, number, safe_name(entry['title'], 'Card'))
+        stem = '%0*d %s' % (digits, number, safe_name(entry['title'], KIND_NAMES.get(entry['view'].get('kind'), 'Card')))
         if entry['card'] in several and entry['version']:
             stem += ' ' + safe_name(entry['version'], '')
         name = stem + entry['path'].suffix.lower()
@@ -202,20 +287,19 @@ class _Pipe:
 @contextmanager
 def without_prompt(path):
     """The file to send for `path`: itself, or a copy without the prompt and workflow, deleted afterwards."""
-    from .comfy_metadata import carries_graph, stripped_copy
-    if path.suffix.lower() != '.mp4' or not carries_graph(path):
-        yield path
-        return
-    copy = path.with_name('.download-' + os.urandom(16).hex() + '.mp4')
+    from .comfy_metadata import without_graph
+    copy = path.with_name('.download-' + os.urandom(16).hex() + path.suffix.lower())
     try:
-        yield stripped_copy(path, copy)
+        yield without_graph(path, copy)
     finally:
         copy.unlink(missing_ok=True)
 
 
 def write_zip(entries, info, send, *, stopped=lambda: False):
     """Write the export to `send(bytes)`: the files in order, then manifest.json. `stopped()` ends it early (the page
-    went away). A video whose copy without the prompt cannot be made is left out and named in the manifest."""
+    went away). A file whose copy without the prompt cannot be made is left out and named in the manifest."""
+    from .comfy_metadata import remove_leftovers
+    remove_leftovers(entry['path'].parent for entry in entries)
     pipe = _Pipe(send)
     sizes, left = {}, []
     with zipfile.ZipFile(pipe, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:

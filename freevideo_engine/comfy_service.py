@@ -146,9 +146,9 @@ def install(root, source, machine, port, out=say):
     previous = installed(root)
     switching = previous is not None and Path(previous['source']).resolve() != Path(source).resolve()
     if switching:
-        from .comfy_launcher_runtime import queue_busy
+        from .comfy_launcher_runtime import ends_work
         # A FreeVideo of this installation started elsewhere (the desktop launcher) has no service lock here.
-        if previous.get('url') and queue_busy(previous['url']):
+        if previous.get('url') and ends_work(previous['url']):
             raise RuntimeError('FreeVideo must stop before switching the engine source; the running job is left running.')
     if switching and stop(root, out=out):
         raise RuntimeError('FreeVideo must stop before switching the engine source; the running job is left running.')
@@ -505,12 +505,12 @@ def respawn(root, state, *, port=None):
 
 
 def stop(root, *, force=False, out=say):
-    from .comfy_launcher_runtime import queue_busy
+    from .comfy_launcher_runtime import ends_work
     state = running(root)
     if state is None:
         out('FreeVideo is not running.')
         return 0
-    if not force and state.get('url') and queue_busy(state['url']):
+    if not force and state.get('url') and ends_work(state['url']):
         out('FreeVideo is running a job. Run freevideo stop again after it finishes, or freevideo stop --force to stop it now.')
         return 1
     pids = service_pids(root)
@@ -581,6 +581,11 @@ def addresses(listen):
                 found.append(probe.getsockname()[0])
         except OSError:
             pass
+    from .lora_add import fake_ip
+    if any(fake_ip(address) for address in found):
+        # The adapter of a TUN proxy takes the default route, and no other device reaches it.
+        from .proxy import local_addresses
+        found = [address for address in found if not fake_ip(address)] + local_addresses()
     found = [a for a in dict.fromkeys(found) if not loopback(a)]
     return found or [socket.getfqdn()]
 
@@ -796,8 +801,8 @@ def open_command(root, *, port=None, browser=True, restart=False, out=say, proje
         state = wait_for_running(root, out=out)
     moved = bool(port and state and state.get('port') != port and not state.get('access'))
     if state and (restart or moved or state.get('source_stamp') != source_stamp(source)):
-        from .comfy_launcher_runtime import queue_busy
-        if queue_busy(state['url']) and not restart:
+        from .comfy_launcher_runtime import ends_work
+        if ends_work(state['url']) and not restart:
             out('FreeVideo was updated; it loads the update when it restarts after the current job '
                 '(freevideo restart).')
         else:
@@ -959,8 +964,8 @@ def server_command(root, *, listen='127.0.0.1', port=None, tls=None, renew=False
     wanted = dict(listen=listen, port=port, tls=[str(p) for p in tls] if tls else None)
     if state and (any(state.get(k) != v for k, v in wanted.items()) or renew
                   or state.get('source_stamp') != source_stamp(source)):
-        from .comfy_launcher_runtime import queue_busy
-        if queue_busy(state['url']) and not force:
+        from .comfy_launcher_runtime import ends_work
+        if ends_work(state['url']) and not force:
             out('FreeVideo is running a job. Run this again after it finishes, or add --force to restart now.')
             return 1
         stop(root, force=True, out=lambda *_: None)

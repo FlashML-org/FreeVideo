@@ -161,12 +161,12 @@ def swap_provider(base, engine_root=None):
     from . import swap_lora
     spec = swap_lora.catalog()
 
-    def folder(wait=False):
+    def folder(wait=False, check=None):
         folders = swap_lora.installation_folders(engine_root)
         if folders is None:
             return Path(base) / 'loras'
         found = Path(folders.get_folder_paths('loras')[0])
-        swap_lora.claim(found, spec, wait=wait)
+        swap_lora.claim(found, spec, wait=wait, check=check)
         return found
 
     def names():
@@ -184,8 +184,8 @@ def swap_provider(base, engine_root=None):
         'swap', 'swap-lora', size=lambda: sum(row['bytes'] for row in spec['files']),
         missing=lambda: 0 if swap_lora.present(names(), spec) else sum(row['bytes'] for row in spec['files']),
         ready=lambda: swap_lora.present(names(), spec),
-        run=lambda progress, check: swap_lora.install(folder(wait=True), names(), progress, check, engine_root=engine_root,
-                                                      spec=spec),
+        run=lambda progress, check: swap_lora.install(folder(wait=True, check=check), names(), progress, check,
+                                                      engine_root=engine_root, spec=spec),
         remove=remove)
 
 
@@ -259,8 +259,7 @@ def music_provider(base, engine_root=None):
 
     def remove():
         from .image_gen import image_pack
-        file = Path(image_pack.base(str(Path(base)))) / editor_music.MODEL_FILE
-        file.unlink(missing_ok=True)
+        image_pack.remove(str(Path(base)), engine_root=engine_root, group='music')
     return PackProvider(
         'music', 'music-pack', size=lambda: max(pack.status()['bytes'], 1),
         missing=lambda: pack.status()['bytes'], ready=lambda: pack.status()['ready'], run=run, remove=remove,

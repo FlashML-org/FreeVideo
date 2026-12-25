@@ -560,6 +560,22 @@ class Sessions:
             self._get(sid)
             return self._with_context(sid, self._events(sid, after, limit))
 
+    def files(self, sid) -> dict[str, dict]:
+        """The files on the user's messages in this conversation, the newest message's first and each once, with its row of
+        file_names (what the user calls it, which saved video it is) when there is one. A message
+        they rewrote no longer counts: the new one says which files it keeps."""
+        with self.lock:
+            if sid not in self._meta or not any(context.get('files') for _, context in self._beside(sid)[0].values()):
+                return {}
+            rows = self._with_context(sid, self._events(sid, 0, self.max_events))
+        rewritten = {row['revises'] for row in rows if 'revises' in row}
+        found = {}
+        for context in (row.get('context') or {} for row in reversed(rows) if row['seq'] not in rewritten):
+            names = {row['ref']: row for row in context.get('file_names') or ()}
+            for ref in context.get('files') or ():
+                found[ref] = {**names.get(ref, {}), **found.get(ref, {})}
+        return found
+
     async def wait(self, sid, *, after, seconds, types=None, by=None, leave=None) -> list[dict]:
         """Events after a cursor, waiting up to some seconds. leave, when given, ends an empty wait early
         once it answers true: wake() asks for that look when the user moves to another conversation."""

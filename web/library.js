@@ -548,7 +548,7 @@ export function openLibrary(t, options = {}) {
     tip(refresh, t('Refresh', '刷新'), t('Read the creations again', '重新读取作品'));
     refresh.onclick = () => { if (tab === 'cast') castRoom?.refresh(); else load(false); };
     // The tip follows the button's label (Select / Cancel), set in syncSelection.
-    const meta = createMeta();
+    const meta = createMeta(undefined, undefined, (path, init) => api.fetchApi(path, init));
     const remembered = readView();
     // The shelf's filter: category from the side bar, the rest from the tool row. Opened to show one creation from
     // elsewhere, every creation is listed this time so it is found; the saved choices stay for the next opening.

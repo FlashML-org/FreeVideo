@@ -10,7 +10,7 @@ const SPEECH = /^@?([^:：\s　][^:：]{0,11}?)[ \t　]*[:：][ \t　]*(\S[^\r\n
 const NAME_BREAK = /[,.;!?，。；！？]/;
 const WRITTEN = /\[Shot \d+\]|\bAt \d{2,}:\d{2}\.\d{3}/;
 const CJK = /[぀-ヿ㐀-鿿]/;
-const ENDS = '.!?。！？…"”';
+const ENDS = '.!?。！？…"”؟۔।';
 
 // Cyrillic lines: Ukrainian or Russian, by weighing the words; the same rule as freevideo_engine/timed_prompt.py, which says why.
 const UKRAINIAN_LETTERS = /[\u0404\u0406\u0407\u0454\u0456\u0457\u0490\u0491]/;
@@ -104,6 +104,46 @@ const LATIN_WORD = new RegExp(`${LETTER}+(?:-${LETTER}+)*`, 'g');
 const LATIN_WEAK = new Set('ha ho la um er yo'.split(' '));
 const ARABIC = /[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufefc]/;
 const PERSIAN = /[\u067e\u0686\u0698\u06a9\u06af\u06cc]/;
+// Urdu, and the letters that show a language by themselves: the same rules as freevideo_engine/timed_prompt.py, which says why.
+const URDU = /[\u0679\u0688\u0691\u06ba\u06c1-\u06c3\u06d2\u06d3]/;
+const NOT_URDU = /[\u067a-\u067d\u067f\u0680\u0681\u0683-\u0685\u0687\u0689-\u068f\u0693\u0695\u0696\u0699\u069a\u06a6\u06aa\u06ad\u06b1\u06b3\u06b5\u06bb\u06c6-\u06c8\u06cb\u06cd\u06ce\u06d0\u06d5]/;
+const OTHER_THAN_URDU = /[\u064a\u0643\u0629\u0649\u0625\u0647\u200c]|(?<![\u0621-\u064a\u0671-\u06d3])(?:است|را|می|من|این|کجا|کجاست|چیست)(?![\u0621-\u064a\u0671-\u06d3])/;
+const URDU_NAMED = /(?<![A-Za-z])Urdu(?![A-Za-z])|乌尔都|烏爾都/;
+const SCRIPTS = [
+    ['Hindi', /[\u0904-\u0939]/],
+    ['Bengali', /[\u0985-\u09b9]/],
+    ['Punjabi', /[\u0a05-\u0a39]/],
+    ['Gujarati', /[\u0a85-\u0ab9]/],
+    ['Tamil', /[\u0b85-\u0bb9]/],
+    ['Telugu', /[\u0c05-\u0c39]/],
+    ['Kannada', /[\u0c85-\u0cb9]/],
+    ['Malayalam', /[\u0d05-\u0d39]/],
+    ['Sinhala', /[\u0d85-\u0dc6]/],
+    ['Thai', /[\u0e01-\u0e2e]/],
+    ['Lao', /[\u0e81-\u0eae]/],
+    ['Burmese', /[\u1000-\u1021]/],
+    ['Khmer', /[\u1780-\u17a2]/],
+    ['Hebrew', /[\u05d0-\u05ea]/],
+    ['Georgian', /[\u10d0-\u10f0]/],
+    ['Armenian', /[\u0531-\u0587]/],
+    ['Amharic', /[\u1200-\u135a]/],
+    ['Greek', /[\u0370-\u03ff\u1f00-\u1fff]{2}/],
+];
+
+function script(words) {
+    for (const [name, letters] of SCRIPTS) {
+        if (!letters.test(words)) continue;
+        const parts = words.split(/\s+/), own = parts.filter(part => letters.test(part));
+        const others = parts.filter(part => !letters.test(part) && /[A-Za-z\u00c0-\u024f]/.test(part));
+        const long = list => list.reduce((sum, part) => sum + [...part].length, 0);
+        if (own.length >= others.length || long(own) >= long(others)) return name;
+    }
+    return null;
+}
+
+function urdu(words) {
+    return !NOT_URDU.test(words) && (URDU.test(words) || words.includes('\u06be') && PERSIAN.test(words));
+}
 
 // [counts per language, the languages a word counted for alone].
 function latinCounts(words) {
@@ -149,14 +189,19 @@ function latin(words, context = '') {
     return tied[0];
 }
 
-// The language a spoken line is tagged with; a Latin line that does not decide takes the language of its context.
+// The language a spoken line is tagged with; a Latin line that does not decide takes the language of its context,
+// and so does an Urdu one.
 export function language(words, context = '') {
     if (/[぀-ヿ]/.test(words)) return 'Japanese';
     if (/[가-힯]/.test(words)) return 'Korean';
     if (/[一-鿿]/.test(words)) return 'Chinese';
     if (/[Ѐ-ӿ]/.test(words)) return ukrainian(words) ? 'Ukrainian' : 'Russian';
-    if (ARABIC.test(words)) return PERSIAN.test(words) ? 'Persian' : 'Arabic';
-    return latin(words, context);
+    if (ARABIC.test(words)) {
+        if (urdu(words) || !OTHER_THAN_URDU.test(words) && !NOT_URDU.test(words)
+            && (urdu(context) || URDU_NAMED.test(context))) return 'Urdu';
+        return PERSIAN.test(words) ? 'Persian' : 'Arabic';
+    }
+    return script(words) || latin(words, context);
 }
 
 const pad = (value, width) => String(value).padStart(width, '0');

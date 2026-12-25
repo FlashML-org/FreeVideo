@@ -75,6 +75,43 @@ def incomplete(cache):
     return found
 
 
+def damaged(cache, *, progress=None, interrupted=None):
+    """{name: catalog row} of the prepared model's files that are there with the right size and other contents, the
+    sampling tables among them. Reads every file whole, so it is only for a run whose calculation went wrong
+    (finite_steps). None for a folder FreeVideo did not download.
+
+    progress(done_bytes, total_bytes); interrupted() raises to stop, and its exception is raised as it is."""
+    files = prepared_files(cache)
+    if files is None:
+        return None
+    from . import network
+    from .adaln_assets import asset_path
+    present = {}
+    for name, row in files.items():
+        try:
+            path = long_paths.io_path(asset_path(cache, name))
+            if path.is_file() and path.stat().st_size == row['bytes']:
+                present[name] = path
+        except OSError:
+            continue   # incomplete() finds it
+    total, before, found = sum(files[name]['bytes'] for name in present), 0, {}
+
+    def moved(done, _size):
+        if interrupted:
+            interrupted()
+        if progress:
+            progress(before + done, total)
+    for name, path in sorted(present.items()):
+        try:
+            whole = network.hash_file(path, progress=moved) == files[name]['sha256']
+        except OSError:
+            whole = False   # the disk could not give it back
+        if not whole:
+            found[name] = files[name]
+        before += files[name]['bytes']
+    return found
+
+
 def _plain(path, flavor):
     """`path` as written in an error, comparable: Windows' long-path prefix gone, separators and case as the
     system compares them."""

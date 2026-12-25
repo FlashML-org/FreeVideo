@@ -91,7 +91,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"prompt": "integrated_multimodal_description: [Shot 1] ...", "aspect": "9:16", "seconds": 6}' \
   http://127.0.0.1:8188/freevideo/agent/v1/jobs
 
-curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8188/freevideo/agent/v1/jobs/j0123456789ab?wait=120"
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8188/freevideo/agent/v1/jobs/j0123456789ab?wait=25"
 ```
 
 提交和查询的回答都把任务放在 `job` 下（查询的回答同时保留顶层字段）。用同一个 ID 反复查询，直到 `job.status` 为 `succeeded`、`failed`、`cancelled` 或 `interrupted`。
@@ -111,7 +111,7 @@ print(done['result']['video']['path'])
 
 ## 任务
 
-所有耗时的操作都是任务（job）。每个任务有一个编号（`j` 加 12 位十六进制数）、一个类型 `kind`，状态依次为 `waiting → queued → running → succeeded | failed | cancelled`。
+所有耗时的操作都是任务（job）。每个任务有一个编号（`j` 加 12 位十六进制数）、一个类型 `kind`，状态依次为 `waiting → queued → running → succeeded | failed | cancelled | interrupted`。
 
 | 类型 | 作用 | 运行在 |
 |---|---|---|
@@ -119,6 +119,9 @@ print(done['result']['video']['path'])
 | `enhance` | 把任何语言的粗略想法改写成完整的 H3 提示词 | 显卡，本地 VLM |
 | `vlm` | 回答关于图片或视频抽帧的问题，以文本或 JSON 返回 | 显卡，本地 VLM |
 | `assemble` | 用硬切或交叉淡化把已完成的片段拼接起来 | CPU |
+| `image` | 根据提示词生成图片，可选参考图 | 显卡 |
+
+编辑项目或图片时还会提交其他类型的任务，读取和等待的方法相同：`export`、`listen`、`music`、`stems`、`finish_sound`、`voice_lines`、`voice`、`voice_say` 和 `image_edit`。
 
 **依赖。** 一个任务可以读取另一个任务的产出：它的视频中的某一帧（`{"from_job": id, "frame": "last"}`）、整段片段，或者它增强后的提示词（`"prompt": {"from_job": id}`）；用增强后的提示词生成时，传这个引用，不要重新输入文字。这样的任务会等到前一个任务成功后再开始；如果前一个任务失败，它以 `dependency_failed` 结束。`after: [编号]` 用于单纯的先后顺序。
 
@@ -152,15 +155,15 @@ print(done['result']['video']['path'])
 | `prompt` | 必填 | H3 提示词，或某个 `enhance` 任务的 `{"from_job": id}`；再加 `"fallback": 文字` 时，改写失败就用这段文字生成（任务带 `prompt_fallback: true`）。格式见 `GET /guide`。 |
 | `width`、`height` | 1344 × 768 | 32 的倍数，256 到 4096。其他尺寸每边取最近的 32 倍数（1000 × 560 → 992 × 544 或 992 × 576）。 |
 | `aspect`、`megapixels` | 16:9、0.98 | 代替宽高，算法与创作面板完全一致。9:16 对应 768 × 1344。 |
-| `seconds` | 10 | 1.625 到 7200，最多 8 段（见下）。小于 30 秒且设备支持当前尺寸、质量时默认单次生成；能力未知按 15 秒。其余自动分成尽量少的段，长度允许时接续的每段至少 10 秒，最短 5 秒，分几段取决于这台设备单次能生成多长，各段自动接续、拼接。单次保留 24 fps、17n+5 对齐画布；多段裁到规划时长。`POST /plan` 给出准确规划。 |
+| `seconds` | 10 | 1.625 到 7200，最多 8 段（见下）。小于 30 秒且设备支持当前尺寸、质量时默认单次生成；能力未知按 15 秒。其余自动分成尽量少的段，长度允许时接续的每段至少 10 秒，最短 5 秒（用 `continue_from` 接续已保存的视频时，最后一段可短至 2 秒），分几段取决于这台设备单次能生成多长，各段自动接续、拼接。单次保留 24 fps、17n+5 对齐画布；多段裁到规划时长。`POST /plan` 给出准确规划。 |
 | `single` | false | `true`：不论多长都单次生成，前提是这台设备能生成该尺寸和时长。 |
 | `block_seconds` | | 分段生成时每段的长度，整秒，至少 5 秒。 |
 | `seed` | 随机 | 任务会返回实际使用的种子。 |
 | `quality` | `light` | `light` 为两遍采样 8 + 3 步，一采为一半尺寸（最快）；`medium` 为两遍采样 8 + 3 步，一采尺寸更大，细节更多；`high` 为单遍 16 步并使用步间缓存；`max` 为单遍 20 步并使用步间缓存；`fast` 为最快档，用额外的小模型采样两步，仅在 `GET /` 列出 `fast_mode` 时可用（不能预览、接续、自定 `sampling` 或分段，每种拒绝带 `reason`）。Mac 上相同。 |
 | `sampling` | | `{two_pass, base_steps, refine_steps}`，会覆盖 `quality`。只有 `base_steps` 为 8 时才走两遍；其他步数按该步数单遍生成，任务结果里的 `notice` 会说明。 |
 | `media.first`、`media.last` | | 关键帧（图片）。只有首帧为图生视频，只有尾帧为尾帧生视频，两者都有为首尾帧生视频。 |
-| `media.middle` | | 视频在首帧和尾帧之间经过的图片，最多 3 张，每张为 `{file, at}`，`at` 以秒计。需要同时有 `first` 和 `last`，不与参考图同用；接续的视频不使用中间帧。 |
-| `media.references` | | 最多 32 个按顺序排列的图片、视频片段或音频（实验功能），不能和关键帧同时使用。视频片段可加 `depth: true`（只用它的深度引导前三步）、`lines: true`（只用它的轮廓）、`sound: false`（不用它的声音）或 `guide: true`（逐帧跟随，即换人；再加 `keep_source_audio: true` 时新视频保留它的声音）。图片可加 `cast: {id}`，场景加 `setting: true`、道具加 `prop: true`，表示它所属的卡片。参考视频和音频一次用到的长度等于生成的时长，最长 15 秒（模型本身的上限）：`start`（秒）指定从哪里开始取；之后剩下的不够时，起点往前移，让这一段落在文件末尾。任务结果里写明实际取了哪一段。 |
+| `media.middle` | | 视频在首帧和尾帧之间经过的图片，最多 3 张，每张为 `{file, at}`，`at` 以秒计。需要同时有 `first` 和 `last`，可以同时给参考素材（Mac 上除外）；接续的视频不使用中间帧。 |
+| `media.references` | | 最多 32 个按顺序排列的图片、视频片段或音频（实验功能），可以和首帧、尾帧、中间帧同时使用（Mac 上除外）。视频片段可加 `depth: true`（只用它的深度引导前三步）、`lines: true`（只用它的轮廓）、`sound: false`（不用它的声音）或 `guide: true`（逐帧跟随，即换人；再加 `keep_source_audio: true` 时新视频保留它的声音）。图片可加 `cast: {id}`，场景加 `setting: true`、道具加 `prop: true`，表示它所属的卡片。参考视频和音频一次用到的长度等于生成的时长，最长 15 秒（模型本身的上限）：`start`（秒）指定从哪里开始取；之后剩下的不够时，起点往前移，让这一段落在文件末尾。任务结果里写明实际取了哪一段。 |
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`，名称来自 ComfyUI 的 `loras` 目录（`GET /` 会列出；LoRA 保存的触发词会加到提示词前，`add_trigger_words` 为 false 时不加）。强度 −100 到 100。 |
 | `allow_empty_prompt` | false | 为 `true` 且 `"prompt": ""` 时不写描述也生成。 |
 | `add_trigger_words` | true | 为 `false` 时提示词按原文生成。 |
@@ -173,7 +176,7 @@ print(done['result']['video']['path'])
 素材项可以是：
 
 - `"freevideo/…/hero.png"`：ComfyUI 输入目录里的文件（`POST /media` 返回的路径）；
-- `{"path": "/home/me/hero.png"}`：这台电脑上的文件，任务开始时复制进来；
+- 本地文件：先用 `freevideo_add_media(path)` 或 `Client.upload(path)` 上传，再使用返回的 `file`；
 - `{"from_job": id, "frame": "last"}` 或 `{"library": "2026-10-08/<32 位十六进制>", "frame": 2.5}`：已生成视频的某一帧（`"first"`、`"last"` 或秒数）；省略 `frame` 时表示整段片段（用作参考素材）；
 - 以上任意一种再加上 `"edit": {编辑配方}`，使用前先编辑（见下文“图片”）。
 
@@ -181,13 +184,15 @@ print(done['result']['video']['path'])
 
 ```json
 "result": {
-  "video": {"file": "FreeVideo/2026-10-08/<run>/video.mp4", "url": "/view?...", "path": "/绝对路径/video.mp4"},
+  "video": {"file": "FreeVideo/2026-10-08/<run>/video.mp4", "url": "/freevideo/agent/v1/library/2026-10-08/<run>/file", "path": "/绝对路径/video.mp4"},
   "library_id": "2026-10-08/<run>", "width": 768, "height": 1344, "frames": 158, "seconds": 6.583,
   "seed": 20261008, "request_seconds": 125.1, "sample_seconds": 74.5, "reused": false
 }
 ```
 
 运行过程中，`progress` 包含 `phase`（`queued`、`encoding`、`load`、`sampling`、`decode`）、`step`（`done`/`total`）、整个请求的完成比例 `fraction`，以及 `elapsed_seconds` 和 `remaining_seconds`。
+
+HTTP 的 `?wait=N` 等任务或影片时最多 25 秒，填得更大也按 25 秒算；等会话事件时最多只能填 25。`GET P/inbox` 最多等 600 秒；`freevideo_wait` 等任务最多 45 秒，等用户说话最多 50 秒，在 Claude Code 里两种都最多 600 秒。到时间会返回当前状态，继续等同一个编号，不要重新提交。
 
 ## 查看、提问与编辑
 
@@ -224,7 +229,7 @@ print(done['result']['video']['path'])
  "transition": "crossfade", "transition_seconds": 0.4, "name": "the-last-train"}
 ```
 
-片段可以是任务编号、已保存视频的编号或文件，可用 `start`/`end` 裁剪。尺寸不同的片段会按第一个片段（或指定的 `width`/`height`）加黑边适配。交叉淡化同时过渡画面和声音。结果保存在“我的作品”（`output/FreeVideo/<日期>/`），旁边附一个记录来源的 JSON 清单。在 8 核 CPU 上，每秒视频约需 0.4 秒拼接时间；三段 6.6 秒的片段用了 7 到 8 秒。
+片段可以是任务编号、已保存视频的编号或文件，可用 `start`/`end` 裁剪。尺寸不同的片段会按第一个片段（或指定的 `width`/`height`）加黑边适配。交叉淡化同时过渡画面和声音。结果保存在“作品”（`output/FreeVideo/<日期>/`），旁边附一个记录来源的 JSON 清单。在 8 核 CPU 上，每秒视频约需 0.4 秒拼接时间；三段 6.6 秒的片段用了 7 到 8 秒。
 
 ## 一次请求生成一部短剧
 
@@ -232,7 +237,7 @@ print(done['result']['video']['path'])
 
 短剧工具用于由多个镜头组成、每个镜头从几版里挑选的片子。只要一段视频（不论分几段）就用一次 `generate`；达到 30 秒或超过设备单次能力时自动接续、拼接。一条视频最多 8 段：接着已保存的视频生成时，那条视频已有的段数算在内，超出的请求会被拒绝，并给出还能生成的最长秒数；要先润色想法，先用 `enhance` 再 `generate`。
 
-默认切镜头。能切镜头的地方就切：新镜头直接用对应的参考图（人物卡、场景图）生成，不接上一段视频。只有不能切镜的长镜头、必须连贯的动作、必须连贯的声音，才接着上一段生成，而且不建议一段接一段地连续接。接着生成的每一段至少 5 秒。每段都不短于 10 秒时，一条视频最多 8 段（第一段加 7 次接着生成，总长约 110 秒）；有短于 10 秒的段时最多 4 段，first_frame_reference 为 true 时除外。不建议接满，超过就切镜头。续接镜头的版因整条视频的段数失败时（提交时以 `/continue_from`“a video of fewer than N parts”被拒，或 `chain_short_parts`、`chain_too_long`），原样重拍还会失败；这一镜能改成新镜头时（没有参考图，上一镜有已保存的选中版本），todo 给出 `reshoot` 和 `changes: {"continue": false}`，按它重拍会把这一镜改成从上一镜选中版本末帧开始的新镜头（剧本里这一镜改为 `continue: false`，首帧 `first` 是那一帧，后面续接它的镜头从这里重新数段）。这一镜原来的版和选中都保留；它们和新拍的版都以上一镜的那个版本为准（镜头上的 `opens_from`、新版上的 `opens_take`），上一镜改选后都变为 stale。带参考图的镜头不能这样改。
+默认切镜头。能切镜头的地方就切：新镜头直接用对应的参考图（人物卡、场景图）生成，不接上一段视频。只有不能切镜的长镜头、必须连贯的动作、必须连贯的声音，才接着上一段生成，而且不建议一段接一段地连续接。接着生成的每一段至少 5 秒，最后一段可短至 2 秒。每段都不短于 10 秒时，一条视频最多 8 段（第一段加 7 次接着生成，总长约 110 秒）；有短于 10 秒的段时最多 4 段，first_frame_reference 为 true 时除外。不建议接满，超过就切镜头。续接镜头的版因整条视频的段数失败时（提交时以 `/continue_from`“a video of fewer than N parts”被拒，或 `chain_short_parts`、`chain_too_long`），原样重拍还会失败；这一镜能改成新镜头时（没有参考图，上一镜有已保存的选中版本），todo 给出 `reshoot` 和 `changes: {"continue": false}`，按它重拍会把这一镜改成从上一镜选中版本末帧开始的新镜头（剧本里这一镜改为 `continue: false`，首帧 `first` 是那一帧，后面续接它的镜头从这里重新数段）。这一镜原来的版和选中都保留；它们和新拍的版都以上一镜的那个版本为准（镜头上的 `opens_from`、新版上的 `opens_take`），上一镜改选后都变为 stale。带参考图的镜头不能这样改。
 
 ```json
 {"jobs": [
@@ -283,6 +288,8 @@ MCP 提示词 `short_drama` 会引导 agent 完成同样的步骤：写剧本、
 ./freevideo agent drama cancel d0123456789ab                # 取消未完成的条，已完成的条仍可使用
 ```
 
+镜头可以原样使用一句录好的台词：在它的 `references` 里写 `{"file": "line.wav", "use": "original", "range": {"start_sample": 48000, "end_sample": 192000}}`（以文件的采样为单位；不写 `range` 就用整段）。这个镜头的时长就是所选部分的时长，`seconds` 不起作用。每个镜头最多一段录音（WAV、FLAC 或 M4A，至少 1.7 秒），镜头不能带 `continue` 或 `first`；可以同时放图片，角色卡的声音不会一起发送。所选部分超出文件末尾，或比这台电脑上一个镜头能做的更长时，`plan` 和 `start` 会拒绝，不会截短。重拍不能改这种镜头的 `seconds`。
+
 FreeVideo 根据这些字段为每个镜头写 H3 提示词：风格、每个镜头相同的角色描述、说话人编号、`<d>[语言]` 台词，以及“不要字幕”（描述里有引号括起的招牌、屏幕文字时只禁字幕，不禁画面文字）。`continue` 表示以前一镜的最后一帧作为首帧，`idea` 表示这段文字先经过 `enhance` 改写。一个 VLM 任务按各镜头自己的描述给所有镜头打分，并检查画面上有没有字幕（H3 有时即使被要求也会给台词配字幕；剧本没有设置 `"captions": true` 时，带字幕的一条记 3 分）。低于 `min_score` 的镜头会换种子重拍，承接它的后续镜头也一起重拍。每个镜头保留得分最高的一条；承接镜头保留由所选前一镜生成的那一条。最后把选中的各条拼接成片。MCP 工具 `freevideo_drama_plan`、`_start`、`_get`、`_sheet`、`_choose`、`_reshoot`、`_finish`、`_cancel` 执行同样的持久拍摄操作；`_list` 找到未完成的片子。`_pause` 和 `_resume` 只用于说明只有用户能暂停和继续，agent 调用会得到 `not_allowed`。拍摄的子任务属于这部片子，不能用普通的任务恢复接口单独恢复，会返回 `managed_by_production`；要再拍这一镜，用 `reshoot`。某部片子遇到错误而暂时无法推进时，看板的 `stalled` 字段会给出原因，其他片子不受影响。
 
 ### 由 FreeToken 担任导演
@@ -324,7 +331,7 @@ for shot in report['shots']:
 
 `POST P/cast/{id}/generate` 为没有用户图片的卡生成参考图。它提交一个普通的生成任务（同样排队，可用 `POST P/jobs/{id}/cancel` 取消）：人物站在纯色背景前，从正面慢慢转到背面；`face: true` 再加一段面部近景。返回 `{job, jobs, card}`，卡上显示 `generating: {job, face_job, replace, at, by}`；生成期间再调用返回 `already_generating`，`error.job` 是正在跑的任务。任务结束后，卡上加入转身每一段里最清楚的一帧（跳过糊帧和开头结尾），标为 `front`、`three_quarter`、`side`、`back`，带 `label_guess: true`（面部近景标 `face`），每张记 `from_job`，版本号加一；`generated` 记下任务、种子和提示词版本，每次调用换新种子。新图默认填空位；`replace: true` 时替换不是用户加的图。人物卡按描述判断画人物还是动物；用户说了画哪一种，就带上 `subject: "person"` 或 `subject: "animal"`（只对这次的图有效）。任务进行中用户改了图，或者用户改过图的卡由 agent 发起生成，新图放进 `candidates`（最多六张），用 `PATCH` 挪进 `images`。失败或取消时卡上记 `generate_error`（片子读不了是 `clip_unreadable`，片子里没有清楚的帧是 `no_sharp_frame`），原有的图不变。
 
-拍摄时在剧本里写 `characters.<key>.card` 引用人物卡。每一版提交的那一刻才读卡，所以改卡之后提交的版和重拍都用新的图和声音，已经提交的版不变。不接续上一镜的镜头，每个出场人物在所有显卡档都带两张图：一张各视角的拼图，再加一张正脸特写（没有正脸用正面图），声音每镜最多三段。拼图是标为 `sheet` 的图；卡里没有拼图而有至少两张其他图时，服务用这些图拼一张，和新建人物对话框的拼图一样：一行四格，浅灰底，第一格是脸部特写、宽约其余各格的 1.4 倍，后面依次是正面、侧面、背面，不带文字，3478×1398（四分之三或其他图只在这四种缺一时才补进空格）；图不足两张，或拼图做不出来时，只带正脸（没有就用正面图）。`cast_pictures_each` 是镜头里每人最多带的张数。接续上一镜时，单人镜头带同样的两张，两到三人的镜头每人带一张（正脸，没有就用正面图）。提示词前加 `subject_definitions`，写明 `<Subject N>` 和它的 `<Picture …>`、`<Audio …>`。带不下所有人时，台词多的人优先。`POST P/drama/plan` 返回每镜的 `cast`、`references` 和 `cast_reference`：`cards`；`partial`（`cast_omitted` 里的人没带上，或 `cast_voice_omitted` 里的人只带了图、没带上声音）；`missing`（卡已删除，`cast_missing` 里的人按文字拍）；`inherited`（接续镜沿用上一镜的画面，不带参考）；`own`（镜头自己写了 `first` 或 `references`）。看板每镜显示同样的信息，每一版的 `cast` 是 `{卡: 版本号}`。人物库里没有的卡在 plan 时报错。
+拍摄时在剧本里写 `characters.<key>.card` 引用人物卡。每一版提交的那一刻才读卡，所以改卡之后提交的版和重拍都用新的图和声音，已经提交的版不变。不接续上一镜的镜头，每个出场人物在所有显卡档都带两张图：一张各视角的拼图，再加一张正脸特写（没有正脸用正面图），声音每镜最多三段。拼图是标为 `sheet` 的图；卡里没有拼图而有至少两张其他图时，服务用这些图拼一张，和新建人物对话框的拼图一样：一行四格，浅灰底，第一格是脸部特写、宽约其余各格的 1.4 倍，后面依次是正面、侧面、背面，不带文字，3478×1398（四分之三或其他图只在这四种缺一时才补进空格）；图不足两张，或拼图做不出来时，只带正脸（没有就用正面图）。`cast_pictures_each` 是镜头里每人最多带的张数。接续上一镜时，每人也带同样的两张。提示词前加 `subject_definitions`，写明 `<Subject N>` 和它的 `<Picture …>`、`<Audio …>`。带不下所有人时，台词多的人优先。`POST P/drama/plan` 返回每镜的 `cast`、`references` 和 `cast_reference`：`cards`；`partial`（`cast_omitted` 里的人没带上，或 `cast_voice_omitted` 里的人只带了图、没带上声音）；`missing`（卡已删除，`cast_missing` 里的人按文字拍）；`inherited`（接续镜沿用上一镜的画面，不带参考）；`own`（镜头自己写了 `first` 或 `references`）。看板每镜显示同样的信息，每一版的 `cast` 是 `{卡: 版本号}`。人物库里没有的卡在 plan 时报错。
 
 ## 剪辑工程
 
@@ -498,7 +505,7 @@ MCP 工具：`freevideo_image_create`、`freevideo_image_read`、`freevideo_imag
 你的每个写操作都会作为一个步骤记进你最近的会话，用户能看到你在做什么；还没有会话时，写操作会新开一条。
 要指定别的会话，带 `X-FreeVideo-Session: <id>` 头（MCP 用 `session` 参数）。
 自你上次调用以来用户给你留了话，下一个 JSON 回应会带 `inbox`，里面是这些留言；先读再继续。
-`GET P/inbox?wait=50`（MCP 用不带 `id` 的 `freevideo_wait`）等用户说话，最多 50 秒；回应里总有你的 `session`
+`GET P/inbox?wait=50`（MCP 用不带 `id` 的 `freevideo_wait`）等用户说话，最长等到给定的秒数：HTTP 最多 600 秒，`freevideo_wait` 最多 50 秒（Claude Code 里 600 秒）；回应里总有你的 `session`
 （还没有会话时会新开一条），`"again": true` 表示暂时没有新消息，再调一次。
 
 用户在 FreeVideo 的 **AI 全自动** 视图里和已接入的 Agent 对话，用的是 Agent 最近的那条会话。
@@ -538,10 +545,10 @@ MCP：`freevideo_session_create`、`freevideo_sessions`、`freevideo_session_eve
 | `GET /` | 就绪状态、限制、画质档位、画幅、LoRA、本地 VLM、队列 |
 | `GET /guide`、`GET /schema`、`GET /openapi.json` | 提示词指南、JSON Schema、OpenAPI 3.1 |
 | `POST /plan` | 校验任务，给出帧数、采样轮次、提醒和基于本机历史的耗时预估 |
-| `POST /jobs`、`GET /jobs`、`GET /jobs/{id}?wait=N` | 提交、列出、读取（最多等待 N ≤ 300 秒） |
+| `POST /jobs`、`GET /jobs`、`GET /jobs/{id}?wait=N` | 提交、列出、读取（最多等待 N ≤ 25 秒） |
 | `GET /jobs/{id}/events` | 服务器推送事件，直到任务结束 |
 | `POST /jobs/{id}/cancel` | 移出队列，或停止运行 |
-| `POST /media` | 添加文件：multipart 的 `file`、JSON `{name, data_base64}` 或 `{path}` |
+| `POST /media` | 添加文件：multipart 的 `file`、或 JSON `{name, data_base64}`；MCP 和命令行可以给本地路径，由它们读取后上传 |
 | `POST /media/inspect`、`/media/frame`、`/media/contact-sheet`、`/media/edit` | 素材工具 |
 | `GET /library`、`GET /library/{date}/{run}` | 已保存的视频，包括提示词、种子和生成它的 agent 任务 |
 | `GET /queue` | ComfyUI 队列和进行中的 agent 任务 |
@@ -555,7 +562,7 @@ agent 任务运行时以及结束后 30 分钟内，创作面板顶部会显示 
 ## 安全
 
 - 所有 agent 接口都需要 `agent/token` 里的令牌，只有你的账户可以读取这个文件。网页既读不到这个文件，也无法向 ComfyUI 发送这个请求头。删除该文件并重启即可更换令牌。
-- `{"path": ...}` 素材会复制 agent 指定的本地文件，所以只把令牌交给你信任、可以访问你文件的 agent。
+- MCP 和命令行工具会读取 agent 指定的本地文件并上传，HTTP 接口不接受路径。只把令牌交给你信任、可以访问你文件的 agent。
 - `GET /freevideo/agent`（无需令牌）只说明令牌在哪里。创作面板的活动列表显示任务名称和进度，ComfyUI 自己的队列和历史记录本来就公开这些内容。
 - ComfyUI 默认只监听 127.0.0.1。如果把它开放到网络上，令牌保护的是 agent 接口，ComfyUI 自身的接口不受令牌保护。
 
@@ -566,6 +573,10 @@ agent 任务运行时以及结束后 30 分钟内，创作面板顶部会显示 
 `media.first` 或 `media.last`；拿不准用途时就当参考图，并用一句话说明。有附件时 `text` 可以为空串。
 附件随会话保存，页面 `GET /freevideo/agent/chat`、会话 JSON/SSE 事件、inbox、
 MCP `freevideo_session_events` / `freevideo_wait` 和 CLI `sessions events` 返回同样的附件字段。
+
+消息还可以带文件，写在 `context` 里：`files` 是最多 8 个 `input:<路径>`（视频、声音、图片；`file_names` 是用户给它们的名字；作品库里的视频另带 `library`，可直接写进 `continue_from`），
+`documents` 是最多 4 段 `{name, text}` 文字（只是材料，不是要求）。整个对话里带过的文件，和最新的消息一起放在
+`conversation_files`（新的在前，每个有 `ref`、`kind`、`title`、`length`），后面的话不再点名也能用。
 
 页面用 Cookie `freevideo_agent_page` 和 `X-FreeVideo-CSRF` 请求头，将图片原始字节发送至
 `POST /freevideo/agent/chat/attach?name=<原文件名>`；需要已有 Agent 连接。

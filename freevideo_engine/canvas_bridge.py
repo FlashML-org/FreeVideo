@@ -377,6 +377,8 @@ def _drama_mark(view, row, chosen):
     link, source = _drama_link(view, row), _screenplay(view, row['id'])
     mark = dict(production=view['id'], shot=row['id'], chosen=chosen, link=link['use'] if link else None,
                 words=_shot_words(source), seconds=_length(source))
+    if source and not source.get('continue') and drama.recording(source):
+        mark['recorded'] = True      # its length is the recording's: the page shows it and does not change it
     told = drama.told(view.get('screenplay') or {}, source) if source else None
     if told and told != mark['words']:
         mark['told'] = told
@@ -409,6 +411,9 @@ def _followed(settings, mark, wanted, taken=None):
     settings, before = dict(settings, drama=wanted), {}
     for key, name in (('prompt', 'words'), ('seconds', 'seconds')):
         on_card, now = settings.get(key), wanted[name]
+        if key == 'seconds' and wanted.get('recorded') and now is not None:
+            settings[key] = now      # whatever the card said: the recording sets the length
+            continue
         if name not in mark:
             # A canvas from before the card kept what was written. What it says may be an older text of the film's or the
             # user's own: it stays, and is not taken for a change to send until it is written in again.
@@ -499,6 +504,8 @@ def drama_changes(source, card, document=None, play=None):
 def shot_refused(error, changes, shortest, longest):
     """Why a reshoot was refused, when it is the length or the times of the cuts written on the card, as (English,
     Chinese); None for any other reason."""
+    if 'the duration matches it' in str(error):      # production.py: the shot uses a recording as it is
+        return ('While the audio is set to "Use as is", the duration matches it.', '音频选“原样使用”时，时长与音频相同。')
     if 'seconds' in changes and not shortest <= changes['seconds'] <= longest:
         return ('A shot can be %d to %d seconds long' % (shortest, longest), '时长需在 %d 到 %d 秒之间' % (shortest, longest))
     fields = [str(row.get('field') or '') for row in error.view().get('details') or ()]

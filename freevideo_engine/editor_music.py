@@ -210,6 +210,7 @@ class MusicQueue:
         self.jobs = {}
         self.pending = deque()
         self.worker = None
+        self.left = []   # half-made files that could not be removed yet
         # Seconds of composing per second of music on this machine, from the last finished job.
         self.pace = None
 
@@ -243,9 +244,16 @@ class MusicQueue:
             self.jobs[job['id']] = job
             self.pending.append(job['id'])
             initial = self._view(job)
-            if self.worker is None:
+            if self.worker is None or not self.worker.is_alive():
                 self.worker = threading.Thread(target=awake_for('music', self._run), name='freevideo-editor-music', daemon=True)
-                self.worker.start()
+                try:
+                    self.worker.start()
+                except (RuntimeError, MemoryError) as error:
+                    # The system has no room for a thread just now: this one is refused, and the next one tries again.
+                    self.worker = None
+                    self.pending.remove(job['id'])
+                    del self.jobs[job['id']]
+                    raise MusicBusy() from error
             return initial
 
     def get(self, identity):
@@ -271,6 +279,16 @@ class MusicQueue:
         with self.lock:
             return any(job['state'] in ('queued', 'running') for job in self.jobs.values())
 
+    def _discard(self, out=None):
+        """Remove a piece that was not finished. One that another program holds open (Windows refuses then) is tried again
+        at the next piece; it never ends the thread that makes the music."""
+        left, self.left = self.left + ([] if out is None else [out]), []
+        for path in left:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                self.left.append(path)
+
     def _run(self):
         while True:
             with self.lock:
@@ -295,6 +313,7 @@ class MusicQueue:
                     job['fraction'] = value
 
             out = self.root / job['relative']
+            self._discard()
             try:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 if job['request']['download'] and self.pack is not None:
@@ -316,7 +335,7 @@ class MusicQueue:
                         source=source, frames=int(found['frames']), seed=job['request']['seed'],
                         style=job['request']['style'], mood=job['request']['mood']))
             except BaseException as error:  # noqa: BLE001 - every outcome is the job's; the worker keeps serving
-                out.unlink(missing_ok=True)
+                self._discard(out)
                 with self.lock:
                     if isinstance(error, InterruptedError) or job['stop'].is_set():
                         job.update(state='cancelled', phase=None, reason=None)

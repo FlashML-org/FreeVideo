@@ -159,6 +159,8 @@ class Joins:
             state, more = self._join(canvas, card, row, by)
         except CanvasError as error:
             more = dict(code=error.code)
+        except InterruptedError:     # video_concat.ConcatCancelled: stopped while another join was being made
+            state = 'stopped'
         except Exception:
             log.exception('[FreeVideo] A join card could not be joined')
         finally:
@@ -196,7 +198,7 @@ class Joins:
             if ended:
                 return ended
             # One join at a time on this computer, the page's included. The videos may have changed while waiting for it.
-            with video_concat.ONE_AT_A_TIME:
+            with video_concat.my_turn(stop.is_set):
                 if self._ready(canvas, card, stop)[0] != sources:
                     continue
                 row['state'], told = 'running', [None]

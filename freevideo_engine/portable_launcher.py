@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from . import component_licenses, launch_view, portable, processes
-from .comfy_launcher_runtime import (ENGINE_UPDATE_WAITS, Controller, StartStopped, close_network_wide, local_url, loopback_url, matches_listener, matches_server, network_access, queue_busy,
+from .comfy_launcher_runtime import (ENGINE_UPDATE_WAITS, Controller, StartStopped, close_network_wide, ends_work, local_url, loopback_url, matches_listener, matches_server, network_access,
                                       server_info)
 from . import kept_records
 from .monitoring import save
@@ -162,7 +162,7 @@ class PortableController(Controller):
         if source_damaged(source):
             raise FileNotFoundError('The engine code of that version is no longer complete. Nothing was changed.')
         url = (self.selection or selected)['url']
-        if queue_busy(loopback_url(getattr(self.comfy_controller, 'server_address', None) or url)):
+        if ends_work(loopback_url(getattr(self.comfy_controller, 'server_address', None) or url)):
             raise RuntimeError(ENGINE_UPDATE_WAITS + '. Try again after it finishes; the job is left running.')
         if self.comfy_controller is not None:
             self.comfy_controller._stop_server_for_setup(url)

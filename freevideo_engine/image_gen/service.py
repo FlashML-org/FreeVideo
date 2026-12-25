@@ -21,7 +21,7 @@ import time
 import uuid
 
 from . import LINE_LIMIT, image_download, image_model, image_pack, keep, progress_model
-from .. import model_repair, server_mode
+from .. import model_repair, server_mode, slept
 from ..log_tail import tail as log_tail
 from .loras import ERRORS as LORA_ERRORS, resolve_selection
 from ..disk_space import ran_out
@@ -69,6 +69,8 @@ WARM_LEVELS = ('light', 'full')
 START_DELAY_SECONDS = 5.
 # How often the host memory of a picture worker waiting between jobs is read.
 HOST_READ_SECONDS = 5.
+# A full warm-up counts as under way at most this long: one that failed or was dropped is never reported done.
+LOADING_AHEAD_SECONDS = 600.
 # How long a step of a server-mode session (a trim of the video worker, an encoder placement) waits for the lease.
 LEASE_WAIT_SECONDS = 30.
 # A worker ended from outside (the system under memory pressure) or by running out of memory once the picture was
@@ -424,11 +426,13 @@ class MemorySampler:
 
 
 class Service:
-    def __init__(self, installation, input_directory, *, video_busy=None, idle_seconds=45., folders=None):
+    def __init__(self, installation, input_directory, *, video_busy=None, idle_seconds=45., folders=None, paused=None):
         self.installation = installation
         self.input_directory = input_directory
         self.folders = folders
         self.video_busy = video_busy or self._video_busy
+        # Whether the queue is paused: the picture page's own pictures then wait in the line (held_back).
+        self.paused = paused or (lambda: False)
         self.idle_seconds = idle_seconds
         self.mutex = threading.RLock()
         self.stop = threading.Event()
@@ -449,6 +453,8 @@ class Service:
         self.request_jobs = OrderedDict()
         self.closed = False
         self.yielding = False
+        # Yielding only because nothing is made (stop_for_generation(only_idle=True)): no video is coming.
+        self.yielding_idle = False
         self.reports = OrderedDict()
         self.context = None
         self.last_machine = {}
@@ -467,6 +473,7 @@ class Service:
         self.placing = False
         # A full warm-up asked for and not reported done: the worker may be loading the model under its lease.
         self.loading_full = False
+        self.loading_asked = 0.
         self.worker_restarts = 0
         # The last memory_budget reading of each calling thread, for the report.
         self.budget_reading = threading.local()
@@ -1343,6 +1350,8 @@ class Service:
                 private_refs.release_owner('image:' + name.rpartition('/')[2], input_root=input_root)
         except (OSError, ValueError):
             logging.warning('[FreeVideo] Could not release what a deleted picture held.', exc_info=True)
+        from .. import work_tags
+        work_tags.forget('image:' + name for name in names)
         # The failure reports kept in memory for the page drop the ones about these pictures.
         leaves = [name.rpartition('/')[2] for name in names]
         with self.mutex:
@@ -1504,14 +1513,13 @@ class Service:
                     pass
                 kept.append(leaf)
             self.put_back_notes(value, back)
-            if kept and value.get('keep'):
-                # It stays in Recently deleted, to be restored another time.
-                save(manifest, dict(value, items=kept, **self.notes_of(value, kept)))
+            if kept:
+                # Undo never deletes: it stays in Recently deleted, to be restored another time.
+                if not value.get('keep'):
+                    value.update(due=time.time() + KEEP_DAYS * 86400, deleted=time.time(), keep=True)
+                save(manifest, dict(value, items=kept, **self.notes_of(value, kept)), durable=True)
             else:
                 manifest.unlink(missing_ok=True)
-                if kept:
-                    # A picture that could not be put back is not left half deleted.
-                    self.purge_trash([(token, leaf) for leaf in kept], trash.name)
         return self.history()
 
     def finish_trash(self, *, everything=False):
@@ -1866,9 +1874,9 @@ class Service:
         with self.mutex:
             if self.closed:
                 raise ValueError('closed')
-            if self.yielding or self.video_busy():
+            if self.yielding and not self.yielding_idle or self.video_busy():
                 raise ValueError('busy_video')
-            if self.busy() or self.pending:
+            if self.yielding or self.busy() or self.line_waits():
                 raise ValueError('busy')
             try:
                 root, machine = self.installation()
@@ -1970,6 +1978,9 @@ class Service:
         model = value.get('model')
         if model is not None and model not in image_model.MODELS:
             raise ValueError('invalid_request')
+        if model == image_model.H3 and value.get('cast_view') == 'back':
+            # A character's back is looked at and drawn again for Qwen-Image only (back_view.py): H3 Image makes it once.
+            value = {name: item for name, item in value.items() if name != 'cast_view'}
         asked = [value.get(name) for name in ('width', 'height')]
         dimensions, smaller = list(asked), False
         if model == image_model.H3:
@@ -2078,13 +2089,16 @@ class Service:
                 raise ValueError('closed')
             if self.segmenting:
                 raise ValueError('busy')
-            if self.yielding:
+            # A worker that leaves only because it was idle: the picture waits in the line until it is gone.
+            if self.yielding and not self.yielding_idle:
                 context.set_machine(self.last_machine)
                 raise FailureError(self.failed('busy_video', context, video_busy=True))
             video = self.video_busy()
-            waiting = (video or self.busy() or bool(self.pending) or self.thread is not None
-                       and self.thread.is_alive() and self.session_stop.is_set())
             raw = deepcopy(value)
+            paused = self.paused()
+            held = paused and self.held_back(raw)
+            waiting = (video or self.yielding or self.busy() or held or self.line_waits(paused)
+                       or self.thread is not None and self.thread.is_alive() and self.session_stop.is_set())
             batch = self.batch_value(raw)
             root, machine, prepared = self.prepare(action, raw, context, waiting=waiting)
             if raw.get('remember') is True:
@@ -2103,12 +2117,16 @@ class Service:
             if waiting:
                 self.pending.append(dict(key=key, action=action, value=raw, context=context,
                                          state=dict(phase='queued', queued_behind='video' if video else 'image',
-                                                    queue_position=len(self.pending) + 1)))
+                                                    queue_position=len(self.pending) + 1, **(dict(held=True) if held else {}))))
                 self.line_peak = max(self.line_peak, len(self.pending))
                 if self.queue_thread is None or not self.queue_thread.is_alive():
                     self.queue_thread = threading.Thread(target=self.wait_queued,
                                                         name='freevideo-image-queue', daemon=True)
-                    self.queue_thread.start()
+                    try:
+                        self.queue_thread.start()
+                    except Exception as error:   # the system gives no new thread just now: nothing would start it later
+                        self.queue_thread = None
+                        self.discard_queued(self.failed('worker_exit', context, error=error), self.pending[-1])
             else:
                 self.begin(key, root, machine, prepared, context)
             if request is not None:
@@ -2202,7 +2220,7 @@ class Service:
         with self.mutex:
             if self.closed:
                 return skipped('closed')
-            if self.segmenting or self._busy or bool(self.pending):
+            if self.segmenting or self._busy or self.line_waits():
                 return skipped('busy')
             if self.thread is not None and self.thread.is_alive() and self.session_stop.is_set():
                 return skipped('busy')
@@ -2216,7 +2234,8 @@ class Service:
             if foreground_busy():
                 return skipped('busy')
             alive = self.thread is not None and self.thread.is_alive()
-            if value.get('mode') == 'conservative' and not (alive and self.loaded_model == model):
+            from ..idle_release import let_go
+            if (value.get('mode') == 'conservative' or let_go()) and not (alive and self.loaded_model == model):
                 return skipped('not_loaded')
             try:
                 root, machine = self.installation()
@@ -2249,6 +2268,7 @@ class Service:
                 self.loaded_model = model
                 self.warm_full.clear()
                 self.loading_full = True
+                self.loading_asked = time.monotonic()
             if not alive:
                 self.session_stop = threading.Event()
                 self.end_reason = None
@@ -2257,7 +2277,12 @@ class Service:
                                                name='freevideo-image-gen', daemon=True)
             self.requests.put(row)
             if not alive:
-                self.thread.start()
+                try:
+                    self.thread.start()
+                except Exception:   # the system gives no new thread just now: nothing was loaded
+                    self.thread = self.loaded_model = None
+                    self.loading_full = False
+                    return skipped('memory')
             return dict(warm='ready' if ready else 'loading', level=level)
 
     def unwarm(self):
@@ -2433,9 +2458,30 @@ class Service:
             self.thread = threading.Thread(target=self.work, args=(root, machine),
                                            name='freevideo-image-gen', daemon=True)
             self.requests.put(value)
-            self.thread.start()
+            try:
+                self.thread.start()
+            except Exception as error:   # the system gives no new thread just now
+                self.thread = None
+                self.end_unmade('worker_exit', error)
         else:
             self.requests.put(value)
+
+    def end_unmade(self, failure, error=None):
+        """The picture under way ends without a result and the next one may start. Called with the lock held."""
+        context = self.context or Context('generate', {})
+        fitted = self.state.get('fitted')
+        self.state = (dict(phase='cancelled') if self.stop.is_set()
+                      else self.failed(failure, context, error=error, video_busy=failure == 'busy_video'))
+        if fitted is not None:
+            self.state['fitted'] = fitted
+        self.preview = None
+        self._busy = False
+        self.context = None
+        from .. import job_record
+        job_record.image(self.key, self.state, started_at=getattr(self, 'started_at', None))
+        self.batch_ended(self.key, self.state)
+        # No worker has the job, so nothing reads its pictures any more.
+        self.drop_uploads(self.key)
 
     def discard_queued(self, state, pending=None):
         """Drop one waiting request (the first unless named) and move the ones behind it up."""
@@ -2451,6 +2497,19 @@ class Service:
         self.batch_ended(pending['key'], state)
         self.queue_wake.set()
 
+    @staticmethod
+    def held_back(value):
+        """Whether a paused queue keeps this picture in the line: the ones the picture page asked for, where the pause is
+        shown and can be ended. A cast view, an edit or an Agent's picture is waited for on its own page and goes on."""
+        return isinstance(value, dict) and value.get('remember') is True
+
+    def line_waits(self, paused=None):
+        """Whether a picture in the line is to be made next; one the paused queue holds is in nobody's way (mutex held)."""
+        if not self.pending:
+            return False
+        paused = self.paused() if paused is None else paused
+        return any(not (paused and self.held_back(row['value'])) for row in self.pending)
+
     def wait_queued(self):
         while True:
             with self.mutex:
@@ -2458,21 +2517,28 @@ class Service:
                     # Clearing under the lock lets a new admission start a reader.
                     self.queue_thread = None
                     return
-                pending = self.pending[0]
                 if self.closed:
                     self.discard_queued(dict(phase='cancelled'))
                     continue
+                paused = self.paused()
+                # The next one that may start: one the paused queue holds keeps its place and lets the others pass.
+                pending = next((row for row in self.pending if not (paused and self.held_back(row['value']))), None)
                 try:
                     video = self.yielding or self.video_busy()
                 except Exception as error:
-                    self.discard_queued(self.failed(classify_exception(error), pending['context'], error=error))
+                    pending = pending or self.pending[0]
+                    self.discard_queued(self.failed(classify_exception(error), pending['context'], error=error), pending)
                     continue
                 for place, other in enumerate(self.pending, 1):
-                    other['state']['queued_behind'] = 'video' if video else 'image'
+                    other['state']['queued_behind'] = 'video' if video and not self.yielding_idle else 'image'
                     other['state']['queue_position'] = place
+                    if paused and self.held_back(other['value']):
+                        other['state']['held'] = True
+                    else:
+                        other['state'].pop('held', None)
                 # Behind a video a picture waits for as long as the video takes, as it does in the task list; the
                 # person can cancel it.
-                if not video:
+                if not video and pending is not None:
                     stopping = (self.thread is not None and self.thread.is_alive()
                                 and self.session_stop.is_set())
                     if not self.busy() and not stopping:
@@ -2480,14 +2546,14 @@ class Service:
                             root, machine, value = self.prepare(pending['action'], pending['value'],
                                                                 pending['context'])
                         except FailureError as error:
-                            self.discard_queued(error.status)
+                            self.discard_queued(error.status, pending)
                         except Exception as error:
                             # A previously valid reference may disappear while waiting; that keeps its
                             # own reason. Other settings were already checked, so a change there is a fault.
                             code = (str(error) if str(error) == 'invalid_media'
                                     else 'generation_failed' if str(error) in INVALID_ERRORS
                                     else classify_exception(error))
-                            self.discard_queued(self.failed(code, pending['context'], error=error))
+                            self.discard_queued(self.failed(code, pending['context'], error=error), pending)
                         else:
                             self.pending.remove(pending)
                             for place, other in enumerate(self.pending, 1):
@@ -2829,11 +2895,11 @@ class Service:
             self.state['phase'] = 'cancelling'
             return dict(phase='cancelling')
 
-    def stop_for_generation(self, only_idle=False, video=None):
+    def stop_for_generation(self, only_idle=False, video=None, reason='lease_needed'):
         """Reap even an in-flight spawn before video acquires the runtime lease.
 
         ``only_idle`` is for other users of the lease (the prompt model): they get it
-        back from an idle worker but never cut off an image that is being made.
+        back from an idle worker but never cut off an image that is being made; ``reason`` is what is noted then.
         ``video`` (width, height, seconds, steps, two_pass, refine, step_cache, upscale of a text-to-video request)
         lets an idle picture worker stay when the planner places that video the same beside it.
         """
@@ -2845,15 +2911,16 @@ class Service:
                 # The worker holds no lease and no job: the video takes the lease and the picture model stays.
                 server_mode.note_keep('image', True, reason='video_start')
                 return False
-            self.yielding = True
+            # Asked for the lease (the prompt model), something does come next, and the line would lose the race for it.
+            self.yielding, self.yielding_idle = True, only_idle and reason != 'lease_needed'
             if self.thread is not None and self.thread.is_alive():
                 # Only a session that is running ends for this; with none, a reason left here would be given to the
                 # next session's end, whatever ended it.
-                self.end_reason = 'video_start' if not only_idle else 'lease_needed'
+                self.end_reason = 'video_start' if not only_idle else reason
             self.segment_stop.set()
             self.stop.set()
             self.session_stop.set()
-            for waiting in self.pending:
+            for waiting in self.pending if not only_idle else ():
                 waiting['state']['queued_behind'] = 'video'
             thread = self.thread
         try:
@@ -2863,16 +2930,25 @@ class Service:
                 thread.join()
         finally:
             with self.mutex:
-                self.yielding = False
+                self.yielding = self.yielding_idle = False
                 self.queue_wake.set()
         return True
+
+    def loaded(self):
+        """Whether a worker is there that may hold a model."""
+        with self.mutex:
+            return self.segment_worker is not None or self.thread is not None and self.thread.is_alive()
+
+    def loading_ahead(self):
+        """Whether a model is being loaded for a picture nobody asked for yet."""
+        return self.placing or self.loading_full and time.monotonic() - self.loading_asked < LOADING_AHEAD_SECONDS
 
     def keeps_through_video(self):
         """With co-residency (server_mode.coresident), whether the picture worker stays while a video runs: it is
         between jobs (no picture, no placement, no model load asked for or under way), so it holds no lease. Called
         under the mutex."""
         return (self.per_request and server_mode.coresident() and not self._busy and not self.placing
-                and not self.segmenting and self.segment_worker is None and not self.pending
+                and not self.segmenting and self.segment_worker is None and not self.line_waits()
                 and self.thread is not None and self.thread.is_alive() and not self.session_stop.is_set()
                 and self.worker is not None and self.requests.empty()
                 and not self.loading_full)
@@ -3233,21 +3309,7 @@ class Service:
                 self.loading_full = False
                 self.session_stop.set()
                 if self._busy:
-                    context = self.context or Context('generate', {})
-                    fitted = self.state.get('fitted')
-                    self.state = (dict(phase='cancelled') if self.stop.is_set()
-                                  else self.failed(failure, context, error=failure_error,
-                                                   video_busy=failure == 'busy_video'))
-                    if fitted is not None:
-                        self.state['fitted'] = fitted
-                    self.preview = None
-                    self._busy = False
-                    self.context = None
-                    from .. import job_record
-                    job_record.image(self.key, self.state, started_at=getattr(self, 'started_at', None))
-                    self.batch_ended(self.key, self.state)
-                    # The worker is gone, so nothing reads the job's pictures any more.
-                    self.drop_uploads(self.key)
+                    self.end_unmade(failure, failure_error)
                 elif failure_error is not None:
                     # Without a job (a warm-up for the page) nothing shows on the page; the run log keeps why.
                     logging.warning('[FreeVideo] Picture worker stopped without a job (%s): %s', failure, failure_error)
@@ -3519,7 +3581,8 @@ class Service:
             raise self.worker_gone(session, heard, self.stop.is_set())
         cancelled_at = None
         exclusive_done = False
-        deadline = time.monotonic() + limit
+        clock = slept.Awake()
+        deadline = clock() + limit
         while True:
             if self.stop.is_set() and cancelled_at is None:
                 session.send(action='cancel')
@@ -3528,11 +3591,12 @@ class Service:
                 raise TimeoutError('cancelled')
             if self.session_stop.is_set():
                 return
-            if time.monotonic() > deadline:
-                raise TimeoutError('timeout')
             try:
                 row = session.rows.get(timeout=.05)
             except queue.Empty:
+                # Judged once all that the worker has said is read.
+                if clock() > deadline:
+                    raise TimeoutError('timeout')
                 continue
             if row is None:
                 error = self.worker_gone(session, heard, self.stop.is_set(), loading=loading)
@@ -3551,7 +3615,7 @@ class Service:
                 if stage == 'text_load':
                     # The text encoder is loading, inside the text stage: the page says the model is loading, while
                     # the stage times, the time estimate and failure reports stay with the text.
-                    deadline = time.monotonic() + limit
+                    deadline = clock() + limit
                     with self.mutex:
                         context.note_encoder_load(True)
                         self.state.update(phase='cancelling' if self.stop.is_set() else 'progress',
@@ -3559,7 +3623,7 @@ class Service:
                 elif (stage in STAGES and type(fraction) in (int, float)
                         and math.isfinite(fraction) and 0 <= fraction <= 1):
                     # The limit is for a worker that stops reporting, not for a slow first load.
-                    deadline = time.monotonic() + limit
+                    deadline = clock() + limit
                     with self.mutex:
                         if self.state.get('stage') == stage and type(self.state.get('fraction')) in (int, float):
                             fraction = max(fraction, self.state['fraction'])
@@ -3585,12 +3649,12 @@ class Service:
                         and self.alone_again(session, value):
                     # The same picture once more with the card to itself, before it is made smaller.
                     exclusive_done = True
-                    deadline = time.monotonic() + limit
+                    deadline = clock() + limit
                     continue
                 elif phase == 'error' and self.shrink(value, row, context):
                     # The memory estimate was optimistic for this machine: same worker, next size down.
                     session.send(action='generate', **value)
-                    deadline = time.monotonic() + limit
+                    deadline = clock() + limit
                     continue
                 elif phase == 'error':
                     code = row.get('code')
@@ -3697,7 +3761,15 @@ def register():
         from ..steward import STEWARD
         return STEWARD.video_busy(server) or Service._video_busy()
 
-    service = Service(installation, folder_paths.get_input_directory, video_busy=video_busy, folders=folder_paths)
+    def paused():
+        try:
+            from ..tasks import page_chain
+            return page_chain.paused(server)
+        except Exception:  # noqa: BLE001 - a pause that cannot be read stops nothing (tasks/queue_hold.held)
+            logging.warning('[FreeVideo] Could not ask whether the queue is paused', exc_info=True)
+            return False
+
+    service = Service(installation, folder_paths.get_input_directory, video_busy=video_busy, folders=folder_paths, paused=paused)
     server._freevideo_image_gen = service
 
     def works_deleted(names):
@@ -3796,6 +3868,13 @@ def register():
             # A damaged model folder or pack record must not turn into a plain-text 500 that blocks every later action.
             logging.getLogger(__name__).exception('image info failed')
             return web.json_response(dict(error='model_unreadable', **messages('model_unreadable')), status=500)
+
+    @server.routes.get('/freevideo/image-gen/line')
+    async def line(request):
+        # Asked every few seconds by the launcher: counts only, no model folder is read and nothing is waited for.
+        waiting = list(service.pending)
+        held = sum(service.held_back(row['value']) for row in waiting) if waiting and service.paused() else 0
+        return web.json_response(dict(making=service._busy, waiting=len(waiting), held=held), headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/image-gen/report/{report_id}')
     async def report(request):

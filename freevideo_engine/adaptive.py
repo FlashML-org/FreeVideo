@@ -96,11 +96,14 @@ def commit_limited_allocation(error, failure):
 DEVICE_STATE_ERRORS = ('cuda error: unknown error', 'device is lost', 'device lost', 'gpu is lost',
     'illegal memory access', 'device-side assert', 'unspecified launch failure', 'driver shutting down',
     'device has been removed', 'cuda error: launch timeout', 'the launch timed out',
-    'cudaerrorillegaladdress', 'cudaerrorunknown')
-# Of those, what a process reports when the card went away under it: the computer slept, or the driver was reset. The
-# card itself is there again for a new process. A bad address or a failed assertion is the program's own and stays final.
-CARD_LOST_ERRORS = tuple(text for text in DEVICE_STATE_ERRORS
-                         if text not in ('illegal memory access', 'device-side assert', 'cudaerrorillegaladdress'))
+    'cudaerrorillegaladdress', 'cudaerrorunknown',
+    'cuda error: an illegal instruction', 'cudaerrorillegalinstruction', 'cuda error: hardware stack error',
+    'cudaerrorhardwarestackerror', 'cuda error: invalid program counter', 'cudaerrorinvalidpc')
+# Of those, what a process reports when the card went away under it: the computer slept, or the driver was reset; and
+# what a card says that went wrong in kernels that run everywhere else (a bad address or instruction). The card itself is
+# there again for a new process, and a pass goes on after its last saved step: if it fails again, little was spent on it.
+# A failed assertion comes from the numbers it was given and stays final.
+CARD_LOST_ERRORS = tuple(text for text in DEVICE_STATE_ERRORS if text != 'device-side assert')
 
 
 def card_lost(error, failure, metrics):
@@ -160,8 +163,8 @@ def second_pass_resumable(error, failure, metrics, attempts):
     """A rejected CUDA call in the second pass, or the card lost during it, first pass retained.
 
     The retry is one fresh process that loads the retained first pass and goes on
-    after the second pass's last saved step with the same placement. The program's
-    own device faults, an unconfirmed worker stop, a failure after sampling finished
+    after the second pass's last saved step with the same placement. A failed
+    assertion, an unconfirmed worker stop, a failure after sampling finished
     and any earlier resumed attempt stay final; out-of-memory keeps its own path.
     """
     from .decode_resume import completed_sampling, refine_checkpoint_complete
@@ -204,6 +207,11 @@ def kernel_failure_text(text):
     return text_says_so(text)
 
 
+def not_finite(text):
+    from .finite_steps import text_says_so
+    return text_says_so(text)
+
+
 def local_build_refusal(error, text=None):
     from .local_build import REFUSAL_WORDS, refusal
     return refusal(error) or any(words in (text if text is not None else str(error).lower()) for words in REFUSAL_WORDS)
@@ -215,6 +223,7 @@ def classify_failure(error, metrics=None):
     A GPU error may be the first synchronization point, not the fault origin.
     An unexplained native exit is not reclassified using post-reboot health.
     """
+    from .diagnostic_resources import CPU_ALLOCATOR
     metrics = metrics if isinstance(metrics, dict) else {}
     details = metrics.get('failure', {})
     details = details if isinstance(details, dict) else {}
@@ -242,6 +251,7 @@ def classify_failure(error, metrics=None):
     elif details.get('kind') == 'gpu_oom' or 'cuda out of memory' in text or 'cuda error: out of memory' in text:
         kind, outcome, retry = 'gpu_oom', 'resource_failure', True
     elif (isinstance(error, MemoryError) or details.get('kind') == 'ram_pressure' or commit_exhausted(error)
+          or CPU_ALLOCATOR.search(text)
           or (isinstance(error, WorkerExit) and error.oom_killed)):
         kind, outcome, retry = 'ram_pressure', 'resource_failure', True
     elif local_build_refusal(error, text):
@@ -252,6 +262,10 @@ def classify_failure(error, metrics=None):
         # A kernel did not compile, or the driver refused its compiled file (#1582): nothing is wrong with the card or
         # the placement. The same video goes on in a fresh worker that compiles into a clean folder.
         kind, outcome, retry = 'kernel_failed', 'discarded', False   # its own tries in execute_attempts
+    elif not_finite(text):
+        # The calculation went wrong and gave no usable numbers. The same video starts over in a fresh worker with
+        # PyTorch's own kernels, and nothing it computed before is taken up again.
+        kind, outcome, retry = 'not_finite', 'discarded', False   # its own try in execute_attempts
     elif INSTALL_UNREADABLE.lower() in text:
         # The same files are there for the next try: only repairing the installation changes this.
         kind, outcome, retry = 'install_unreadable', 'discarded', False
@@ -273,7 +287,7 @@ def classify_failure(error, metrics=None):
         result['controller_exception'] = captured
     # Preserve the worker's failure-time evidence when the controller wraps its
     # exit; the controller's CUDA context cannot reconstruct these readings.
-    for key in ('gpu', 'memory', 'memory_collection_error'):
+    for key in ('gpu', 'memory', 'memory_collection_error', 'not_finite'):
         if key in details:
             result[key] = details[key]
     device_memory = metrics.get('device_memory', details.get('device_memory'))
@@ -902,10 +916,11 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     rescue, failure_kind, first_oom = False, None, None
     portable = bool(current.get('portable'))   # the route that builds nothing here: one try of its own
     recompiled = False   # kernels compiled again in a clean folder: one try of its own
+    sampled_again = beside = False   # numbers that went wrong: one try of its own, `beside` the portable route's
     index = -1
     while True:
         index += 1
-        if index > max_retries + rescue + recompiled + (portable and not profile.get('portable')):
+        if index > max_retries + rescue + recompiled + beside + (portable and not profile.get('portable')):
             break
         if prepare is not None:
             prepare(current)
@@ -1002,6 +1017,21 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                     row['recovery_note'] = 'Kernels could not be compiled on this computer; the request goes on with PyTorch\'s own.'
                     evidence = dict(reason=row['recovery_note'], numerical_class='portable-kernels')
                 row['retained'] = archive(index, row)
+                persist()
+                if on_retry is not None:
+                    on_retry(index, row, current, evidence)
+                continue
+            if failure['kind'] == 'not_finite' and automatic and not sampled_again:
+                # Its own try, outside the resource ladder, from the first step: what this one computed is not trusted.
+                # A request that already runs on PyTorch's own kernels has it too, in a fresh worker.
+                from .local_build import portable_attention
+                sampled_again, beside, portable = True, portable, True
+                current = copy.deepcopy(current)
+                current['portable'] = True
+                current['engine']['attention'] = portable_attention(current['engine'].get('attention'))
+                row['recovery_note'] = 'The calculation gave values that are not finite; the request starts over with PyTorch\'s own kernels.'
+                row['retained'] = archive(index, row)
+                evidence = dict(reason=row['recovery_note'], numerical_class='portable-kernels', sampled_again=True)
                 persist()
                 if on_retry is not None:
                     on_retry(index, row, current, evidence)

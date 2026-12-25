@@ -21,6 +21,7 @@ from scripts.build_windows import build_info, stamp_source
 from scripts.source_build import spec_hook
 from freevideo_engine.release_notes import markdown
 from scripts.build_launcher_notices import collect as collect_notices
+from scripts.verify_macos_build import when_free
 
 
 OPEN_GUIDE_NAME = 'Open FreeVideo.txt'
@@ -117,6 +118,16 @@ def make_icon(destination):
     return result
 
 
+def make_image(folder, dmg):
+    def once():
+        dmg.unlink(missing_ok=True)        # hdiutil writes over no file, and a try that failed may have left one
+        made = subprocess.run(['/usr/bin/hdiutil', 'create', '-volname', 'FreeVideo', '-srcfolder', str(folder),
+                               '-format', 'UDZO', str(dmg)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(made.stdout, end='', flush=True)
+        made.check_returncode()
+    when_free(once)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
@@ -191,8 +202,7 @@ app = BUNDLE(coll, name='FreeVideo.app', icon={str(icon)!r},
     (image_root / 'Applications').symlink_to('/Applications', target_is_directory=True)
     shutil.copyfile(out / 'dist' / guide['name'], image_root / guide['name'])
     dmg = out / 'dist/FreeVideo-Mac-arm64.dmg'
-    subprocess.run(['/usr/bin/hdiutil', 'create', '-volname', 'FreeVideo', '-srcfolder',
-                    str(image_root), '-format', 'UDZO', str(dmg)], check=True)
+    make_image(image_root, dmg)
     sha = hashlib.sha256(dmg.read_bytes()).hexdigest()
     (out / 'dist/SHA256SUMS.txt').write_text(sha + '  ' + dmg.name + '\n', encoding='utf-8')
     result = dict(app=str(app), dmg=str(dmg), dmg_bytes=dmg.stat().st_size, dmg_sha256=sha,

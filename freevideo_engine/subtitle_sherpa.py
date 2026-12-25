@@ -432,10 +432,10 @@ class Engine:
                 stream = self._lid.create_stream()
                 stream.accept_waveform(RATE, np.concatenate(pieces).astype('float32', copy=False))
                 return str(self._lid.compute(stream)).strip().lower()
-            except Exception:
+            except Exception as error:
                 self._lid = None
                 _LOG.warning('Subtitle language identification failed', exc_info=True)
-                raise EarsError('no_engine') from None
+                raise EarsError('memory' if isinstance(error, MemoryError) else 'no_engine', type(error).__name__) from None
 
     def _spoken(self, audio, language, cancelled):
         """Model language for recognition; `auto` asks the identifier and refuses what it cannot read."""

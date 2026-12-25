@@ -1,6 +1,7 @@
 """Output choices: whether a finished video is also saved as a 10-bit copy (see video_10bit.py; off unless the user turns it
 on) and whether a finished picture is also copied into the output folder (on unless the user turns it off)."""
 import json
+import sys
 from pathlib import Path
 
 from .monitoring import save
@@ -11,7 +12,10 @@ CODEC = 'h264'
 
 
 def available():
-    """True when this installation's packaged encoder can write the 10-bit format."""
+    """True when this installation's packaged encoder can write the 10-bit format. The Mac's decoder writes no such copy
+    (macos_decode), so the choice is not offered there and a choice kept from before asks for nothing."""
+    if sys.platform == 'darwin':
+        return False
     try:
         import av
         from .video_10bit import CODECS

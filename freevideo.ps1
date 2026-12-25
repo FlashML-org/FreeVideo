@@ -4,7 +4,7 @@ $freevideoArguments = @($args)
 $freevideoExit = 1
 $freevideoConsoleEncoding = [Console]::OutputEncoding
 $freevideoSavedEnvironment = @{}
-foreach ($name in @('PYTHONPATH', 'PYTHONUTF8', 'PYTHONIOENCODING', 'UV_PYTHON_INSTALL_DIR',
+foreach ($name in @('PYTHONPATH', 'PYTHONHOME', 'PYTHONUTF8', 'PYTHONIOENCODING', 'UV_PYTHON_INSTALL_DIR',
                     'UV_PYTHON_INSTALL_MIRROR', 'UV_HTTP_TIMEOUT', 'UV_HTTP_RETRIES', 'UV_NO_CONFIG',
                     'FREEVIDEO_HOME', 'FREEVIDEO_BOOTSTRAP_ROOT', 'FREEVIDEO_PROXY_MODE')) {
     $freevideoSavedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -47,6 +47,7 @@ try {
     }
     . (Join-Path $PSScriptRoot 'freevideo_engine\windows_bootstrap.ps1')
     $env:PYTHONPATH = $PSScriptRoot
+    $env:PYTHONHOME = $null
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
@@ -315,7 +316,23 @@ try {
         }
     }
 } catch {
-    Write-Host ("FreeVideo could not start: " + $_.Exception.Message) -ForegroundColor Red
+    # Where an error nobody expected came from: the line on screen, the calls that led to it in the log and so in its copy
+    # below. A sentence this setup throws itself (OperationStopped) says what to do and needs neither. Best effort.
+    $freevideoErrorAt = ''
+    $freevideoErrorRecord = $_
+    try {
+        if ([string]$freevideoErrorRecord.CategoryInfo.Category -ne 'OperationStopped') {
+            if ($freevideoErrorRecord.InvocationInfo -and $freevideoErrorRecord.InvocationInfo.ScriptName) {
+                $freevideoErrorAt = ' (' + [IO.Path]::GetFileName($freevideoErrorRecord.InvocationInfo.ScriptName) + ', line ' + $freevideoErrorRecord.InvocationInfo.ScriptLineNumber + ')'
+            }
+            if ($bootstrapRoot) {
+                [IO.Directory]::CreateDirectory($bootstrapRoot) | Out-Null
+                [IO.File]::AppendAllText([IO.Path]::Combine($bootstrapRoot, 'bootstrap.log'), ('[' + [DateTime]::UtcNow.ToString('o') + '] ' + $freevideoErrorRecord.Exception.Message + $freevideoErrorAt + [Environment]::NewLine + $freevideoErrorRecord.ScriptStackTrace + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+            }
+        }
+    } catch {
+    }
+    Write-Host ("FreeVideo could not start: " + $_.Exception.Message + $freevideoErrorAt) -ForegroundColor Red
     Write-Host 'Existing files are retained. Retry the same command after resolving the reported issue.'
     # Report failure: begin (scripts/test_windows_report_log.ps1 runs this block)
     $freevideoReportCopy = $null

@@ -928,7 +928,10 @@ def _start(row, root, popen=None):
     from .linux_bundle import child_environment
     import subprocess
     path = Path(row['exe'])
-    kwargs = dict(cwd=path.parent, env=dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=str(Path(root).resolve())), close_fds=True)
+    # Often this very executable (a small update keeps it): with its variables it would use the files unpacked for this process,
+    # which are deleted when this one ends.
+    env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=str(Path(root).resolve()), PYINSTALLER_RESET_ENVIRONMENT='1')
+    kwargs = dict(cwd=path.parent, env=env, close_fds=True)
     if os.name == 'nt':
         kwargs['creationflags'] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:

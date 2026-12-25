@@ -291,7 +291,7 @@ def prepare(root, *, plan=None, env=None):
     if data is None:
         plan = network.installed_plan(env) if plan is None else plan
         network.download(candidates(plan, pack, env), archive, pack['sha256'], network=plan, env=env, size=pack['bytes'],
-                         category='model-code')
+                         category='model-code', replace_wrong=True)
     for stale in io_path(target.parent).glob(target.name + '.partial-*'):
         _remove(stale)
     partial = target.with_name('%s.partial-%d' % (target.name, time.time_ns()))

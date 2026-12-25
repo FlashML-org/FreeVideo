@@ -482,7 +482,15 @@ def register(host_factory=None):
     if server is None or getattr(server, '_freevideo_chain', False) or os.environ.get('FREEVIDEO_EXECUTOR_DEVICE'):
         return
     fake = host_factory is not None
-    root = installation_root() if fake else installation()[0]
+    from . import host as hosts
+    try:
+        root = installation_root() if fake else installation()[0]
+    except ValueError:
+        # FreeVideo's own service opens before the components of a new installation are in: its routes are made now, as
+        # none can be added later, and a video in parts can be made in that same session.
+        if not hosts.own():
+            raise
+        root = installation_root()
     from . import chain_lock
     from .tasks import page_chain
 
@@ -509,7 +517,6 @@ def register(host_factory=None):
         # that process ends (the job store and the routes try again when asked).
         logging.warning('[FreeVideo] %s', error)
         held = error
-    from . import host as hosts
     if fake:
         host = host_factory(server)
     elif hosts.own():

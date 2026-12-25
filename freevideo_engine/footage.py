@@ -151,6 +151,20 @@ def late(container):
     return float((sound.start_time or 0) * sound.time_base - (picture.start_time or 0) * picture.time_base)
 
 
+def sound_late(path):
+    """`late` of a file whose sound is used beside its pictures: 0 for less than one frame at 24 fps, which nobody sees or
+    hears (the few milliseconds an ordinary file is off by), when the file does not say, or when it cannot be read."""
+    import av
+    try:
+        with av.open(str(path)) as container:
+            if any(stream.start_time is None for stream in (*container.streams.video[:1], *container.streams.audio[:1])):
+                return 0.0
+            by = late(container)
+    except (av.FFmpegError, OSError):
+        return 0.0
+    return by if abs(by) >= 1 / 24 else 0.0
+
+
 def along(rows, by):
     """Stretches moved by so many seconds; what then lies before the start is no part of the film."""
     return [(round(max(0.0, a + by), 2), round(b + by, 2)) for a, b in rows if b + by > 0]

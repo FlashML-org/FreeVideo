@@ -279,6 +279,11 @@ def _edge_samples(image, matrix, xs, ys):
             + (image[y1, x0] * (1 - fx) + image[y1, x1] * fx) * fy)
 
 
+# The bed behind a picture that leaves room (here and where videos are joined, video_concat): worked at one part in
+# BED_PART of each side, blurred by 1/BED_BLUR of the shorter side, at BED_LIGHT of its brightness.
+BED_PART, BED_BLUR, BED_LIGHT = 4, 20, .7
+
+
 def _background(pixels, p):
     """A centered, covering copy of steps 1-3; no user scale/offset on the bed.
 
@@ -289,7 +294,7 @@ def _background(pixels, p):
     import numpy as np
     from PIL import ImageFilter
     width, height = p['output']['width'], p['output']['height']
-    bw, bh = max(1, math.ceil(width / 4)), max(1, math.ceil(height / 4))
+    bw, bh = max(1, math.ceil(width / BED_PART)), max(1, math.ceil(height / BED_PART))
     image = _oriented(pixels, p)
     ih, iw = image.shape[:2]
     if p['rotate'] % 90 == 0:
@@ -305,11 +310,11 @@ def _background(pixels, p):
         matrix = [a, b, cc, d, bw / 2 - a * iw / 2 - cc * ih / 2,
                   bh / 2 - b * iw / 2 - d * ih / 2]
     bed = _warp(image, bw, bh, matrix)
-    radius = min(width, height) / 20 * min(bw / width, bh / height)
+    radius = min(width, height) / BED_BLUR * min(bw / width, bh / height)
     bed = bed.filter(ImageFilter.GaussianBlur(radius))
     # LUT darkens exactly once; a black source remains black by design.
     # Darken the small image before upsampling to avoid another full-size pass.
-    return _resize(np.asarray(bed.point([round(i * .7) for i in range(256)] * 3)), width, height)
+    return _resize(np.asarray(bed.point([round(i * BED_LIGHT) for i in range(256)] * 3)), width, height)
 
 
 def place(pixels, clip, width, height):

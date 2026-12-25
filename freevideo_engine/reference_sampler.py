@@ -148,7 +148,8 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
             keep_audio = [i for i, row in enumerate(audio_refs) if row.get('early_steps', switched + 1) > switched]
             references = [SimpleNamespace(kind=row['kind'], has_audio=row.get('audio_latent') is not None,
                                           guide=bool(row.get('guide')), guide_index=row.get('guide_index', 0))
-                          for row in value.get('references', [])]
+                          # A sound used as it is fills the video's own sound rows; it is no reference here either.
+                          for row in value.get('references', []) if row.get('use') != 'original']
             prompt_embeds = value['prompt_embeds'].to(device=device, dtype=prompt_embeds.dtype)
             previous_audio_condition_rows = num_audio_condition_rows
             position_ids, token_tags, video_indices, audio_indices, text_indices, num_condition_rows, num_audio_condition_rows = (

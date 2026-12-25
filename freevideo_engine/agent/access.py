@@ -47,13 +47,13 @@ def peer_address(request):
 def lan_enabled():
     from ..comfy_bridge import installation_root
     from ..desktop_runtime import launcher_root
-    from ..launcher_settings import Store, read
+    from ..launcher_settings import Store
     # The launcher's switch saves into the launcher folder, the page's switch into the installation. Access needs
     # every copy of one of the two to say yes, and the most recently saved copy anywhere to say yes too, so a switch
     # turned off in one place stays off even when another place still holds an older yes.
     try:
         stores = [Store(root()) for root in (installation_root, launcher_root)]
-        copies = [read(path) for store in stores for path in store.paths]
+        copies = [value for store in stores for value in store.current()]
         newest = max(copies, key=lambda saved: saved.get('saved_at_ns', 0))
         from ..lan_page import last_switched
         return (newest.get('lan_access') is True and last_switched(copies)[1]

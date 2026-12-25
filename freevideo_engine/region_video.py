@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import picture_size
+from . import picture_size, shared_file
 
 REMOVE_PROMPT = ('The same scene with nothing in that place: only the background and surroundings that were '
                  'behind it, continuous with the rest of the picture, as if the thing had never been there.')
@@ -352,5 +352,5 @@ def compose(drawn, region, pictures, masks, total, output, kept=None):
     if count != total:
         temporary.unlink(missing_ok=True)
         raise ValueError('The drawn part is shorter than the original')
-    temporary.replace(output)
+    shared_file.replace(temporary, output)
     return dict(frames=count, sound_kept=sound_out is not None)

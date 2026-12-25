@@ -44,6 +44,7 @@ import { openImageEditor, icon } from './image_editor.js';
 import { imageGenerationSupported } from './image_generation.js';
 import { createCastLibrary } from './cast_library.js';
 import { mediaName, uploadMedia } from './media_upload.js';
+import { MAX_LISTED, mediaFull } from './model_limits.js';
 import { MAX_MIDDLE, secondsOf, defaultTime, timeProblems, timeRange, problemText, middleNotice, middleInfo, labels as middleLabels, shown as shownTime } from './middle_frames.js';
 import { swapState, requestRows, swapMissing, withPrefix, peopleOf } from './replace_state.js';
 import { swapMissingText } from './replace_person.js';
@@ -236,7 +237,7 @@ function mediaPanel(node, mount = null) {
         if (libraryMenu?.box.isConnected) { libraryMenu.close(); return; }
         libraryMenu = openReferenceMenu({api, viewURL, anchor: add, host: panel, onComputer: () => picker.click(),
             onPick: (file, id, source) => fromLibrary(file, id, source ? {source} : undefined),
-            state: () => ({used: picked, full: read().length >= 32})});
+            state: () => ({used: picked, full: !!mediaFull(read())})});
     });
     let libraryMenu = null; const picked = new Set();
     // A saved picture is already an input file (options.source): the row names it, so no second copy is made.
@@ -244,7 +245,7 @@ function mediaPanel(node, mount = null) {
         .then(() => { picked.add(id); libraryMenu?.refresh(); });
     async function addInput(file, {role: as} = {}) {
         const rows = read();
-        if (rows.length >= 32) { message(text("Use at most 32 media items", "最多使用 32 个素材"), true); return; }
+        if (mediaFull(rows)) { message(fullText(rows), true); return; }
         const use = ['reference', 'first', 'last'].includes(as) ? as : role.value;
         rows.push({file, role: mediaKind(file) === "image" ? use : "reference", enabled: true}); update(rows);
     }
@@ -267,9 +268,11 @@ function mediaPanel(node, mount = null) {
     panel.prepend(libraries);
     const read = () => {
         const rows = JSON.parse(serialized.value || "[]");
-        if (!Array.isArray(rows) || rows.length > 32) throw new Error(text("Use at most 32 media items", "最多使用 32 个素材"));
+        if (!Array.isArray(rows) || rows.length > MAX_LISTED) throw new Error(listFullText());
         return rows;
     };
+    const listFullText = () => text('The media list is full (256 items, including disabled ones). Remove some to add more.', '素材已满 256 个（含未启用的），请先移除不用的素材。');
+    const fullText = rows => mediaFull(rows) === 'list' ? listFullText() : text("Use at most 32 media items", "最多使用 32 个素材");
     const message = (value, error = false) => { note.textContent = value; note.hidden = !value; note.classList.toggle("fv-error", error); };
     const update = rows => { serialized.value = JSON.stringify(rows); node.graph?.change(); pinSoon(); window.dispatchEvent(new CustomEvent('freevideo-media', {detail: node.id})); };
     const changed = event => { if (String(event.detail) === String(node.id)) render(); };
@@ -350,7 +353,7 @@ function mediaPanel(node, mount = null) {
     }
     async function newImage() {
         if (node.isUploading) return;
-        if (read().length >= 32) { message(text('The media list is full (32 items, including disabled ones). Remove some to add more.', '素材已满 32 个（含未启用的），请先移除不用的素材。'), true); return; }
+        if (mediaFull(read())) { message(fullText(read()), true); return; }
         const library = read().filter(row => mediaKind(row.file) === 'image')
             .map(row => ({file: row.file, label: mediaName(row)}));
         let outcome;
@@ -359,7 +362,7 @@ function mediaPanel(node, mount = null) {
                 resolve: viewURL, upload: uploadOne, library});
         } catch { message(text('This image could not be opened for editing. Choose another image.', '这张图片无法打开编辑。请重新选择一张。'), true); return; }
         if (!outcome?.blob) return;
-        if (read().length >= 32) { message(text('The media list is full (32 items, including disabled ones). Remove some to add more.', '素材已满 32 个（含未启用的），请先移除不用的素材。'), true); return; }
+        if (mediaFull(read())) { message(fullText(read()), true); return; }
         node.isUploading = true; add.disabled = addAudio.disabled = generateImage.disabled = true;
         message(text('Saving the image…', '正在保存图片…'));
         try {
@@ -489,6 +492,7 @@ function mediaPanel(node, mount = null) {
                 if (enabled.checked && usesOriginal(rows[index]) && rows.some((other, i) => i !== index && other.enabled !== false && usesOriginal(other))) {
                     enabled.checked = false; message(multipleText(text), true); return;
                 }
+                if (enabled.checked && mediaFull(rows) === 'used') { enabled.checked = false; message(fullText(rows), true); return; }
                 rows[index].enabled = enabled.checked; update(rows);
             };
             const label = el("span", mediaName(row), "fv-file"); cutTip(label, mediaName(row));
@@ -646,13 +650,13 @@ function mediaPanel(node, mount = null) {
         uploading = true; node.isUploading = true; add.disabled = true; addAudio.disabled = true;
         try {
             for (const [index, file] of usable.entries()) {
-                if (read().length >= 32) throw new Error(text("Use at most 32 media items", "最多使用 32 个素材"));
+                if (mediaFull(read())) throw new Error(fullText(read()));
                 const kind = mediaKind(file.name);
                 const heading = `${text("Uploading", "正在上传")} ${index + 1}/${usable.length} · ${file.name}`;
                 message(heading);
                 const result = await uploadOne(file, fraction => message(heading + percent(fraction)));
                 // Read again after the wait: another place may have changed the list meanwhile.
-                const rows = read(); if (rows.length >= 32) throw new Error(text("Use at most 32 media items", "最多使用 32 个素材"));
+                const rows = read(); if (mediaFull(rows)) throw new Error(fullText(rows));
                 rows.push({file: result.file, ...(result.name || file.name ? {name: result.name || file.name} : {}), role: kind === "image" ? use : "reference", enabled: true}); update(rows);
             }
             if (skipped.length) message(skippedNote(skipped), !usable.length);

@@ -51,6 +51,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         wide_path.parent.mkdir(parents=True, exist_ok=True)
     phase('vae_load')
     from diffusers import AutoencoderKLMiniMaxH3
+    from . import shared_file
     from .video_threads import encode_video
     from src.inference.render import PIXEL_MEAN, PIXEL_STD, FPS
 
@@ -360,7 +361,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                 temporary.unlink(missing_ok=True)
         else:
             encode_video(picture, fps=FPS, output_path=str(temporary), audio=audio, audio_sample_rate=rate)
-            temporary.replace(destination)
+            shared_file.replace(temporary, destination)
         frame_count = len(frames)
         if wide is not None:
             tenbit = _write_10bit(wide, output_10bit, output_size, audio, rate, FPS, phase)
@@ -534,12 +535,12 @@ def _write_10bit(wide, output_10bit, output_size, audio, rate, fps, phase):
     destination = Path(output_10bit['path'])
     temporary = destination.with_name(destination.stem + '.partial' + destination.suffix)
     try:
-        from . import video_10bit
+        from . import shared_file, video_10bit
         phase('mp4_save')
         picture = video_10bit.fit_frames16(wide, *output_size) if output_size is not None else wide
         video_10bit.write(picture, temporary, fps=fps, codec=output_10bit.get('codec', 'h264'),
                           audio=audio, audio_sample_rate=rate)
-        temporary.replace(destination)
+        shared_file.replace(temporary, destination)
         return dict(saved=True, path=str(destination), codec=output_10bit.get('codec', 'h264'),
                     seconds=time.perf_counter() - started)
     except Exception as error:

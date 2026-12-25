@@ -354,9 +354,10 @@ class Service:
 
                 def once(floor):
                     self.release_others()
-                    # Listed while it dubs: it holds the card (and engine.lock) until it ends, so other work waits.
+                    # Listed while it dubs: it holds the card (and engine.lock) until it ends, so other work waits. Work done
+                    # while nobody asks for anything gives way within the seconds waited here, as for music.
                     with ACTIVITY.using('audio', task='dubbing', owner='dubbing'), \
-                            runtime_lock(Path(root) / 'engine.lock', inherit=False) as descriptor:
+                            runtime_lock(Path(root) / 'engine.lock', inherit=False, wait_seconds=10) as descriptor:
                         self.check()
                         self.dub(root, machine, descriptor, value)
                 oom_guard('audio', once, None, label='dubbing')

@@ -19,6 +19,7 @@ from pathlib import Path
 import secrets
 import stat
 import shutil
+import sys
 import tempfile
 import time
 import uuid
@@ -255,13 +256,17 @@ def features(continuation, vlm, stems=False, voice=True, voice_install=False, fp
             'queue.shared': True, 'queue.busy': True, 'chain.auto': bool(continuation),
             'enhance': bool(vlm.get('ready')), 'drama.film': True, 'images.edit': rules,
             'images.layers': rules, 'images.heal': rules, 'images.render': rules, 'projects.read': True,
-            **{'projects.' + name: rules for name in ('insert', 'split', 'move', 'trim', 'remove', 'export', 'generate', 'listen', 'music',
+            **{'projects.' + name: rules for name in ('insert', 'split', 'move', 'trim', 'remove', 'export', 'generate', 'listen',
                                                     'finish_sound')},
+            # The music model has no Mac path yet (editor_music.available).
+            'projects.music': bool(rules and sys.platform != 'darwin'),
             'projects.stems': bool(rules and stems), 'projects.voice': bool(rules and stems and voice),
             # The machine could change a voice but the dubbing model is not there yet: the page offers its download.
             'projects.voice.install': bool(rules and stems and voice_install and not voice),
             # Windows on Arm: no dubbing runtime for this computer yet; the page says so in the same place.
             **({'projects.voice.later': True} if rules and stems and voice_later and not voice else {}),
+            # Redrawing an area has no Mac path yet (generation.py refuses it there). It is an ordinary generation: no rules engine.
+            'projects.redraw_area': sys.platform != 'darwin',
             # 48/60 fps export makes the frames in between on the graphics card (far too slow without one).
             'projects.export.fps': bool(rules and fps)}
 
@@ -930,8 +935,11 @@ def register():
         if not refused:     # the answer to a refused request is read, and says to send it again after these words; so is that to a wait
             store.aside(sid, client, words)
         project = (words[-1].get('context') or {}).get('project')
+        from .canvas import conversation_files
+        files = conversation_files(getattr(server, '_freevideo_canvas', None), store, sid, words)
         return dict(inbox=unread[-20:], about_inbox=moved + (STOPPED_BEFORE if stopped else '') + SAID_MEANWHILE + (
-            SAID_ON_CANVAS % canvas if isinstance(canvas, str) else SAID_ON_EDIT % project if isinstance(project, str) else ''))
+            SAID_ON_CANVAS % canvas if isinstance(canvas, str) else SAID_ON_EDIT % project if isinstance(project, str) else ''),
+                    **(dict(conversation_files=files) if files else {}))
 
     async def session_after(request, response):
         store = work_sessions()
@@ -1580,6 +1588,7 @@ def register():
     @routes.post('/freevideo/agent/chat')
     @guarded
     async def chat_say(request):
+        from .canvas import file_view, saved_file
         value, loop = await body(request), asyncio.get_running_loop()
         def write():
             store, client = work_sessions(), chat['client']
@@ -1594,6 +1603,21 @@ def register():
                 return 200, dict(seq=seq, id=value['id'], at=first['at'], session=sid,
                                  read=seq <= store.read_until(sid, client), agent=agent_state())
             pictures = chat_attachments(value.get('attachments', []))
+            context = None
+            if value.get('context'):
+                context = dict(value['context'])
+                if 'cards' in context:
+                    context['cards'] = list(dict.fromkeys(context['cards']))  # a card selected twice is one card
+                canvases = getattr(server, '_freevideo_canvas', None)
+                for i, name in enumerate(context.get('files') or ()):
+                    # Where nothing can tell, the message goes through: only a file known to be gone is refused.
+                    if file_view(canvases, name).get('state') == 'missing':
+                        error = specs.SpecError(contract.diagnostic('/context/files/%d' % i, 'an uploaded file', name))
+                        error.status = 400
+                        raise error
+                if 'file_names' in context:     # the assistant reads the message as it is kept: only a real saved video is named in it
+                    context['file_names'] = [row if saved_file(canvases, row) else {k: v for k, v in row.items() if k != 'library'}
+                                             for row in context['file_names']]
             sid = sid or store.create(client=client, by='user')['id']
             fold = fold or chat_fold(store, sid)
             revised = value.get('revises')
@@ -1611,17 +1635,6 @@ def register():
                 message['attachments'] = pictures
             if value.get('whitebox'):
                 message['whitebox'] = True
-            context = None
-            if value.get('context'):
-                context = dict(value['context'])
-                if 'cards' in context:
-                    context['cards'] = list(dict.fromkeys(context['cards']))  # a card selected twice is one card
-                canvases = getattr(server, '_freevideo_canvas', None)
-                for i, name in enumerate(context.get('files') or ()):
-                    if canvases is None or ((canvases.resolve({name}) or {}).get(name) or {'state': 'missing'}).get('state') == 'missing':
-                        error = specs.SpecError(contract.diagnostic('/context/files/%d' % i, 'an uploaded file', name))
-                        error.status = 400
-                        raise error
             if revised is not None:
                 message['revises'] = revised
             row = store.append(sid, message, by='user', context=context)
@@ -2716,8 +2729,11 @@ def register():
                         value, canvases = dict(session=sid, inbox=pending[-20:]), getattr(server, '_freevideo_canvas', None)
                         if any(row.get('given_before') for row in pending):
                             value['about_inbox'] = GIVEN_BEFORE
+                        from . import canvas as canvas_tools
+                        files = await asyncio.to_thread(canvas_tools.conversation_files, canvases, store, sid, value['inbox'])
+                        if files:
+                            value['conversation_files'] = files
                         if canvases is not None:
-                            from . import canvas as canvas_tools
                             from ..canvas_ops import shared
                             here = await asyncio.to_thread(canvas_tools.at_hand, shared(canvases), value['inbox'], sid)
                             if here is not None:

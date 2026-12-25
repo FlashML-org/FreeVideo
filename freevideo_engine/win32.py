@@ -16,6 +16,7 @@ def kernel32():
         'GetCurrentProcess': (HANDLE, []),
         'OpenProcess': (HANDLE, [DWORD, BOOL, DWORD]),
         'GetExitCodeProcess': (BOOL, [HANDLE, C.POINTER(DWORD)]),
+        'TerminateProcess': (BOOL, [HANDLE, C.c_uint]),
         'CreateToolhelp32Snapshot': (HANDLE, [DWORD, DWORD]),
         'Process32FirstW': (BOOL, [HANDLE, C.c_void_p]),
         'Process32NextW': (BOOL, [HANDLE, C.c_void_p]),
@@ -42,6 +43,7 @@ def kernel32():
         'GetFileInformationByHandle': (BOOL, [HANDLE, C.c_void_p]),
         'GetFileInformationByHandleEx': (BOOL, [HANDLE, C.c_int, C.c_void_p, DWORD]),
         'SetStdHandle': (BOOL, [DWORD, HANDLE]),
+        'ExitProcess': (None, [DWORD]),
     }
     for name, (result, arguments) in declarations.items():
         function = getattr(lib, name)
@@ -122,6 +124,30 @@ def process_start_tick(pid):
         if not lib.GetProcessTimes(handle, *(C.byref(t) for t in times)):
             return None
         return times[0].value
+    finally:
+        lib.CloseHandle(handle)
+
+
+def end_process(pid, created):
+    """Ends the process that has `pid` and was created at `created` (process_start_tick). The handle is held while it is
+    compared and ended, so the pid cannot pass to another program in between. True once it is gone (or was already)."""
+    if type(pid) is not int or not 0 < pid <= 0xffffffff:
+        return False
+    lib = kernel32()
+    handle = lib.OpenProcess(0x1 | 0x1000 | 0x100000, False, pid)  # TERMINATE, QUERY_LIMITED_INFORMATION, SYNCHRONIZE
+    if not handle:
+        return C.get_last_error() == 87   # ERROR_INVALID_PARAMETER: PID absent.
+    try:
+        if lib.WaitForSingleObject(handle, 0) == 0:
+            return True
+        times = [QWORD() for _ in range(4)]
+        if not lib.GetProcessTimes(handle, *(C.byref(t) for t in times)):
+            return False
+        if times[0].value != created:
+            return True   # the install ended, and Windows gave its pid to another program
+        if not lib.TerminateProcess(handle, 1):
+            return lib.WaitForSingleObject(handle, 0) == 0
+        return lib.WaitForSingleObject(handle, 5000) == 0
     finally:
         lib.CloseHandle(handle)
 

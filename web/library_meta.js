@@ -100,12 +100,27 @@ function writeJSON(storage, key, value) {
 }
 const cleanName = name => String(name || '').replace(/\s+/g, ' ').trim();
 
+// What app/src/tags/store.ts keeps in this browser, under the same names: the tags as FreeVideo last answered them, and the
+// old key's text once it went over to FreeVideo.
+const KNOWN_KEY = 'freevideo.library.tags.known', CARRIED_KEY = 'freevideo.library.tags.carried';
+
 // Tags and picture favorites, one store per page; other tabs see the change through the storage event.
-export function createMeta(storage = globalThis.localStorage, target = globalThis) {
+// `ask` (api.fetchApi): the tags are then FreeVideo's own, the same ones the new page shows (app/API.md, Tags).
+export function createMeta(storage = globalThis.localStorage, target = globalThis, ask = null) {
     const listeners = new Set();
     let tags = [], items = {}, favorites = new Set();
+    let waiting = [], running = null, disposed = false;
+    const moved = {};   // the ids this browser's own old tags went over with, by their old ones
+    const renamed = (change, ids) => { const real = id => ids[id] ?? id;
+        return change.action === 'put' ? {...change, add: change.add.map(real), remove: change.remove.map(real)} : {...change, id: real(change.id)}; };
+    const newTagId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
     function load() {
-        const value = readJSON(storage, TAGS_KEY, {});
+        const value = (ask && readJSON(storage, KNOWN_KEY, null)) || readJSON(storage, TAGS_KEY, {});
+        adopt(value);
+        const stored = readJSON(storage, PICTURE_FAVORITES_KEY, []);
+        favorites = new Set(Array.isArray(stored) ? stored.filter(file => typeof file === 'string') : []);
+    }
+    function adopt(value) {
         tags = Array.isArray(value.tags) ? value.tags.filter(tag => tag && typeof tag.id === 'string' && cleanName(tag.name))
             .map(tag => ({id: tag.id, name: cleanName(tag.name), color: TAG_COLORS.includes(tag.color) ? tag.color : 'grey'})) : [];
         const known = new Set(tags.map(tag => tag.id));
@@ -114,15 +129,64 @@ export function createMeta(storage = globalThis.localStorage, target = globalThi
             const kept = Array.isArray(list) ? [...new Set(list.filter(id => known.has(id)))] : [];
             if (kept.length) items[key] = kept;
         }
-        const stored = readJSON(storage, PICTURE_FAVORITES_KEY, []);
-        favorites = new Set(Array.isArray(stored) ? stored.filter(file => typeof file === 'string') : []);
     }
+    // Tags this browser alone knows, as changes; `old`: they bring back nothing deleted since.
+    const brought = (value, fresh) => (Array.isArray(value?.tags) ? value.tags : []).filter(tag => tag && cleanName(tag.name)).flatMap(tag => {
+        const id = fresh ? (moved[tag.id] ||= newTagId()) : tag.id;
+        const works = Object.keys(value.items || {}).filter(key => Array.isArray(value.items[key]) && value.items[key].includes(tag.id));
+        return [{action: 'make', id, name: cleanName(tag.name), color: tag.color, old: true}, {action: 'put', works, add: [id], remove: [], old: true}];
+    });
+    // One request at a time, all that waits in it. No answer: it waits for the next change or the window coming back.
+    function sync() {
+        if (!ask || running) return running;
+        running = (async () => {
+            await null;
+            try {
+                for (;;) {
+                    const known = readJSON(storage, KNOWN_KEY, null), text = storage?.getItem(TAGS_KEY) ?? null;
+                    const own = text && text !== storage.getItem(CARRIED_KEY) ? brought(readJSON(storage, TAGS_KEY, {}), true) : [];
+                    // A tag changed before the answer is still shown, and named, by its old id.
+                    waiting = waiting.map(change => renamed(change, moved));
+                    const sent = waiting.length, changes = [...own, ...waiting];
+                    const post = list => ask('/freevideo/library/tags', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({changes: list})});
+                    let response = changes.length ? await post(changes)
+                        : await ask(`/freevideo/library/tags?rev=${known?.rev ?? 0}&record=${known?.record ?? ''}`);
+                    if (!response.ok) { if (response.status === 400) waiting = waiting.slice(sent); break; }
+                    let answer = await response.json();
+                    // The record began anew: it gets what is known here before this page takes it for the truth.
+                    if (known?.tags?.length && answer.record !== known.record) {
+                        response = await post([...brought(known), ...changes]);
+                        if (!response.ok) break;
+                        answer = await response.json();
+                    }
+                    if (own.length) storage.setItem(CARRIED_KEY, text);
+                    waiting = waiting.slice(sent).map(change => renamed(renamed(change, moved), answer.ids || {}));
+                    if (waiting.length) continue;
+                    if (!answer.same) {
+                        if (answer.record) writeJSON(storage, KNOWN_KEY, {record: answer.record, rev: answer.rev, tags: answer.tags, items: answer.items});
+                        adopt(answer);
+                        if (!disposed) emit();
+                    }
+                    break;
+                }
+            } catch { /* Not reached: what waits stays. */ }
+            running = null;
+        })();
+        return running;
+    }
+    const keep = change => { waiting.push(change); emit(); sync(); return true; };
     const emit = () => { for (const fn of listeners) fn(); };
-    const save = () => { const ok = writeJSON(storage, TAGS_KEY, {v: 1, tags, items}); emit(); return ok; };
+    const save = change => { if (ask) return keep(change); const ok = writeJSON(storage, TAGS_KEY, {v: 1, tags, items}); emit(); return ok; };
     load();
-    const onStorage = event => { if (!event.key || event.key === TAGS_KEY || event.key === PICTURE_FAVORITES_KEY) { load(); emit(); } };
+    const onStorage = event => {
+        if (event.key && ![TAGS_KEY, KNOWN_KEY, PICTURE_FAVORITES_KEY].includes(event.key)) return;
+        if (!waiting.length) { load(); emit(); }
+        if (event.key === TAGS_KEY) sync();
+    };
+    const onFocus = () => { sync(); };
     target?.addEventListener?.('storage', onStorage);
-    const newId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    target?.addEventListener?.('focus', onFocus);
+    sync();
     return {
         tags: () => tags.map(tag => ({...tag})),
         tag: id => tags.find(tag => tag.id === id) || null,
@@ -132,14 +196,14 @@ export function createMeta(storage = globalThis.localStorage, target = globalThi
             if (!clean) return null;
             const same = tags.find(tag => tag.name.toLowerCase() === clean.toLowerCase());
             if (same) return {...same};
-            const tag = {id: newId(), name: clean, color: TAG_COLORS.includes(color) ? color : TAG_COLORS[tags.length % TAG_COLORS.length]};
-            tags = [...tags, tag]; save(); return {...tag};
+            const tag = {id: newTagId(), name: clean, color: TAG_COLORS.includes(color) ? color : TAG_COLORS[tags.length % TAG_COLORS.length]};
+            tags = [...tags, tag]; save({action: 'make', ...tag}); return {...tag};
         },
-        renameTag(id, name) { const clean = cleanName(name); if (!clean) return false; tags = tags.map(tag => tag.id === id ? {...tag, name: clean} : tag); return save(); },
+        renameTag(id, name) { const clean = cleanName(name); if (!clean) return false; tags = tags.map(tag => tag.id === id ? {...tag, name: clean} : tag); return save({action: 'rename', id, name: clean}); },
         removeTag(id) {
             tags = tags.filter(tag => tag.id !== id);
             for (const key of Object.keys(items)) { items[key] = items[key].filter(tagId => tagId !== id); if (!items[key].length) delete items[key]; }
-            return save();
+            return save({action: 'delete', id});
         },
         tagsOf: key => items[key] ? [...items[key]] : [],
         count: id => Object.values(items).filter(list => list.includes(id)).length,
@@ -152,17 +216,19 @@ export function createMeta(storage = globalThis.localStorage, target = globalThi
                 for (const id of remove) next.delete(id);
                 if (next.size) items[key] = [...next]; else delete items[key];
             }
-            return save();
+            return keys.length ? save({action: 'put', works: [...keys], add: [...add], remove: [...remove]}) : true;
         },
         // A deleted creation leaves its tags behind only until it is gone for good.
-        forget(keys) { for (const key of keys) delete items[key]; return save(); },
+        forget(keys) { for (const key of keys) delete items[key]; if (!ask) return save(); emit(); sync(); return true; },
         pictureFavorite: file => favorites.has(file),
         setPictureFavorite(files, value) {
             for (const file of files) value ? favorites.add(file) : favorites.delete(file);
             const ok = writeJSON(storage, PICTURE_FAVORITES_KEY, [...favorites]); emit(); return ok;
         },
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-        dispose() { listeners.clear(); target?.removeEventListener?.('storage', onStorage); },
+        dispose() { disposed = true; listeners.clear(); target?.removeEventListener?.('storage', onStorage); target?.removeEventListener?.('focus', onFocus); },
+        // For tests: once nothing is under way.
+        settled: async () => { while (running) await running; },
     };
 }
 

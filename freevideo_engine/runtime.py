@@ -936,6 +936,8 @@ class Engine:
 
         class StepTimes(list):
             def append(self, value):
+                # Before anything of this step is kept.
+                finite.step_done()
                 if prefix is not None:
                     prefix.restore_video()
                 super().append(value)
@@ -1103,7 +1105,10 @@ class Engine:
                 refinement = self._prepare_refined_text(prompt)
             if active_steps == 1:
                 trigger_prefetch()
-            with progress.layers(self.transformer.transformer_blocks), self.device_backend.make_offloader(
+            from .finite_steps import watching
+            with progress.layers(self.transformer.transformer_blocks), watching(
+                    self.transformer, resumed + active_steps, offset=resumed, refining=refining) as finite, \
+                    self.device_backend.make_offloader(
                     self.offload_layers, prefetch=self.prefetch, weight_source=self.stream_weight_source) as offloader, (
                     mask_sampling(self.transformer, video_mask, seed, self.device_backend.device)
                     if video_mask is not None else sampling(

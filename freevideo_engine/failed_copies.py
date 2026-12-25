@@ -21,7 +21,8 @@ import stat
 # What network.retain_partial is called with (``resume-unavailable``: the prefix a source without Range could not continue);
 # ``rejected`` is also what a few callers rename by hand.
 # Not here, so never removed by this module: ``set-aside``, a file that was already on the install path and is not the
-# pinned one (it may be the user's own), moved aside before the right one is fetched.
+# pinned one (it may be the user's own), moved aside before the right one is fetched. Only where nothing but FreeVideo's
+# own downloads is kept does the newest take the place of the one before (drop_set_aside).
 REASONS = ('hash-rejected', 'rejected', 'oversized-response', 'oversized', 'resume-unavailable', 'restart-approved',
            'switch-retained')
 # The tag is the time in nanoseconds (retain_partial), ticks (Windows scripts) or a uuid (cache folders).
@@ -44,7 +45,15 @@ def base_name(path):
     return name[:-len('.partial')] if name.endswith('.partial') else name
 
 
-def copies(path):
+def drop_set_aside(path):
+    """The earlier ``<file>.set-aside-<time>`` of the file at path go, just before another is kept: on a failing disk there would
+    be one more each time. For FreeVideo's own download folders alone. What cannot be removed stays."""
+    for entry in copies(path, re.compile(r'\.set-aside-%s' % _TAG)):
+        if not entry.is_dir():
+            _remove(entry)
+
+
+def copies(path, suffix=_SUFFIX):
     """Copies of the file at path that did not pass, newest first. Never follows a link."""
     path = Path(path)
     name = base_name(path)
@@ -56,7 +65,7 @@ def copies(path):
     for entry in entries:
         if not entry.name.startswith(name):
             continue
-        match = _SUFFIX.fullmatch(entry.name[len(name):])
+        match = suffix.fullmatch(entry.name[len(name):])
         if not match:
             continue
         try:

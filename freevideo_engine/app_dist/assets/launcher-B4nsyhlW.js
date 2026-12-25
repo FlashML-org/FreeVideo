@@ -1,0 +1,1 @@
+export{ho as productVersion}from"./opening-JhngNBJM.js";

@@ -323,7 +323,7 @@ REQUEST_FIELDS = ('seed', 'encoder_mode', 'profile', 'resource_planning', 'compa
     'resource_prediction', 'resource_prediction_error', 'error', 'error_message', 'error_type',
     'resource_error', 'exception', 'encoding_failure', 'encoding_retry', 'phase', 'continuation', 'preflight_memory',
     'gpu_card', 'output_10bit', 'measured_pins', 'page',
-    'prompt_as_written', 'slow_by', 'reads_slowest', 'vram_others_gb')
+    'prompt_as_written', 'prompt_rules', 'slow_by', 'reads_slowest', 'vram_others_gb')
 
 
 def preview_receipts(output, read_json):
@@ -788,6 +788,9 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if isinstance(after_fast, str) and after_fast:
             # The Fast level did not finish and this run made the video with Light: Fast's own failure, redacted.
             cleaned['after_fast'] = redactor.text(after_fast[:4000], engine=True)
+        if bridge.get('model_files_checked') in ('whole', 'damaged', 'not_checked'):
+            # Whether the model's files were whole after a calculation that went wrong (comfy_bridge.read_model_files).
+            cleaned['model_files_checked'] = bridge['model_files_checked']
         fallback = multi_gpu_fallback(bridge.get('multi_gpu_fallback'))
         if fallback is not None:
             # The launcher started this ComfyUI for the multi-GPU queue, which could not start: why, as fixed words and counts.

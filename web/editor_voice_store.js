@@ -19,10 +19,11 @@ export async function voiceFeatures(api) {
         const response = await agentGet(api, ROOT);
         if (!response.ok) return {ready: false, install: false, unknown: true};
         const features = (await response.json())?.features;
-        // The same answer says whether export can make 48/60 fps (it needs the graphics card).
+        // The same answer says whether export can make 48/60 fps (it needs the graphics card), and whether an area can be
+        // redrawn (`redraw`; not on a Mac yet, and only a plain no takes the key away).
         // `later`: a Windows on Arm computer, for which the dubbing runtime is not published yet.
         return {ready: !!features?.['projects.voice'], install: !!features?.['projects.voice.install'], later: !!features?.['projects.voice.later'],
-            exportFps: !!features?.['projects.export.fps']};
+            exportFps: !!features?.['projects.export.fps'], redraw: features?.['projects.redraw_area'] !== false};
     } catch { return {ready: false, install: false, unknown: true}; }
 }
 

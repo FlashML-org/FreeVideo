@@ -634,25 +634,45 @@ class ResourceBudgetError(ValueError):
         if host_share:
             lines.append('The GPU and the host share one memory pool: VRAM and RAM below are the same %.2f GiB, and the '
                          'usable VRAM leaves the host %.2f GiB of it.' % (free_gpu / GiB, host_share / GiB))
-        for name, label in (('gpu', 'VRAM'), ('ram', 'RAM')):
-            lines.append('%s: %.2f GiB available, %.2f GiB reserved for system growth, '
-                         '%.2f GiB usable; minimum %.2f GiB. Capacity %.2f / %.2f GiB.' %
-                         (label, self.details[name+'_available_bytes']/GiB,
-                          self.details[name+'_reserve_bytes']/GiB, self.details[name+'_budget_bytes']/GiB,
-                          self.details[name+'_minimum_bytes']/GiB, self.details[name+'_capacity_bytes']/GiB,
-                          self.details[name+'_total_bytes']/GiB))
-            if self.details[name+'_shortfall_bytes']:
-                lines.append('%s shortfall: %.2f GiB.' % (label, self.details[name+'_shortfall_bytes']/GiB))
-            if name == 'gpu' and 'gpu_budget_with_automatic_reserve_bytes' in self.details:
-                lines.append('Reserved VRAM is set to %.2f GiB; with the automatic reserve this request would have '
-                             '%.2f GiB usable. Set Reserved VRAM to automatic to use it.' %
-                             (self.details['gpu_reserve_bytes']/GiB,
-                              self.details['gpu_budget_with_automatic_reserve_bytes']/GiB))
+        lines += self._budget_lines('gpu', 'VRAM') + self._budget_lines('ram', 'RAM')
         if hardware.ram_commit_available is not None and hardware.ram_physical_available is not None:
             lines.append('Windows reports %.2f GiB of free physical RAM and %.2f GiB of commit headroom.' %
                          (hardware.ram_physical_available / GiB, hardware.ram_commit_available / GiB))
         lines.append('Available memory includes validated idle-cache credit, if present. Resolution, frames and steps were not reduced.')
         super().__init__('\n'.join(lines))
+
+    def _budget_lines(self, name, label):
+        lines = ['%s: %.2f GiB available, %.2f GiB reserved for system growth, '
+                 '%.2f GiB usable; minimum %.2f GiB. Capacity %.2f / %.2f GiB.' %
+                 (label, self.details[name+'_available_bytes']/GiB,
+                  self.details[name+'_reserve_bytes']/GiB, self.details[name+'_budget_bytes']/GiB,
+                  self.details[name+'_minimum_bytes']/GiB, self.details[name+'_capacity_bytes']/GiB,
+                  self.details[name+'_total_bytes']/GiB)]
+        if self.details[name+'_shortfall_bytes']:
+            lines.append('%s shortfall: %.2f GiB.' % (label, self.details[name+'_shortfall_bytes']/GiB))
+        if name == 'gpu' and 'gpu_budget_with_automatic_reserve_bytes' in self.details:
+            lines.append('Reserved VRAM is set to %.2f GiB; with the automatic reserve this request would have '
+                         '%.2f GiB usable. Set Reserved VRAM to automatic to use it.' %
+                         (self.details['gpu_reserve_bytes']/GiB,
+                          self.details['gpu_budget_with_automatic_reserve_bytes']/GiB))
+        return lines
+
+    def state_free_vram_needed(self, needed):
+        """Say the minimum and the shortfall from the free VRAM the whole request needs.
+
+        The check that refused compares with its own floor, which the first of several checks reaches at the same
+        few GiB however long the video is: a request four times too large was said to miss by 0.43 GiB. The floor
+        stays in the details; nothing is planned from these figures once the refusal is raised.
+        """
+        details = self.details
+        minimum = needed - (details['gpu_available_bytes'] - details['gpu_budget_bytes'])
+        details['gpu_free_needed_bytes'] = needed
+        if minimum <= details['gpu_minimum_bytes']:
+            return
+        before = '\n'.join(self._budget_lines('gpu', 'VRAM'))
+        details.update(gpu_refusing_minimum_bytes=details['gpu_minimum_bytes'], gpu_minimum_bytes=minimum,
+                       gpu_shortfall_bytes=max(0, minimum - details['gpu_budget_bytes']))
+        self.args = (self.args[0].replace(before, '\n'.join(self._budget_lines('gpu', 'VRAM')), 1),) + self.args[1:]
 
     def name_pixel_head(self, canvas):
         """The fast mode's sampling fits and its pixel head does not: say so, with the two ways out."""
@@ -740,8 +760,14 @@ def describe_alternatives(rows):
                                      for row in rows) + '.'
 
 
-def free_vram_needed(hardware, **options):
+LARGEST_CARD_BYTES = 128 * GiB  # the largest card a refusal looks at for what a request needs
+
+
+def free_vram_needed(hardware, *, larger_card=False, **options):
     """The free VRAM this refused request would start with, for the refusal to say; None if freeing VRAM is not enough.
+
+    `larger_card`: what it would need free on a card with more memory, where this one is too small even when empty; None
+    where the empty card is refused for the RAM as well: with that freed, this card may do.
 
     The minimum printed with a refusal is the one of the path that refused, and
     a larger path above it can have a larger one: freeing up to the printed
@@ -755,7 +781,7 @@ def free_vram_needed(hardware, **options):
         stages.append({key: value for key, value in options.items() if key != 'stage'})
 
     def starts(free):
-        trial = replace(hardware, vram_free=free)
+        trial = replace(hardware, vram_free=free, vram_total=max(hardware.vram_total, free))
         try:
             for each in stages:
                 choose(trial, **each)
@@ -763,7 +789,14 @@ def free_vram_needed(hardware, **options):
             return False
         return True
 
-    low, high = hardware.vram_free, hardware.vram_total
+    if larger_card:
+        try:
+            for each in stages:
+                choose(replace(hardware, vram_free=hardware.vram_total), **each)
+        except ResourceBudgetError as error:
+            if error.details.get('insufficient') != ['gpu']:
+                return None
+    low, high = hardware.vram_free, LARGEST_CARD_BYTES if larger_card else hardware.vram_total
     if high <= low or not starts(high):
         return None
     while high - low > GiB // 20:
@@ -777,6 +810,9 @@ def free_vram_needed(hardware, **options):
 
 def describe_free_vram(hardware, needed):
     """One parseable line for logs, reports and the error panel. Rounded so the figure named is enough."""
+    if needed > hardware.vram_total:  # Not "free up to": no amount freed on this card starts it.
+        return 'This request needs a GPU with about %.1f GiB of free VRAM; this one has %.1f GiB in all.' % (
+            math.ceil(needed * 10 / GiB) / 10, hardware.vram_total / GiB)
     return 'Free VRAM needed: about %.1f GiB; free now: %.1f GiB of %.1f GiB.' % (
         math.ceil(needed * 10 / GiB) / 10, math.floor(hardware.vram_free * 10 / GiB) / 10, hardware.vram_total / GiB)
 

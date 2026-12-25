@@ -143,14 +143,15 @@ def installation_folders(engine_root=None):
     return host.Folders(found['files']) if found is not None else None
 
 
-def claim(folder, spec=None, wait=False):
+def claim(folder, spec=None, wait=False, check=None):
     """Move the LoRA that 0.7.0's model table downloaded to <engine models>/loras into `folder` (pack_claim)."""
     from . import pack_claim
     spec = spec or catalog()
     models = pack_claim.engine_models()
     if models is None:
         return []
-    return pack_claim.claim(folder, models / 'loras', names=[row['target'] for row in spec['files']], wait=wait)
+    return pack_claim.claim(folder, models / 'loras', names=[row['target'] for row in spec['files']], wait=wait,
+                            check=check)
 
 
 def lora_names():

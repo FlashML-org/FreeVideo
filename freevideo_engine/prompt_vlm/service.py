@@ -1,5 +1,6 @@
 """Optional rewrite and ask jobs; prompts, questions and answers stay in memory, never in job reports."""
 import atexit
+import contextlib
 import json
 import logging
 import os
@@ -129,6 +130,7 @@ class Service:
         self.request_epoch = None
         self.active_worker = None
         self.release_readings = None
+        self.card = None        # with several cards: the uuid of the one this job has for itself
         # Set when a run on the Apple GPU had to be repeated on the CPU: later requests of this session
         # go straight to the CPU instead of failing the same way first.
         self.cpu_only = False
@@ -297,8 +299,7 @@ class Service:
         unknown states the larger figure.
         """
         if self.ram is None:
-            from .worker import MAPPED_RAM, RESIDENT_RAM, STREAMED_RAM
-            self.ram = MAPPED_RAM
+            self.ram = self.ram_for(None)
             if machine.get('device_backend', 'cuda') == 'cuda':
                 from .. import processes
                 from ..system import nvidia_smi
@@ -308,13 +309,20 @@ class Service:
                         timeout=10, capture_output=True, text=True).stdout.splitlines() if line.strip()]
                     totals = {uuid.strip(): float(mib) for uuid, mib in rows}
                     total = totals.get(machine.get('gpu_uuid')) or (len(totals) == 1 and next(iter(totals.values())))
-                    if total and total >= 7.5 * 1024:
-                        self.ram = RESIDENT_RAM
-                    elif total and total >= 5.5 * 1024:
-                        self.ram = STREAMED_RAM
+                    self.ram = self.ram_for(total)
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                     pass
         return self.ram
+
+    @staticmethod
+    def ram_for(total):
+        """ram_bytes on a card of this many MiB; None: unknown."""
+        from .worker import MAPPED_RAM, RESIDENT_RAM, STREAMED_RAM
+        return RESIDENT_RAM if total and total >= 7.5 * 1024 else STREAMED_RAM if total and total >= 5.5 * 1024 else MAPPED_RAM
+
+    def ram_on(self, device):
+        """ram_bytes on another of the computer's cards (gpu_pool.Device)."""
+        return self.ram_for(device.total_bytes / 2**20)
 
     def busy(self):
         return self.thread is not None and self.thread.is_alive()
@@ -489,6 +497,28 @@ class Service:
             raise ValueError('unreadable_video') from None
         value['frame_files'] = [dict(path=row['path'], seconds=float(row['seconds'])) for row in rows]
 
+    @contextlib.contextmanager
+    def lease(self, root, machine, action):
+        """(lock descriptor, machine) for one job. With several cards a job goes to one with nothing on it, beside the
+        videos on the others; without one, and for an install, it has the whole installation, as on one card."""
+        from ..locking import runtime_lock
+        from ..tasks.engine_executor import pool
+        cards = pool() if action != 'install' else None
+        with cards.borrow('vlm', self.ram_on) if cards is not None else contextlib.nullcontext() as device:
+            if device is not None:
+                from ..comfy_bridge import on_device
+                from ..gpu_pool import generation_lease
+                with generation_lease(device, wait_seconds=10) as descriptor:
+                    self.card = device.uuid
+                    try:
+                        yield descriptor, on_device(machine, device)
+                    finally:
+                        self.card = None
+                return
+            # What was just told to stop (the models loaded at the start) gives the lock back a moment later.
+            with runtime_lock(Path(root) / 'engine.lock', inherit=False, wait_seconds=10) as descriptor:
+                yield descriptor, machine
+
     def work(self, root, machine, action, value):
         from ..locking import runtime_lock
         from ..monitoring import save
@@ -497,8 +527,7 @@ class Service:
             from ..steward import STEWARD
             # An install needs only engine.lock; loading the model also needs the card.
             STEWARD.make_room('setup' if action == 'install' else 'vlm')
-            # What was just told to stop (the models loaded at the start) gives the lock back a moment later.
-            with runtime_lock(Path(root) / 'engine.lock', inherit=False, wait_seconds=10) as descriptor:
+            with self.lease(root, machine, action) as (descriptor, machine):
                 self.check()
                 if action == 'install':
                     # The launcher's background download writes the same partial files under this lock.
@@ -762,6 +791,9 @@ class Service:
         from .worker import process_memory
         import psutil
         env = self.environment(root)
+        if self.card is not None:
+            env['CUDA_VISIBLE_DEVICES'], env['CUDA_DEVICE_ORDER'] = self.card, 'PCI_BUS_ID'
+            self.stop_prestart('other_card')     # the one started ahead sees the installation's card
         owner = resident_process.OWNER
         if owner.process is not None and owner.process.poll() is None and owner.endpoint:
             env[resident_process.ENV] = str(owner.endpoint)

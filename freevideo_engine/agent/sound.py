@@ -18,6 +18,7 @@ import json
 import math
 import secrets
 import shutil
+import sys
 from pathlib import Path
 
 from .. import comfy_editor, shared_file
@@ -572,6 +573,10 @@ def _music(jobs, row, spec, identity, phase, poll, result, made):
     if 'source' in asked:
         source = asked['source']
     else:
+        if sys.platform == 'darwin':
+            # No music model there yet: the cut keeps its own sound and the other steps go on.
+            result['skipped']['music'] = 'music_unavailable'
+            return
         if frames / comfy_editor.FPS > service.MAX_SECONDS:
             result['skipped']['music'] = 'too_long'
             return

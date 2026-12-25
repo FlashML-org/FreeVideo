@@ -33,6 +33,7 @@ SUFFIX = '.fvproj'
 PROJECT_FILE = 'project.json'
 RECIPES, MEDIA, RECEIPTS = 'recipes', 'media', 'receipts'
 MAX_JSON = 16 << 20
+MAX_RECIPES = 256 << 20      # all of a project's recipes together: many thousands of ordinary ones
 SHOT_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 MEDIA_NAME = re.compile(r'media/([0-9a-f]{64})(\.[a-z0-9]{1,8})?')
@@ -199,7 +200,12 @@ def check_recipe(place, document, where):
         rows = document.get(key)
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ProjectError('bad_project', '%s is a list of objects' % key, where)
+    for key in ('resolved', 'engine', 'machine', 'output'):
+        if document.get(key) is not None and not isinstance(document[key], dict):
+            raise ProjectError('bad_project', '%s is an object' % key, where)
     for row in document['models'] + document['loras']:
+        if row.get('name') is not None and not isinstance(row['name'], str):
+            raise ProjectError('bad_project', 'A model has a name', where)
         if row.get('sha256') is not None and not SHA256.fullmatch(str(row['sha256'])) or \
                 row.get('git_blob') is not None and not re.fullmatch(r'[0-9a-f]{40}', str(row['git_blob'])):
             raise ProjectError('bad_project', 'A model hash is 64 hex digits', where)
@@ -275,10 +281,18 @@ class Folder:
     def __init__(self, path):
         self.path = Path(path)
 
+    def size(self, relative):
+        try:
+            return inside(self.path, relative).stat().st_size
+        except OSError:
+            return 0        # json() says what is wrong with it
+
     def json(self, relative):
         return read_json(inside(self.path, relative))
 
     def check_media(self, relative):
+        if not isinstance(relative, str):
+            raise ProjectError('bad_path', 'Media is named media/<sha256>.<ext>')
         check_media(self.path, relative)
 
     def close(self):
@@ -333,6 +347,10 @@ class Packed:
             raise ProjectError('bad_project', 'A project file is too large', relative)
         return self.zip.open(info)
 
+    def size(self, relative):
+        info = self.entries.get(relative)
+        return info.file_size if info is not None else 0
+
     def json(self, relative):
         try:
             with self._open(relative, MAX_JSON) as stream:
@@ -352,7 +370,7 @@ class Packed:
         return value
 
     def check_media(self, relative):
-        match = MEDIA_NAME.fullmatch(relative or '')
+        match = MEDIA_NAME.fullmatch(relative) if isinstance(relative, str) else None
         if not match:
             raise ProjectError('bad_path', 'Media is named media/<sha256>.<ext>', relative)
         digest = hashlib.sha256()
@@ -371,6 +389,27 @@ class Packed:
         self.zip.close()
 
 
+class Once:
+    """A place whose files are each read and checked once, however many shots name them."""
+    def __init__(self, place):
+        self.place, self.documents, self.checked, self.left = place, {}, set(), MAX_RECIPES
+
+    def recipe(self, relative, check):
+        if relative not in self.documents:
+            self.left -= self.place.size(relative)
+            if self.left < 0:
+                raise ProjectError('bad_project', 'The recipes of the project are too large', relative)
+            document = self.place.json(relative)
+            check(document)
+            self.documents[relative] = document
+        return self.documents[relative]
+
+    def check_media(self, relative):
+        if not isinstance(relative, str) or relative not in self.checked:
+            self.place.check_media(relative)
+            self.checked.add(relative)
+
+
 def open_place(path):
     path = Path(path)
     if path.is_dir():
@@ -384,6 +423,7 @@ def read(path, *, check_hashes=True):
     """The project at ``path`` (a project folder or a packed .fvproj file) with its recipes loaded:
     {'project', 'recipes': {shot id: recipe}}. Raises ProjectError on anything that does not hold together."""
     place = open_place(path)
+    once = Once(place)
     try:
         project = migrate(place.json(PROJECT_FILE), 'project')
         shots = project.get('shots')
@@ -396,15 +436,11 @@ def read(path, *, check_hashes=True):
             if not isinstance(row.get('recipe'), str):
                 raise ProjectError('bad_path', 'A shot names its recipe', PROJECT_FILE)
             inside(Path('/project'), row['recipe'])          # the same path rules for a folder and a packed file
-            document = place.json(row['recipe'])
-            if check_hashes:
-                check_recipe(place, document, row['recipe'])
-            else:
-                migrate(document, 'recipe')
-            recipes[row['id']] = document
+            recipes[row['id']] = once.recipe(row['recipe'], lambda document: check_recipe(once, document, row['recipe'])
+                                             if check_hashes else migrate(document, 'recipe'))
         if check_hashes and project.get('timeline') is not None:
             for relative in timeline_media(project['timeline']):
-                place.check_media(relative)
+                once.check_media(relative)
         return dict(project=project, recipes=recipes)
     finally:
         place.close()

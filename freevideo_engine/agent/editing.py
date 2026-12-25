@@ -96,10 +96,11 @@ def said(path):
             return []
         heard = engine.transcribe(audio, 'auto', lambda fraction: None, lambda: False)
     except subtitle_ears.EarsError as error:
-        return [] if error.reason == 'no_sound' else error.reason
+        # An error behind it: the model is there and did not load, as a listening job says (projects.run_listen).
+        return [] if error.reason == 'no_sound' else 'not_loaded' if error.reason == 'no_engine' and error.cause else error.reason
     except Exception as error:  # noqa: BLE001 - the clip was looked at all right: only its words are not known
         log.warning('A clip could not be listened to: %s', type(error).__name__)
-        return 'failed'
+        return 'not_loaded' if isinstance(error, ImportError) else 'failed'
     spaced = str(heard.get('language')) not in ('zh', 'ja', 'yue', 'th')
     return [(line['words'][0]['start'], line['words'][-1]['end'], (' ' if spaced else '').join(word['text'] for word in line['words']))
             for line in heard['lines'] if line['words']]
@@ -219,7 +220,8 @@ class Looks:
                 out.update(self._placed(row, value))
                 heard = not isinstance(value['said'], str)
                 if not heard:
-                    out['not_heard'] = ('No speech model is installed here' if value['said'] == 'no_engine' else 'It is too long to listen to' if value['said'] == 'too_long'
+                    out['not_heard'] = ('No speech model is installed here' if value['said'] == 'no_engine' else 'The speech model could not be loaded' if value['said'] == 'not_loaded'
+                                        else 'It is too long to listen to' if value['said'] == 'too_long'
                                         else 'Listening to this file failed') + ': what is said is not known, only where it is quiet.'
                 for start, end, text in value['said'] if heard else ():
                     a, b = self._at(row, start), self._at(row, end)

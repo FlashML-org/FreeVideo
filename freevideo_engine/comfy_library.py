@@ -2,7 +2,7 @@
 import asyncio
 import copy
 import hashlib
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import io
 import json
 import logging
@@ -22,6 +22,7 @@ from .agent import enabled as agent_enabled
 from .comfy_assets import output_summary
 from .runtime_alias import is_junction, checked_real_path, AliasUnavailable
 from .long_paths import io_path, plain
+from .media_request import MAX_LISTED
 from .disk_space import file_reason
 from .page_state import FILE as PAGE_FILE
 from .stopped_run import LOGS as STOPPED_LOGS
@@ -934,7 +935,7 @@ def _media_lists(workflow):
             rows = json.loads(values[0])
         except ValueError:
             return None
-        if (not isinstance(rows, list) or len(rows) > 32
+        if (not isinstance(rows, list) or len(rows) > MAX_LISTED
                 or not all(isinstance(row, dict) and _input_name(row.get('file')) for row in rows)):
             return None
         lists.append(rows)
@@ -947,7 +948,7 @@ def _request_media(workflow):
     agent = workflow.get('freevideo_agent') if isinstance(workflow, dict) else None
     panel = ((agent or {}).get('metadata') or {}).get('panel') if isinstance(agent, dict) else None
     rows = panel.get('media') if isinstance(panel, dict) else None
-    if (not isinstance(rows, list) or len(rows) > 32
+    if (not isinstance(rows, list) or len(rows) > MAX_LISTED
             or not all(isinstance(row, dict) and _input_name(row.get('file')) for row in rows)):
         return None
     return [rows]
@@ -1521,7 +1522,7 @@ def _remove(folder):
                 if not _plain(path):
                     left.append(plain(path)); continue
                 size = path.stat().st_size
-                if name == 'continuation-source.safetensors':
+                if path.suffix == '.safetensors':
                     # Request snapshots are read-only while used; Windows
                     # requires clearing that flag when deleting their run.
                     path.chmod(0o600)
@@ -1685,6 +1686,7 @@ def release_second_pass(output_directory, preview, video):
 def second_pass_of(output_directory, preview, state):
     """The saved second pass of this preview, once the preview's working files are gone; else None. Leaving the end out makes
     no other video: neither a preview nor its second pass does (generate.hide_tail_geometry)."""
+    from .moved_works import same_work
     from .preview import first_pass_kept
     identity = state.get('second_pass')
     if not isinstance(identity, str) or not _ID.fullmatch(identity) or first_pass_kept(preview):
@@ -1692,7 +1694,7 @@ def second_pass_of(output_directory, preview, state):
     try:
         video = _video(output_directory, identity)
         source = (_report(video).get('upscaled_preview') or {}).get('output')
-        return video if video.is_file() and isinstance(source, str) and Path(source).resolve() == Path(preview).resolve() else None
+        return video if video.is_file() and same_work(source, preview) else None
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -2383,10 +2385,11 @@ def _forget_works(root, facts):
 
 
 def _forget_results(identities, root):
-    """A result-cache row naming a deleted creation can no longer be reused, and the record of finished jobs in the
-    output folder keeps no line naming it."""
-    from . import jobs_journal
+    """A result-cache row naming a deleted creation can no longer be reused, and neither the record of finished jobs in
+    the output folder nor the person's tags keep a line naming it."""
+    from . import jobs_journal, work_tags
     jobs_journal.forget(identities, root=root.parent)
+    work_tags.forget('video:%s' % identity for identity in identities)
     for index in (root / '.result-cache').glob('*.json'):
         try:
             if index.stat().st_size <= 1024 * 1024 and json.loads(index.read_text(encoding='utf-8')).get('id') in identities:
@@ -2442,7 +2445,7 @@ _UNDO_GRACE = 3          # the server waits a little longer than the page shows
 _MANIFEST = '.pending-'
 _BATCH_NAME = re.compile(r'[0-9]{1,20}-[0-9a-f]{6}')
 # A folder in the trash is named by the id it had, with its slash a dash, and the time it moved.
-_TRASH_NAME = re.compile(r'\d{4}-\d{2}-\d{2}-[0-9a-f]{32}-\d+')
+_TRASH_NAME = re.compile(r'(\d{4}-\d{2}-\d{2})-([0-9a-f]{32})-\d+')
 _PENDING = threading.Lock()
 MAX_BATCH = 500
 MAX_EXTEND = 200
@@ -2457,6 +2460,8 @@ _CLAIM_LIMIT = 4096
 # Folders already moved into a trash folder whose batch record is not written yet.
 # A purge running at the same time must leave them alone. Guarded by _PENDING.
 _INFLIGHT = set()
+# The batches being removed for good now, so a second look at the trash leaves them to the first. Guarded by _PENDING.
+_FINISHING = set()
 
 
 def _pending_manifests(trash, unread=None):
@@ -2566,8 +2571,24 @@ def _recover(root, path, value):
     _INFLIGHT.difference_update(row['name'] for row in rows if row['id'] not in failed)
 
 
+def _name_again(trash, folders):
+    """Recently deleted holds creations no record names (a copied or synced folder whose record was lost or has not come
+    yet): they count as deleted now. What was being removed for good is named by its own record (`going`), and a folder
+    with another name is not ours to remove. The caller holds _PENDING."""
+    from .monitoring import save
+    found = [(_TRASH_NAME.fullmatch(folder.name), folder) for folder in folders]
+    items = [dict(id='/'.join(name.groups()), name=folder.name, continuation=None) for name, folder in found
+             if name and (_is_link(folder) or _plain(folder) and folder.is_dir())]
+    if items:
+        now = time.time()
+        save(trash / (_MANIFEST + '%d-%s.json' % (time.time_ns(), os.urandom(3).hex())),
+             dict(schema=1, due=now + KEEP_DAYS * 86400, born=now, session=_SESSION, items=items, keep=True), durable=True)
+        logging.warning('FreeVideo found %d creations in Recently deleted without a record; they stay %d days from now.', len(items), KEEP_DAYS)
+
+
 def _purge_trash(trash, keep=()):
-    """Remove folders that earlier deletions left behind, except those a batch may still restore.
+    """Remove folders that earlier deletions left behind, except those a batch may still restore. In Recently deleted
+    they are not removed but named again (_name_again).
 
     The folders to remove are chosen while no batch is moving one in, so a folder
     that is on its way into a batch record is never taken for left-over rubbish.
@@ -2582,7 +2603,12 @@ def _purge_trash(trash, keep=()):
             if any(_may_still_keep(record) for record in unread):
                 return freed
             leftovers = [earlier for earlier in trash.iterdir() if earlier.name not in held]
-        facts = []
+            if trash.name == _KEPT:
+                _name_again(trash, [folder for folder in leftovers if folder not in unread])
+                for record in unread:       # damaged, and past its time: what it named has a record again
+                    record.unlink(missing_ok=True)
+                return freed
+        facts, removed = [], []
         for earlier in leftovers:
             try:
                 if _is_link(earlier):
@@ -2593,7 +2619,12 @@ def _purge_trash(trash, keep=()):
                     freed += _remove(earlier)[0]
             except OSError:
                 continue
+            if _TRASH_NAME.fullmatch(earlier.name):
+                removed.append('/'.join(earlier.name.rsplit('-', 2)[:2]))
         _forget_works(trash.parent, facts)
+        # One that is back in the library keeps its tags.
+        from . import work_tags
+        work_tags.forget('video:' + identity for identity in removed if not os.path.lexists(trash.parent / identity))
     except OSError:
         pass
     return freed
@@ -2833,12 +2864,13 @@ def finish_deleted(output_directory, *, everything=False):
 
 
 def _finish_trash_folder(root, trash, everything):
+    from .monitoring import save
     claimed, recover = [], []
     with _PENDING:
         for path, value in _pending_manifests(trash):
             try:
                 # A batch still moving folders is not touched.
-                if path.name[len(_MANIFEST):-len('.json')] in _ACTIVE or any(
+                if path.name[len(_MANIFEST):-len('.json')] in _ACTIVE or path in _FINISHING or any(
                         isinstance(item, dict) and item.get('name') in _INFLIGHT for item in value['items']):
                     continue
                 if value.get('restore'):
@@ -2847,33 +2879,65 @@ def _finish_trash_folder(root, trash, everything):
                 # and a kept batch waits for its own time whichever session made it.
                 elif (everything and not value.get('keep') and value.get('session') != _SESSION) \
                         or time.time() >= float(value.get('due', 0)):
-                    path.unlink()
-                    claimed.append(value['items'])
+                    # The record stays until its folders are gone, so one that cannot be removed now is known as such later.
+                    value = dict(value, due=0, going=True)
+                    try:
+                        save(path, value)
+                    except OSError:     # a full disk: removing is what helps
+                        path.unlink()
+                    _FINISHING.add(path)
+                    claimed.append((path, value))
             except (OSError, ValueError, TypeError):
                 continue
     if recover:
         with _PENDING, _RELEASING:
             for path, value in recover:
                 _recover(root, path, value)
-    freed = 0
-    for items in claimed:
-        # One that is back in the library is not being removed, whatever an old record says.
-        rows = [item for item in items if isinstance(item, dict) and isinstance(item.get('name'), str)
-                and _TRASH_NAME.fullmatch(item['name'])
-                and not (isinstance(item.get('id'), str) and _ID.fullmatch(item['id']) and (root / item['id']).is_dir()
-                         and not os.path.lexists(trash / item['name']))]
-        _forget([item.get('continuation') for item in rows], root)
-        facts = []
-        for item in rows:
-            folder = trash / item['name']
-            if folder.name == item['name'] and (_is_link(folder) or (_plain(folder) and folder.is_dir())):
-                gained, _, fact = _discard(folder)
-                freed += gained
-                if fact:
-                    facts.append(fact)
-        _forget_results({item.get('id') for item in rows}, root)
-        _forget_works(root, facts)
+    try:
+        freed = sum(_finish_batch(root, trash, path, value) for path, value in claimed)
+    finally:
+        with _PENDING:
+            _FINISHING.difference_update(path for path, _ in claimed)
     return freed + _purge_trash(trash)
+
+
+def _finish_batch(root, trash, path, value):
+    from .monitoring import save
+    freed = 0
+    # One that is back in the library is not being removed, whatever an old record says.
+    rows = [item for item in value['items'] if isinstance(item, dict) and isinstance(item.get('name'), str)
+            and _TRASH_NAME.fullmatch(item['name'])
+            and not (isinstance(item.get('id'), str) and _ID.fullmatch(item['id']) and (root / item['id']).is_dir()
+                     and not os.path.lexists(trash / item['name']))]
+    # Nor is one deleted again since, which lies in the trash under another name: what is kept for it stays.
+    names, waiting = {item['name'] for item in rows}, set()
+    with suppress(OSError):
+        lying = {name for place in _trashes(root) for name in os.listdir(place)} - names
+        waiting = {'/'.join(found.groups()) for found in map(_TRASH_NAME.fullmatch, lying) if found}
+    over = [item for item in rows if item.get('id') not in waiting]
+    _forget([item.get('continuation') for item in over], root)
+    facts = []
+    for item in rows:
+        folder = trash / item['name']
+        if not os.path.lexists(folder):
+            continue        # removed already: the program stopped before its record could go
+        if folder.name == item['name'] and (_is_link(folder) or (_plain(folder) and folder.is_dir())):
+            gained, _, fact = _discard(folder)
+            freed += gained
+            if fact:
+                facts.append(fact)
+    _forget_results({item.get('id') for item in over}, root)
+    _forget_works(root, facts)
+    left = [item for item in rows if os.path.lexists(trash / item['name'])]
+    with _PENDING:
+        try:
+            if left:
+                save(path, dict(value, items=left))
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass        # it still names them all: tried again the next time
+    return freed
 
 
 class UndoBusy(ValueError):
@@ -2915,6 +2979,8 @@ def undo_deleted(output_directory, token):
                 continue
             try:
                 source, folder = trash / item['name'], root / item['id']
+                if not os.path.lexists(source) and os.path.lexists(folder):
+                    continue        # back already: another record named it too (_name_again)
                 # A linked creation comes back as its link, pointing where it did.
                 if (value.get('keep') and item.get('part_of') in lost or os.path.lexists(folder)
                         or not (_plain(source) or _is_link(source))):
@@ -2949,7 +3015,8 @@ def undo_deleted(output_directory, token):
 def _kept_rows(trash):
     """Each creation Recently deleted holds, as (manifest path, manifest, item); the caller holds _PENDING."""
     for path, value in _pending_manifests(trash):
-        if not value.get('keep') or value.get('restore') or path.name[len(_MANIFEST):-len('.json')] in _ACTIVE:
+        if (not value.get('keep') or value.get('restore') or value.get('going')
+                or path.name[len(_MANIFEST):-len('.json')] in _ACTIVE):
             continue
         for item in value['items']:
             # Only what is in this folder: a record that could not be updated may still name what has moved on.
@@ -3065,7 +3132,7 @@ def restore_deleted(output_directory, identities):
             answer = undo_deleted(output_directory, token)
             restored += [identity for identity in answer['restored'] if identity in chosen]
             lost += [identity for identity in answer['lost'] if identity in chosen]
-    return dict(restored=sorted(restored), lost=sorted(lost))
+    return dict(restored=sorted(set(restored)), lost=sorted(set(lost) - set(restored)))
 
 
 def purge_deleted(output_directory, identities):
@@ -3420,6 +3487,9 @@ def register():
             raise web.HTTPInternalServerError(text='Could not save the favorite') from None
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
+    from . import work_tags
+    work_tags.add_routes(server.routes)
+
     @server.routes.get('/freevideo/library/working-files')
     async def working_files(request):
         try:
@@ -3579,7 +3649,7 @@ def register():
         try:
             result = await asyncio.to_thread(list_deleted, folder_paths.get_output_directory())
         except OSError as error:
-            return web.json_response(dict(reason=file_reason(error)), status=500, headers={'Cache-Control': 'no-store'})
+            return web.json_response(dict(reason=file_reason(error, write=False)), status=500, headers={'Cache-Control': 'no-store'})
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
     async def change_deleted(request, change):

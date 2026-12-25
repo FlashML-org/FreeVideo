@@ -72,13 +72,13 @@ class RedoRequestChanged(ValueError):
     """A redo came with the name of another one that had other parameters."""
 
 
-REDO_REQUEST_ID = re.compile(r'[A-Za-z0-9-]{1,64}')
+REQUEST_ID = re.compile(r'[A-Za-z0-9-]{1,64}')
 
 
 def _redo_request(request_id, chain_id, block_id, text):
     """What a redone chain keeps of the page's request: its name and a digest of what was asked. None without a
     usable name. It stays in the record: no reply, report or log carries it."""
-    if not isinstance(request_id, str) or not REDO_REQUEST_ID.fullmatch(request_id):
+    if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
         return None
     asked = json.dumps([chain_id, block_id, text], ensure_ascii=True)
     return dict(id=request_id, asked=hashlib.sha256(asked.encode('ascii')).hexdigest())
@@ -87,7 +87,7 @@ def _redo_request(request_id, chain_id, block_id, text):
 def _is_redo_request(value):
     # A record without one, or with anything else in its place, reads as one that has none.
     return (isinstance(value, dict) and set(value) == {'id', 'asked'} and isinstance(value['id'], str)
-            and REDO_REQUEST_ID.fullmatch(value['id']) is not None and isinstance(value['asked'], str)
+            and REQUEST_ID.fullmatch(value['id']) is not None and isinstance(value['asked'], str)
             and re.fullmatch(r'[0-9a-f]{64}', value['asked']) is not None)
 
 
@@ -193,6 +193,7 @@ class ChainRunner:
         if self.concurrent:
             self.active = set()
         self.recover = set()
+        self.cut = set()     # stopped by this start alone, nobody having cancelled them: the request sent again goes on with it (_asked)
         for record in sorted(self.records.values(), key=lambda row: row['created']):
             if (record['state'] == 'queued' and record['output_state'] != 'joining' and self._held(record)
                     and all(block['state'] in ('pending', 'done') for block in record['blocks'])):
@@ -200,6 +201,8 @@ class ChainRunner:
                 self.queue.append(record['id'])
                 continue
             if record['state'] in store.ACTIVE:
+                if record['state'] != 'cancelling':
+                    self.cut.add(record['id'])
                 record['state'] = 'interrupted'
                 if record['output_state'] == 'joining':
                     record['output_state'] = 'done' if record['output'] else 'pending'
@@ -467,17 +470,38 @@ class ChainRunner:
         if parts > limit:
             raise ChainShortPartsTooMany(parts, limit)
 
+    def _asked(self, name, client_id, page, retry):
+        """The chain the request `name` already made, as its answer: that was lost with the connection, and the page sent the
+        request again. One that FreeVideo's own restart stopped goes on; with `retry`, pressed by the person, any that
+        stopped without its video."""
+        had = next((row for row in self.records.values() if row.get('request_id') == name), None) if name else None
+        if had is not None and had['output_state'] != 'joining' and (
+                had['state'] in ('failed', 'cancelled', 'interrupted') if retry else had['state'] == 'interrupted' and had['id'] in self.cut):
+            return self.resume(had['id'], client_id, page)
+        return self._view(had) if had is not None else None
+
     def create(self, payload, page=False):
         from .lora_triggers import apply_chain_triggers
-        record = store.validate(payload)
+        record, name, retry = store.validate(payload), payload.get('request_id'), payload.get('retry') is True
+        if not isinstance(name, str) or not REQUEST_ID.fullmatch(name):
+            name = None
+        with self.lock:
+            had = self._asked(name, record['client_id'], page, retry)
+            if had is not None:
+                return had
         apply_chain_triggers(record)
         begin = getattr(self.host, 'begin', None)
         if begin is not None:
             begin(record)
         with self.lock:
+            had = self._asked(name, record['client_id'], page, retry)     # the same request sent twice at once
+            if had is not None:
+                return had
             # Before anything is written or queued: a refused chain leaves every record and file as it was.
             self._check_parts(record)
             record['created'] = self.wall()
+            if name:
+                record['request_id'] = name
             if page:
                 record['page'] = True  # before it can be picked
             self._save(record)
@@ -612,7 +636,7 @@ class ChainRunner:
             while identity in self.records or (Path(self.store_dir) / (identity + '.json')).exists():
                 identity = 'c-' + uuid.uuid4().hex[:12]
             for key in ('last_report_id', 'last_heartbeat_at', 'output_seams', 'output_unrepaired', 'join_final_state',
-                        'redo_request', *OUTPUT_FIELDS):
+                        'redo_request', 'request_id', *OUTPUT_FIELDS):
                 record.pop(key, None)
             now = self.wall()
             if request is not None:
@@ -679,8 +703,13 @@ class ChainRunner:
             return [self._view(row, detailed=False, client_id=client_id) for row in records]
 
     def get(self, chain_id, client_id=None):
+        """A chain by its id, or by the name of the request that asked for it."""
         with self.lock:
-            return self._view(self.records[chain_id], client_id=client_id)
+            record = self.records.get(chain_id) or next(
+                (row for row in self.records.values() if row.get('request_id') == chain_id), None)
+            if record is None:
+                raise KeyError(chain_id)
+            return self._view(record, client_id=client_id)
 
     def load(self, chain_id):
         """Restore one referenced receipt through the store's normal validation."""

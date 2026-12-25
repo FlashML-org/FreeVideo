@@ -13,6 +13,7 @@ mark per link into it); the rows of versions a canvas no longer has are dropped 
 """
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
 import threading
@@ -26,18 +27,28 @@ class VersionInputs:
     """The records of every canvas in one table. Safe to share between threads."""
 
     def __init__(self, path, *, clock=time.time):
-        self.clock = clock
+        self.path, self.clock = path, clock
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(str(path), timeout=10, isolation_level=None, check_same_thread=False)
-        self.db.execute('PRAGMA journal_mode=WAL')
-        self.db.execute('PRAGMA busy_timeout=10000')
-        self.db.execute('''CREATE TABLE IF NOT EXISTS canvas_version_inputs (
-            canvas TEXT NOT NULL, card TEXT NOT NULL, version TEXT NOT NULL, marks TEXT NOT NULL, at REAL NOT NULL,
-            PRIMARY KEY (canvas, card, version))''')
+
+    @functools.cached_property
+    def db(self):
+        """Opened at the first use, as the canvas store's (every use holds the lock)."""
+        db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None, check_same_thread=False)
+        try:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA busy_timeout=10000')
+            db.execute('''CREATE TABLE IF NOT EXISTS canvas_version_inputs (
+                canvas TEXT NOT NULL, card TEXT NOT NULL, version TEXT NOT NULL, marks TEXT NOT NULL, at REAL NOT NULL,
+                PRIMARY KEY (canvas, card, version))''')
+        except BaseException:
+            db.close()
+            raise
+        return db
 
     def close(self):
         with self.lock:
-            self.db.close()
+            if 'db' in self.__dict__:
+                self.db.close()
 
     def record(self, canvas, card, version, marks):
         """Keep what a new version is made from: {source card: mark or None}."""

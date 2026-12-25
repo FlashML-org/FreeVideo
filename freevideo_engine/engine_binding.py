@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from . import subprocess_output
-from .environments import uv_build_environment, uv_folder
+from .environments import uv_build_environment, uv_file_arguments, uv_folder
 from . import kept_records, monitoring
 from .monitoring import save
 from .long_paths import io_path, resolved, plain, plain_text, plain_errors
@@ -144,8 +144,10 @@ def _retrying(run, engine_root):
 def _bind(uv, python, source, run):
     command = [str(uv), 'pip', 'install', '--python', str(python), '--no-deps', '--no-build-isolation',
                '--reinstall-package', 'freevideo-engine', '-e', str(source)]
+    command, folder = uv_file_arguments(command)
+    options = {'cwd': folder} if folder else {}
     try:
-        result = subprocess_output.run_external(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
+        result = subprocess_output.run_external(command, **options, stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
                                                 runner=run)
     except (OSError, subprocess.SubprocessError) as error:
         raise RuntimeError('Editable install failed for %s: %s\n%s' % (python, error, _tail(error))) from error
@@ -477,7 +479,9 @@ def _rebind(engine_root, machine, source, *, uv, run, restore, packages, out, ca
         if environment is not inherited:
             child_view = launch_view.current(environment)
             if child_view is not None and child_view.used:
-                command, environment, _ = launch_view.execution(command, environment, None, child_view)
+                command, environment, folder = launch_view.execution(command, environment, kwargs.get('cwd'), child_view)
+                if folder is not None:
+                    kwargs['cwd'] = folder
             kwargs['env'] = environment
         return runner(command, **kwargs)
 

@@ -571,7 +571,22 @@ class DeviceMemory:
             lib.nvmlShutdown()
 
 
+NOT_SUPPORTED = 3  # NVML_ERROR_NOT_SUPPORTED
+
+
+def shared_memory():
+    """(used, total) of the one memory a GB10 (DGX Spark) keeps for the card and the system together: its driver answers
+    NOT_SUPPORTED when asked for the card's own. None off Linux, where the two are kept apart."""
+    if not sys.platform.startswith('linux'):
+        return None
+    from .system import system_memory
+    memory = system_memory()
+    return max(0, memory['total_bytes'] - memory['available_bytes']), memory['total_bytes']
+
+
 class Monitor:
+    shared = False      # the readings are of the memory the card shares with the system (shared_memory)
+
     def __init__(self, path, interval=0.05, device=None, pid=None, host=None):
         self.lib, self.handle, device = nvml_device(device)
         self.device = device
@@ -590,7 +605,11 @@ class Monitor:
     def sample(self):
         m, u = Memory(), Utilization()
         rc = self.lib.nvmlDeviceGetMemoryInfo(self.handle, ctypes.byref(m))
-        if rc:
+        pool = shared_memory() if rc == NOT_SUPPORTED else None
+        if pool:
+            self.shared = True
+            m.used, m.total = pool
+        elif rc:
             raise RuntimeError(f'NVML memory read returned {rc}')
         if m.used > m.total or not m.total:
             raise RuntimeError('Driver returned unavailable NVML device memory; no zero/estimated peak will be reported.')
@@ -669,6 +688,7 @@ class Monitor:
         self.lib.nvmlShutdown()
         return {'device': self.device, 'gpu_peak_bytes': self.peak, 'gpu_peak_mib': self.peak / 2**20,
                 'gpu_baseline_bytes': self.baseline, 'gpu_last_bytes': self.last,
+                **({'gpu_memory_scope': 'The memory the card shares with the whole system.'} if self.shared else {}),
                 'max_temperature_c': self.max_temperature, 'max_power_mw': self.max_power_mw,
                 'activity': self.activity.result(), 'busy_activity': self.busy_activity.result(),
                 'busy_util_threshold_percent': 50,

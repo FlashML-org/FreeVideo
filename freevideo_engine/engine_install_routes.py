@@ -21,6 +21,7 @@ def disk_full(engine):
     """Whether the install's log ends with a disk-space error (its last lines only)."""
     try:
         text = log_tail.tail(engine_install.log_path(engine).read_text(encoding='utf-8', errors='replace'), 6000).lower()
+        text = text.replace('host is down (os error 112)', '')      # the same number on Linux: the source does not answer
     except OSError:
         return False
     return any(word in text for word in DISK_WORDS)

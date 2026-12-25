@@ -78,6 +78,7 @@ CHANGE_OPERATIONS = ('add', 'update', 'remove', 'restore', 'link', 'unlink', 'gr
 WAIT_MOST = 25
 SAY_MOST = 160
 AT_HAND, SELECTED_WHOLE = 40, 8       # cards that go along with a message written on the canvas
+FILES_AT_HAND = 8     # files that go along with a message written elsewhere: as many as one message holds
 HAND_WAIT = 8.0       # seconds a change waits for the user to let go of a card before it is refused
 
 GUIDE = [
@@ -506,6 +507,41 @@ def conflicts_of(ops, canvas, operation, value):
 UNDONE_MOST = 10        # the newest sentences looked at for ones the user took back
 
 
+def file_view(canvases, ref):
+    """What the file `ref` shows now; empty when there is nothing here to ask (no canvas on this server)."""
+    return ((canvases.resolve({ref}) or {}).get(ref) or {}) if canvases is not None else {}
+
+
+def saved_file(canvases, row):
+    """Whether what a message says of a file (`row` of file_names) names a finished video of the library: the page's word is
+    not taken for it, and it may have been deleted since."""
+    return bool(row.get('library')) and file_view(canvases, 'work:' + row['library']).get('state') == 'done'
+
+
+def files_told(canvases, views, names):
+    """Files put on a message, as the assistant is told of them: what each is, what the user calls it (`names`, its row of
+    file_names by ref), how long it plays, and which saved video it is, as continue_from takes one."""
+    return [{'ref': ref, **{key: view[key] for key in ('kind', 'title', 'length') if key in view},
+             **({'title': names[ref]['name']} if names.get(ref) else {}),
+             **({'library': names[ref]['library']} if saved_file(canvases, names.get(ref) or {}) else {})} for ref, view in views.items()]
+
+
+def conversation_files(canvases, store, session, messages):
+    """The files the user put on their messages in this conversation, the newest first, to go with the newest of
+    `messages`: a later message means them without naming them. None for one written on a canvas, whose cards show them."""
+    newest = next((row for row in reversed(messages) if row.get('type') == 'message'), None)
+    if newest is None or isinstance((newest.get('context') or {}).get('canvas'), str):
+        return []
+    views, names = {}, store.files(session)
+    for ref in names:
+        view = file_view(canvases, ref)
+        if view.get('state') != 'missing':      # one deleted since is of no use
+            views[ref] = view
+        if len(views) == FILES_AT_HAND:
+            break
+    return files_told(canvases, views, names)
+
+
 def at_hand(ops, messages, session=None):
     """The canvas the newest of `messages` was written on, as it is now, to go with it: the assistant starts without
     reading it first. The selected cards whole, the others in brief; None when it was written elsewhere."""
@@ -524,7 +560,7 @@ def at_hand(ops, messages, session=None):
     named = {card['id'] for card in whole['cards']}
     links = {link['id']: link for link in found['links'] + whole['links']}
     views = ops.canvases.resolve(set(context.get('files') or ())) or {} if context.get('files') else {}
-    files = [dict(ref=ref, **{key: view[key] for key in ('kind', 'title', 'length') if key in view}) for ref, view in views.items()]
+    files = files_told(ops.canvases, views, {row['ref']: row for row in context.get('file_names') or ()})
     try:
         recent = ops.store.turns(context['canvas'], session)[:UNDONE_MOST] if session else []
         undone = [number for number in recent if ops.store.turn(context['canvas'], '%s.%d' % (session, number))['state'] == 'undone']

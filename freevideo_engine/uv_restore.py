@@ -49,7 +49,7 @@ def restore(engine_root, system, *, cancelled=None):
         return network.download(candidates, path, sha, None, network=networking, env=env, size=size,
                                 category=category or 'download', low_speed_limit=low_speed_limit,
                                 max_seconds=max_seconds, cycles=cycles, patient=patient,
-                                skip_unresolved=skip_unresolved)
+                                skip_unresolved=skip_unresolved, replace_wrong=True)
 
     bootstrap.prepare_uv(system, root, versions['uv'], networking, env, fetch)
     if not tool.is_file():

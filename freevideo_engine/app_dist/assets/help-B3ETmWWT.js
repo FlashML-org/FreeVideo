@@ -1,1 +1,0 @@
-export{Nc as queuedFallbackText}from"./creation-GrXIC-oI.js";

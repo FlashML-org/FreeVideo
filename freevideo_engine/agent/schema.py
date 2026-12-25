@@ -44,7 +44,7 @@ def _inputs():
     """What request schemas are built from besides their arguments and fixed module text: the levels of this
     platform and the limits a test may patch on this module. Part of every cache key, so a changed input builds anew."""
     return (repr(sorted(QUALITY.items())), FAST, STEP_CACHES, UPSCALE_FACTORS, UPSCALE_SIZES, MAX_BATCH,
-            MAX_SECONDS, MAX_PARTS, SHORTEST_BLOCK)
+            MAX_SECONDS, MAX_PARTS, SHORTEST_BLOCK, MAX_UPLOAD_BYTES, MAX_JSON_UPLOAD_BYTES)
 
 
 def cached(build):
@@ -78,15 +78,18 @@ def obj(properties=None, required=(), **kw):
                 **({'required': list(required)} if required else {}), **kw)
 
 
+NOT_BLANK = r'^(?=[\s\S]*\S)[^\x00]*$'
+
+
 def string(limit=1024, **kw):
     """limit None: words that go into a prompt, which has no length of its own."""
     return dict(type='string', minLength=1, **({} if limit is None else {'maxLength': limit}),
-                **({'pattern': r'^(?=[\s\S]*\S)[^\x00]*$'} if 'pattern' not in kw else {}), **kw)
+                **({'pattern': NOT_BLANK} if 'pattern' not in kw else {}), **kw)
 
 
 def written(**kw):
     """Words the user writes, such as a name or a description: of any length, not blank."""
-    return dict(type='string', minLength=1, pattern=r'^(?=[\s\S]*\S)[^\x00]*$', **kw)
+    return dict(type='string', minLength=1, pattern=NOT_BLANK, **kw)
 
 
 def number(low, high=None, *, integer=False, **kw):
@@ -133,17 +136,19 @@ CHAT_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
 CHAT_ATTACHMENT_NAME = string(69, pattern=r'^[0-9a-f]{64}\.(png|jpg|jpeg|webp)$')
 CANVAS_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
 # What a message from the canvas page is about: the canvas, the cards selected when it was sent, the proposal the
-# user asked to change. The assistant reads those cards with the canvas tools.
+# user asked to change. The assistant reads those cards with the canvas tools. A message written elsewhere may hold only
+# the files and texts put on it.
 # Files put on the message: already uploaded the way the canvas uploads a dropped file, so named as a card names them.
 CHAT_FILE = string(262, pattern=r'^input:[A-Za-z0-9_][A-Za-z0-9._ /-]*$')
 CHAT_DOCUMENT = obj(dict(name=string(255), text=string(200000)), ('name', 'text'))
 CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID, files=array(CHAT_FILE, 0, 8),
-                        documents=array(CHAT_DOCUMENT, 0, 4), project=PROJECT, clips=array(CLIP, 0, 256), playhead=EDITOR_FRAME,
+                        file_names=array(obj(dict(ref=CHAT_FILE, name=string(255), library=SAVED), ('ref', 'name')), 0, 16), documents=array(CHAT_DOCUMENT, 0, 4), project=PROJECT, clips=array(CLIP, 0, 256), playhead=EDITOR_FRAME,
                         range=obj(dict(start=EDITOR_FRAME, end=EDITOR_FRAME), ('start', 'end'))),
-                   anyOf=[{'required': ['canvas']}, {'required': ['project']}],
-                   description='Where the user wrote it. From the canvas: the canvas, the cards selected for this message, and the '
-                               'proposal they asked to change. Read those cards with the canvas tools. files: pictures, '
-                               'videos and sounds they put on it (a media card takes one as its ref); documents: texts. '
+                   anyOf=[{'required': [name]} for name in ('canvas', 'project', 'files', 'documents')],
+                   description='Where the user wrote it and what they put on it. From the canvas: the canvas, the cards '
+                               'selected for this message, and the proposal they asked to change. Read those cards with the '
+                               'canvas tools. files: pictures, videos and sounds they put on it (a media card takes one as '
+                               'its ref), file_names: what the user calls them, library: the saved video it is a copy of; documents: texts; either may come without a canvas or a project. '
                                'From the editor: the project, the clips selected, the playhead and the range marked, in frames.')
 CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
                            width=number(1, integer=True), height=number(1, integer=True)),
@@ -861,6 +866,14 @@ def contracts(*, local=False):
     return routes
 
 
+_kept_contracts = cached(contracts)
+
+
+def contract(method, suffix, *, local=False):
+    """One route's contract, a copy of its own. Reading one route after another no longer builds all of them each time."""
+    return deepcopy(_kept_contracts.shared(local=local)[method, suffix])
+
+
 DRAMA_OPERATIONS = {
     'plan': ('POST', '/drama/plan', 'For a film of several shots with takes to choose from (one video is one generate job): first preview a screenplay and its take counts without saving or submitting'),
     'start': ('POST', '/drama', 'After planning, start a durable film; its outline is shown to the user in the chat; review sheets and choose each shot'),
@@ -879,12 +892,17 @@ DRAMA_OPERATIONS = {
 
 # The fields are checked when planning; the shape is told here so an agent does not guess it.
 SCREENPLAY = {'type': 'object', 'description': (
-    'characters: {key: {card: cast card ID or name, look, voice, language}}; '
+    'characters: {key: {card: a cast card\'s ID, name, look, voice, language: Chinese, English, ...}}; '
     'shots: [{id, seconds, action or prompt, camera, framing, sound, music (only if the user asks for music in this shot), takes, seed, '
     'cast: [character keys], lines: [{who: character key, line, how}], '
+    'references: pictures, or one recorded line heard as it is, {file, use: "original", range: {start_sample, end_sample}}, which sets the seconds of the shot (not with continue); '
     'continue: true to carry on from the previous shot, scene: a key of blocking, blocking: this shot\'s own, continuity: this shot\'s own row}]; '
-    'outline: {beats: [{what happens, why}]}, shown to the user before shooting; blocking: {scene: who sits or stands where, faces whom, where the camera is}; '
-    'continuity: {character key or "set": clothes, props, place}; also title, style, aspect, quality; a whole-film score is imported onto a sound track, not written here.')}
+    'outline: {beats: [{what: what happens, why: its cause}]}, shown to the user before shooting; blocking: {scene: a sentence, who sits or stands where, faces whom, where the camera is}; '
+    'continuity: {character key or "set": a sentence of clothes, props, place}; also title, style, aspect, quality; a whole-film score is imported onto a sound track, not written here.')}
+
+
+# What the start tool says of it in place of all that (mcp_tool_schema).
+PLANNED = 'The screenplay as planned: the fields freevideo_drama_plan describes.'
 
 
 PIECES = dict(type='array', minItems=1, maxItems=24, description=(
@@ -1997,7 +2015,8 @@ def pattern_length(pattern):
 
 
 def drop_implied_lengths(node):
-    """Leave out minLength/maxLength where the anchored pattern beside it already allows no other length."""
+    """Leave out minLength/maxLength where the anchored pattern beside it already allows no other length, and the
+    pattern that only says "not blank" where minLength already asks for something to be written."""
     node = dict(node)
     for keyword, index, child in list(schema_children(node)):
         _replace(node, keyword, index, drop_implied_lengths(child))
@@ -2007,6 +2026,8 @@ def drop_implied_lengths(node):
             node.pop('minLength', None)
         if width and width[1] <= node.get('maxLength', math.inf):
             node.pop('maxLength', None)
+    if node.get('pattern') == NOT_BLANK and node.get('minLength', 0) >= 1:
+        node.pop('pattern')
     return node
 
 
@@ -2037,13 +2058,16 @@ def shape_label(path):
 def mcp_tool_schema(name):
     """The schema an MCP client shows its model. Each client sends every tool schema
     with every request, so a repeated shape is written out once and later named; the
-    edit recipe is spelled out on the edit tool only, and a length its pattern already
+    edit recipe is spelled out on the edit tool only, the screenplay on the planning tool
+    only (a film is planned before it is started), and a length its pattern already
     fixes is not repeated. Calls still validate against tool_schema(name) here and on
     the server."""
     value = drop_implied_lengths(tool_schema(name))
     if name == 'freevideo_session_events':
         # A model shown a wait here listens with it: woken every 25 seconds, and without what the inbox brings. Still taken.
         value = dict(value, properties={k: v for k, v in value['properties'].items() if k != 'wait'})
+    if name == 'freevideo_drama_start':
+        value = dict(value, properties=dict(value['properties'], screenplay=dict(type='object', description=PLANNED)))
     if name != RECIPE_TOOL:
         def brief(node):
             if node.get('x-editor-recipe'):
@@ -2119,8 +2143,8 @@ def _tool_schema(name):
         return value
     if name in TOOL_ENDPOINTS:
         method, suffix = TOOL_ENDPOINTS[name]
-        contract = contracts(local=True)[method, suffix]
-        value = deepcopy(contract['query'] if method == 'GET' else contract['body'])
+        definition = contract(method, suffix, local=True)
+        value = definition['query'] if method == 'GET' else definition['body']
         if name == 'freevideo_submit_batch':
             return batch_schema(local=True)
         if name == 'freevideo_add_media':
@@ -2128,7 +2152,7 @@ def _tool_schema(name):
         if name == 'freevideo_import_media':
             return obj(dict(path=string(4096), ref=REF), ('path',))
         if '{id}' in suffix:
-            value['properties']['id'] = contract.get('path', {}).get('properties', {}).get('id', JOB)
+            value['properties']['id'] = definition.get('path', {}).get('properties', {}).get('id', JOB)
             value['required'] = list(value.get('required', [])) + ['id']
         if '{shot}' in suffix:
             value['properties']['shot'] = SLUG
@@ -2144,7 +2168,7 @@ def _tool_schema(name):
     if name == 'freevideo_look':
         return obj(dict(source={'anyOf': [string(4096), media(local=True)]},
             mode=enum(('frame', 'sheet', 'image'), default='sheet'), at=dict(FRAME, default='last'),
-            count=contracts()['POST', '/media/contact-sheet']['body']['properties']['count']), ('source',))
+            count=contract('POST', '/media/contact-sheet')['body']['properties']['count']), ('source',))
     raise KeyError(name)
 
 

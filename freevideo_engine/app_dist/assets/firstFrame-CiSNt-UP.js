@@ -1,0 +1,1 @@
+export{d as videoFromPicture}from"./creation-Dq1_o-xL.js";

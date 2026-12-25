@@ -73,13 +73,16 @@ def models_now(home, names):
     return rows
 
 
-def loras_now(names, folders):
-    found = []
+def loras_now(names, folders, known=None):
+    """`known`: the hashes already computed for this project, by path; a file is read once for all of its shots."""
+    found, known = [], {} if known is None else known
     for name in names:
         for folder in folders if relative_name(name) else ():
             path = Path(folder) / name
             if path.is_file():
-                found.append(dict(name=name, sha256=pf.file_sha256(path)))
+                if path not in known:
+                    known[path] = pf.file_sha256(path)
+                found.append(dict(name=name, sha256=known[path]))
                 break
     return found
 
@@ -90,13 +93,15 @@ def summary(path, home, *, lora_folders=()):
     from . import __version__
     loaded = pf.read(path)
     project, machine = loaded['project'], machine_now(home)
-    shots = []
+    shots, checks, hashes = [], {}, {}
     for row in project['shots']:
         recipe = loaded['recipes'][row['id']]
-        check = pf.verify(recipe,
+        if row['recipe'] not in checks:       # shots may name one recipe
+            checks[row['recipe']] = pf.verify(recipe,
                           models_now=models_now(home, [m.get('name') for m in recipe.get('models') or []]),
-                          loras_now=loras_now([l.get('name') for l in recipe.get('loras') or []], lora_folders),
+                          loras_now=loras_now([l.get('name') for l in recipe.get('loras') or []], lora_folders, hashes),
                           engine_now=dict(version=__version__), machine_now=machine or {})
+        check = checks[row['recipe']]
         shots.append(dict(id=row['id'], label=row.get('label'), video=row.get('video'),
                           seconds=(recipe.get('resolved') or {}).get('seconds'), **check))
     return dict(name=project.get('name'), contains_prompts=bool(project.get('contains_prompts')),

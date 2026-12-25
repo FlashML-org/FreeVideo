@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextvars
 from copy import deepcopy
+import functools
 import hashlib
 import json
 import math
@@ -1293,8 +1294,9 @@ def held_texts(path):
     path = Path(path)
     if not path.exists():
         return []
+    from .compatibility import _read_uri
     try:
-        db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
+        db = sqlite3.connect(_read_uri(path), uri=True, timeout=10)
         try:
             return [row[0] for row in db.execute('SELECT document FROM canvases UNION ALL SELECT document FROM snapshots '
                                                  'UNION ALL SELECT operations FROM operations UNION ALL SELECT inverse FROM operations '
@@ -1334,25 +1336,44 @@ def write_over_earlier(path):
 class CanvasStore:
     """All canvases of one installation in one SQLite file. Safe to share between threads of one process."""
 
-    def __init__(self, path, *, clock=time.time, held_dir=None, measure=None):
+    def __init__(self, path, *, clock=time.time, held_dir=None, measure=None, later=False):
         self.path, self.clock = Path(path), clock
         self.measure = measure                           # the size of an uploaded file as it is shown (_follow_first)
         # Where each canvas lists the private files it names, as a plain record the cleanup of any version reads
         # (output/FreeVideo/.canvas): after going back to a version that cannot read this file, those files stay.
         self.held_dir = Path(held_dir) if held_dir is not None else None
         self.held = {}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         # The parsed document of each canvas this process last wrote, with its revision. Changes apply to it in place
         # and a failed change drops it, so a change costs one serialisation rather than a parse as well.
         self.parsed = {}
-        self.db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None, check_same_thread=False)
-        self.db.execute('PRAGMA journal_mode=WAL')
-        self.db.execute('PRAGMA synchronous=FULL')
-        self.db.execute('PRAGMA busy_timeout=10000')
-        self.db.execute('PRAGMA secure_delete=ON')      # each change gives up the page of the words before it: written over
         self.forgetting = None
-        self.db.executescript('''
+        if not later:
+            self.db
+
+    @functools.cached_property
+    def db(self):
+        """The database, opened at the first use: a disk that is full at the start may have room later (`later`)."""
+        with self.lock:
+            if 'db' in self.__dict__:       # opened by another thread meanwhile
+                return self.__dict__['db']
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None, check_same_thread=False)
+            try:
+                self._prepare(db)
+            except BaseException:
+                db.close()
+                raise
+            self.__dict__['db'] = db
+            return db
+
+    @staticmethod
+    def _prepare(db):
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('PRAGMA synchronous=FULL')
+        db.execute('PRAGMA busy_timeout=10000')
+        db.execute('PRAGMA secure_delete=ON')      # each change gives up the page of the words before it: written over
+        db.executescript('''
             CREATE TABLE IF NOT EXISTS canvases (
                 id TEXT PRIMARY KEY, project TEXT, episode TEXT, title TEXT, revision INTEGER NOT NULL,
                 document TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, snapshot_at REAL NOT NULL,
@@ -1389,7 +1410,8 @@ class CanvasStore:
         if self.forgetting is not None:
             self.forgetting.join(30)
         with self.lock:
-            self.db.close()
+            if 'db' in self.__dict__:
+                self.db.close()
 
     def _record(self, write, named):
         """Make `write` durable and claim the files `named` names as one step, so a private-file cleanup that read the

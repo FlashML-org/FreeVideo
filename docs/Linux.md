@@ -2,13 +2,13 @@
 
 English · [中文](Linux.zh-CN.md)
 
-FreeVideo runs on x86_64 Linux with an NVIDIA GPU and driver 580 or newer. On a desktop, the AppImage works like the Windows launcher. From a terminal or on a server, `./setup.sh` installs everything in one go, and the `freevideo` command opens it afterwards.
+FreeVideo runs on x86_64 Linux with an NVIDIA GPU and driver 580 or newer; AMD and Intel graphics cards cannot be used yet. On a desktop, the AppImage works like the Windows launcher. From a terminal or on a server, `./setup.sh` installs everything in one go, and the `freevideo` command opens it afterwards.
 
 ## Desktop: the AppImage
 
 1. [Download FreeVideo-Linux-x86_64.AppImage](https://github.com/FlashML-org/FreeVideo/releases/latest/download/FreeVideo-Linux-x86_64.AppImage).
 2. Make it executable, either in the file's properties (**Allow executing file as program**) or with `chmod +x FreeVideo-Linux-x86_64.AppImage`, then open it.
-3. Choose a folder for the installation (to reuse models downloaded before, choose **Reuse models**), and click **Get started**. FreeVideo opens in the browser; models are downloaded when they are first needed.
+3. Keep **Automatic install**, choose a folder for the installation, and click **Install**. FreeVideo opens in the browser; models are downloaded when they are first needed. To use models downloaded before, choose **Models → Use existing models** in the launcher after the installation and add their folder.
 
 FreeVideo then appears in the application menu and on the desktop, and later versions update the launcher by themselves, as on Windows. The AppImage needs a distribution from 2022 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 9 or later); on older systems, use the terminal installation below. If the computer lacks Git or a C++ compiler, FreeVideo downloads its own copies during the installation, without administrator rights.
 
@@ -28,7 +28,7 @@ Afterwards, type `freevideo` in any terminal to open FreeVideo again. FreeVideo 
 | `freevideo` | Open FreeVideo; starts its service first if it is not running |
 | `freevideo status` | Show whether it runs, and its address |
 | `freevideo stop` | Stop the FreeVideo service; while a video is generating, only with `--force` |
-| `freevideo restart` | Restart the FreeVideo service |
+| `freevideo restart` | Restart the FreeVideo service; a video being generated is stopped |
 
 After `git pull`, `freevideo` restarts the service with the update; while a video is generating it leaves it running and asks you to restart later. The service uses port 8188, or the next free one if another program has it; `freevideo open --port 8190` chooses another.
 

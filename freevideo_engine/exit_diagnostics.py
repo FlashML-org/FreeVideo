@@ -197,12 +197,15 @@ STDERR_KINDS = tuple((name, re.compile(pattern, re.I)) for name, pattern in (
     ('allocator_out_of_memory', r'cuda out of memory|outofmemoryerror'),
     ('cuda_launch_timeout', r'launch timed out|launch timeout|cudaerrorlaunchtimeout'),
     ('cuda_illegal_address', r'illegal memory access|cudaerrorillegaladdress'),
+    ('cuda_kernel_fault', r'misaligned address'),
     ('cuda_launch_failure', r'unspecified launch failure|device-side assert'),
+    ('cuda_illegal_instruction', r'cuda error: (?:(?:an )?illegal instruction|hardware stack error|invalid program counter)'
+                                 r'|cudaerror(?:illegalinstruction|hardwarestackerror|invalidpc)'),
     ('cuda_device_lost', r'device is lost|device lost|gpu is lost|device has been removed'),
     ('cuda_unknown_error', r'cuda error: unknown error|cudaerrorunknown'),
     ('pinned_memory', r'cudahostalloc|cudahostregister|pinned memory|pin_memory'),
-    ('memory_error', r'\bMemoryError\b'),
-    ('commit_limit', r'paging file is too small|not enough memory resources|os error 1455')))
+    ('memory_error', r"\bMemoryError\b|DefaultCPUAllocator: (?:not enough|can't allocate) memory"),
+    ('commit_limit', r'paging file is too small|页面文件太小|not enough memory resources|(?:os error|winerror) 1455')))
 _STDERR_WORDS = frozenset(name for name, _ in STDERR_KINDS)
 
 

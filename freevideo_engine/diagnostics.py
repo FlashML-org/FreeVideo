@@ -840,6 +840,10 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         # What replacing the pinned packages of an existing installation said (package_updates.LOG).
         if installed and (root / 'launcher' / 'package-update.log').is_file():
             add_path('launcher/package-update.log', root / 'launcher' / 'package-update.log')
+        # What trying again for the SageAttention that setup left out came to (sage_repair).
+        for name in ('launcher/sage-repair.json', 'launcher/sage-repair.log'):
+            if installed and (root / name).is_file():
+                add_path(name, root / name)
         if installed:
             add('source/web-files.json', json.dumps(web_files(root, machine)).encode())
         add_path('source/dependencies.json', io_path(__file__).with_name('dependencies.json'))

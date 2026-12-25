@@ -20,10 +20,12 @@ const progressFields = ['phase', 'stage', 'timing_phase', 'label', 'done', 'tota
 const ROUTE_NOTES = {
     slept_goes_on: ['The computer went to sleep. Continuing', '电脑休眠过，正在接着生成'],
     slept_again: ['The computer went to sleep. Generating again', '电脑休眠过，正在重新生成'],
+    numbers_again: ['The result was not usable. Generating again automatically.', '结果有误，正在自动重新生成。'],
     no_request: ['This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'],
     size_step: ['This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'],
     clip_short: ['This video cannot use the detailed upscale, so it uses the quick one: it is too short.', '这段视频不能用精细放大，已改用快速放大：它的时长太短。'],
     sound_short: ['This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'],
+    mac: ['"Upscale with added detail" is not available on Mac yet, so "Quick upscale" was used.', 'Mac 上暂不支持“放大并补出细节”，已改用“快速放大”。'],
     // The Fast level did not finish and the video is made with Light (fast_fallback.py).
     light_instead: ['Fast did not finish. Generating again with Light', '极速档未完成，正在用轻量档重新生成'],
     light_used: ['Fast did not finish, so Light was used.', '极速档未完成，已改用轻量档。'],
@@ -41,6 +43,8 @@ const ROUTE_NOTES = {
     set_off_row: ['The chosen acceleration did not work for the last two videos. Generating this one without it', '前两条使用所选的加速都没有成功，这条关闭加速后生成'],
     set_off_row_used: ['The chosen acceleration did not work for the last two videos, so this one was made without it.', '前两条使用所选的加速都没有成功，这条已在关闭加速后完成。'],
 };
+// Said in place of the retry's line while the video is made on, not once it is done.
+const WHILE_MADE = /^(?:slept_|numbers_)/;
 // The approved substage sentences. Unknown engine labels never reach the UI.
 const SUBACTIVITY = {
     start: ['Starting generation', '正在启动生成'],
@@ -191,6 +195,7 @@ const DOWNLOADS = {
     dependencies: ['Downloading files for generation', '正在下载生成所需文件'],
     sources_download: ['Downloading model files', '下载模型文件'],
     reference_download: ['Downloading model files', '下载模型文件'],
+    model_check: ['Checking the model files…', '正在检查模型文件…'],
 };
 // Stages whose engine counts are real completed work inside one long step.
 const COUNTED_STAGES = new Set(['video', 'media', 'weight_pin', 'weight_read',
@@ -1054,7 +1059,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         } else { decodeMinutes = null; decodeMinutesAt = -Infinity; }
         const decodeEta = decodeMinutes === null ? '' : t('About {decodeMinutes} min left', '还需约 {decodeMinutes} 分钟', { decodeMinutes });
         const progressText = [paused ? pauseText : '', decodeEta].filter(Boolean).join(t(' · ', '，'));
-        const slept = routeNote.startsWith('slept_');
+        const slept = WHILE_MADE.test(routeNote);
         const level = ended ? (routeNote && !slept && overall.status === 'complete' ? 'route' : '') : recovery && !slept ? 'retry' : paused ? 'pause'
             : lowMemory ? 'memory' : memoryTight ? 'unified-memory' : automatic ? 'automatic'
                 : compatibility && compatibility.level > 0 ? 'compatibility' : trims.size ? 'notice'
@@ -1270,7 +1275,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         if (!heartbeat && message.phase === 'sampling' && valid(message.done))
             completedSteps = Math.max(completedSteps, message.done);
         if (message.low_memory && typeof message.low_memory === 'object') lowMemory = true;
-        if (!heartbeat && message.phase === 'recovery' && routeNote.startsWith('slept_')) routeNote = '';
+        if (!heartbeat && message.phase === 'recovery' && WHILE_MADE.test(routeNote)) routeNote = '';
         if (Object.hasOwn(ROUTE_NOTES, message.route_note)) routeNote = message.route_note;
         if (message.compatibility && typeof message.compatibility === 'object') compatibility = message.compatibility;
         if (message.chain && typeof message.chain === 'object') {

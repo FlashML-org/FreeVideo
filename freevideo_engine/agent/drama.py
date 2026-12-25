@@ -21,6 +21,7 @@ import re
 import time
 
 from . import spec as specs
+from .. import music_request
 from ..chain_plan import CONTINUE_SECONDS, BLOCK_SECONDS, MAX_SECONDS
 from ..reference_words import told as described  # told() below is a whole shot in words
 
@@ -68,6 +69,17 @@ FACE_ORDER = ('face', 'front', 'three_quarter')  # the one picture standing for 
 MAX_VOICES = 3      # voice clips per shot, the model limit
 MAX_REFERENCES = 32
 MAX_BEATS = 24      # beats of a screenplay outline
+
+
+def as_is(ref):
+    """Whether a reference is a recording heard in the shot as it is (or is written as one, right or wrong)."""
+    return isinstance(ref, dict) and (ref.get('use') == 'original' or 'range' in ref)
+
+
+def recording(shot):
+    """(index, reference) of the recording this shot uses as it is, which sets its length; None without one."""
+    refs = shot.get('references')
+    return next(((j, ref) for j, ref in enumerate(refs if isinstance(refs, list) else []) if as_is(ref)), None)
 
 
 def check(play, single_seconds=BLOCK_SECONDS):
@@ -203,7 +215,10 @@ def check(play, single_seconds=BLOCK_SECONDS):
                 and not specs.QUALITY[play['quality']][0] and all(p['path'] != '/quality' for p in problems)):
             problem('/quality', '"light" or "medium" (two-pass) when a shot continues another or is longer than 15 s')
         over = (isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > single_seconds)
-        if over and (shot.get('first') is not None or shot.get('references') and not shot.get('continue')):
+        if over and not shot.get('continue') and recording(shot):
+            problem(path + '/seconds', 'at most %d on this machine when a recording is used as it is; choose a shorter '
+                    'range of it, or give the rest to further shots' % single_seconds)
+        elif over and (shot.get('first') is not None or shot.get('references') and not shot.get('continue')):
             problem(path + '/seconds', 'at most %d with a first frame or references on this machine' % single_seconds)
         elif over and not shot.get('continue') and _carded(play, shot):
             # Cast cards travel as references, which one generation (at most single_seconds) carries.
@@ -216,10 +231,19 @@ def check(play, single_seconds=BLOCK_SECONDS):
             if not isinstance(refs, list) or len(refs) > 32:
                 problem(path + '/references', 'must be a list of at most 32 items')
             if isinstance(refs, list):
+                if sum(map(as_is, refs)) > 1:
+                    problem(path + '/references', 'must use at most one recording as it is')
                 for j, ref in enumerate(refs):
-                    validate(specs.media_item, ref, path + '/references/%d' % j, image=bool(shot.get('continue')))
+                    here = path + '/references/%d' % j
+                    if as_is(ref):
+                        validate(specs.media_item, ref, here, early=True)
+                        if shot.get('continue'):
+                            problem(here, 'must be a picture when the shot continues; a recording used as it is needs a '
+                                    'shot of its own (no continue)')
+                        continue
+                    validate(specs.media_item, ref, here, image=bool(shot.get('continue')))
                     if shot.get('continue') and not specs.still_picture(ref):
-                        problem(path + '/references/%d' % j, 'must be a picture when the shot continues')
+                        problem(here, 'must be a picture when the shot continues')
         if 'cast' in shot:
             if not isinstance(shot['cast'], list):
                 problem(path + '/cast', 'must be a list of character names')
@@ -368,8 +392,8 @@ def cuts_reworded(shot, text):
         at = _seconds(when) if number and when else None
         if at is not None and when != _stamp(cut.get('at') or 0):
             cut['at'] = at
-        if framing and said.startswith(framing):
-            said = said[len(framing):].lstrip('. ')
+        if framing and re.match(re.escape(framing) + r'\s*(?:[.。]|$)', said):     # else it was reworded too: "Wide shots of ..."
+            said = said[len(framing):].lstrip('.。 ')
         else:
             cut.pop('framing', None)
         if not said and not cut.get('framing'):
@@ -525,10 +549,13 @@ def prompt(play, shot):
         # Quoted words are text the shot shows (a sign, a menu); then only captions are ruled out.
         scene = ' '.join(shot.get(k) or '' for k in ('framing', 'action', 'camera')) + ' ' + (play.get('style') or '')
         scene += ' ' + ' '.join(c.get(k) or '' for c in (cuts or []) for k in ('framing', 'action', 'camera'))
-        body += ' ' + ('No subtitles or captions.' if SHOWN_TEXT.search(scene) else 'No subtitles, no on-screen text.')
+        body += ' ' + music_request.captions_ruled_out(bool(SHOWN_TEXT.search(scene)))
         if PAPER.search(scene) and not SHOWN_TEXT.search(scene):
             # A model writes the spoken line on any note it is asked to show close; a blank or unreadable face avoids it.
             body += ' Any note, paper or sign in frame has a blank face with only faint folds, seen from the side or out of focus.'
+    elif music_request.NO_CAPTIONS_RULE and heard:
+        # Asked for: said in the prompt, so that the rule every prompt goes through does not rule them out.
+        body += ' The spoken lines are shown as subtitles.'
     sound = shot.get('sound') or 'Natural ambience of the scene.'
     # Only a shot's own music is written; a score for the whole film is imported and laid on the sound track.
     music = shot.get('music') or 'N/A'
@@ -599,7 +626,8 @@ def cast_references(play, shot, cards, *, continues=False):
     'partial' (not everyone fit) or 'cards'. 'omitted' lists people left out
     entirely; 'voice_omitted' lists people whose pictures are carried but whose
     voice did not fit. A shot that continues the previous one carries the same
-    pictures as any shot and no voice clip (its voices carry on from the previous shot)."""
+    pictures as any shot and no voice clip (its voices carry on from the previous shot). Neither does a shot that uses
+    a recording as it is: the voice heard is the recording's."""
     characters = play.get('characters', {})
     keys = [k for k in cast(play, shot) if isinstance(characters[k].get('card'), str)]
     result = dict(cast_reference=None, people=[], omitted=[], voice_omitted=[], missing=[], references=[],
@@ -628,11 +656,13 @@ def cast_references(play, shot, cards, *, continues=False):
         result['cast_reference'] = 'missing' if result['missing'] else 'own'
         return result
     offset = len(own or [])  # the shot's own pictures come first; the cards follow them
+    recorded = recording(shot) is not None
+    silent = continues or recorded
     spoken = {}
     for line in (line for part in _parts(shot) for line in part.get('lines', [])):
         spoken[line['who']] = spoken.get(line['who'], 0) + 1
     # People with more lines come first when not everyone fits; ties keep the order of appearance.
-    chosen, pictures, voices = [], 0, 0
+    chosen, pictures, voices = [], 0, 0  # tags count per kind: the recording is no <Picture N>
     for key in sorted(keys, key=lambda k: -spoken.get(k, 0)):
         identity = characters[key]['card']
         card = cards.get(identity)
@@ -640,19 +670,19 @@ def cast_references(play, shot, cards, *, continues=False):
             result['missing'].append(key)
             continue
         images = person_pictures(card)
-        if continues and not images:
-            result['omitted'].append(key)  # nothing to show, and a continuing shot takes no voice
+        if silent and not images:
+            result['omitted'].append(key)  # nothing to show, and this shot takes no voice
             continue
-        voice = not continues and card.get('voice') is not None and voices < MAX_VOICES
+        voice = not silent and card.get('voice') is not None and voices < MAX_VOICES
         if offset + pictures + len(images) + voices + voice > MAX_REFERENCES:
             result['omitted'].append(key)
             continue
-        if card.get('voice') is not None and not voice and not continues:
+        if card.get('voice') is not None and not voice and not silent:
             result['voice_omitted'].append(key)  # shown, without the voice that did not fit
         pictures, voices = pictures + len(images), voices + voice
         chosen.append((key, card, images, voice))
     chosen.sort(key=lambda row: keys.index(row[0]))
-    subjects, clips, picture = [], [], offset
+    subjects, clips, picture = [], [], offset - recorded
     for key, card, images, voice in chosen:
         result['cards'][card['id']] = card['revision']
         result['references'].extend(dict(item) for item in images)

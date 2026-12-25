@@ -7,6 +7,7 @@ pass: the learned latent upscale and three light refinement steps follow
 """
 import hashlib
 import json
+import sys
 from fractions import Fraction
 from pathlib import Path
 
@@ -15,6 +16,7 @@ FACTOR = 1.5
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
 from .frame_upscale import NotUpscalable, packet_times, rate_of, work_request as frame_work_request
+from .moved_works import same_work
 from .request_paths import on_network
 
 
@@ -53,7 +55,7 @@ def work_request(output_directory, relative):
         state = {}
     geometry = state.get('geometry') if isinstance(state, dict) else None
     if (not isinstance(state, dict) or not isinstance(geometry, dict) or type(state.get('seed')) is not int
-            or Path(state.get('output') or '').resolve() != video):
+            or not same_work(state.get('output'), video)):
         raise NotUpscalable('no_request')
     if state.get('status') != 'complete':
         raise NotUpscalable('unfinished')
@@ -143,7 +145,8 @@ FRAME_ROUTE = dict(
     no_request=('This video cannot use the detailed upscale, so it uses the quick one: it has no saved prompt and seed.', '这段视频不能用精细放大，已改用快速放大：它没有保存提示词和种子。'),
     size_step=('This video cannot use the detailed upscale, so it uses the quick one: its width or height is not a multiple of 64.', '这段视频不能用精细放大，已改用快速放大：它的宽或高不是 64 的倍数。'),
     clip_short=('This video cannot use the detailed upscale, so it uses the quick one: it is too short.', '这段视频不能用精细放大，已改用快速放大：它的时长太短。'),
-    sound_short=('This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'))
+    sound_short=('This video cannot use the detailed upscale, so it uses the quick one: its sound ends before its pictures.', '这段视频不能用精细放大，已改用快速放大：它的声音比画面先结束。'),
+    mac=('"Upscale with added detail" is not available on Mac yet, so "Quick upscale" was used.', 'Mac 上暂不支持“放大并补出细节”，已改用“快速放大”。'))
 
 
 def frame_route_instead(output_directory, relative):
@@ -153,6 +156,8 @@ def frame_route_instead(output_directory, relative):
     try:
         video, _ = work_request(output_directory, relative)
         info = source(video)
+        if sys.platform == 'darwin':
+            return _quick(output_directory, relative, 'mac')
         if info['frames'] < SHORTEST_FRAMES:
             # Asked of the pictures: their sound is short for the same reason, or padded past the limit by its encoder.
             code = 'clip_short'
@@ -166,6 +171,11 @@ def frame_route_instead(output_directory, relative):
     except ValueError as error:
         # The sound is under the shortest clip (original_audio's own limit): the same case, found a step earlier.
         code = 'sound_short' if getattr(error, 'code', None) == 'audio_original_short' else None
+    return _quick(output_directory, relative, code)
+
+
+def _quick(output_directory, relative, code):
+    """`code` where the quick size can be made of this video, else None."""
     if code is None:
         return None
     try:

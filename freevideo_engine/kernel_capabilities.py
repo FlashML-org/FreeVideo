@@ -216,6 +216,12 @@ def matching_receipt(hardware, discovered=None):
 SAGE2_CAPABILITIES = frozenset({(8, 0), (8, 6), (8, 9), (9, 0), (12, 0), (12, 1)})
 
 
+def added_unchecked(receipt, backend='sage2'):
+    """Whether the saved checks are from before this backend's package was there: they say nothing about it."""
+    listed = receipt.get('installed_attention_packages') if isinstance(receipt, dict) else None
+    return isinstance(listed, list) and bool(listed) and backend not in listed
+
+
 def withheld_without_receipt(hardware, discovered, receipt=None, expected=None):
     """Installed backends known not to run here although this GPU has no matching checks.
 
@@ -268,6 +274,14 @@ def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence
     discovered = set(installed_backends() if discovered is None else discovered)
     saved = _saved_receipt()
     expected = _expected_identity(hardware) if saved is not None else None
+    added = {}
+    if not probe_missing and hardware.system == 'Windows' and 'sage2' in discovered and added_unchecked(saved):
+        # Put in beside the running installation (sage_repair): until its own check is there the videos stay with what
+        # they used, and what the saved checks say of the other kernels still counts.
+        added['sage2'] = 'installed after the last kernel checks and not checked yet'
+        discovered.discard('sage2')
+        before = ((saved.get('identity') or {}).get('packages') or {}).get('sageattention')
+        expected['packages'] = dict(expected['packages'], sageattention=before)
     receipt = None if saved is None else _matching(saved, expected, discovered)
     if receipt is not None and probe_missing and needs_recheck(receipt):
         # They failed while the installation ran from another folder, and compilers take some
@@ -277,9 +291,11 @@ def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence
     if receipt is None:
         if not probe_missing:
             withheld = withheld_without_receipt(hardware, discovered, saved, expected)
+            offered = discovered - set(withheld)
+            withheld.update(added)
             if evidence is not None:
                 evidence.update(kernel_receipt='unmatched' if saved is not None else 'missing', withheld=withheld)
-            return discovered - set(withheld)
+            return offered
         from .doctor import doctor
         receipt = doctor(probe=True, hardware=hardware, backends=discovered, lease=lease)
     checked = readiness([dict(row, status='complete') if stands(row, receipt) else row for row in receipt['kernel_probes']])
@@ -287,7 +303,7 @@ def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence
         raise RuntimeError('GPU kernel checks did not find a working linear and attention path. '
                            'Run freevideo doctor --probe; details: ' + str(receipt_path()))
     if evidence is not None:
-        evidence.update(kernel_receipt='matching', withheld={})
+        evidence.update(kernel_receipt='matching', withheld=added)
     return discovered.intersection(checked['usable_attention_backends'])
 
 

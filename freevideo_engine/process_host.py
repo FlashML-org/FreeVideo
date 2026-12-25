@@ -32,5 +32,19 @@ def main():
     return child.wait()
 
 
+def leave(code):
+    """End with the worker's own exit code. SystemExit takes a signed 32-bit number: a status Windows ended the worker
+    with (0xC0000005, 0xC000012D) would leave here as -1, which reads as a stop from outside."""
+    if code <= 0x7FFFFFFF:
+        raise SystemExit(code)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    from .win32 import kernel32
+    kernel32().ExitProcess(code)
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    leave(main())

@@ -26,7 +26,7 @@ from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlencode, urlsplit
 
-from . import file_memo
+from . import file_memo, shared_file
 from .origin_scheme import effective_scheme
 from .comfy_library import _ID, _plain, _video, finished
 from .system import windows
@@ -859,19 +859,25 @@ def reference_users(root, work):
     return [edit['name'] for edit in reference_edits(root, work)]
 
 
+LEAVING = '.deleting-'     # the folder of an edit being deleted, from the moment it is gone from the list
+
+
 def cleanup_projects(root, now=None):
-    """Remove old uncommitted folders; corrupt committed records stay protected."""
+    """Remove old uncommitted folders and what is left of deleted edits; corrupt committed records stay protected. An edit gets its name only once it is
+    whole, so one that holds files without its record lost the record (or a synced folder has not brought it yet): it stays."""
     now = time.time() if now is None else now
     folder = _editor_path(root, 'projects')
     if not folder.is_dir():
         return
     with _STATE:
         for path in folder.iterdir():
-            if not (_PROJECT.fullmatch(path.name) or path.name.startswith('.staging-')):
+            if not (_PROJECT.fullmatch(path.name) or path.name.startswith(('.staging-', LEAVING))):
                 continue
             try:
                 checked = _safe(root, path.relative_to(Path(root).resolve()).as_posix())
-                if checked.is_dir() and not (checked / 'project.json').exists() and now - checked.stat().st_mtime > 3600:
+                if checked.is_dir() and (path.name.startswith(LEAVING) or not (checked / 'project.json').exists()
+                                         and now - checked.stat().st_mtime > 3600
+                                         and (path.name.startswith('.staging-') or not any(checked.iterdir()))):
                     shutil.rmtree(checked)
             except (OSError, ValueError):
                 _LOG.warning('Editor uncommitted directory cleanup failed; continuing.')
@@ -984,15 +990,35 @@ def _remove_unit(root, unit):
                 raise DeleteRefused('import_in_use')
         except (OSError, ValueError, KeyError, TypeError):
             pass  # A damaged record can still be removed.
-    if target.is_dir():
+        _remove_import(target)
+    elif target.is_dir():
         shutil.rmtree(target)
     elif target.exists():
         target.unlink()
 
 
+def _remove_import(folder):
+    """Out of the list in one step: Windows refuses to rename a folder while something plays a file in it, and then the import
+    stays whole. What cannot be removed after that is left under a name the next start knows (ImportManager.recover)."""
+    if not folder.exists():
+        return
+    aside = folder.with_name('.deleting-' + uuid.uuid4().hex)
+    shared_file.replace(folder, aside)
+    try:
+        shutil.rmtree(aside)
+    except OSError:
+        _LOG.warning('A deleted import could not be removed whole; the next start goes on with it.')
+
+
 def _others_use(root, identity):
-    """Source keys that any other saved edit still uses. Raises when an edit cannot be read: then nothing is released."""
-    used = set()
+    """Source keys that any other saved edit, or a canvas, still uses. Raises when one cannot be read: then nothing is
+    released."""
+    from .canvas_store import held_texts
+    from .private_refs import canvas_path
+    try:
+        used = {key for text in held_texts(canvas_path()) for key in re.findall(r'import:[A-Za-z0-9_-]{1,80}', text)}
+    except OSError as error:
+        raise ValueError('The canvases could not be read') from error
     for _, other, record, _ in _projects(root, strict=True):
         if other != identity:
             used.update(references(record))
@@ -1160,7 +1186,16 @@ def delete_project(root, identity, session=None):
                         residue.append((source, unit))
             except ValueError:
                 residue = []  # An unreadable edit might still use it: nothing else is removed.
-        shutil.rmtree(path.parent)
+        # Out of the list in one step: a removal cut short leaves a folder the clean-up knows, not files nobody can see.
+        leaving = path.parent.with_name(LEAVING + uuid.uuid4().hex)
+        os.rename(path.parent, leaving)
+        try:
+            shutil.rmtree(leaving)
+        except OSError:
+            if (leaving / 'project.json').is_file():        # refused: it is still an edit, and deleting can be tried again
+                os.rename(leaving, path.parent)
+                raise
+            _LOG.warning('A deleted edit could not be removed whole; the clean-up goes on with it.')
         _SESSIONS.pop(key, None)
         gone = []
         for source, unit in residue:
@@ -1513,7 +1548,7 @@ def delete_import(root, identity, confirm=False):
         if users and confirm is not True:
             raise DeleteRefused('import_referenced', users)
         # _import_path rejects links in the owned path; rmtree does not follow links inside it.
-        shutil.rmtree(folder)
+        _remove_import(folder)
         _FAILED_IMPORTS.pop((str(Path(root).resolve()), identity), None)
         forget_caches(root, ['import:' + identity])
 
@@ -1555,7 +1590,7 @@ async def receive(request, root, *, receipt=None):
         await asyncio.to_thread(os.fsync, stream.fileno())
         await asyncio.to_thread(stream.close)
         stream = None
-        await asyncio.to_thread(os.replace, temporary, destination)
+        await asyncio.to_thread(shared_file.replace, temporary, destination)
         value = dict(id=identity, name=name, kind=kind, state='preparing', fraction=0., reason=None,
                      frames=None, fps=FPS, width=None, height=None, has_audio=False)
         if receipt is not None:
@@ -1717,8 +1752,8 @@ def transcode(root, identity):
                         draw.line((x, 108 - amplitude, x, 108 + amplitude), fill='#8096ae', width=3)
                     _poster(image, poster)
             target = _import_path(root, identity, 'preview.mp4' if kind == 'video' else 'preview.m4a')
-            os.replace(partial, target)
-            os.replace(poster, _import_path(root, identity, 'thumbnail.jpg'))
+            shared_file.replace(partial, target)
+            shared_file.replace(poster, _import_path(root, identity, 'thumbnail.jpg'))
             info = probe(target)
             info.update(preview_width=info['width'], preview_height=info['height'],
                         width=original_info['width'], height=original_info['height'], original_size=True)
@@ -1793,6 +1828,8 @@ class ImportManager:
         except (OSError, ValueError):
             _LOG.warning('Editor uncommitted directory cleanup failed; continuing.')
         try:
+            for left in _editor_path(self.root, 'imports').glob('.deleting-*'):
+                shutil.rmtree(left, ignore_errors=True)
             rows = list_imports(self.root)
         except (OSError, ValueError):
             _LOG.warning('Editor import recovery failed; retrying later.')

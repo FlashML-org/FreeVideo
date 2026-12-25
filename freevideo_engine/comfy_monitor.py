@@ -79,6 +79,19 @@ def disk_free(path):
     return int(free) if isinstance(free, (int, float)) and free >= 0 else None
 
 
+def system_memory():
+    """{'ram_used', 'ram_total'} of this computer, or nothing. What could be had at once is not counted as used: a model file
+    that is only mapped is let go of when another program needs the room."""
+    from . import system
+    try:
+        total, free = system.system_memory()['total_bytes'], system.effective_available()
+    except Exception:       # a reading only: never what ends the answer
+        return {}
+    if not isinstance(total, int) or not isinstance(free, int) or total <= 0:
+        return {}
+    return {'ram_used': total - max(0, min(free, total)), 'ram_total': total}
+
+
 def snapshot(reader, root, busy, paused, local=True, cards_missed=False, output=None):
     """local: the request came from this machine; others (the LAN) see only how much of the card another program
     held, never its name or pid. cards_missed: the multi-GPU queue did not start because not every card was read when
@@ -87,6 +100,7 @@ def snapshot(reader, root, busy, paused, local=True, cards_missed=False, output=
     if cards_missed:
         result['cards_missed'] = True
     result.update(reader.read())
+    result.update(system_memory())
     free = disk_free(root)
     if free is not None:
         result['disk_free'] = free

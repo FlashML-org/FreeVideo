@@ -10,6 +10,9 @@ from pathlib import Path
 import av
 import numpy as np
 
+from . import shared_file
+from .footage import sound_late
+
 
 def has_audio(path):
     try:
@@ -47,7 +50,8 @@ def _guide_samples(path, rate, layout):
 def replace_audio(video, guide, output, *, rate=48000, layout='stereo', start=0., canvas=None):
     """Write ``output``: ``video``'s picture untouched plus ``guide``'s audio fitted to its length.
 
-    ``start`` is the second the guide's pictures were read from; the sound begins there too.
+    ``start`` is the second the guide's pictures were read from; the sound begins there too. A guide whose sound
+    begins after its picture, or before it, keeps that distance.
     """
     video, guide, output = Path(video), Path(guide), Path(output)
     if not has_audio(guide):
@@ -56,13 +60,20 @@ def replace_audio(video, guide, output, *, rate=48000, layout='stereo', start=0.
         picture = source.streams.video[0]
         seconds = _video_seconds(source, picture)
     wanted = round(seconds * rate)
-    skip = 0
+    skip, begin = 0, 0.
     if start:
         from .media_encoding import REFERENCE_FRAMES, clip_start, reference_frames
         # The pictures' window follows the frames made; the saved video is shorter when its tail is hidden.
         window = reference_frames(canvas) / 24. if canvas else min(seconds, REFERENCE_FRAMES / 24.)
-        skip = round(clip_start(guide, 'video', start, window) * rate)
-    samples = _guide_samples(guide, rate, layout)[:, skip:skip + wanted]
+        begin = clip_start(guide, 'video', start, window)
+        skip = round(begin * rate)
+    by = sound_late(guide)
+    if by:
+        skip = round((begin - by) * rate)
+    samples = _guide_samples(guide, rate, layout)
+    if skip < 0:
+        samples = np.pad(samples[:, :max(0, wanted + skip)], ((0, 0), (min(-skip, wanted), 0)))
+    samples = samples[:, max(0, skip):max(0, skip) + wanted]
     if samples.shape[1] < wanted:
         samples = np.pad(samples, ((0, 0), (0, wanted - samples.shape[1])))
     with av.open(str(video)) as source, av.open(str(output), 'w', format='mp4') as result:
@@ -103,7 +114,7 @@ def apply(video, media, canvas=None):
     temporary = video.with_name(video.stem + '.remux.mp4')
     try:
         replace_audio(video, guide['path'], temporary, start=guide.get('start', 0.), canvas=canvas)
-        temporary.replace(video)
+        shared_file.replace(temporary, video)
     finally:
         temporary.unlink(missing_ok=True)
     return True

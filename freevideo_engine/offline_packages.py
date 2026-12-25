@@ -712,7 +712,7 @@ def import_state(root, value, destination, progress=lambda **kw: None, archive=N
 
 def room(root, missing):
     parent = root
-    while not parent.exists():
+    while not parent.exists() and parent != parent.parent:
         parent = parent.parent
     if disk_space.free_bytes(parent) < missing + 64 * 2**20:
         raise ValueError('磁盘空间不足，导入此包还需约 %.1f GiB。' % (missing / 2**30))
@@ -1228,6 +1228,7 @@ def download(runtime, source, sampling_caches, progress=lambda **kw: None, cance
     The installation's own Python runs the automatic installer's downloader
     (fastest source, resume, verification); its reports drive the progress.
     """
+    from queue import Empty, SimpleQueue
     import subprocess
     from .comfy_environment import isolated_environment
     from .desktop_runtime import materialize_source
@@ -1260,13 +1261,35 @@ def download(runtime, source, sampling_caches, progress=lambda **kw: None, cance
         view = launch_view.view_for(runtime)
         child = processes.popen(command, env=launch_view.environment_view(env, view), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding='utf-8', errors='replace', start_new_session=True, supervise=True)
+        lines = SimpleQueue()
+
+        def read():
+            try:
+                for line in child.stdout:
+                    lines.put(line)
+            except (OSError, ValueError):
+                pass   # the pipe went with the program
+            finally:
+                lines.put(None)
+        # Read on a thread of its own: a download in which nothing arrives writes nothing, and a cancel is heard all the same.
+        reader = threading.Thread(target=read, name='freevideo-model-download-output', daemon=True)
         try:
-            for line in child.stdout:
-                stream.write(plain_text(line)); stream.flush()
-                tail = log_tail(tail + line, 4000)
+            reader.start()
+            while True:
+                try:
+                    line = lines.get(timeout=.25)
+                except Empty:
+                    line = ''
+                if line is None:
+                    break
+                if line:
+                    stream.write(plain_text(line)); stream.flush()
+                    tail = log_tail(tail + line, 4000)
                 if cancelled():
                     processes.stop(child)
                     raise InterruptedError('已暂停下载，已下载的文件保留，再次开始会接着下载。')
+                if not line:
+                    continue
                 try:
                     event = json.loads(line)
                 except ValueError:
@@ -1281,7 +1304,10 @@ def download(runtime, source, sampling_caches, progress=lambda **kw: None, cance
         finally:
             if child.poll() is None:
                 processes.stop(child)
-            child.stdout.close()
+            if reader.is_alive():
+                reader.join(3)
+            if not reader.is_alive():   # closing waits for a read that is still under way
+                child.stdout.close()
     if child.wait() != 0 or not out.is_file():
         raise RuntimeError('模型下载未完成，已下载的文件保留，可以重试。日志：%s\n%s' % (plain(log), plain_text(log_tail(tail, 1500))))
     model = json.loads(out.read_text(encoding='utf-8'))

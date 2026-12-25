@@ -536,10 +536,8 @@ ApplicationWindow {
         return ""
     }
     // The update waits for the queue to empty, which a paused queue does only after a resume.
-    function heldUpdateText(count) {
-        var values = {count: count}
-        return count === 1 ? t("The queue is paused and 1 video is waiting. After you resume the queue and it finishes, FreeVideo restarts to complete the update.", "队列已暂停，有 {count} 个视频在等待。继续队列并全部完成后，FreeVideo 会自动重启并完成更新。", values)
-                           : t("The queue is paused and {count} videos are waiting. After you resume the queue and they finish, FreeVideo restarts to complete the update.", "队列已暂停，有 {count} 个视频在等待。继续队列并全部完成后，FreeVideo 会自动重启并完成更新。", values)
+    function heldUpdateText() {
+        return t("The queue is paused. The update installs after you resume it and it finishes.", "队列已暂停，继续并完成后更新。")
     }
     // The update waits for the model download to stop, which takes longer while a large file is checked.
     function downloadStopText() {
@@ -569,7 +567,7 @@ ApplicationWindow {
         if (phase === "downloading" && s.update.background) return ""   // installs at the next start; nothing restarts now
         if (phase === "downloading") return t("FreeVideo restarts when the download finishes. Models and settings are kept.", "下载完成后自动重启，模型和设置都会保留。")
         if (phase === "waiting" && s.update.waits_for === "download") return downloadStopText()
-        if (phase === "waiting") return s.update.held ? heldUpdateText(s.update.held)
+        if (phase === "waiting") return s.update.held ? heldUpdateText()
                                                        : t("Running videos are not interrupted. FreeVideo restarts on its own afterwards.", "不会中断正在生成的视频，完成后自动重启更新。")
         if (phase === "restarting" || phase === "engine") return t("FreeVideo restarts once; open pages refresh automatically.", "FreeVideo 会重启一次，已打开的页面会自动刷新。")
         if (phase === "checking") return ""
@@ -590,7 +588,7 @@ ApplicationWindow {
         if (needsRuntime) return t("Next", "下一步")
         // Automatic install sets up the environment and opens FreeVideo; Offline install goes on to its import page.
         if (s.page === "comfy" && s.environment_alone) return t("Install", "安装")  // the environment package alone: no model step
-        if (s.page === "comfy" && s.first_start) return firstPickOffline || reuseSelected ? t("Next", "下一步") : t("Install", "安装")
+        if (s.page === "comfy" && s.first_start) return firstPickOffline || reuseSelected ? t("Next", "下一步") : s.install_continues ? t("Continue install", "继续安装") : t("Install", "安装")
         if (s.page === "comfy") return t("Continue", "继续")
         if (needsPackages) return t("Choose offline packages", "选择离线包")
         if (s.page === "models") return usingRuntime && !offlineSelected ? t("Download models & continue", "下载模型并继续") : t("Check & continue", "检查并继续")
@@ -658,6 +656,9 @@ ApplicationWindow {
     function stopQuestion(ask) {
         if (!ask) return ""
         var values = {count: ask.count}
+        if (ask.kind === "unfinished")
+            return ask.count === 1 ? t("1 creation is not finished. Stopping FreeVideo discards it.", "还有 {count} 个作品没有做完，停止 FreeVideo 后不会保留。", values)
+                                   : t("{count} creations are not finished. Stopping FreeVideo discards them.", "还有 {count} 个作品没有做完，停止 FreeVideo 后不会保留。", values)
         if (ask.kind === "queued")
             return ask.count === 1 ? t("1 video is waiting in the queue. Stopping FreeVideo removes it from the queue.", "队列中有 {count} 个视频在等待。停止 FreeVideo 后，它们会从队列中移除。", values)
                                    : t("{count} videos are waiting in the queue. Stopping FreeVideo removes them from the queue.", "队列中有 {count} 个视频在等待。停止 FreeVideo 后，它们会从队列中移除。", values)
@@ -679,21 +680,35 @@ ApplicationWindow {
         return count === 1 ? t("The queue is paused and 1 video is waiting. Exit stops FreeVideo and removes it from the queue. Running in the background keeps it, and the queue stays paused. You can reopen this window from the tray icon.", "队列已暂停，有 {count} 个视频在等待。退出会停止 FreeVideo，这些视频会从队列中移除；在后台运行时，它们会保留，队列仍然暂停。可以从托盘图标重新打开这个窗口。", values)
                            : t("The queue is paused and {count} videos are waiting. Exit stops FreeVideo and removes them from the queue. Running in the background keeps them, and the queue stays paused. You can reopen this window from the tray icon.", "队列已暂停，有 {count} 个视频在等待。退出会停止 FreeVideo，这些视频会从队列中移除；在后台运行时，它们会保留，队列仍然暂停。可以从托盘图标重新打开这个窗口。", values)
     }
+    function unfinishedCloseQuestion(count) {
+        var values = {count: count}
+        return count === 1 ? t("1 creation is not finished. Exiting discards it; in the background it continues.", "还有 {count} 个作品没有做完，退出后不会保留；后台运行时会继续生成。", values)
+                           : t("{count} creations are not finished. Exiting discards them; in the background they continue.", "还有 {count} 个作品没有做完，退出后不会保留；后台运行时会继续生成。", values)
+    }
     function askClose() {
         var choice = backend.closeChoice()
         if (choice) { closePlace = backend.returnPlace(); closeWaiting = backend.closeWaiting(); closeDownloading = backend.closeDownloading(); closeChoice = choice }
         else backend.close()
     }
-    // The tray's Exit: only a video being generated, one that may be, or ones waiting in a paused queue still get the
+    // The tray's Exit: only something being generated, a video that may be, or ones waiting in a paused queue still get the
     // choice, so none is stopped or dropped unasked.
     function exitAfterQuestions() {
+        askBeforeExit()
+        if (closeChoice === "") backend.close()
+    }
+    function askBeforeExit() {
         var choice = backend.closeChoice()
-        if (choice === "generating" || choice === "unknown" || choice === "paused") { closePlace = backend.returnPlace(); closeWaiting = backend.closeWaiting(); closeDownloading = backend.closeDownloading(); closeChoice = choice }
-        else backend.close()
+        if (choice === "generating" || choice === "unknown" || choice === "paused" || choice === "unfinished") { closePlace = backend.returnPlace(); closeWaiting = backend.closeWaiting(); closeDownloading = backend.closeDownloading(); closeChoice = choice }
     }
     function askExit() {
         if (s.busy && !s.cleanup.busy) closePending = true
         else exitAfterQuestions()
+    }
+    // The system ends the program (Cmd-Q on a Mac): the same questions, and with nothing to ask the end itself is left to it.
+    function askQuit() {
+        if (closePending || closeChoice !== "") return
+        if (s.busy && !s.cleanup.busy) closePending = true
+        else askBeforeExit()
     }
     onClosing: function(event) {
         event.accepted = false
@@ -1900,7 +1915,7 @@ ApplicationWindow {
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
                     objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard && !low; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
-                    text: s.setup_pending ? s.setup_wait_text : s.busy ? t("Working…", "正在处理…") : primaryText()
+                    text: s.setup_pending ? s.setup_wait_text : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
                     enabled: !s.busy && !s.setup_pending && !needsRuntime && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
                     onClicked: { if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
@@ -1943,7 +1958,7 @@ ApplicationWindow {
                     width: Math.min(implicitWidth, Math.max(0, narrowActions.width - (narrowActions.twoRows ? 0 :
                         (backButton.visible ? backButton.width + 8 : 0) + (pauseButton.visible ? pauseButton.width + 8 : 0) +
                         (launchInstalled.visible ? launchInstalled.width + 8 : 0))))
-                    text: s.setup_pending ? keepTogether(s.setup_wait_text) : s.busy ? t("Working…", "正在处理…") : primaryText()
+                    text: s.setup_pending ? keepTogether(s.setup_wait_text) : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
                     enabled: !s.busy && !s.setup_pending && !needsRuntime && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
                     onClicked: { if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
@@ -3121,7 +3136,7 @@ ApplicationWindow {
                 // An update is named by its version in the notes below; the window has no title for it.
                 FText { visible: !s.update.candidate; text: s.update.engine ? t("Engine update", "引擎更新") : t("Updates", "更新"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.row: 0; Layout.column: 0 }
                 FButton { id: updateClose; objectName: "updateCloseButton"; text: "×"; flat: true; implicitWidth: implicitHeight; leftPadding: 0; rightPadding: 0; Layout.row: 0; Layout.column: 1; Layout.alignment: Qt.AlignTop | Qt.AlignRight; Accessible.name: t("Close", "关闭"); onClicked: { manualUpdate = false; backend.dismissUpdate() } }
-                FText { objectName: "updateDialogText"; text: updateWithdrawn ? s.update.error : s.update.phase === "waiting" && s.update.waits_for === "download" ? t("Stopping the model download, then updating. What was downloaded is kept, and the download goes on after the update.", "正在停止模型下载，然后更新。已下载的部分会保留，更新后接着下载。") : s.update.phase === "waiting" && s.update.held ? heldUpdateText(s.update.held) : s.update.phase === "waiting" ? t("A video is still generating. FreeVideo restarts and updates as soon as it finishes.", "还有视频正在生成，完成后会自动重启并更新。") : s.update.status === "ready" && s.update.candidate ? t("Downloaded. Restart to finish; models and settings are kept.", "下载完成，重启可完成更新，模型和设置都会保留。") : s.update.candidate && s.update.manual ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Download it and replace this version; models and settings are kept.", "）。下载新版后替换当前版本，模型和设置会保留。") : s.update.candidate ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Updating keeps your models and settings. FreeVideo restarts after the download; running videos finish first.", "）。更新会保留模型和设置，下载完成后自动重启；正在生成的视频会先完成。") : s.update.engine ? t("This launcher already includes engine ", "启动器已带有新版引擎 ") + releaseVersion(currentRelease) + t(" (installed: ", "（已安装 ") + engineVersion + (s.status === "open" ? t("). Updating takes about a minute, restarts FreeVideo once and keeps your models and settings.", "）。更新约需 1 分钟，会重启一次 FreeVideo，模型和设置都会保留。") : t("). Updating takes about a minute, then FreeVideo starts; models and settings are kept.", "）。更新约需 1 分钟，完成后自动启动，模型和设置都会保留。")) : s.update.status === "current" ? t("You're up to date", "已是最新版本") : s.update.status === "development" ? t("Running from source. Update with Git.", "当前从源码运行，请通过 Git 更新。") : s.update.status === "error" ? t("Could not check for updates.", "暂时无法检查更新。") : t("Checking the latest release…", "正在检查最新版本…"); color: theme.muted; Layout.fillWidth: true
+                FText { objectName: "updateDialogText"; text: updateWithdrawn ? s.update.error : s.update.phase === "waiting" && s.update.waits_for === "download" ? t("Stopping the model download, then updating. What was downloaded is kept, and the download goes on after the update.", "正在停止模型下载，然后更新。已下载的部分会保留，更新后接着下载。") : s.update.phase === "waiting" && s.update.held ? heldUpdateText() : s.update.phase === "waiting" ? t("A video is still generating. FreeVideo restarts and updates as soon as it finishes.", "还有视频正在生成，完成后会自动重启并更新。") : s.update.status === "ready" && s.update.candidate ? t("Downloaded. Restart to finish; models and settings are kept.", "下载完成，重启可完成更新，模型和设置都会保留。") : s.update.candidate && s.update.manual ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Download it and replace this version; models and settings are kept.", "）。下载新版后替换当前版本，模型和设置会保留。") : s.update.candidate ? t("FreeVideo ", "FreeVideo ") + releaseVersion(s.update.candidate) + t(" is available (current ", " 已发布（当前 ") + releaseVersion(currentRelease) + t("). Updating keeps your models and settings. FreeVideo restarts after the download; running videos finish first.", "）。更新会保留模型和设置，下载完成后自动重启；正在生成的视频会先完成。") : s.update.engine ? t("This launcher already includes engine ", "启动器已带有新版引擎 ") + releaseVersion(currentRelease) + t(" (installed: ", "（已安装 ") + engineVersion + (s.status === "open" ? t("). Updating takes about a minute, restarts FreeVideo once and keeps your models and settings.", "）。更新约需 1 分钟，会重启一次 FreeVideo，模型和设置都会保留。") : t("). Updating takes about a minute, then FreeVideo starts; models and settings are kept.", "）。更新约需 1 分钟，完成后自动启动，模型和设置都会保留。")) : s.update.status === "current" ? t("You're up to date", "已是最新版本") : s.update.status === "development" ? t("Running from source. Update with Git.", "当前从源码运行，请通过 Git 更新。") : s.update.status === "error" ? t("Could not check for updates.", "暂时无法检查更新。") : t("Checking the latest release…", "正在检查最新版本…"); color: theme.muted; Layout.fillWidth: true
                 // Beside the close button when there is no title, its first line level with the ×; under the title otherwise.
                 Layout.row: s.update.candidate ? 0 : 1; Layout.column: 0; Layout.columnSpan: s.update.candidate ? 1 : 2
                 Layout.alignment: Qt.AlignTop
@@ -3487,7 +3502,8 @@ ApplicationWindow {
         title: t("Close FreeVideo?", "关闭 FreeVideo？")
         text: closeQuestion() + (closeDownloading ? (uiLanguage.indexOf("zh") === 0 ? "" : " ") + t("The model keeps downloading in the background; you can stop it after opening FreeVideo again.", "模型会在后台继续下载，再次打开后可以停止。") : "")
         function closeQuestion() {
-            return closeChoice === "paused" ? pausedCloseQuestion(closeWaiting, closePlace)
+            return closeChoice === "unfinished" ? unfinishedCloseQuestion(closeWaiting)
+              : closeChoice === "paused" ? pausedCloseQuestion(closeWaiting, closePlace)
               : closeChoice === "generating"
               ? (closePlace === "menubar" ? t("A video is being generated. Exit stops FreeVideo and this generation. In the background, the generation continues, and this window can be reopened from the menu bar icon.",
                   "正在生成视频。退出会停止 FreeVideo 和这次生成；后台运行时生成会继续，可从菜单栏图标重新打开此窗口。")

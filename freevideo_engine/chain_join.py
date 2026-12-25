@@ -17,7 +17,7 @@ from pathlib import Path
 import shutil
 import uuid
 
-from . import video_threads
+from . import shared_file, video_threads
 
 FPS = 24
 SEAM_TAIL = 12000
@@ -437,7 +437,7 @@ def _join_files(sources, target, cancelled, frames, exact=True, leads=None, expe
                     raise ValueError('The joined picture did not end on the selected audio sample')
             if frames != required:
                 raise ValueError('The joined picture did not reach the selected audio endpoint')
-        os.replace(temporary, target)
+        shared_file.replace(temporary, target)
         return dict(**({'original_audio': receipt} if receipt is not None else {}),
                     exact_end=wanted is not None and frames == wanted, frames=frames, width=shape[1], height=shape[2],
                     audio_samples=samples, sample_rate=rate,
@@ -837,12 +837,12 @@ def join_outputs(outputs, identity, cancelled=None, frames=None, replace=None, l
             except OSError:
                 shutil.copyfile(target, backup)
             _check(cancelled)
-            os.replace(staged, target)
+            shared_file.replace(staged, target)
         try:
-            os.replace(temporary, path)
+            shared_file.replace(temporary, path)
         except BaseException:
             if replacing:
-                os.replace(backup, target)
+                shared_file.replace(backup, target)
             raise
         if replacing:
             try:

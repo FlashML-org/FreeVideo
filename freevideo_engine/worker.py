@@ -1014,6 +1014,9 @@ def generate(request, resident=None):
             metrics['decode_invalid'] = error.report
         from .adaptive import classify_failure
         metrics['failure'] = classify_failure(error)
+        from .finite_steps import NotFinite
+        if isinstance(error, NotFinite):
+            metrics['failure']['not_finite'] = error.record
         from .runtime_libraries import mismatch, diagnose
         if mismatch(error):
             metrics['failure']['runtime_libraries'] = diagnose()

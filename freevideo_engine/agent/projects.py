@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 import re
 import secrets
+import sys
 import threading
 import time
 
@@ -435,6 +436,8 @@ class Projects:
     def music(self, identity, value, *, jobs, ref=None, client=None):
         """Queue a music job for the revision the caller read; a stale revision starts nothing."""
         schema.validate(schema.project_schema('music'), value)
+        if sys.platform == 'darwin':
+            raise JobError('music_unavailable', 'Music cannot be generated on a Mac yet')
         with self.listen_lock:  # the same key sent twice at once queues one job
             digest, replay = self._receipt('projects:music', dict(id=identity, body=value), ref, client)
             if replay is not None:
@@ -827,6 +830,9 @@ def run_listen(port, row, *, poll=.25):
         raise JobError('cancelled', 'Cancelled')
     if view['state'] != 'done':
         reason = view.get('reason') or 'failed'
+        if reason == 'no_engine' and view.get('class'):
+            # An error stands behind it: the model is there and did not load.
+            raise JobError('listen_failed', 'The speech model could not be loaded (%s)' % view['class'])
         raise JobError(LISTEN_REASONS.get(reason, 'listen_failed'),
                        LISTEN_MESSAGES.get(reason) or 'Listening failed (%s)' % reason)
     return dict(editor_project=spec['editor_project'], revision=spec['revision'], **view['result'])

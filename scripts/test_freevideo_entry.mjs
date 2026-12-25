@@ -148,6 +148,7 @@ test('main browser entry registers both views and preserves node hooks', async t
         const withLanguage = text => text.replaceAll(`from '${i18nHref}'`, `from '${i18nHref}?navigator=${encodeURIComponent(globalThis.navigator.language)}'`);
         source = source.replace("from './cut_tip.js'", `from '${new URL('../web/cut_tip.js', import.meta.url).href}'`);
         source = source.replace("from './middle_frames.js'", `from '${new URL('../web/middle_frames.js', import.meta.url).href}'`);
+        source = source.replace("from './model_limits.js'", `from '${new URL('../web/model_limits.js', import.meta.url).href}'`);
         source = source.replace("from './workflow_drafts.js'", `from '${new URL('../web/workflow_drafts.js', import.meta.url).href}'`);
         // The storage mirror wraps the page's localStorage; here each load only says it was asked to (user_store_mirror.mjs tests it).
         source = source.replace("import { installMirror } from './user_store_mirror.js';", 'const installMirror = () => { globalThis.__freevideoEntryTest.mirrors = (globalThis.__freevideoEntryTest.mirrors || 0) + 1; };');

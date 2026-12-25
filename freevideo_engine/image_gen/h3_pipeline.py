@@ -457,7 +457,7 @@ def _encode_once(prompt, encoder, comfy_root, comfy_python, model_paths, vram_gi
             comfy_python=comfy_python or sys.executable, vram_gib=vram_gib, ram_gib=ram_gib, attention='auto',
             gpu_reserve_gib=None, ram_reserve_gib=None, release_gpu=release_gpu,
             # A kept encoder gives back only the encoding's working memory, which the picture plans with.
-            empty_cache=not release_gpu, h3_image_references=pictures)
+            empty_cache=not release_gpu, h3_image_references=pictures, picture=True)
         try:
             encode_command.run(arguments)
         finally:

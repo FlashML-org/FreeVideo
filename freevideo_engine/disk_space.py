@@ -290,6 +290,9 @@ def problem(path):
 DATA_FOLDER_PROBLEMS = ('fat32', 'read-only', 'disconnected')
 
 
+NOT_CONNECTED = 'The installation folder is on a disk that is not connected. Connect it, or choose another folder: %s'
+
+
 def problem_messages(paths, data_paths=()):
     """Plan errors for installation folders on disks that cannot hold one (filesystems are read on macOS and Linux).
 
@@ -321,8 +324,7 @@ def problem_messages(paths, data_paths=()):
             'noexec': 'The installation folder is on a disk that does not allow programs to run from it. '
                       'Choose a folder on another disk: %s',
             'read-only': 'The installation folder is on a read-only disk. Choose a folder on another disk: %s',
-            'disconnected': 'The installation folder is on a disk that is not connected. '
-                            'Connect it, or choose another folder: %s'}[issue] % path)
+            'disconnected': NOT_CONNECTED}[issue] % path)
     return messages
 
 

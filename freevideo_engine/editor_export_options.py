@@ -1,6 +1,7 @@
 """Validated export settings and encoder helpers, independent of editor state."""
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+import sys
 from urllib.parse import urlencode
 
 
@@ -83,6 +84,9 @@ def validate(options, width, height, frames):
         start, count = span['start'], span['frames']
     if 'fps' in options and (type(options['fps']) is not int or options['fps'] not in FRAME_RATES):
         raise ValueError('Invalid export fps')
+    if options.get('fps', 24) != 24 and sys.platform == 'darwin':
+        # The frames in between are made on an NVIDIA card (frame_interp): refused before the 24 fps picture is rendered.
+        raise ValueError('Exporting at 48 or 60 fps is not available on Mac yet')
     if options.get('only') == 'sound':
         return ExportOptions(0, 0, start, count, only='sound', sound_format=options.get('sound_format', 'm4a'))
     output_width, output_height = width, height

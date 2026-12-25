@@ -343,6 +343,7 @@ class Cast:
     # Records ------------------------------------------------------------------------------------------
     def load(self):
         released = []
+        shared_file.retry_set_aside(self.directory)
         for folder, target in ((self.directory / '.deleted', self.deleted), (self.directory, self.records)):
             for path in sorted(folder.glob('*.json')):
                 if not CARD.fullmatch(path.stem):
@@ -971,14 +972,16 @@ class Cast:
         # A picture somebody put on the card (the user, or an agent passing on the user's photo) is the person.
         photo = next((row['media'] for row in card.get('images', []) if not row.get('generated')), None)
         items = []
-        for part in views:
+        # Each view draws from a seed of its own, as on the page: one started from the seed of the front it is made from grows
+        # a mottled lattice over the backdrop and the clothes.
+        for index, part in enumerate(views, 1 if front else 0):
             width, height = size(part)
             images = [front] if uses_front(part) else [photo] if part == 'front' and photo else []
             # When the front was made from a photo, the photo and not the text says what the person looks like. The later views
             # are edits of the front alone here (the page sends the close-up too).
             prompt = (photo_prompt(cast_subject.chosen_subject(card.get('description') or '', card.get('subject'))) if part == 'front' and photo else
                       view_prompt(dict(card, photo=True) if from_photo else card, part, one_picture=True))
-            items.append(dict(kind='image', prompt=prompt, width=width, height=height, seed=seed,
+            items.append(dict(kind='image', prompt=prompt, width=width, height=height, seed=(seed + index) % (spec.MAX_SEED + 1),
                               images=images, label=('Cast · %s · %s' % (card['name'], part))[:120],
                               metadata=dict(cast_card=card['id'], cast_part=part),
                               **({'loras': loras} if loras else {})))

@@ -31,6 +31,22 @@ def replace(source, target, *, sleep=time.sleep, tries=TRIES):
     _patiently(lambda: os.replace(source, target), sleep, tries)
 
 
+def retry_set_aside(folder):
+    """Give the records of ``folder`` that were set aside as invalid (<name>.json.bad-<id>) their names back, for the
+    caller to check again: an earlier version sets aside what a later one wrote, and the later one can read it."""
+    try:
+        found = sorted(Path(folder).glob('*.json.bad-*'), key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for path in found:
+        target = path.with_name(path.name.rsplit('.bad-', 1)[0])
+        try:
+            if not os.path.lexists(target):
+                path.rename(target)
+        except OSError:
+            continue
+
+
 def read_text(path, *, sleep=time.sleep, tries=TRIES):
     """The text of a file another process may be replacing. tries=1: for a window or page that looks again by itself and must
     not stand still."""

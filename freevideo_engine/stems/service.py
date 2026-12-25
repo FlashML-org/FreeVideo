@@ -126,7 +126,7 @@ def separate(source, out_dir, *, server=None, cancelled=lambda: False, phase=lam
 def _run(source, out_dir, server, cancelled, root, machine):
     from ..image_gen import image_pack
     from ..locking import runtime_lock
-    from .. import processes, resident_process
+    from .. import processes, resident_process, slept
     _yield_gpu(server)
     with runtime_lock(Path(root) / 'engine.lock', inherit=False, wait_seconds=10) as descriptor:
         env = environment(root)
@@ -151,10 +151,10 @@ def _run(source, out_dir, server, cancelled, root, machine):
                 process = processes.popen(command, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
                                           pass_fds=(descriptor,), supervise=True, start_new_session=True)
                 ACTIVE.process = process
-            began, timed_out = time.monotonic(), False
+            clock, timed_out = slept.Awake(), False
             try:
                 while process.poll() is None:
-                    timed_out = time.monotonic() - began > WORKER_SECONDS
+                    timed_out = clock() > WORKER_SECONDS
                     if cancelled() or timed_out:
                         break
                     time.sleep(POLL_SECONDS)

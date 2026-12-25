@@ -20,6 +20,7 @@ def local_addresses():
     """IPv4 interfaces served by the launcher's 0.0.0.0 proxy, on every OS."""
     import ipaddress
     import psutil
+    from .lora_add import FAKE_IP       # the adapter of a TUN proxy, which takes the default route and which no other device can reach
     found = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
@@ -38,7 +39,7 @@ def local_addresses():
             ip = ipaddress.ip_address(host)
         except ValueError:
             continue
-        if ip.version == 4 and not (ip.is_loopback or ip.is_unspecified or ip.is_link_local):
+        if ip.version == 4 and not (ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip in FAKE_IP):
             result.append(str(ip))
     return list(dict.fromkeys(result))
 

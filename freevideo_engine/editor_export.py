@@ -27,7 +27,7 @@ from .editor_frames import display_frame, frame_not_after, last_frame_end, shown
 from .comfy_continuation import audio_lead_in, apply_audio_lead_in
 from .editor_limits import PROJECT_BYTES
 from .editor_text import is_text_track, has_text_data, validate_text_project, paint_project, check_export_text, MissingGlyphs
-from . import editor_export_options
+from . import editor_export_options, shared_file
 from .keep_awake import awake_for
 from .audio_loudness import Limiter
 from .windows_ux import reveal_file
@@ -713,7 +713,7 @@ def _render_faster(project, resolve, target, settings, clips, *, progress, cance
             os.fsync(stream.fileno())
         _check(cancelled)
         _checked_target(target)
-        faster.replace(target)
+        shared_file.replace(faster, target)
         published = True
         if progress:
             progress(1.)
@@ -958,7 +958,7 @@ def _render_once(project, resolve, target, *, progress, cancelled, options, repa
             os.fsync(stream.fileno())
         _check(cancelled)
         _checked_target(target)
-        temporary.replace(target)
+        shared_file.replace(temporary, target)
         published = True
         _check(cancelled)
         if progress:
@@ -1194,7 +1194,7 @@ def _save_report(target, project, seconds, *, options=None, file=None):
             stream.flush()
             os.fsync(stream.fileno())
         _checked_target(path)
-        temporary.replace(path)
+        shared_file.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

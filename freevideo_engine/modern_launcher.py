@@ -364,7 +364,7 @@ def create_ui(session, *, show=True, instance=None):
     from .launcher_session import log_error
     from .windows_ux import taskbar_identity
     taskbar_identity()
-    from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot, Qt
+    from PySide6.QtCore import QEvent, QObject, Property, QTimer, QUrl, Signal, Slot, Qt
     from PySide6.QtGui import QFont
     from PySide6.QtWidgets import QApplication, QFileDialog
     from PySide6.QtQml import QQmlApplicationEngine
@@ -1016,6 +1016,26 @@ def create_ui(session, *, show=True, instance=None):
             if window.property('closePending') or window.property('closeChoice'):
                 self.show_window()
 
+    class QuitFilter(QObject):
+        """Cmd-Q, the Dock's Quit and signing out on a Mac end the program without closing its window, so what closing
+        asks is asked here. Refusing the event keeps the program open; a sign-out is then cancelled by the system."""
+        def eventFilter(self, watched, event):
+            # The launcher's own quit comes this way too: once it is closing (an answer, an update) nothing is asked.
+            if event.type() != QEvent.Type.Quit or session.closing or session.smoke:
+                return False
+            from PySide6.QtCore import QMetaObject
+            window = engine.rootObjects()[0]
+            QMetaObject.invokeMethod(window, 'askQuit')
+            if not (window.property('closePending') or window.property('closeChoice')):
+                return False
+            if not window.isVisible() or window.visibility() == window.Visibility.Minimized:
+                bridge.show_window()
+            else:       # as it is: a full-screen window stays one
+                window.raise_()
+                window.requestActivate()
+            event.ignore()
+            return True
+
     from .model_guidance import cloud_models, runtime_links
     engine = QQmlApplicationEngine()
     bridge = Bridge()
@@ -1037,6 +1057,7 @@ def create_ui(session, *, show=True, instance=None):
     bridge.instance = serve_instance(app, session, bridge, instance) if instance else None
     # Clicking the Dock icon (or any activation) of a launcher running in the background brings the window back.
     if sys.platform == 'darwin':
+        app.installEventFilter(QuitFilter(engine))
         app.applicationStateChanged.connect(lambda state: bridge.show_window()
             if state == Qt.ApplicationState.ApplicationActive and not window.isVisible()
             and not (bridge.menu is not None and bridge.menu.isVisible()) else None)

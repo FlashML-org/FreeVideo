@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import sys
 import threading
+import time
 import uuid
 
 from . import request_paths, windows_names
@@ -68,6 +69,7 @@ def discover_libraries(folder_paths, environ=None):
 
 # The calibration encodes this once and every variant reads it, so the
 # comparison excludes text encoding and both halves see one input.
+FIRST_DOWNLOAD_SECONDS = 30.
 CALIBRATION_PROMPT = ('A neon-lit alley after heavy rain. The camera drifts forward past '
                       'reflected signage while distant thunder rolls and footsteps echo '
                       'on wet stone.')
@@ -194,7 +196,27 @@ class Setup:
                     environment='Managed FreeVideo environment; ComfyUI packages are kept',
                     restart_required=False, downloads=self.downloads(download_root or root),
                     resources=self.resource_settings(), resources_damaged=self.resources_damaged(),
-                    sampling_cache_bytes=total_bytes(), video_model=self.video_model(machine))
+                    sampling_cache_bytes=total_bytes(), video_model=self.video_model(machine),
+                    first_download_bytes=None if self.runner.busy else self.first_download_bytes(root, machine))
+
+    _first_download = (None, 0., None)      # the folder, when it was counted, how much
+
+    def first_download_bytes(self, root, machine):
+        """About what the video model's first download takes; None where it is installed, or where other model folders were chosen
+        and only the check can say what it finds in them. Some hundred files are looked at, so an answer is kept for a while."""
+        from .launcher_settings import saved_model_libraries
+        if machine is not None and machine.get('video_model') is not False or saved_model_libraries():
+            return None
+        kept, at, left = self._first_download
+        if kept == str(root) and time.monotonic() - at < FIRST_DOWNLOAD_SECONDS:
+            return left
+        try:
+            from .bootstrap import first_download_bytes
+            left = first_download_bytes(root) or None
+        except (KeyError, OSError, TypeError, ValueError):
+            left = None
+        self._first_download = (str(root), time.monotonic(), left)
+        return left
 
     @staticmethod
     def video_model(machine):
@@ -615,6 +637,12 @@ def register():
             elif name == 'keep-awake':
                 from .keep_awake import choose
                 result = choose(installation_root(setup.source), value.get('enabled'))
+            elif name == 'idle-models':
+                from .idle_release import choose
+                result = choose(installation_root(setup.source), value.get('minutes'))
+            elif name == 'cards':
+                from .tasks.engine_pool import choose_card
+                result = choose_card(value.get('device'), value.get('use'))
             elif name == 'output-settings':
                 result = setup.output_settings(value)
             elif name == 'calibrate':

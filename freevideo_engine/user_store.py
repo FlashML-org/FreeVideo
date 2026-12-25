@@ -13,6 +13,7 @@ Prompts are private: the histories here count as records for the private file cl
 works had is taken out of them (``forget``), and nothing of a value is ever logged or reported, only keys and error
 codes.
 """
+from contextlib import suppress
 import hashlib
 import json
 import logging
@@ -110,6 +111,9 @@ SCREENED = ('comfy-workflow-draft', 'fv-editor-view')
 HISTORIES = {'freevideo.prompts.history': 'freevideo.prompts.presets',
              'freevideo.imageView.prompts': 'freevideo.imageView.presets'}
 FILE = re.compile(r'[A-Za-z0-9._~-]+\.json')
+# After the name of a file that was not a whole record: the last one is kept until the page clears its key. A history of
+# prompts, or a workflow or view that may hold one, is never set aside: nothing could take a single prompt out of it.
+DAMAGED = '.damaged'
 # Records FreeVideo 0.6 kept in the files folder (user/default/) that a key here takes over: the first read of the key
 # that finds nothing kept carries the old file in, and leaves it for a return to 0.6.
 CARRIED = {
@@ -190,10 +194,14 @@ def _path(key, folder):
     return io_path(root(folder) / file_name(key))
 
 
+def _aside(path):
+    return path.with_name(path.name + DAMAGED)
+
+
 def _load(path):
-    """The stored record, or None when there is none. A file that is not a whole record is removed (it may hold
-    prompts, and the page keeps the copy it reads): no part of it is kept anywhere. A file that cannot be opened now
-    raises OSError: the caller answers 'unavailable', and a forget tries again later."""
+    """The stored record, or None when there is none. A file that is not a whole record is set aside (DAMAGED), the last
+    one only, and removed when it may hold prompts: it reads as nothing here, and nothing of it is logged. A file that
+    cannot be opened now raises OSError: the caller answers 'unavailable', and a forget tries again later."""
     try:
         with open(path, encoding='utf-8') as stream:
             record = json.load(stream)
@@ -203,8 +211,13 @@ def _load(path):
         record = None
     if (not isinstance(record, dict) or not isinstance(record.get('value'), str) or type(record.get('rev')) is not int
             or record.get('sha256') != digest(record['value'])):
-        logging.warning('[FreeVideo] A user-data file did not hold a whole record; it was removed.')
-        path.unlink(missing_ok=True)
+        if path.name in map(file_name, HISTORIES) or path.name.split('~', 1)[0] in SCREENED:
+            logging.warning('[FreeVideo] A user-data file did not hold a whole record; it was removed.')
+            path.unlink(missing_ok=True)
+        else:
+            logging.warning('[FreeVideo] A user-data file did not hold a whole record; it was set aside as %s.', path.name + DAMAGED)
+            with suppress(FileNotFoundError):
+                os.replace(path, _aside(path))
         return None
     return record
 
@@ -351,6 +364,7 @@ def delete(key, *, folder=None):
     path = _path(key, folder)
     with _lock(path):
         _ROWS.pop(str(path), None)
+        _aside(path).unlink(missing_ok=True)
         try:
             path.unlink()
             return True

@@ -2,7 +2,7 @@
 // While editing, the text keeps the character's name ("@Su Wan"); the character's pictures are ordinary reference rows
 // of the media list that carry `cast: {id, name, description}`, and so is the voice clip of a card that has one. When a request is made the names become <Subject N>
 // and the subject definitions go in front, the same wording the Agent's drama planner writes (agent/drama.py).
-import {MAX_PICTURES_EACH, MAX_REFERENCES, MAX_VOICES} from './model_limits.js';
+import {MAX_LISTED, MAX_PICTURES_EACH, MAX_REFERENCES, MAX_VOICES} from './model_limits.js';
 export {MAX_PICTURES_EACH, MAX_REFERENCES, MAX_VOICES};
 // Which of a card's pictures stands for the person after the sheet; the others follow in the card's own order.
 // three_quarter stays though new cards no longer get that view: older cards, and cards whose pictures were taken from a
@@ -210,7 +210,7 @@ export function mentionState(rows, card, count = cardPictures(card).length) {
     count += count > 0 && card?.kind !== 'setting' && card?.kind !== 'prop' && (card?.voice === true || voiceClip(card)) && cardVoices(list) < MAX_VOICES ? 1 : 0;
     const people = castInRows(list);
     if (people.some(person => person.id === card.id)) return {ok: true, present: true};
-    if (list.filter(enabled).length + count > MAX_REFERENCES) return {ok: false, reason: 'full'};
+    if (list.filter(enabled).length + count > MAX_REFERENCES || list.length + count > MAX_LISTED) return {ok: false, reason: 'full'};
     return {ok: true, present: false};
 }
 

@@ -1,9 +1,59 @@
 """File-backed original-audio preflight for editor and background requests."""
 from copy import deepcopy
+from functools import lru_cache
 import json
+from pathlib import Path
 
-from .original_audio import AudioUseError, audio_use_option, fields, inspect, canvas_for, only_sound, original
+from .original_audio import AudioUseError, audio_use_option, av_errors, fields, inspect, canvas_for, length, only_sound, original
 from .chain_plan import MAX_SECONDS
+
+
+LONGEST_FILE = 12 * 3600  # a file longer than this is not read to its end for a part to be chosen
+
+
+LEAST_PART = 1.7  # the shortest part the page lets be chosen (refWindowRange.ts, LEAST_AS_IS)
+
+
+@lru_cache(maxsize=64)
+def _whole(path, size, changed):
+    return length(path, max_seconds=LONGEST_FILE)
+
+
+def inside(media, input_directory):
+    """A part chosen on the canvas that ends past its file (another version is the current one) goes as far as the file
+    does, as the link's label says it (refWindowRange.ts, cutAtEnd). One with too little left stays, and is refused."""
+    for item in (media or {}).get('references') or ():
+        part, name = item.get('range'), item.get('file')
+        if item.get('use') != 'original' or not part or not isinstance(name, str):
+            continue
+        try:
+            root = Path(input_directory).resolve()
+            path = (root / name).resolve()
+            path.relative_to(root)
+            info = path.stat()
+            found = _whole(str(path), info.st_size, info.st_mtime_ns)
+        except (IndexError, OSError, ValueError, av_errors()):
+            continue
+        if not found or part['end_sample'] <= found[0] or (found[0] - part['start_sample']) / found[1] < LEAST_PART:
+            continue
+        if part['start_sample'] <= 0:
+            item.pop('range')
+        else:
+            item['range'] = dict(part, end_sample=found[0])
+
+
+def refusal(error, value, input_directory):
+    """What the page is told: a file too long to use whole also says its length, so that a part of it can be chosen."""
+    from .comfy_assets import resolve_assets
+    result = error.as_dict()
+    if error.code != 'audio_original_limit' or value.get('range') is not None:
+        return result
+    try:
+        row = original(resolve_assets(json.dumps([dict(value, role='reference')]), input_directory))
+        found = length(row['path'], max_seconds=LONGEST_FILE)
+    except (IndexError, OSError, ValueError, av_errors()):
+        return result
+    return dict(result, samples=found[0], sample_rate=found[1]) if found else result
 
 
 def selection(value, input_directory):

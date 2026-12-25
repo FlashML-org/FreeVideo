@@ -95,8 +95,12 @@ def resolve_assets(serialized, input_directory):
     if not isinstance(serialized, str) or len(serialized) > 128 * 1024:
         raise ValueError('Invalid media selection')
     rows = json.loads(serialized)
-    if not isinstance(rows, list) or len(rows) > 32:
-        raise ValueError('Use at most 32 media items')
+    from .media_request import MAX_LISTED, MAX_REFERENCES
+    if not isinstance(rows, list) or len(rows) > MAX_LISTED:
+        raise ValueError('Use at most %d media items, those switched off included' % MAX_LISTED)
+    # A card that is switched off takes no part in the request, so it does not count.
+    if sum(not isinstance(row, dict) or row.get('enabled', True) is not False for row in rows) > MAX_REFERENCES:
+        raise ValueError('Use at most %d media items' % MAX_REFERENCES)
     root = Path(input_directory).resolve()
     result = {}
     for row in rows:

@@ -18,7 +18,7 @@ import subprocess
 import time
 
 from . import engine_binding, subprocess_output
-from .environments import constraints_file, uv_build_environment
+from .environments import constraints_file, uv_build_environment, uv_file_arguments
 from .log_tail import tail as log_tail
 from .long_paths import io_path, plain, plain_errors
 from .monitoring import save
@@ -311,7 +311,8 @@ def _uv_run(engine_root, machine, command, cancelled, deadline=None):
     def attempt(environment, _name):
         environment = uv_build_environment(command, root, environment)
         with log.open('a', encoding='utf-8') as stream:
-            child = processes.popen([str(item) for item in command], env=environment, stdin=subprocess.DEVNULL,
+            arguments, folder = uv_file_arguments(command)
+            child = processes.popen(arguments, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
                                     stdout=stream, stderr=subprocess.STDOUT, supervise=True, start_new_session=True)
             started = time.time()
             try:

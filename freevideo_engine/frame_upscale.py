@@ -21,6 +21,7 @@ import tempfile
 import time
 
 from . import processes, video_threads
+from .moved_works import same_work
 from .request_paths import on_network
 
 STAGE = 'frame_upscale'
@@ -138,7 +139,7 @@ def work_request(output_directory, relative, kind='4k'):
         raise NotUpscalable('missing')
     state = _saved_request(video)
     geometry = state.get('geometry') if state else None
-    if state is None or not isinstance(geometry, dict) or Path(state.get('output') or '').resolve() != video:
+    if state is None or not isinstance(geometry, dict) or not same_work(state.get('output'), video):
         raise NotUpscalable('no_request')
     if state.get('status') != 'complete':
         raise NotUpscalable('unfinished')
@@ -329,6 +330,12 @@ def load(weights, device):
 SMALLEST_TILE = 64
 
 
+def memory_ran_out(error):
+    """Whether the device's memory ran out: on a Mac that is a plain RuntimeError, told by its words."""
+    import torch
+    return isinstance(error, torch.OutOfMemoryError) or 'MPS backend out of memory' in str(error)
+
+
 def enlarge_alone(model, picture):
     """enlarge() with the usual tile; when this one frame runs out of memory, the same frame again with tiles half the
     size (down to SMALLEST_TILE), the next frame starts at the usual size again. Only the cut changes, not the model:
@@ -338,13 +345,15 @@ def enlarge_alone(model, picture):
     while True:
         try:
             return enlarge(model, picture, tile=tile)
-        except torch.OutOfMemoryError:
-            if tile <= SMALLEST_TILE:
+        except RuntimeError as error:
+            if not memory_ran_out(error) or tile <= SMALLEST_TILE:
                 raise
         # The failed try's tensors are released with its traceback, which ends with the handler above.
         tile //= 2
         if picture.is_cuda:
             torch.cuda.empty_cache()
+        elif picture.is_mps:
+            torch.mps.empty_cache()
 
 
 def enlarge(model, picture, scale=SCALE, tile=TILE, pad=PAD):
@@ -466,7 +475,9 @@ def model_frame(weights, device):
             fitted = functional.interpolate(larger.float(), size=(height, width), mode='bicubic', antialias=True,
                                             align_corners=False)
             return fitted.clamp_(0, 1).mul_(255).round_().to(torch.uint8)[0].permute(1, 2, 0).contiguous().cpu().numpy()
-        except torch.OutOfMemoryError as error:
+        except RuntimeError as error:
+            if not memory_ran_out(error):
+                raise
             raise UpscaleError('upscale_memory', 'Not enough GPU memory to upscale. Close other programs that use '
                                'the GPU, then try again') from error
     return frame

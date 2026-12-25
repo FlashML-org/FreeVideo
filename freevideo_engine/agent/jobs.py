@@ -8,6 +8,9 @@ waits until those finish and fails with dependency_failed if one does not.
 """
 import asyncio
 import atexit
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import copy_context
 import hashlib
 from copy import deepcopy
 import json
@@ -35,6 +38,7 @@ ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
 OTHER_GPU = ('audio', 'encode', 'setup', 'other')  # dubbing registers as audio; music and separation yield
 CAST_AGAIN = 'POST /freevideo/agent/v1/cast/%s/generate to make the reference pictures again.'
 DONE = ('succeeded', 'failed', 'cancelled', 'interrupted')
+CANCEL_SECONDS = .25   # how often a job that waits for its turn looks whether it was cancelled
 # The ways of running FreeVideo on this computer. One process runs one of them; a row the other one ran is taken
 # over at a restart (Jobs.switch_local), never left waiting for an executor that will not come back.
 LOCAL_EXECUTORS = ('comfy', 'engine')
@@ -689,6 +693,9 @@ class Jobs:
     # Defaults for a store made without __init__ (tests build one by hand): no feed listening, never paused.
     # holds: a task's held mark is obeyed only while the queue feed (tasks/feed.py) is attached, which is also what
     # can release it; without it (the task interface off) a task set aside earlier runs in its turn as before.
+    # takeovers: how often this process took the store over from another one since it started. Counted once its jobs are
+    # here, so whoever reads the jobs only at the start knows to read them again (canvas_objects.register).
+    takeovers = 0
     on_change = None
     paused = False
     holds = False
@@ -733,6 +740,9 @@ class Jobs:
         self._chains_seen = {}
         self._receipts = _ReceiptWrites(self.directory) if windows() else None
         self.cpu = threading.Semaphore(1)
+        # Films are put together one after another on a thread of their own: however many wait, none of them holds a
+        # thread the page's answers come from (asyncio.to_thread).
+        self.films = ThreadPoolExecutor(1, 'freevideo-film')
         # Optional executor hook: called as parent_allowed(row['parent']) before a
         # child with a parent may start. A False answer records the job as cancelled.
         self.parent_allowed = None
@@ -1425,11 +1435,12 @@ class Jobs:
             self.jobs[row['id']] = row
             return row
 
-    def adopt_chain(self, chain_id, spec):
+    def adopt_chain(self, chain_id, spec, goes_on=True):
         """Record a video a page makes in parts (the chain routes) as a job, one row for one chain.
 
         Nothing is dispatched: the chain runner already has it, and the chain poll follows it to its end. A chain
-        that has its row returns that row, taken up again if the page continued a stopped video. spec is for
+        that has its row returns that row, taken up again if the page continued a stopped video (`goes_on`: the chain is
+        not at its end; a request sent twice also comes here). spec is for
         reading only and never submitted."""
         with self.lock:
             row = next((r for r in self.jobs.values() if r.get('chain_id') == chain_id), None)
@@ -1442,7 +1453,7 @@ class Jobs:
                 self.save_batch([row])
                 self.jobs[row['id']] = row
                 self.changed(row)
-            elif row.get('page_chain') and row['status'] in DONE:
+            elif goes_on and row.get('page_chain') and row['status'] in DONE:
                 self.take_up(row)
             return row
 
@@ -1628,18 +1639,25 @@ class Jobs:
                 self.log_poll_failure(row, failure)
 
     def runner_busy(self):
+        """Whether a video in parts is made or will be. One the paused queue holds starts only after a resume, so
+        nothing waits for it (tasks/queue_hold.py); one already begun is made to its end."""
         runner = self.chain_runner()
         if runner is None:
             return False
         with runner.lock:
-            return any(r['state'] in ('queued', 'running', 'cancelling') or r['output_state'] == 'joining'
+            active = runner.active_ids()
+            return any(r['state'] in ('running', 'cancelling') or r['output_state'] == 'joining'
+                       or r['state'] == 'queued' and (r['id'] in active or not runner._held(r))
                        for r in runner.records.values())
 
     def _take_ownership(self):
         with self.lock:
             if not self.owned:
                 self.owned = True
-                self.load()
+                try:
+                    self.load()
+                finally:
+                    self.takeovers += 1
 
     def require_owner(self):
         """Raise not_ready (503) with the reason and the next step while another process owns the job store; tries
@@ -2340,7 +2358,7 @@ class Jobs:
                 elif kind == 'generate':
                     scheduler = self.scheduler()
                     if (scheduler is None and generation_ahead or vlm_ahead
-                            or self.activity.busy('vlm', 'image', *OTHER_GPU, exclude_owner=self)):
+                            or self.activity.busy(*(() if self.vlm_beside() else ('vlm',)), 'image', *OTHER_GPU, exclude_owner=self)):
                         generation_ahead = True
                         continue
                     generation_ahead = True
@@ -2470,11 +2488,9 @@ class Jobs:
             elif row['kind'] == 'voice':
                 from .voice import run_voice_replace
                 result = run_voice_replace(self, row)
-            elif row['kind'] == 'voice_say':
+            else:   # voice_say
                 from .voice import run_voice_say
                 result = run_voice_say(self, row)
-            else:
-                result = self.run_assemble(row)
             return result
 
         failure = None
@@ -2498,6 +2514,10 @@ class Jobs:
                 await asyncio.to_thread(self.start_image, row)
             elif row['kind'] in ('vlm', 'enhance'):
                 await asyncio.to_thread(self.start_vlm, row)
+            elif row['kind'] == 'assemble':
+                await asyncio.to_thread(self.touch, row, status='running', started_at=self.clock())
+                result = await self.assemble_in_turn(row)
+                succeeded = True
             else:
                 result = await asyncio.to_thread(run)
                 succeeded = True
@@ -2704,6 +2724,10 @@ class Jobs:
         except AudioUseError as error:
             raise JobError('invalid_media', error.message_en, details=dict(code=error.code))
 
+    def vlm_beside(self):
+        beside = getattr(self.port, 'vlm_beside', None)
+        return beside is not None and beside() is True
+
     def start_chain(self, row, *, payload=None, resume=False):
         runner = self.require_runner()
         # UI create/resume uses this same lock. There is no check/submit gap.
@@ -2714,7 +2738,7 @@ class Jobs:
             if (scheduler is None and (any(r['state'] in ('queued', 'running', 'cancelling') or r['output_state'] == 'joining'
                     for r in runner.records.values()) or self.executor.busy() or self.executor_for(row).busy())
                     or scheduler is not None and not scheduler.accepting()
-                    or self.port.vlm_busy() or self.port.image_busy()):
+                    or self.port.vlm_busy() and not self.vlm_beside() or self.port.image_busy()):
                 return
             # Submit and plan refuse this up front; the backend can still change before a queued or resumed job starts.
             if (any(b['state'] != 'done' and (b['after'] or b['before'])
@@ -3016,7 +3040,7 @@ class Jobs:
             if isinstance(text, str) and text:
                 message = message.replace(text, '<prompt>')
         detail = dict(block=block['index'] + 1 if block else None, total=len(chain['blocks']))
-        detail.update({key: reason[key] for key in ('alternatives', 'system_memory', 'paging_stop', 'failure_kind', 'report') if key in reason})
+        detail.update({key: reason[key] for key in ('alternatives', 'system_memory', 'paging_stop', 'free_vram', 'failure_kind', 'report') if key in reason})
         next_action = ('Lower the size or duration, then POST /freevideo/agent/v1/jobs to submit a new job.'
                        if code == 'insufficient_memory' else
                        'POST /freevideo/agent/v1/jobs/%s/resume to retry unfinished work.' % row['id'])
@@ -3095,31 +3119,8 @@ class Jobs:
         spec = row['spec']
         row['_phase'] = 'preparing images'
         value = {k: spec[k] for k in ('width', 'height', 'seed', 'loras') if k in spec}
-        # People are placed by the Qwen composer when it is installed, and masks and LoRAs are Qwen-Image's; every other
-        # request goes to the installed or chosen model. A shape without width and height is sized for the model (H3
-        # Image starts at 4 MP).
-        prefer = 'qwen-image-2.1-turbo' if spec.get('people') or spec.get('mask') or spec.get('loras') else None
         from ..image_gen import image_model
-        # More pictures or more pixels than Qwen-Image takes goes to H3 Image when it is installed.
-        width, height = spec.get('width') or 0, spec.get('height') or 0
-        if not prefer and (len(spec.get('images') or ()) > 4
-                or width * height > image_model.MOST_PIXELS[image_model.QWEN]):
-            prefer = 'minimax-h3-image'
-        model = self.port.image_model(spec.get('model'), prefer=prefer)
-        if model == 'moss-image-sft' and not spec.get('model'):
-            # MOSS-Image makes pictures from words alone: pictures, people and LoRAs go to another installed model.
-            only_qwen = spec.get('people') or spec.get('mask') or spec.get('loras')
-            if only_qwen or spec.get('images'):
-                for other in ('qwen-image-2.1-turbo',) if only_qwen else ('minimax-h3-image', 'qwen-image-2.1-turbo'):
-                    model = self.port.image_model(None, prefer=other)
-                    if model != 'moss-image-sft':
-                        break
-                else:
-                    raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
-        if (spec.get('mask') or spec.get('loras') and not spec.get('model')) and model != 'qwen-image-2.1-turbo':
-            # Changing a part of a picture and LoRAs are Qwen-Image's alone: without it installed, it is the model to
-            # install.
-            raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
+        model = self.made_with(spec, len(spec.get('images') or ()))
         # Named whenever the service could choose another: a mask must reach Qwen-Image even when the page chose H3.
         if model != 'qwen-image-2.1-turbo' or spec.get('model') or spec.get('mask'):
             value['model'] = model
@@ -3152,6 +3153,36 @@ class Jobs:
         self.touch(row, status='running', started_at=self.clock())
         if row.get('_cancel'):
             self.port.image_cancel(row['_image'])
+
+    def made_with(self, spec, count):
+        """The picture model an image request with `count` pictures is made with (JobError when it is one to install)."""
+        # People are placed by the Qwen composer when it is installed, and masks and LoRAs are Qwen-Image's; every other
+        # request goes to the installed or chosen model. A shape without width and height is sized for the model (H3
+        # Image starts at 4 MP).
+        prefer = 'qwen-image-2.1-turbo' if spec.get('people') or spec.get('mask') or spec.get('loras') else None
+        from ..image_gen import image_model
+        from ..image_gen.service import MAX_IMAGES
+        # More pictures or more pixels than Qwen-Image takes goes to H3 Image when it is installed.
+        width, height = spec.get('width') or 0, spec.get('height') or 0
+        if not prefer and (count > MAX_IMAGES
+                or width * height > image_model.MOST_PIXELS[image_model.QWEN]):
+            prefer = 'minimax-h3-image'
+        model = self.port.image_model(spec.get('model'), prefer=prefer)
+        if model == 'moss-image-sft' and not spec.get('model'):
+            # MOSS-Image makes pictures from words alone: pictures, people and LoRAs go to another installed model.
+            only_qwen = spec.get('people') or spec.get('mask') or spec.get('loras')
+            if only_qwen or count:
+                for other in ('qwen-image-2.1-turbo',) if only_qwen else ('minimax-h3-image', 'qwen-image-2.1-turbo'):
+                    model = self.port.image_model(None, prefer=other)
+                    if model != 'moss-image-sft':
+                        break
+                else:
+                    raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
+        if (spec.get('mask') or spec.get('loras') and not spec.get('model')) and model != 'qwen-image-2.1-turbo':
+            # Changing a part of a picture and LoRAs are Qwen-Image's alone: without it installed, it is the model to
+            # install.
+            raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
+        return model
 
     def poll_image(self, row):
         try:
@@ -3236,7 +3267,10 @@ class Jobs:
         their shape. `picture` is what the picture card is made with (canvas_objects.enhance_request)."""
         from ..prompt_vlm.rules import IMAGE_MODELS
         named = picture.get('model') if picture.get('model') in IMAGE_MODELS else None
-        model = self.port.image_model(named)
+        try:
+            model = self.made_with(dict(picture, model=named), picture.get('images') or 0)
+        except JobError:      # none that can make it is installed: the picture says so itself
+            model = self.port.image_model(named)
         width, height = picture.get('width'), picture.get('height')
         aspect = picture.get('aspect')
         if not isinstance(aspect, str) and type(width) is int and type(height) is int and width > 0 and height > 0:
@@ -3274,6 +3308,31 @@ class Jobs:
                                                    retryable=code in ('busy', 'out_of_memory', 'timeout')))
 
     # Assembly ------------------------------------------------------------------------------------------
+    async def assemble_in_turn(self, row):
+        """run_assemble after the films asked for before it (self.films); a cancel is heard while it waits for them."""
+        row['_phase'] = 'assembling'
+        work = self.films.submit(copy_context().run, self.run_assemble, row)
+        ended = asyncio.wrap_future(work)
+        try:
+            while not ended.done():
+                if row.get('_cancel') and work.cancel():   # its turn had not come: nothing was begun
+                    raise JobError('cancelled', 'Cancelled')
+                await asyncio.wait({ended}, timeout=CANCEL_SECONDS)
+            return ended.result()
+        finally:
+            work.cancel()   # the loop is closing: one not begun is not begun later (one that ended or runs is left)
+
+    @contextmanager
+    def cpu_turn(self, row):
+        """Hold self.cpu for a job; a cancel is heard while something else has it."""
+        while not self.cpu.acquire(timeout=CANCEL_SECONDS):
+            if row.get('_cancel'):
+                raise JobError('cancelled', 'Cancelled')
+        try:
+            yield
+        finally:
+            self.cpu.release()
+
     def run_assemble(self, row):
         spec = row['spec']
         clips = []
@@ -3287,7 +3346,7 @@ class Jobs:
         row['_phase'] = 'assembling'
         def progress(value):
             row['_detail'] = value if isinstance(value, str) else json.dumps(value)[:200]
-        with self.cpu:
+        with self.cpu_turn(row):
             made = self.port.assemble(clips, out, transition=spec['transition'],
                                       transition_seconds=spec['transition_seconds'], width=spec.get('width'),
                                       height=spec.get('height'), audio=spec['audio'], progress=progress,
