@@ -45,7 +45,7 @@ DAY = '2026-09-29'
 LONG, LARGE = 40, 230 * 10**6          # seconds, and the least number of bytes of the long video
 WORDS = {
     'en': dict(tag='en', used='Not deleted: its second pass is running, or the video is still open. Try again in a moment.', undo='Undo', moved='Moved to Recently deleted'),
-    'zh': dict(tag='zh-Hans', used='未删除：正在用它跑二采，或视频仍被占用，请稍后再试。', undo='撤销', moved='已移到最近删除')}
+    'zh': dict(tag='zh-Hans', used='未删除：正在用它进行二采，或视频仍被占用，请稍后再试。', undo='撤销', moved='已移到最近删除')}
 HOLD = "import sys, time\nstream = open(sys.argv[1], 'rb')\nstream.read(1)\nprint('open', flush=True)\ntime.sleep(900)\n"
 KEYS = {'Delete': ('Delete', 46, ''), 'ArrowRight': ('ArrowRight', 39, ''), 'ArrowLeft': ('ArrowLeft', 37, ''), 'f': ('KeyF', 70, 'f')}
 LOOK = '''(() => { const q = s => document.querySelector(s), v = q('.fv-library-viewer-stage > .fv-layer:not(.fv-leaving) video'), n = q('.fv-notice:not([data-leaving])'),
