@@ -52,6 +52,15 @@ def _conditioned(request):
         return False
 
 
+def anything_kept(run):
+    """Whether the same request sent again could go on from something `run` has made so far (find() looks closer)."""
+    artifacts = Path(run) / 'video.artifacts'
+    try:
+        return any((artifacts / name).is_file() and (artifacts / name).stat().st_size for name in KEPT[:-1])
+    except OSError:
+        return False
+
+
 def _resumable(run):
     record = run / RECORD
     state = json.loads(record.read_text(encoding='utf-8'))

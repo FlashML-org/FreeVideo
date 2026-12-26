@@ -567,6 +567,7 @@ class Tasks:
             raise TaskError('part_started', str(error), 'part', status=409) from None
         except ValueError as error:
             raise TaskError('bad_request', str(error), '/text') from None
+        self.jobs.words_changed(row['chain_id'])
         return self.parts(identity, owner=owner)
 
     def _preview_report(self, identity, owner):

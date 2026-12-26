@@ -29,6 +29,8 @@ import tempfile
 import threading
 import time
 
+from . import canvas_origin
+
 SCHEMA_VERSION = 1
 # 'join' joins the videos linked into it ('clip' links, in their order) into one new video (video_concat).
 CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'lora', 'enhance', 'join')
@@ -158,7 +160,7 @@ def wire(document):
     so a canvas without any reads exactly as it did before they existed."""
     value = dict(schema_version=document['schema_version'], cards=list(document['cards'].values()),
                  links=list(document['links'].values()), segments=document['segments'], settings=document['settings'],
-                 trash=[dict(id=identity, **kept) for identity, kept in document['trash'].items()],
+                 trash=[dict({k: v for k, v in kept.items() if k != 'words'}, id=identity) for identity, kept in document['trash'].items()],
                  trash_versions=[dict(id=identity, **kept) for identity, kept in document['trash_versions'].items()])
     if document.get('notes'):
         value['notes'] = list(document['notes'].values())
@@ -210,10 +212,28 @@ def refs(document):
     return found
 
 
+def _words_naming(change, identity, links):
+    """{words: [{to, text, links}]} of the cards a card being removed is linked into: their prompt and the text cards that
+    give them one, as they are before the page puts "[Removed reference]" in them, with the links those number their media
+    by, the ones of cards removed just before in the same change too. A card put back brings the words that named it back
+    with these."""
+    rows, cards = [], change.document['cards']
+    for card in sorted({link['to']['card'] for link in links if link['from']['card'] == identity}):
+        into = {**change.cut.get(card, {}), **{key: change.document['links'][key] for key in change.touching(card)}}
+        into = {key: link for key, link in into.items() if link['to']['card'] == card}
+        given = [cards[link['from']['card']].get('text') for link in into.values() if link['use'] == 'prompt' and link['from']['card'] in cards]
+        for text in ((cards[card].get('settings') or {}).get('prompt'), *given):
+            if isinstance(text, str) and text.strip():
+                rows.append(dict(to=card, text=text, links=sorted(into)))
+    return dict(words=rows) if rows else {}
+
+
 def deleted(document):
-    """Recently removed cards and versions, newest first, with when each goes for good."""
+    """Recently removed cards and versions, newest first, with when each goes for good. `kept`: a card as it was, with its
+    links and the words that named it (_words_naming)."""
     items = [dict(kind='card', card=identity, ref=kept['card'].get('ref'), deleted_at=kept['at'],
-                  expires_at=kept['at'] + TRASH_DAYS * 86400) for identity, kept in document['trash'].items()]
+                  expires_at=kept['at'] + TRASH_DAYS * 86400, kept=dict(card=kept['card'], links=kept['links'], words=kept.get('words', [])))
+             for identity, kept in document['trash'].items()]
     items += [dict(kind='version', card=kept['card'], version=kept['version']['id'], ref=kept['version'].get('ref'),
                    deleted_at=kept['at'], expires_at=kept['at'] + TRASH_DAYS * 86400) for kept in document['trash_versions'].values()]
     return sorted(items, key=lambda item: -item['deleted_at'])
@@ -655,6 +675,7 @@ class _Change:
         # read every link once for each of them.
         self._links = None                               # _onward(document['links'])
         self._ends = None                                # {card: {link id: None}}, the links that start or end there
+        self.cut = {}                                    # {card: {link id: link}}, those into it that went with a removed card
 
     def onward(self):
         if self._links is None:
@@ -756,12 +777,14 @@ def _apply(change, operation, path, *, imported=False):
         if identity not in document['cards']:
             raise _gone(path + '/id', 'a card on this canvas')
         links = {key: document['links'][key] for key in change.touching(identity)}
-        for key in links:
+        words = _words_naming(change, identity, links.values())
+        for key, link in links.items():
             change.put('links', key, None)
+            change.cut.setdefault(link['to']['card'], {})[key] = link
         segments = [dict(segment, cards=[c for c in segment['cards'] if c != identity]) for segment in document['segments']]
         if segments != document['segments']:
             change.segments(segments)
-        change.put('trash', identity, dict(card=document['cards'][identity], links=list(links.values()), at=change.now))
+        change.put('trash', identity, dict(card=document['cards'][identity], links=list(links.values()), at=change.now, **words))
         change.put('cards', identity, None)
     elif kind == 'add_note':
         note = _note(operation.get('note'), path + '/note')
@@ -1413,7 +1436,13 @@ class CanvasStore:
                 canvas TEXT NOT NULL, revision INTEGER NOT NULL, turn TEXT NOT NULL, kind TEXT NOT NULL,
                 PRIMARY KEY (canvas, revision, turn));
             CREATE INDEX IF NOT EXISTS turns_by_name ON turns (canvas, turn, revision);
+            -- What another device wrote (canvas_origin), whatever canvas says it.
+            CREATE TABLE IF NOT EXISTS device_words (mark BLOB PRIMARY KEY) WITHOUT ROWID;
         ''')
+
+    @property
+    def origins(self):
+        return canvas_origin.Origins(self.db)
 
     def close(self):
         if self.forgetting is not None:
@@ -1624,6 +1653,8 @@ class CanvasStore:
             raise _invalid('/title', f'at most {TITLE_MOST} characters')
         with self.lock:
             number, _ = self._meta(identity)
+            if canvas_origin.wrote():
+                self.origins.add([title])
             self.db.execute('UPDATE canvases SET title = ? WHERE id = ?', (title, identity))
             if title is None and number is None and identity not in OWN_NAME:
                 self.db.execute('UPDATE canvas_meta SET number = ? WHERE canvas = ?', (self._free_number(), identity))
@@ -1685,7 +1716,7 @@ class CanvasStore:
                     card.pop('current', None)
                     if card['versions']:
                         card['current'] = card['versions'][-1]['id']
-        made = self.create(title=title, document=document)
+        made = self.create(title=title, document=document, copied=True)
         settings = found['document'].get('settings')
         if settings:
             result = self.apply(made['id'], made['revision'], 'copy.settings', [dict(op='settings', set=settings)], by='server')
@@ -1723,6 +1754,36 @@ class CanvasStore:
             meta = self.db.execute('SELECT number, deleted_at FROM canvas_meta WHERE canvas = ?', (identity,)).fetchone()
         return dict(id=identity, project=project, episode=episode, title=title, revision=revision,
                     document=as_used(_loaded(document)), number=meta[0] if meta else None, deleted_at=meta[1] if meta else None)
+
+    def from_devices(self, value):
+        """Whether any text in `value` was written on a canvas by another device."""
+        texts = canvas_origin.every(value)
+        with self.lock:
+            return bool(self.origins.known(texts))
+
+    def device_wrote(self, texts):
+        """Remember `texts` as another device's."""
+        with self.lock:
+            self.origins.add(texts)
+
+    def edit_changed(self, before, after, *, device, own, kept):
+        """See canvas_origin.edit; the edits themselves are files of their own."""
+        with self.lock:
+            if not device and not self.origins.any():
+                return
+            before, after = canvas_origin.places(before), canvas_origin.places(after)
+            if device:
+                self.origins.add(self.origins.new(before, after))
+            elif own or kept:
+                self.origins.rewritten(before, after, own)
+
+    def listed(self, identity):
+        """Refuse a canvas in Recently deleted as one that is not there: what is done on it would go with it when its days
+        are over. Everything on it is kept, and recover() opens it again."""
+        with self.lock:
+            row = self.db.execute('SELECT deleted_at FROM canvas_meta WHERE canvas = ?', (identity,)).fetchone()
+        if row is not None and row[0] is not None:
+            raise CanvasError('not_found', 'The canvas does not exist.')
 
     def uses(self, ref):
         """Whether a card of any canvas names the object `ref`."""
@@ -1779,7 +1840,8 @@ class CanvasStore:
         return document
 
     # Writes -----------------------------------------------------------------------------------------------
-    def create(self, *, project=None, episode=None, title=None, identity=None, document=None):
+    def create(self, *, project=None, episode=None, title=None, identity=None, document=None, copied=False):
+        """copied: the document is what another canvas says, written there and not now."""
         identity = _identity(identity, '/id') if identity is not None else 'c' + secrets.token_hex(8)
         title = _field('title', title, '/title')
         for name, value in (('project', project), ('episode', episode)):
@@ -1792,6 +1854,9 @@ class CanvasStore:
         now = self.clock()
         with self.lock:
             try:
+                if canvas_origin.wrote():
+                    self.origins.add([title, *(() if copied else canvas_origin.words([*initial['cards'].values(), *initial['notes'].values(),
+                                                                                    initial['segments'], initial['settings']]))])
                 self._record(lambda: self.db.execute('INSERT INTO canvases VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 0)',
                                                      (identity, project, episode, title, text, now, now, now)), initial)
             except sqlite3.IntegrityError:
@@ -1854,6 +1919,8 @@ class CanvasStore:
                 if replay is not None:
                     self.db.execute('ROLLBACK')
                     return replay
+                if by != 'server':       # FreeVideo's own bookkeeping goes on: a recovered canvas names its saved works
+                    self.listed(identity)
                 revision, document = self._document(identity)
                 if base_revision is not None and base_revision != revision:
                     raise CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=revision)
@@ -1917,6 +1984,12 @@ class CanvasStore:
         after, inverse = change.after(), change.inverse()
         if key.startswith(ENHANCED_KEY):                 # undone, its card has the words it had, and waits for nothing
             inverse = [dict(patch, value=_no_rewrite(patch['value'])) if patch['area'] == 'cards' else patch for patch in inverse]
+        if kind == 'change' and not any(row.get('op') == 'restore_snapshot' for row in operations if isinstance(row, dict)):
+            # What was there before says who wrote it already, so undo, redo and a version put back change nothing here.
+            made = key.startswith(ENHANCED_KEY)
+            own = made or by is None or by.lower() == 'server' or by.lower().startswith(('agent:', 'assistant'))
+            self.origins.changed(change.before, {(patch['area'], patch.get('id')): patch['value'] for patch in after}, document,
+                                 device=canvas_origin.wrote() and (made or by != 'server'), own=own)
         new = revision + 1
         self.db.execute('UPDATE canvases SET revision = ?, document = ?, updated_at = ? WHERE id = ?', (new, text, now, identity))
         self.db.execute('INSERT INTO operations (canvas, revision, key, digest, kind, by, at, operations, inverse, after, target) '
@@ -2057,6 +2130,7 @@ class CanvasStore:
                     row = self.db.execute('SELECT operations FROM operations WHERE canvas = ? AND key = ?', (identity, key)).fetchone()
                     self.db.execute('ROLLBACK')
                     return dict(replay, kept=json.loads(row[0])[0]['kept'])
+                self.listed(identity)
                 revision, document = self._document(identity)
                 members = self._turn_step(self._turn_rows(identity, turn), redo)
                 if not members:
@@ -2108,6 +2182,7 @@ class CanvasStore:
                 if replay is not None:
                     self.db.execute('ROLLBACK')
                     return replay
+                self.listed(identity)
                 revision, document = self._document(identity)
                 if base_revision != revision:
                     raise CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=revision)
@@ -2177,6 +2252,7 @@ class CanvasStore:
                 if replay is not None:
                     self.db.execute('ROLLBACK')
                     return replay
+                self.listed(identity)
                 revision, document = self._document(identity)
                 if base_revision != revision:
                     raise CanvasError('stale_revision', 'The canvas changed since this change was made.', revision=revision)

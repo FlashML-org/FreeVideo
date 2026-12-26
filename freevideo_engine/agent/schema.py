@@ -9,7 +9,7 @@ import json
 import math
 import re
 
-from . import API_VERSION
+from . import API_VERSION, device_routes
 from .. import tiers
 from ..chain_plan import MAX_PARTS, MAX_SECONDS, SHORTEST_BLOCK
 
@@ -150,6 +150,8 @@ CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), propos
                                'canvas tools. files: pictures, videos and sounds they put on it (a media card takes one as '
                                'its ref), file_names: what the user calls them, library: the saved video it is a copy of; documents: texts; either may come without a canvas or a project. '
                                'From the editor: the project, the clips selected, the playhead and the range marked, in frames.')
+CONFIRM_ID = string(12, pattern=r'^cf[0-9a-f]{10}$')
+ASKED_FILE = string(32, pattern=r'^[0-9a-f]{32}$')
 CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
                            width=number(1, integer=True), height=number(1, integer=True)),
                       ('name', 'original_name', 'width', 'height'))
@@ -453,8 +455,8 @@ def image_result():
     return obj(dict(file=FILE, url=string(), width=number(256, ANY_SIDE, integer=True),
         height=number(256, ANY_SIDE, integer=True), seed=number(-(2**53 - 1), 2**53 - 1, integer=True),
         thumbnail=string(), requested=obj(dict(width=number(256, ANY_SIDE, integer=True),
-            height=number(256, ANY_SIDE, integer=True)), ('width', 'height'),
-            description='The size asked for, when the picture was made smaller than that.')),
+            height=number(256, ANY_SIDE, integer=True), reason={'type': 'string', 'enum': ['model', 'memory']}), ('width', 'height'),
+            description='The size asked for, when the picture was made smaller than that: past what the model makes, or for want of memory.')),
         ('file', 'url', 'width', 'height', 'thumbnail'))
 
 
@@ -799,12 +801,12 @@ def contracts(*, local=False):
             ('/chat/delete', 'POST', obj({'session': SESSION, 'stop': {'type': 'boolean'}}, ('session',))),
             ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string'}}, ('session', 'title'))),
             ('/chat', 'POST', chat_request()),
-            ('/chat/abandon', 'POST', obj({'session': SESSION})),
-            ('/chat/confirm', 'POST', obj({'id': string(12, pattern=r'^cf[0-9a-f]{10}$'), 'approve': {'type': 'boolean'},
+            ('/files/asked', 'GET', None),
+            ('/files/asked', 'POST', obj({'id': ASKED_FILE, 'allow': {'type': 'boolean'}}, ('id', 'allow'))),
+            ('/chat/abandon', 'POST', obj({'session': SESSION})), ('/chat/stop', 'POST', obj({'session': SESSION}, ('session',))),
+            ('/chat/confirm', 'POST', obj({'id': CONFIRM_ID, 'approve': {'type': 'boolean'},
                                            'session': SESSION}, ('id', 'approve')))):
-        routes[(method, '/freevideo/agent' + suffix)] = route('Studio Agent controls', body=body, auth=False, local=True,
-            lan=suffix in ('/chat', '/chat/now', '/chat/confirm', '/chat/abandon', '/chat/list', '/chat/new', '/chat/video',
-                           '/activity', '/activity/cancel', '/activity/resume'))
+        routes[(method, '/freevideo/agent' + suffix)] = route('Studio Agent controls', body=body, auth=False, local=True)
     # These existing ComfyUI handlers are registered outside the Agent dispatcher.
     # /chain is a creation POST; monitoring reads /chains and /chain/{id}.
     for suffix in ('/freevideo/progress', '/freevideo/chains', '/freevideo/chain/{id}'):
@@ -823,6 +825,10 @@ def contracts(*, local=False):
         'Remove a chat image the page uploaded and then took out before sending, when no conversation, job, card or '
         'open page names it; requires a page cookie and CSRF.', body=obj({'name': CHAT_ATTACHMENT_NAME}, ('name',)),
         auth=False, local=True)
+    routes['GET', '/freevideo/agent/files/asked/{id}/{part}'] = route(
+        'What the person at this computer is shown of a file an assistant asks for, using the page cookie.',
+        path=obj({'id': ASKED_FILE, 'part': enum(('picture', 'sound'))}, ('id', 'part')), auth=False, local=True, page_cookie=True)
+    routes['GET', '/freevideo/agent/files/asked']['page_cookie'] = True     # a page's reading says that somebody looks
     routes['GET', '/freevideo/agent/chat']['query'] = obj({'after': number(0, integer=True), 'session': SESSION})
     routes['GET', '/freevideo/agent/chat/video']['query'] = obj({'id': string(43, pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}$'),
                                                                  'save': enum(('1',))}, ('id',))
@@ -863,6 +869,10 @@ def contracts(*, local=False):
                 ('POST', '/projects/{id}/voice/shorten'), ('POST', '/projects/{id}/voice/estimate'),
                 ('POST', '/projects/{id}/voice/say')):
         routes[key]['page_ok'] = True
+    # One list says which of the page's own routes another device may use: device_routes.
+    for (method, suffix), row in routes.items():
+        if suffix.startswith('/freevideo/agent') and row.get('local'):
+            row['lan'] = device_routes.is_open(method, suffix[len('/freevideo/agent'):])
     return routes
 
 
@@ -1274,6 +1284,10 @@ def session_view():
     return obj(fields, fields)
 
 
+# Where the user's words were written: at this computer, or on another device that opened FreeVideo here.
+ORIGIN = enum(('host', 'device'))
+
+
 def session_event(*, stored=False, agent_only=False, line=False, posting=False):
     """One event vocabulary for storage, HTTP, MCP and CLI; writers never supply envelope fields.
 
@@ -1293,6 +1307,8 @@ def session_event(*, stored=False, agent_only=False, line=False, posting=False):
             # Only on what readers get: never written by a writer nor into a line of the conversation file (0.6.18
             # drops a line with a field it does not know, and every line after it); kept beside the conversation.
             variants[0]['properties']['context'] = CHAT_CONTEXT
+            variants[0]['properties']['from'] = ORIGIN
+            variants[0]['properties']['withdrawn'] = {'const': True}
         variants[0]['properties']['revises'] = dict(number(1, integer=True), description=(
             'The user rewrote their message with this seq: this one replaces it and what was written after it. '
             'The jobs started for it are stopped.'))
@@ -1302,7 +1318,7 @@ def session_event(*, stored=False, agent_only=False, line=False, posting=False):
             refs=obj(dict(drama=PRODUCTION, shot=SLUG, take=number(1, integer=True), job=JOB,
                           project=PROJECT, clip=CLIP, image=IMAGE, cast=CAST)), thumbs=array(SAVED, 0, 20000),
             why=text, error=enum(ERRORS)), ('type', 'tool', 'summary', 'state', *(['id'] if stored else []))),
-            obj(dict(type={'const': 'confirm'}, id=string(12, pattern=r'^cf[0-9a-f]{10}$'),
+            obj(dict(type={'const': 'confirm'}, id=CONFIRM_ID,
                 question=text, estimate_seconds=number(0), state=enum(('asked', 'approved', 'declined')),
                 width=number(0, integer=True), height=number(0, integer=True), seconds=number(0),
                 beats=array(string(500), 1, 24, description='start: the outline of the film, one line a beat, as the user reads it.'),

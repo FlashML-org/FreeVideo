@@ -49,7 +49,7 @@ def generate(request, resident=None):
     torch.set_num_threads(video_threads())   # one count for the whole video: compiled kernels are guarded on it
     engine = None
     live_budget = None
-    decode_read_ahead = None
+    decode_read_ahead = decode_ahead = decoded_sound = upscaler_ahead = None
     decoder_read_ahead_closed = False
     pixel_head = False
     pixel_features = None  # the fastest mode's features for its pixel head, taken before the transformer is released
@@ -157,6 +157,8 @@ def generate(request, resident=None):
             def release(target):
                 if reclaim is not None:
                     reclaim(target)
+                if decode_ahead is not None and torch.cuda.memory_allocated() > target:
+                    decode_ahead.let_go()   # first: its thread may be using a model dropped below
                 if resident is not None:
                     for role in tuple(resident.entries):
                         if torch.cuda.memory_allocated() <= target:
@@ -174,6 +176,10 @@ def generate(request, resident=None):
 
             def release_idle():
                 freed = 0
+                if decode_ahead is not None:
+                    held = torch.cuda.memory_allocated()
+                    decode_ahead.let_go()
+                    freed += max(0, held - torch.cuda.memory_allocated())
                 if resident is not None:
                     for role in tuple(resident.entries):
                         if role != 'engine':
@@ -275,7 +281,9 @@ def generate(request, resident=None):
             # the allocator's slack; the room step drops resident blocks before it evicts one.
             nonlocal decoder
             planned = decoder.get('resident_blocks', 0)
-            fitted = resident.decoder_room(decoder, canvas)
+            from .vae_int8 import bytes_wanted
+            wanted = bytes_wanted(decoder, canvas, ten_bit=bool(request.get('output_10bit')))
+            fitted = resident.decoder_room(decoder, canvas, **({'int8_bytes': wanted} if wanted else {}))
             if isinstance(fitted, dict) and fitted.get('resident_blocks', 0) < planned:
                 decoder = fitted
                 metrics.setdefault('decoder_residency', dict(planned_resident_blocks=planned))
@@ -585,6 +593,13 @@ def generate(request, resident=None):
                             if continuation is not None:
                                 from .continuation import load
                                 first_context = load(continuation, 'first')
+                            if not preview and resident is not None and sampling_plan['upscaler_sha256']:
+                                from .upscaler_ahead import UpscalerAhead
+                                upscaler_ahead = UpscalerAhead(request.get('upscaler_checkpoint'), sampling_plan['base_steps'], resident.ram_fits)
+                            def first_step_done(value):
+                                memory_diagnostics.complete(value)
+                                if upscaler_ahead is not None:
+                                    upscaler_ahead.step_done()
                             latents, audio, first = engine.sample(request['conditioning'], request['seed'],
                                 **({'continuation': first_context} if first_context is not None else {}),
                                 **steps_saved(first_options),
@@ -592,7 +607,7 @@ def generate(request, resident=None):
                                 pass_cache_budget_bytes=pass_budget, gpu_reserve_bytes=request.get('gpu_reserve_bytes', 0),
                                 compute_options=first_options,
                                 pass_resident_blocks=first_options.get('resident_blocks') if first_options else None,
-                                step_callback=memory_diagnostics.complete,
+                                step_callback=first_step_done,
                                 progress_total=sampling_plan['base_steps'] if preview else sampling_plan['total_steps'],
                                 budget_refresh=refresh_budget if live_budget is not None else None)
                         metrics['sampling_passes'] = [first]
@@ -653,6 +668,9 @@ def generate(request, resident=None):
                                 save(request['metrics'], metrics)
                                 try:
                                     kwargs = dict(memory_saving=True) if memory_saving else {}
+                                    prepared = upscaler_ahead.take() if upscaler_ahead is not None else None
+                                    if prepared:
+                                        kwargs['prepared'] = prepared
                                     lifted_video, lifted = upscale(latents, request.get('upscaler_checkpoint'),
                                         lift_canvas['width'], lift_canvas['height'], **kwargs)
                                 except Exception as error:
@@ -742,7 +760,7 @@ def generate(request, resident=None):
                                               sample_seconds=result['sample_seconds'] - first['sample_seconds'])
                             return result
                         def refined_complete(video, sound, receipt):
-                            sampling_complete(video, sound, refined(receipt))
+                            sampling_complete(video, sound, refined(decode_ahead.finished(receipt)))
                         restart_seed = (request['seed'] + sampling_plan['restart_seed_offset']) % (1 << 64)
                         final_context = None
                         if continuation is not None:
@@ -788,18 +806,22 @@ def generate(request, resident=None):
                                     except (OSError, RuntimeError, ValueError) as error:
                                         metrics['refine_progress_error'] = str(error)
                                 refine_options['refine_checkpoint'] = refine_checkpoint
+                        from .decode_ahead import DecodeAhead
+                        decode_ahead = DecodeAhead(engine.base, resident, engine, request, decoder, pixel_head=pixel_head).start(audio)
+                        if decode_ahead.loads_decoder:
+                            decode_read_ahead.result.update(state='skipped', reason='Video VAE is loaded beside the second pass')
                         latents, audio, second = engine.sample(request['conditioning'], restart_seed,
                             **({'continuation': final_context} if final_context is not None else {}),
                             **refine_options,
                             **sampling_plan['second'], initial_latents=(latents, audio), refine_steps=sampling_plan['refine_steps'],
                             refine_schedule=sampling_plan.get('refine_schedule'),
                             compute_options=second_compute,
-                            final_step_callback=None if decoder_cached else read_decoder_ahead,
+                            final_step_callback=None if decoder_cached or decode_ahead.loads_decoder else read_decoder_ahead,
                             step_callback=memory_diagnostics.complete, sampling_complete_callback=refined_complete,
                             progress_offset=sampling_plan['total_steps'] - sampling_plan['refine_steps'], progress_total=sampling_plan['total_steps'],
                             gpu_reserve_bytes=request.get('gpu_reserve_bytes', 0),
                             budget_refresh=refresh_budget if live_budget is not None else None)
-                        sampled = refined(second)
+                        sampled = refined(decode_ahead.finished(second))
                         metrics.pop('sample_stage', None)
                 else:
                     single_context = None
@@ -847,6 +869,10 @@ def generate(request, resident=None):
             # A one-shot worker releases the transformer. An interactive worker
             # keeps it if live memory also covers decoding, otherwise evicts it.
             fit_decoder()
+            if decode_ahead is not None:
+                # Before the room is made: the decoder then counts as what it is, a resident model of this request.
+                decoded_sound = decode_ahead.take(audio)
+                metrics['decode_ahead'] = decode_ahead.close()
             if resident is not None:
                 room_decoder()
                 # A kept transformer is not closed, so the sampling passes' freed locked blocks (the residual
@@ -939,6 +965,7 @@ def generate(request, resident=None):
                                        **({'audio_lead_in_callback': keep_audio_lead_in}
                                           if continuation is not None and continuation_data is not None and original_audio is None else {}),
                                        model_cache=resident, phase_callback=decode_phase, output_size=output_size,
+                                       **({'decoded_sound': decoded_sound} if decoded_sound is not None else {}),
                                        ram_budget_bytes=request.get('ram_budget_bytes'), **decoder))
         if continuable and continuation_data is not None:
             if continuation is not None:
@@ -984,8 +1011,12 @@ def generate(request, resident=None):
                 # A preview's first pass is kept apart from the complete request's peak.
                 resident.observe_peak('engine_preview' if request.get('preview') is True else 'engine',
                     resident.engine_peak_key(request), sampling_workspace_peak(sampled) - foreign_sample_bytes)
-            resident.observe_peak('decode', key(dict(options=decoder, canvas=canvas)), torch.cuda.max_memory_allocated() - foreign_decode_bytes)
-            metrics['resident_models'] = resident.snapshot()
+            if metrics.get('vae_int8') is not True:      # its room is counted, not remembered (ModelBank.decoder_room)
+                ran = metrics.get('vae_resident_blocks')
+                if decoder.get('offload') and type(ran) is int:
+                    decoder = dict(decoder, resident_blocks=ran)
+                resident.observe_peak('decode', key(dict(options=decoder, canvas=canvas)), torch.cuda.max_memory_allocated() - foreign_decode_bytes)
+            # What stays loaded is written down by the resident worker, once it has settled that.
     except BaseException as error:
         original_error = error
         from .app_control import annotate
@@ -1024,8 +1055,14 @@ def generate(request, resident=None):
         from .adaptive import classify_failure
         if decode_read_ahead is not None and not decoder_read_ahead_closed:
             metrics['decoder_read_ahead'] = decode_read_ahead.close()
+        if upscaler_ahead is not None:
+            upscaler_ahead.close()
         cleanup_error = None
-        unsafe = classify_failure(original_error or '', metrics)['kind'] == 'cuda_error'
+        failed = classify_failure(original_error or '', metrics)['kind']
+        unsafe = failed == 'cuda_error'
+        if decode_ahead is not None and 'decode_ahead' not in metrics:
+            # Before the engine is closed and any retry: a stopped request lets go of what lies ready within a second.
+            metrics['decode_ahead'] = decode_ahead.close(ran_out=failed == 'gpu_oom', touch_card=not unsafe)
         if unsafe:
             metrics['cleanup_skipped'] = 'Unsafe CUDA evidence; retain first failure and let the isolated process exit.'
         if unsafe:

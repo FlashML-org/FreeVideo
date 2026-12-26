@@ -328,7 +328,7 @@ def _encode(args, request, resident, trace):
     phase('encoder_cuda_setup')
     if budget is not None:
         budget = float(budget)
-        if budget < 4:
+        if budget < 4 and not request.get('picture'):    # a picture's words are tried in what there is
             raise ValueError('GPU budget must be at least 4 decimal GB')
         available, total = torch.cuda.mem_get_info()
         # A budget above the device's capacity is the automatic policy on a

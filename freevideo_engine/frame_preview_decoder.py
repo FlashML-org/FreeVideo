@@ -55,9 +55,13 @@ def build():
 
 def load(device, path=WEIGHTS):
     """The decoder on `device` in fp32; raises when the file is missing or does not fit."""
+    import torch
     from safetensors.torch import load_file
-    model = build()
-    model.load_state_dict(load_file(str(path)), strict=True)
+    # The file's tensors are the model's: filling a first set of weights and copying over it took 0.1-0.2 s, in each
+    # pass and between two steps, with the card waiting.
+    with torch.device('meta'):
+        model = build()
+    model.load_state_dict(load_file(str(path)), strict=True, assign=True)
     return model.to(device).eval().requires_grad_(False)
 
 

@@ -21,6 +21,12 @@ STAGES = ('worker_import', 'worker_cuda_setup', 'encoder_torch_import',
     'keyframe_vae', 'media_vae', 'encoder_save', 'encoder_idle_preload')
 
 
+# With the models of the last video kept, one walk over this process's mappings takes a tenth of a second, and there is one
+# at every stage: the text of a warm request was read in 0.7 s and measured for 1.5 s. A stage that follows within this time
+# and brings little new memory builds on the walk before it (ram.ProcessMemory.sample; the row then says pss_estimated).
+PSS_REUSE_SECONDS = 5.
+
+
 def cached_metrics(value):
     """Retain the original receipt as provenance, never current-request work."""
     timings = {key: value.pop(key) for key in tuple(value) if key.endswith('_seconds')}
@@ -54,6 +60,7 @@ class EncoderTrace:
         self.current = None
         self.counters = {}
         self.finished = False
+        self.memory = None
         self.publish_progress = not request.get('idle_preload', False)
         torch = sys.modules.get('torch')
         initialized = bool(torch is not None and torch.cuda.is_initialized())
@@ -101,7 +108,9 @@ class EncoderTrace:
             row['gpu'] = metrics.get('gpu') or snapshot(torch)
         try:
             from .ram import ProcessMemory
-            row['memory'] = ProcessMemory().sample(os.getpid())
+            if self.memory is None:
+                self.memory = ProcessMemory(pss_reuse_seconds=PSS_REUSE_SECONDS)
+            row['memory'] = self.memory.sample(os.getpid())
         except (OSError, RuntimeError):
             pass
         self.data['load_stages'].append(row)

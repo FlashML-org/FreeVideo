@@ -439,6 +439,12 @@ def load_model(folder, torch, stats, checkpoint):
             free_plan = free
             stats['gpu_non_allocator_reserve_bytes'] = 0
         free = free_plan
+        if not plan and stats.get('try_card'):
+            # The figures say no, and everything of ours has left the card: the smallest placement is tried all the
+            # same. A card that is really too full says so itself (on Windows through the allocator's limit).
+            needed = gpu_needed(weights, shapes, free, tokens, answer, not stats.get('image_count'), *video)
+            plan = place(needed)
+            stats.update(placement_tried='gpu_free_below_floor', gpu_free_needed_bytes=needed)
         # When the layers do not all fit, keep activation/KV space and the
         # desktop outside the budget for the layers that stay on the GPU.
         weight_budget = min(9 * 2**30, max(0, free - 2 * 2**30))
@@ -470,7 +476,7 @@ def load_model(folder, torch, stats, checkpoint):
     stats['ram_required_bytes'] = (RESIDENT_RAM + host_bytes + vision_bytes) if resident else MAPPED_RAM
     available = stats['available_memory_at_start_bytes' if resident else 'available_memory_before_load_bytes']
     stats['ram_available_bytes'] = available
-    if available < stats['ram_required_bytes']:
+    if available < stats['ram_required_bytes'] and not stats.get('try_ram'):
         raise ValueError('ram_space')
     from ..device_index import active_index
     card = active_index(torch)
@@ -498,7 +504,8 @@ def load_model(folder, torch, stats, checkpoint):
         if weight_budget > 2 * 2**30:
             from accelerate import dispatch_model, infer_auto_device_map
             mapping = infer_auto_device_map(model, max_memory={card: weight_budget,
-                'cpu': min(psutil.virtual_memory().total - 2 * 2**30, weights + available_memory() - 2 * 2**30)},
+                'cpu': weights if stats.get('try_ram') else
+                    min(psutil.virtual_memory().total - 2 * 2**30, weights + available_memory() - 2 * 2**30)},
                 no_split_module_classes=['Qwen3VLTextDecoderLayer', 'Qwen3VLVisionBlock'], dtype=torch.bfloat16)
             if 'disk' in mapping.values():
                 raise ValueError('ram_space')
@@ -577,7 +584,7 @@ def run(folder, value, *, stats=None):
         except (AttributeError, RuntimeError):
             pass
     keep = {name: stats[name] for name in ('available_memory_at_start_bytes', 'prewarm_import_seconds', 'import_seconds',
-                                           'extra_vram_reserve_bytes') if name in stats}
+                                           'extra_vram_reserve_bytes', 'try_ram') if name in stats}
     stats.clear()
     stats.update(keep, cpu_only=True, execution_fallback='apple_gpu', execution_fallback_exception=failed)
     return run_mode(folder, value, stats)
@@ -1168,6 +1175,10 @@ def main():
             extra = value.pop('_extra_vram_reserve_bytes', 0)
             if type(extra) is int and extra > 0:
                 stats['extra_vram_reserve_bytes'] = extra
+            # Set by the service for a run the figures refused, once everything of ours was let go: it is tried.
+            for name in ('try_card', 'try_ram'):
+                if value.pop('_' + name, False) is True:
+                    stats[name] = True
             # Set by the service once a run on the Apple GPU had to be repeated on the CPU.
             if value.pop('_cpu_only', False) is True:
                 stats['cpu_only'] = True

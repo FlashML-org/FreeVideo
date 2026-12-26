@@ -2286,6 +2286,8 @@ class Installer:
                                reinstall=self.missing_files(executable, label, gpu=True, wheels=role)):
                         return
                 from .runtime_libraries import damaged, reinstall_arguments
+                if self.system == 'Linux' and self.layout == 'unified':
+                    self.large_packages(uv, executable, label, group)
                 fresh = sorted(set(self.check_runtime_libraries(executable, label)) | set(self.missing_files(executable, label, gpu=True)))
                 result = self.packages(label + '-torch', [*argv[:5], *reinstall_arguments(fresh), *argv[5:]], group)
                 # Files linked from a changed uv cache arrive with a new environment.
@@ -2303,8 +2305,12 @@ class Installer:
         if self.layout == 'unified':
             command += ['-r', SOURCE / 'constraints/encoder-runtime.txt']
         command += prebuilt_wheels.arguments(self.root)
-        task('runtime', lambda: self.packages(name + '-packages', self.repairing(command, python, name)),
-             (name + '-torch',), ('environment:' + name,))
+        def runtime_packages():
+            self.packages(name + '-packages', self.repairing(command, python, name))
+            if self.system == 'Linux':
+                from . import large_packages
+                large_packages.clear(self.root)
+        task('runtime', runtime_packages, (name + '-torch',), ('environment:' + name,))
         # Enqueue downloads as soon as their SDKs exist, before waiting for
         # source setup, encoder checks or acceleration compilation.
         if self.plan.get('only') == 'engine':
@@ -2343,6 +2349,15 @@ class Installer:
             task('package-cache', lambda: self.release_package_cache(uv), prerequisites)
             tasks['models']['after'] = ('package-cache',)
         return tasks, pythons, comfy
+
+    def large_packages(self, uv, python, role, family):
+        """Fetch the large packages so that a broken connection resumes; the install command that follows does what is left."""
+        from . import large_packages
+        def check():
+            if self.cancel.is_set():
+                raise RuntimeError('Installation cancelled; partial download retained.')
+        large_packages.install(uv, python, constraints_file(role, self.system), root=self.root, networking=self.network,
+                               env=self.env, ui=self.ui, check=check, log=self.run_dir / 'large-packages.log', family=family)
 
     def install_engine_only(self):
         """A first start installs no model: only the text-encoder folder map the shared encoder opens at start-up,

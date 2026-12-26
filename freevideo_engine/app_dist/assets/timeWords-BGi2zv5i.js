@@ -1,0 +1,1 @@
+import{Cp as e,Ha as t,Tp as n}from"./opening-bqVb5eRU.js";import{r}from"./words-CwAnGLGZ.js";var i=(t,n=Date.now())=>new Intl.DateTimeFormat(e,{hour:`numeric`,minute:`2-digit`}).format(n+t*1e3),a=e=>n(`Starts about {time}`,`约 {time} 开始`,{time:e});function o(e){return e===null?null:e<=0?t.overdue():r(e,null,!0)}export{o as n,a as r,i as t};

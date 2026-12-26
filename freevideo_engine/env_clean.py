@@ -28,9 +28,10 @@ NAMED_CANDIDATES = 12
 DISK_SEVERE_BYTES = 10 * GiB
 VRAM_OTHERS_BYTES, VRAM_OTHERS_PART = GiB, 1 / 8     # other programs' share of the card: both must be reached
 DISK_SLOW_MBPS = 200   # a measured read speed under this slows a request that reads weights from disk
-MEMORY_CLOSE = 1.5  # available under this many times the request's budget is worth a look
-# Finished requests looked at for the last plan's memory budget, newest first.
-REPORTS_LOOKED_AT = 8
+# Free memory under this is worth a word: whatever its settings, no video is planned with less than 4 GiB (Linux: 3.6) beyond
+# the 1 GiB left to the system. What one request needs is not known here (the memory budget in a report is what was free then,
+# not what it needed), so no figure is given for it and memory alone is never a severe finding.
+MEMORY_LOW_BYTES = 5 * GiB
 
 
 def _gb(value):
@@ -109,29 +110,6 @@ def memory_reading():
     return psutil.virtual_memory().available, None
 
 
-def last_budget(output_directory):
-    """The memory budget, in bytes, of the newest finished request's plan; None without one."""
-    if not output_directory:
-        return None
-    root = Path(output_directory) / 'FreeVideo'
-    found = []
-    for path in root.glob('*/*/video.request.json'):
-        try:
-            found.append((path.stat().st_mtime_ns, path))
-        except OSError:
-            continue
-    for _, path in sorted(found, reverse=True)[:REPORTS_LOOKED_AT]:
-        try:
-            report = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            continue
-        profile = report.get('profile') if isinstance(report, dict) else None
-        value = profile.get('inference_ram_budget_gb') if isinstance(profile, dict) else None
-        if isinstance(value, (int, float)) and value > 0:
-            return value * 1e9
-    return None
-
-
 def vram_reading(device=0, own=None):
     """{'others': [{'name', 'gb'}], 'others_total_gb', 'free_gb', 'total_gb'} or None without NVML; free_gb is the card's
     free memory (total less used, whoever uses it), total_gb all it has, both None when NVML gives no memory reading.
@@ -193,12 +171,8 @@ def findings(reading):
     """[{'key', 'severe'}] for what the reading shows slows generation, most severe first."""
     found = []
     memory = reading.get('memory') or {}
-    free, need = memory.get('free_gb'), memory.get('need_gb')
-    if free is not None and need:
-        if free < need:
-            found.append(dict(key='memory', severe=True))
-        elif free < MEMORY_CLOSE * need:
-            found.append(dict(key='memory', severe=False))
+    if memory.get('free_gb') is not None and memory['free_gb'] < MEMORY_LOW_BYTES / GiB:
+        found.append(dict(key='memory', severe=False))
     vram = reading.get('vram') or {}
     if (vram.get('others_total_gb') or 0) >= max(VRAM_OTHERS_BYTES / GiB, VRAM_OTHERS_PART * (vram.get('total_gb') or 0)):
         found.append(dict(key='vram', severe=False))
@@ -221,7 +195,7 @@ def _part(name, read):
         return None
 
 
-def check(*, engine_root=None, output_directory=None, device=0):
+def check(*, engine_root=None, device=0):
     """The reading the page's health check shows."""
     from .paths import data_root
     engine_root = engine_root or _part('engine root', data_root)
@@ -231,7 +205,6 @@ def check(*, engine_root=None, output_directory=None, device=0):
     if values is not None:
         free, commit = values
         memory = dict(free_gb=_gb(free), commit_left_gb=_gb(commit),
-                      need_gb=_gb(_part('last budget', lambda: last_budget(output_directory))),
                       others=_part('memory others', lambda: memory_others(own)) or [])
     disk = None
     if engine_root:
@@ -276,11 +249,7 @@ def register():
 
     @server.routes.get('/freevideo/env/check')
     async def env_check(request):
-        try:
-            output = folder_paths.get_output_directory()
-        except Exception:   # noqa: BLE001
-            output = None
-        reading = await asyncio.to_thread(check, output_directory=output)
+        reading = await asyncio.to_thread(check)
         if not from_this_machine(request):
             reading = for_the_network(reading)
         return web.json_response(reading, headers={'Cache-Control': 'no-store'})
@@ -704,7 +673,7 @@ def clean(keys, *, engine_root=None, output_directory=None, sleep=time.sleep,
     from .paths import data_root
     engine_root = engine_root or data_root()
     keys = [key for key in ORDER if key in set(keys)]
-    before = check(engine_root=engine_root, output_directory=output_directory)
+    before = check(engine_root=engine_root)
     free_before = _part('memory', memory_reading)
     used_before = None
     rows = []
@@ -735,7 +704,7 @@ def clean(keys, *, engine_root=None, output_directory=None, sleep=time.sleep,
             if used_after is not None:
                 # The card's memory in use before the release and after settling, measured: what it gave back.
                 row['vram_bytes_freed'] = max(0, used_before - used_after)
-    after = check(engine_root=engine_root, output_directory=output_directory)
+    after = check(engine_root=engine_root)
     # Measured in bytes, not from the checks' figures (rounded to 0.1 GB for the page).
     gained = (max(0, free_after[0] - free_before[0]) if free_before is not None and free_after is not None
               else None)

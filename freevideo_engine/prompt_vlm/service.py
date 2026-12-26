@@ -23,6 +23,8 @@ GPU_WAIT_SECONDS = 300
 WORKER_SECONDS = 600      # one run of the model may take this long, the computer's sleep not counted
 # For the memory of what was let go to come back (Windows returns it a moment after the exit): at most, and without any more of it.
 RAM_WAIT_SECONDS, RAM_QUIET_SECONDS = 20, 4
+# A run tried with less memory than its figure stops when the computer has less than this left (read ten times a second).
+RAM_FLOOR = 2**29
 # Graphics memory left unplanned for the one run that follows a run that was placed and still ran out.
 EXTRA_VRAM_RESERVE = 2**30
 
@@ -641,11 +643,17 @@ class Service:
                     session.close()
                     self.active_worker = None
                     self.process = None
-            if self.state.get('phase') == 'failed' and self.state.get('error') == 'ram_space' and not room_made:
+            if self.state.get('phase') == 'failed' and self.state.get('error') == 'ram_space' and not value.get('_try_ram'):
+                enough = False if room_made else self.make_ram()
+                if enough is None:
+                    return
                 room_made = True
-                if self.make_ram():
-                    continue
-                return
+                if not enough:
+                    # Still less than the figure, with nothing of ours left to end: it is tried, and stopped only when
+                    # the computer's memory really runs out (RAM_FLOOR).
+                    value = dict(value, _try_ram=True)
+                self.again()
+                continue
             if self.state.get('phase') != 'failed' or self.state.get('error') != 'out_of_memory':
                 if exclusive and self.state.get('phase') != 'failed':
                     from ..oom_guard import record
@@ -660,10 +668,13 @@ class Service:
                 value = dict(value, _extra_vram_reserve_bytes=extra_reserve)
                 waited['oom_reruns'] = waited.get('oom_reruns', 0) + 1
                 self.progress(dict(gpu_wait=dict(waited)))
-                with self.mutex:
-                    for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
-                        self.state.pop(key, None)
-                    self.state['phase'] = 'loading'
+                self.again()
+                continue
+            if stats.get('placement_refused') and not value.get('_try_card') and not self.stop.is_set() and self.give_card():
+                # The figures refused it: every idle model of ours is let go, and the run is made, whatever they say then.
+                exclusive = True
+                value = dict(value, _try_card=True)
+                self.again()
                 continue
             needed, free = stats.get('gpu_free_needed_bytes'), stats.get('gpu_allocator_budget_bytes')
             short = needed - free if type(needed) is int and type(free) is int and needed > free else None
@@ -680,10 +691,7 @@ class Service:
             if not freed and short is None and not exclusive and not self.stop.is_set() and self.give_card():
                 # The last try before the user sees it: every idle model is let go and the card is this model's alone.
                 exclusive = True
-                with self.mutex:
-                    for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
-                        self.state.pop(key, None)
-                    self.state['phase'] = 'loading'
+                self.again()
                 continue
             if not freed:
                 failure = dict(phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine))
@@ -692,15 +700,19 @@ class Service:
                     failure['gpu_short_bytes'] = short
                 self.progress(failure)
                 return
-            with self.mutex:
-                for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
-                    self.state.pop(key, None)
-                self.state['phase'] = 'loading'
+            self.again()
+
+    def again(self):
+        """The state of a run that is made again: the failure is gone from it, and the page goes on waiting."""
+        with self.mutex:
+            for key in ('error', 'exception', 'error_details', 'oom_source', 'gpu_holders', 'gpu_short_bytes'):
+                self.state.pop(key, None)
+            self.state['phase'] = 'loading'
 
     def make_ram(self):
         """The model found too little system memory: end what is idle, the video worker's own process included, and wait for
-        that memory to come back. True when the model may be tried again, the state cleared for it; else the state holds the
-        failure."""
+        that memory to come back. True when there is enough now, False when there is not; None when nothing could be let go (a
+        video holds the card), and then the state holds the failure."""
         from ..tasks import engine_executor
         from .worker import available_memory
         with self.mutex:
@@ -727,9 +739,9 @@ class Service:
             raise
         except Exception:
             logging.warning('[FreeVideo] Could not free memory for the prompt model', exc_info=True)
-        enough = free is not None and free >= needed
-        self.progress(dict(ram_wait=dict(released=released, seconds=time.monotonic() - since, free_bytes=free, enough=enough)))
-        if not enough:
+        enough = None if free is None else free >= needed
+        self.progress(dict(ram_wait=dict(released=released, seconds=time.monotonic() - since, free_bytes=free, enough=bool(enough))))
+        if enough is None:
             self.progress(dict(phase='failed', **failed))
         return enough
 
@@ -790,7 +802,7 @@ class Service:
         from .. import processes, slept
         from .. import resident_process
         from ..ram import ProcessMemory
-        from .worker import process_memory
+        from .worker import available_memory, process_memory
         import psutil
         env = self.environment(root)
         if self.card is not None:
@@ -897,6 +909,8 @@ class Service:
                     raise write_errors[0]
                 if clock() > WORKER_SECONDS:
                     raise TimeoutError('timeout')
+                if value.get('_try_ram') and available_memory() < RAM_FLOOR:
+                    raise ValueError('ram_space')
                 if time.monotonic() >= next_sample:
                     try:
                         memory.sample(child.pid)

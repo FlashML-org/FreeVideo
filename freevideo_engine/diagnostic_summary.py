@@ -74,6 +74,8 @@ def summary_report(report):
     if decoded:
         result['decoder']['measurements'] = decoded
     result['decoder_read_ahead'] = diagnostic.decoder_read_ahead(summary.get('decoder_read_ahead'))
+    if summary.get('decode_ahead'):
+        result['decode_ahead'] = diagnostic.decode_ahead(summary['decode_ahead'])
     kernels = diagnostic.kernel_receipt(summary.get('kernels') or engine)
     if kernels:
         result['kernels'] = kernels

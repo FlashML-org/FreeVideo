@@ -96,6 +96,29 @@ def heard(engine):
     return said or 'ask'
 
 
+def may_speak(engine):
+    """Whether what another device has said may still reach the assistant: allowed, by the way in as it is now, and other
+    devices can open FreeVideo at all."""
+    from .agent.access import lan_enabled
+    try:
+        return answer(engine) == 'allow' and lan_enabled()
+    except (OSError, ValueError):
+        return False
+
+
+def ever_open():
+    """Whether other devices could open FreeVideo at any time, so far as this computer still knows."""
+    from .comfy_bridge import installation_root
+    from .desktop_runtime import launcher_root
+    from .lan_page import last_switched
+    try:
+        copies = [value for root in (installation_root(), launcher_root()) for value in Store(root).current()]
+        return (bool(last_switched(copies)[0]) or any(value.get('lan_access') for value in copies)
+                or lan_password.is_set(installation_root()) or file(installation_root()).exists())
+    except (OSError, ValueError):
+        return True
+
+
 def decide(engine, said):
     """Keep the person's answer; the caller holds the settings' lock (launcher_settings.Store.exclusive)."""
     if said not in ANSWERS:

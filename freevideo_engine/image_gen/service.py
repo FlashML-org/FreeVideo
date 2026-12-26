@@ -159,6 +159,37 @@ class AnyOf:
         return True
 
 
+class MemoryRanOut(RuntimeError):
+    """A picture tried beyond its estimate was stopped because the computer itself ran short (MemoryWatch)."""
+
+
+class MemoryWatch:
+    """The computer's own memory while a Mac makes a picture that is estimated not to fit. The kernel says itself when it is
+    critical (kern.memorystatus_vm_pressure_level 4); held for SECONDS, the picture is stopped before the Mac stalls."""
+    SECONDS, EVERY, CRITICAL = 3., .5, 4
+
+    def __init__(self, level=None, clock=time.monotonic):
+        self.level, self.clock = level or self.pressure, clock
+        self.next = self.since = None
+
+    @staticmethod
+    def pressure():
+        from ..macos_memory import paging_counters
+        return paging_counters()['pressure_level']
+
+    def short(self):
+        now = self.clock()
+        if self.next is not None and now < self.next:
+            return False
+        self.next = now + self.EVERY
+        try:
+            critical = (self.level() or 0) >= self.CRITICAL
+        except (OSError, RuntimeError, AttributeError):
+            critical = False
+        self.since = (now if self.since is None else self.since) if critical else None
+        return critical and now - self.since >= self.SECONDS
+
+
 class WorkerIdleExit(RuntimeError):
     """The worker closed itself after its idle timeout before it answered anything."""
 
@@ -762,11 +793,10 @@ class Service:
             return None
 
     def reference_room(self, value):
-        """How many of the reference pictures, from the first, this computer can use in one H3 picture.
+        """How many of the reference pictures this computer can use in one H3 picture: never fewer than given.
 
-        ``max`` counts those given; ``more`` says whether one more (the least demanding kind) would still fit. ``max``
-        is None when the card cannot be read: the page then keeps the model's own limit. Other programs' use of the
-        card is not counted; generating still refuses when it leaves too little.
+        ``max`` None and ``more`` true: the page keeps the model's own limit. What a card really has room for shows only
+        when the picture is made, which reads the references smaller, or makes it smaller, before it gives up.
 
         The pictures are ``images`` (names) or, before they are uploaded, ``sizes``: [width, height] as seen upright.
         """
@@ -774,31 +804,13 @@ class Service:
             return (isinstance(size, (list, tuple)) and len(size) == 2
                     and all(type(side) is int and 1 <= side <= 65535 for side in size))
         sizes, names = value.get('sizes'), value.get('images')
-        width, height = value.get('width'), value.get('height')
         given = names if sizes is None else sizes
-        if (not isinstance(given, list) or len(given) > H3_MAX_IMAGES or not pixels((width, height))
+        if (not isinstance(given, list) or len(given) > H3_MAX_IMAGES or not pixels((value.get('width'), value.get('height')))
                 or sizes is not None and not all(map(pixels, sizes))):
             raise ValueError('invalid_request')
-        _, machine = self.installation()
-        total = self.card_total(machine, for_programs=True)
-        if not total:
-            return dict(max=None, more=True)
-        limit = machine.get('vram_gib')
-        beside = reference_fit.BESIDE_ENCODER if machine.get('model_root') and self.h3_resident(machine) else 0
-        usable = (min(int(limit * 2**30), total) if limit else total) - reference_fit.PICTURE_CONTEXT - beside
-        sizes = [tuple(size) for size in sizes or ()]
         for name in names if given is names else ():
-            try:
-                with open_picture(self.media_path(name)) as image:
-                    # EXIF orientations 5 to 8 turn the picture on its side.
-                    sizes.append(image.size[::-1] if image.getexif().get(0x0112) in (5, 6, 7, 8) else image.size)
-            except OSError:
-                raise ValueError('invalid_media') from None
-        most = reference_fit.most(sizes, width, height, usable)
-        square = (reference_fit.REFERENCE_SHORT_EDGE[0],) * 2
-        more = (most == len(sizes) < H3_MAX_IMAGES
-                and reference_fit.pick_edge(sizes + [square], width, height, usable) is not None)
-        return dict(max=most, more=more)
+            self.media_path(name)
+        return dict(max=None, more=True)
 
     def pack_state(self, ready, problem=None):
         """Progress of the Qwen-Image download this page started, in both languages for a failure."""
@@ -2077,6 +2089,8 @@ class Service:
         if len(images) > (H3_MAX_IMAGES if model == image_model.H3 else MAX_IMAGES):
             raise ValueError('too_many_images')
         paths = [self.media_path(name) for name in images]
+        for path in paths:
+            self.readable(path)
         mask = value.get('mask')
         mask_path = None
         if mask is not None:
@@ -2085,9 +2099,8 @@ class Service:
                 raise ValueError('invalid_media')
             mask_path = self.media_path(mask)
             # A mask of another size is not refused: the worker scales it to the picture (nearest, so it stays a mask).
+            self.readable(mask_path)
             try:
-                with open_picture(mask_path):
-                    pass
                 across, down = shown_size(paths[0])
             except OSError:
                 raise ValueError('invalid_media') from None
@@ -2106,7 +2119,8 @@ class Service:
         purpose = value.get('purpose')
         if purpose is not None and purpose not in PURPOSES:
             raise ValueError('invalid_request')
-        dimensions = [size // 32 * 32 for size in dimensions]
+        # Cut to whole steps, an H3 Image size can fall under 4 MP again (2060 x 2040).
+        dimensions = list(image_model.at_least_four_megapixels(model, *(size // 32 * 32 for size in dimensions)))
         layout = value.get('layout')
         if layout is not None:
             # Boxes drawn on the picture (MOSS only): written against the size actually made, so each box covers the
@@ -2119,7 +2133,7 @@ class Service:
             except LayoutError as error:
                 raise ValueError(error.code) from None
         result = dict(prompt=prompt, width=dimensions[0], height=dimensions[1],
-                      steps=8, seed=seed, images=paths, **(dict(mask=mask_path) if mask_path else {}),
+                      steps=image_model.STEPS[model or image_model.QWEN], seed=seed, images=paths, **(dict(mask=mask_path) if mask_path else {}),
                       **(dict(cast_view='back') if cast_view == 'back' else {}),
                       path=self.output_path(named=True),
                       **(dict(loras=loras) if loras else {}), **(dict(model=model) if model else {}))
@@ -2224,10 +2238,6 @@ class Service:
                 raise ValueError('pack_missing')
             if (h3 or moss) and action != 'generate':
                 raise ValueError('invalid_request')
-            from .image_policy import UNIFIED_MIN_TOTAL
-            unified = self.unified_total(machine)
-            if unified is not None and unified < UNIFIED_MIN_TOTAL:
-                raise ValueError('small_memory')
             requested = {name: value.get(name) for name in ('width', 'height')} if isinstance(value, dict) else {}
             if action == 'compose':
                 from . import compose
@@ -2244,8 +2254,8 @@ class Service:
             context.plan = None if h3 or moss else self.preflight(machine, value, fit=not waiting, reading=context.gpu_reading)
             # Live free memory while another job owns the GPU is advisory. Keep
             # the original request for dispatch, when the owner has released it.
-            if not waiting and context.plan is not None and not context.plan['feasible']:
-                raise ValueError('no_memory')
+            # A card estimated to be too full is tried all the same, at the least size (preflight): only a real shortage
+            # ends a picture. An Apple GPU has the computer's own memory, which must not run out: it is watched (MemoryWatch).
             if 'fitted' in value:
                 value['fitted']['requested'] = requested
                 context.update_request(value)
@@ -2414,15 +2424,13 @@ class Service:
         from ..comfy_bridge import source_root
         from ..hardware import detect
         from ..idle_encoder import place_now
-        from ..kernel_capabilities import available_backends
         from ..policy import choose
         endpoint = self.resident_endpoint()
         if endpoint is None:
             return dict(state='skipped', reason='no resident worker')
         hardware = detect()
-        # From the saved kernel checks, never running them here: a check cannot be stopped for a video or a picture.
-        policy = choose(hardware, available_backends=available_backends(hardware, probe_missing=False),
-                        allow_capacity_trial=True)
+        # Without the kernel checks, as encode.run plans a picture's prompt: they are of the video model's kernels.
+        policy = choose(hardware, allow_capacity_trial=True)
         directory = Path(endpoint).parent
         environment = dict(env, PYTHONPATH=str(source_root()))
         environment.pop(resident_process.ENV, None)
@@ -2722,12 +2730,17 @@ class Service:
                 candidate = plan_image(gpu_budget_bytes=budget, width=fitted_width, height=fitted_height,
                                        reference_pixels=reference_pixels, floor_margin_bytes=floor,
                                        untiled_decode_margin_bytes=decode_margin)
-                least = candidate
+                if least is None or candidate.need_bytes < least.need_bytes:
+                    least, tried = candidate, (fitted_width, fitted_height)
                 if candidate.feasible:
                     value.update(width=fitted_width, height=fitted_height,
                                  fitted=dict(width=fitted_width, height=fitted_height,
                                              requested=dict(width=width, height=height)))
                     return candidate.to_dict()
+            if least is not None and least.need_bytes < plan.need_bytes:
+                # No size is estimated to fit: of those that need the least, the largest is tried.
+                value.update(width=tried[0], height=tried[1],
+                             fitted=dict(width=tried[0], height=tried[1], requested=dict(width=width, height=height)))
         plan = plan.to_dict()
         if least is not None:
             # No size fits: what the least size needs is what would help, not the requested size's need.
@@ -3117,9 +3130,15 @@ class Service:
     def h3_resident(machine):
         """Whether H3 Image is installed on a card whose encoder the resident worker can hold."""
         from ..comfy_bridge import source_root
-        return (sys.platform != 'darwin' and machine.get('device_backend', 'cuda') == 'cuda'
+        if not (sys.platform != 'darwin' and machine.get('device_backend', 'cuda') == 'cuda'
                 and image_pack.ready(machine['model_root'], group=H3_GROUP)
-                and (Path(source_root())/'freevideo_engine'/'resident_worker.py').is_file())
+                and (Path(source_root())/'freevideo_engine'/'resident_worker.py').is_file()):
+            return False
+        # On a card that can never hold it beside a picture, the worker would only take the picture's room.
+        from ..resident_process import gpu_memory
+        from .reference_fit import holds_resident_encoder
+        memory = gpu_memory(machine.get('gpu_uuid'))
+        return holds_resident_encoder(memory[1] if memory else None)
 
     @staticmethod
     def start_resident(root, machine, env):
@@ -3373,6 +3392,9 @@ class Service:
         except TimeoutError as error:
             failure = 'timeout'
             failure_error = error
+        except MemoryRanOut as error:
+            failure = 'no_memory'
+            failure_error = error
         except Exception as error:
             failure = 'worker_exit'
             failure_error = error
@@ -3399,6 +3421,8 @@ class Service:
         from ..steward import STEWARD
         try:
             STEWARD.give_card('image')
+            if isinstance(value.get('h3'), dict):
+                value['h3']['resident_endpoint'] = self.resident_endpoint()  # the worker went with the rest
             session.send(action='generate', **value)
         except (BlockingIOError, OSError):
             return False
@@ -3470,13 +3494,27 @@ class Service:
         """After a memory error while working on the picture, step the size down for one more try.
 
         The ladder is the one start-up fitting uses (32-pixel grid, 512 pixels at the least);
-        the step grows with the size so a big canvas needs few tries. False at the smallest size.
+        the step grows with the size so a big canvas needs few tries. H3 Image goes no lower than the 4 MP it
+        starts at. False at the smallest size.
         """
-        if (value.get('model') in (image_model.H3, image_model.MOSS) or row.get('code') != 'no_memory'
-                or row.get('stage') in ('load', 'text', 'encode')
+        # Read at a smaller size, references need less both where they are encoded and beside the picture.
+        smaller = (value.get('model') == image_model.H3 and bool(value.get('images')) and isinstance(value.get('h3'), dict)
+                   and (value['h3'].get('reference_edge') or reference_fit.EDGES[0]) > reference_fit.EDGES[-1])
+        if (value.get('model') == image_model.MOSS or row.get('code') != 'no_memory'
+                or row.get('stage') in ('load', 'text') or row.get('stage') == 'encode' and not smaller
                 or self.stop.is_set() or self.session_stop.is_set()):
             return False
         width, height = value['width'], value['height']
+        if value.get('model') == image_model.H3:
+            if smaller:
+                # The picture stays the size asked for: nothing is said of another one.
+                value['h3']['reference_edge'] = reference_fit.EDGES[-1]
+                with self.mutex:
+                    self.state.update(phase='progress', stage='start', fraction=0)
+                return True
+            # Its weights are read again for every try, so the steps are big.
+            size = image_model.smaller_h3(width, height, width * height * .6)
+            return size is not None and self.step_down(value, *size, context)
         long, short = max(width, height), min(width, height)
         # A worker that had to load the model again costs seconds per try; take bigger steps then.
         side = long - max(32, long // (8 if row.get('reloaded') else 16) // 32 * 32)
@@ -3493,7 +3531,12 @@ class Service:
             if side is None:
                 return False
         other = fitted(side)
-        value['width'], value['height'] = (side, other) if width >= height else (other, side)
+        return self.step_down(value, *((side, other) if width >= height else (other, side)), context)
+
+    def step_down(self, value, to_width, to_height, context):
+        """The next try's size, and what the page says about it; True."""
+        width, height = value['width'], value['height']
+        value['width'], value['height'] = to_width, to_height
         with self.mutex:
             fitted = self.state.get('fitted') or {}
             requested = fitted.get('requested') or dict(width=width, height=height)
@@ -3501,6 +3544,17 @@ class Service:
             self.state.update(phase='progress', stage='start', fraction=0)
         context.update_request(value)
         return True
+
+    @staticmethod
+    def readable(path):
+        """Only the start of the file is read: a picture in a format that is not read here (HEIC), a broken one or one
+        with more pixels than Pillow opens is refused by name now, not as a failed generation later."""
+        from PIL import Image
+        try:
+            with open_picture(path):
+                pass
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+            raise ValueError('invalid_media') from None
 
     @staticmethod
     def result_size(value):
@@ -3656,6 +3710,9 @@ class Service:
             raise self.worker_gone(session, heard, self.stop.is_set())
         cancelled_at = None
         exclusive_done = False
+        plan = getattr(context, 'plan', None)
+        watch = MemoryWatch() if self.unified_total(getattr(context, 'machine', None) or {}) is not None \
+            and isinstance(plan, dict) and plan.get('feasible') is False else None
         clock = slept.Awake()
         deadline = clock() + limit
         while True:
@@ -3666,6 +3723,16 @@ class Service:
                 raise TimeoutError('cancelled')
             if self.session_stop.is_set():
                 return
+            if watch is not None and cancelled_at is None and watch.short():
+                from .. import processes
+                stage = self.state.get('stage')
+                processes.stop(session.process, grace=1)
+                error = MemoryRanOut('The picture was stopped: the computer is out of memory')
+                # Once more, in a fresh worker (room_after_end), and only once: at the least size the picture can be made.
+                error.ended_late = not value.get('lean')
+                while error.ended_late and self.shrink(value, dict(code='no_memory', stage=stage, reloaded=True), context):
+                    pass
+                raise error
             try:
                 row = session.rows.get(timeout=.05)
             except queue.Empty:
@@ -3781,6 +3848,11 @@ class Service:
                     cut = row['plan'].get('prompt_cut') if isinstance(row.get('plan'), dict) else None
                     if isinstance(cut, dict):
                         result['prompt_cut'] = cut
+                    # The seed the picture was made with, also when the request named none.
+                    seed = row['plan'].get('seed') if isinstance(row.get('plan'), dict) else None
+                    seed = value.get('seed') if type(seed) is not int else seed
+                    if type(seed) is int:
+                        result['seed'] = seed
                 with self.mutex:
                     if 'fitted' in self.state:
                         result['fitted'] = self.state['fitted']

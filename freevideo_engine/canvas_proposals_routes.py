@@ -98,6 +98,7 @@ def register(server=None, *, ops=None):
             raise CanvasError('invalid', 'A join needs a key of its own.', path='/key')
 
         def start():
+            ops.store.listed(canvas)
             if (ops.document(canvas)['document']['cards'].get(card) or {}).get('type') != 'join':
                 raise CanvasError('not_found', 'There is no such join card.')
             return ops.joins.start(canvas, card, key, by=by(request))

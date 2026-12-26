@@ -15,7 +15,7 @@ from .image_model import H3, QWEN
 MODEL_IDS = (H3, QWEN)
 from ..exit_diagnostics import clean_reading, clean_sample, clean_memory_during_request
 from ..diagnostic_resources import CPU_ALLOCATOR, commit_exhausted
-from ..failure_details import KERNEL_CHECKS_FAILED, Redactor
+from ..failure_details import KERNEL_CHECKS_FAILED, Redactor, kernel_check_report
 from .loras import ERRORS as LORA_ERRORS, MESSAGES as LORA_MESSAGES
 
 
@@ -143,6 +143,14 @@ class FailureError(ValueError):
         self.stage = status['stage']
 
 
+def built_kernel_failed(error):
+    """Whether a kernel built on this computer was refused by it, or did not compile or load: the same picture can be
+    made with PyTorch's own kernels (local_build)."""
+    from ..kernel_failure import compile_failed
+    from ..local_build import refusal
+    return refusal(error) or compile_failed(error)
+
+
 def classify_exception(error, *, stage='start', cancelled=False):
     if cancelled:
         return 'cancelled'
@@ -155,7 +163,7 @@ def classify_exception(error, *, stage='start', cancelled=False):
         return 'no_memory'
     for item in chain:
         names = {cls.__name__ for cls in type(item).__mro__}
-        if isinstance(item, MemoryError) or 'OutOfMemoryError' in names or _MPS_MEMORY.search(str(item)) or CPU_ALLOCATOR.search(str(item)):
+        if isinstance(item, MemoryError) or names & {'OutOfMemoryError', 'ResourceBudgetError'} or _MPS_MEMORY.search(str(item)) or CPU_ALLOCATOR.search(str(item)):
             return 'no_memory'
     if chain and ran_out(chain[0]):
         return 'disk_full'
@@ -422,6 +430,10 @@ class Context:
         extra = dict(attention=clean(attention, self.redactor)) if isinstance(attention, dict) else {}
         if isinstance(forecast, dict):
             extra['forecast'] = {key: value for key, value in forecast.items() if key in ('basis', 'typical_seconds', 'predicted') and clean(value, self.redactor) is not None}
+        if code == 'gpu_kernels_failed':
+            checks = kernel_check_report(self.redactor.text)
+            if checks:
+                extra['kernel_checks'] = checks
         return dict(schema='freevideo.image-report', schema_version=1, **extra,
                     created_at=datetime.now(timezone.utc).isoformat(), kind=self.kind,
                     analysis=dict(version=__version__, hardware=hardware, geometry=geometry),

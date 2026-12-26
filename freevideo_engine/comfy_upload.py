@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import uuid
 
+from . import canvas_origin
 from .comfy_assets import media_kind
 
 MAX_BYTES = 2 * 1024 ** 3
@@ -156,6 +157,8 @@ def register():
             value = await request.json()
             if not isinstance(value, dict):
                 raise ValueError('A JSON object is required')
+            with canvas_origin.asked_by(request):
+                await asyncio.to_thread(canvas_origin.named, value.get('words'))
             result = await asyncio.to_thread(set_trigger, value.get('name'), value.get('words'),
                                              folders=folder_paths)
         except (OSError, ValueError, TypeError) as error:

@@ -82,14 +82,19 @@ def _opening(row):
 HELD_SECONDS = 600          # how long the one that took a message counts as the one at work on it
 ASIDE_SECONDS = 300
 STAGE_SECONDS = 120
+QUIET_SECONDS = 24 * 3600    # without a word from another device, and with devices shut out, files of this computer are not asked for
+QUIET_KEPT = 600             # how much of it a restart may lose
 # Changes an agent asks for together reach FreeVideo within this many seconds; reading an answer and asking again takes longer.
 TOGETHER = 1.5
 
+# Beside a conversation, of the answer to a confirmation: where it was given, and that a yes is used up or withdrawn.
+ANSWER_NOTES = ('host', 'device', 'unknown', 'used', 'withdrawn')
+
 
 class Sessions:
-    def __init__(self, root: Path, *, clock=time.time, max_events=20000):
+    def __init__(self, root: Path, *, clock=time.time, max_events=20000, steady=time.monotonic):
         self.root = Path(root)
-        self.clock = clock
+        self.clock, self.steady = clock, steady
         self.max_events = max_events
         self.lock = threading.Lock()
         self.on_stop = []  # HTTP invokes these after persisting a user stop.
@@ -99,6 +104,12 @@ class Sessions:
         self._clients = {}
         self._initial_seq = {}
         self._readers = {}
+        self.device_may_speak = lambda: True    # routes.py: the person at this computer has allowed it, and it still holds
+        self.device_may_have_spoken = lambda: True  # routes.py: other devices could open FreeVideo at some time, for words kept before their place was
+        # One order over all conversations: when another device's words were last given to an assistant (after a restart a
+        # file says that it happened), and when this computer's words, once given, had been written. By their writing: an
+        # assistant can read an old conversation again whenever it likes. What the person here has let it use where.
+        self._order, self._device_given, self._host_wrote, self._host_given, self._may_use = 1, 0, {}, {}, set()
         self._aside = {}  # (session, reader): when, and the user's messages given with an answer to something else, not yet with a wait.
         self._shares = {}       # conversation: {reader: the readers it shares the user's messages with, each given to one}
         self._holds = {}        # conversation: (the reader whose wait took the user's last message there, when)
@@ -112,18 +123,29 @@ class Sessions:
         # there: the conversation the user is in, and what the page calls each one in its history.
         self._acted = {}
         self._said = {}
+        self._device_named = set()      # conversations whose name another device gave
         self._titles = {}  # What the user named a conversation, over the first thing they said.
         self._chosen = set()
         self._waiters = {}
         self._partial = set()
         self._closing = set()  # Being deleted: no new work may start in them.
-        self._contexts = {}  # sid -> ({seq: context}, {seq: whole text}), read from the side file on first use.
+        self._contexts = {}  # sid -> ({seq: context}, {seq: whole text}, {seq: name}, {seq: where it was written}, {seq: withdrawn}, {confirmation: notes on its answer}, {seq of a name a device gave}), read from the side file on first use.
         self.root.mkdir(parents=True, exist_ok=True)
+        # Since a device was last heard: the seconds FreeVideo ran, by a clock nobody sets, and when they were counted last.
+        self._device_quiet, self._counted = self._quiet_kept(), self.steady()
+        if self._device_quiet is None:
+            self._device_quiet = 0
+        else:
+            self._device_given = 1
+        self._quiet_written = self._device_quiet
         self._load()
 
     def _path(self, sid):
         _check(schema.obj(dict(id=schema.SESSION), ('id',)), dict(id=sid))
         return self.root / (sid + '.jsonl')
+
+    def _device_mark(self):
+        return self.root / 'context' / 'device-heard'
 
     # What a message from the canvas is about (canvas, selected cards, proposal), and the whole of a message or a name
     # too long for a line, are kept beside the conversation, in context/<sid>.jsonl, never in the conversation's own lines:
@@ -135,16 +157,32 @@ class Sessions:
     def _beside(self, sid):
         found = self._contexts.get(sid)
         if found is None:
-            found = {}, {}, {}
+            found = {}, {}, {}, {}, {}, {}, set()
             place = dict(seq=schema.number(1, integer=True), mid=schema.CHAT_ID)
             try:
                 with self._context_path(sid).open('rb') as stream:
                     for line in stream:
                         try:
                             row = json.loads(line)
+                            if isinstance(row, dict) and 'named' in row:
+                                _check(schema.obj(dict(seq=place['seq'], named={'const': 'device'}), ('seq', 'named')), row)
+                                found[6].add(row['seq'])
+                                continue
                             if isinstance(row, dict) and 'title' in row:
                                 _check(schema.obj(dict(seq=place['seq'], title=dict(type='string')), ('seq', 'title')), row)
                                 found[2][row['seq']] = row['title']
+                                continue
+                            if isinstance(row, dict) and 'from' in row:
+                                _check(schema.obj(dict(place, **{'from': schema.ORIGIN}), ('seq', 'mid', 'from')), row)
+                                found[3][row['seq']] = (row['mid'], row['from'])
+                                continue
+                            if isinstance(row, dict) and 'confirm' in row:
+                                _check(schema.obj(dict(confirm=schema.CONFIRM_ID, answer=schema.enum(ANSWER_NOTES)), ('confirm', 'answer')), row)
+                                found[5].setdefault(row['confirm'], set()).add(row['answer'])
+                                continue
+                            if isinstance(row, dict) and 'withdrawn' in row:
+                                _check(schema.obj(dict(place, withdrawn={'const': True}), ('seq', 'mid', 'withdrawn')), row)
+                                found[4][row['seq']] = (row['mid'], True)
                                 continue
                             kind = 'text' if isinstance(row, dict) and 'text' in row else 'context'
                             _check(schema.obj(dict(place, **{kind: dict(type='string') if kind == 'text'
@@ -179,7 +217,7 @@ class Sessions:
     def _with_context(self, sid, rows):
         # Only onto the very message it was written for: same place and same message id. A conversation an older
         # FreeVideo continued, or whose number a new one took, does not borrow another message's context or words.
-        contexts, texts, _ = self._beside(sid)
+        contexts, texts, _, origins, withdrawn, _, _ = self._beside(sid)
 
         def merged(row):
             if row.get('type') == 'control' and 'title' in row:
@@ -192,6 +230,11 @@ class Sessions:
             mid, context = contexts.get(row.get('seq'), (None, None))
             if context is not None and mid == row.get('mid'):
                 row = dict(row, context=deepcopy(context))
+            mid, origin = origins.get(row.get('seq'), (None, None))
+            if origin is not None and mid == row.get('mid'):
+                row = dict(row, **{'from': origin})
+            if row.get('mid') is not None and withdrawn.get(row.get('seq'), (None,))[0] == row['mid']:
+                row = dict(row, withdrawn=True)
             return row
         return [merged(row) for row in rows]
 
@@ -284,6 +327,7 @@ class Sessions:
             # Naming a conversation is not activity in it: it keeps its place in the list and gives the agent nothing to read.
             meta['last_seq'] = event['seq']
             title = self._whole_title(sid, event)
+            (self._device_named.add if event['seq'] in self._beside(sid)[6] else self._device_named.discard)(sid)
             if title.strip():
                 meta['title'] = title
                 self._titles[sid] = title.strip()
@@ -391,12 +435,16 @@ class Sessions:
             for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._turn, self._stage, self._acted, self._said, self._titles, self._stops):
                 kept.pop(sid, None)
             self._chosen.discard(sid)
+            self._device_named.discard(sid)
             self._partial.discard(sid)
             for key in [key for key in self._readers if key[0] == sid]:
                 del self._readers[key]
             self._drop_aside(sid)
             self._shares.pop(sid, None)
             self._holds.pop(sid, None)
+            self._host_given.pop(sid, None)
+            self._host_wrote = {key: order for key, order in self._host_wrote.items() if key[0] != sid}
+            self._may_use = {key for key in self._may_use if key[0] != sid}
             for key in [key for key in self._taken if key[0] == sid]:
                 del self._taken[key]
         for loop, signal in waiters:
@@ -434,7 +482,218 @@ class Sessions:
         with self.lock:
             return deepcopy(self._get(sid))
 
-    def append(self, sid, event: dict, *, by, client=None, context=None) -> dict:
+    def taken_until(self, sid) -> int:
+        """The last event any assistant has been given of this conversation; what was there before FreeVideo started counts."""
+        with self.lock:
+            self._get(sid)
+            return max([seq for (own, _), seq in self._readers.items() if own == sid], default=self._initial_seq[sid])
+
+    def device_spoke(self, sid) -> bool:
+        """Whether another device may have said something in this conversation: words not known to be written on this
+        computer (those kept before it was noted) count as a device's, where one could open FreeVideo at all."""
+        with self.lock:
+            self._get(sid)
+            return self._device_spoke(sid)
+
+    def _device_spoke(self, sid):
+        places = {row.get('from') for row in self._with_context(sid, self._events(sid, 0, self.max_events))
+                  if row['by'] == 'user' and row['type'] == 'message'}
+        return 'device' in places or None in places and self.device_may_have_spoken()
+
+    def heard(self, sid, rows) -> None:
+        """These rows go to an assistant now, by whatever way."""
+        with self.lock:
+            self._heard(sid, rows)
+
+    def _heard(self, sid, rows):
+        places = {row.get('from') for row in rows if row.get('by') == 'user' and row.get('type') == 'message'}
+        self._host_given[sid] = max([self._host_given.get(sid, 0), *(self._host_wrote.get((sid, row['seq']), 0) for row in rows)])
+        names = self._beside(sid)[6]
+        if 'device' in places or names and any(row.get('type') == 'control' and 'title' in row and row['seq'] in names for row in rows):
+            self._device_heard()
+
+    def names_heard(self, sids) -> None:
+        """An assistant is given these conversations' names."""
+        with self.lock:
+            if self._device_named.intersection(sids):
+                self._device_heard()
+
+    def device_heard(self) -> None:
+        """An assistant is given what another device wrote, by another way than a conversation (a cast card)."""
+        with self.lock:
+            self._device_heard()
+
+    def _device_heard(self):
+        self._order += 1
+        self._device_given = self._order
+        self._device_quiet, self._quiet_written, self._counted = 0, 0, self.steady()
+        mark = self._device_mark()
+        try:
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            with mark.open('w'):        # emptied, which needs no room on the disk: from nothing again
+                pass
+        except OSError as error:
+            logging.getLogger(__name__).warning('That a device was heard was not kept (%s)', type(error).__name__)
+
+    def _quiet_kept(self):
+        """The seconds kept in the mark; 0 when it cannot be read or understood, None when no device was ever heard."""
+        try:
+            with self._device_mark().open('rb') as stream:
+                text = stream.read(16)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return 0
+        return int(text) if re.fullmatch(rb'[0-9]{1,15}', text) else 0
+
+    def _count_quiet(self):
+        now = self.steady()
+        self._device_quiet, self._counted = self._device_quiet + max(0, now - self._counted), now
+
+    def keep_quiet(self) -> None:
+        """Called over and over while FreeVideo runs: keeps, now and then, how long no device was heard. What is lost with a
+        stop, and the time FreeVideo does not run, is not counted: asked for longer, never for less."""
+        with self.lock:
+            if not self._device_given:
+                return
+            self._count_quiet()
+            since = self._device_quiet - self._quiet_written
+            if since < QUIET_KEPT:
+                return
+            # What is there now may be less than was written: another process heard one.
+            self._device_quiet = min(self._device_quiet, (self._quiet_kept() or 0) + since)
+            self._quiet_written = int(self._device_quiet)
+            try:
+                self._device_mark().write_bytes(b'%d' % self._quiet_written)
+            except OSError as error:
+                logging.getLogger(__name__).warning('How long no device was heard was not kept (%s)', type(error).__name__)
+
+    def _long_quiet(self):
+        """Devices may not speak now, and none was heard for a day of FreeVideo running."""
+        self._count_quiet()
+        return self._device_quiet >= QUIET_SECONDS and not self.device_may_speak()
+
+    def may_use(self, sid, digest) -> bool:
+        """Whether an assistant may bring this content (its SHA-256) of this computer into FreeVideo without the person
+        here being asked. Not by the conversation alone, which the assistant names itself: once it has heard another
+        device, whatever it brings may be the device's wish, until this computer has written to it since, and then there only;
+        or until devices are shut out and long quiet (_long_quiet). Where a device has spoken it is asked for good."""
+        with self.lock:
+            if sid is None or sid not in self._meta:
+                return not self._device_given
+            if (sid, digest) in self._may_use:
+                return True
+            return not self._device_spoke(sid) and (not self._device_given or self._host_given.get(sid, 0) > self._device_given or self._long_quiet())
+
+    def follows_device(self, sid) -> bool:
+        """Whether what an assistant writes in this conversation now may be another device's words, to be remembered as such
+        (canvas_origin.FOLLOWS): as in may_use, but words of an unknown place count only until this computer wrote there."""
+        with self.lock:
+            if not self._device_given and not self.device_may_have_spoken():
+                return False
+            if sid is None or sid not in self._meta:
+                return bool(self._device_given)
+            places = [row.get('from') for row in self._with_context(sid, self._events(sid, 0, self.max_events))
+                      if row['by'] == 'user' and row['type'] == 'message']
+            if 'device' in places or places and places[-1] is None:
+                return True
+            return bool(self._device_given) and self._host_given.get(sid, 0) <= self._device_given and not self._long_quiet()
+
+    def for_device(self, sid) -> bool:
+        """Whether what an assistant starts in this conversation now is another device's wish: the user spoke there last from
+        one, known for certain. Such work ends with the permission, so unlike may_use a doubt is nobody's loss but the
+        person's here: words of an unknown place, and conversations the assistant opened itself, are not a device's."""
+        with self.lock:
+            if sid is None or sid not in self._meta:
+                return False
+            said = [row for row in self.for_assistant(self._with_context(sid, self._events(sid, 0, self.max_events)))
+                    if row['by'] == 'user' and row['type'] == 'message']
+            return bool(said) and said[-1].get('from') == 'device'
+
+    def let_use(self, sid, digest) -> None:
+        """The person at this computer said yes to this content, for this conversation."""
+        with self.lock:
+            self._get(sid)
+            self._may_use.add((sid, digest))
+
+    def _note_answer(self, sid, id, note):
+        if note not in self._beside(sid)[5].setdefault(id, set()):
+            self._keep_beside(sid, dict(confirm=id, answer=note), durable=True)
+            self._beside(sid)[5][id].add(note)
+
+    def _approval_stands(self, sid, id):
+        notes = self._beside(sid)[5].get(id, set())
+        if notes & {'used', 'withdrawn'}:
+            return False
+        return 'host' in notes or 'device' not in notes and not self.device_may_have_spoken() or self.device_may_speak()
+
+    def use_approval(self, sid, id) -> bool:
+        """The one use of the user's yes to a confirmation; False when it was used, or was another device's (an unknown place
+        counts as one) and devices may not speak any more: then the person at this computer is asked."""
+        with self.lock:
+            self._get(sid)
+            stands = self._approval_stands(sid, id)
+            self._beside(sid)[5].setdefault(id, set())
+            try:
+                self._note_answer(sid, id, 'used' if stands else 'withdrawn')
+            except OSError as error:
+                logging.getLogger(__name__).warning('The use of an answer was not marked on disk (%s)', type(error).__name__)
+                self._beside(sid)[5][id].add('used')
+            return stands
+
+    def settle(self, sid) -> None:
+        """Another device's words that no assistant has taken, when devices may not speak any more (device_may_speak):
+        withdrawn, for good. Asked before every handing over, so it holds however the permission ended."""
+        with self.lock:
+            self._settle(sid)
+
+    def _settle(self, sid):
+        if sid not in self._meta:
+            return
+        for id, notes in list(self._beside(sid)[5].items()):
+            row = self._ids[sid].get(id)
+            if notes == {'device'} and row and row['state'] == 'approved' and not self._approval_stands(sid, id):
+                try:
+                    self._note_answer(sid, id, 'withdrawn')
+                except OSError as error:
+                    notes.add('withdrawn')
+                    logging.getLogger(__name__).warning('A withdrawn answer was not marked on disk (%s)', type(error).__name__)
+        taken = max([seq for (own, _), seq in self._readers.items() if own == sid], default=self._initial_seq[sid])
+        # Asked with every look into the inbox: the conversation is read only when a device's words may still wait there.
+        _, _, _, origins, withdrawn, _, _ = self._beside(sid)
+        if not any(seq > taken and place == 'device' and withdrawn.get(seq, (None,))[0] != mid for seq, (mid, place) in origins.items()):
+            return
+        waiting = [row for row in self._with_context(sid, self._events(sid, taken, self.max_events))
+                   if row.get('from') == 'device' and not row.get('withdrawn')]
+        if waiting and not self.device_may_speak():
+            for row in waiting:
+                self._beside(sid)[4][row['seq']] = (row['mid'], True)      # first here: a full disk withdraws them too
+                try:
+                    self._keep_beside(sid, dict(seq=row['seq'], mid=row['mid'], withdrawn=True), durable=True)
+                except OSError as error:
+                    logging.getLogger(__name__).warning('Withdrawn words were not marked on disk (%s)', type(error).__name__)
+
+    def settle_all(self) -> None:
+        with self.lock:
+            sids = list(self._meta)
+        for sid in sids:
+            self.settle(sid)
+
+    def withdrawn(self, sid) -> list[int]:
+        with self.lock:
+            if sid not in self._meta:
+                return []
+            _, _, _, origins, withdrawn, _, _ = self._beside(sid)
+            return sorted(seq for seq, (mid, _) in withdrawn.items() if origins.get(seq, (None,))[0] == mid)
+
+    @staticmethod
+    def for_assistant(rows) -> list[dict]:
+        """What an assistant is given of these rows: not the words that were withdrawn."""
+        return [row for row in rows if not row.get('withdrawn')]
+
+    def append(self, sid, event: dict, *, by, client=None, context=None, origin=None) -> dict:
+        """origin: 'host' or 'device', where a message the user sends was written; told by the service that took the
+        request, never by the event itself, and kept beside the conversation (_beside), as its context is."""
         _check(schema.obj(dict(by=schema.enum(('user', 'agent', 'builtin', 'system'))), ('by',)), dict(by=by))
         _check(schema.obj(dict(client=schema.nullable(schema.string(80)))), dict(client=client))
         if not isinstance(event, dict):
@@ -493,12 +752,27 @@ class Sessions:
                 if kind != 'message' or by != 'user' or not isinstance(event.get('mid'), str):
                     raise _invalid('/context', 'only on a message the user sends from the page (with its message id)')
                 _check(schema.CHAT_CONTEXT, context)
+            answered = kind == 'confirm' and by == 'user' and event['state'] != 'asked'
+            if origin is not None and (answered or named):
+                _check(schema.ORIGIN, origin)
+            elif origin is not None:
+                if kind != 'message' or by != 'user' or not isinstance(event.get('mid'), str):
+                    raise _invalid('/from', 'only on a message the user sends from the page (with its message id)')
+                _check(schema.ORIGIN, origin)
             if whole is not None:
                 # Before the line: a line must never be saved without the words it stands for.
                 self._keep_beside(sid, dict(seq=result['seq'], mid=result['mid'], text=whole), durable=True)
             if name is not None:
                 self._keep_beside(sid, dict(seq=result['seq'], title=name), durable=True)
+            if named and origin == 'device':
+                self._keep_beside(sid, dict(seq=result['seq'], named='device'), durable=True)
+                self._beside(sid)[6].add(result['seq'])
+            if answered:
+                self._note_answer(sid, event['id'], origin or 'unknown')    # before the line: a yes is never kept without its place
             self._write(sid, result)
+            if origin == 'host' and kind == 'message':
+                self._order += 1
+                self._host_wrote[sid, result['seq']] = self._order
             if name is not None:
                 self._beside(sid)[2][result['seq']] = name
                 result['title'] = name
@@ -509,6 +783,11 @@ class Sessions:
                 self._keep_beside(sid, dict(seq=result['seq'], mid=result.get('mid'), context=context))
                 self._beside(sid)[0][result['seq']] = (result.get('mid'), deepcopy(context))
                 result = dict(result, context=deepcopy(context))
+            if origin is not None and kind == 'message':
+                # Lost to a crash, the words are of an unknown place, and are taken for a device's (device_spoke).
+                self._keep_beside(sid, {'seq': result['seq'], 'mid': result['mid'], 'from': origin})
+                self._beside(sid)[3][result['seq']] = (result['mid'], origin)
+                result = dict(result, **{'from': origin})
             self._fold(sid, result)
             if kind == 'control' and event['action'] == 'stopped':
                 self._stops[sid] = result['seq']
@@ -567,7 +846,7 @@ class Sessions:
         with self.lock:
             if sid not in self._meta or not any(context.get('files') for _, context in self._beside(sid)[0].values()):
                 return {}
-            rows = self._with_context(sid, self._events(sid, 0, self.max_events))
+            rows = self.for_assistant(self._with_context(sid, self._events(sid, 0, self.max_events)))
         rewritten = {row['revises'] for row in rows if 'revises' in row}
         found = {}
         for context in (row.get('context') or {} for row in reversed(rows) if row['seq'] not in rewritten):
@@ -730,6 +1009,13 @@ class Sessions:
             except RuntimeError:
                 pass  # A closed client loop no longer needs notification.
 
+    def wake_in(self, sid) -> None:
+        """wake() for every agent of this conversation, wherever it waits."""
+        with self.lock:
+            clients = set(self._clients.get(sid, ()))
+        for client in clients:
+            self.wake(client)
+
     def history(self, client, *, limit=50) -> list[dict]:
         """This client's conversations the user has spoken in, for the page: latest change first."""
         current = self.current_for(client)
@@ -773,6 +1059,8 @@ class Sessions:
         a program opened anew has the same name, and knows nothing of what the one before it did about them."""
         with self.lock:
             since, rows = self._aside.pop((sid, reader), (0, ()))
+            if any(row.get('from') == 'device' for row in rows) and not self.device_may_speak():
+                rows = [row for row in rows if row.get('from') != 'device']
             return [dict(row, given_before=True) for row in rows] if 0 <= self.clock() - since < ASIDE_SECONDS else []
 
     def holds(self, sid, reader) -> None:
@@ -867,6 +1155,7 @@ class Sessions:
         _check(schema.string(80), reader)
         with self.lock:
             meta = self._get(sid)
+            self._settle(sid)
             key = (sid, reader)
             after = self._readers.get(key, self._initial_seq[sid])
             if not peek:
@@ -878,9 +1167,12 @@ class Sessions:
             if not peek:
                 for other in self._shares.get(sid, {}).get(reader, ()):
                     self._taken[(sid, other)] = meta['last_seq']
-            return [row for row in rows if row['by'] == 'user' and (row['type'] == 'message' and row['seq'] > taken
+            found = [row for row in self.for_assistant(rows) if row['by'] == 'user' and (row['type'] == 'message' and row['seq'] > taken
                     or row['type'] == 'confirm' and row['state'] in ('approved', 'declined')
                     or row['type'] == 'control' and row['action'] in ('abandoned', 'retried'))]
+            if not peek:
+                self._heard(sid, found)
+            return found
 
 
 class Confirmations:
@@ -893,7 +1185,6 @@ class Confirmations:
     def __init__(self, path: Path, sessions: Sessions):
         self.path, self.sessions = Path(path), sessions
         self.lock = threading.Lock()
-        self._used = set()
         self._last = None
 
     def _kept(self, tries=1) -> dict:
@@ -961,8 +1252,7 @@ class Confirmations:
             return
         with self.lock:
             row = self.sessions.confirmation(sid, digest)
-            if row is not None and row['state'] == 'approved' and row['id'] not in self._used:
-                self._used.add(row['id'])
+            if row is not None and row['state'] == 'approved' and self.sessions.use_approval(sid, row['id']):
                 return
             if row is not None and row['state'] == 'declined':
                 raise SessionError('declined_by_user', 'The user declined this operation')

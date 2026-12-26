@@ -75,7 +75,7 @@ COLUMN_WORDS = {
 
 # The start of a scene: 第3场 / 场景二 / 3、内 / 3. 日 外 / INT. / EXT. / 【...】 / a Markdown heading.
 SCENE = re.compile(
-    r'^\s*(?:第\s*[0-9一二三四五六七八九十百零〇两]+\s*[场幕集]|场景?\s*[0-9一二三四五六七八九十百零〇两]+'
+    r'^\s*(?:第\s*[0-9一二三四五六七八九十百零〇两]+\s*[场場幕集]|[场場]景?\s*[0-9一二三四五六七八九十百零〇两]+'
     r'|[0-9]+\s*[、.．]\s*(?:内|外|日|夜|晨|昏)|(?:INT|EXT|INT\./EXT)\.|【[^】]{1,40}】|#{1,6}\s)', re.I | re.M)
 SENTENCE = re.compile(r'(?<=[。！？!?；;…])|(?<=\.)(?=\s)')
 SPEAKER = re.compile(r'^\s*([^：:（(]{1,24}?)\s*(?:[（(]([^）)]{1,40})[）)])?\s*[：:]\s*(.+?)\s*$')
@@ -86,6 +86,15 @@ def _plain(text):
     """A header word or a name as compared: casefold, no spaces, punctuation or symbols."""
     text = unicodedata.normalize('NFKC', text or '').casefold()
     return ''.join(c for c in text if c == '#' or not unicodedata.category(c)[0] in 'PZSC')
+
+
+# The traditional letters of the header words above and of the shot sizes.
+SIMPLE = str.maketrans('號鏡頭編別畫內詞臺對話時長數場運動機聲樂點裝節稱遠寫', '号镜头编别画内词台对话时长数场运动机声乐点装节称远写')
+
+
+def _head(text):
+    """A header word as compared, whichever way it is written."""
+    return _plain(text).translate(SIMPLE)
 
 
 def _text(value):
@@ -122,7 +131,7 @@ def lines_of(value):
     rows = []
     for part in re.split(r'\n|(?<=[」”"])\s*[/／]\s*|\s+/\s+', _text(value)):
         part = part.strip().strip('“”"「」')
-        if not part or part in ('-', '—', '无', '/', 'none', 'n/a'):
+        if not part or part in ('-', '—', '无', '無', '/', 'none', 'n/a'):
             continue
         match = SPEAKER.match(part)
         if match and not re.search(r'[。！？!?]', match[1]):
@@ -141,7 +150,7 @@ def names_of(value):
     seen = []
     for name in NAME_SPLIT.split(_text(value)):
         name = name.strip()
-        if name and name not in ('-', '—', '无', '/') and name not in seen:
+        if name and name not in ('-', '—', '无', '無', '/') and name not in seen:
             seen.append(name)
     return seen
 
@@ -159,7 +168,7 @@ def _cells(line):
 def _columns(header):
     found = {}
     for index, cell in enumerate(header):
-        word = _plain(cell)
+        word = _head(cell)
         for column, words in COLUMN_WORDS.items():
             if column not in found and word in {_plain(w) for w in words}:
                 found[column] = index
@@ -167,40 +176,67 @@ def _columns(header):
     return found
 
 
+# A picture column whose word any list of the script may have, the number words only a shot table has, and the columns that
+# say what another list is of.
+ANY_LIST = {'内容', '描述', 'description'}
+SHOT_NUMBERS = {'镜号', '镜头号', 'shot', 'shotno'}
+OTHER_LISTS = {'道具', '人物', '角色', '出场人物', '出场角色', '服装', '场景', '地点', '场次', '场', '章节', '集', '音效', '声音', '音乐', '名称', '姓名',
+               'prop', 'props', 'character', 'characters', 'cast', 'costume', 'location', 'scene', 'act', 'episode', 'sound', 'sfx', 'music', 'name', 'item'}
+
+
+def _of_shots(header, columns):
+    """A table is read as shots unless its header says it is of something else: a shot lost is worse than a row too many."""
+    if _head(header[columns['action']]) not in ANY_LIST or set(columns) & {'framing', 'lines', 'camera'}:
+        return True
+    if 'number' in columns and _head(header[columns['number']]) in SHOT_NUMBERS:
+        return True
+    return not OTHER_LISTS & set(map(_head, header))
+
+
+def _goes_on(first, other):
+    """Whether the table `other`, a (header, columns) as `first` is, has more of the shots of `first`: the same header, or a
+    shot table's in the same writing (the script's translation beside it is not more of it)."""
+    one, two = [sorted(filter(None, map(_head, header))) for header, _ in (first, other)]
+    chinese = lambda words: any('\u4e00' <= letter <= '\u9fff' for letter in ''.join(words))
+    return one == two or _of_shots(*first) and _of_shots(*other) and chinese(one) == chinese(two)
+
+
 def parse_table(text):
     """The rows of a shot table pasted as the script, or None when the script is not one.
 
     A table is a header row with a picture column and at least one of number, size, lines or seconds, then rows of
-    the same shape. Markdown separator rows (|---|) are skipped; text before and after the table is ignored."""
-    lines = (text or '').splitlines()
-    for start, line in enumerate(lines):
-        header = _cells(line)
-        if not header:
+    the same shape. Markdown separator rows (|---|) are skipped; text before, between and after tables is ignored, and
+    the rows of several tables (one a scene) follow each other. Another list in the script (its props, its people) is not
+    one of them."""
+    tables, rows, header, columns, read = [], [], None, {}, False
+    for line in (text or '').splitlines():
+        cells = _cells(line)
+        if cells is None:
+            if line.strip() and read:       # a note between the header and the first row is part of the table
+                header = None       # past this table; the script may hold another (one a scene)
             continue
-        columns = _columns(header)
-        if 'action' not in columns or not set(columns) & {'number', 'framing', 'lines', 'seconds'}:
+        found = _columns(cells)
+        if 'action' in found and set(found) & {'number', 'framing', 'lines', 'seconds'}:
+            header, columns, read, rows = cells, found, False, []
+            tables.append(((header, columns), rows))
             continue
-        rows = []
-        for line in lines[start + 1:]:
-            cells = _cells(line)
-            if cells is None:
-                if line.strip() and rows:
-                    break
-                continue
-            if all(re.fullmatch(r':?-{2,}:?', c) or not c for c in cells):
-                continue
-            cells += [''] * (len(header) - len(cells))
-            get = lambda column: cells[columns[column]] if column in columns else ''
-            action = _text(get('action'))
-            lines_ = lines_of(get('lines'))
-            if not action and not lines_:
-                continue
-            rows.append(dict(framing=framing(get('framing')), action=action, lines=lines_,
-                             seconds=seconds_of(get('seconds')), cast=names_of(get('cast')),
-                             camera=_text(get('camera')), sound=_text(get('sound'))))
-        if rows:
-            return rows
-    return None
+        if header is None or all(re.fullmatch(r':?-{2,}:?', c) or not c for c in cells):
+            continue
+        read = True
+        cells += [''] * (len(header) - len(cells))
+        get = lambda column: cells[columns[column]] if column in columns else ''
+        action = _text(get('action'))
+        lines_ = lines_of(get('lines'))
+        if not action and not lines_:
+            continue
+        rows.append(dict(framing=framing(get('framing')), action=action, lines=lines_,
+                         seconds=seconds_of(get('seconds')), cast=names_of(get('cast')),
+                         camera=_text(get('camera')), sound=_text(get('sound'))))
+    tables = [table for table in tables if table[1]]
+    if not tables:
+        return None
+    first = next((head for head, _ in tables if _of_shots(*head)), tables[0][0])
+    return [row for head, rows in tables if _goes_on(first, head) for row in rows]
 
 
 # Cutting a script into parts --------------------------------------------------------------------------------
@@ -324,7 +360,7 @@ _FRAMING_KEYS = {_plain_word: english for _plain_word, english in
 def framing(value):
     """A shot size as kept: one of the five English sizes when it names one (远景, Close-up, MCU…), else as written."""
     text = _text(value)
-    return _FRAMING_KEYS.get(text.casefold().replace(' ', '').replace('-', ''), text)
+    return _FRAMING_KEYS.get(text.casefold().replace(' ', '').replace('-', '').translate(SIMPLE), text)
 
 
 def _schema(count):

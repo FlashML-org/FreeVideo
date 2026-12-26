@@ -24,6 +24,7 @@ from .comfy_environment import isolated_environment
 from .monitoring import save
 from .request_paths import on_network
 from . import interrupted_runs
+from . import report_later
 from . import stopped_run as stopped_text
 
 # A request's process writes its report last. Once that says the video is made it only has to exit; one that does not is
@@ -2324,15 +2325,21 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     if interrupted_runs.note(state, report_id):
         save(run / 'comfy-request.json', state)
     frame_state = [None]
+    from .resident_process import OWNER as KEPT
+    from .run_still import Card, Told
+    process, card = None, Card(machine.get('gpu_uuid'))
+    # The engine this run starts, and the worker kept between runs, which is started by this program instead.
+    told = Told(lambda: [each.pid for each in (process, KEPT.process) if each is not None], card,
+                kept=lambda: goes_on and stopped_text.anything_kept(run))
     def send_progress(message, event=None):
+        told.heard(message)
         if progress:
-            value = whole_progress.annotate(dict(message, report_id=report_id), event=event)
+            value = told.on(whole_progress.annotate(dict(message, report_id=report_id), event=event))
             if message.get('phase') in ('sample_finalize', 'decode') or message.get('timing_phase') in ('decode', 'encoding'):
                 frame_state[0] = None
             if frame_state[0] is not None:
                 value = dict(value, frame_preview=frame_state[0])
             progress(value)
-    process = None
     from .result_cache import ResultCache, request_key, inspect_bounded
     cache = ResultCache(output_directory)
     cache_key = None
@@ -2351,10 +2358,19 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 if message:
                     send_progress(message, event)
                 else:
+                    told.heard()
                     whole_progress.observe(event)
+        told.look()
+        stood = told.record()
+        if stood:
+            state['stood_still'] = stood
+            try:
+                save(run / 'comfy-request.json', state)
+            except Exception:   # only for the report: a full disk or a file held by another program ends no run
+                pass
         heartbeat = whole_progress.heartbeat()
         if progress and heartbeat:
-            progress(heartbeat)
+            progress(told.on(heartbeat))
     try:
         # The first message also names where this run keeps its work: a run started again after FreeVideo stopped
         # names it as resume_run.
@@ -2618,8 +2634,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 stopped=lambda: bool(interrupted and interrupted()))
             with _device_generation_lease(environment) as held, (run / 'generate.log').open('wb') as log:
                 made, stopped_after = MadeWatch(output), None
-                process = processes.popen(command, env=environment, cwd=source, stdin=subprocess.DEVNULL,
-                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True, pass_fds=held)
+                process = processes.popen(command, env=dict(environment, **{report_later.ENV: '1'}), cwd=source,
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True,
+                    pass_fds=held)
                 state.update(status='running', pid=process.pid)
                 save(run / 'comfy-request.json', state)
                 while process.poll() is None:
@@ -2844,12 +2861,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             pass
         raise
     finally:
+        card.close()
         from .resident_process import OWNER
         OWNER.active = False
         state['bridge_seconds'] = time.monotonic() - started
         state['bridge_wall_seconds'] = state['bridge_seconds'] + state.get('sampling_cache_install', {}).get('seconds', 0.)
         save(run / 'comfy-request.json', state, durable='output_saved' in state)    # as the record it replaces
-        from .support_report import write as write_debug
-        write_debug(output, bridge=state)
+        (report_later.soon if state.get('status') == 'complete' else report_later.now)(output, state)
         from .comfy_library import trim_soon
         trim_soon(output_directory)

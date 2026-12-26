@@ -228,6 +228,11 @@ def tidy(output_directory, now=None, busy=lambda: False, most=None):
 
 def tidy_quietly(output_directory, **more):
     try:
+        from .report_later import write_missing
+        write_missing(output_directory)
+    except Exception:
+        logging.warning('FreeVideo could not write the missing reports of finished videos.', exc_info=True)
+    try:
         tidy(output_directory, **more)
     except Exception:
         logging.warning('FreeVideo could not make the records of finished videos small.', exc_info=True)

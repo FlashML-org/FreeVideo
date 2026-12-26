@@ -735,8 +735,10 @@ class CanvasOps:
         return dict(cards=self.in_hand(canvas))
 
     def in_hand(self, canvas, cards=None):
-        """The cards a person has in hand now; only those among `cards` when given."""
+        """The cards of the canvas a person has in hand now; only those among `cards` when given."""
         held = sorted({row['card'] for row in self._hands.editing(canvas)})
+        there = self.store.get(canvas)['document']['cards'] if held else ()
+        held = [card for card in held if card in there]
         return held if cards is None else [card for card in held if card in cards]
 
     # One sentence as one step ------------------------------------------------------------------------------
@@ -810,6 +812,7 @@ class CanvasOps:
             raise _invalid('/edit', 'what to change, for named cards (scope card)')
         if isinstance(base_revision, bool) or not isinstance(base_revision, int):
             raise _invalid('/base_revision', 'the revision the change was based on')
+        self.store.listed(canvas)       # nothing is made for a canvas in Recently deleted, a joined film neither
         joins = []
         if scope == 'card' and isinstance(cards, list):
             found = self.store.get(canvas)

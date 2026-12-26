@@ -10,6 +10,7 @@ Adapted from AutoencoderKLMiniMaxH3._decode at OpenVDN
 call the original VAE. Only storage lifetime changes: completed frames leave
 the GPU before the next clip, without concatenating a whole floating video.
 """
+import itertools
 import logging
 import os
 import sys
@@ -183,27 +184,83 @@ def save_on_the_way(mapping, path):
         logging.getLogger(__name__).warning('Decoded frames could not be saved on the way', exc_info=True)
 
 
+def clip_frames(vae):
+    """The most frames iter_decoded_chunks gives at once."""
+    return vae.tokens_chunk_size * vae.temporal_compression_ratio - vae.frame_pre_padding
+
+
+def next_clip(iterator, beside, timings):
+    """The next decoded clip, finished on the card, or None. A decoder that fails first lets the frames before it arrive: what
+    is wrong with those came first and is raised instead."""
+    import time
+    import torch
+    tick = time.perf_counter()
+    try:
+        clip = next(iterator, None)
+        if getattr(clip, 'is_cuda', False):
+            torch.cuda.synchronize()
+    except Exception:
+        if beside is not None:
+            beside.finish()
+        raise
+    timings['video_decode_seconds'] += time.perf_counter() - tick
+    return clip
+
+
 def render_frames(vae, latents, pixel_mean, pixel_std, finished, progress=None):
     """The decoded video as uint8 frames in host memory; finished(frames) gets every few as they are ready, in order, and
-    progress(done, total, seconds) follows every clip. Returns the frames and how many values were not numbers."""
+    progress(done, total, seconds) follows every clip. Returns the frames and what the run record says of them."""
     import time
     import torch
     count, scale = decoded_frames(vae, latents.shape[2]), vae.spatial_compression_ratio
     if count <= 0 or latents.shape[0] != 1:
         raise ValueError('Video export requires one nonempty video')
     frames = torch.empty((count, latents.shape[-2] * scale, latents.shape[-1] * scale, vae.config.out_channels), dtype=torch.uint8)
-    convert, offset, tick = ToBytes(pixel_mean, pixel_std), 0, time.perf_counter()
-    for chunk in iter_decoded_chunks(vae, latents):
-        for rgb in convert(chunk, offset):          # `offset` as the clip begins
-            frames[offset:offset + len(rgb)] = rgb
-            finished(frames[offset:offset + len(rgb)])
-            offset += len(rgb)
-        del chunk
-        if progress is not None:
-            progress(offset, count, time.perf_counter() - tick)
-    if offset != count:
-        raise ValueError('Decoded video length differs from its original temporal plan')
-    return frames, convert.invalid
+    timings = dict(video_decode_seconds=0., video_postprocess_seconds=0., encoder_wait_seconds=0., decoded_nonfinite_values=0)
+
+    def store(rgb, at):
+        frames[at:at + len(rgb)] = rgb
+        finished(frames[at:at + len(rgb)])          # never waits: the frames stay in memory
+    from . import frames_beside
+    convert, offset, started = ToBytes(pixel_mean, pixel_std), 0, time.perf_counter()
+    beside = frames_beside.begin(latents, pixel_mean, pixel_std, lambda: (clip_frames(vae), *frames.shape[1:]), store)
+    timings['frames_moved_beside'] = beside is not None
+    timings['video_postprocess_seconds'] += time.perf_counter() - started
+    moving, iterator = beside, iter_decoded_chunks(vae, latents)
+    try:
+        while (chunk := next_clip(iterator, moving, timings)) is not None:
+            if moving is not None and not moving.put(chunk, offset):
+                moving, convert.on_card = None, False
+            if moving is not None:
+                offset += chunk.shape[2]
+            else:
+                tick = time.perf_counter()
+                for rgb in convert(chunk, offset):          # `offset` as the clip begins
+                    store(rgb, offset)
+                    offset += len(rgb)
+                del rgb
+                timings['video_postprocess_seconds'] += time.perf_counter() - tick
+            del chunk
+            if progress is not None:
+                progress(offset, count, time.perf_counter() - started)
+        if offset != count:
+            raise ValueError('Decoded video length differs from its original temporal plan')
+        if moving is not None:
+            moving.finish()
+    finally:
+        iterator.close()
+        if beside is not None:
+            beside.stop()
+    add_beside(timings, beside)
+    timings['decoded_nonfinite_values'] += convert.invalid
+    return frames, timings
+
+
+def add_beside(timings, beside):
+    if beside is not None:
+        timings['video_postprocess_seconds'] += beside.seconds
+        timings['encoder_wait_seconds'] += beside.encoder_seconds
+        timings['decoded_nonfinite_values'] += beside.invalid
 
 
 def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_path=None, finished=None):
@@ -213,11 +270,13 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
     float values and not from the uint8 ones (the optional 10-bit file).
     finished(frames) gets every few frames as they are ready, in order; never with wide_path.
     The frames are converted on the card, but on the CPU with wide_path (it takes the float values) and on a Mac.
+    On the card the next clip begins at once, and a thread writes and hands over the frames (frames_beside).
     """
     import time
     from pathlib import Path
     import numpy as np
     import torch
+    from . import frames_beside
     from .decode_write import Later, switched_off
     from .decoded_pixels import InvalidPixels, count_invalid
     path = Path(path)
@@ -240,14 +299,49 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
     offset = 0
     convert, saving = ToBytes(pixel_mean, pixel_std), None
     by_convert = wide is None and not switched_off()
-    iterator = iter_decoded_chunks(vae, latents)
+
+    def save():
+        """The disk works beside the next clip; where it is slower than the card, the next save takes both clips."""
+        nonlocal saving
+        if saving is None or saving.over():
+            if saving is not None:
+                saving.result()
+                timings['frames_saved_beside_seconds'] += saving.seconds
+            saving = Later(lambda: save_on_the_way(mapping, temporary))
+
+    def store(rgb, at):         # on the thread of frames_beside
+        mapping[at:at + len(rgb)] = rgb.numpy()
+        if finished is not None:
+            # A copy: the buffer is used again, and the encoder may not look into a file that is closed before it ends.
+            beside.handing_over(finished, rgb.clone())
+    source = iterator = iter_decoded_chunks(vae, latents)
     started = time.perf_counter()
+    beside = moving = None
     complete = invalid = False
     try:
+        if by_convert:
+            tick = time.perf_counter()
+            beside = moving = frames_beside.begin(latents, pixel_mean, pixel_std, lambda: (clip_frames(vae), *shape[1:]), store, save)
+            timings['video_postprocess_seconds'] += time.perf_counter() - tick
+        timings['frames_moved_beside'] = beside is not None
         while True:
+            if moving is not None:
+                chunk = next_clip(iterator, moving, timings)
+                if chunk is None:
+                    break
+                if moving.put(chunk, offset):
+                    offset += chunk.shape[2]
+                    del chunk
+                    if progress is not None:
+                        progress(offset, count, time.perf_counter() - started)
+                    continue
+                # The card has no room for the 8-bit frames: from this clip on they are converted here, on the CPU.
+                moving, convert.on_card = None, False
+                source = itertools.chain([chunk], iterator)
+                del chunk
             tick = time.perf_counter()
             try:
-                chunk = next(iterator)
+                chunk = next(source)
             except StopIteration:
                 break
             if finished is not None:
@@ -265,12 +359,7 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
                 del chunk, rgb
                 timings['decoded_nonfinite_values'] = convert.invalid
                 timings['video_postprocess_seconds'] += time.perf_counter() - tick
-                # The disk works beside the next clip; where it is slower than the card, the next save takes both clips.
-                if saving is None or saving.over():
-                    if saving is not None:
-                        saving.result()
-                        timings['frames_saved_beside_seconds'] += saving.seconds
-                    saving = Later(lambda: save_on_the_way(mapping, temporary))
+                save()
                 if progress is not None:
                     progress(offset, count, time.perf_counter() - started)
                 continue
@@ -310,6 +399,9 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
                 progress(offset, count, time.perf_counter() - started)
         if offset != count:
             raise ValueError('Streamed VAE output length differs from its original temporal plan')
+        if moving is not None:
+            moving.finish()
+        add_beside(timings, beside)
         if saving is not None:
             tick = time.perf_counter()
             saving.result()
@@ -321,6 +413,8 @@ def render_rgb(vae, latents, pixel_mean, pixel_std, path, progress=None, wide_pa
         invalid = True
         raise
     finally:
+        if beside is not None:
+            beside.stop()               # it writes to the mapping and starts the saves
         iterator.close()
         if saving is not None:
             saving.wait()               # it reads the mapping that is closed here

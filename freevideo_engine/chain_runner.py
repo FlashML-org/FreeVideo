@@ -7,17 +7,27 @@ import math
 from pathlib import Path, PurePosixPath
 import random
 import re
+import _thread
 import threading
 import time
 import uuid
 
-from . import chain_leads, chain_plan
+from . import chain_leads, chain_plan, slept
 from .chain_errors import BLOCK_FIELDS, OUTPUT_FIELDS, block_failure, join_failure
+from .run_still import TOLD
 from . import chain_store as store
 
+STUCK_SECONDS = 120.     # one chain's own work failing on every look for so long, and so often, ends it with the reason
+STUCK_LOOKS = 10
+JOIN_STILL_SECONDS = 600.   # joining that gives no sign (it asks at every frame) for so long is given up; the parts stay
+JOIN_LEFT_SECONDS = 20.     # and for so long after it was cancelled
 REPORT_ID = re.compile(r'[a-f0-9]{32}')
 # The run folder a part's engine run named (comfy_bridge's progress), kept so the part can go on from it.
 RUN_FOLDER = re.compile(r'FreeVideo/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}/video\.mp4')
+
+
+class JoinLeft(RuntimeError):
+    """Joining that stood still and is no longer waited for."""
 
 
 def voice_part(blocks, block):
@@ -188,6 +198,9 @@ class ChainRunner:
         self.previews = {}
         # While a chain's parts are joined: the part being written (0 before the first) and how many there are.
         self.joins = {}
+        # What failed on the last look, by chain: how long it has (awake), how often, and when it was last written to the log.
+        self.failing = {}
+        self.unsaved, self.save_again = set(), 0.   # ended chains whose last state is not on the disk yet
         self.estimates, self.queue, self.active = {}, [], None
         self.concurrent = bool(getattr(host, 'concurrent', False))
         if self.concurrent:
@@ -220,7 +233,12 @@ class ChainRunner:
 
     def _save(self, record):
         record['updated'] = self.wall()
-        store.save(self.store_dir, record)
+        try:
+            store.save(self.store_dir, record)
+        except OSError:
+            self.unsaved.add(record['id'])
+            raise
+        self.unsaved.discard(record['id'])
         self._index_receipt(record, latest=True)
         if record['state'] in ('done', 'failed', 'cancelled', 'interrupted') and record['id'] not in self.recorded:
             from . import job_record
@@ -313,10 +331,13 @@ class ChainRunner:
         while changed:
             changed = False
             for waiting in list(self.records.values()):
-                if waiting['state'] == 'queued' and self._dependency_state(waiting) == 'interrupted':
-                    waiting['state'] = 'interrupted'
-                    self._save(waiting)
-                    changed = True
+                def look(waiting=waiting):
+                    nonlocal changed
+                    if waiting['state'] == 'queued' and self._dependency_state(waiting) == 'interrupted':
+                        waiting['state'] = 'interrupted'
+                        changed = True
+                        self._save(waiting)
+                self._look(waiting['id'], 'dependency', look)
 
     def _elapsed(self, block):
         start = self.starts.get(block['prompt_id'])
@@ -1117,43 +1138,125 @@ class ChainRunner:
         """Run one scheduler pass; tests can drive the same loop without sleeping."""
         with self.step_lock:
             with self.lock:
+                self._save_ended()
                 recovering = []
-                for identity in self.recover:
+                def recover(identity):
                     record = self.records[identity]
                     self._finish_blocks(record, 'interrupted')
                     self._save(record)
+                    self.recover.discard(identity)
                     if record['output_state'] == 'joining':
                         recovering.append((identity, deepcopy(record)))
-                self.recover.clear()
+                for identity in list(self.recover):
+                    if not self._look(identity, 'recover', lambda: recover(identity)):
+                        self.recover.discard(identity)
                 # Cancelling a waiting chain never interrupts the active chain.
                 for record in self.records.values():
                     if record['state'] == 'cancelling' and record['output_state'] != 'joining' and not any(
                             row['state'] in ('queued', 'running') for row in record['blocks']):
-                        record['state'] = self._finish_blocks(record, 'cancelled')
-                        self._save(record)
+                        def end(record=record):
+                            record['state'] = self._finish_blocks(record, 'cancelled')
+                            self._save(record)
+                        self._look(record['id'], 'cancel', end)
                 for active_id in self.active_ids():
                     if self.records[active_id]['state'] not in store.ACTIVE:
                         self._release_active(active_id)
                 self._interrupt_dependants()
                 for queued_id in list(self.queue):
-                    waiting = self.records[queued_id]
-                    if waiting['state'] not in store.ACTIVE:
-                        self.queue.remove(queued_id)
-                    elif (self.concurrent or self.active is None) and (waiting['state'] == 'queued'
-                            and self._dependency_state(waiting) == 'ready' and not self._held(waiting)
-                            or waiting['state'] == 'cancelling' and waiting['output_state'] == 'joining'):
-                        self.queue.remove(queued_id)
-                        if self.concurrent:
-                            self.active.add(queued_id)
-                        else:
-                            self.active = queued_id
+                    self._look(queued_id, 'begin', lambda: self._begin(queued_id))
                 identities = self.active_ids()
             for recovering_id, snapshot in recovering:
                 if not self.closed.is_set():
-                    self._join(recovering_id, snapshot)
+                    self._look(recovering_id, 'join', lambda: self._join(recovering_id, snapshot))
             for identity in identities:
                 if not self.closed.is_set():
-                    self._step_chain(identity)
+                    self._look(identity, 'step', lambda: self._step_chain(identity))
+
+    def _begin(self, identity):
+        waiting = self.records[identity]
+        if waiting['state'] not in store.ACTIVE:
+            self.queue.remove(identity)
+        elif (self.concurrent or self.active is None) and (waiting['state'] == 'queued'
+                and self._dependency_state(waiting) == 'ready' and not self._held(waiting)
+                or waiting['state'] == 'cancelling' and waiting['output_state'] == 'joining'):
+            self.queue.remove(identity)
+            if self.concurrent:
+                self.active.add(identity)
+            else:
+                self.active = identity
+
+    def _look(self, identity, work, act):
+        """One chain's own work on this look. What fails is kept to that chain, so that the others go on, and is tried again
+        on the next look; failing on every look for minutes (a full disk, a receipt nobody can write), it ends the chain
+        with the reason instead of leaving it at its last percent for good. False when it was given up."""
+        key = (identity, work)
+        try:
+            act()
+        except Exception as error:
+            row = self.failing.setdefault(key, dict(awake=slept.Awake(), looks=0, said=None))
+            seconds, row['looks'] = row['awake'](), row['looks'] + 1
+            if row['said'] is None or seconds - row['said'] >= 60:
+                row['said'] = seconds
+                logging.warning('[FreeVideo] Chain %s: %s failed %d times in %.0f s', identity, work, row['looks'], seconds,
+                                exc_info=row['looks'] == 1)
+            if seconds < STUCK_SECONDS or row['looks'] < STUCK_LOOKS:
+                return True
+            self._give_up(identity, error)   # not forgotten: what comes after it (joining what there is) fails at once
+            return False
+        self.failing.pop(key, None)
+        return True
+
+    def _give_up(self, identity, error):
+        with self.lock:
+            record = self.records.get(identity)
+            # One read back at the start has ended already, but what there is of it may be about to be joined.
+            if record is None or record['state'] not in store.ACTIVE and record['output_state'] != 'joining':
+                return
+            # The text of another error may quote the description.
+            text = str(error)[:300] if isinstance(error, OSError) else type(error).__name__
+            # Read here, not by the ways that may be what fails: the part being made, else the first not made yet.
+            block = next((row for state in (('queued', 'running'), ('pending',)) for row in record['blocks'] if row['state'] in state), None)
+            ended = 'cancelled' if record['state'] == 'cancelling' else 'failed'
+            prompt_id = block['prompt_id'] if block is not None and block['state'] in ('queued', 'running') else None
+            if record['output_state'] == 'joining':
+                record.update(state='cancelled' if ended == 'cancelled' else record.get('join_final_state', 'done'),
+                              output_state='failed', output_error=text, **join_failure(error))
+            else:
+                if block is not None:
+                    # A part that never got as far as the engine has a number and a try too, or its receipt is not read back.
+                    block.update(state=ended, prompt_id=block['prompt_id'] or str(uuid.uuid4()),
+                                 attempts=max(1, block['attempts']), finished=self.wall(), **({} if ended == 'cancelled' else
+                                 dict(error=text, **block_failure(error))))
+                record['state'] = self._finish_blocks(record, ended)
+            if record['state'] not in store.ACTIVE:
+                self._release_active(identity)
+            node = record['node']
+        logging.warning('[FreeVideo] Chain %s was ended: its work failed on every look', identity)
+        if prompt_id is not None:
+            try:
+                self.host.cancel(prompt_id, node)
+            except Exception:
+                logging.warning('[FreeVideo] Chain cancellation could not reach the host')
+        with self.lock:
+            try:
+                self._save(record)
+            except Exception:
+                logging.warning('[FreeVideo] Chain %s is ended but not saved yet', identity)
+
+    def _save_ended(self):
+        """An ended chain whose state could not be written is written once it can be."""
+        if not self.unsaved or time.monotonic() < self.save_again:
+            return
+        self.save_again = time.monotonic() + 10
+        for identity in list(self.unsaved):
+            record = self.records.get(identity)
+            if record is None:
+                self.unsaved.discard(identity)
+            elif record['state'] not in store.ACTIVE:
+                try:
+                    self._save(record)
+                except Exception:
+                    pass
 
     def _step_chain(self, identity):
         with self.lock:
@@ -1358,6 +1461,34 @@ class ChainRunner:
                     record['split']['note'] = 'too_long'
             self._save(record)
 
+    def _watch_join(self, identity, work, sign, left, cancelled):
+        """Joining on a thread of its own: a read or write that never comes back (a drive that went away) would else hold every
+        chain, and cancelling it too. Left alone, it stops by itself at its next sign and writes nothing more."""
+        result, ended = {}, threading.Event()
+        def run():
+            try:
+                result['output'] = work()
+            except BaseException as error:  # noqa: BLE001 - raised again below, on the chain's own thread
+                result['error'] = error
+            finally:
+                ended.set()
+        _thread.start_new_thread(run, ())   # never waited for when the program ends
+        seen, quiet, asked = None, slept.Awake(), None
+        while not ended.wait(1.):
+            if sign[0] is not seen:
+                seen, quiet = sign[0], slept.Awake()
+                with self.lock:     # what a page sees of it: joining goes on (run_still says it of an engine)
+                    self.progress_values.setdefault(identity, {})['said_at'] = self.wall()
+            if asked is None and cancelled():
+                asked = slept.Awake()
+            if asked is not None and asked() > JOIN_LEFT_SECONDS or quiet() > JOIN_STILL_SECONDS:
+                left.set()
+                logging.warning('[FreeVideo] Chain joining gave no sign and is no longer waited for: %s', identity)
+                raise JoinLeft('Joining gave no sign of going on')
+        if 'error' in result:
+            raise result['error']
+        return result['output']
+
     def _join(self, identity, snapshot):
         final_state = snapshot.get('join_final_state', 'done')
         def cancelled():
@@ -1367,9 +1498,14 @@ class ChainRunner:
         index_by_output = {row['output']: row['index'] for row in snapshot['blocks'] if row['output']}
         with self.lock:
             self.joins[identity] = dict(part=0, count=len(store.leading_blocks(snapshot)))
+        sign, left = [None], threading.Event()   # a new one at every sign of the work; set when it is no longer waited for
+        def watched():
+            sign[0] = object()
+            return left.is_set() or cancelled()
         def join_progress(part, count):
+            sign[0] = object()
             with self.lock:
-                if identity in self.joins:
+                if identity in self.joins and not left.is_set():
                     self.joins[identity].update(part=part, count=count)
         wanted = set()
         def lead_reader(following, previous):
@@ -1381,7 +1517,7 @@ class ChainRunner:
         texts = [row['inputs']['text'] for row in snapshot['blocks']]
         texts += [row['inputs'].get('text') for row in snapshot['snapshot']['prompt'].values()
                   if isinstance(row, dict) and isinstance(row.get('inputs'), dict)]
-        failure = failure_fields = None
+        failure, failure_fields, stood = None, None, False
         promised = kept = 0
         reasons, join_result = [], {}
         try:
@@ -1394,12 +1530,12 @@ class ChainRunner:
             if kept < promised:
                 logging.warning('[FreeVideo] Chain seams joined without sound smoothing: %s%s', identity,
                                 self._kept_reasons(reasons))
-            output = self.host.join(snapshot, cancelled)
+            output = self._watch_join(identity, lambda: self.host.join(snapshot, watched), sign, left, cancelled)
             if not isinstance(output, str) or not output:
                 raise ValueError('Joining did not return a video path')
         except Exception as error:
             message = str(error)
-            failure, failure_fields = message[:300], join_failure(error)
+            failure, failure_fields, stood = message[:300], join_failure(error), isinstance(error, JoinLeft)
             if 'workflow' in message.lower() or any(isinstance(value, str) and value and any(
                     part in message for part in (value, repr(value)[1:-1], json.dumps(value)[1:-1])) for value in texts):
                 failure = 'Joining failed'
@@ -1408,10 +1544,11 @@ class ChainRunner:
             record = self.records[identity]
             if self.closed.is_set():
                 return
-            elif cancelled():
+            elif cancelled() and not stood:
                 record['state'] = self._finish_blocks(record, 'cancelled')
             elif failure is not None:
-                record.update(state=final_state, output_state='failed', output_error=failure, **failure_fields)
+                # What stood still is not joined once more for the cancelled video: it would stand again.
+                record.update(state='cancelled' if cancelled() else final_state, output_state='failed', output_error=failure, **failure_fields)
                 logging.warning('[FreeVideo] Chain joining failed: %s', identity)
             else:
                 # Only the blocks the joined video is made of count, as `_work_lineage` counts them for a record without these fields.
@@ -1522,7 +1659,9 @@ class ChainRunner:
                 total_fraction = (len(done) + fraction) / len(record['blocks'])
             previous = self.progress_values.get(record['id'], {})
             value = dict(fraction=max(previous.get('fraction', 0.), total_fraction), remaining_seconds=remaining,
-                         elapsed_seconds=max(previous.get('elapsed_seconds', 0.), completed_seconds + used))
+                         elapsed_seconds=max(previous.get('elapsed_seconds', 0.), completed_seconds + used),
+                         # A later part goes on from the one before it: that is not "from the beginning", whatever it kept itself.
+                         **{key: overall[key] for key in TOLD if key in overall and (key != 'afresh' or block['index'] == 0)})
             self.progress_messages[record['id']] = {key: deepcopy(message[key]) for key in
                           ('phase', 'timing_phase', 'label', 'detail', 'done', 'total', 'unit') if key in message}
             # Kept apart from the views: what the task interface needs to serve the newest frame preview.

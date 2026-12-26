@@ -183,7 +183,8 @@ def cgroup_capacity(*, include_reclaimable=False):
 
 
 # Names the card and reads its live memory through the driver alone, in the same
-# primary context torch would open, without importing torch.
+# primary context torch would open, without importing torch. With 'wait' it stops
+# before that context, holding no video memory, until a line arrives (expect).
 _DRIVER_PROBE = r"""
 import ctypes, json, os, sys
 if os.name == 'nt':
@@ -213,6 +214,8 @@ ok(lib.cuDeviceGetAttribute(ctypes.byref(major), 75, device))
 ok(lib.cuDeviceGetAttribute(ctypes.byref(minor), 76, device))
 raw = (ctypes.c_ubyte * 16)()
 ok(lib.cuDeviceGetUuid(raw, device))
+if 'wait' in sys.argv[1:] and not sys.stdin.readline():
+    sys.exit(3)
 context = ctypes.c_void_p()
 ok(lib.cuDevicePrimaryCtxRetain(ctypes.byref(context), device))
 ok(lib.cuCtxSetCurrent(context))
@@ -221,6 +224,66 @@ ok(lib.cuMemGetInfo_v2(ctypes.byref(free), ctypes.byref(total)))
 print(json.dumps(dict(name=name.value.decode('utf-8'), capability=[major.value, minor.value],
                       uuid=bytes(raw).hex(), free=free.value, total=total.value, library=library)))
 """
+
+
+_EXPECTED = None
+_EXPECTED_FOR = ('CUDA_VISIBLE_DEVICES', 'CUDA_DEVICE_ORDER')
+# A probe that waits while the text is encoded holds the driver's own host memory (under 200 MB); only with this much free.
+EXPECT_WHILE_ENCODING = 32 * GiB
+
+
+def expect():
+    """Start the next driver call now and let it wait: what it costs is a new Python and the driver's start, and nothing
+    about the card is read before detect() asks, so the answer is as fresh as without this."""
+    global _EXPECTED
+    import atexit
+    import os
+    import sys
+    from . import execution_paths, subprocess_output
+    if _EXPECTED is not None and _EXPECTED[0].poll() is None:
+        return
+    try:
+        if not _static_cache_path().is_file():
+            return      # The torch probe runs instead (see _light_hardware).
+        forget()
+        process = execution_paths.popen(subprocess_output.python_command([sys.executable, '-c', _DRIVER_PROBE, 'wait']),
+            env=subprocess_output.python_environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding='utf-8', errors='backslashreplace')
+    except (OSError, ValueError):
+        return
+    atexit.register(forget)
+    _EXPECTED = process, [os.environ.get(name) for name in _EXPECTED_FOR]
+
+
+def forget():
+    """End a waiting driver call that nobody will ask any more."""
+    global _EXPECTED
+    expected, _EXPECTED = _EXPECTED, None
+    if expected is not None:
+        try:
+            expected[0].communicate(timeout=5)      # closes its input, which ends it
+        except (OSError, ValueError, subprocess.SubprocessError):
+            expected[0].kill()
+
+
+def _driver_call():
+    """One run of _DRIVER_PROBE; the one expect() started where it can still answer for this process."""
+    global _EXPECTED
+    import os
+    import sys
+    from . import subprocess_output
+    if _EXPECTED is not None:
+        if _EXPECTED[1] != [os.environ.get(name) for name in _EXPECTED_FOR]:
+            forget()
+        else:
+            (process, _), _EXPECTED = _EXPECTED, None
+            try:
+                stdout, _ = process.communicate('\n')
+                if process.returncode == 0:
+                    return subprocess.CompletedProcess(process.args, 0, stdout, '')
+            except (OSError, ValueError):
+                process.kill()
+    return subprocess_output.run_python([sys.executable, '-c', _DRIVER_PROBE], capture_output=True)
 
 
 def _static_cache_path():
@@ -277,12 +340,10 @@ def _light_hardware():
     is reused from the last full probe. Free memory and RAM are always read now.
     """
     import json
-    import sys
-    from . import subprocess_output
     try:
         # No saved copy (first run, or a machine that is not an NVIDIA CUDA one): skip the driver call.
         saved = json.loads(_static_cache_path().read_text(encoding='utf-8'))
-        result = subprocess_output.run_python([sys.executable, '-c', _DRIVER_PROBE], capture_output=True)
+        result = _driver_call()
         if result.returncode:
             return None
         observed = json.loads(result.stdout.strip().splitlines()[-1])

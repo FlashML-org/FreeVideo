@@ -26,6 +26,7 @@ from pathlib import Path
 import re
 import threading
 
+from . import canvas_origin
 from .agent import drama
 from .agent.jobs import JobError
 from .edit_names import edit_name
@@ -721,13 +722,14 @@ class Dramas:
         identity = drama_canvas_id(view['id'])
         with self.lock:
             try:
-                self.store.get(identity)
+                if self.store.get(identity)['deleted_at'] is not None:
+                    self.store.recover(identity)     # asked for again: it comes back, as the showcase does
             except CanvasError as error:
                 if error.code != 'not_found':
                     raise
                 name = (view.get('title') or '').strip()
                 title = (AUTOPILOT_CANVAS + name)[:MAX_TITLE]
-                self.store.create(identity=identity, project='drama', title=title, document=drama_document(view))
+                self.store.create(identity=identity, project='drama', title=title, document=drama_document(view), copied=True)
                 self.synced[identity] = view['revision']
                 saved = self.save_copy(saving) if saving else None
                 return dict(canvas=identity, segment=DRAMA_SEGMENT, created=True, saved=saved)
@@ -1082,18 +1084,21 @@ def _cast_poster(thumbnail):
     return None
 
 
-def cast_page(cast, *, kind=None, q=None, limit=SHELF_MOST, environ=None):
-    """Cast cards (characters, scenes, props), the newest change first, from the Agent's cast library.
+def cast_page(cast, *, kind=None, q=None, offset=0, limit=SHELF_MOST, environ=None):
+    """Cast cards (characters, scenes, props), the newest change first, from the Agent's cast library: `limit` of them
+    after the first `offset`; `next` is where the page after it starts, None at the end.
 
     Without it, `unavailable` says why: 'agent_off' when FreeVideo was started with the Agent interface turned off
     (FREEVIDEO_AGENT=0), 'agent_failed' when it is on but did not start."""
     if cast is None:
         from .agent import enabled
         return dict(items=[], next=None, unavailable='agent_failed' if enabled(environ) else 'agent_off')
-    found = cast.list(q=q or None, kind=kind, limit=limit)
-    pictures = cast.pictures([row['id'] for row in found['cards']]) if hasattr(cast, 'pictures') else {}
+    end = offset + limit
+    found = cast.list(q=q or None, kind=kind, limit=end)
+    rows = found['cards'][offset:end]
+    pictures = cast.pictures([row['id'] for row in rows]) if hasattr(cast, 'pictures') else {}
     items = []
-    for row in found['cards']:
+    for row in rows:
         if row['kind'] not in CAST_KINDS:
             continue
         # As the canvas's own cast view gives them (canvas_objects): the poster is the whole picture (the front, else
@@ -1106,7 +1111,7 @@ def cast_page(cast, *, kind=None, q=None, limit=SHELF_MOST, environ=None):
         if face:
             view['face'] = face
         items.append(dict(ref='cast:' + row['id'], view=view))
-    return dict(items=items, next=None)
+    return dict(items=items, next=end if found.get('total', 0) > end else None)
 
 
 def media_page(output, *, kind=None, offset=0, limit=SHELF_PAGE):
@@ -1207,8 +1212,9 @@ def register(server=None, *, output_root=None, projects=None):
         try:
             # In the canvas's order, the order itself is part of the receipt (edit_key).
             press = (segment, key) if order is None else (segment, key, 'canvas:' + ','.join(row['card'] for row in rows))
-            result = await asyncio.to_thread(open_in_edit, edit_projects(), canvas, title, rows, skipped, press,
-                                             lambda keys: comfy_editor.sources(output, keys))
+            with canvas_origin.made_from(store, [found.get('title'), group, *(titles.get(row['card']) for row in rows)]):
+                result = await asyncio.to_thread(open_in_edit, edit_projects(), canvas, title, rows, skipped, press,
+                                                 lambda keys: comfy_editor.sources(output, keys))
         except JobError as error:
             return refused(error)
         if result['project'] is None:
@@ -1243,8 +1249,9 @@ def register(server=None, *, output_root=None, projects=None):
         from . import comfy_editor
         output = root()
         try:
-            result = await asyncio.to_thread(open_in_edit, edit_projects(), canvas, title, rows, skipped,
-                                             ('card:' + card['id'], key), lambda keys: comfy_editor.sources(output, keys))
+            with canvas_origin.made_from(store, [found.get('title'), card.get('title')]):
+                result = await asyncio.to_thread(open_in_edit, edit_projects(), canvas, title, rows, skipped,
+                                                 ('card:' + card['id'], key), lambda keys: comfy_editor.sources(output, keys))
         except JobError as error:
             return refused(error)
         if result['project'] is None:
@@ -1376,8 +1383,11 @@ def register(server=None, *, output_root=None, projects=None):
         kind = request.query.get('kind') or None
         if kind is not None and kind not in CAST_KINDS:
             raise CanvasError('invalid', ', '.join(CAST_KINDS), path='/kind')
-        return reply(await asyncio.to_thread(cast_page, getattr(jobs(), 'cast', None), kind=kind, q=text(request, 'q'),
-                                             limit=number(request, 'limit', SHELF_MOST, 1, SHELF_MOST)))
+        page = await asyncio.to_thread(cast_page, getattr(jobs(), 'cast', None), kind=kind, q=text(request, 'q'),
+                                       offset=number(request, 'before', 0, 0, 10**7),
+                                       limit=number(request, 'limit', SHELF_MOST, 1, SHELF_MOST))
+        page['next'] = None if page['next'] is None else str(page['next'])
+        return reply(page)
 
     @routes.get(PREFIX + '/shelves/media')
     @guarded(False)

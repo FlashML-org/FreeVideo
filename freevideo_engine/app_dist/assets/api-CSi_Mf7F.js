@@ -1,1 +1,0 @@
-export{Sc as libraryAvailable}from"./creation-d0VxUvsn.js";

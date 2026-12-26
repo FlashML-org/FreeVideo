@@ -102,7 +102,8 @@ def read_only_state_dict(path, dtypes=None):
         return value
 
     with open(path, 'rb') as stream:
-        size = os.fstat(stream.fileno()).st_size
+        found = os.fstat(stream.fileno())
+        size = found.st_size
         prefix = stream.read(8)
         if len(prefix) != 8:
             raise ValueError('Incomplete safetensors header')
@@ -168,6 +169,7 @@ def read_only_state_dict(path, dtypes=None):
     begin, _, name, _, _, _ = next(spec for spec in specs if spec[-1])
     address = state[name].data_ptr() - (base + begin)
     READ_ONLY_RANGES.append((weakref.ref(mapping), address, address + len(mapping)))
+    IDENTITIES[os.path.realpath(path)] = weakref.ref(mapping), address, (size, found.st_mtime_ns)
     return state, metadata
 
 
@@ -177,6 +179,23 @@ def read_only_state_dict(path, dtypes=None):
 # reference here kept every checkpoint mapped for the life of the process.
 MAPPINGS = {}
 READ_ONLY_RANGES = []
+IDENTITIES = {}         # by path: its latest mapping, where that begins in memory, and the size and time of the file behind it
+
+
+def mapped_identity(path):
+    """(size, mtime_ns) of the file as it was mapped, or None once that mapping is gone."""
+    reference, _, identity = IDENTITIES.get(os.path.realpath(path), (lambda: None, 0, None))
+    mapping = reference()
+    return None if mapping is None or mapping.closed else identity
+
+
+def file_position(path, tensor):
+    """Where the bytes of a mapped tensor lie in its file; None for one that is not a plain view of it."""
+    if mapped_identity(path) is None or tensor.device.type != 'cpu' or not tensor.is_contiguous():
+        return None
+    mapping, begin = IDENTITIES[os.path.realpath(path)][0](), IDENTITIES[os.path.realpath(path)][1]
+    position = tensor.data_ptr() - begin
+    return position if mapping is not None and 0 <= position and position + tensor.nbytes <= len(mapping) else None
 
 
 def owns_readonly_tensor(tensor):

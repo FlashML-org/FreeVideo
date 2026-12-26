@@ -841,7 +841,7 @@ class SafetensorLayers:
             if keep is None:
                 keep = self._keeps_cached(index, size) or (
                     self.host_views is not None and host_view_fits(size, self.host_view_reserve))
-            started = time.monotonic()
+            started = time.perf_counter()
             around = not keep and self.around_cache and not self._shares(reads)
             choice = self._choice(reads) if around and self.find_out else None
             if choice is not None:
@@ -849,13 +849,13 @@ class SafetensorLayers:
             around = around and self.around_cache
             self._read_pieces(pieces, low_page_priority=not keep, around=around)
             if choice is not None and self.around_cache:        # else: the drive refused such reads
-                if choice.took(around, tells, size, time.monotonic() - started) is False:
+                if choice.took(around, tells, size, time.perf_counter() - started) is False:
                     self.around_cache = False
             kind = 'kept' if keep else 'passed'
             with self.cache_lock:
                 self.read_stats[kind + '_layers'] += 1
                 self.read_stats[kind + '_bytes'] += size
-                self.read_stats[kind + '_seconds'] += time.monotonic() - started
+                self.read_stats[kind + '_seconds'] += time.perf_counter() - started
             # Nothing of a layer read around the cache is in memory: a view would read all of it once more, page by page.
             if self.host_views is not None and not (around and self.around_cache):
                 if host_view_fits(size, self.host_view_reserve):

@@ -389,6 +389,8 @@ class ReportDownloads:
             raise KeyError('Unknown report')
         from .support_report import write
         from .diagnostics import is_link
+        from .report_later import wait
+        wait(output)
         target = output.with_suffix('.live.debug.json')
         if is_link(output.parent) or target.is_symlink() or target.exists() and is_link(target):
             raise KeyError('Report unavailable')

@@ -314,6 +314,7 @@ class Redactor:
         value = SIGN_IN.sub(r'\1<REDACTED>@', value)
         value = AUTHORIZATION.sub(r'\1\2\3<REDACTED>', value)
         value = EMAIL.sub('<REDACTED>', value)
+        value = GPU_UUID.sub('<REDACTED>', value)
         value = re.sub(r'\bhf_[A-Za-z0-9_-]{8,}\b', '<REDACTED>', value)
         value = re.sub(r'(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+', r'\1<REDACTED>', value)
         value = re.sub(r'(?i)(\b[\w-]{0,64}(?:token|password|secret|api[_-]?key)\s*[=:]\s*)[^\s,;&]+',
@@ -588,7 +589,7 @@ def _invalid_pixels(report, message):
 def recent_generations(root, comfy=None):
     """The newest generations' technical record, newest first. Each row is built field by field from numbers and
     fixed labels (diagnostic_summary.summary_report); no text of a request, error or file name is carried over."""
-    from . import finished_records
+    from . import finished_records, report_later
     from .diagnostic_summary import summary_report, _failure_kind, _label
     found = {}
     for folder in _generation_outputs(root, comfy):
@@ -596,6 +597,7 @@ def recent_generations(root, comfy=None):
             for run in io_path(Path(folder) / 'FreeVideo').glob('*/*'):
                 if is_link(run) or is_link(run.parent):
                     continue
+                report_later.wait(run / 'video.mp4', 5.)
                 for name in ('video.debug.json', finished_records.PACKED, 'video.live.debug.json'):
                     path = run / name
                     if path.is_file() and not is_link(path):

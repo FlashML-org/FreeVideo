@@ -981,6 +981,13 @@ export function filesOf(doc) {
 // ---------------------------------------------------------------------------
 // Rendering with caches. A layer's raster is rebuilt only when its edits change.
 
+// Whether anything of the picture is see-through. Its outermost pixels do not count: a layer laid over the whole canvas can end
+// a part of a pixel before the edge.
+export function seeThrough(data, w, h) {
+    for (let y = 1; y < h - 1; y++) for (let i = (y * w + 1) * 4 + 3, end = ((y + 1) * w - 1) * 4; i < end; i += 4) if (data[i] < 250) return true;
+    return false;
+}
+
 export class Renderer {
     constructor(resolve) {
         this.resolve = resolve;
@@ -1298,13 +1305,19 @@ export class Renderer {
         }
         return out;
     }
-    async export(doc, type) {
+    // A JPEG holds nothing see-through: with `keepClear` a picture that has such a part is made a PNG (blob.type says so),
+    // otherwise the part is filled.
+    async export(doc, type, {keepClear = false} = {}) {
         await this.preload(doc);
         const full = this.composite(doc, 1, {exact: true});
         const rect = canvasRect(doc), c = doc.crop;
         const out = canvas(c.w, c.h), ctx = out.getContext('2d');
-        if (type === 'image/jpeg') { ctx.fillStyle = doc.extend.color || '#000'; ctx.fillRect(0, 0, out.width, out.height); }
-        ctx.drawImage(full, Math.round(c.x - rect.x), Math.round(c.y - rect.y), out.width, out.height, 0, 0, out.width, out.height);
+        const draw = () => ctx.drawImage(full, Math.round(c.x - rect.x), Math.round(c.y - rect.y), out.width, out.height, 0, 0, out.width, out.height);
+        draw();
+        if (type === 'image/jpeg') {
+            if (keepClear && seeThrough(ctx.getImageData(0, 0, out.width, out.height).data, out.width, out.height)) type = 'image/png';
+            else { ctx.fillStyle = doc.extend.color || '#000'; ctx.fillRect(0, 0, out.width, out.height); draw(); }
+        }
         const blob = await new Promise((resolve, reject) => out.toBlob(b => b ? resolve(b) : reject(new Error('render')), type, .95));
         return {blob, width: out.width, height: out.height};
     }

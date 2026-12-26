@@ -46,6 +46,8 @@ def encode_with_recovery(encoder, tokens, torch, phase, *, workspace, reader, gu
             phase('encoder_low_memory', **details)
         placed = encoder.place('cuda', budget_bytes=max(0, capacity - need), pin_bytes=pin_bytes, check=check)
         details['placed_bytes'] = placed['placed']
+        if placed.get('drive'):
+            details['around_file_cache'] = placed['drive']
         if on_placed is not None:
             on_placed(details)
         guard.arm()

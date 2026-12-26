@@ -1,0 +1,1 @@
+function e(e,t){let n=new Set;for(let r of e.links){if(r.to.card!==t)continue;let i=e.card(r.from.card),a=i?.versions.find(e=>e.id===i.current)?.ref;a&&n.add(a.replace(/^input:/,``))}return n}export{e as t};

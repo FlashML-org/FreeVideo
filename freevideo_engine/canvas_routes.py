@@ -18,12 +18,13 @@ import sqlite3
 import time
 import weakref
 
-from . import canvas_store
+from . import canvas_origin, canvas_store
 from .canvas_store import CanvasError, CanvasStore, deleted, wire
 
 PREFIX = '/freevideo/canvas/v1'
 WRITE_HEADER = 'X-FreeVideo-Canvas'
 MAX_BODY = canvas_store.STORED_MOST            # a change or an import carries at most what a canvas can store
+AT_WORK = ('waiting', 'queued', 'running')    # an object view's states before its end
 MAX_SOCKETS = 256
 STATUS = {'not_found': 404, 'stale_revision': 409, 'idempotency_conflict': 409, 'nothing_to_undo': 409, 'invalid': 400,
           'too_large': 413, 'link_refused': 400, 'undo_blocked': 409}
@@ -104,13 +105,24 @@ class Canvases:
             except Exception:
                 log.warning('[FreeVideo] A canvas listener failed', exc_info=True)
         text = json.dumps(message, ensure_ascii=False, separators=(',', ':'))
-        for socket in list(self.sockets.get(canvas, ())):
-            if socket.closed or (page is not None and socket.get('page') != page):
-                continue
+
+        async def send(socket):
             try:
                 await socket.send_str(text)
             except (ConnectionError, RuntimeError):
                 pass
+        # Side by side: a page that stopped reading (a phone put away) would hold up every page after it.
+        await asyncio.gather(*(send(socket) for socket in list(self.sockets.get(canvas, ()))
+                               if not socket.closed and (page is None or socket.get('page') == page)))
+
+    async def ended_since(self, views):
+        """The views just sent, of the runs that have ended since they were read. A run's end is told once, by the look that
+        follows it: a view read before the end and sent after it would leave the card at work for good."""
+        refs = [ref for ref, view in views.items() if ref.startswith('job:') and view.get('state') in AT_WORK]
+        if not refs or self.resolve is None:
+            return {}
+        now = await asyncio.to_thread(self.resolve, refs)
+        return {ref: view for ref, view in now.items() if view.get('state') not in (*AT_WORK, 'missing')}
 
 
 def write_over_when_quiet(canvases, path, making, wait=time.sleep):
@@ -255,7 +267,8 @@ def register(server=None, *, path=None, held_dir=None):
                 try:
                     allowed(request, write=write)
                     body = await read_json(request, most or MAX_BODY) if write else None
-                    return await handler(request, body)
+                    with canvas_origin.asked_by(request):
+                        return await handler(request, body)
                 except JobError as error:
                     return reply(dict(error=error.code, message=error.message), 403)
                 except CanvasError as error:
@@ -270,7 +283,9 @@ def register(server=None, *, path=None, held_dir=None):
                         return reply(dict(error='disk_full', message='The canvas could not be saved: the disk is full.'), 507)
                     # 503 says "starting" to the page, which waits: a database that never opened is an error, unless it is only in use.
                     waits = 'db' in vars(store) or isinstance(error, sqlite3.OperationalError) and 'locked' in str(error)
-                    return reply(dict(error='unavailable', message='The canvas could not be read or saved.'), 503 if waits else 500)
+                    from .failure_details import own_line
+                    line = own_line(error)
+                    return reply(dict(error='unavailable', message='The canvas could not be read or saved.', **(dict(raised_at=line) if line else {})), 503 if waits else 500)
             return wrapped
         return wrap
 
@@ -329,6 +344,8 @@ def register(server=None, *, path=None, held_dir=None):
     @routes.get(PREFIX + '/canvases/{id}')
     @guarded(False)
     async def read(request, body):
+        # One in Recently deleted is not there until it is recovered: the page opens the latest canvas instead.
+        await asyncio.to_thread(store.listed, request.match_info['id'])
         found = await asyncio.to_thread(store.get, request.match_info['id'])
         objects = await asyncio.to_thread(canvases.objects, found['document'])
         return reply(dict(id=found['id'], title=found['title'], project=found['project'], episode=found['episode'],
@@ -361,6 +378,8 @@ def register(server=None, *, path=None, held_dir=None):
     @guarded(True)
     async def delete(request, body):
         # The jobs still being made for it are cancelled; a work they had finished stays in the library.
+        author = by(request)
+
         def remove():
             found = canvases.store.get(request.match_info['id'])
             jobs = canvases.running(found['document']) if found['deleted_at'] is None else []
@@ -373,7 +392,10 @@ def register(server=None, *, path=None, held_dir=None):
                 except Exception:
                     log.warning('[FreeVideo] A job of a deleted canvas could not be cancelled', exc_info=True)
             return dict(canvases.store.delete(found['id']), cancelled=cancelled)
-        return reply(await asyncio.to_thread(remove))
+        answer = await asyncio.to_thread(remove)
+        # The other pages that have it open leave it; the page that asked moves on by itself.
+        canvases.publish(answer['id'], dict(type='gone', by=author))
+        return reply(answer)
 
     @routes.post(PREFIX + '/canvases/{id}/recover')
     @guarded(True)
@@ -455,6 +477,7 @@ def register(server=None, *, path=None, held_dir=None):
         except ValueError:
             cursor = -1
         try:
+            await asyncio.to_thread(store.listed, canvas)
             start = await asyncio.to_thread(store.since, canvas, cursor)
         except CanvasError as error:
             return reply(error.view(), STATUS.get(error.code, 400))
@@ -468,6 +491,12 @@ def register(server=None, *, path=None, held_dir=None):
         ws['page'] = page
         await ws.prepare(request)
         group = canvases.sockets.setdefault(canvas, weakref.WeakSet())
+
+        async def tell_ended(views):
+            ended = await canvases.ended_since(views)
+            if ended:
+                await ws.send_json(dict(type='objects', views=ended),
+                                   dumps=lambda v: json.dumps(v, ensure_ascii=False, separators=(',', ':')))
         # Join before catching up, then catch up from the store again: no commit falls between the two.
         group.add(ws)
         try:
@@ -477,18 +506,21 @@ def register(server=None, *, path=None, held_dir=None):
                 objects = await asyncio.to_thread(canvases.objects, start['document'])
                 await ws.send_json(dict(type='reset', revision=start['revision'], doc=wire(start['document']), objects=objects),
                                    dumps=lambda v: json.dumps(v, ensure_ascii=False, separators=(',', ':')))
+                await tell_ended(objects)
             else:
                 if start['changes']:
                     await ws.send_json(dict(type='ops', **{'from': cursor}, to=start['revision'], changes=start['changes']),
                                        dumps=lambda v: json.dumps(v, ensure_ascii=False, separators=(',', ':')))
-                # A page connecting again (again=1: its socket was cut, FreeVideo may have restarted) gets the views as they
-                # are now: a run's end told while it was away (made, or interrupted by the restart) is not left "running".
+                # A page connecting again (again=1: its socket was cut, FreeVideo may have restarted), or for the first time
+                # with a run still at work in what it read, gets the views as they are now: a run's end told while it was
+                # not there (made, or interrupted by the restart) is not left "running".
                 if request.query.get('again') == '1':
                     current = await asyncio.to_thread(store.get, canvas)
                     objects = await asyncio.to_thread(canvases.objects, current['document'])
                     if objects:
                         await ws.send_json(dict(type='objects', views=objects),
                                            dumps=lambda v: json.dumps(v, ensure_ascii=False, separators=(',', ':')))
+                        await tell_ended(objects)
             async for message in ws:
                 if message.type == WSMsgType.TEXT and message.data == 'ping':
                     await ws.send_str('{"type":"pong"}')

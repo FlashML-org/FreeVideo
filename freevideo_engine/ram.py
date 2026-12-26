@@ -101,7 +101,9 @@ class ProcessMemory:
     worker's unmapped file cache. MemAvailable is system-wide, not attribution.
     """
 
-    def __init__(self):
+    def __init__(self, *, pss_reuse_seconds=0.):
+        """`pss_reuse_seconds`: what sample() uses where its caller names none."""
+        self.pss_reuse_seconds = pss_reuse_seconds
         self.macos = None
         if sys.platform == 'darwin':
             from .macos_process_memory import ProcessMemory as MacMemory
@@ -131,7 +133,7 @@ class ProcessMemory:
                 (line.split(':', 1) for line in path.read_text(encoding='utf-8').splitlines() if ':' in line)
                 if value.strip().endswith('kB')}
 
-    def sample(self, root_pid, *, pss_reuse_seconds=0.):
+    def sample(self, root_pid, *, pss_reuse_seconds=None):
         """The tree's memory now. `pss_reuse_seconds` lets a watcher that samples many times a second reread a
         process's smaps_rollup (a walk over all its mappings, the costly part for a worker that maps a whole model) at
         most that often: between reads its PSS is the last read plus whatever its RSS grew since. For pages the tree
@@ -145,6 +147,8 @@ class ProcessMemory:
             return self.macos.sample(root_pid)
         if self.windows is not None:
             return self.windows.sample(root_pid)
+        if pss_reuse_seconds is None:
+            pss_reuse_seconds = self.pss_reuse_seconds
         ordered = _tree(root_pid)
         rss = pss = file_pss = dirty_pss = count = 0
         file_counters_complete = True
@@ -153,7 +157,12 @@ class ProcessMemory:
         available = system['MemAvailable']
         self.last_cgroup = cgroup_memory()
         group_available = self.last_cgroup['available_bytes']
-        live_available = min(available, group_available) if group_available is not None else available
+        # What a group with a limit can still take, its file cache counted as free: with that cache left out, file pages that
+        # give way to as much memory of the tree's own would not be seen here, nor in the tree's RSS.
+        group_room = self.last_cgroup.get('reclaimable_available_bytes')
+        if group_room is None:
+            group_room = group_available
+        live_available = min(available, group_room) if group_room is not None else available
         # Every rollup is read again when a process of the tree ended (it changes how shared pages are split) or when
         # available memory fell by PSS_REREAD_GROWTH_BYTES since the last full reading (memory really used up, which
         # the tree's RSS may not show), as RSS growth of that size does (in _rollup).

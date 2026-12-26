@@ -35,6 +35,7 @@ import asyncio
 import json
 import logging
 
+from .. import canvas_origin
 from . import comfy_waiting
 from .model import PREFIX, TaskError
 
@@ -130,7 +131,8 @@ def add(routes, tasks, *, allowed, write_allowed, feed=None):
     @handler(write=True)
     async def submit(request):
         value = await document(request)
-        task, replay = await asyncio.to_thread(tasks.submit, value, owner='page')
+        with canvas_origin.asked_by(request):
+            task, replay = await asyncio.to_thread(tasks.submit, value, owner='page')
         await tasks.jobs.tick()
         task = await asyncio.to_thread(tasks.get, task['id'], owner='page')
         return reply(dict(task=task), 200 if replay else 201)
@@ -349,8 +351,9 @@ def add(routes, tasks, *, allowed, write_allowed, feed=None):
         except ValueError:
             raise TaskError('not_found', 'This video has no such part', 'part', status=404) from None
         text = value.get('text') if isinstance(value, dict) else None
-        return reply(dict(parts=await asyncio.to_thread(tasks.set_part_text, identity(request), number, text,
-                                                        owner='page')))
+        with canvas_origin.asked_by(request):
+            return reply(dict(parts=await asyncio.to_thread(tasks.set_part_text, identity(request), number, text,
+                                                            owner='page')))
 
     @routes.get(PREFIX + '/{id}/events')
     @handler()

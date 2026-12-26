@@ -26,7 +26,7 @@ def clips_of(document, card):
 def ref_of(card):
     versions = (card or {}).get('versions') or ()
     current = next((version for version in versions if version['id'] == card.get('current')), versions[-1] if versions else {})
-    return (card or {}).get('ref') or current.get('ref') or ''
+    return current.get('ref') or (card or {}).get('ref') or ''
 
 
 def source_of(ref, view):
@@ -250,6 +250,8 @@ class Joins:
                 self.ops.change(canvas, found['revision'], key, [put, dict(op='update', id=card, set=dict(settings=settings))], by=by)
                 return 'done', dict(work='work:' + work, made=made)
             except CanvasError as error:
-                if error.code != 'stale_revision':
+                if error.code == 'not_found' and by != 'server':    # deleted since it was asked for: there when it is restored
+                    by = 'server'
+                elif error.code != 'stale_revision':
                     raise
         return 'done', dict(work='work:' + work)

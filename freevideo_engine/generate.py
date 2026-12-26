@@ -775,7 +775,7 @@ def hide_tail_geometry(canvas, prompt, requested=False, *, preview=False, max_fr
 
 
 def _run(args):
-    from .hardware import detect
+    from .hardware import detect, expect, EXPECT_WHILE_ENCODING
     from .geometry import geometry
     from .continuation import (part_frames, validate_route, prepare as prepare_continuation,
                                summary as continuation_summary, validate_snapshot, persist_snapshot, restore_snapshot,
@@ -1035,6 +1035,8 @@ def _run(args):
     print(json.dumps(dict(event='compute_device', backend='CUDA', name=getattr(hardware, 'gpu_name', None),
                           uuid=getattr(hardware, 'gpu_uuid', None), vram_total_bytes=getattr(hardware, 'vram_total', None),
                           vram_free_bytes=getattr(hardware, 'vram_free', None))), flush=True)
+    if not args.profile and (getattr(hardware, 'ram_available', None) or 0) >= EXPECT_WHILE_ENCODING:
+        expect()        # for the plan after the text encoding
     allocator_limit_bytes = benchmark_allocator_limit(profile, getattr(args, 'allocator_limit_gib', None), hardware)
     if 'gpu_budget_bytes' in profile:
         profile = dict(gpu_budget_gb=profile['gpu_budget_bytes'] / 1e9,
@@ -1464,6 +1466,8 @@ def _run(args):
                         tuning.save_state(state)
                     except (OSError, ValueError) as error:
                         report['tuning']['cache_note'] = str(error)
+            if not args.profile:
+                expect()
             # The encoder is done with the reference frames it normalized (over 1 GB per reference video).
             for frames in (temporary / 'media').glob('*.npy'):
                 try:
@@ -1745,6 +1749,8 @@ def _run(args):
                     request['resume_refine'] = dict(resume_refine)
                 else:
                     request.pop('resume_refine', None)
+                if any(row.get('beside_decoding') for row in report['resource_attempts']):
+                    request['decode_ahead'] = False     # sampling ran out of card memory beside it
                 request.pop('resume_first_pass', None)
                 if resume_decode is None and resume_refine is None and preview_pass is not None:
                     from .decode_resume import refine_provenance, same_identity
@@ -2006,9 +2012,13 @@ def _run(args):
             report.setdefault('input_cache', {})['receipts'] = receipts
         from .speed_record import record
         record(destination, report)
-        diagnostic = write_debug(destination, report)
-        if diagnostic:
-            report['diagnostic_file'] = diagnostic.name
+        from .report_later import promised
+        if report.get('success') is True and promised(destination):
+            report['diagnostic_file'] = destination.with_suffix('.debug.json').name
+        else:
+            diagnostic = write_debug(destination, report)
+            if diagnostic:
+                report['diagnostic_file'] = diagnostic.name
         save(destination.with_suffix('.request.json'), report)
 
 

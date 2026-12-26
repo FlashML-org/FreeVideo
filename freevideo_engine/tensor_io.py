@@ -16,6 +16,16 @@ def read_threads():
     return max(1, int(value)) if value.isdigit() else 4
 
 
+def callers_stream():
+    """The CUDA stream the calling thread has chosen, or None for the usual one. The choice is each thread's own: the readers
+    of a load beside sampling would otherwise copy on sampling's stream and wait there for all that is queued."""
+    import torch
+    if not torch.cuda.is_initialized():
+        return None
+    stream = torch.cuda.current_stream()
+    return None if stream == torch.cuda.default_stream() else stream
+
+
 class ParallelReads:
     """Whole tensors of one safetensors file, read in pieces on a few threads.
 
@@ -100,7 +110,7 @@ class ParallelReads:
     def tensor(self, name):
         return self.tensors([name])[name]
 
-    def _place(self, piece):
+    def _place(self, piece, stream=None):
         """One piece of a tensor's bytes, through this thread's own buffer, into `target`."""
         import torch
         position, target = piece
@@ -109,7 +119,8 @@ class ParallelReads:
             buffer = self.local.buffer = torch.empty(_PIECE, dtype=torch.uint8)
         part = buffer[:len(target)]
         self._read((position, memoryview(part.numpy())))
-        with torch.inference_mode():   # a model loaded in inference mode can only be written in it, and the mode is per thread
+        # torch.cuda.stream(None) does nothing.
+        with torch.cuda.stream(stream), torch.inference_mode():   # a model loaded in inference mode can only be written in it, and the mode is per thread
             target.copy_(part)   # done when it returns, so the buffer is free for the next piece
 
     def fill(self, targets):
@@ -128,7 +139,8 @@ class ParallelReads:
                 raw = target.detach().reshape(-1).view(torch.uint8)
                 pieces += [(self.base + start + offset, raw[offset:offset + _PIECE]) for offset in range(0, end - start, _PIECE)]
         if self.threads > 1 and len(pieces) > 1:
-            pending = [self._workers().submit(self._place, piece) for piece in pieces]
+            stream = callers_stream()
+            pending = [self._workers().submit(self._place, piece, stream) for piece in pieces]
             try:
                 for future in pending:
                     future.result()

@@ -216,10 +216,10 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
         for name, parameter in zip(names, parameters):
             rows.append((None, name, dtype, offset, parameter.numel(), tuple(parameter.shape)))
             offset += parameter.numel()
-        began = time.monotonic()
+        began = time.perf_counter()
         read = streamed is not None and source[0].stage_into(streamed, rows, {dtype: plane}, keep=stays.keep)
         if read:
-            stays.read(plane.numel() * plane.element_size(), time.monotonic() - began)
+            stays.read(plane.numel() * plane.element_size(), time.perf_counter() - began)
         offset = 0
         for parameter in parameters:
             view = plane[offset:offset + parameter.numel()].view(parameter.shape)

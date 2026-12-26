@@ -84,8 +84,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '图像视图：提示词框、比例与清晰度、“生成”和图片下方的“⋯”已用红框标出。', en: 'The Images view, with the prompt box, the shape and clarity, "Generate" and the "⋯" below the image outlined in red.'},
         },
         steps: {
-            zh: ['点顶部的“图像视图”。', '在“描述画面”中写下主体、场景和风格；图中要出现的文字，用引号写出原文。', '在“画幅与尺寸”中选择比例，再在“尺寸”中选择“4M”（约 400 万像素）或“16M”（约 1600 万像素）。显存为 8 GB 的显卡，选“4M”。', '点“生成”。图片显示在中间，并加入右侧的作品列表；图片下方一行写明生成它的模型、尺寸和比例。用图片下方一行的图标下载、打开文件夹或复制提示词。图片也会另存一份到 output 文件夹，在“设置”中可以关闭。', '在“AI 全自动”中，连接助手后说“画一张……”，助手只生成图片，不生成视频；完成后点“打开”查看，点“下载”保存。'],
-            en: ['Choose "Images" at the top.', 'In "Describe the picture", write the subject, the place and the style. Put any words that should appear in the picture in quotation marks, exactly as written.', 'Under "Frame & size", choose the shape, then choose "4M" (about 4 megapixels) or "16M" (about 16 megapixels) under "Size". On a graphics card with 8 GB of memory, choose "4M".', 'Choose "Generate". The image appears in the middle and is added to the creations on the right. The line below it names the model that made it, with its size and shape. Use the icons in the line below it to download it, open its folder or copy the prompt. A copy of the image is also saved to the output folder; this can be switched off in Settings.', 'In Autopilot, connect an assistant and say "Draw an image of …". The assistant makes only the image, not a video. When it finishes, choose "Open" to view it and "Download" to save it.'],
+            zh: ['点顶部的“图像视图”。', '在“描述画面”中写下主体、场景和风格；图中要出现的文字，用引号写出原文。', '在“画幅与尺寸”中选择比例，再在“尺寸”中选择“4M”（约 400 万像素）或“16M”（约 1600 万像素）。', '点“生成”。图片显示在中间，并加入右侧的作品列表；图片下方一行写明生成它的模型、尺寸和比例。用图片下方一行的图标下载、打开文件夹或复制提示词。图片也会另存一份到 output 文件夹，在“设置”中可以关闭。', '在“AI 全自动”中，连接助手后说“画一张……”，助手只生成图片，不生成视频；完成后点“打开”查看，点“下载”保存。'],
+            en: ['Choose "Images" at the top.', 'In "Describe the picture", write the subject, the place and the style. Put any words that should appear in the picture in quotation marks, exactly as written.', 'Under "Frame & size", choose the shape, then choose "4M" (about 4 megapixels) or "16M" (about 16 megapixels) under "Size".', 'Choose "Generate". The image appears in the middle and is added to the creations on the right. The line below it names the model that made it, with its size and shape. Use the icons in the line below it to download it, open its folder or copy the prompt. A copy of the image is also saved to the output folder; this can be switched off in Settings.', 'In Autopilot, connect an assistant and say "Draw an image of …". The assistant makes only the image, not a video. When it finishes, choose "Open" to view it and "Download" to save it.'],
         },
         limits: {
             zh: ['未安装图像模型时，“生成”显示为“下载模型”，点它下载；和视频共用的文件不重复下载。', '加参考图见“用参考图生成图片”。选 MOSS 时，点提示词框下方的“布局”，在画框上拖出框，每个框写一句放什么。框管位置和大致大小，不会把东西拉伸到填满框。', '“高清”用时更长；显存不足时，出错卡片上可点“改用标准并重试”。'],
@@ -619,8 +619,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '剪辑视图：工具栏中的“录音”按钮已用红框标出。', en: 'The Edit view, with the "Record" button in the toolbar outlined in red.'},
         },
         steps: {
-            zh: ['点工具栏中的“录音”。', '点“开始录音”，对着麦克风说话。', '点“停止”结束，录音会放到声音轨上。', '已有的人声可逐句改写：选中“人声”轨上的片段，修改“台词”中的文字，点“重新配音”。'],
-            en: ['Choose "Record" in the toolbar.', 'Choose "Start recording" and speak into the microphone.', 'Choose "Stop". The recording is placed on an audio track.', 'Existing dialogue can be changed line by line: select a clip on the dialogue track, edit the words under "Lines" and choose "Redub".'],
+            zh: ['点工具栏的麦克风按钮；出现菜单时选“录音”。', '点“开始录音”，对着麦克风说话。', '点“停止”结束，录音会放到声音轨上。', '要改片中已有的人声，把播放头移到那一段，点麦克风按钮，选“重新配音”；改好“台词”中的文字，再点下方的“重新配音”。'],
+            en: ['Choose the microphone button in the toolbar. If a menu opens, choose "Record".', 'Choose "Start recording" and speak into the microphone.', 'Choose "Stop". The recording is placed on an audio track.', 'To change words already said, move the playhead to that part, choose the microphone button, then "Redub". Edit the words under "Lines" and choose "Redub" below them.'],
         },
         limits: {
             zh: ['录音需要允许使用麦克风。', '录音中按 Esc 或点录音条上的“×”，已录的部分保留在轨道上；撤销一次可移除。'],
@@ -639,8 +639,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '剪辑视图：右栏的“音色”和生成按钮已用红框标出。', en: 'The Edit view, with "Voice" in the right panel and the generate button outlined in red.'},
         },
         steps: {
-            zh: ['在声音轨的空白处点右键，选“旁白”。', '配音放在“录音”轨上（分离过音轨时放在“人声”轨），没有录音轨时会自动加上；选区从点击处到下一个片段，最长 5 秒。', '在“音色”中选说话人、导入的片段或录音。“选一个声音片段…”可在时间线上点选，▶ 可试听。', '写下要说的话，点生成按钮。'],
-            en: ['Right-click an empty spot on a sound track and choose "Narration".', 'The line goes on the Voice track (or on the Dialogue track after separating tracks), which is added if missing. The range runs from the click to the next clip, up to 5 s.', 'Under "Voice", choose a speaker, an imported clip or a recording. "Pick a sound clip…" lets you click one on the timeline, and ▶ plays a sample.', 'Write what to say and choose the generate button.'],
+            zh: ['把播放头移到要说话的位置，点工具栏的麦克风按钮，选“旁白”；也可在声音轨的空白处点右键。', '配音放在“录音”轨上（分离过音轨时放在“人声”轨），没有录音轨时会自动加上；选区从该处到下一个片段，最长 5 秒。', '在“音色”中选说话人、导入的片段或录音。“选一个声音片段…”可在时间线上点选，▶ 可试听。', '写下要说的话，点生成按钮。'],
+            en: ['Move the playhead to where the line starts, choose the microphone button in the toolbar, then "Narration". Right-clicking an empty spot on a sound track also works.', 'The line goes on the Voice track (or on the Dialogue track after separating tracks), which is added if missing. The range runs from there to the next clip, up to 5 s.', 'Under "Voice", choose a speaker, an imported clip or a recording. "Pick a sound clip…" lets you click one on the timeline, and ▶ plays a sample.', 'Write what to say and choose the generate button.'],
         },
         limits: {
             zh: ['话比选区长时，后面有空位就按完整长度放入；会盖住后面的片段时不放入，选区和文字保留。', '放入后可以撤销，也可在“台词”中点“重新配音”改写。', '旁白可以说中文、英语、日语、韩语、德语、法语、西班牙语、意大利语和俄语。'],

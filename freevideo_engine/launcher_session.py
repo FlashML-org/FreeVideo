@@ -646,6 +646,10 @@ class Session:
     def can_manage(self):
         return not (self.task_busy() or self.update_intent)
 
+    def update_working(self):
+        """An update is being fetched or put in. Only looking whether there is one touches no file here: it holds nothing back."""
+        return bool(self.updater and self.updater.busy and self.updater.operation != 'check')
+
     def busy_key(self):
         """The notice that names the running operation holding this one back (the plain 'busy' when none stands out)."""
         if self.first_use_installing():
@@ -659,8 +663,11 @@ class Session:
         if self.cleaner.busy:
             return 'busy_cleanup'
         if self.controller.busy:
-            return 'busy_install'
-        if self.engine_updating or self.update_intent or self.upgrade and self.upgrade.active or self.updater and self.updater.busy:
+            # Starting FreeVideo, or switching local network access, installs nothing.
+            return 'busy' if self.controller.state.get('action') in ('launch', 'connect', 'configure_access', 'stop_engine') else 'busy_install'
+        if self.update_intent == 'check' and not self.engine_updating:
+            return 'checking_update'
+        if self.engine_updating or self.update_intent or self.upgrade and self.upgrade.active or self.update_working():
             return 'busy_update'
         return 'busy'
 
@@ -1830,7 +1837,7 @@ class Session:
         return ''
 
     def cleanup_downloads(self, remove=False):
-        if not self.can_manage() or self.updater and self.updater.busy:
+        if not self.can_manage() or self.update_working():
             self.explain_busy()
             return
         self.cleaner.start(self.engine_root(), remove=remove)
@@ -4441,7 +4448,7 @@ class Session:
             self.tail.select(selected)
             self.tail.read(final=not self.controller.terminal_running(selected))
         self._tick_updates()
-        if self.action_notice in ('busy', 'first_use') + BUSY_KEYS and self.can_manage() and not (self.updater and self.updater.busy):
+        if self.action_notice in ('busy', 'first_use') + BUSY_KEYS and self.can_manage() and not self.update_working():
             self.action_notice = ''
         if self.pending_imports and not self.task_busy() and not self.update_intent and not self.pending_update:
             paths, self.pending_imports = self.pending_imports, []
@@ -4829,6 +4836,7 @@ class Session:
                 if state.get('detail'):
                     label += ' · ' + display(state['detail'], language)
             overall = dict(label=label, done=state.get('done'), total=state.get('total'))
+        offline = False
         if first_use and not self.controller.busy and not self.importer.busy:
             from . import engine_install
             step = engine_install.read(self.controller.selection['engine'])
@@ -4836,6 +4844,7 @@ class Session:
             overall = dict(label=self.t(*named) if named else
                            display(step['step'], language) or self.t('Installing FreeVideo', '正在安装 FreeVideo'),
                            done=step['done'], total=step['total'])
+            offline = bool(step.get('offline'))
         shortcut = row.get('shortcut') or {}
         # The offline import reports through self.error; what the idle installer last reported stays off its page.
         self._end_skip_when_check_ends()
@@ -5180,7 +5189,7 @@ class Session:
             can_manage=self.can_manage(), busy_reason=self.t(*ACTION_COPY[self.busy_key()]),
             first_use_installing=first_use, first_use_failed=bool(self.first_use_failure()),
             cleanup=cleanup,
-            can_cleanup=self.can_manage() and not (self.updater and self.updater.busy),
+            can_cleanup=self.can_manage() and not self.update_working(),
             model_upgrade=dict(model_upgrade, switching=bool(self.model_switch),
                                check=dict(done=overall.get('done'), total=overall.get('total'))
                                if self.model_switch and overall.get('total') else None),
@@ -5203,7 +5212,7 @@ class Session:
                                                                          EXPORT_FAILURES['other']))
                         if self.report.get('status') == 'error' else self.report.get('error', '')),
             models=models, overall=overall, progress=progress, detail=detail,
-            progress_text=file_text, remaining_seconds=remaining,
+            progress_text=file_text, remaining_seconds=remaining, offline_text=self.t(*interrupted) if offline else '',
             # The elapsed row is only shown while working. An idle clock would
             # keep publishing changed snapshots after a launch has failed.
             elapsed=duration(time.monotonic()-self.started) if self.started and busy else '', summary=' · '.join(estimate),

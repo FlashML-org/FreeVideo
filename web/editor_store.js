@@ -438,10 +438,16 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
             if (!missing.length) return sources;
             const signature = missing.slice().sort().join('\n');
             if (!sourceReads.has(signature)) {
-                const query = new URLSearchParams(); missing.forEach(key => query.append('key', key));
+                // An address has a longest length the server reads (8190): an edit of very many files is asked in several.
+                const queries = [];
+                for (const key of missing) {
+                    const part = String(new URLSearchParams({key})), last = queries.length - 1;
+                    if (last >= 0 && queries[last].length + part.length < 6000) queries[last] += '&' + part; else queries.push(part);
+                }
                 sourceReads.set(signature, (async () => {
-                    const value = await json('/freevideo/editor/sources?' + query, undefined, {sources: {}});
-                    cache(value.sources);
+                    await Promise.all(queries.map(async query => {
+                        cache((await json('/freevideo/editor/sources?' + query, undefined, {sources: {}})).sources);
+                    }));
                     standIn?.restoreSources?.(missing);
                 })().finally(() => sourceReads.delete(signature)));
             }

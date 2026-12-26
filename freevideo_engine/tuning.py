@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import subprocess_output
 from .hardware import GiB
+from .installed_packages import read_once
 from .policy import BLOCK_BYTES
 from .monitoring import save
 from .paths import data_root
@@ -23,12 +24,12 @@ from .paths import data_root
 SCHEMA = 1
 COMPUTE_FILES = ('activation_staging.py', 'residual.py', 'adaln.py', 'adaln_assets.py', 'attention.py', 'blocks.py',
                  'keyframes.py', 'guide_layout.py', 'media_request.py', 'media_conditioning.py', 'media_encoding.py', 'reference_sampler.py', 'lora_cache.py',
-                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'resident_models.py', 'decode_stream.py', 'streamed_weights.py', 'around_cache.py', 'block_upload.py', 'shared_reading.py', 'weight_delta.py', 'weight_own.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
+                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'decode_ahead.py', 'resident_models.py', 'decode_stream.py', 'frames_beside.py', 'streamed_weights.py', 'around_cache.py', 'block_upload.py', 'shared_reading.py', 'weight_delta.py', 'weight_own.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
                  'encoder_lowmem.py',
                  'kernel_capabilities.py', 'gpu_budget.py', 'worker.py', 'resident_worker.py', 'failure_cleanup.py',
-                 'geometry.py', 'head_chunk.py', 'offload.py', 'packing.py', 'runtime.py',
+                 'geometry.py', 'head_chunk.py', 'full_attention.py', 'dit_joined.py', 'dit_kernels.py', 'offload.py', 'packing.py', 'runtime.py',
                  'two_pass.py', 'two_pass_metrics.py', 'refine.py', 'latent_upscale.py',
-                 'vae_tiles.py', 'weight_only.py', 'weights.py')
+                 'vae_int8.py', 'vae_kernels.py', 'vae_tiles.py', 'weight_only.py', 'weights.py')
 PACKAGES = ('torch', 'triton', 'triton-windows', 'transformers', 'tokenizers', 'sageattention', 'numpy',
             'safetensors', 'torchaudio', 'torchvision')
 PLACEMENT_KEYS = {'resident_blocks', 'pin_host_gb'}
@@ -54,13 +55,18 @@ def state_path():
     return data_root() / 'tuning' / 'state.json'
 
 
+@read_once
+def _own_packages():
+    return {d.metadata['Name'].lower().replace('_', '-'): d.version for d in importlib.metadata.distributions()}
+
+
 def package_versions(python=None):
     if python and os.path.abspath(python) != os.path.abspath(sys.executable):
         code = 'import importlib.metadata as m,json; print(json.dumps({d.metadata["Name"].lower().replace("_","-"):d.version for d in m.distributions()}))'
         result = subprocess_output.run_python([str(python), '-B', '-c', code], capture_output=True, timeout=15, check=True)
         installed = json.loads(result.stdout)
     else:
-        installed = {d.metadata['Name'].lower().replace('_', '-'): d.version for d in importlib.metadata.distributions()}
+        installed = _own_packages()
     return {name: version for name, version in installed.items() if name in PACKAGES or name.startswith(('nvidia-', 'cuda-'))}
 
 

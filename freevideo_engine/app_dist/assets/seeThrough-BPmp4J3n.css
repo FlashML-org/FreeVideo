@@ -1,0 +1,1 @@
+:root{--fv-check-a:#1c1f28;--fv-check-b:#34373f}:root[data-theme=light]{--fv-check-a:#fff;--fv-check-b:#eaeaeb}img[data-see-through]{background:repeating-conic-gradient(var(--fv-check-a) 0 25%, var(--fv-check-b) 0 50%) 0 0 / calc(16px / var(--fv-check-zoom,1)) calc(16px / var(--fv-check-zoom,1))}.fv-layer>img[data-see-through]{clip-path:inset(var(--fv-off,0px))}

@@ -119,11 +119,12 @@ def _matmul(A, W, SA, SW, B, O, M, N, K: tl.constexpr, SAM, SWN, SOM, ROWS,
              (rows[:, None] < M) & (cols[None, :] < N))
 
 
-def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.bfloat16):
-    """(int8 [M, K], FP32 [M]) x int8 [N, K] rows with FP32 [N] scales -> out_dtype [M, N]."""
+def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.bfloat16, out=None):
+    """(int8 [M, K], FP32 [M]) x int8 [N, K] rows with FP32 [N] scales -> out_dtype [M, N], in `out` when it is given."""
     if portable():
         from .int8_torch import matmul as matmul_torch
-        return matmul_torch(quantized, weight, weight_scale, bias, out_dtype)
+        result = matmul_torch(quantized, weight, weight_scale, bias, out_dtype)
+        return result if out is None else out.copy_(result)
     values, scales = quantized
     m, k = values.shape
     n, weight_k = weight.shape
@@ -132,12 +133,16 @@ def matmul(quantized, weight, weight_scale, bias=None, out_dtype=torch.bfloat16)
     if weight.stride(1) != 1 or values.stride(1) != 1:
         raise ValueError('Int8 operands need unit column stride')
     weight_scale = weight_scale.reshape(-1)
-    output = torch.empty((m, n), device=values.device, dtype=out_dtype)
+    if out is not None and (out.shape != (m, n) or out.dtype != out_dtype or out.stride(1) != 1):
+        raise ValueError('The int8 product does not fit where it is to be written')
+    output = torch.empty((m, n), device=values.device, dtype=out_dtype) if out is None else out
     # Tune once per power-of-two row band, not for every chunk and remainder row count.
     rows = max(256, 1 << (m - 1).bit_length())
     _matmul[lambda meta: (triton.cdiv(m, meta['BM']) * triton.cdiv(n, meta['BN']),)](
         values, weight, scales, weight_scale, bias if bias is not None else weight_scale, output,
         m, n, k, values.stride(0), weight.stride(0), output.stride(0), rows, bias is not None)
+    if out is not None:
+        torch.autograd.graph.increment_version(out)     # PyTorch does not see a kernel's writes; the memo below asks it
     return output
 
 

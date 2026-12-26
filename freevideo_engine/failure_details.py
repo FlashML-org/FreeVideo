@@ -509,11 +509,25 @@ def display_launcher_error(value, *, zh=False, replacements=()):
 KERNEL_CHECKS_FAILED = 'GPU kernel checks did not find a working linear and attention path.'
 
 
+def _check_said(row, key):
+    """The line of a kernel check's own text that names the cause, or None: the first of its error, which holds the message
+    without its class; of its output the line of the last exception, else the last one. A CUDA error goes on below that with
+    three lines that are always the same ("Compile with `TORCH_USE_CUDA_DSA` ...").
+    """
+    value = row.get(key)
+    lines = [line.strip() for line in value.splitlines() if line.strip()] if isinstance(value, str) else []
+    if not lines or key == 'error':
+        return lines[0] if lines else None
+    from .kernel_capabilities import _LAST_ERROR
+    errors = _LAST_ERROR.findall('\n'.join(lines))
+    return errors[-1] if errors else lines[-1]
+
+
 def kernel_check_lines(rows, limit=6, width=240):
     """Why each failed GPU kernel check failed, one line each, after the error of a request that cannot start.
 
     A report that arrives as pasted text holds only the error, not the saved checks, so
-    the last line of each failed check's own error stands in it.
+    the line that names the cause of each failed check stands in it.
     """
     rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
     if not rows:
@@ -525,13 +539,7 @@ def kernel_check_lines(rows, limit=6, width=240):
         lines.append('No attention backend passed.')
     failed = [row for row in rows if row.get('status') != 'complete']
     for row in failed[:limit]:
-        text = ''
-        for key in ('error', 'stderr_tail', 'stdout_tail'):
-            value = row.get(key)
-            value = [line.strip() for line in value.splitlines() if line.strip()] if isinstance(value, str) else []
-            if value:
-                text = value[-1]
-                break
+        text = next(filter(None, (_check_said(row, key) for key in ('error', 'stderr_tail', 'stdout_tail'))), None)
         lines.append('%s: %s' % (row.get('backend', 'unknown'), (text or str(row.get('status', 'unknown')))[:width]))
     if len(failed) > limit:
         lines.append('%d more failed checks are in the saved details.' % (len(failed) - limit))
@@ -558,6 +566,42 @@ def _without_kernel_check_lines(text):
         below_cause = KERNEL_CHECKS_FAILED in line
         kept.append(line)
     return '\n'.join(kept)
+
+
+def kernel_check_report(clean, limit=12, width=300):
+    """What the saved GPU kernel checks say, for the report of a request they stopped; None when nothing is saved.
+
+    Every check with how it ended and the lines that name its cause, so that the report alone tells why the card was
+    refused. ``clean`` takes the report's private text out of a line; it sees the whole line, which is cut afterwards.
+    """
+    from .kernel_capabilities import receipt_path
+    try:
+        receipt = json.loads(io_path(receipt_path()).read_text(encoding='utf-8'))
+        rows = [row for row in receipt['kernel_probes'] if isinstance(row, dict)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    def said(row, key):
+        line = _check_said(row, key)
+        return clean(line)[:width] if line else None
+    checks = []
+    for row in rows[:limit]:
+        item = dict(backend=said(row, 'backend'), status=said(row, 'status'))
+        if row.get('status') != 'complete':
+            item.update(error=said(row, 'error'), stderr=said(row, 'stderr_tail'))
+        item.update({key: row[key] for key in ('returncode', 'attempts', 'passed_before') if type(row.get(key)) in (int, bool)})
+        if row.get('route') == 'compatible':
+            item['route'] = 'compatible'
+        checks.append({key: value for key, value in item.items() if value is not None})
+    result = dict(scope='The GPU checks as they were saved when this report was made.', checks=checks)
+    identity = receipt.get('identity')
+    hardware = identity.get('hardware') if isinstance(identity, dict) else None
+    for key in ('driver_version', 'torch_version', 'cuda_version'):
+        value = said(hardware, key) if isinstance(hardware, dict) else None
+        if value:
+            result[key] = value
+    if type(receipt.get('checks')) is int:
+        result['times_checked'] = receipt['checks']
+    return result
 
 
 def with_kernel_check_lines(error, hardware):
@@ -2057,7 +2101,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     own = re.match(r'(?:[\w.]+\.)?ValueError:', causes[-1] if causes else '') or (types[:1] == ['ValueError'])
     if not own and exception:
         own = _raised_by_freevideo(exception)
-    unexpected = not own and ('Traceback' in text or bool(types))
+    # A system's error alone, without the record of its exception, is nobody's message either.
+    unexpected = not own and ('Traceback' in text or bool(types) or bool(re.fullmatch(r'\[(?:Errno|WinError) -?\d+\][^\r\n]*', text.strip())))
     if not own and unexpected and not exception and _traceback_raised_by_freevideo(text, causes):
         # A traceback of the launcher's own error keeps its words, with the next step, as before.
         return dict(title=title, detail=(lan_error(detail, zh) + '\n' if detail else '') + UNKNOWN_NEXT_STEP[zh],
@@ -2172,6 +2217,58 @@ def raised_at(error):
         return '%s:%s in %s' % (Path(frame.filename).name, frame.lineno, frame.name)
     own = next((frame for frame in reversed(frames) if 'freevideo_engine' in Path(frame.filename).parts), None)
     return place(frames[-1]) if own in (None, frames[-1]) else '%s (from %s)' % (place(frames[-1]), place(own))
+
+
+# Where one of our own lines gave up ("canvas_plan.py:412"): a source file of FreeVideo's and a line of it, nothing else.
+RAISED_AT = re.compile(r'[a-z0-9_]{1,60}\.py:[1-9]\d{0,5}')
+
+
+def own_line(error):
+    """The innermost line of FreeVideo's own code an exception went through ("canvas_plan.py:412"), for a failure with no
+    reason of its own: with the version it names the check that gave up. The file's name and the number only, never a
+    folder, a value or the message. None when none of our code is in it, and for a worker that ended: the line that found it
+    gone is no reason."""
+    import traceback
+    package, seen = os.path.join(os.path.abspath(os.path.dirname(__file__)), ''), set()
+    if type(error).__name__ == 'WorkerExit':
+        return None
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        for frame in reversed(traceback.extract_tb(getattr(error, '__traceback__', None))):
+            line = '%s:%s' % (Path(frame.filename).name, frame.lineno)
+            # In this package's own folder: another program's may be named as it is.
+            if os.path.abspath(frame.filename).startswith(package) and RAISED_AT.fullmatch(line):
+                return line
+        error = error.__cause__
+    return None
+
+
+def own_line_of_run(report, engine=None):
+    """The same from what a run left (its .request.json and .engine.json): the worker that failed is another process, and
+    what is kept at the top is only that it ended (WorkerExit). Its own error is with the last attempt."""
+    attempts = report.get('resource_attempts')
+    last = attempts[-1] if isinstance(attempts, list) and attempts else None
+    top = report.get('exception')
+    ended = isinstance(top, list) and top and isinstance(top[0], dict) and top[0].get('exception_type') == 'WorkerExit'
+    for holder in (last, engine):
+        failure = holder.get('failure') if isinstance(holder, dict) else None
+        found = _own_line_kept(failure.get('exception')) if isinstance(failure, dict) else None
+        if found:
+            return found
+    return None if ended else _own_line_kept(top)
+
+
+def _own_line_kept(record):
+    """From one kept exception (diagnostic_resources.exception_details); a worker's end says nothing."""
+    for row in record if isinstance(record, list) else []:
+        if not isinstance(row, dict) or row.get('exception_type') == 'WorkerExit':
+            continue
+        for frame in reversed(row.get('frames') if isinstance(row.get('frames'), list) else []):
+            if isinstance(frame, dict) and str(frame.get('module') or '').split('.')[0] == 'freevideo_engine':
+                line = '%s:%s' % (frame.get('file'), frame.get('line'))
+                if RAISED_AT.fullmatch(line):
+                    return line
+    return None
 
 
 def _raised_by_freevideo(exception):

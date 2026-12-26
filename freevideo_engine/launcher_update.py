@@ -1635,6 +1635,7 @@ class UpdateClient:
         # What the icon opened when this launcher started (overtaken).
         self.approved_before = (approved(self.root) or {}).get('revision')
         self.thread = None
+        self.operation = ''   # what `thread` does: 'check' or 'download'
         self.cancelled = threading.Event()
         self.retry = None
         self.failures = 0
@@ -1703,6 +1704,7 @@ class UpdateClient:
             raise ValueError('Download and extract the updated %s ZIP from the release page' % kind)
         self.cancelled.clear()
         self.retry = None
+        self.operation = operation
         if not _retry:
             self.failures = 0
             self.asking = operation == 'download' and not chosen, operation == 'download' and background

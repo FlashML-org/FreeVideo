@@ -426,11 +426,15 @@ class EngineExecutor:
             run = REPORTS.runs.get(report_id)
         if run is not None:
             record['report'] = run
+        from ..failure_details import own_line
         text = str(error).strip() or type(error).__name__
         try:
-            return run_error(self.owner.port, text, run)
+            found = run_error(self.owner.port, text, run)
         except Exception:   # the reason is best effort; the text alone still says what happened
-            return dict(code='generation_failed', message=text[:4000])
+            found = dict(code='generation_failed', message=text[:4000])
+        # A run that kept no exception of its own never got to its worker: the line that gave up here says where.
+        line = found.get('raised_at') or own_line(error)
+        return dict(found, raised_at=line) if line else found
 
     def _chain(self, record):
         """The part of a chain this run is (as block_context gives the node in ComfyUI), or None."""

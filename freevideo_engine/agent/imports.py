@@ -60,7 +60,7 @@ class Content:
                 yield chunk
 
 
-async def upload(request, value, root, manager, lock, decoders):
+async def upload(request, value, root, manager, lock, decoders, allowed):
     if manager is None:
         raise JobError('not_ready', 'Editor import queue unavailable')
     # Temporary content stays beside the destination, and is removed on rejection or disconnect.
@@ -129,9 +129,10 @@ async def upload(request, value, root, manager, lock, decoders):
                         digest=hashlib.sha256(name.encode() + b'\0' + digest.digest()).hexdigest()) if ref else None)
         async with decoders:
             try:
-                await asyncio.to_thread(media.validate_upload, target)
+                info, _ = await asyncio.to_thread(media.validate_upload, target)
             except (OSError, ValueError, SyntaxError):
                 invalid(field, 'decodable video or audio within the media upload limits')
+            await allowed(request, digest.hexdigest(), name, info, target)
         async with lock:
             previous = await asyncio.to_thread(replay, root, receipt)
             if previous is not None:

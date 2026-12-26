@@ -7,8 +7,9 @@ what stays on the card between uses comes from ``plan_image``. The vocabulary
 table is looked up on the CPU, the VAE and the vision tower visit the card
 only for the stage that needs them.
 """
-import time
 import math
+import secrets
+import time
 from pathlib import Path
 
 import torch
@@ -120,9 +121,11 @@ class ImageRunner:
 
     full_card = False
     mapped = False
+    held_to_free = False    # this process's allocator limit is what was free, not the card
     # Decode in tiles even where the plan decodes the whole image at once (a picture's second try after the system
     # ended its worker); the plan's tile size, 512 pixels where it planned no tiles.
     tiled_only = False
+    last_seed = None
 
     def __init__(self, pack_dir, *, device='cuda', gpu_budget_bytes=None, log=None, progress=None, mapped=None,
                  tiled_only=False):
@@ -330,13 +333,16 @@ class ImageRunner:
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, edit_mask=None,
                  loras=None, progress=None, cancel=None):
+        # A request without a seed draws one here, and stats() reports it: the picture can be made again.
+        self.last_seed = seed = secrets.randbits(32) if seed is None else seed
         plan = self.plan(width, height, reference_images)
         if self.full_card and not self._all_on_card(plan):
             self._to_streamed()
             plan = self.plan(width, height, reference_images)
         self.last_plan = plan
-        if not plan.feasible:
+        if not plan.feasible and (plan.host_mode == 'insufficient' or getattr(getattr(self, 'device', None), 'type', 'cuda') == 'cpu'):
             raise MemoryError('; '.join(plan.reasons) or 'the image model does not fit this machine')
+        self.hold_to_free(plan)
         self.dit_stack.set_resident(_kept(plan))
         self.te_stack.set_resident(plan.te_resident_layers)
         self.generator.vae_tile = plan.vae_tiling or self.tiled_only
@@ -345,6 +351,21 @@ class ImageRunner:
         return self.generator.generate(prompt, width=width, height=height, seed=seed,
                                        reference_images=reference_images, edit_mask=edit_mask,
                                        progress=progress, cancel=cancel, **extra)
+
+    def hold_to_free(self, plan):
+        """A picture estimated not to fit is tried with nothing kept on the card, held to what is free: a real shortage then
+        says so and a smaller one follows. Left alone, Windows would go on in system memory, about a thousand times slower,
+        with no error. The next picture that fits has the whole card again."""
+        if plan.feasible and not self.held_to_free:
+            return
+        if self.device.type == 'mps':
+            # No more than the Metal device recommends, instead of the default 1.7 times that: beyond it a Mac swaps.
+            torch.mps.set_per_process_memory_fraction(1.7 if plan.feasible else 1.)
+            self.held_to_free = not plan.feasible
+            return
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        torch.cuda.set_per_process_memory_fraction(1.0 if plan.feasible else max(0., min(1., plan.budget_bytes / total)), self.device)
+        self.held_to_free = not plan.feasible
 
     def _all_on_card(self, plan):
         return (plan.feasible and _kept(plan) == len(self.dit_stack.layers)
@@ -360,6 +381,8 @@ class ImageRunner:
         cut = getattr(self.generator, 'prompt_cut', None)
         if plan is not None and cut:
             plan['prompt_cut'] = cut
+        if plan is not None and self.last_seed is not None:
+            plan['seed'] = self.last_seed
         return dict(dit=self.dit_stack.stats(), text_encoder=self.te_stack.stats(),
                     plan=plan, load_seconds=self.load_seconds,
                     low_commit_load=self.low_commit, tiled_only=self.tiled_only)

@@ -48,11 +48,69 @@ def all_finite(tensor):
     return not bool((bits & mask).eq(mask).any())
 
 
+class StepRows:
+    """Where one step's rows of all blocks lie on their way to the card and on it: one buffer each, kept for every step.
+
+    About 20 MB. New host memory for each step had to be found first, and where the file cache fills what this process may
+    use, taking it back from there held the card up for a third of a second a step."""
+    def __init__(self):
+        self.host = self.card = self.copied = self.device = None
+
+    def put(self, tensors, device):
+        """The tensors stacked on `device`. On a card they stay valid until the next call."""
+        device = torch.device(device)
+        if device.type != 'cuda':
+            return torch.stack(tensors).to(device)
+        shape, dtype = (len(tensors), *tensors[0].shape), tensors[0].dtype
+        count = len(tensors) * tensors[0].numel()
+        if self.host is None or self.host.numel() < count or self.host.dtype != dtype or self.device != device:
+            self.release()                  # not two of them at once
+            self.host, self.card, self.device = self.host_buffer(count, dtype, device), self.card_buffer(count, dtype, device), device
+        elif self.copied is not None:
+            self.copied.synchronize()       # the former step's rows have left the host buffer
+        rows = self.host[:count].view(shape)
+        torch.stack(tensors, out=rows)
+        # Written in the stream that computes the blocks, after everything of the former step in it.
+        placed = self.card[:count].view(shape).copy_(rows, non_blocking=True)
+        self.copied = self.mark(device)
+        return placed
+
+    @staticmethod
+    def host_buffer(count, dtype, device):
+        """Locked, or ordinary memory where a locked buffer cannot be had."""
+        from .residual import _locked_block_may_be_small
+        try:
+            if not _locked_block_may_be_small(count * dtype.itemsize, device):
+                return torch.empty(count, dtype=dtype, pin_memory=True)
+        except RuntimeError:
+            pass
+        return torch.empty(count, dtype=dtype)
+
+    @staticmethod
+    def card_buffer(count, dtype, device):
+        return torch.empty(count, dtype=dtype, device=device)
+
+    @staticmethod
+    def mark(device):
+        return torch.cuda.current_stream(device).record_event()
+
+    def release(self):
+        if self.copied is not None:
+            self.copied.synchronize()
+        held, self.host, self.card, self.copied, self.device = self.host is not None, None, None, None, None
+        if held:
+            # The locked block does not wait in the allocator's cache, where a larger request could be given it (residual).
+            from .torch_compat import empty_host_cache
+            empty_host_cache(torch)
+
+
 class ScheduleCursor:
-    def __init__(self, timesteps):
+    def __init__(self, timesteps, rows=None):
+        """`rows`: the StepRows of the schedule this one takes the place of in the same model."""
         self.timesteps = timesteps
         self.index = -1
         self.blocks = []   # StepModulation of this schedule, in block order
+        self.rows = StepRows() if rows is None else rows
 
     def before(self, model, args, kwargs):
         index = self.index + 1
@@ -61,7 +119,7 @@ class ScheduleCursor:
         if not torch.equal(kwargs['timestep'], self.timesteps[index]):
             raise ValueError('The request changed the precomputed AdaLN schedule')
         if self.blocks:
-            rows = torch.stack([block.steps[index] for block in self.blocks]).to(kwargs['timestep'].device)
+            rows = self.rows.put([block.steps[index] for block in self.blocks], kwargs['timestep'].device)
             for block, now in zip(self.blocks, rows.unbind()):
                 block.now = now
         self.index = index
@@ -70,6 +128,12 @@ class ScheduleCursor:
         if type(start_index) is not int or not 0 <= start_index < len(self.timesteps):
             raise ValueError('AdaLN start index must select an existing schedule row')
         self.index = start_index - 1
+
+    def release(self):
+        """Nothing of a step stays on the card or in locked memory; the next step brings its own."""
+        for block in self.blocks:
+            block.now = None
+        self.rows.release()
 
 
 class CachedModulation(torch.nn.Module):

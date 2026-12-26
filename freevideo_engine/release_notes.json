@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.7.11",
+  "product_version": "0.7.12",
   "en": {
-    "summary": "Join several videos into one; long videos follow the times in your prompt; and a failed video can continue from the steps already done.",
+    "summary": "Images are tried first when graphics memory is small, reference images go right on a canvas card, and you are told when a video makes no progress for a long time.",
     "changes": [
-      "Select several videos in Creations and choose \"Join\" to make them one new video. You can check and change the order first.",
-      "In a long video, what your prompt gives for a time, such as \"0–15 s: …\", goes into the part made for that time. Later parts no longer repeat the opening scene.",
-      "\"Enhance\" can rewrite your prompt while a video is being made. It waits its turn, never replaces words you changed meanwhile, and can be canceled. After a failed video, choosing \"Generate video\" again keeps the same settings and seed, and continues from the steps already done.",
-      "When you create a character, choose \"Use as is\" to keep an uploaded image without redrawing it. A sheet with several views side by side is shown whole.",
-      "The Images page keeps your description, layout, seed and reference images after a reload. Media on the creation page can be cleared all at once, and brought back with Undo.",
-      "Image editor: erased, filled and masked areas move and scale with their layer. \"Change part of an image\" on a canvas image card keeps the image's proportions.",
-      "To use the AI assistant from a phone or another device, choose \"Allow\" once on the computer that runs FreeVideo.",
-      "Canvas: when you continue a video or make a long one, a quality that cannot be used is changed to one that can, and the card says so. Long videos can also use a first frame, a reference video (for the first part only) and audio. When several cards run together, one that cannot be made says why and the others run as usual.",
-      "Downloads and setup: a first installation that breaks off continues by itself, and after reopening FreeVideo you can choose \"Continue install\". When a LoRA download is cut off, its link stays in the box so you can download it again. A full disk is named as the reason.",
-      "Editing: Import now lists more formats, including AVI, MTS and TS, and they export with correct picture and sound after their beginning is cut off. Screen recordings with silent gaps stay in sync in the preview.",
-      "On Linux, the final decoding and saving of a video takes less time. On our test computer, a 5-second 1344×768 video went from about 88 to about 77 seconds from \"Generate video\" to finished (the first video after opening, without acceleration, with GPU memory limited to 24 GB and system memory to 18 GB).",
-      "After the FreeVideo folder is moved, the second pass of an earlier preview still finds the LoRAs and images inside it. Wording was reviewed in every language."
+      "When graphics memory is small, or other programs are using it, making images, writing prompts and separating vocals are tried first and no longer stopped early because of an estimate. An image that does not fit is made at a smaller size, and the size is shown; with an 8 GB graphics card you can choose 16M with reference images too.",
+      "Canvas: empty shot and image cards have a \"Reference image\" key, and you can drop an image on the card or in the box below it.",
+      "Canvas: when you add a reference image to a shot card, you can say whether it is a character, a scene or a prop. An image you choose from your computer that way is kept under \"Cast & sets\" in the library.",
+      "Canvas and Create: you see which step a video is at and how long it has taken. If there is no progress for a long time, you can choose \"Keep waiting\" or \"Retry\"; steps already saved are used again. After you choose \"Stop\", you see \"Stopping…\", then \"Stopped\" when it has ended. When a long video cannot go on, FreeVideo says why and keeps the parts already made.",
+      "Editing: the microphone button in the toolbar offers three ways to add a voice: record, write a narration, or change words already said.",
+      "\"Cast & sets\" in the library also shows scenes and props. Right-click one to edit or delete it, and choose \"Undo\" in the notice if it was the wrong one.",
+      "Characters: after you edit the front or close-up, the other views are made from the edited one. A close-up photo you added yourself is kept.",
+      "Images: making an image no longer runs the video model's GPU check first, so the first image after an update does not wait for it, and a failed check does not stop it. Large Qwen-Image 2.1 images no longer show thin lines where their parts are joined.",
+      "AI assistant on a phone or another device: you can attach images, rename conversations, and add and edit characters. When the assistant needs a file from the computer, the computer may ask you first.",
+      "Reporting a problem: \"Include diagnostic info\" adds details such as the step that failed and the kind of browser. With it off, only what you wrote, the message shown and the type of error are sent.",
+      "If the network drops during the first installation, the launcher says so and goes on by itself once it is back; on Linux, large packages go on from where they stopped.",
+      "Also: a video you brought onto the canvas plays with one click, and the card says so if the browser cannot play it; transparent parts of an image stay transparent when you save an edit; the launcher stays usable while it looks for an update."
     ]
   },
   "zh": {
-    "summary": "几条视频可以连成一条；做长视频时，按时间写的内容会放进对应的那一段；生成失败后，可以从已经完成的步数接着做。",
+    "summary": "显存不多时，图片也会先尝试生成；画布上可以直接给视频加参考图；生成长时间没有进展时会提示。",
     "changes": [
-      "作品库里选中几条视频，按“拼接”就能连成一条新视频；开始前可以看顺序、改顺序。",
-      "做长视频时，提示词里按时间写的内容会放进对应的那一段，例如“0–15 秒：……”；后面各段不再重复开头的场景。",
-      "正在生成视频时也可以按“增强”改写提示词：先排队，轮到时再改写，期间改过的文字不会被覆盖，也可以取消。生成失败后再按“生成视频”，会沿用同样的设置和种子，从已经完成的步数接着做。",
-      "新建角色时，上传的图片可以选“原样使用”，不重新绘制；横排的多视图会整张显示。",
-      "图像页刷新后，描述、布局、种子和参考图都还在。创作页的参考素材可以一次清空，也可以撤销。",
-      "图像编辑：删掉、填充和遮住的部分会跟着图层移动和缩放。画布图片卡的“局部改图”保持原来的比例。",
-      "用手机等其他设备使用 AI 助手时，需要先在运行 FreeVideo 的电脑上点一次“允许”。",
-      "画布：接着生成或做长视频时，做不到的档位会自动改成能做的并说明；长视频也能用首帧、参考视频和声音，参考视频只用于第一段。几张卡一起运行时，做不了的会写明原因，其余照常生成。",
-      "下载和安装：第一次安装中途断掉时会自动接着装，重新打开 FreeVideo 后也可以点“继续安装”接着装。LoRA 下载断开后，链接留在输入框里，可以再下载一次；磁盘满了会写明。",
-      "剪辑：“导入”可以直接选择 AVI、MTS 和 TS 等更多格式，剪去开头再导出，画面和声音都正常；中间有静音的录屏，预览时声画对得上。",
-      "Linux 上，视频最后的解码和保存用时更短。测试电脑上，5 秒、1344×768 的视频从点“生成视频”到完成，由约 88 秒缩短到约 77 秒（打开后的第一条，不带加速，显存限 24 GB，内存限 18 GB）。",
-      "移动 FreeVideo 文件夹后，之前的预览继续二采时，也能找到放在里面的 LoRA 和图片。各语言的文字又核对了一遍。"
+      "显存不多，或者正被其他程序占用时，生成图片、写提示词和分离人声会先尝试，不再按预估提前停下。图片放不下时会改用较小的尺寸，并写明实际尺寸；显存为 8 GB 的显卡，带参考图也可以选择 16M。",
+      "画布：空的视频卡和图片卡上有“参考图”键，也可以把图片直接拖到卡上或下面的输入框里。",
+      "画布：给视频卡加参考图时，可以选它是角色、场景还是道具；这样从电脑选的图，会存进作品库的“角色·场景”。",
+      "画布和创作面板：会写明生成到了哪一步、用了多久；长时间没有进展时会提示，可以选“继续等”或“重试”，已保存的步数会接着用。按“停止”后会显示“正在停止…”，停下后显示“已停止”。长视频不能继续时会写明原因，并保留做好的各段。",
+      "剪辑：工具栏的麦克风按钮里有三种做法：录音、写旁白、修改片中已有的台词。",
+      "作品库的“角色·场景”里也能看到场景和道具，右键可以编辑或删除；删错了，点提示里的“撤销”。",
+      "角色：修改正面或近景后，其他角度会照修改后的样子生成；自己放进去的近景照片会保留。",
+      "图像：生成图片前不再做视频模型的显卡检查，更新后的第一张不用等它，检查没通过也不会因此停下；用 Qwen-Image 2.1 生成的大图，拼接处不再有细线。",
+      "在手机等其他设备上使用 AI 助手：可以附上图片、给对话改名、添加和修改角色；助手要用电脑上的文件时，电脑上可能会先询问。",
+      "提交问题：打开“附上诊断信息”，会带上出错的步骤、浏览器种类等信息；关掉后，只发送写下的内容、当时那句提示和错误类型。",
+      "第一次安装时如果断网，启动器会写明，恢复后自动继续；Linux 上，大的软件包会从断开的地方接着下载。",
+      "其他：画布上导入的视频点一下就能播放，浏览器放不了的会写明；编辑图片时，图中透明的部分保存后仍然透明；启动器查找更新时，其他操作照常可用。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.11",
+      "en": {
+        "summary": "Join several videos into one; long videos follow the times in your prompt; and a failed video can continue from the steps already done.",
+        "changes": [
+          "Select several videos in Creations and choose \"Join\" to make them one new video. You can check and change the order first.",
+          "In a long video, what your prompt gives for a time, such as \"0–15 s: …\", goes into the part made for that time. Later parts no longer repeat the opening scene.",
+          "\"Enhance\" can rewrite your prompt while a video is being made. It waits its turn, never replaces words you changed meanwhile, and can be canceled. After a failed video, choosing \"Generate video\" again keeps the same settings and seed, and continues from the steps already done.",
+          "When you create a character, choose \"Use as is\" to keep an uploaded image without redrawing it. A sheet with several views side by side is shown whole.",
+          "The Images page keeps your description, layout, seed and reference images after a reload. Media on the creation page can be cleared all at once, and brought back with Undo.",
+          "Image editor: erased, filled and masked areas move and scale with their layer. \"Change part of an image\" on a canvas image card keeps the image's proportions.",
+          "To use the AI assistant from a phone or another device, choose \"Allow\" once on the computer that runs FreeVideo.",
+          "Canvas: when you continue a video or make a long one, a quality that cannot be used is changed to one that can, and the card says so. Long videos can also use a first frame, a reference video (for the first part only) and audio. When several cards run together, one that cannot be made says why and the others run as usual.",
+          "Downloads and setup: a first installation that breaks off continues by itself, and after reopening FreeVideo you can choose \"Continue install\". When a LoRA download is cut off, its link stays in the box so you can download it again. A full disk is named as the reason.",
+          "Editing: Import now lists more formats, including AVI, MTS and TS, and they export with correct picture and sound after their beginning is cut off. Screen recordings with silent gaps stay in sync in the preview.",
+          "On Windows and Linux, most videos are now written to their file while they are being decoded, not after all of it is decoded. On one Linux test computer, a 5-second 1344×768 video went from about 88 to about 77 seconds from \"Generate video\" to finished (the first video after opening, without acceleration, with GPU memory limited to 24 GB and system memory to 18 GB).",
+          "After the FreeVideo folder is moved, the second pass of an earlier preview still finds the LoRAs and images inside it. Wording was reviewed in every language."
+        ]
+      },
+      "zh": {
+        "summary": "几条视频可以连成一条；做长视频时，按时间写的内容会放进对应的那一段；生成失败后，可以从已经完成的步数接着做。",
+        "changes": [
+          "作品库里选中几条视频，按“拼接”就能连成一条新视频；开始前可以看顺序、改顺序。",
+          "做长视频时，提示词里按时间写的内容会放进对应的那一段，例如“0–15 秒：……”；后面各段不再重复开头的场景。",
+          "正在生成视频时也可以按“增强”改写提示词：先排队，轮到时再改写，期间改过的文字不会被覆盖，也可以取消。生成失败后再按“生成视频”，会沿用同样的设置和种子，从已经完成的步数接着做。",
+          "新建角色时，上传的图片可以选“原样使用”，不重新绘制；横排的多视图会整张显示。",
+          "图像页刷新后，描述、布局、种子和参考图都还在。创作页的参考素材可以一次清空，也可以撤销。",
+          "图像编辑：删掉、填充和遮住的部分会跟着图层移动和缩放。画布图片卡的“局部改图”保持原来的比例。",
+          "用手机等其他设备使用 AI 助手时，需要先在运行 FreeVideo 的电脑上点一次“允许”。",
+          "画布：接着生成或做长视频时，做不到的档位会自动改成能做的并说明；长视频也能用首帧、参考视频和声音，参考视频只用于第一段。几张卡一起运行时，做不了的会写明原因，其余照常生成。",
+          "下载和安装：第一次安装中途断掉时会自动接着装，重新打开 FreeVideo 后也可以点“继续安装”接着装。LoRA 下载断开后，链接留在输入框里，可以再下载一次；磁盘满了会写明。",
+          "剪辑：“导入”可以直接选择 AVI、MTS 和 TS 等更多格式，剪去开头再导出，画面和声音都正常；中间有静音的录屏，预览时声画对得上。",
+          "Windows 和 Linux 上，多数视频在解码的同时写入文件，不再等全部解码完。在一台 Linux 测试电脑上，5 秒、1344×768 的视频从点“生成视频”到完成，由约 88 秒缩短到约 77 秒（打开后的第一条，不带加速，显存限 24 GB，内存限 18 GB）。",
+          "移动 FreeVideo 文件夹后，之前的预览继续二采时，也能找到放在里面的 LoRA 和图片。各语言的文字又核对了一遍。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.10",
       "en": {
@@ -50,7 +87,7 @@
           "Edit: press I and O to mark the start and end at the playhead. When videos of different shapes are joined on the canvas, the empty space is filled with a blurred copy of the picture; in Edit, choosing \"Fit all\" when exporting does the same.",
           "Generating and viewing: watch the video in the full window while it is made, with Stop beside it. The task panel shows how much memory this computer is using. A long video made in parts is shown and downloaded as one whole video once it is done, and images made one after another all appear among your creations.",
           "Video memory: under Settings › Advanced, choose how long FreeVideo stays idle before it frees video memory. With several graphics cards, one can be left to other programs.",
-          "Spoken lines and music: Hindi, Thai, Greek, Hebrew and other languages are tagged with their own language. When a prompt asks for no background music, videos have it less often.",
+          "Spoken lines and music: Hindi, Thai, Greek, Hebrew and other languages are tagged with their own language. When an English prompt asks for no background music, videos have it less often.",
           "Setup and exit: the first installation can be cancelled and continues from there next time, and the download source you set is kept. Stopping or exiting FreeVideo asks first about images that are not finished.",
           "Fixed: canvases and creations are kept when the disk is full, and work goes on once there is space. A video being made continues after the network drops. When video memory is short, you can see how much is needed and how much is free. A result with invalid numbers is made again once."
         ]
@@ -67,7 +104,7 @@
           "剪辑：按 I 和 O，把播放头的位置定为起点和终点。画幅不同的视频在画布上拼接时，空出的地方用画面自身的模糊背景填满；在剪辑里，导出时选“全部完整显示”也是这样。",
           "生成和查看：生成时，画面可以铺满窗口观看，“停止”就在旁边；任务面板里能看到这台电脑的内存用量。分段生成的长视频做完后，直接显示和下载完整的一条；接连生成的图片，每一张都会出现在作品里。",
           "显存：可以在“设置 › 高级”里选择空闲多久后让出显存；有多张显卡时，可以留出一张给其他程序。",
-          "台词和配乐：印地语、泰语、希腊语、希伯来语等语言的台词，会标注成各自的语言；提示词里写了不要配乐时，成片更少出现配乐。",
+          "台词和配乐：印地语、泰语、希腊语、希伯来语等语言的台词，会标注成各自的语言；用英文写明不要配乐时，成片更少出现配乐。",
           "安装和退出：首次安装可以取消，下次从停下的地方接着装；会保留你设置的下载源；停止或退出 FreeVideo 时，还没有做完的图片也会先问一声。",
           "修复：磁盘已满时，画布和作品照常保留，腾出空间后就能继续；网络断开后，生成中的视频会接着做；显存不够时，可以看到需要多少、现在空闲多少；计算结果有误时，会自动重新生成一次。"
         ]
@@ -420,23 +457,6 @@
           "更新：新增“自动更新”开关，首次会询问。模型下载期间，更新会等下载完成。在 Windows 上，清理临时文件夹出错不再中断更新。退回旧版本时最多保留四个版本，退回后不会自动重新装回刚离开的版本。",
           "同一种子：使用同一种子和设置生成的视频，与 0.6 生成的会略有不同。",
           "节点视图：节点视图由无限画布取代，画布可以保存和打开。不再支持把 FreeVideo 作为 ComfyUI 自定义节点使用，也不再运行自己的 ComfyUI 工作流。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.29",
-      "en": {
-        "summary": "This version brings white-model guidance and reference clips that guide only the first steps to Mac, and fixes the text shown for each part of a long video that is split by sentences.",
-        "changes": [
-          "Mac: White-model guidance can be used on Mac, and reference clips that guide only the first steps of generation are followed there as on Windows and Linux.",
-          "Long videos in parts: When the prompt model cannot split the description and it is split by sentences instead, each part shows only its own sentences."
-        ]
-      },
-      "zh": {
-        "summary": "这一版让 Mac 也能使用白模引导和只引导前几步的参考片段，并修复了长视频按句子分段时每一段显示的文字。",
-        "changes": [
-          "Mac：Mac 上可以使用白模引导；只引导生成前几步的参考片段，在 Mac 上也和 Windows、Linux 一样生效。",
-          "分段生成的长视频：提示词模型无法分段、改按句子分段时，每一段只显示它自己的句子。"
         ]
       }
     }

@@ -40,6 +40,8 @@ ENOUGH, DAYS = 10, 7            # videos made with the base, and days since the 
 KEPT = 'weights-kept.json'      # what was in the way of `collect` the last time: a file that is not what it should be
 MADE = 'whole.part'             # whole files made again wait in here, in the model's folder, until all are
 WAIT = 60                       # seconds: the other of the two stops at its next file
+SILENT = 300                    # seconds without a word from the way back, which has one for each file: it hangs
+DEAF = 30                       # the same once it was told to stop: it looks at each file
 USERS = 'used-by'               # in the model's folder: a note of each other installation that is set to use it
 SHORT = 30 * 10**9              # with less room than this it goes without waiting for the days
 
@@ -198,18 +200,29 @@ def _make_whole(root, machine, source, progress, cancelled):
     process = processes.popen(
         processes.module_command('freevideo_engine.shared_weights', '--root', root, 'give-back', python=machine['python'], source=source),
         env=dict(os.environ, CUDA_VISIBLE_DEVICES='', HIP_VISIBLE_DEVICES='', PYTHONUTF8='1', PYTHONIOENCODING='utf-8'),
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace', supervise=True)
-    over = threading.Event()
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace', start_new_session=True, supervise=True)
+    over, quiet = threading.Event(), [0]
 
     def watch():
+        told = False
         while not over.wait(.2):
-            if cancelled():
+            # Counted here, not read from a clock: a computer that slept meanwhile did not wait for it.
+            quiet[0] += .2
+            if not told and cancelled():
+                with suppress(OSError):
+                    process.stdin.close()       # it removes what it made, and ends (main)
+                told, quiet[0] = True, 0
+            if quiet[0] > (DEAF if told else SILENT):
+                # As after a power cut: every file can be read, and the next call goes on from there.
+                with suppress(OSError, RuntimeError, subprocess.SubprocessError):
+                    processes.stop(process, grace=5)
                 break
         with suppress(OSError):
-            process.stdin.close()       # it removes what it made, and ends (main)
+            process.stdin.close()
     watcher, said = threading.Thread(target=watch, daemon=True), {}
     watcher.start()
     for line in process.stdout:
+        quiet[0] = 0
         try:
             said = json.loads(line)
         except ValueError:
@@ -221,7 +234,7 @@ def _make_whole(root, machine, source, progress, cancelled):
     if process.wait() or 'made' not in said:
         if said.get('stopped') == 'disk_space':
             raise NotEnoughDisk(said['needed_bytes'], said['free_bytes'])
-        raise Stopped(said.get('stopped') or 'weights_not_made', **{k: v for k, v in said.items() if k == 'file'})
+        raise Stopped(said.get('stopped') or ('cancelled' if cancelled() else 'weights_not_made'), **{k: v for k, v in said.items() if k == 'file'})
     if cancelled():
         raise Stopped('cancelled')
 
@@ -417,6 +430,7 @@ def give_back(folder, *, check=lambda: None, progress=lambda done, total: None, 
                 raise
             # From here on it only goes forward: each whole file was proven while it was written, or read just now.
             for row in rows:
+                progress(total, total)          # still at it: a slow disk takes its time here
                 try:
                     replace(io_path(made / row['file']), io_path(folder / row['file']))
                 except PermissionError as error:
@@ -457,7 +471,15 @@ def main(argv=None):
             raise Stopped('busy')
     if args.work == 'give-back':
         # The caller closes this process's input to stop it, and has no other use for it.
-        threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()
+        stream = sys.stdin
+        if os.name == 'nt':
+            from .win32 import private_stdin        # else PyTorch, loaded meanwhile, waits for this very read, for ever
+            try:
+                stream = private_stdin()
+            except OSError:
+                stream = None       # it goes on to its end, and cannot be stopped before
+        if stream is not None:
+            threading.Thread(target=lambda: (stream.read(), ended.set()), daemon=True).start()
 
     def progress(done, total):
         print(json.dumps(dict(done=done, total=total)), flush=True)

@@ -1,1 +1,0 @@
-export{vo as productVersion}from"./opening-deFFu3L5.js";

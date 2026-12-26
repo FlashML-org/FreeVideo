@@ -2,7 +2,8 @@
 
 The weights are the image pack's stems group, downloaded on first use. The worker takes the GPU the way
 music does and stops when a video starts (a video is never kept waiting); the caller waits and asks again.
-The feature is offered only with an NVIDIA GPU of at least MIN_VRAM_GIB and never on macOS.
+The feature is offered with any NVIDIA GPU and never on macOS. The size of the card refuses nothing: the work is
+tried, in smaller parts when the card is full, and after the card was given over to it, on the processor.
 """
 import logging
 from pathlib import Path
@@ -13,9 +14,10 @@ import time
 
 from .. import known_reasons
 from ..music.service import Preempted, _Active, _result, _yield_gpu, environment
+from .worker import PROGRESS
 
-# An 8 GB card reports about 7.996 GiB, so the bar sits just under 8.
-MIN_VRAM_GIB = 7.5
+# A worker that comes no further for this long is ended. Not a limit on the whole: the processor takes minutes for each
+# minute of sound.
 WORKER_SECONDS = 1800
 POLL_SECONDS = .2
 WEIGHTS = 'stems/bandit_plus_cocktail.pt'
@@ -66,11 +68,12 @@ _TOTAL = {}
 
 
 def supported(vram_gib, system=None, total=None, uuid=None):
-    """Whether the entry is offered: CUDA only, so not on macOS, and enough video memory.
+    """Whether the entry is offered: CUDA only, so not on macOS, with a card that answers. Its size does not matter.
 
-    vram_gib is the limit a user may have set (normally None); the card's own size applies as well."""
-    sizes = [v for v in (vram_gib, total if total is not None else gpu_total_gib(uuid)) if v is not None]
-    return (system or platform.system()) != 'Darwin' and bool(sizes) and min(sizes) >= MIN_VRAM_GIB
+    vram_gib is the limit a user may have set (normally None); a card is known by it too."""
+    if (system or platform.system()) == 'Darwin':
+        return False
+    return vram_gib is not None or total is not None or gpu_total_gib(uuid) is not None
 
 
 def ready(model_root):
@@ -114,7 +117,7 @@ def separate(source, out_dir, *, server=None, cancelled=lambda: False, phase=lam
         # Listed while it splits; a video that starts stops it, so it never makes the GPU busy for others.
         with ACTIVITY.using('audio', task='stems', owner='stems', yields=True):
             from ..oom_guard import oom_guard
-            return oom_guard('audio', lambda floor: _run(source, out_dir, server, cancelled, root, machine), None,
+            return oom_guard('audio', lambda floor: _run(source, out_dir, server, cancelled, root, machine, floor), True,
                              server=server, label='stems')
     except BlockingIOError:
         raise Preempted() from None
@@ -124,7 +127,15 @@ def separate(source, out_dir, *, server=None, cancelled=lambda: False, phase=lam
             ACTIVE.idle.set()
 
 
-def _run(source, out_dir, server, cancelled, root, machine):
+def _come(said):
+    try:
+        return said.read_text(encoding='ascii')
+    except (OSError, ValueError):
+        return None
+
+
+def _run(source, out_dir, server, cancelled, root, machine, processor=None):
+    """One run of the worker; `processor` (the second run, after a memory failure): what does not fit goes there."""
     from ..image_gen import image_pack
     from ..locking import runtime_lock
     from .. import processes, resident_process, slept
@@ -142,7 +153,9 @@ def _run(source, out_dir, server, cancelled, root, machine):
             env.pop(resident_process.ENV, None)
         command = processes.module_command(
             'freevideo_engine.stems.worker', '--weights', image_pack.base(machine['model_root']) / WEIGHTS,
-            '--source', source, '--out', out_dir, '--device', machine.get('device_backend', 'cuda'))
+            '--source', source, '--out', out_dir, '--device', machine.get('device_backend', 'cuda'),
+            *(('--limit-bytes', int(machine['vram_gib'] * 2**30)) if machine.get('vram_gib') else ()),
+            *(('--processor',) if processor else ()))
         command[0] = machine['comfy_python']
         env['FREEVIDEO_RUNTIME_LOCK_FD'] = str(descriptor)
         with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
@@ -153,9 +166,14 @@ def _run(source, out_dir, server, cancelled, root, machine):
                                           pass_fds=(descriptor,), supervise=True, start_new_session=True)
                 ACTIVE.process = process
             clock, timed_out = slept.Awake(), False
+            said = Path(out_dir) / PROGRESS
+            come, since = None, 0.
             try:
                 while process.poll() is None:
-                    timed_out = clock() > WORKER_SECONDS
+                    now, at = clock(), _come(said)
+                    if at != come:
+                        come, since = at, now
+                    timed_out = now - since > WORKER_SECONDS
                     if cancelled() or timed_out:
                         break
                     time.sleep(POLL_SECONDS)
@@ -163,6 +181,7 @@ def _run(source, out_dir, server, cancelled, root, machine):
                 if process.poll() is None:
                     processes.stop(process, grace=5)
                 process.wait()
+                said.unlink(missing_ok=True)
                 with ACTIVE.lock:
                     ACTIVE.process = None
                     preempted = ACTIVE.preempted

@@ -28,6 +28,9 @@ ATTENTION_BACKENDS = frozenset(
     'window_fa2_varlen window_fa4_varlen window_sage2_varlen'.split())
 DECODER_KNOBS = ('resident_blocks', 'offload', 'prefetch', 'stream_weights', 'stream_output',
                  'pin_weights', 'preload', 'tile_group', 'linear_compute_cache')
+# vae_int8.REASONS, without importing PyTorch here: why a decode that asked for INT8 ran in FP16.
+DECODER_INT8_REASONS = ('linear_cache_off', 'wide_numbers', 'ten_bit', 'not_compiled', 'portable', 'kernel_failed', 'gpu_memory',
+                        'invalid_pixels', 'error', 'kept_models', 'not_measured')
 DECODE_PHASES = ('decoder_admission', 'vae_load', 'video_decode', 'video_postprocess', 'rgb_save',
                  'audio_load_decode', 'audio_save', 'mp4_save', 'latent_load', 'latent_transfer')
 SAMPLE_FINALIZE_PHASES = ('latent_validation', 'latent_save', 'offload_release', 'transformer_release')
@@ -322,6 +325,8 @@ def attempt_metrics(value):
         result['failure_cleanup'] = failure_cleanup(value['failure_cleanup'])
     if 'decoder_read_ahead' in value:
         result['decoder_read_ahead'] = decoder_read_ahead(value.get('decoder_read_ahead'))
+    if 'decode_ahead' in value:
+        result['decode_ahead'] = decode_ahead(value.get('decode_ahead'))
     decoded = decoder_measurements(value)
     if decoded:
         result['decoder_measurements'] = decoded
@@ -338,15 +343,19 @@ def decoder_measurements(value):
     result = numbers(value, ('vae_load_seconds', 'video_decode_seconds',
         'audio_load_decode_seconds', 'video_postprocess_seconds', 'encode_seconds',
         'decoded_artifact_save_seconds', 'encoder_wait_seconds', 'frames_saved_beside_seconds', 'decode_save_seconds', 'vae_resident_blocks',
-        'vae_pinned_weight_bytes', 'decoded_nonfinite_values', 'audio_rms', 'audio_peak', 'audio_samples'))
-    for key in ('vae_linear_compute_cache', 'resident_vae_cache_hit', 'resident_audio_vae_cache_hit',
-                'streamed_video_output', 'streamed_vae_weights', 'decode_retried', 'video_written_while_decoding'):
+        'vae_pinned_weight_bytes', 'vae_int8_weight_bytes', 'vae_int8_tiles_together', 'decoded_nonfinite_values', 'audio_rms', 'audio_peak', 'audio_samples'))
+    for key in ('vae_linear_compute_cache', 'vae_int8', 'resident_vae_cache_hit', 'resident_audio_vae_cache_hit',
+                'streamed_video_output', 'streamed_vae_weights', 'decode_retried', 'video_written_while_decoding', 'frames_moved_beside'):
         if type(value.get(key)) is bool:
+            result[key] = value[key]
+    for key, known in (('vae_int8_not_used', DECODER_INT8_REASONS), ('vae_int8_fused_not_used', DECODER_INT8_REASONS),
+                       ('vae_int8_kernels', ('fused', 'separate'))):
+        if value.get(key) in known:
             result[key] = value[key]
     if value.get('decode_without_compiling'):
         result['decode_without_compiling'] = True   # the reason is an error text and stays in the log
     prepared = numbers(value.get('vae_compute_cache_preparation'),
-                       ('linear_parameter_count', 'prepared_parameter_bytes',
+                       ('linear_parameter_count', 'prepared_parameter_bytes', 'int8_seconds',
                         'streamed_parameter_count', 'streamed_parameter_bytes'))
     if prepared:
         result['vae_compute_cache_preparation'] = prepared
@@ -383,6 +392,12 @@ def failure_cleanup(value):
     return result
 
 
+DECODE_AHEAD_STATES = ('skipped', 'planned', 'started', 'ready', 'used', 'dropped', 'failed')
+DECODE_AHEAD_REASONS = ('switched_off', 'one_shot', 'memory_ran_out', 'model_not_whole', 'pixel_head', 'preview', 'retry',
+                        'continuation', 'original_audio', 'redo_audio', 'region_edit', 'error', 'gpu_memory', 'decoder_not_whole',
+                        'already_resident', 'another_is_resident', 'stopped', 'too_slow', 'latents_changed')
+
+
 def decoder_read_ahead(value):
     """Keep bounded decoder overlap evidence without paths or free-form text."""
     value = mapping(value)
@@ -398,6 +413,29 @@ def decoder_read_ahead(value):
                                                 'estimated_remaining_seconds',
                                                 'trigger_elapsed_seconds', 'drive_reads_last_step',
                                                 'drive_layers'))
+    return result
+
+
+def decode_ahead(value):
+    """What was decoded and loaded beside the second pass, how long it took, and why not; no error text."""
+    value = mapping(value)
+    result = numbers(value, ('waited_seconds', 'held_bytes'))
+    if value.get('still_stopping') is True:
+        result['still_stopping'] = True
+    memory = mapping(value.get('memory'))
+    if memory:
+        result['memory'] = numbers(memory, ('room_bytes', 'model_bytes', 'planned_peak_bytes', 'margin_bytes'))
+        if memory.get('planned_from') in ('measured', 'estimate'):
+            result['memory']['planned_from'] = memory['planned_from']
+    for part in ('sound', 'decoder'):
+        row = mapping(value.get(part))
+        said = numbers(row, ('seconds', 'load_seconds', 'convert_seconds', 'needed_bytes'))
+        said.update({name: row[name] for name in ('int8', 'decoder_was_resident') if type(row.get(name)) is bool})
+        if row.get('state') in DECODE_AHEAD_STATES:
+            said['state'] = row['state']
+        if row.get('reason') in DECODE_AHEAD_REASONS:
+            said['reason'] = row['reason']
+        result[part] = said
     return result
 
 

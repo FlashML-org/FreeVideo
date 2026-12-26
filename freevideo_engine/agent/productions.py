@@ -791,6 +791,8 @@ class Productions:
             record = dict(state=state, receipts=[], children={}, tasks={})
             if errors.SESSION.get():
                 record['session'] = errors.SESSION.get()
+                if self.jobs.for_device(record['session']):
+                    record['for_device'] = True
             if self._count(record) > MAX_CHILDREN:
                 raise JobError('production_limit', 'Too many child jobs')
             cards = self._cards(state['screenplay'])
@@ -1018,7 +1020,7 @@ class Productions:
                     paused=view['paused'], stalled=view['stalled'], session=record.get('session'), error_zh=view['error_zh'], error_en=view['error_en']))
             return result
 
-    def _mutate(self, action, identity, *, by, ref=None, client=None, limit=None, **values):
+    def _mutate(self, action, identity, *, by, ref=None, client=None, limit=None, owner=None, **values):
         with self.changed:
             record = self._record(identity)
             if action in ('choose', 'reshoot', 'finish'):
@@ -1030,6 +1032,10 @@ class Productions:
                 return replay
             draft = deepcopy(record)
             state = draft['state']
+            if owner is not None and state.get('paused'):      # a paused film belongs to the one who goes on with it
+                draft.pop('for_device', None)
+                if owner:
+                    draft['for_device'] = True
             _domain(getattr(production, action), state, by=by, now=iso(self.jobs.clock()), **values, **(limit or {}))
             if action == 'reshoot':
                 # A new length can take a run of continuing shots past its parts. A film started before this check
@@ -1083,8 +1089,8 @@ class Productions:
     def pause(self, identity, *, by, ref=None, client=None):
         return self._mutate('pause', identity, by=by, ref=ref, client=client)
 
-    def resume(self, identity, *, by, ref=None, client=None):
-        return self._mutate('resume', identity, by=by, ref=ref, client=client)
+    def resume(self, identity, *, by, ref=None, client=None, for_device=False):
+        return self._mutate('resume', identity, by=by, ref=ref, client=client, owner=for_device if by == 'user' else None)
 
     def pause_session(self, session):
         paused = []
@@ -1103,8 +1109,34 @@ class Productions:
     def tick(self):
         with self.changed:
             for identity in list(self.records):
+                if self._held(identity):
+                    continue
                 self._run(identity)
                 self._direct(identity)
+
+    def _unfinished(self, state):
+        return not state.get('paused') and not state['cancelled'] and state['status'] not in ('finished', 'cancelled')
+
+    def held_child(self, row):
+        """Whether this job belongs to a film that goes no further because the device it was started for may not (jobs.device_held)."""
+        record = self.records.get((row.get('parent') or {}).get('production'))
+        return record is not None and self._unfinished(record['state']) and self.jobs.device_held(record)
+
+    def _held(self, identity):
+        """A film started for a device that may not use the assistant any more: the take being made is finished, then the
+        film is paused, and the person at this computer may go on with it."""
+        record = self.records[identity]
+        if not self._unfinished(record['state']) or not self.jobs.device_held(record):
+            return False
+        if any((row.get('parent') or {}).get('production') == identity and (row['status'] != 'waiting' or row.get('_dispatching'))
+               for row in self.jobs.active()):
+            return True
+        self._run(identity)         # what was finished is noted first; what this hands in waits, and the pause ends it
+        try:
+            self.pause(identity, by='user')
+        except JobError as error:
+            logging.getLogger(__name__).warning('A film could not be paused (%s)', error.code)
+        return True
 
     def close(self, wait=2.0):
         """Stop the built-in directors; a question already queued is cancelled by its own wait.

@@ -25,6 +25,8 @@ SKIP, STEP = 254, 126
 NO_TABLE = 'This acceleration LoRA brings no sampling table for these steps'
 # Bytes of code worked on at a time: what a card needs beside the block is about ten times this.
 PART = 1 << 21
+# Bytes a processor looks at in one go: they stay in its cache.
+LOOK = 1 << 17
 
 
 def encode(change):
@@ -50,12 +52,6 @@ def encode(change):
     return found
 
 
-def _copy(value):
-    """A tensor of a file, in memory of its own and flat; on this thread alone, for the reason `_reach` gives."""
-    import torch
-    return torch.from_numpy(value.contiguous().view(-1).view(torch.uint8).numpy().copy()).view(value.dtype)
-
-
 def _reach(code):
     """How far one part of the code goes, on this thread alone.
 
@@ -63,15 +59,18 @@ def _reach(code):
     computer that does other work these wait for one another many times as long as one thread needs for all of it.
     """
     import numpy
-    return int(numpy.minimum(code >> 1, STEP).sum(dtype=numpy.int64))
+    found = 0
+    for begin in range(0, len(code), LOOK):
+        part = code[begin:begin + LOOK]
+        found += int((part >> 1).sum(dtype=numpy.uint32)) - int(numpy.count_nonzero(part >= SKIP))    # those count as STEP
+    return found
 
 
 def starts(code):
     """The place before each part of the code, so that parts can be worked on one at a time."""
-    found, place, code = [], -1, code.numpy()
-    for begin in range(0, len(code), PART):
-        found.append(place)
-        place += _reach(code[begin:begin + PART])
+    found, code = [-1] if len(code) else [], code.numpy()
+    for begin in range(PART, len(code), PART):      # not the last part: nothing begins after it
+        found.append(found[-1] + _reach(code[begin - PART:begin]))
     return found
 
 
@@ -185,7 +184,8 @@ class LayerChange:
     """What one layer's tensors become on the card, by their names in the layer."""
 
     def __init__(self, changes, whole):
-        self.changes, self.whole, self.sizes, self._halves = changes, whole, {}, None
+        self.changes, self.whole = changes, whole
+        self.sizes, self.reach, self._halves = {}, {}, None     # `reach`: the last place of each change, where it is known
 
     def bytes(self):
         return sum(part.nbytes for tensors, _ in self.changes.values() for part in tensors.values()) + sum(v.nbytes for v in self.whole.values())
@@ -196,6 +196,7 @@ class LayerChange:
             self._halves = names, *(LayerChange(*({name: value for name, value in rows.items() if name.startswith(names) == part}
                                                   for rows in (self.changes, self.whole))) for part in (False, True))
         half = self._halves[1 + second]
+        half.reach = self.reach
         if self.sizes and not half.sizes:       # checked as a whole, so its halves need not be
             half.sizes = {name: count for name, count in self.sizes.items() if name.startswith(names) == second}
         return half
@@ -234,7 +235,7 @@ class LayerChange:
         if self.sizes == {name: value.numel() for name, value in flat.items()}:
             return
         for name, (tensors, begins) in self.changes.items():
-            if furthest(tensors, begins) >= flat[name].numel():
+            if (self.reach[name] if name in self.reach else furthest(tensors, begins)) >= flat[name].numel():
                 raise ValueError('This change belongs to other weights')
         if any(flat[name].numel() != value.numel() for name, value in self.whole.items()):
             raise ValueError('This change belongs to other weights')
@@ -266,25 +267,90 @@ def flat(layer, change):
     return found
 
 
-class WeightDelta:
-    """The file, read into host memory: it is small, and every block that streams needs its part at every step."""
+class _Coming(LayerChange):
+    """The change of a layer that another thread reads: whoever looks at it waits for this one, not for the file."""
 
-    def __init__(self, path):
+    def __init__(self, found, reader):
+        self.found, self.reader, self.sizes, self._halves = found, reader, {}, None
+
+    changes = property(lambda self: self.found.result()[0])
+    whole = property(lambda self: self.found.result()[1])
+    reach = property(lambda self: self.found.result()[2])
+
+
+class _Reader:
+    """Threads that read ahead. They stop when nobody waits for a layer any more, such as after a load that was given up."""
+
+    def __init__(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import weakref
+        self.threads = ThreadPoolExecutor(2, thread_name_prefix='freevideo-change')
+        weakref.finalize(self, self.threads.shutdown, wait=False, cancel_futures=True)
+
+
+class WeightDelta:
+    """The file, read into host memory: it is small, and every block that streams needs its part at every step.
+
+    Layer by layer, in the order a load brings them to the card. `ahead`: the caller goes on meanwhile and calls `read` before
+    it counts on the memory that is left, or on the file being sound."""
+
+    def __init__(self, path, ahead=False):
         from safetensors import safe_open
-        self.layers = {}
-        with safe_open(str(path), framework='pt', device='cpu') as opened:
+        from .long_paths import io_path
+        path = io_path(Path(path))
+        with safe_open(str(path), framework='numpy') as opened:      # also looks whether the file is as long as it says
             base_of(opened.metadata())
-            parts = {}
-            for key in opened.keys():
-                name, _, part = key.rpartition('.')
-                if name.endswith('.weight_int8') and part in ('code', 'at', 'by'):
-                    parts.setdefault(name, {})[part] = _copy(opened.get_tensor(key))
+        with open(path, 'rb') as stream:
+            start = int.from_bytes(stream.read(8), 'little')
+            head = json.loads(stream.read(start))
+        head.pop('__metadata__', None)
+        rows = {}
+        for key, about in sorted(head.items(), key=lambda row: row[1]['data_offsets']):
+            begin, end = about['data_offsets']
+            name, _, part = key.rpartition('.')
+            code = name.endswith('.weight_int8') and part in ('code', 'at', 'by')
+            layer, inner = self._split(name if code else key)
+            rows.setdefault(layer, []).append((inner, part if code else None, about['dtype'], start + 8 + begin, end - begin))
+        reader = _Reader()
+        self.layers = {layer: _Coming(reader.threads.submit(self._layer, path, rows[layer]), reader)
+                       for layer in sorted(rows, key=self._place)}
+        if not ahead:
+            self.read()
+
+    @staticmethod
+    def _place(layer):
+        kind, _, index = layer.rpartition('.')
+        return ('', 'token_refiner.refiner_blocks', 'transformer_blocks').index(kind), int(index) if kind else 0
+
+    @staticmethod
+    def _layer(path, rows):
+        """Everything of one layer in one piece of memory, every tensor at a multiple of 8, flat."""
+        import torch
+        from .streamed_weights import _TORCH_DTYPES
+        buffer = torch.empty(sum(-(-size // 8) * 8 for *_, size in rows), dtype=torch.uint8)
+        room, at, parts, whole = memoryview(buffer.numpy()), 0, {}, {}
+        with open(path, 'rb', buffering=0) as stream:
+            for name, part, kind, begin, size in rows:
+                stream.seek(begin)
+                done = 0
+                while done < size:
+                    got = stream.readinto(room[at + done:at + size])
+                    if not got:
+                        raise ValueError('The weight change is cut short')
+                    done += got
+                value = buffer[at:at + size].view(getattr(torch, _TORCH_DTYPES[kind]))
+                if part is None:
+                    whole[name] = value
                 else:
-                    layer, inner = self._split(key)
-                    self._layer(layer).whole[inner] = _copy(opened.get_tensor(key))
-        for name, tensors in parts.items():
-            layer, inner = self._split(name)
-            self._layer(layer).changes[inner] = tensors, starts(tensors['code']) if 'code' in tensors else []
+                    parts.setdefault(name, {})[part] = value
+                at += -(-size // 8) * 8
+        changes = {name: (tensors, starts(tensors['code']) if 'code' in tensors else []) for name, tensors in parts.items()}
+        return changes, whole, {name: furthest(*change) for name, change in changes.items()}
+
+    def read(self):
+        """Waits until all of it is in memory; raises what went wrong with any layer."""
+        for layer in self.layers.values():
+            layer.found.result()
 
     @staticmethod
     def _split(key):
@@ -292,9 +358,6 @@ class WeightDelta:
         if found is None:
             raise ValueError('A weight change does not reach this layer: ' + key)
         return found.groups()
-
-    def _layer(self, name):
-        return self.layers.setdefault(name, LayerChange({}, {}))
 
     def bind(self, model):
         """Every layer carries its own part; whoever brings its weights to the card adds it (LayerOffloader, the engine)."""

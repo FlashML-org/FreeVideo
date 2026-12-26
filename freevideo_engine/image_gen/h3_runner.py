@@ -121,7 +121,8 @@ class H3Runner:
                 encoder=setup.get('encoder'), comfy_root=setup.get('comfy_root'), comfy_python=setup.get('comfy_python'),
                 model_paths=setup.get('model_paths'), vram_gib=setup.get('vram_gib'), ram_gib=setup.get('ram_gib'),
                 stats=stats, preview=_previewer(preview), enter=stage, note=note,
-                resident_endpoint=setup.get('resident_endpoint'), kept=self.kept)
+                resident_endpoint=setup.get('resident_endpoint'), kept=self.kept,
+                reference_edge=setup.get('reference_edge'))
         except h3_pipeline.Cancelled:
             raise InterruptedError('cancelled') from None
         finally:

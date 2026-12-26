@@ -537,7 +537,7 @@ class Server:
                 headers['X-FreeVideo-Wait'] = '%s %.2f' % (key, now - began)
             value = self.client.get('/inbox', wait=min(.5 if together else SETTLE if now - began < SETTLE else 25. if self.patient else 50., left))
             if (value.get('inbox') or value.get('before') or value.get('disconnected') or value.get('unanswered') or value.get('finished')
-                    or identity in self.cancelled or left <= 0 or together and not self.beside):
+                    or value.get('files_answered') or identity in self.cancelled or left <= 0 or together and not self.beside):
                 return value
             if token is not None:
                 self.send(dict(jsonrpc='2.0', method='notifications/progress', params=dict(

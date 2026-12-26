@@ -80,9 +80,21 @@ def spec(inputs, frames, task):
     return value
 
 
-def record(server, runner, chain_id, task=None):
+def words_changed(server, chain_id, request):
+    """The page at `request` changed the words of a part that has not started. Never raises."""
+    try:
+        feed = getattr(server, '_freevideo_queue', None)
+        if feed is not None:
+            from ..canvas_origin import asked_by
+            with asked_by(request):
+                feed.jobs.words_changed(chain_id)
+    except Exception:  # noqa: BLE001 - as record
+        log.exception('Could not record who changed a part')
+
+
+def record(server, runner, chain_id, task=None, request=None):
     """Record the chain `chain_id` as a task, or follow it again if it has its row. A chain made again from
-    another one (redo) goes where that one went. Never raises."""
+    another one (redo) goes where that one went. request: the page's, which may be another device's. Never raises."""
     try:
         feed = getattr(server, '_freevideo_queue', None)
         if feed is None:
@@ -100,7 +112,11 @@ def record(server, runner, chain_id, task=None):
             task = {key: row['spec'].get(key) for key in NOWHERE} if row else None
         task = dict(task or NOWHERE)
         task['project'] = _existing_project(jobs, task['project'])
-        return jobs.adopt_chain(chain_id, spec(inputs, frames, task), goes_on)['id']
+        if request is None:
+            return jobs.adopt_chain(chain_id, spec(inputs, frames, task), goes_on)['id']
+        from ..canvas_origin import asked_by
+        with asked_by(request):
+            return jobs.adopt_chain(chain_id, spec(inputs, frames, task), goes_on)['id']
     except Exception:  # noqa: BLE001 - the generation goes on whatever happens here
         log.exception('Could not record the video as a task')
         return None

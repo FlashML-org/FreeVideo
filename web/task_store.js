@@ -294,6 +294,8 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                     if (blob) { const url = objectURL(blob); if (preview) revokeURL(preview); preview = url; patch.meta.preview = url; }
                 }
                 if (state === 'done') patch.result = {file: status.file};
+                // The seed the engine drew for a request that named none: kept with the picture, so it can be made again.
+                if (state === 'done' && Number.isSafeInteger(status.seed)) patch.meta.seed = status.seed;
                 // The size the engine fell back to (too little memory), and what a queued picture waits for (image | video).
                 if (status.fitted) patch.meta.fitted = status.fitted;
                 if (status.prompt_cut) patch.meta.prompt_cut = status.prompt_cut;

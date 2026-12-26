@@ -112,7 +112,8 @@ Item {
         background: Rectangle {
             radius: theme.radiusSm
             color: list.opened ? theme.raised : key.hovered ? theme.hover : "transparent"
-            border.width: 1; border.color: list.opened ? theme.sheen : theme.border
+            // Reached by the keyboard: the ring every key of the launcher has (FButton).
+            border.width: key.visualFocus ? 2 : 1; border.color: key.visualFocus ? theme.accentHover : list.opened ? theme.sheen : theme.border
         }
     }
 
