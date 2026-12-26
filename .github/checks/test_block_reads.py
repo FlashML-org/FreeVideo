@@ -22,8 +22,9 @@ class Blocks(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / 'block.safetensors'
         noise = torch.Generator().manual_seed(3)
+        # 256 MB: the clock of Windows goes in steps of 16 ms, and 8 MB are read within one of them.
         # One tensor longer than a piece, small ones of odd sizes beside it, and an end that is no whole sector.
-        self.weights = {'0.big': torch.randint(-128, 127, (streamed_weights._READ_PIECE + 12345,), dtype=torch.int8, generator=noise),
+        self.weights = {'0.big': torch.randint(-128, 127, (32 * streamed_weights._READ_PIECE + 12345,), dtype=torch.int8, generator=noise),
                         '0.scale': torch.randn(333, generator=noise), '0.norm': torch.randn(77, generator=noise).to(torch.bfloat16),
                         '0.empty': torch.empty(0), '0.tail': torch.randint(-128, 127, (5001,), dtype=torch.int8, generator=noise)}
         save_file(self.weights, str(self.path))

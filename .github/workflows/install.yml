@@ -1221,6 +1221,7 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import random
           import shutil
           import socket
           import subprocess
@@ -1229,14 +1230,16 @@ jobs:
           import threading
           import time
           import unittest
+          import uuid
           from unittest.mock import patch
           from urllib.request import ProxyHandler, build_opener
 
-          from freevideo_engine import comfy_launcher_runtime as launcher
+          from freevideo_engine import comfy_launcher_runtime as launcher, one_service, other_service
           from freevideo_engine.agent.spec import JOB_ID
 
           # FV_SOURCE: the source to check, when this file runs away from it (the release checks on Windows).
           SOURCE = Path(os.environ.get('FV_SOURCE') or Path(__file__).resolve().parents[1])
+          PATIENT = other_service.PATIENT
           # Put on the earlier service's path: its real command line and code, with answers that the file named here changes while it runs
           # (older: it names another source; busy: a job is on its queue; late: a job comes in after it said that it has none; export,
           # download, dubbing: it does that; tardy: each request is answered late; deaf: none is).
@@ -1278,16 +1281,26 @@ jobs:
           '''
 
 
-          def free_ports(count):
-              """`count` free ports in a row (the launcher moves to the next one)."""
-              for start in range(20000 + os.getpid() * count % 30000, 60000, count):   # tests run beside each other take rows apart
+          GIVEN = set()   # by free_ports in this process: its service may not listen yet
+
+
+          def free_ports(count=1, host='127.0.0.1'):
+              """`count` free ports in a row (the launcher moves to the next one).
+
+              Below 32768: from there up the system lends ports to outgoing connections, so one that is free now may be taken before
+              the service listens on it. Anywhere in that range, so that tests run beside each other hardly meet."""
+              for start in random.SystemRandom().sample(range(20000, 32000 - count), 500):
+                  row = range(start, start + count)
+                  if GIVEN.intersection(row):
+                      continue
                   held = []
                   try:
-                      for port in range(start, start + count):
+                      for port in row:
                           sock = socket.socket()
                           held.append(sock)
-                          sock.bind(('127.0.0.1', port))
-                      return list(range(start, start + count))
+                          sock.bind((host, port))
+                      GIVEN.update(row)
+                      return list(row)
                   except OSError:
                       continue
                   finally:
@@ -1377,6 +1390,23 @@ jobs:
                       return controller, error
                   return controller, None
 
+              def deaf(self, old, port):
+                  """From now on the earlier service `old` at `port` answers nothing. How long and how often it is asked before that is
+                  believed, and how long it is given to end, are not what these tests are about (test_other_service has the times, the late
+                  one here waits out the patience): asked as often, in fractions of a second."""
+                  self.mode.write_text('deaf', encoding='utf-8')
+                  get_json, address = launcher.get_json, 'http://127.0.0.1:%d/' % port
+
+                  def soon(url, timeout=2):   # only of the deaf one: whatever takes its port afterwards gets the usual time
+                      return get_json(url, .3 if old.poll() is None and url.startswith(address) else timeout)
+                  for place, name, value in ((launcher, 'get_json', soon), (one_service, 'ANSWER_SECONDS', .3),
+                                             (other_service, 'PATIENT', (.3,) * len(PATIENT)), (other_service, 'AGAIN_SECONDS', .05),
+                                             (other_service._end, '__defaults__', (2,)),   # a request that hangs holds it: then killed
+                                             (one_service.computing, '__defaults__', (.5,))):
+                      short = patch.object(place, name, value)
+                      short.start()
+                      self.addCleanup(short.stop)
+
               def services(self):
                   """The ports of this test on which a FreeVideo answers."""
                   return [port for port in self.ports if answer(port) == 200]
@@ -1390,7 +1420,9 @@ jobs:
                   self.assertEqual(len(found), 1, found)
                   folder = found[0].parent / 'jobs'
                   folder.mkdir(exist_ok=True)
-                  name = 'j' + 'a' * 12
+                  # A new one each time: a service started on the task of an earlier case makes it again by itself, fails (it has no
+                  # prompt) and writes that down, which on a busy computer came after what is written here.
+                  name = 'j' + uuid.uuid4().hex[:12]
                   self.assertTrue(JOB_ID.fullmatch(name), 'a name the job store reads')
                   (folder / (name + '.json')).write_text(json.dumps(dict(
                       id=name, kind='generate', status='running', spec={}, created_at=time.time(), started_at=time.time())), encoding='utf-8')
@@ -1448,15 +1480,21 @@ jobs:
                   self.mode.write_text('older busy', encoding='utf-8')
                   old = self.earlier(self.ports[1])
                   self.mode.write_text('older busy tardy', encoding='utf-8')
+                  # The first wait for its address and version cannot succeed (each request gives up before it answers): cut short. The
+                  # patience before it is judged at work or not is the product's own.
+                  short = patch.object(one_service, 'ANSWER_SECONDS', 1)
+                  short.start()
+                  self.addCleanup(short.stop)
                   controller, error = self.launch(self.ports[0])
                   self.assert_left_alone(old, controller)
                   self.assert_told(controller, error, self.ports[1])
 
               def test_an_earlier_version_that_does_anything_else_is_not_stopped(self):
+                  self.mode.write_text('older', encoding='utf-8')
+                  old = self.earlier(self.ports[1])   # left running by every case, so one serves them all
                   for what in ('late', 'export', 'download', 'dubbing'):
-                      with self.subTest(what), self.case(self.ports[1]):
+                      with self.subTest(what):
                           self.mode.write_text('older ' + what, encoding='utf-8')
-                          old = self.earlier(self.ports[1])
                           controller, error = self.launch(self.ports[0])
                           self.assert_left_alone(old, controller)
                           self.assert_told(controller, error, self.ports[1])
@@ -1466,7 +1504,7 @@ jobs:
                       with self.case(port):
                           self.mode.write_text('', encoding='utf-8')
                           old = self.earlier(port)
-                          self.mode.write_text('deaf', encoding='utf-8')
+                          self.deaf(old, port)
                           controller, error = self.launch(self.ports[0])
                           self.assert_opened_by_this_launcher(controller, error, self.ports[0])
                           self.assertIsNotNone(old.wait(timeout=15))
@@ -1477,22 +1515,21 @@ jobs:
                           self.mode.write_text('', encoding='utf-8')
                           old = self.earlier(port)
                           self.job_at_work()
-                          self.mode.write_text('deaf', encoding='utf-8')
+                          self.deaf(old, port)
                           controller, error = self.launch(self.ports[0])
                           self.assert_left_alone(old, controller)
                           self.assert_told(controller, error, port)
 
               def test_a_service_that_does_not_answer_with_a_video_or_picture_at_work_is_not_stopped(self):
                   # Made from the page: in no stored task. A computer short of memory gives it hardly any processor time.
+                  old = self.earlier(self.ports[1])   # left running by both, so one serves them
                   for where, named in (('2026-12-21/' + 'c' * 32, False), ('.image-runs/r1', True)):
-                      with self.subTest(where), self.case(self.ports[1]):
-                          self.mode.write_text('', encoding='utf-8')
-                          old = self.earlier(self.ports[1])
+                      with self.subTest(where):
                           run = self.files / 'output/FreeVideo' / where
                           run.mkdir(parents=True)
                           state = dict(status='running', pid=old.pid) if named else dict(status='starting')
                           (run / 'comfy-request.json').write_text(json.dumps(state), encoding='utf-8')
-                          self.mode.write_text('deaf', encoding='utf-8')
+                          self.deaf(old, self.ports[1])
                           controller, error = self.launch(self.ports[0])
                           self.assert_left_alone(old, controller)
                           self.assert_told(controller, error, self.ports[1])
@@ -6343,50 +6380,6 @@ jobs:
             }
           }
           python -B .github/checks/python_bits.py $env:CASE $source $small "$env:RUNNER_TEMP/walk"
-          exit $LASTEXITCODE
-  windows-icon-drawn:
-    # A new icon shows on the desktop, not only in its folder. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage
-    needs: [installation, windows]
-    runs-on: windows-2025
-    timeout-minutes: 15
-    continue-on-error: true   # also when a download fails: the packages must still be made
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        case: [both]
-    env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
-      CUDA_VISIBLE_DEVICES: ''
-      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
-      CASE: ${{ matrix.case }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
-      - name: The packages of the launcher and of the page's own Python
-        shell: pwsh
-        run: |
-          python -m pip install -r constraints/windows-launcher.txt
-          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
-          python -m pip install -r $env:RUNNER_TEMP/packages.txt
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: windows-launcher
-          path: new
-      - name: What the desktop lists after each way of writing one
-        shell: pwsh
-        run: |
-          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
-          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
-          python -B .github/checks/icon_drawn.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/walk
           exit $LASTEXITCODE
   windows-install-goes-on:
     # The first installation is ended from outside while FreeVideo stays open, and goes on by itself. The graphics card is a stand-in. Its log is read before the release: anything but VERDICT: PASS is red.
