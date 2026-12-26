@@ -145,16 +145,20 @@ def same_identity(left, right):
 
 
 def _portable(value):
-    """The conditioning and a continuation's first-frame picture are named by their content: the same file in another
-    folder is the same. Only the comparison leaves the paths out, so identities saved with them still match."""
+    """The conditioning, a continuation's first-frame picture and its sound are named by their content: the same file in
+    another folder is the same (the film's opening sound is written beside each result). Only the comparison leaves the
+    paths out, so identities saved with them still match."""
     if not isinstance(value, dict):
         return value
     if value.get('conditioning_sha256'):
         value = {key: item for key, item in value.items() if key != 'conditioning'}
     continuation = value.get('continuation')
-    anchor = continuation.get('anchor') if isinstance(continuation, dict) else None
-    if isinstance(anchor, dict) and anchor.get('sha256'):
-        value = dict(value, continuation=dict(continuation, anchor={key: item for key, item in anchor.items() if key != 'path'}))
+    if isinstance(continuation, dict):
+        named = {field: {key: item for key, item in continuation[field].items() if key != 'path'}
+                 for field in ('anchor', 'sound')
+                 if isinstance(continuation.get(field), dict) and continuation[field].get('sha256')}
+        if named:
+            value = dict(value, continuation=dict(continuation, **named))
     return value
 
 
@@ -295,13 +299,44 @@ def refine_provenance(request):
 
 
 def step_identity(request, first_options=None):
-    """What the saved steps of a first pass belong to: the sampling identity, compute partitions included (a
-    continued pass must round as the uninterrupted one did, to give the same bytes), without decoding, and the
-    compute options this pass was given on top of the engine's."""
+    """What the saved steps of a first pass belong to: the sampling identity without decoding, and those compute options
+    of this pass that differ from the engine's. A retry gives the pass no options of its own (first_pass_policy): the
+    ones that only repeat the engine's must not tell the two apart.
+
+    As for a retained first pass, how the work is grouped is no part of it (COMPUTE_PARTITION): after a lost card or a
+    full one the next attempt groups less at a time, and starting over would throw every finished step away. A pass
+    continued in other groups rounds differently from there on, so its bytes are neither attempt's; step_grouping()
+    goes with the saved step and says when that happened."""
     result = sampling_provenance(request)
     result.pop('decoder_math', None)
     result.pop('conditioning', None)   # where it lies; its content is in conditioning_sha256
-    return dict(result, scope='first-pass-steps', first_pass_compute=dict(first_options or {}))
+    return _step_parts(dict(result, scope='first-pass-steps'), result['engine_math'], first_options or {})
+
+
+def _step_parts(result, engine, first):
+    engine = _ungrouped(engine)
+    return dict(result, engine_math=engine, first_pass_compute={
+        key: value for key, value in _ungrouped(first).items() if key not in engine or engine[key] != value})
+
+
+def _ungrouped(options):
+    return {key: value for key, value in options.items() if key not in COMPUTE_PARTITION and key not in ENGINE_PLACEMENT}
+
+
+def split_identity(saved):
+    """(the step identity, the grouping) of a saved step whose identity still holds how the work was grouped, as FreeVideo
+    up to 0.7.9 wrote it: the pass it belongs to goes on after an update."""
+    parts = [saved.get(key) if isinstance(saved, dict) else None for key in ('engine_math', 'first_pass_compute')]
+    if not all(isinstance(part, dict) for part in parts):
+        return saved, None
+    grouping = {key: value for part in parts for key, value in part.items() if key in COMPUTE_PARTITION}
+    return _step_parts(saved, *parts), grouping
+
+
+def step_grouping(request, first_options=None):
+    """How this pass groups its work: the engine's options with the pass's own on top."""
+    options = {**request['engine_options'], **(first_options or {})}
+    return {key: options[key] for key in sorted(COMPUTE_PARTITION) if key in options}
 
 
 def save_refine_input(value, artifacts, torch):

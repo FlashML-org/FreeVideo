@@ -3,6 +3,8 @@
 https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing
 The public guide describes a prompt format, not a released Context-IR model.
 """
+from bisect import bisect_right
+from functools import lru_cache
 import math
 import re
 
@@ -10,6 +12,7 @@ from ..chain_plan import MAX_SECONDS
 from ..music_request import NOTE, asks_for_no_music, no_music, writes_own_music
 from . import names
 from .. import reference_words
+from .. import timed_prompt
 from ..timed_prompt import language  # the tag timed lines get, so both paths agree
 
 BASE_FIELDS = ('integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music')
@@ -229,7 +232,7 @@ CHECKS = {
     'answer_count': 'structure', 'answer_fields': 'structure', 'answer_error': 'structure',
     'split_not_text': 'structure', 'split_sections': 'structure', 'split_event_repeats_shared': 'structure',
     'split_action_placed_twice': 'structure', 'split_empty_part': 'structure', 'parts_count': 'structure',
-    'split_dropped_tail': 'structure',
+    'split_dropped_tail': 'structure', 'split_labels_lost': 'media',
     'timestamp_not_before_duration': 'timing', 'timing_lost': 'timing', 'subject_lost': 'text',
     'picture_index_out_of_range': 'media', 'unsupported_audio_video_reference': 'media',
     'missing_picture_reference': 'media',
@@ -1309,9 +1312,933 @@ def part_source(text, said=None):
     if spoken:
         body = QUOTED.sub(quoted, body)
     numbers = [int(n) for n in re.findall(r'\[L(\d+)\]', body)]
-    if numbers != list(range(1, len(lines) + 1)):
+    if sorted(numbers) != list(range(1, len(lines) + 1)):
         raise ValueError('invalid_prompt')
+    # A quoted line may stand before one that was written as dialogue: they are counted as they stand.
+    lines[:], said[:] = [lines[n - 1] for n in numbers], [said[n - 1] for n in numbers]
+    count = iter(range(1, len(lines) + 1))
+    body = re.sub(r'\[L\d+\]', lambda match: '[L%d]' % next(count), body)
     return body, sound, lines
+
+
+# A time the person wrote for the whole video, with the cut it may open: "At 00:45.000, ", "At 0:45 ", "[Shot 2] At 00:45.000, ".
+# Not a time of day: At 10:30 pm, At 1:30 in the afternoon.
+OF_THE_DAY = (r"(?!\s*(?:[ap]\.?m\b|o.clock\b)|\s+(?:(?:in\s+the|on\s+(?:a|an|the)|that|this)\s+(?:\w+\s+)?(?:morning|afternoon|evening|night)\b"
+              r"|(?:at|by)\s+(?:night|dawn|dusk|noon|midnight)\b))")
+WRITTEN_AT = re.compile(r"(?:(\[Shot \d+\])\s*)?(?<!\w)At (\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?(?![\d:])(?:s\b)?(?!\s*(?:[-–—~～]|to\b|until\b|and\b)\s*\d{1,3}:\d)" +
+                        OF_THE_DAY + r"\s*[:,，]?\s*", re.ASCII)
+# Times said inside sentences, in the ways people write them. A stretch: from 0:05 to 0:20, [0:05 - 0:20], 从0:05跑到0:20,
+# 0:05から0:20まで. A moment: at 0:50, 在0:50时, or a sentence that opens with one (0:50 she smiles). Others only bound
+# something (until 0:20): nothing is placed by them.
+_T = r"(?<![\d:])(\d{1,3}):([0-5]\d|60)(?:\.(\d{1,3}))?(?!\d|:\d)(?:\s?(?:s|sec|秒)(?![a-z]))?" + OF_THE_DAY
+_OPEN, _SHUT = r"(?:[\[(（【]\s*)?", r"(?:\s*[\])）】])?(?:\s*[:：,，、])?"
+_TO = r"(?:\s*(?:-|–|—|~|～|〜|→|到|至|から|부터)\s*|\s+(?:to|until|till|and|bis|à|a|hasta|alle|до)\s+"
+STRETCH = re.compile(
+    _OPEN + r"(?:\b(?:at|from|between|von|de|desde|dalle|от|с)\s+|[从從在第]\s*)?" + _T + _TO + r"|([^\s\d,，。]{1,6}?)[到至]\s*)" + _T +
+    r"(?:\s*(?:まで|까지|之间|之間|期间|期間|秒))?" + _SHUT, re.I)
+_WHEN = r"(?:\s*(?:的?时候|的?時候|时|時|处|處|开始|開始|起|に|で|から|에|부터))?"
+MOMENT = re.compile(
+    r"(?:\b(?:at|um|à|às|alle)\s+)?\b(?:around|about|approximately|roughly)\s+" + _T + _SHUT +
+    r"|(?:\b(?:at|um|à|às|alle)\s+|(?:在|於|于|从|從|到了|大约|大約|约|約|第)\s*)" + _T + _WHEN + _SHUT +
+    r"|[\[(（【]\s*" + _T + r"\s*[\])）】](?:\s*[:：,，])?|(?<=[,，、;；])\s*" + _T + _WHEN + r"(?:\s*[:：,，、])?|" + _T + _WHEN[:-1] + r"(?:\s*[,，、])?|^\s*" + _T + r"(?:\s*[:：,，、])?", re.I)
+BOUND = re.compile(r"(?:,\s*)?(?:\b(?:until|till|by|before|after|since|to|from|bis|hasta)\s+|(?:直到|到|至|从|從)\s*)?" + _T +
+                   r"(?:\s*(?:之前|以前|之后|以后|まで|까지))?", re.I)
+# The times a shot list is written by, at the start of a line or of a sentence: 0:00-0:15, Shot 2 (0:15-0:30):, 镜头3：0-5秒.
+_LABEL = r"(?:\[?(?:(?:shot|scene|part|clip|镜头|鏡頭|分镜|分鏡|场景|場景|カット|シーン|第)\s*)(\d{1,2})\s*(?:镜头?|鏡頭?|场|場|幕|カット)?\]?\s*[:：.、-]?\s*)"
+HEADING = re.compile(_LABEL + "?" + _OPEN + "(?:" + _T + _TO + ")" + _T + r"(?:秒)?|" + _T + _WHEN + r")\s*[\])）】]?(?:\s*(?:[:：,，、|]|-(?=\s)|–|—))*\s*", re.I)
+PLAIN_SECONDS = re.compile(r"(^|[\[(（【|:：\s])第?(\d{1,3})\s?(?:s|秒)?\s?[-–—~～〜到至]\s?(\d{1,3})\s?(?:s|sec|secs|seconds|秒钟?|秒鐘)(?![a-z])", re.I)
+LASTS = re.compile('\ue001(\\d+)-(\\d+)\ue002\\s*')      # from when until when the words of a line last (shot_list)
+# What a line of a shot list calls its picture, sound or writing before a colon: no name of somebody who speaks (字幕：, 背景音：,
+# Lighting:). Words that also call a speaker stay out (Narrator, 旁白, 台词, Son, Ses, 人声).
+FRAMING = re.compile(
+    r"((?<!\w)(?:shots?|close-?ups?|views?|angles?|scenes?|camera(?:\s+(?:movement|work|move))?|visuals?|actions?|settings?|location|place|sounds?|audio|"
+    r"music|sfx|vfx|bgm|effects?|soundtrack|soundscape|ambien(?:ce|t)|noises?|video|transitions?|dissolve|fade(?:[\s-](?:in|out))?|subtitles?|captions?|"
+    r"titles?|text|background|foreground|lighting|lights|mood|atmosphere|tone|style|environment|weather|time|composition|framing|movement|"
+    r"pac(?:e|ing)|colou?rs?|details?|description|content|story|plot|opening|ending|intro|outro|props?|costumes?|notes?|"
+    r"escena|c[áa]mara|m[úu]sica|sonido|plano|transici[óo]n|subt[íi]tulos?|t[íi]tulo|texto|fondo|cena|c[âa]mera|som|transi[çc][ãa]o|legendas?|fundo|"
+    r"sc[èe]ne|cam[ée]ra|musique|gros\s+plan|sous-titres?|titre|texte|d[ée]cor|ambiance|szene|kamera|musik|einstellung|nahaufnahme|totale|"
+    r"[üu]bergang|untertitel|titel|hintergrund|сцена|камера|музыка|звук|план|переход|титры|субтитры|текст|фон|музика|перехід|титри|субтитри|тло|"
+    r"sahne|m[üu]zik|yak[ıi]n\s+plan|ge[çc]i[şs]|altyaz[ıi]|ba[şs]l[ıi]k|metin|arka\s+plan|adegan|transisi|teks|judul|latar)|"
+    r"^景|[远遠全中近空夜日外内內街雪大特]景|镜头|鏡頭|特写|特寫|画面|畫面|场景|場景|动作|動作|音乐|音樂|配乐|配樂|音效|声音|聲音|背景[音声聲]|"
+    r"环境[音声聲]|環境[音声聲]|底噪|音轨|音軌|转场|轉場|过渡|過渡|淡入|淡出|叠化|疊化|黑屏|黑场|黑場|切换|切換|字幕|标题|標題|片名|片头|片頭|片尾|"
+    r"文字|文案|背景|前景|环境|環境|氛围|氛圍|气氛|氣氛|情绪|情緒|灯光|燈光|光线|光線|光影|色调|色調|色彩|风格|風格|运镜|運鏡|机位|機位|构图|構圖|"
+    r"视角|視角|景别|景別|节奏|節奏|特效|效果|内容|內容|剧情|劇情|情节|情節|故事|描述|说明|說明|备注|備註|时间|時間|地点|地點|天气|天氣|服装|服裝|道具|"
+    r"开场|開場|开头|開頭|结尾|結尾|结局|結局|尾声|尾聲|表情|细节|細節|"
+    r"シーン|カット|カメラ|音楽|効果音|テロップ|場面|転換|장면|카메라|음악|효과음|배경음?|자막|화면|전환)\s*[:：]\s*", re.I)
+# "Cut to: a rainy pier." opens a new shot with what stands behind it, as "Cut:" does.
+CUT_TO = re.compile(r"^(?:(?:hard\s+|jump\s+|smash\s+)?cuts?\s+(?:back\s+)?to|switch(?:es)?\s+to|corte\s+(?:a|para)|coupe\s+(?:à|sur|vers)|schnitt\s+(?:auf|zu)|"
+                    r"镜头切[到至换換]|鏡頭切[到至換]|切[到至入]|切[换換][到至为為]|[转轉][到至])\s*[:：]\s*(?=\S)", re.I)
+# Not a time of the video: what a clock or a sign in the picture shows, a scale, a lead.
+NOT_ITS_TIME = re.compile(
+    r"(?:\b(?:reads?|reading|shows?|showing|displays?|displaying|(?:clock|timer|watch|stopwatch|countdown)\s+(?:is\s+)?at)\b|写着|寫著|显示|顯示|指向|指着)"
+    r"[^,.;!?，。；！？]{0,40}?\d{1,3}:[0-5]\d(?:\s*[-–—~到至]\s*\d{1,3}:[0-5]\d)?"
+    r"|(?:\bat\s+)?\b(?:an?\s+)?\d{1,3}:[0-5]\d\s*(?:scale|ratio|lead|score|win|victory|的?比例|的?比分|领先|領先)", re.I)
+HIDDEN = '\ue000'       # stands for the colon of such a time while the others are looked for
+SHOT_HEAD = re.compile(r"\s*(?:\[Shot (\d+)\]|\bShot (\d+)\s*[:：.]?\s*(?=[\[(（【\d]))\s*")
+_ANY = re.compile(_T)
+# What the page writes in front of a prompt that names characters: every part needs it (web/cast_mention.js expandCast).
+# They are one line. Those of an older video end with their last sentence: a description could hold line breaks.
+DEFINED = re.compile(r'(?:[^\n]{0,400}?\s)?(?:subject_definitions|setting|prop): '
+                     r'(?:(?:(?!\n[a-z]+(?:_[a-z]+)*:)[\s\S]){0,20000}?(?:<Picture \d+> shows? (?:its appearance|the (?:place|object))|<Audio \d+> is its voice)\.[ \t]*\n\n|[^\n]*\n\n)')
+# Sections besides the description and the sound: such a prompt retells its story in several places, and the model sorts it.
+OTHER_SECTIONS = re.compile(r'(?m)^(?!subject_definitions:|overall_soundscape:|non_diegetic_music:|setting:|prop:)'
+                            r'[a-z]+(?:_[a-z]+)*:')
+# The least time a sentence without a time of its own is given at the start of a part, before that part's first written time.
+ROOM_SECONDS = 2.
+
+
+@lru_cache(maxsize=1)
+def cut_words():
+    from ..i18n import all_keywords
+    return tuple(all_keywords('cut'))  # the server does not know which language wrote the text
+
+
+# A line that goes on after its quoted words is no "Name: words" line.
+QUOTE_THEN_MORE = re.compile(r'^[^:：]{1,14}[:：]\s*(?:%s)\s*[^\s.。!！?？]' % QUOTED.pattern.replace('(', '(?:'))
+
+
+def shot_list(text, told_by_length=False):
+    """A shot list as time lines: each entry on one line that begins with its time, whatever stood around that (a label, brackets,
+    a colon, a bullet, a table) and with the lines written under it. `told_by_length`: the times were counted by shot_lengths."""
+    text = PLAIN_SECONDS.sub(lambda m: '%s%d:%02d-%d:%02d' % (m.group(1), *divmod(int(m.group(2)), 60), *divmod(int(m.group(3)), 60))
+                             if int(m.group(2)) < int(m.group(3)) else m.group(0), text)
+    raw, rows = re.split(r'\r\n|\r|\n', text), []
+    for number, line in enumerate(raw):
+        if re.fullmatch(r'\s*\|?[\s|:-]*-{3}[\s|:-]*', line) or line.strip().startswith('|') and number + 1 < len(raw) and re.fullmatch(
+                r'\s*\|[\s|:-]*-{3}[\s|:-]*', raw[number + 1]):
+            continue        # the rule of a table, and the names of its columns
+        line = re.sub(r'^\s*(?:[-*•·>]\s+|#+\s+|\|\s*)+', '', line).replace('**', '').strip()
+        if line.endswith('|'):
+            line = re.sub(r'\s*\|\s*', ' | ', line[:-1]).strip()
+        # An entry may follow another on the same line.
+        rows += [each.strip() for each in re.split(r'(?<=[.!?。！？;；])\s*(?=%s)' % re.sub(r'\((?!\?)', '(?:', HEADING.pattern), line, flags=re.I) if each]
+    entries, first = [], []
+    for row in rows:
+        found = HEADING.match(row)
+        if not found or not row[found.end():].strip() and not (entries or found.group(1) or found.group(2)):
+            row = timed_prompt.LOOSE.sub('', row).strip()       # a time nobody can read (0:75)
+            if row:
+                (entries[-1][3] if entries else first).append(row)
+            continue
+        label, a, b, c, d, e, f, g, h, i = found.groups()
+        begin = timed_ms(a or g, b or h, c or i)
+        entries.append([begin, timed_ms(d, e, f) if d else None, bool(label and int(label) > 1), [row[found.end():].strip()]])
+    told = []
+    for begin, over, cuts, words in entries:
+        words = [each for each in words if each]
+        speech = re.compile(r'(?:%s)[ \t　]*[:：]' % '|'.join(map(re.escape, cut_words())), re.I)
+        cut_to = words and CUT_TO.match(words[0])
+        if cut_to:
+            cuts, words[0] = True, words[0][cut_to.end():]
+        words = [FRAMING.sub(r'\1，' if wide(each) else r'\1, ', each, count=1) if FRAMING.match(each) or len(each.split(':')[0].split('：')[0]) < 13 and
+                 FRAMING.search(each[:16]) else each for each in words]
+        if not words:
+            continue
+        spoken = timed_prompt.SPEECH.match(words[0]) and not timed_prompt.NAME_BREAK.search(timed_prompt.SPEECH.match(words[0]).group(1))
+        if spoken and told_by_length and (QUOTE_THEN_MORE.search(words[0]) or spoken_quotes(words[0])):
+            spoken = False      # she asks: "Here?" He nods.
+        lead, rest = words[0].replace(' | ', ', '), ' '.join(timed_prompt.sentence(each.replace(' | ', ', ')) for each in words[1:])
+        lasts = ('\ue001%06d-%06d\ue002' if told_by_length else '\ue001%d-%d\ue002') % (begin, over) if over and over > begin and not spoken and not speech.match(lead) else ''
+        told.append((begin, 'Cut: ' if cuts and begin and not spoken and not speech.match(lead) else '', lasts, lead, rest, bool(spoken)))
+    if not told:
+        return None
+    lines = [timed_prompt.sentence(each) for each in first]
+    for begin, cuts, lasts, lead, rest, spoken in told:
+        time = '%d:%02d.%03d ' % (begin // 60000, begin // 1000 % 60, begin % 1000)
+        if spoken:      # what stands under a spoken line is seen while it is said
+            lines += [time + lead] + ([time + rest] if rest else [])
+        else:
+            lines.append(time + cuts + lasts + (timed_prompt.sentence(lead) + ' ' + rest if rest else lead))
+    return '\n'.join(lines)
+
+
+def timed_ms(minutes, seconds, fraction=None):
+    return (int(minutes) * 60 + int(seconds)) * 1000 + int((fraction or '').ljust(3, '0'))
+
+
+def before_the_list(text, told_by_length=False):
+    """What is written before a list of times that starts at 0:00, or ''."""
+    listed = None if timed_prompt.WRITTEN.search(text) else shot_list(text, told_by_length)
+    lines = (listed or '').split('\n')
+    first = next((number for number, line in enumerate(lines) if timed_prompt.LOOSE.match(line)), 0)
+    return ' '.join(map(timed_prompt.sentence, lines[:first])) if first and re.match(r'0+:00(?:\.0+)?\s', lines[first]) else ''
+
+
+def timed_notation(text, told_by_length=False):
+    """(text, whether it had time lines): lines such as "0:45 Lin: Hello." as "At 00:45.000, ..." of the whole video. What is
+    written under such a line belongs to it, and so does a line whose time cannot be read: its words stay."""
+    if timed_prompt.WRITTEN.search(text):
+        return text, False
+    listed = shot_list(hide_other_times(text), told_by_length)
+    if listed is None:
+        return text, False
+    kept = []
+    for line in listed.split('\n'):
+        words = timed_prompt.LOOSE.sub('', line).strip() if timed_prompt.LOOSE.match(line) and not timed_prompt.TIME.match(line) else line
+        if words != line and kept:
+            kept[-1] = timed_prompt.sentence(kept[-1]) + ' ' + words
+        elif words:
+            kept.append(words)
+    lines = [line for line in kept if not timed_prompt.parse(line, cut_words())[2]]     # a cut with nothing after it
+    return timed_prompt.convert('\n'.join(lines), 10 ** 6, cut_words=cut_words())['text'], True
+
+
+def hide_other_times(text, end=None):
+    hide = lambda match: re.sub(r'(?<=\d):(?=\d)', HIDDEN, match.group(0))
+    text = NOT_ITS_TIME.sub(hide, QUOTED.sub(hide, text))
+    # Far past the end of the video it is the time of day (a bus leaves at 8:30).
+    return text if end is None else _ANY.sub(lambda match: hide(match) if timed_ms(*match.groups()) >= 2 * end else match.group(0), text)
+
+
+def without_times(sentence):
+    """A sentence without the times of the whole video said in it."""
+    if not re.search(r'\d:\d', sentence):
+        return sentence
+    return tidy(BOUND.sub(' ', MOMENT.sub(' ', STRETCH.sub(lambda match: ' ' + between(match), sentence))))
+
+
+def between(match):
+    """What a stretch had between its two times, with the comma after it: 从0:05跑到0:20，她笑 is 跑，她笑."""
+    words = match.group(4) or ''
+    return words + '，' if words and match.group(0)[-1] in ',，、' else words
+
+
+def timeless(body, lines=(), end=None):
+    """The description without the times of the whole video: they are not times of a part, and a model that sees them copies
+    them into one."""
+    body = hide_other_times(body, end)
+    if re.search(r'\d:\d', body):
+        body = re.sub('\0(\\w?)', lambda match: match.group(1).upper(), WRITTEN_AT.sub('\0', body))
+        kept = [without_times(SHOT_HEAD.sub('', sentence)) if re.search(r'\d:\d', sentence) else sentence for sentence in sentences(body, lines)]
+        body = ('' if wide(body) else ' ').join(filter(None, kept))
+    return body.replace(HIDDEN, ':')
+
+
+def defined_apart(text):
+    """(what the page writes in front of a prompt that names characters, the description). Every part needs the first."""
+    found = DEFINED.match(text)
+    at = found.end() if found else 0
+    words = re.compile(r'[^\n]{1,400}?\s(?=integrated_multimodal_description:)').match(text, at)    # a LoRA's, before an enhanced prompt
+    at = words.end() if words else at
+    return text[:at], text[at:]
+
+
+def tidy(words):
+    """A sentence some words were taken out of."""
+    words = re.sub(r'\s+([,.;:!?，。；：！？])', r'\1', ' '.join(words.split()))
+    words = re.sub(r'([,，])(?=[.。!！?？,，])', '', words).lstrip(' ,，;；')
+    words = re.sub('(?<=[\u3040-\u30ff\u3400-\u9fff]) (?=[\u3040-\u30ff\u3400-\u9fff])', '', words)
+    return words[:1].upper() + words[1:]
+
+
+def moments(sentence, timed=False):
+    """The sentence in pieces that each say one time: He sits at 0:10 and stands up at 0:40. `timed`: a time stands in front of
+    it already."""
+    pieces, begin, taken = [], 0, [match for match in STRETCH.finditer(sentence)]
+    taken += [match for match in MOMENT.finditer(sentence) if not any(match.start() < each.end() and each.start() < match.end() for each in taken)]
+    taken.sort(key=lambda match: match.start())
+    if timed and taken and taken[0].start():
+        taken.insert(0, re.match('', sentence))
+    for before, match in zip(taken, taken[1:]):
+        joints = list(re.finditer(r'[,，;；、]\s*(?:and\s+|then\s+)*|\s(?:and|then|while)\s+(?:then\s+)?', sentence[before.end():match.start()]))
+        if before.group(0).rstrip()[-1:] in tuple(',，、') and not joints and not sentence[before.end():match.start()].strip():
+            continue
+        if joints:
+            joint = joints[-1]
+            pieces.append(sentence[begin:before.end() + joint.start()])
+            begin = before.end() + joint.end()
+        elif before.end() and sentence[before.end() - 1] in ',，、' or re.match(r'\s*(?:[\d\[(（【])', match.group(0)) and sentence[before.end():match.start()].strip():
+            pieces.append(sentence[begin:match.start()])
+            begin = match.start()
+    return [timed_prompt.sentence(piece.strip()) for piece in pieces] + [sentence[begin:].strip()] if pieces else [sentence]
+
+
+def told_times(at, cut, words, lines, end):
+    """[[time, whether it cuts, words, when it is over or None]] of what is written after one time, by the times said inside
+    its sentences (He waves at 00:50. From 0:05 to 0:20 he runs.)."""
+    found, rest, listed = [[at, cut, [], None]], None, False
+    for sentence in [piece for number, whole in enumerate(sentences(words, lines))
+                     for piece in ([whole] if LASTS.search(whole) else moments(whole, at is not None and not number))]:
+        lasts = LASTS.search(sentence)
+        if lasts:       # an entry of a shot list: all that is written in it belongs to it
+            found.append([int(lasts.group(1)), False, [], int(lasts.group(2))])
+            sentence, listed = LASTS.sub('', sentence), True
+        head = SHOT_HEAD.match(sentence)
+        cuts = bool(head and int(head.group(1) or head.group(2)) > 1)
+        sentence = sentence[head.end():] if head else sentence
+        match, begin, over = STRETCH.search(sentence), None, None
+        if match:
+            begin, over = timed_ms(*match.group(1, 2, 3)), timed_ms(*match.group(5, 6, 7))
+            left = sentence[:match.start()] + ' ' + between(match) + sentence[match.end():]
+        if not match or over <= begin or begin >= end:
+            match, over = MOMENT.search(sentence), None
+            if match:
+                groups = match.groups()
+                begin = timed_ms(*next(groups[index:index + 3] for index in range(0, len(groups), 3) if groups[index]))
+                left = sentence[:match.start()] + ' ' + sentence[match.end():]
+        if match:
+            found.append([begin, cuts, [without_times(tidy(left))], over])
+            rest, listed = over, False
+            continue
+        if not listed and (rest is not None or cuts):
+            found.append([rest if rest is not None else found[-1][0], cuts, [], None])      # told once that is over
+            rest = None
+        found[-1][2].append(without_times(sentence))
+    result, owed = [], False
+    for time, cuts, told, over in found:
+        told = ' '.join(filter(None, told))
+        owed = owed or cuts
+        if told:
+            result.append([time, owed, told, over])
+            owed = False
+    return result
+
+
+def spoken_seconds(line):
+    """How long a line of part_source takes to say, in any language that puts spaces between its words."""
+    words = re.sub(r'\(S\d+(?:,S\d+)*\)|</?d>|\[[A-Za-z]+\]', ' ', line)
+    wide_ones = '\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af'
+    return max(1., len(re.findall('[%s]' % wide_ones, words)) / 4.5 + len(re.findall(r'[^\W_%s]+' % wide_ones, words)) / 2.6)
+
+
+def cut_line(words, fits):
+    """Spoken words in runs that fit: cut after a sentence, else a comma, else a word. None is lost."""
+    units = [words]
+    for cut in (r'.+?(?:[.!?…]+(?=\s)|[。！？…]+|$)\s*', r'.+?(?:[,;:](?=\s)|[，、；：]|$)\s*',
+                r'[\u3040-\u30ff\u3400-\u9fff]|\S+?(?=[\s\u3040-\u30ff\u3400-\u9fff]|$)\s*|\s+'):
+        units = [part for unit in units for part in ([unit] if fits(unit) else re.findall(cut, unit, re.S))]
+    runs = ['']
+    for unit in units:
+        if runs[-1].strip() and not fits(runs[-1] + unit):
+            runs.append('')
+        runs[-1] += unit
+    return [run.strip() for run in runs]
+
+
+def readable_lines(text):
+    """Dialogue too long for SPEAKER to read as one line, as several: its tag is never cut in two."""
+    def several(match):
+        name, tag, words = match.groups()
+        runs = cut_line(words, lambda run: len(run) <= 400)
+        again = ' %s goes on saying: ' % name.strip() if name else ' '
+        return (name + ' begins saying: ' if name else '') + again.join('<d>%s%s</d>' % (tag or '', run) for run in runs)
+    return re.sub(r'(?:([^\n:.,，。]{1,14}\(S\d+\)) begins saying: )?<d>(\[[A-Za-z]+\]\s*)?((?!\[[A-Za-z]+\])[^<\n]{401,}?)\s*</d>', several, text)
+
+
+def shorter_lines(piece, lines, said, limit):
+    """The piece, or several when its spoken line takes longer than a part."""
+    marks = [int(n) for n in re.findall(r'\[L(\d+)\]', piece)]
+    if len(marks) != 1 or not said[marks[0] - 1] or spoken_seconds(lines[marks[0] - 1]) <= limit:
+        return [piece]
+    line = lines[marks[0] - 1]
+    found = SPEAKER.fullmatch(line)
+    start, stop = found.span(2) if found else (1, len(line) - 1)
+    head, tail = piece.split('[L%d]' % marks[0])
+    again = (clauses(head) or [''])[-1].replace('begins saying', 'goes on saying')
+    pieces = []
+    for words in cut_line(line[start:stop], lambda run: spoken_seconds(run) <= limit):
+        lines.append(line[:start] + words + line[stop:])
+        said.append(True)
+        pieces.append('%s[L%d]' % ((again + ' ' if again else '') if pieces else head, len(lines)))
+    pieces[-1] += tail
+    return pieces
+
+
+# Times said in words (At 20 seconds, 第20秒, in the last ten seconds, 最后十秒), Chinese and English. They are turned into the
+# notation above before the parts are shared out. A time read wrongly is worse than one not read: each form has its place in the
+# sentence, and what may as well be a length, a record or a countdown is left alone.
+_ONES = 'one|two|three|four|five|six|seven|eight|nine'
+ENGLISH_NUMBERS = {word: number for number, word in enumerate(
+    'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split())}
+ENGLISH_NUMBERS.update({word: 10 * number for number, word in enumerate('twenty thirty forty fifty sixty seventy eighty ninety'.split(), 2)})
+CHINESE_NUMBERS = dict(zip('零〇一二两兩三四五六七八九', (0, 0, 1, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+_N = (r"(?:\d{1,3}|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:%s))?|(?:%s)(?!teen)|"
+      r"ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen)" % (_ONES, _ONES))
+_S, _MIN = (r"[\s-]{0,2}(?:seconds?|secs?|s(?=\s*(?:[^\w\s]|$)|\s+(?:(?:the|an?|he|she|they|it|we|his|her|on|onwards?|into|in|and|to|until|till)\b|(?-i:[A-Z]))))"
+             r"(?![\w'’])", r"[\s-]{0,2}(?:minutes?|mins?)(?![a-z'’])")
+_D = (r"(?<![\w.:])(?:(?:half\s+a|a\s+half|half)[\s-]minute(?![\w'’])|(?:" + _N + "|an?)" + _MIN + r"(?:\s+and\s+a\s+half(?!\s+\w)|,?\s{0,2}(?:and\s+)?" + _N + _S +
+      r")?|\d{1,2}\s?m\s?\d{1,2}\s?s(?!\w)|" + _N + _S + ")")
+_ZN = r"(?:\d{1,3}|[零〇一二两兩三四五六七八九十]{1,4})"
+_ZS = _ZN + r"\s?秒(?:[钟鐘](?![声聲响響表楼樓摆擺])|(?![钟鐘](?![声聲响響表楼樓摆擺])))"
+_ZD = r"(?<![\d.])(?:半分[钟鐘]|" + _ZN + r"\s?分(?:[钟鐘]?半(?:[钟鐘]|(?![钟鐘]))|[钟鐘]?\s?" + _ZS + r"|[钟鐘])|" + _ZS + ")"
+_ZAT = r"(?<![\d.])(?![一二两兩]\s?秒)(?:" + _ZN + r"\s?分[钟鐘]?\s?)?" + _ZS       # 第一分钟 is a stretch, not a moment
+_VIDEO = r"(?:the|this)\s+(?:whole\s+)?(?:video|clip|film|movie)\b"
+_ZVIDEO = r"(?:整[个段]|整[個段])?(?:视频|視頻|影片|短片|片子|全片)"
+_NOT_OF = r"(?:\s+(?:of|into)\s+" + _VIDEO + r"|(?!\s+(?:of|into|after|since|before|when|is|are|was|were)\b))"
+_PICTURE = r"\s+(?:an?|the)\s+(?:[\w-]+\s+){0,3}(?:shot|view|close-up|closeup|image|picture|scene|title)\b"
+_ZWHEN = r"(?:\s?(?:的?[时時]候|[时時](?![间間长長限差段])|[处處](?![理于於])))"
+_ZEND = "一?直?[到至](?:最[后後]|[结結]束|[结結]尾)"
+_ZNOT = r"(?!\s?(?:的|[钟鐘]|前|之前|以前|[内內里裡]|之[内內]|以[内內]|多|[到至~～–—-]))"
+# (what it says, where it may stand, pattern). A moment, a stretch, how long the opening or the ending is, a time counted from
+# another one, a time only by its place among others, and the opening or the ending without a number.
+SAID_TIMES = [(kind, place, re.compile(pattern, re.I)) for kind, place, pattern in (
+    ('moment', 'any', r"(?<!\w)(?:(?:at|from)(?:\s+(?:about|around|roughly|exactly))?|around|about)\s+(?:the\s+)?(?P<a>" + _D +
+     r")(?:[\s-]{1,2}mark\b)(?:\s+(?:on|onwards?)\b)?" + _NOT_OF),
+    ('moment', 'any', r"(?<!\w)at\s+(?:(?:about|around|roughly|exactly)\s+)?(?P<a>" + _D + r")(?:\s+into\s+" + _VIDEO + r"|\s+in(?=\s*[,:;.]))?"
+     r"(?!\s*(?:-|–|—)\s*\d|\s*[-–]?\s*(?:per|each|every|a\s+(?:time|piece|lap|turn|go|shot|day)|apart|intervals?|or|of|in|into|long|late|early|ago|old|before|past|to|till|until|left|flat|remaining|later|after|mark|"
+     r"record|pace|speed|most|least|sharp|timers?|behind|ahead)\b|\s+and\s+(?:\d|" + _N + r")\b)"),
+    ('moment', 'any', r"(?<!\w)(?:at|from)\s+second\s+(?P<a>\d{1,3})(?![\d.:]|\s*(?:-|–|to|until)\s*\d)(?:\s+(?:on|onwards?)\b)?"),
+    ('moment', 'any', r"(?<!\w)from\s+(?P<a>" + _D + r")\s+(?:on|onwards?|(?:to|until|till)\s+the\s+(?:very\s+)?end)\b"),
+    ('moment', 'any', r"(?:(?:about|around|just|some)\s+)?(?P<a>" + _D + r")\s+into\s+" + _VIDEO),
+    ('moment', 'sentence', r"(?:(?:about|around|just|some)\s+)?(?P<a>" + _D + r")\s+in(?=\s*[,:;]|\s+(?:he|she|they|we|it|someone)\b)"),
+    ('moment', 'sentence', r"after\s+the\s+first\s+(?P<a>" + _D + r")" + _NOT_OF),
+    ('stretch', 'clause', r"from\s+(?P<a>" + _D + "|" + _N + r"(?!\s*(?:am|pm|o.clock)\b))\s*(?:-|–|—|\bto\b|\buntil\b|\btill\b)\s*(?P<b>" + _D + ")" +
+     _NOT_OF),
+    ('stretch', 'sentence', r"between\s+(?P<a>" + _D + "|" + _N + r")\s+and\s+(?P<b>" + _D + ")" + _NOT_OF + r"(?!\s+(?:pass(?:es)?|go|elapse|later)\b)"),
+    ('stretch', 'any', r"(?<!\w)(?:from|between)\s+seconds?\s+(?P<a>\d{1,3})\s*(?:-|–|—|\bto\b|\buntil\b|\band\b)\s*(?:second\s+)?(?P<b>\d{1,3})(?![\d.:])"),
+    ('stretch listed', 'sentence', r"(?P<a>\d{1,3})\s?(?:-|–|—|~|\bto\b)\s?(?P<b>\d{1,3}" + _S + r")(?=\s*[:,])"),
+    ('first', 'clause', r"(?:for|in|during|over|throughout)\s+the\s+(?:very\s+)?(?:first|opening)\s+(?P<a>" + _D + r"|half[\s-]minute(?![\w'’]))" + _NOT_OF),
+    ('first here', 'sentence', r"the\s+(?:very\s+)?(?:first|opening)\s+(?P<a>" + _D + r")(?:\s+of\s+" + _VIDEO +
+     r")?(?=\s*:|\s+(?:only\s+)?(?:shows?|should)\b)"),
+    ('last', 'clause', r"(?:for|in|during|over|throughout)\s+the\s+(?:very\s+)?(?:last|final|closing)\s+(?P<a>" + _D + r"|half[\s-]minute(?![\w'’]))" + _NOT_OF +
+     r"(?!\s*,?\s+(?:\w+\s+){1,3}(?:has|have|had)\b|\s*,?\s+\w+['’](?:ve|d)\b)"),
+    ('last here', 'sentence', r"the\s+(?:very\s+)?(?:last|final|closing)\s+(?P<a>" + _D + r")(?:\s+of\s+" + _VIDEO +
+     r")?(?=\s*:|\s+(?:only\s+)?(?:shows?|should)\b)"),
+    ('after', 'sentence', r"after\s+(?:(?:about|around)\s+)?(?!an?\s+min(?:utes?)?\b(?!\s+and\b|,?\s+" + _N + r"))(?P<a>" + _D +
+     r")(?!\s*(?:-|–)|\s+(?:of|or|with|without|in|into|on|at|long|spent|and)\b)"),
+    ('later', 'sentence', r"after\s+another\s+(?P<a>" + _D + r")(?!\s+(?:of|or|with|without|in|on|at|long|spent|and)\b)"),
+    ('later', 'sentence', r"(?:(?:about|around|just|some)\s+)?(?!an?\s)(?P<a>" + _D + r")\s+later\b"),
+    ('listed', 'sentence', r"(?P<a>" + _D + r")(?=\s*[:,])"),
+    ('start', 'sentence', r"(?:right\s+)?(?:at\s+the\s+(?:very\s+)?(?:start|beginning)|in\s+the\s+beginning)(?:\s+of\s+" + _VIDEO +
+     r"|(?!\s+(?:of|line|lines|gate|gates|point|block|blocks|and|or)\b))"),
+    ('start here', 'sentence', _VIDEO + r"\s+(?:opens|starts|begins)\s+(?:with|on|in)\b|(?:we|it)\s+(?:opens?|starts?|begins?)\s+(?:with|on)" + _PICTURE),
+    ('end here', 'sentence', r"(?:(?:only|right|just)\s+)?at\s+the\s+(?:very\s+end(?:\s+of\s+" + _VIDEO + r"|(?!\s+of\b))|end\s+of\s+" + _VIDEO + ")|" +
+     _VIDEO + r"\s+(?:ends|closes|finishes)\s+(?:with|on|in)\b|we\s+end\s+(?:with|on)\b|it\s+(?:ends|closes)\s+(?:with|on)" + _PICTURE),
+    ('finally here', 'sentence', r"(?:finally|lastly)(?=\s*,|\s+(?:(?:he|she|they|we|it|the|an?|both|everyone|everybody|all)\b|<|(?-i:[A-Z])))|(?:at|in)\s+the\s+end\b(?!\s+of\b)|(?:finally|at\s+the\s+end)\s*,?\s+" + _VIDEO + r"\s+ends\b"),
+    ('moment', 'any', r"(?:(?:就?在|大?[约約]|大概|等到|到了?|[当當])\s?){0,2}第\s?(?P<a>" + _ZAT + ")(?:" + _ZWHEN + r"|左右|[开開]始(?=[，,])|之?[后後](?!的))?" + _ZNOT + r"(?!\s?就[能会會可])"),
+    ('moment', 'any', r"[从從]第\s?(?P<a>" + _ZAT + r")(?:\s?(?:[开開]始|起|往[后後]|以[后後]|" + _ZEND + r"))?" + _ZNOT),
+    ('moment', 'clause', r"[从從]\s?(?P<a>" + _ZD + r")\s?(?:[开開]始|起|往[后後]|" + _ZEND + ")"),
+    ('moment', 'clause', r"(?:(?:就?在|大?[约約]|大概|等到|到了?|[当當])\s?){0,2}(?P<a>" + _ZD + r")(?:左右)?" + _ZWHEN),
+    ('moment', 'clause', r"(?:在|到了?|等到)\s?(?P<a>" + _ZD + r")(?:左右)?(?=\s?[，,：:])"),
+    ('stretch', 'any', r"[从從]?第\s?(?P<a>" + _ZAT + r")(?P<verb>[^\s\d,，。！？!?到至第的]{0,4})\s?[到至~～–—-]\s?第?\s?(?P<b>" + _ZAT +
+     r")(?:之?[间間]|期[间間]|[这這]段[时時][间間]|" + _ZWHEN + ")?" + _ZNOT),
+    ('stretch', 'any', r"[从從]?第\s?(?P<a>" + _ZN + r")\s?[到至~～–—-]\s?第?(?P<b>" + _ZAT + r")(?:之?[间間]|期[间間]|" + _ZWHEN + ")?" + _ZNOT),
+    ('stretch', 'clause', r"[从從]\s?(?P<a>" + _ZD + r")\s?[到至]\s?(?P<b>" + _ZD + r")(?:之?[间間]|期[间間]|[这這]段[时時][间間])?" + _ZNOT),
+    ('stretch listed', 'sentence', r"(?P<a>" + _ZN + r")\s?[到至~～–—-]\s?(?P<b>" + _ZS + r")(?=\s?[，,：:])"),
+    ('first', 'clause', r"在?(?:" + _ZVIDEO + r"的?)?(?:[开開][头頭始场場]的?|一[开開]始的?|最[开開]始的?|最初的?)?(?:最?前|[头頭](?!\s?一))\s?(?P<a>" + _ZD +
+     r")(?:[里裡内內]|之[内內])?(?!\s?(?:的|前|[后後]|之|以|多|左右[后後]))"),
+    ('first', 'clause', r"在?(?:" + _ZVIDEO + r"的?)?(?:[开開][头頭始场場]的?|最[开開]始的?|最初的?)\s?(?P<a>" + _ZD + r")(?:[里裡内內]|之[内內])?(?!\s?(?:的|前|[后後]|之|以|多))"),
+    ('last', 'clause', r"(?:在|到了?)?(?:" + _ZVIDEO + r"的?)?最[后後]的?\s?(?P<a>" + _ZD + r")(?:[里裡内內]|之[内內])?(?!\s?(?:的|前|之|以|多|倒|[读讀]|[冲衝]刺|[绝絕]))"),
+    ('after', 'sentence', r"(?:大?[约約])?(?P<a>" + _ZD + r")(?:之|以)?[后後](?!的|面|方)"),
+    ('later', 'sentence', r"(?:又|再)?[过過]了?\s?(?P<a>" + _ZD + r")(?:之?[后後])?(?=[，,])"),
+    ('listed', 'sentence', r"(?P<a>" + _ZAT + r")(?=\s?[，,：:])"),
+    ('start', 'sentence', r"在?(?:" + _ZVIDEO +
+     r"的?)?(?:一[开開]始|最[开開]始|[刚剛][开開]始|[开開]始[时時]|[开開]始的[时時]候|[开開][头頭](?:[处處])?|[开開][场場]|片[头頭])[时時]?(?!\s?(?:的|是|白|曲|[间間]|[一两兩三几幾][个個]?字|[为為]|[几幾]|有|[写寫]|" +
+     _ZD + "))"),
+    ('start here', 'sentence', r"(?:" + _ZVIDEO + r")?的?(?:[开開][头頭]|[开開][场場]|片[头頭])(?=是|[为為])|(?:" + _ZVIDEO +
+     r"|[画畫]面)(?:以|[从從]|由)[^，,。！？!?\d第]{1,30}?(?:[开開]始|[开開][场場]|[开開][头頭])(?=[，,。])"),
+    ('end here', 'sentence', r"在?" + _ZVIDEO + r"的?(?:最[后後]|[结結]尾|末尾)(?!\s?(?:的|一[个個]|" + _ZN + r"))|在?(?:[结結]尾|片尾)[处處]?(?!\s?(?:曲|的|字))|" +
+     _ZVIDEO + r"(?:快要?)?[结結]束[时時前]|" + "(?:" + _ZVIDEO + r"|[画畫]面|故事)以[^，,。！？!?]{1,30}?[结結]束"),
+    ('finally here', 'sentence', r"最[后後](?=\s?[，,]|[两兩二三]个?人|[两兩]個人|\s?[^\s\d零〇一二两兩三四五六七八九十百几幾半的那這这排名次张張悔面方通机機晚时時关關阶階线線])|最[终終](?=[，,])"),
+)]
+# Seconds may be those of a match, a countdown, a recipe or a recording that the story tells of. Such a text is only read when two of
+# its times open a sentence, as a plan of the video does.
+CONTEST = re.compile(r"(?<!strikes a )(?<!lights a )\b(?:match(?:es)?|games?|races?|overtime|half-?time|count(?:s|ing)?[\s-]?down|timers?|stopwatch|buzzer|referee|"
+                     r"boxing|basketball|football|soccer|bombs?|rockets?|lift-?off|fuse|auction|new year|seconds\s+left)\b|"
+                     r"比[赛賽]|球[赛賽场場门門]|[篮籃足排网網]球|拳[击擊]|回合|[赛賽]跑|起跑|决赛|決賽|倒[计計][时時]|倒[数數]|[读讀]秒|[计計][时時]|秒表|裁判|冲刺|衝刺|炸[弹彈]|拆[弹彈]|火箭|[发發]射|点火|點火|烟花|煙花|拍[卖賣]|跨年|"
+                     r"\b(?:clock|records?|personal\s+best|laps?|sprints?|microwave|oven|simmer|recipe|flip|breath|app|alarm|tapes?|recordings?|footage|surveillance|"
+                     r"security|rewinds?|pauses|songs?|chorus|beat\s+drops?|tells?|says?\s+\w)\b|"
+                     r"[录錄][像音影]|[监監]控|[回重]放|播放|剪[辑輯]|磁[带帶]|唱片|[暂暫]停|[显顯]示|歌曲|副歌|[纪紀][录錄]|成[绩績]|微波|烤箱|煮|第.[节節]", re.I)
+# Before a colon, what is no name: what stands after any other one may be spoken (Tom: I'll jump at 20 seconds. 他说：第20秒你就跳。).
+PLAN_LABEL = re.compile(r"(?:视频|視頻|影片|短片|片子|画面|畫面|镜头|鏡頭|分镜|分鏡|内容|內容|剧情|劇情|故事|情节|情節|场景|場景|声音|聲音|音效|音乐|音樂|配乐|配樂|动作|動作|节奏|節奏|时间|時間|安排|顺序|順序|要求|如下|一[镜鏡]到底|[长長][镜鏡][头頭]|"
+                        r"\b(?:video|clip|film|movie|shots?|scenes?|camera|visuals?|actions?|story|plot|timeline|timing|schedule|sounds?|audio|music|order|follows|plan|take))\s*$", re.I)
+COUNTS_UP = re.compile(r"[数數跑撑撐持憋忍说說问問喊答]\s?到?了?$")
+# A time that was not read, and one that only says how long something lasts: she waits for five seconds, 他等了五秒.
+TIME_LEFT = re.compile(_D + '|' + _ZD + '|第\\s?' + _ZAT, re.I)
+LASTS_SO_LONG = re.compile(r"(?:\bfor|[了等])\s*(?:about|around|大?[约約]|整整)?\s*$", re.I)
+THEN = re.compile(r"\b(?:then|next|after(?:wards| that)|later|before)\b|然后|然後|接着|接著|之后|之後|随后|隨後|再", re.I)
+RIGHT_AWAY = re.compile(r"\b(?:right away|straight away|at once|immediately|instantly)\b|[马馬]上|立刻|立即|随即|隨即", re.I)
+# The entry of a shot list that says how long it lasts: Shot 1 (10 s):, Scene 2 - 15 seconds:, 镜头一（10秒）：.
+SHOT_LABEL_AT = re.compile(
+    r"(?:^|(?<=[.!?。！？;；”」]))(?:[ \t]*(?:[-*•#\[【]{1,4}[ \t]*){0,2})(?:(?:shot|scene|clip|part)[ \t]*#?(?P<en>\d{1,2}|" + _N + r")(?!\w)|"
+    r"第[ \t]?(?P<nth>" + _ZN + r")[ \t]?(?:[个個]?[镜鏡][头頭]?|[场場]景?|幕|段)|(?:分?[镜鏡][头頭]?|[场場]景|片段)[ \t]?(?P<zh>" + _ZN + r"))", re.I | re.M)
+SHOT_LENGTH = re.compile(
+    r"[\]】]?(?:[ \t]*[:：][ \t]*(?=\d|[(（\[【]|" + _ZN + "|" + _N +
+    r"))?(?P<title>[^\n:：。.!?！？(（\[【]{0,30})(?:[(（\[【][ \t]*(?:[时時][长長][:：]?|[约約]|about|duration:?)?[ \t]*(?P<a>" + _D + "|" + _ZD +
+    r")[ \t]*[)）\]】]\*{0,2}[ \t]*(?:[:：|]|[-–—]{1,2}(?=[ \t])|(?=\n))?"
+    r"|(?<=[ \t:：,，|–—-])(?P<b>" + _D + "|" + _ZD + r")[ \t]*(?:[)）\]】]|\*\*){0,2}[ \t]*(?:[:：|，,]|[-–—]{1,2}(?=[ \t])))\*{0,2}[ \t]*"
+    r"\n?[ \t]*", re.I)
+
+
+def opens_video(words):
+    """Whether the words only say how the video opens: said again later, it would open again."""
+    return any(pattern.match(words) for kind, _, pattern in SAID_TIMES if kind == 'start here')
+
+
+def said_number(words):
+    """A number of a time in digits or words, or None: 20, twenty-five, 零五, 二十五."""
+    words = words.strip().lower()
+    if words.isascii():
+        found = [int(word) if word.isdigit() else ENGLISH_NUMBERS.get(word) for word in re.split(r'[\s-]+', words)]
+        return None if None in found else sum(found)
+    tens, ten, ones = words.rpartition('十')
+    digits = [CHINESE_NUMBERS.get(each) for each in (tens, ones.lstrip('零〇')) if each]
+    if None in digits or ten and tens in ('零', '〇'):
+        return None
+    return (10 * CHINESE_NUMBERS.get(tens, 1) if ten else 0) + CHINESE_NUMBERS.get(ones.lstrip('零〇'), 0)
+
+
+def said_ms(words):
+    """How long the words of a time say, in ms, or None: 20 seconds, a minute and ten seconds, 1m05s, half a minute, 一分零五秒."""
+    words = words.strip().lower()
+    if re.match(r'half|a\s+half|半分', words):
+        return 30000
+    total, rest = 0, words
+    found = re.match(r'(.*?)[\s-]*(?:minutes?|mins?|m(?![a-z])|分[钟鐘]?)', words)
+    if found:
+        number = 1 if found.group(1) in ('', 'a', 'an') else said_number(found.group(1))
+        if number is None:
+            return None
+        total, rest = 60000 * number, re.sub(r'^[\s,]*(?:and\s+)?', '', words[found.end():])
+        if rest in ('a half', '半'):
+            return total + 30000
+    if rest:
+        number = said_number(re.sub(r'[\s-]*(?:seconds?|secs?|s|秒[钟鐘]?)$', '', rest))
+        return None if number is None or number > 180 else total + 1000 * number
+    return total
+
+
+def stands(text, at):
+    """Where in its sentence the word at `at` stands: 'sentence' (its start), 'clause' or 'any'."""
+    before = text[max(0, at - 16):at]
+    if not before.strip():
+        return 'sentence' if at <= 16 or '\n' in before else 'any'
+    before = re.sub(r'(?:(?<!\w)(?:and|then|but|so)|然[后後]|接[着著])[\s,，]*$', '', before, flags=re.I) if len(before) > 3 else before
+    if not before.strip() or '\n' in before[len(before.rstrip()):]:
+        return 'sentence'
+    last = before.rstrip()[-1]
+    if last == ']' and text[at:at + 1].islower():
+        return 'any'        # Ann says [L1] at 20 seconds
+    return 'sentence' if last in '.!?。！？…]”"」' else 'clause' if last in ',，;；:：、—' else 'any'
+
+
+def unquoted_speech(body, at, read):
+    """Whether the words at `at` stand behind a colon on their line that may open what somebody says; read: the times before it."""
+    line = body.rfind('\n', 0, at) + 1
+    for colon in re.finditer('[:：]', body[line:at]):
+        place = line + colon.start()
+        if not (PLAN_LABEL.search(body, max(line, place - 24), place) or re.match(r'[:：]\s*\[L\d+\]', body[place:place + 12])
+                or any(stop <= place <= stop + 1 for _, stop, *_ in read)):
+            return True
+    return False
+
+
+def said_clock(ms):
+    return '%d:%02d.%03d' % (ms // 60000, ms // 1000 % 60, ms % 1000)
+
+
+def shot_lengths(text, end):
+    """A shot list that says how long each shot lasts, with the times that makes; any other text as it is."""
+    labels = list(SHOT_LABEL_AT.finditer(text))
+    if len(labels) < 2:
+        return text
+    rows = []
+    for number, label in enumerate(labels, 1):
+        found = SHOT_LENGTH.match(text, label.end())
+        length = said_ms(found.group('a') or found.group('b')) if found else None
+        if said_number(label.group('en') or label.group('zh') or label.group('nth')) != number or not length:
+            return text
+        rows.append((label, found, length))
+    total = sum(length for *_, length in rows)
+    if not .9 * end <= total <= 1.1 * end:
+        return text
+    kept, at, begin, scale = [], 0, 0, min(1, end / total)
+    for number, (label, found, length) in enumerate(rows, 1):
+        over = end if number == len(rows) else begin + round(length * scale)
+        title = found.group('title').strip(' \t,，、*|-–—')
+        kept += [text[at:label.start()], '' if label.start() == 0 or text[label.start() - 1] == '\n' else '\n',
+                 'Shot %d (%s-%s): ' % (number, said_clock(begin), said_clock(over)), title + ('，' if wide(title) else ', ') if title else '']
+        at, begin = found.end(), over
+    return ''.join(kept) + text[at:]
+
+
+STRETCH_ENTRY = re.compile(r"(?:^|(?<=[。！!；;.]))[ \t]*第?(\d{1,3})\s?[秒s]?\s?(?:-|–|—|~|～|到|至|to)\s?(\d{1,3})\s?(?:秒[钟鐘]?|s|sec|seconds)\s?[，,：:]\s?", re.I)
+
+
+def one_line_list(text):
+    """第1-15秒，...。第16-30秒，...。 on one line, each stretch on a line of its own as other lists are; any other text as it is."""
+    rows = list(STRETCH_ENTRY.finditer(text))
+    left = TIME_LEFT.sub('', STRETCH_ENTRY.sub('', text)) != STRETCH_ENTRY.sub('', text)
+    if len(rows) < 2 or '\n' in text.strip() or left or any(int(a.group(2)) > int(b.group(1)) or int(a.group(1)) >= int(a.group(2)) for a, b in zip(rows, rows[1:])):
+        return text
+    return STRETCH_ENTRY.sub(lambda row: '\n%s-%s秒：' % row.group(1, 2) if '秒' in row.group(0) else '\n%s-%ss: ' % row.group(1, 2), text).lstrip()
+
+
+def said_times(body, lines, end, last_part, alone=False):
+    """The description with the times said in words written as the clock of the whole video: "Twenty seconds in, he asks" is
+    "[0:20.000] he asks". What names the opening or the ending without a number is placed when the text has another time, when all
+    before the ending is one sentence, or when nobody else sorts it (alone).
+
+    All of its times are read or none: a plan understood by half puts the rest in the wrong place. A description that writes its
+    times as a clock is left alone."""
+    if any(timed_ms(*match.groups()) < end for match in _ANY.finditer(body)):
+        return body
+    hidden = [match.span() for match in QUOTED.finditer(body)]
+    found = []
+    for kind, place, pattern in SAID_TIMES:
+        for match in pattern.finditer(body):
+            found.append((match.start(), -match.end(), kind, place, match))
+    if not found:
+        return body
+    ends = [match.end() for match in re.finditer(r'[。！？!?\n]|\.(?!\w)|\[L\d+\]', body)] + [len(body)]
+    contest, taken, inside, over, quote, dot = bool(CONTEST.search(body)), [], set(), 0, 0, 0
+    for start, _, kind, place, match in sorted(found, key=lambda each: each[:2]):
+        while quote < len(hidden) and hidden[quote][1] <= start:
+            quote += 1
+        while ends[dot] <= start and dot + 1 < len(ends):
+            dot += 1
+        if start < over or quote < len(hidden) and hidden[quote][0] < match.end():
+            continue
+        words, where, numbers = match.group(0), stands(body, start), match.groupdict()
+        if place == 'sentence' and where != 'sentence' or place == 'clause' and where == 'any' or where == 'any' and words[0] in '到等':
+            continue
+        if unquoted_speech(body, start, taken):
+            return body
+        sentence, name, begin, until = slice(ends[dot - 1] if dot else 0, ends[dot]), kind.split()[0], None, None
+        if 'a' in numbers:
+            if contest and (where == 'any' and CONTEST.search(body, sentence.start, sentence.stop) or name not in ('moment', 'stretch') and
+                            not re.search(_VIDEO + '|' + _ZVIDEO, words, re.I)):
+                return body
+            if where == 'any':
+                # Counted by somebody, or from something else (数到第十秒, 门关上后第5秒), or the second one inside a sentence.
+                if sentence.start in inside or COUNTS_UP.search(body[max(0, start - 4):start]) or body[start - 1:start] in tuple('后後') and words[0] == '第':
+                    return body
+                inside.add(sentence.start)
+            begin, until = numbers['a'], numbers.get('b')
+            if until and re.fullmatch(_N + '|' + _ZN, begin, re.I):     # From 10 to 25 seconds: the first has the unit of the second.
+                begin += ' minutes' if re.search('min', until, re.I) and not re.search(r's(?:ec\w*)?$', until, re.I) else ' seconds'
+            begin, until = said_ms(begin), until and said_ms(until)
+            if begin is None or begin >= end or 'b' in numbers and not (until and begin < until <= end):
+                continue
+            if name in ('first', 'last') and begin <= 2000 or re.match('前\\s?[一1]\\s?分', words) or re.search(
+                    r'\b(?:one|a)\s+minute$', words, re.I) and re.search(r'\bthe\s+next\b', body[match.end():sentence.stop], re.I):
+                return body         # 前一秒她还在笑; at the last second he catches her hand; at one minute she laughs, the next she is alone
+        if taken and taken[-1][5] == sentence and re.fullmatch(r'[\s,，、]*(?:and|then|和|与|及|以及|跟|到)?[\s,，、]*', body[over:start], re.I):
+            return body             # 第5秒和第50秒各出现一次: two times of one thing
+        taken.append((start, match.end(), kind, begin, until, sentence))
+        over = match.end()
+    # 0 to 10 seconds: ... 10 to 20 seconds: ... are times when one follows on another; one alone may be a length.
+    begins, overs = ({each[side] for each in taken if each[2] == 'stretch listed'} for side in (3, 4))
+    taken = [each for each in taken if each[2] != 'stretch listed' or each[4] in begins or each[3] in overs]
+    if not taken:
+        return body
+    # Moments in the middle of sentences may be of anything (开机第5秒), in English when there is only one; and "At 20 seconds." alone tells nothing.
+    if all(each[2] == 'moment' and stands(body, each[0]) == 'any' for each in taken) and (len(taken) == 1 or not body[slice(*taken[0][:2])].isascii()) or any(
+            not kind.endswith('here') and body[whole.start - 1:whole.start] != ']' and not re.search(r'\w', body[whole.start:start] + body[stop:whole.stop])
+            for start, stop, kind, _, _, whole in taken):
+        return body
+    if contest and sum(each[3] is not None and stands(body, each[0]) == 'sentence' for each in taken) < 2:
+        return body
+    ahead = [(start, end - begin if kind.startswith('last') else begin) for start, _, kind, begin, *_ in taken
+                      if kind.split()[0] in ('moment', 'stretch', 'first', 'last')]
+    ahead.sort()
+    # The time told before each one, and whether that was counted from the start (After 10 seconds ... After 20 seconds ...).
+    placed, before, counted, coming = [], None, False, 0
+    for number, (start, stop, kind, begin, until, sentence) in enumerate(taken):
+        while coming < len(ahead) and ahead[coming][0] <= start:
+            coming += 1
+        name, english = kind.split()[0], body[start:stop].isascii()
+        if name in ('start', 'end', 'finally'):
+            placed.append((start, stop, kind, None, None, sentence))
+            before = 0 if name == 'start' and before is None else before
+            continue
+        if name == 'last':
+            begin = end - begin
+        elif name == 'first':
+            begin, until = 0, begin
+        elif name in ('after', 'later', 'listed'):
+            if before is None and (name != 'after' or not english and begin < 30000 and not any(
+                    other[2] == 'after' and other[3] > begin for other in taken[number + 1:number + 2])):
+                continue        # nothing to count from
+            if name == 'listed' and body[stop:stop + 2].lstrip()[:1] in tuple(',，') and coming == len(ahead):
+                continue        # 60 seconds, one take
+            limit = next((time for _, time in ahead[coming:coming + 1] if time > (before or 0)), end)
+            both = (begin, (before or 0) + begin)
+            both = both[1:] if name == 'later' else both[:1] if name == 'listed' else both if english or counted or not before else both[::-1]
+            begin = next((time for time in both if (before or 0) < time < limit), None)
+            if begin is None or name == 'listed' and not before:
+                continue
+        placed.append((start, stop, kind, begin, until, sentence))
+        before, counted = begin if until is None else until, name == 'after'
+    timed = [(start, begin if until is None else until) for start, _, _, begin, until, _ in placed if begin is not None]
+    read = [(start, stop) for start, stop, *_ in placed]
+    values = {time for *_, begin, until, _ in placed for time in (begin, until) if time is not None}
+    for match in TIME_LEFT.finditer(body):
+        if any(start < match.end() and match.start() < stop for start, stop in read + hidden):
+            continue
+        length = said_ms(match.group(0).lstrip('第 '))
+        if length is not None and length < end and (length in values or not LASTS_SO_LONG.search(body, max(0, match.start() - 12), match.start())):
+            return body
+    if not timed:
+        ending = [each for each in placed if each[2].split()[0] in ('end', 'finally') and each[0]]
+        if not ending or not alone and (THEN.search(body, 0, ending[-1][0]) or len(sentences(body[:ending[-1][0]], lines)) != 1):
+            return body
+        placed = ending[-1:]
+    kept, at, latest, last_written = [], 0, max((time for _, time in timed), default=0), max((start for start, _ in timed), default=0)
+    dated = {bisect_right(ends, start) for start, _ in timed}
+    others = sorted({start for start, *_ in placed}) + [len(body)]
+    final = max((start for start, _, kind, *_ in placed if kind.startswith('finally')), default=0)
+    for start, stop, kind, begin, until, sentence in placed:
+        name, _, here = kind.partition(' ')
+        if begin is None:
+            if bisect_right(ends, start) in dated:
+                continue
+            if name == 'start':
+                begin = 0
+            elif name == 'finally' and (start < final or last_written > start or latest >= last_part):
+                continue
+            else:
+                # Room for what is told and said there, inside the last part.
+                told = sentences(body[start:others[bisect_right(others, start)]], lines)
+                if name == 'finally' and len(told) > 3:
+                    continue        # the story goes on
+                need = sum(1000 * spoken_seconds(lines[int(n) - 1]) for piece in told for n in re.findall(r'\[L(\d+)\]', piece))
+                begin = max(last_part, min(latest, end - 1000), round(end - max(5000, 2500 * len(told) + need)))
+        time = '[%s%s]' % (said_clock(begin), '-' + said_clock(until) if until is not None else '')
+        if until is None and body[start:stop].isascii() and stands(body, start) == 'any':
+            time = 'at ' + said_clock(begin)        # says "Here?" at 0:20 and ...: a bracket would open the next sentence
+        words = body[start:stop] if here == 'here' else ''
+        verb = re.search(r'[从從]?第\s?%s([^\s\d,，。！？!?到至第的]{1,4})[到至]' % _ZAT, body[start:stop]) if name == 'stretch' else None
+        words = verb.group(1) if verb else '开始' if name == 'moment' and re.search('[开開]始$', body[start:stop]) and stands(body, start) == 'any' else words
+        lead = body[at:start]
+        # 深夜的小面馆，第10秒…: what stands before the first time of a sentence is not told at that time.
+        front = body[sentence.start:start]
+        if at <= sentence.start and re.search('[，,]\\s*$', front) and wide(front) and action(plain(front)) and not re.search(
+                r'(?:[时時后後前]|[时時]候)[，,]\s*$|^\s*(?:[当當]|如果|等)', front) and not _ANY.search(front):
+            lead = re.sub(r'[，,]\s*$', '。', lead)
+        kept += [lead, time, ' ' if words and not wide(words) else '', words]
+        at = stop
+    return ''.join(kept) + body[at:]
+
+
+def misread(parts, lines):
+    """Whether times said in words leave the first part with nothing, or any part while another has a whole story in it: they were
+    not the times of the video."""
+    told = [' '.join(words for *_, words in part) for part in parts]
+    return not told[0] or not all(told) and any(len(sentences(words, lines)) > 2 or len([each for each in clauses(words) if action(each)]) > 4 for words in told if words)
+
+
+def timed_split(value, carry_on=None, alone=False, said_too=True):
+    """Part texts by the times written in the description, or None when it has none (the prompt model, or order_split, then
+    sorts it).
+
+    Each time goes to the part whose seconds hold it and counts from that part's own start there. A part that carries on
+    is generated with the end of the part before it in front, so its new seconds start after that (chain_plan.OVERLAP). What
+    is written after one time and before the next is told in between: when that is several parts, its sentences are shared
+    out over them. A time inside a sentence counts too when it says plainly when (told_times); what goes on into later parts
+    is told in each. An enhanced prompt (integrated_multimodal_description) brings shot times of its own: they count when they
+    reach past the first part. Where its story leaves parts empty, the model is asked how it goes on (None), and `carry_on`
+    is what it said: {part: words}, {} for nothing. A spoken line is said whole in one part: one that
+    would still be spoken when its part ends opens the next part instead. Each part says again how the shot it is in opens.
+    Times out of order are put in order; what is written for a time past the end closes the last part. Times said in words
+    count as well (said_times; `alone`: nobody else sorts the text; not when that goes wrong, `said_too`), and so do the lengths of a shot list (shot_lengths).
+    No text is lost.
+    """
+    from ..chain_plan import FPS, OVERLAP
+    text, seconds = value['text'].strip(), value['seconds']
+    defined, text = defined_apart(text)
+    heading = 'integrated_multimodal_description:'
+    enhanced = text.startswith(heading)
+    text = text[len(heading):].strip() if enhanced else text
+    if OTHER_SECTIONS.search(text):
+        return None
+    starts = [round(1000 * sum(seconds[:index])) for index in range(len(seconds) + 1)]
+    end = starts[-1]
+    sections = re.search(r'(?m)^(?:overall_soundscape|non_diegetic_music):', text)
+    sound = '\n\n' + text[sections.start():].strip() if sections else ''
+    text = text[:sections.start()] if sections else text
+    clocked = enhanced or any(timed_ms(*match.groups()) < end for match in _ANY.finditer(text))
+    text = text if clocked else one_line_list(text)
+    counted = text if clocked else shot_lengths(text, end)
+    by_length = counted is not text
+    ahead = before_the_list(hide_other_times(counted, end), by_length)
+    text, lines_typed = timed_notation(hide_other_times(counted, end), by_length)
+    text = readable_lines(text)
+    said = []
+    body, _, lines = part_source(text, said)
+    body = hide_other_times(body, end)
+    # The times said inside a shot list or an enhanced prompt may be those of the shot.
+    written = body
+    if said_too and not enhanced and not lines_typed and '[Shot ' not in body:
+        body = said_times(body, lines, end, starts[-2], alone)
+    # (time or None, whether it cuts, words), in the order written; the words before the first time open the video.
+    marks = list(WRITTEN_AT.finditer(body))
+    events = [(None, False, body[:marks[0].start()] if marks else body)]
+    for mark, following in zip(marks, [*(each.start() for each in marks[1:]), len(body)]):
+        cut, minutes, second, fraction = mark.groups()
+        at = (int(minutes) * 60 + int(second)) * 1000 + int((fraction or '').ljust(3, '0'))
+        events.append((at, bool(cut) and cut != '[Shot 1]', body[mark.end():following]))
+    told = [each for event in events for each in told_times(*event, lines, end)]
+    opens = lines_typed and ahead and told[0][3] is None and re.match(r'\s*(?:\[Shot 1\]\s*)?(%s)\s*(?=\S)' % r'\s*'.join(map(re.escape, ''.join(ahead.split()))), told[0][2])
+    if opens:
+        told[:1] = [(None, False, opens.group(1), None), (0, False, told[0][2][opens.end():], None)]
+    if not any(at is not None and (starts[1] if enhanced else 0) < at < end or over is not None and at < end for at, _, _, over in told) \
+            and not (lines_typed and marks):
+        return None
+    def begins(at, over):
+        """What starts in the last half second of a part (at 15 s, in a part of 15.083 s) starts with the next one: nothing of it would be seen before."""
+        return next((start for start in starts[1:-1] if at and 0 < start - at <= 500 and (over is None or over - start > 500)), at)
+    events = [(begins(at, over), cut, words, over) for at, cut, words, over in told]
+    # What lasts into later parts and has no spoken line is told in each: such a part would show something else.
+    events += [(start, False, words, over) for at, _, words, over in events if over is not None and not re.search(r'\[L\d+\]', words) and not (by_length and spoken_quotes(words))
+               for start in starts[1:-1] if at < start and over - start >= 1000 * ROOM_SECONDS]
+    late = [words for at, _, words, _ in events if at is not None and at >= end]
+    events = sorted((event for event in events if event[0] is None or event[0] < end), key=lambda event: event[0] or 0)
+    def part_of(at):
+        return next(index for index in range(len(seconds)) if at < starts[index + 1])
+    parts, spoken_until, shots = [[] for _ in seconds], 0, []
+    coming = [end]      # the next written time after each event, from the last one back
+    for at, *_ in reversed(events[1:]):
+        coming.append(at or coming[-1])
+    for (at, cut, words, over), later in zip(events, reversed(coming)):
+        begin = at or 0
+        until = max(begin + 1, min(later, over or end))
+        first, last = part_of(begin), part_of(until - 1)
+        # A line is cut only when no part has room for it, and what is left of it follows at once.
+        whole = sentences(words, lines)
+        cuts = [shorter_lines(piece, lines, said, min(seconds) if number else max(min(seconds), (starts[first + 1] - begin) / 1000))
+                for number, piece in enumerate(whole)]
+        pieces, follows = [piece for each in cuts for piece in each], [number > 0 for each in cuts for number in range(len(each))]
+        # The last of its parts gets something of its own soon: little is told there, unless most of its time is there. What
+        # opens a shot (a harbour at dawn) does not fill a part by itself.
+        if last > first and until < end and until - starts[last] <= starts[last] - begin and (
+                until - starts[last] <= 400 * seconds[last] or len(pieces) - 1 <= last - first):
+            last -= 1
+        spans = [(min(until, starts[part + 1]) - max(begin, starts[part])) / 1000 for part in range(first, last + 1)]
+        owner = allot([weight(piece, lines) for piece in pieces], spans)
+        if enhanced and len(pieces) < len(spans):
+            # Told when their time comes, one after another, not spread with gaps between: the model goes on from the last.
+            owner = [max(0, number - 1) if cut else number for number in range(len(pieces))]
+        for number in range(1, len(pieces)):
+            # An answer given right away does not wait for the next part.
+            if '[L' in pieces[number] and '[L' in pieces[number - 1] and RIGHT_AWAY.search(pieces[number]):
+                owner[number] = owner[number - 1]
+        # Where each piece really goes: a line that its part has no time left for opens the next one, with what follows it.
+        places, now, here, moved = [], begin, first, None
+        for piece, part, goes_on in zip(pieces, owner, follows):
+            here = here if goes_on else max(here, first + part)
+            now = max(now, starts[here])
+            speech = [lines[int(n) - 1] for n in re.findall(r'\[L(\d+)\]', piece) if said[int(n) - 1]]
+            if speech:
+                now, need = max(now, spoken_until), 1000 * sum(map(spoken_seconds, speech))
+                while now + need > starts[here + 1] and here + 1 < len(seconds):
+                    here += 1
+                    now = max(now, starts[here])
+                if not places and here > first:
+                    moved = round(now)  # when it can begin: a line said before it may go on into this part
+                now = spoken_until = now + need
+            else:
+                now += min(1000, 1000 * spans[part] / owner.count(part))
+            places.append(here)
+        if cut or at is None or by_length and not at:
+            shots.append((moved or at or 0, words, over))
+        at = at if moved is None else moved
+        for part in dict.fromkeys(places):
+            told = ' '.join(piece for piece, where in zip(pieces, places) if where == part)
+            opens_it = part == places[0]
+            parts[part].append((at if opens_it else None, cut and opens_it, told))
+    parts[-1] += [(None, False, words) for words in late]
+    if body is not written and misread(parts, lines):
+        return timed_split(value, carry_on, alone, False)
+    after = max(index for index, part in enumerate(parts) if part)
+    if enhanced and carry_on is None and after < len(parts) - 1:
+        return None
+    for index, words in (carry_on or {}).items():
+        if index > after:
+            parts[index].append((None, False, words))
+    # What stands before a list that starts at 0:00 (人物：小美，短发。Watercolour animation.) is no scene: it is for the whole video.
+    front = ''
+    if lines_typed and len(events) > 1 and not events[0][0] and not events[0][1] and events[0][3] is None and events[1][0] == 0:
+        front = for_all_parts(events[0][2])
+        shots = [shot for shot in shots if shot[1] != events[0][2]] or [(0, *events[1][2:])]
+    openings = [(at, '' if body is not written and opens_video(words) or SPEECH_LINE.match(words) else opening_words(words), over)
+                for at, words, over in shots or [(0, *event[2:]) for event in events[:1] if not event[0] and body is written]]
+    scenes = []
+    if lines_typed and not by_length:
+        # 15-30s: it rains, the boat lands. Another scene than the first, and the one a part that begins at 28 s goes on with.
+        scenes = [(at, opening_words(words), over) for at, cut, words, over in events
+                  if at and not cut and (NEW_SCENE.search(words) or over and PLACES.search(words))]
+        openings = sorted(openings + scenes, key=lambda each: each[0] or 0)
+    texts = []
+    for index, part in enumerate(parts):
+        # The shot that is on when the part begins; one that opens with speech alone leaves the shot before it to be named.
+        opening, over = next(((words, over) for at, words, over in reversed(openings) if words and (at < starts[index] or not at) and not (
+            # It rains. She runs home: the scene before that one says who she is.
+            (at, words, over) in scenes and (not (part or over) or part and not front and leans_on(part[0][2], openings[0][1]) and not in_common(part[0][2], words)))), ('', None))
+        if over and over <= starts[index] and (by_length and not (part and pronoun_subject(part[0][2])) or
+                                               lines_typed and not (part and leans_on(part[0][2], opening) and not (front and in_common(front, opening)))):
+            opening = ''        # that shot is over, and who is in this one is said there
+        opening = opening[:1].upper() + opening[1:]
+        carries_on = bool(index or value.get('continued'))
+        shot, told, before = 1, [], 0
+        for at, cut, words in part:
+            moment = 0 if at is None else at - starts[index] + (round(1000 * OVERLAP / FPS) if carries_on else 0)
+            # Said while another line is still spoken: it follows, and its own time would lead back.
+            if moment > before or moment and cut:
+                before = moment = max(moment, before)
+                shot += cut
+                words = '%sAt %s, %s' % ('[Shot %d] ' % shot if cut else '', timed_prompt.clock(moment), words)
+            told.append(words)
+        words = re.sub(r'\[L(\d+)\]', lambda m: dialogue_line(lines[int(m.group(1)) - 1]) if said[int(m.group(1)) - 1]
+                       else lines[int(m.group(1)) - 1], ' '.join(told)) or quiet(body)
+        if index and '<Subject ' not in opening + words:
+            # Who the pictures show is still there, only the words left are not about them.
+            begun = max((at for at, *_ in shots if at < starts[index]), default=0)
+            there = [label for label in named_labels(' '.join(words for at, _, words, _ in events if begun <= (at or 0) < starts[index]))
+                     if label.startswith('<Subject')]
+            if there:
+                named = '画面里有%s。' % '和'.join(there) if wide(body) else '%s %s in the scene.' % (' and '.join(there), 'is' if len(there) == 1 else 'are')
+                opening = ' '.join(filter(None, (opening, named)))
+        if opening and plain(opening) in plain(words):
+            opening = ''        # told again there as it goes on
+        if index and front:
+            opening = ' '.join(filter(None, (front, opening)))
+        words = '[Shot 1] ' + ' '.join(([CONTINUE] if carries_on else []) + ([opening] if index and opening else []) + [words])
+        texts.append((defined + (heading + ' ' if enhanced else '') + words).replace(HIDDEN, ':') +
+                     sound_of(sound, starts[index], starts[index + 1], round(1000 * OVERLAP / FPS) if carries_on else 0, end))
+    return texts
+
+
+def sound_of(sound, start=None, stop=None, before=0, end=10 ** 9):
+    """The sound sections of one part: a sound with a time of the whole video is heard in the part that holds it, on that
+    part's clock. Without a part, only the times go."""
+    def section(line):
+        name, colon, words = line.partition(':')
+        kept = []
+        for sentence in sentences(hide_other_times(words, end)):
+            for time, _, told, over in told_times(None, False, WRITTEN_AT.sub(lambda m: 'At %s:%s, ' % m.group(2, 3), sentence), [], end):
+                if time is None or start is None:
+                    kept.append(told)
+                elif time < stop and (over > start if over is not None else time >= start):
+                    moment = max(time - start, 0) + (before if time >= start or before else 0)
+                    kept.append('At %s, %s' % (timed_prompt.clock(moment), told) if moment else told)
+        return '%s: %s' % (name, ' '.join(kept).replace(HIDDEN, ':') or 'Quiet ambient sound of the scene.') if colon else line
+    return '\n'.join(section(line) if re.search(r'\d:\d', line) else line for line in sound.split('\n'))
+
+
+def named_labels(text):
+    """The labels that say who or what is meant, in the order written: <Subject 1>, <Picture 2>."""
+    return list(dict.fromkeys(re.findall(r'<(?:Subject|Picture|Video|Audio) \d+>', text)))
+
+
+# Someone is said to speak and the words are not there: "The woman (S2) continues saying."
+SPEAKS_ALONE = re.compile(r"(?:\b(?:says?|saying|asks?|asking|repl(?:ies|y|ying)|answers?|speaks?|speaking|adds?|continues? (?:speaking|talking)"
+                          r"|goes on (?:speaking|talking))|(?:说|说道|(?<![疑访学])问|回答|答道|继续说|说着))\s*[:：,，]?\s*[.。…]*$", re.I)
+
+
+def without_lone_speech(event, body, lines):
+    """One part's words without the speech whose line is said elsewhere: whoever is only said to speak makes words up. What
+    the description says itself stays (nobody answers.), and so does what is done in the same sentence."""
+    if not lines or not SPEAKS_ALONE.search(event) and not any(SPEAKS_ALONE.search(piece) for piece in sentences(event, lines)):
+        return event
+    kept, body = [], plain(re.sub(r'\s*\[L\d+\]', '', body))
+    for piece in sentences(event, lines):
+        if '[L' not in piece and '[P' not in piece and SPEAKS_ALONE.search(piece) and plain(piece) not in body:
+            piece = re.sub(r'(?:\s*[,，]\s*|\s+and\s+)[^,，]*$', '。' if wide(piece) else '.', piece) if re.search(
+                r'[,，]|\sand\s', piece) else ''
+            piece = '' if SPEAKS_ALONE.search(piece) else piece
+        kept.append(piece)
+    return (' ' if not wide(event) else '').join(filter(None, kept))
 
 
 def split_instruction(value):
@@ -1322,7 +2249,8 @@ def split_instruction(value):
         start += length
     opening = 'continues an earlier video' if value.get('continued') else 'is the opening'
     # Without spoken lines the markers go unmentioned: told about them, the model adds one with a note on it.
-    spoken = bool(part_source(value['text'])[2])
+    source = defined_apart(value['text'])[1]
+    spoken, labels = bool(part_source(source)[2]), named_labels(source)
     markers = """; the
 [L] markers and how someone speaks belong in the parts""" if spoken else ''
     lines = """
@@ -1349,6 +2277,7 @@ filmed in a wide shot, gulls crying. {example}
 Shared: A girl in a yellow raincoat on a wooden pier at dawn, filmed in a wide shot, gulls crying.
 Part 1: {first} starts running along the pier.
 Part 2: She reaches the end of the pier and jumps into the sea.
+{f"Write {', '.join(labels)} exactly like that wherever you mean them, in Shared too.{chr(10)}" if labels else ''}\
 Write in the language of the description. Answer with exactly these lines and nothing else:
 Shared: ...
 {chr(10).join(f'Part {i}: ...' for i in range(1, count + 1))}"""
@@ -1371,7 +2300,8 @@ def ended_lines(body, lines):
 
 
 def split_user_text(value):
-    body, _, lines = part_source(value['text'])
+    body, _, lines = part_source(defined_apart(value['text'])[1])
+    body = timeless(body, lines, 1000 * sum(value['seconds']))
     text = f'Description of the whole {sum(value["seconds"]):.0f}-second video:\n{ended_lines(body, lines)}'
     if lines:
         text += '\n\nSpeaking time: ' + ', '.join('[L%d] %.0f s' % (i, max(1, speech_seconds(line)))
@@ -1606,6 +2536,29 @@ def put_back_lines(events, body, lines, *, strict=False):
     return [('' if wide(' '.join(pieces)) else ' ').join(pieces) for pieces in events]
 
 
+SAYS = re.compile(r'\b(?:sa(?:ys?|ying)|speak(?:s|ing)?|talk(?:s|ing)?|tell(?:s|ing)?|ask(?:s|ing)?|answer(?:s|ing)?|repl(?:y|ies|ying)|shout(?:s|ing)?|'
+                  r'whisper(?:s|ing)?|sing(?:s|ing)?|chat(?:s|ting)?|conversation|voices?)\b', re.I)
+
+
+SCREEN = re.compile(r'\b(?:text|title|caption|subtitles?|credits|words?|screen|logo)\b|字幕|文字|标题|標題|屏幕', re.I)
+
+
+ABOUT_PARTS = re.compile(r'\s*[(（](?:no (?:new|change|further)|nothing new|unchanged|same as|continue[sd]? from|无变化|没有变化|同上|延续第)[^()（）]*[)）]', re.I)
+
+
+def novel(events, shared, body, lines):
+    """{part: words} of what the model made up to carry the story on: no sentence of the description, and nobody speaks."""
+    told, found = [sentence_words(sentence) for sentence in sentences(body, lines)], {}
+    for index, event in enumerate(events):
+        pieces = [piece for piece in sentences(event) if len(sentence_words(piece)) >= 2 and wide(piece) == wide(body)
+                  and not re.search(r'[\d<>\[\]"“”「」]', piece) and not SAYS.search(piece) and not SCREEN.search(piece)
+                  and not any(verb in piece for verb in CJK_SPEECH + CJK_STRONG) and plain(piece) not in plain(shared)]
+        pieces = [piece for piece, known in zip(pieces, sources(pieces, told)) if known is None]
+        if pieces:
+            found[index] = ' '.join(pieces)[:400]
+    return found
+
+
 def validate_split(text, value, *, strict=False, notes=None):
     """Part texts built from the model's sorting; every spoken line kept once, in order.
 
@@ -1617,8 +2570,23 @@ def validate_split(text, value, *, strict=False, notes=None):
     otherwise a misplaced line is placed by speaking time and an empty later part carries on quietly.
     A story told in fewer parts than the video has is spread over the video (notes['spread'] says so).
     """
-    body, sound, lines = part_source(value['text'])
+    defined, source = defined_apart(value['text'])
+    body, sound, lines = part_source(source)
     shared, events = split_answer(text, len(value['seconds']))
+    # The model's note on its own sorting, "(no change; continues from Part 2)", is no story.
+    events = [ABOUT_PARTS.sub(lambda note: note[0] if plain(note[0]) in plain(source) else '', event).strip() for event in events]
+    timed = timed_split(value, novel(events, shared, timeless(body, lines, 1000 * sum(value['seconds'])), lines))
+    if timed is not None:
+        if wide(body) != wide(shared + ' '.join(events)):
+            timed = timed_split(value, {})
+        if notes is not None:
+            notes['spread'] = False
+        return timed
+    body, sound = timeless(body, lines, 1000 * sum(value['seconds'])), sound_of(sound)
+    labels = named_labels(sentences(body, lines)[0])
+    if any(label not in shared and not all(label in event for event in events) for label in labels) or any(
+            label not in shared + ' '.join(events) for label in named_labels(body)):
+        raise InvalidOutput('split_labels_lost')        # nobody would be who the pictures show
     written = shared  # Before story is taken out of it: what the model held in Shared it did not leave out.
     def known(event):
         # A marker for a line the description does not have is the model writing about markers, not story: strict
@@ -1796,6 +2764,7 @@ def validate_split(text, value, *, strict=False, notes=None):
         events = [' '.join(re.sub(r'\s*\[[LP]\d+\]\s*[:：,，]?', ' ', event).split()).rstrip(':：,，') for event in events]
         for number, part in enumerate(place_lines(body, lines, value['seconds']), 1):
             events[part] = (events[part] + ' [P%d]' % number).strip()
+    events = [without_lone_speech(event, body, lines) for event in events]
     def restore(words):
         # [L] stands where the model put a line in its own words; [P] where code placed it. A full stop the model
         # copied after the marker of a line that ends with its own goes (the model was shown one, see ended_lines).
@@ -1810,7 +2779,7 @@ def validate_split(text, value, *, strict=False, notes=None):
                           (restore(event) + ' ' + quiet(body)).strip()])
         if sound:
             words = 'integrated_multimodal_description: [Shot 1] ' + words + '\n\n' + sound
-        parts.append(words)
+        parts.append(defined + words)
     if notes is not None:
         notes['spread'] = spread
     return parts
@@ -1827,6 +2796,9 @@ CJK_MANNER = re.compile('(?:(?:大声|小声|轻声|高声|低声|开心|高兴|
 # Quoted words that are writing or a name: after a word for either (a sign reads "OPEN", 名叫“年糕”) or before a thing
 # that carries writing (an "EXIT" sign, “老街馄饨”的招牌).
 WRITTEN_RIGHT_BEFORE = re.compile(r'\b(?:words?|letters|logos?)$', re.I)  # "the word", not "reads a letter aloud".
+# What someone writes, and a quote that is called characters right after it: 写一个很大的“福”字, paints "LUCK" on the wall.
+IS_WRITTEN = re.compile(r'(?:[写寫刻绣繡][^，,。]{0,8}?[的下上出个個着著了成]|\b(?:writes?|paints?|carves?|spells?|embroiders?|writing|painting|carving|spelling))$', re.I)
+WRITTEN_SIGNS = re.compile('[一二两兩三四五六七八九十几幾]?[个個]?[大小]?字(?!幕)')
 CARRIES_WRITING = re.compile(r'(?:signs?|banners?|posters?|logos?|labels?|buttons?|stickers?)\b|的?(?:招牌|牌子|字样|横幅|'
                              r'海报|标志|标签|按钮)', re.I)
 
@@ -1846,7 +2818,7 @@ def speech_start(text, limit):
         lead = before.rstrip(' :：,，')
         after = text[quote.end():quote.end() + 24].lstrip()
         if (SIGN_SAYS.search(lead) or any(len(lead) - m.end() <= 6 for m in WRITING.finditer(lead))
-                or WRITTEN_RIGHT_BEFORE.search(lead) or CARRIES_WRITING.match(after)):
+                or WRITTEN_RIGHT_BEFORE.search(lead) or CARRIES_WRITING.match(after) or IS_WRITTEN.search(lead) or WRITTEN_SIGNS.match(after)):
             continue
         named = after.startswith('的') or before.endswith((',', '，')) and after.startswith((',', '，'))
         if named and words and words[-1] not in SENTENCE_END + '…,，、—':
@@ -1896,6 +2868,55 @@ def pronoun_subject(opening):
         if not LEAD_IN.match(clause):
             break
     return False
+
+
+# A new time of day, weather or place: what is written there is another scene than the one the video opened with.
+NEW_SCENE = re.compile(
+    r"\b(?:dawn|sunrise|morning|noon|midday|afternoon|sunset|dusk|twilight|evening|night(?:fall)?|midnight|rain(?:s|ing|y)?|snow(?:s|ing|y)?|storm(?:s|y)?|"
+    r"fog(?:gy)?|indoors|outdoors|(?:years?|months?|weeks?|days?|hours?)\s+later|(?:next|following)\s+(?:day|morning|night|scene)|elsewhere|meanwhile)\b|"
+    r"[清凌]晨|黎明|早[晨上]|[上中下]午|正午|傍晚|黄昏|黃昏|日[出落]|夕阳|夕陽|夜[里裡晚间間色深]|深夜|午夜|晚上|入夜|天[亮黑]|[下大小暴]雨|雨[天夜中后後]|[下大]雪|雪[天地]|"
+    r"起[风風雾霧]|[雾霧]中|第二天|次日|[翌隔]天|多年[后後]|[年月周天][后後以]|[室屋][内內外里裡]|另一[边邊处處]|与此同时|與此同時", re.I)
+# A time line that is only what somebody says, as timed_prompt writes it: nothing is seen there to be told again.
+SPEECH_LINE = re.compile(r'[^\n.。!！?？]{1,16}\(S\d+\) begins saying:')
+SAME_ONE = re.compile(r"(?:(?:and|but|then|now|next|later|suddenly|slowly|finally)\b[\s,]*)*(?:the|this|that|these|those|both|his|her|their|its)\s", re.I)
+
+
+def in_common(one, other):
+    """Whether two descriptions name something alike: two characters in a row (小美), or a word of four letters and more (Anna)."""
+    def names(text):
+        return {run[at:at + 2] for run in re.findall('[\u3400-\u4dbf\u4e00-\u9fff]+', text) for at in range(len(run) - 1)} | \
+            {word for word in re.findall(r'[^\W\d_\u3400-\u9fff]{4,}', text.lower()) if word not in ('with', 'that', 'this', 'from', 'they', 'then', 'into', 'over')}
+    return bool(names(one) & names(other))
+
+
+# What tells how the list is written or how long the video is, not what is seen: it is said to nobody but the writer.
+ABOUT_THE_LIST = re.compile(r"\||^\W*《[^》]*》\W*$|\b(?:shot\s*list|story\s*board|script|running\s+time|(?:total|full)\s+(?:length|duration|time)|as\s+follows|\d+\s*(?:s|sec|seconds?|min|minutes?))\b|"
+                            r"总长|總長|时长|時長|全长|全長|按.{0,6}[顺順]序|如下|以下|分[镜鏡][头頭]?[表脚腳]|每[个個][镜鏡][头頭]|[\d一二两兩三四五六七八九十]+\s*(?:秒|分[钟鐘])", re.I)
+
+
+def for_all_parts(words, most=160):
+    """What is written for the whole video, to be said in each part: who is in it and how it looks, sentence by sentence up to
+    `most` characters of Chinese or twice as many letters, without what is spoken."""
+    kept, room = [], most if wide(words) else 2 * most
+    for number, sentence in enumerate(sentences(' '.join(words.split()))):
+        if ABOUT_THE_LIST.search(sentence):
+            continue
+        said = opening_words(sentence) if not number or QUOTED.search(sentence) or '[L' in sentence else sentence
+        if said and (not kept or sum(map(len, kept)) + len(said) <= room):
+            kept.append(said)
+    return ' '.join(kept)
+
+
+def leans_on(words, opening):
+    """Whether what is told now needs `opening` to say who it is about: a pronoun, "the girl", or somebody named there (女孩), and no
+    new time or place of its own."""
+    if pronoun_subject(words):
+        return True
+    if NEW_SCENE.search(words):
+        return False
+    if wide(words):
+        return in_common(words, opening)
+    return any(SAME_ONE.match(clause) for clause in clauses(words)[:2])
 
 
 def opening_words(body):
@@ -1968,11 +2989,15 @@ def order_split(value):
     The opening sentence (who and where, without speech) is said again in every part: a part that names no subject
     draws whatever the last frames suggest. Everything else is said once, so no part plays the story again; a spoken
     line ends its sentence unless the sentence goes on after it. A part between sentences carries on from the previous
-    one without speech. Shot labels and their times describe the whole video and are left out.
+    one without speech. A description with times is split by them (timed_split); shot labels without one are left out.
     """
+    timed = timed_split(value, {}, alone=True)
+    if timed is not None:
+        return timed
     said = []
-    body, sound, lines = part_source(value['text'], said)
-    body = re.sub(r'\[Shot \d+\]\s*|\bAt \d{2}:\d{2}(?:\.\d+)?\s*[:,]?\s*', '', body)
+    defined, source = defined_apart(value['text'])
+    body, sound, lines = part_source(source, said)
+    body, sound = re.sub(r'\[Shot \d+\]\s*', '', timeless(body, lines, 1000 * sum(value['seconds']))), sound_of(sound)
     pieces = sentences(body, lines)
     count = len(value['seconds'])
     if not pieces:
@@ -1991,7 +3016,7 @@ def order_split(value):
                          ([opening] if index and opening else []) + [words])
         if sound:
             words = 'integrated_multimodal_description: [Shot 1] ' + words + '\n\n' + sound
-        parts.append(words)
+        parts.append(defined + words)
     return parts
 
 
@@ -2059,6 +3084,7 @@ SPLIT_REASONS = {
                            'follows. Tell the whole description: when it has more events than the video has parts, put '
                            'several events in each part, in order, about as many in each part.'),
     'split_empty_part': 'In your answer a part had nothing of its own.',
+    'split_labels_lost': 'Your answer left out who or what is meant: copy every <...> label, and into Shared too.',
     'split_sections': 'Your answer did not have the Shared line and one line for each part.',
     'split_action_placed_twice': 'In your answer an action stood in Shared as well as in a part.',
     'split_event_repeats_shared': 'In your answer an action stood in Shared as well as in a part.',
@@ -2074,7 +3100,7 @@ SPLIT_RETRY = ('Answer again with exactly one "Shared:" line and the "Part N:" l
 def split_retry(value, reason=None, dropped=None):
     """SPLIT_RETRY, without the markers for a description without spoken lines (see split_instruction), after what
     was wrong with the first answer (reason, the check it failed; dropped, the sentences it left out at the end)."""
-    if part_source(value['text'])[2]:
+    if part_source(defined_apart(value['text'])[1])[2]:
         again = SPLIT_RETRY
     else:
         again = ('Answer again with exactly one "Shared:" line and the "Part N:" lines. Shared holds no action, and '

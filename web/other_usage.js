@@ -1,11 +1,11 @@
 // All occupancy sentences shown by the page live here; numbers join GB with a no-break space.
 export const OTHER_USAGE_COPY = Object.freeze({
-    gpu: ['Other programs are using {vram_gib}\u00a0GB of GPU memory, so this generation will be slower. Closing them speeds up generation.',
-        '其他程序占用了 {vram_gib}\u00a0GB 显存，这次生成会变慢。关闭这些程序可加快生成。'],
-    ram: ['Other programs are using {ram_gib}\u00a0GB of RAM, so this generation will be slower. Closing them speeds up generation.',
-        '其他程序占用了 {ram_gib}\u00a0GB 内存，这次生成会变慢。关闭这些程序可加快生成。'],
-    both: ['Other programs are using {vram_gib}\u00a0GB of GPU memory and {ram_gib}\u00a0GB of RAM, so this generation will be slower. Closing them speeds up generation.',
-        '其他程序占用了 {vram_gib}\u00a0GB 显存和 {ram_gib}\u00a0GB 内存，这次生成会变慢。关闭这些程序可加快生成。'],
+    gpu: ['Other programs are using {vram_gib}\u00a0GB of GPU memory, so this generation will be slower.',
+        '其他程序占用了 {vram_gib}\u00a0GB 显存，这次生成会变慢。'],
+    ram: ['Other programs are using {ram_gib}\u00a0GB of RAM, so this generation will be slower.',
+        '其他程序占用了 {ram_gib}\u00a0GB 内存，这次生成会变慢。'],
+    both: ['Other programs are using {vram_gib}\u00a0GB of GPU memory and {ram_gib}\u00a0GB of RAM, so this generation will be slower.',
+        '其他程序占用了 {vram_gib}\u00a0GB 显存和 {ram_gib}\u00a0GB 内存，这次生成会变慢。'],
     gpuFact: ['Other programs are using {vram_gib} GB of GPU memory.', '其他程序占用了 {vram_gib} GB 显存。'],
     ramFact: ['Other programs are using {ram_gib} GB of RAM.', '其他程序占用了 {ram_gib} GB 内存。'],
     bothFact: ['Other programs are using {vram_gib} GB of GPU memory and {ram_gib} GB of RAM.',

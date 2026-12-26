@@ -59,12 +59,14 @@ def modulation(engine, schedule):
         yield dict(schedule=schedule, table_cache_hits=0)
         return
     manifest = json.loads((Path(engine.cache) / 'manifest.json').read_text(encoding='utf-8'))
+    from .weight_delta import NO_TABLE, tables_manifest
+    change = getattr(engine, 'config', {}).get('weight_delta')
     task = getattr(engine, 'adaln_task', engine.task)
     times = timesteps(device, task, schedule)
     cursor = ScheduleCursor(times)
     fetch = getattr(engine, 'fetch_tables', True)
     cache = TableCache(engine.model_folder, manifest['source_id'], 3, task=task,
-        manifest=manifest, timesteps=times, channels=model.config.hidden_size, device='cpu', fetch=fetch)
+        manifest=tables_manifest(manifest, change), timesteps=times, channels=model.config.hidden_size, device='cpu', fetch=fetch)
     originals = []
     started, hits = time.perf_counter(), 0
     try:
@@ -75,6 +77,8 @@ def modulation(engine, schedule):
                 # resident on the GPU. Offloaders are outside this boundary.
                 originals.append((block, block.adaln_proj.cpu()))
                 values = cache.load(index, 3)
+                if values is None and (change or {}).get('modulation'):
+                    raise LookupError(NO_TABLE)
                 if values is None:
                     from diffusers.models.transformers.transformer_minimax_h3 import MiniMaxH3AdaLayerNormModulation
                     if embeddings is None:

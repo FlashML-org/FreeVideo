@@ -14,11 +14,13 @@ import time
 import uuid
 
 from . import assets, rules
+from .. import known_reasons
 from ..disk_space import ran_out
 
 # How long a rewrite that does not fit waits for other programs to free the
 # GPU (the page names them) before it fails; the user can cancel meanwhile.
 GPU_WAIT_SECONDS = 300
+WORKER_SECONDS = 600      # one run of the model may take this long, the computer's sleep not counted
 # For the memory of what was let go to come back (Windows returns it a moment after the exit): at most, and without any more of it.
 RAM_WAIT_SECONDS, RAM_QUIET_SECONDS = 20, 4
 # Graphics memory left unplanned for the one run that follows a run that was placed and still ran out.
@@ -555,11 +557,11 @@ class Service:
                 logging.warning('[FreeVideo] Prompt model job %s failed: %s', action, type(error).__name__, exc_info=True)
             self.progress(dict(phase='failed', error='invalid_output' if rejected
                                else str(error) if str(error) in known
-                               else 'disk_space' if isinstance(error, OSError) and ran_out(error)
+                               else 'disk_space' if ran_out(error)
                                else 'download_failed' if action == 'install'
                                else 'ask_failed' if action == 'ask' else 'split_failed' if action == 'split' else 'reverse_failed' if action == 'reverse'
                                else 'rewrite_failed',
-                               exception=type(error).__name__,
+                               exception=known_reasons.exception_name(error) if action == 'install' else type(error).__name__,
                                **({'output_rejection': error.details} if isinstance(error, rules.InvalidOutput) else {})))
         finally:
             if action != 'install':
@@ -785,7 +787,7 @@ class Service:
             gpu.close()
 
     def _infer(self, root, machine, descriptor, value):
-        from .. import processes
+        from .. import processes, slept
         from .. import resident_process
         from ..ram import ProcessMemory
         from .worker import process_memory
@@ -887,13 +889,13 @@ class Service:
                     self.progress(row)
         try:
             writer.start()
-            deadline = time.monotonic() + 600
+            clock = slept.Awake()
             while child.poll() is None:
                 read_rows()
                 self.check()
                 if write_errors:
                     raise write_errors[0]
-                if time.monotonic() > deadline:
+                if clock() > WORKER_SECONDS:
                     raise TimeoutError('timeout')
                 if time.monotonic() >= next_sample:
                     try:

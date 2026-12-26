@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.7.10",
+  "product_version": "0.7.11",
   "en": {
-    "summary": "Add videos and images first, then start them together; use just a part of a sound; and the first video takes a single press.",
+    "summary": "Join several videos into one; long videos follow the times in your prompt; and a failed video can continue from the steps already done.",
     "changes": [
-      "Add first, start together: choose \"Don't start yet\" in the menu beside Generate, and the videos and images added after that wait. \"Start all\" makes them in order.",
-      "Audio set to \"Use as is\": choose a part of it, and the video is as long as that part. A reference video set to \"Composition only\" or \"Depth only\" can be used together with it.",
-      "First use: write a prompt and choose \"Download and generate\". The video is made once the video model has downloaded.",
-      "Canvas: video cards offer Fast under \"Quality\". Without an image model, an image card can install one itself. Comparing two versions lists the settings that differ. Exported images and videos carry no prompt or workflow.",
-      "Autopilot: add videos, audio and text files as well as images. The side and back views of its characters are cleaner.",
-      "Creations and tags: when you delete several creations, favorites are marked and can be kept. Tags are the same in every browser. Small videos can be upscaled 1.5 times with added detail.",
-      "Edit: press I and O to mark the start and end at the playhead. When videos of different shapes are joined on the canvas, the empty space is filled with a blurred copy of the picture; in Edit, choosing \"Fit all\" when exporting does the same.",
-      "Generating and viewing: watch the video in the full window while it is made, with Stop beside it. The task panel shows how much memory this computer is using. A long video made in parts is shown and downloaded as one whole video once it is done, and images made one after another all appear among your creations.",
-      "Video memory: under Settings › Advanced, choose how long FreeVideo stays idle before it frees video memory. With several graphics cards, one can be left to other programs.",
-      "Spoken lines and music: Hindi, Thai, Greek, Hebrew and other languages are tagged with their own language. When a prompt asks for no background music, videos have it less often.",
-      "Setup and exit: the first installation can be cancelled and continues from there next time, and the download source you set is kept. Stopping or exiting FreeVideo asks first about images that are not finished.",
-      "Fixed: canvases and creations are kept when the disk is full, and work goes on once there is space. A video being made continues after the network drops. When video memory is short, you can see how much is needed and how much is free. A result with invalid numbers is made again once."
+      "Select several videos in Creations and choose \"Join\" to make them one new video. You can check and change the order first.",
+      "In a long video, what your prompt gives for a time, such as \"0–15 s: …\", goes into the part made for that time. Later parts no longer repeat the opening scene.",
+      "\"Enhance\" can rewrite your prompt while a video is being made. It waits its turn, never replaces words you changed meanwhile, and can be canceled. After a failed video, choosing \"Generate video\" again keeps the same settings and seed, and continues from the steps already done.",
+      "When you create a character, choose \"Use as is\" to keep an uploaded image without redrawing it. A sheet with several views side by side is shown whole.",
+      "The Images page keeps your description, layout, seed and reference images after a reload. Media on the creation page can be cleared all at once, and brought back with Undo.",
+      "Image editor: erased, filled and masked areas move and scale with their layer. \"Change part of an image\" on a canvas image card keeps the image's proportions.",
+      "To use the AI assistant from a phone or another device, choose \"Allow\" once on the computer that runs FreeVideo.",
+      "Canvas: when you continue a video or make a long one, a quality that cannot be used is changed to one that can, and the card says so. Long videos can also use a first frame, a reference video (for the first part only) and audio. When several cards run together, one that cannot be made says why and the others run as usual.",
+      "Downloads and setup: a first installation that breaks off continues by itself, and after reopening FreeVideo you can choose \"Continue install\". When a LoRA download is cut off, its link stays in the box so you can download it again. A full disk is named as the reason.",
+      "Editing: Import now lists more formats, including AVI, MTS and TS, and they export with correct picture and sound after their beginning is cut off. Screen recordings with silent gaps stay in sync in the preview.",
+      "On Linux, the final decoding and saving of a video takes less time. On our test computer, a 5-second 1344×768 video went from about 88 to about 77 seconds from \"Generate video\" to finished (the first video after opening, without acceleration, with GPU memory limited to 24 GB and system memory to 18 GB).",
+      "After the FreeVideo folder is moved, the second pass of an earlier preview still finds the LoRAs and images inside it. Wording was reviewed in every language."
     ]
   },
   "zh": {
-    "summary": "可以先加好视频和图片，再一起开始；声音能只用其中一段；第一次使用，按一下就开始下载并生成。",
+    "summary": "几条视频可以连成一条；做长视频时，按时间写的内容会放进对应的那一段；生成失败后，可以从已经完成的步数接着做。",
     "changes": [
-      "先加好，再一起开始：在生成键旁的菜单里选“先不开始”，之后加入的视频和图片先等着；点“全部开始”后，按顺序生成。",
-      "声音“原样使用”：可以只选其中一段，视频和这一段一样长。参考视频选“仅参考构图”或“仅参考深度”时，也能同时使用这样的声音。",
-      "第一次使用：写好提示词，点“下载并生成”，视频模型下载完成后会接着生成这段视频。",
-      "画布：视频卡的“质量”里可以选“极速”；没有图像模型时，在图片卡上就能安装；对比两个版本时，会列出设置上不同的地方；导出的图片和视频不带提示词和工作流。",
-      "Autopilot：除图片外，还能添加视频、声音和文本文件；它做的角色，侧面和背面更干净。",
-      "作品和标签：多选删除时会标出收藏的作品，可以留下它们；换一个浏览器打开，标签还是同一套。小尺寸的视频可以放大 1.5 倍并补出细节。",
-      "剪辑：按 I 和 O，把播放头的位置定为起点和终点。画幅不同的视频在画布上拼接时，空出的地方用画面自身的模糊背景填满；在剪辑里，导出时选“全部完整显示”也是这样。",
-      "生成和查看：生成时，画面可以铺满窗口观看，“停止”就在旁边；任务面板里能看到这台电脑的内存用量。分段生成的长视频做完后，直接显示和下载完整的一条；接连生成的图片，每一张都会出现在作品里。",
-      "显存：可以在“设置 › 高级”里选择空闲多久后让出显存；有多张显卡时，可以留出一张给其他程序。",
-      "台词和配乐：印地语、泰语、希腊语、希伯来语等语言的台词，会标注成各自的语言；提示词里写了不要配乐时，成片更少出现配乐。",
-      "安装和退出：首次安装可以取消，下次从停下的地方接着装；会保留你设置的下载源；停止或退出 FreeVideo 时，还没有做完的图片也会先问一声。",
-      "修复：磁盘已满时，画布和作品照常保留，腾出空间后就能继续；网络断开后，生成中的视频会接着做；显存不够时，可以看到需要多少、现在空闲多少；计算结果有误时，会自动重新生成一次。"
+      "作品库里选中几条视频，按“拼接”就能连成一条新视频；开始前可以看顺序、改顺序。",
+      "做长视频时，提示词里按时间写的内容会放进对应的那一段，例如“0–15 秒：……”；后面各段不再重复开头的场景。",
+      "正在生成视频时也可以按“增强”改写提示词：先排队，轮到时再改写，期间改过的文字不会被覆盖，也可以取消。生成失败后再按“生成视频”，会沿用同样的设置和种子，从已经完成的步数接着做。",
+      "新建角色时，上传的图片可以选“原样使用”，不重新绘制；横排的多视图会整张显示。",
+      "图像页刷新后，描述、布局、种子和参考图都还在。创作页的参考素材可以一次清空，也可以撤销。",
+      "图像编辑：删掉、填充和遮住的部分会跟着图层移动和缩放。画布图片卡的“局部改图”保持原来的比例。",
+      "用手机等其他设备使用 AI 助手时，需要先在运行 FreeVideo 的电脑上点一次“允许”。",
+      "画布：接着生成或做长视频时，做不到的档位会自动改成能做的并说明；长视频也能用首帧、参考视频和声音，参考视频只用于第一段。几张卡一起运行时，做不了的会写明原因，其余照常生成。",
+      "下载和安装：第一次安装中途断掉时会自动接着装，重新打开 FreeVideo 后也可以点“继续安装”接着装。LoRA 下载断开后，链接留在输入框里，可以再下载一次；磁盘满了会写明。",
+      "剪辑：“导入”可以直接选择 AVI、MTS 和 TS 等更多格式，剪去开头再导出，画面和声音都正常；中间有静音的录屏，预览时声画对得上。",
+      "Linux 上，视频最后的解码和保存用时更短。测试电脑上，5 秒、1344×768 的视频从点“生成视频”到完成，由约 88 秒缩短到约 77 秒（打开后的第一条，不带加速，显存限 24 GB，内存限 18 GB）。",
+      "移动 FreeVideo 文件夹后，之前的预览继续二采时，也能找到放在里面的 LoRA 和图片。各语言的文字又核对了一遍。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.10",
+      "en": {
+        "summary": "Add videos and images first, then start them together; use just a part of a sound; and the first video takes a single press.",
+        "changes": [
+          "Add first, start together: choose \"Don't start yet\" in the menu beside Generate, and the videos and images added after that wait. \"Start all\" makes them in order.",
+          "Audio set to \"Use as is\": choose a part of it, and the video is as long as that part. A reference video set to \"Composition only\" or \"Depth only\" can be used together with it.",
+          "First use: write a prompt and choose \"Download and generate\". The video is made once the video model has downloaded.",
+          "Canvas: video cards offer Fast under \"Quality\". Without an image model, an image card can install one itself. Comparing two versions lists the settings that differ. Exported images and videos carry no prompt or workflow.",
+          "Autopilot: add videos, audio and text files as well as images. The side and back views of its characters are cleaner.",
+          "Creations and tags: when you delete several creations, favorites are marked and can be kept. Tags are the same in every browser. Small videos can be upscaled 1.5 times with added detail.",
+          "Edit: press I and O to mark the start and end at the playhead. When videos of different shapes are joined on the canvas, the empty space is filled with a blurred copy of the picture; in Edit, choosing \"Fit all\" when exporting does the same.",
+          "Generating and viewing: watch the video in the full window while it is made, with Stop beside it. The task panel shows how much memory this computer is using. A long video made in parts is shown and downloaded as one whole video once it is done, and images made one after another all appear among your creations.",
+          "Video memory: under Settings › Advanced, choose how long FreeVideo stays idle before it frees video memory. With several graphics cards, one can be left to other programs.",
+          "Spoken lines and music: Hindi, Thai, Greek, Hebrew and other languages are tagged with their own language. When a prompt asks for no background music, videos have it less often.",
+          "Setup and exit: the first installation can be cancelled and continues from there next time, and the download source you set is kept. Stopping or exiting FreeVideo asks first about images that are not finished.",
+          "Fixed: canvases and creations are kept when the disk is full, and work goes on once there is space. A video being made continues after the network drops. When video memory is short, you can see how much is needed and how much is free. A result with invalid numbers is made again once."
+        ]
+      },
+      "zh": {
+        "summary": "可以先加好视频和图片，再一起开始；声音能只用其中一段；第一次使用，按一下就开始下载并生成。",
+        "changes": [
+          "先加好，再一起开始：在生成键旁的菜单里选“先不开始”，之后加入的视频和图片先等着；点“全部开始”后，按顺序生成。",
+          "声音“原样使用”：可以只选其中一段，视频和这一段一样长。参考视频选“仅参考构图”或“仅参考深度”时，也能同时使用这样的声音。",
+          "第一次使用：写好提示词，点“下载并生成”，视频模型下载完成后会接着生成这段视频。",
+          "画布：视频卡的“质量”里可以选“极速”；没有图像模型时，在图片卡上就能安装；对比两个版本时，会列出设置上不同的地方；导出的图片和视频不带提示词和工作流。",
+          "Autopilot：除图片外，还能添加视频、声音和文本文件；它做的角色，侧面和背面更干净。",
+          "作品和标签：多选删除时会标出收藏的作品，可以留下它们；换一个浏览器打开，标签还是同一套。小尺寸的视频可以放大 1.5 倍并补出细节。",
+          "剪辑：按 I 和 O，把播放头的位置定为起点和终点。画幅不同的视频在画布上拼接时，空出的地方用画面自身的模糊背景填满；在剪辑里，导出时选“全部完整显示”也是这样。",
+          "生成和查看：生成时，画面可以铺满窗口观看，“停止”就在旁边；任务面板里能看到这台电脑的内存用量。分段生成的长视频做完后，直接显示和下载完整的一条；接连生成的图片，每一张都会出现在作品里。",
+          "显存：可以在“设置 › 高级”里选择空闲多久后让出显存；有多张显卡时，可以留出一张给其他程序。",
+          "台词和配乐：印地语、泰语、希腊语、希伯来语等语言的台词，会标注成各自的语言；提示词里写了不要配乐时，成片更少出现配乐。",
+          "安装和退出：首次安装可以取消，下次从停下的地方接着装；会保留你设置的下载源；停止或退出 FreeVideo 时，还没有做完的图片也会先问一声。",
+          "修复：磁盘已满时，画布和作品照常保留，腾出空间后就能继续；网络断开后，生成中的视频会接着做；显存不够时，可以看到需要多少、现在空闲多少；计算结果有误时，会自动重新生成一次。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.9",
       "en": {
@@ -400,29 +437,6 @@
         "changes": [
           "Mac：Mac 上可以使用白模引导；只引导生成前几步的参考片段，在 Mac 上也和 Windows、Linux 一样生效。",
           "分段生成的长视频：提示词模型无法分段、改按句子分段时，每一段只显示它自己的句子。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.6.28",
-      "en": {
-        "summary": "This version lets a picture-only installation choose its image model, keeps long editor prompts, and fixes redubbing an emptied line, reading audio with unusual channel layouts, and downloading the latent upscaler when Hugging Face cannot be reached.",
-        "changes": [
-          "Picture-only setup: When you install for pictures only, you can choose MiniMax H3 Image or Qwen-Image 2.1. Updates keep the image model you installed.",
-          "Editor prompts: A description in the editor can be as long as the project can hold. A prompt that is too long stays in the box, and the editor says how much fits or that the edit is full.",
-          "Redub: When a line you emptied is not found in the new reading, Redub says so and waits for a second press before dubbing.",
-          "Audio and video library: The media library is updated, which fixes a crash when reading audio with an unusual channel layout. Existing installations receive the update when FreeVideo starts, without a full setup.",
-          "Latent upscaler download: When Hugging Face cannot be reached, the latent upscaler model is downloaded from ModelScope instead."
-        ]
-      },
-      "zh": {
-        "summary": "这一版让只装图片的安装可以选择图片模型，编辑器能保留很长的提示词，并修复了清空台词后重新配音、读取特殊声道布局的音频，以及连不上 Hugging Face 时下载 latent upscaler 的问题。",
-        "changes": [
-          "只装图片：安装时只选图片的，可以选择 MiniMax H3 Image 或 Qwen-Image 2.1。更新时会保留你装的图片模型。",
-          "编辑器提示词：编辑器里的描述可以写到项目能容纳的长度。过长的提示词会留在输入框里，编辑器会说明还能写多少，或者这个剪辑已经满了。",
-          "重新配音：清空的台词行在新的识别结果里找不到时，“重新配音”会说明这一点，再按一次才会配音。",
-          "音视频读写库：更新了媒体库，修复了读取特殊声道布局的音频时崩溃的问题。已安装的用户在启动 FreeVideo 时就会更新，不需要重新安装。",
-          "latent upscaler 下载：连不上 Hugging Face 时，latent upscaler 模型改从魔搭下载。"
         ]
       }
     }

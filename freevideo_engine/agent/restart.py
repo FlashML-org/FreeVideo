@@ -62,9 +62,9 @@ def after_restart(row, now, port=None):
 
 
 def asker_gone(row):
-    """A question the built-in director asked: it waited for the answer inside the process that stopped, and the
+    """A question the built-in director or a script's breakdown on the canvas asked: it waited for the answer inside the process that stopped, and the
     new process's director asks its own. A film's takes and its join hang under the film and are not this."""
-    return str(row.get('client') or '').startswith('production:') and not row.get('parent')
+    return str(row.get('client') or '').startswith(('production:', 'canvas:')) and not row.get('parent')
 
 
 def sequence_file(row):

@@ -113,7 +113,7 @@ def _fields(play, problems):
 def plan(request, *, fields=True, single_seconds=drama.BLOCK_SECONDS):
     """Return {'request': normalized copy, 'preview': {'shots': [...], 'total': N}}.
 
-    fields=False rechecks a saved screenplay, which may predate the unknown-field rule."""
+    fields=False rechecks a saved screenplay, which may predate the rules for unknown fields and short names."""
     problems = []
     if not isinstance(request, dict):
         _invalid([dict(path='', message='A production request must be an object')])
@@ -121,7 +121,7 @@ def plan(request, *, fields=True, single_seconds=drama.BLOCK_SECONDS):
     play = deepcopy(request.get('screenplay'))
     play_ok = True
     try:
-        drama.check(play, single_seconds)
+        drama.check(play, single_seconds, new=fields)
     except drama.Screenplay as error:
         play_ok = False
         problems.extend(dict(path='/screenplay' + p['path'], message=_rule(p)) for p in error.problems)

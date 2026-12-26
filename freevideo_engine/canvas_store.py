@@ -39,10 +39,11 @@ CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'lo
 LINK_USES = ('reference', 'first', 'last', 'middle', 'continue', 'prompt', 'sound', 'refine', 'clip', 'frame', 'lora')
 # Uses that make the target from the source: following them must never lead back to where it started.
 GENERATING = ('first', 'last', 'middle', 'continue', 'refine', 'reference', 'sound', 'prompt', 'lora')
-LINK_FIELDS = ('use', 'order', 'at', 'mode', 'voice_only', 'enabled', 'depth', 'lines', 'sound', 'range', 'mask', 'start',
-               'early_steps')
+LINK_FIELDS = ('use', 'order', 'at', 'mode', 'voice_only', 'enabled', 'depth', 'lines', 'sound', 'range', 'mask', 'mask_of',
+               'start', 'early_steps')
 # A refine link's mask: a PNG in ComfyUI's input folder (the name an upload answered), white where the picture is drawn
-# again. A relative name, never one that climbs out of the folder.
+# again. A relative name, never one that climbs out of the folder. mask_of: the reference of the picture it was drawn on,
+# for the page to say when the source shows another one since; never read by generation.
 MASK = re.compile(r'^(?!.*(?:^|/)\.\.?(?:/|$))[A-Za-z0-9_][A-Za-z0-9._ /-]{0,254}\.png$', re.IGNORECASE)
 MAX_SAMPLE = 2 ** 40
 # natural: an imported picture's or video's own width and height in pixels, for the size the page draws its card at
@@ -454,6 +455,12 @@ def _link_fields(link, values, path):
             if not isinstance(value, str) or not MASK.match(value):
                 raise _invalid(f'{path}/mask', 'the input file of a PNG mask, as an upload names it')
             link['mask'] = value
+            if 'mask_of' not in values:
+                link.pop('mask_of', None)           # another area, drawn on a picture nobody named
+        elif name == 'mask_of':
+            if not isinstance(value, str) or not 0 < len(value) <= MAX_REF:
+                raise _invalid(f'{path}/mask_of', 'the reference of the picture the mask was drawn on')
+            link['mask_of'] = value
         elif name == 'range':
             if (not isinstance(value, dict) or set(value) != {'start_sample', 'end_sample'}
                     or any(isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_SAMPLE for v in value.values())
@@ -471,6 +478,8 @@ def _link_fields(link, values, path):
             raise _invalid(f'{path}/{name}', f'no {name}: only a sound link has one')
     if 'mask' in link and link['use'] != 'refine':
         raise _invalid(f'{path}/mask', 'no mask: only a refine link (the picture to change) has one')
+    if 'mask' not in link:
+        link.pop('mask_of', None)
     if 'range' in link and link.get('mode') != 'original':
         raise _invalid(f'{path}/range', 'no range: only a sound link used as is (mode original) has one')
     # A start left on a link whose use now reads the whole file (or a sound's own range) is dropped, not refused.

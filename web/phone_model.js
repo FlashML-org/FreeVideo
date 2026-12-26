@@ -57,7 +57,11 @@ export async function saveVideo(job, {navigator: nav = globalThis.navigator, fet
         const file = new FileType([await response.blob()], 'FreeVideo.mp4', {type: 'video/mp4'});
         if (!nav.canShare || nav.canShare({files: [file]})) {
             try { await nav.share({files: [file]}); return 'shared'; }
-            catch (error) { if (error.name === 'AbortError') return 'cancelled'; throw error; }
+            catch (error) {
+                if (error.name === 'AbortError') return 'cancelled';
+                // Fetched for longer than a press counts: the browser opens no share sheet then, and the file is downloaded.
+                if (error.name !== 'NotAllowedError') throw error;
+            }
         }
     }
     download(path, 'FreeVideo.mp4'); return 'downloaded';
@@ -98,8 +102,18 @@ export function longGeneration(value) {
 // `what` is the action as [English, Chinese], e.g. ['send', '发送'].
 // No assistant is connected on the computer (the engine's 409 not_connected): the phone's conversation needs one.
 export const notConnected = error => error?.data?.error?.code === 'not_connected';
+// The person at the computer has not allowed other devices to use the assistant (freevideo_engine/lan_assistant.py): 'ask'
+// while they are asked there, 'closed' while no page is open there to ask on, 'refuse' once they said no; '' for any other failure.
+export const notAllowed = error => error?.data?.error?.code !== 'device_not_allowed' ? ''
+    : ['closed', 'refuse'].includes(error.data.error.details?.[0]?.reason) ? error.data.error.details[0].reason : 'ask';
+// `sent`: the message in the box goes by itself once it is allowed (an answer to a question does not).
+export const allowWords = (state, t, sent = true) => state === 'refuse' ? t('Other devices cannot use the AI assistant. It can be allowed under "Phone access" on the computer that runs FreeVideo.', '其他设备不能使用 AI 助手。可以在运行 FreeVideo 的电脑上，从“手机连接”里允许。')
+    : state === 'closed' ? t('Open FreeVideo on the computer that runs it, then choose "Allow".', '请在运行 FreeVideo 的电脑上打开 FreeVideo，再点“允许”。')
+    : sent ? t('Choose "Allow" on the computer that runs FreeVideo. This message is then sent by itself.', '请在运行 FreeVideo 的电脑上点“允许”，这句话会自动发送。')
+    : t('Choose "Allow" on the computer that runs FreeVideo.', '请在运行 FreeVideo 的电脑上点“允许”。');
 const RAW_REPLY = /^(?:HTTP\s*)?\d{3}\b|^[a-z][a-z0-9]*(?:[_.:-][a-z0-9]+)+$|Error\b|Traceback|Unexpected token|JSON/;
 export function phoneFailure(error, t, what) {
+    if (notAllowed(error)) return allowWords(notAllowed(error), t, false);
     const action = t(...what);
     const status = Number(error?.status);
     if (!(Number.isInteger(status) && status >= 100 && status < 600)) {

@@ -398,8 +398,8 @@ def _lines(source, stage, video, emit, check):
                 if (count >= video['frames'] or bgr.shape[:2] != (height, width)
                         or _rotation(frame) != video['rotation']):
                     raise ValueError(LINES_SOURCE_CHANGED)
-                memory.need(2**30, 'Turning the reference video into lines stopped to keep 1 GiB of system memory free. Close other '
-                                   'programs, then try again.')
+                memory.need(2**30, 'Turning the reference video into lines stopped to keep 1 GiB of system memory free. '
+                                   'Try again when more memory is free.')
                 rgb = np.ascontiguousarray(bgr[..., ::-1])
                 if work_size != (width, height):
                     rgb = np.asarray(picture_size.resize(Image.fromarray(rgb), work_size, Image.BILINEAR))

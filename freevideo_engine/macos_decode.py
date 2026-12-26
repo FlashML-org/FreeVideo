@@ -6,27 +6,33 @@ import time
 from .checkpoint_files import checkpoint_files
 
 
-def weight_cache_limits(allocator_bytes):
-    """Bound optional retained weights by the actual admitted Metal capacity."""
+def weight_cache_limits(allocator_bytes, *, smaller=0):
+    """Bound optional retained weights by the actual admitted Metal capacity; a decode tried again (`smaller`) keeps none."""
     if type(allocator_bytes) is not int or allocator_bytes <= 0:
         raise ValueError('Decoder cache requires a positive admitted byte limit')
     # At 6 GiB the native decoder evicted 17 of 23 preloaded layers and loaded
     # 562 layers, versus 216 with the active-layer schedule. The 8 GiB retained
     # path loaded only 63 and was faster. Keep the 5 GiB cache plus 3 GiB of
     # workspace together; partial preloading below that point causes churn.
-    retained = 0 if allocator_bytes < 8 * 2**30 else min(5 * 2**30, allocator_bytes - 3 * 2**30)
+    retained = 0 if smaller or allocator_bytes < 8 * 2**30 else min(5 * 2**30, allocator_bytes - 3 * 2**30)
     return dict(resident_bytes=retained,
                 working_reserve_bytes=2 * 2**30)
 
 
-def tile_group_size(allocator_bytes, *, cache_weights=True):
-    """Reuse streamed layers when the admitted allowance cannot retain a set."""
+def tile_group_size(allocator_bytes, *, cache_weights=True, smaller=0):
+    """Reuse streamed layers when the admitted allowance cannot retain a set.
+
+    `smaller` is how many steps less memory a decode that ran out of it takes when it is tried again: from retained
+    weights to four tiles together, then to one. The arithmetic of a tile, and so the pixels, are the same in all three."""
     limits = weight_cache_limits(allocator_bytes)
     if type(cache_weights) is not bool:
         raise ValueError('Decoder weight caching must be explicitly enabled or disabled')
     # Four simultaneous tile states were measured at 4 GiB. Smaller admitted
     # allowances keep one tile's activations instead of assuming those fit.
-    return 4 if cache_weights and allocator_bytes >= 4 * 2**30 and not limits['resident_bytes'] else 0
+    if type(smaller) is not int or smaller < 0:
+        raise ValueError('Invalid decoder memory step')
+    grouped = smaller == (1 if limits['resident_bytes'] else 0)
+    return 4 if cache_weights and allocator_bytes >= 4 * 2**30 and grouped else 0
 
 
 def trim_decoded(frames, audio, continuation=None, *, hide_tail_frames=0, sample_rate=32000,
@@ -79,7 +85,8 @@ def save_with_original(picture, original_audio, temporary, destination, artifact
 
 def decode_to_file(latents, audio_latents, output, *, base, artifacts_dir,
                    budget_bytes=4 * 2**30, reserve_bytes=2 * 2**30, cache_weights=True, output_size=None,
-                   continuation=None, hide_tail_frames=0, audio_lead_in_callback=None, original_audio=None):
+                   continuation=None, hide_tail_frames=0, audio_lead_in_callback=None, original_audio=None,
+                   smaller=0):
     from .continuation import validate_hide_tail
     validate_hide_tail(hide_tail_frames)
     if type(cache_weights) is not bool:
@@ -98,9 +105,9 @@ def decode_to_file(latents, audio_latents, output, *, base, artifacts_dir,
     from .system import system_memory
     backend = get_backend('mps')
     policy = backend.configure_budget(budget_bytes, reserve_bytes=reserve_bytes)
-    cache_options = (dict(weight_cache_limits(policy['effective_allocator_limit_bytes']),
+    cache_options = (dict(weight_cache_limits(policy['effective_allocator_limit_bytes'], smaller=smaller),
                           linear_dtype=torch.float16, preload=True) if cache_weights else {})
-    tile_group = tile_group_size(policy['effective_allocator_limit_bytes'], cache_weights=cache_weights)
+    tile_group = tile_group_size(policy['effective_allocator_limit_bytes'], cache_weights=cache_weights, smaller=smaller)
     output, artifacts_dir, base = Path(output), Path(artifacts_dir), Path(base)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()

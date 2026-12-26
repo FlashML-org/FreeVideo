@@ -1,5 +1,5 @@
 import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong} from './chat_data.js';
-import {phoneText, phoneFailure, notConnected, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, jobTime, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
+import {phoneText, phoneFailure, notConnected, notAllowed, allowWords, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, jobTime, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
 import { skin } from './glass/library.js';
@@ -44,7 +44,7 @@ async function newChat() {
         if (!sheet.hidden) closeSheet();
         // No assistant on the computer: "Retry" starts the new chat again once it is connected.
         if (notConnected(error)) notice(phoneFailure(error, t, ['start a new chat', '新建对话']), false, () => { notice(); void newChat(); }, true);
-        else notice(phoneFailure(error, t, ['start a new chat', '新建对话']), true);
+        else (notAllowed(error) ? notAllowedNotice : text => notice(text, true))(phoneFailure(error, t, ['start a new chat', '新建对话']));
     }
 }
 function openSheet() { renderSheet(); sheet.hidden = false; chatsButton.setAttribute('aria-expanded', 'true'); sheetPanel.querySelector('button').focus(); }
@@ -76,16 +76,21 @@ root.append(top, offline, main, warning, compose, viewer, toast, tabs, pw, sheet
 // retry: a "Retry" key after the sentence (nothing failed on the computer, so no report is asked for).
 // untilAgent: the same retry also runs by itself once the computer's assistant is connected (read on every poll); if it
 // is refused again, it waits for the next time the assistant connects, as the sentence says.
-let whenAgent = null, agentAway = false;
+// whenAllowed: the words that wait until the person at the computer allows other devices to use the assistant; they go
+// when a read says so, and the sentence follows what the read says while they wait.
+let whenAgent = null, agentAway = false, whenAllowed = null;
 function notice(text = '', report = false, retry = null, untilAgent = false) {
-    whenAgent = untilAgent && retry ? retry : null; agentAway = false;
-    warning.textContent = text; warning.hidden = !text;
+    whenAgent = untilAgent && retry ? retry : null; agentAway = false; whenAllowed = null;
+    warning.textContent = text; warning.hidden = !text; warning.toggleAttribute('data-calm', false);
     if (text && report) warning.append(...reportEntry(text));
     // On a line of its own under the sentence, as "Report a problem" is.
     if (text && retry) warning.append(document.createElement('br'), button('phone-quiet', t('Retry', '重试'), retry));
 }
 // The ask line and "Report a problem" (it opens the feedback form with the sentence in it) under a failed request.
 const reportEntry = message => [Object.assign(reportAskElement(t, 'span'), {className: 'fv-issue-ask phone-caption'}), button('phone-quiet', t('Report a problem', '提交问题'), () => globalThis.open?.(feedbackFormURL({where: 'Phone', message}), '_blank', 'noopener'))];
+// Asking the person at the computer, and their no, is not something that went wrong: in the ordinary colour.
+function notAllowedNotice(text) { notice(text); warning.toggleAttribute('data-calm', true); }
+function waitAllowed(state, run) { notAllowedNotice(allowWords(state, t)); whenAllowed = state === 'refuse' ? null : run; grow(); }
 function connection(ok) { offline.hidden = ok || locked; }
 function requirePassword() { if (locked) return; locked = true; document.querySelectorAll('dialog.phone-confirm').forEach(dialog => dialog.close()); viewer.querySelector('video')?.pause(); renderShell(); password.focus(); }
 // AbortSignal.any and .timeout are missing before iOS Safari 17.4 / 16 and Firefox 124 / 100, so the signals are joined by hand.
@@ -100,16 +105,18 @@ function requestSignal(signals, ms) {
     setTimeout(() => stop(new DOMException('The operation timed out.', 'TimeoutError')), ms);
     return control.signal;
 }
-const api = {apiURL: path => path, async fetchApi(path, options = {}) {
+const api = {apiURL: path => path, async fetchApi(path, {ms = 10000, ...options} = {}) {
     const signals = [closed.signal, options.signal].filter(Boolean);
     // The proxy hands each signed-in device its write proof at /m/csrf; the desktop page asks the agent route.
-    const response = await fetch(path === '/freevideo/agent/session' ? '/m/csrf' : path, {...options, signal: requestSignal(signals, 10000), credentials: 'same-origin'});
+    const response = await fetch(path === '/freevideo/agent/session' ? '/m/csrf' : path, {...options, signal: requestSignal(signals, ms), credentials: 'same-origin'});
     // Without a valid device cookie the proxy answers every request with its password page, never JSON.
     if ([401, 429].includes(response.status) && (response.headers.get('Content-Type') || '').startsWith('text/html')) {
         requirePassword(); const wait = Number(response.headers.get('X-FreeVideo-Retry-After')); if (wait > 0) lockFor(wait);
     }
     return response;
 }};
+// A whole video goes over the Wi-Fi within one request: far longer than a read of the page's state.
+const DOWNLOAD_MS = 600000;
 const dataLayer = chatData(api);
 async function json(response) { const data = await response.json(); if (!response.ok) throw Object.assign(new Error(), {data, status: response.status}); return data; }
 function lockFor(seconds) { retryUntil = Date.now() + Math.max(0, Number(seconds) || 0) * 1000; clearInterval(countdown); tickPassword(); countdown = setInterval(tickPassword, 250); }
@@ -142,9 +149,9 @@ function renderShell() {
     chatTab.setAttribute('aria-selected', String(tab === 'chat')); jobsTab.setAttribute('aria-selected', String(tab === 'jobs'));
 }
 function show(value) { if (!result) scrollPositions[tab] = main.scrollTop; viewer.querySelector('video')?.pause(); result = null; top.replaceChildren(wordmark(), chatsButton); tab = value; renderShell(); if (value === 'jobs') renderJobs(); main.scrollTop = scrollPositions[value]; }
-function choose(session) { whenAgent = null; drafts.set(selected ?? chat.session, input.value); selected = session; revision++; chat = emptyChat(); input.value = drafts.get(session) || ''; lastSend = null; rows.clear(); log.replaceChildren(); grow(); poller.poll(); }
-function grow() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 134)}px`; send.disabled = sending || !input.value.trim(); }
-input.oninput = () => { if (lastSend?.text !== input.value.trim()) lastSend = null; grow(); notice(); };
+function choose(session) { whenAgent = whenAllowed = null; drafts.set(selected ?? chat.session, input.value); selected = session; revision++; chat = emptyChat(); input.value = drafts.get(session) || ''; lastSend = null; rows.clear(); log.replaceChildren(); grow(); poller.poll(); }
+function grow() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 134)}px`; send.disabled = sending || whenAllowed !== null || !input.value.trim(); }
+input.oninput = () => { if (lastSend?.text !== input.value.trim()) lastSend = null; notice(); grow(); };
 input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); compose.requestSubmit(); } };
 compose.onsubmit = async event => {
     event.preventDefault(); const text = input.value.trim(); if (sending || !text) return;
@@ -162,6 +169,7 @@ compose.onsubmit = async event => {
     } catch (error) {
         // No assistant on the computer: the words stay in the box and "Retry" sends them once it is connected.
         if (notConnected(error)) notice(phoneFailure(error, t, ['send', '发送']), false, () => compose.requestSubmit(), true);
+        else if (notAllowed(error)) waitAllowed(notAllowed(error), () => compose.requestSubmit());
         else notice(phoneFailure(error, t, ['send', '发送']), true);
     }
     finally { sending = false; grow(); }
@@ -231,7 +239,7 @@ function renderChat() {
                 const b = button('phone-quiet', approve ? t('Start', '开始') : t('Cancel', '取消'), async () => {
                     const version = revision, session = chat.session; row.querySelectorAll('button').forEach(e => e.disabled = true);
                     try { const answer = await json(await dataLayer.confirm({id: entry.id, approve, ...(session ? {session} : {})})); if (revision === version) { chat.confirms[entry.id] = answer.state; renderChat(); } await poller.poll(); }
-                    catch (error) { row.querySelectorAll('button').forEach(e => e.disabled = false); notice(phoneFailure(error, t, approve ? ['start', '开始'] : ['cancel', '取消']), true); }
+                    catch (error) { row.querySelectorAll('button').forEach(e => e.disabled = false); (notAllowed(error) ? notAllowedNotice : text => notice(text, true))(phoneFailure(error, t, approve ? ['start', '开始'] : ['cancel', '取消'])); }
                 }); row.append(b);
             }
         } else continue;
@@ -250,6 +258,8 @@ async function cancel(job, confirm) {
     catch { connection(false); return false; }
 }
 let jobsSignature = '';
+// The waiting video whose Remove is shown: the list is drawn again at every step of the one being made.
+let revealed = null;
 function renderJobs() {
     const signature = JSON.stringify([Object.values(jobs).map(phoneJobKey), limit, previewStyle(), hintWanted()]); if (signature === jobsSignature) return; jobsSignature = signature;
     const active = document.activeElement?.dataset.action;
@@ -273,10 +283,10 @@ function renderJobs() {
     }
     if (queued.length) generations.append(el('h2', 'phone-section', t('Queued', '排队中')));
     queued.forEach((job, index) => {
-        const row = el('div', 'phone-queue'), remove = button('phone-quiet', t('Remove', '移除'), async () => { remove.disabled = true; if (!await cancel(job, false)) remove.disabled = false; }); remove.hidden = true;
+        const row = el('div', 'phone-queue'), remove = button('phone-quiet', t('Remove', '移除'), async () => { remove.disabled = true; if (!await cancel(job, false)) remove.disabled = false; }); remove.hidden = revealed !== job.id;
         row.tabIndex = 0; row.setAttribute('aria-label', `${job.label}, ${queueWords(index, t)}`); row.dataset.job = job.id;
         row.append(el('i', 'ph'), el('span', 'name', job.label), el('span', 'position', queueWords(index, t)), remove);
-        let hold, x, y; const reveal = () => { remove.hidden = false; };
+        let hold, x, y; const reveal = () => { revealed = job.id; remove.hidden = false; };
         row.onpointerdown = event => { x = event.clientX; y = event.clientY; hold = setTimeout(reveal, 500); };
         row.onpointermove = event => { if (Math.abs(event.clientY - y) > 12) clearTimeout(hold); if (x - event.clientX > 40 && Math.abs(event.clientY - y) < 25) { clearTimeout(hold); reveal(); } };
         row.onpointerup = row.onpointercancel = row.onlostpointercapture = () => clearTimeout(hold);
@@ -304,7 +314,7 @@ function openResult(job) {
     const actions = el('div', 'phone-result-actions'), error = el('p', 'phone-error'); error.hidden = true;
     const download = button('phone-primary', t('Download', '下载'), async () => {
         download.disabled = true; error.hidden = true;
-        try { await saveVideo(job, {fetch: api.fetchApi, download(path, filename) { const a = el('a'); a.href = path; a.download = filename; document.body.append(a); a.click(); a.remove(); }}); }
+        try { await saveVideo(job, {fetch: (path, options) => api.fetchApi(path, {...options, ms: DOWNLOAD_MS}), download(path, filename) { const a = el('a'); a.href = path; a.download = filename; document.body.append(a); a.click(); a.remove(); }}); }
         catch (failure) { const said = phoneFailure(failure, t, ['download', '下载']); error.textContent = said; error.append(...reportEntry(said)); error.hidden = false; }
         finally { download.disabled = false; }
     });
@@ -347,6 +357,12 @@ async function refresh() {
         // disagree (the chat refused, the state says connected) is not asked again on every read; "Retry" still sends.
         if (whenAgent && now.agent?.connected !== true) agentAway = true;
         else if (whenAgent && agentAway) { const run = whenAgent; whenAgent = null; run(); }
+        if (whenAllowed) {
+            const run = whenAllowed;
+            // 'allow', or no question any more (FreeVideo was started again): sent, and asked anew if it must be.
+            if (now.speaks === 'allow' || !now.speaks) { whenAllowed = null; run(); }
+            else if (warning.textContent !== allowWords(now.speaks, t)) waitAllowed(now.speaks, run);
+        }
         const response = await dataLayer.list();
         if (response.ok) { const list = await response.json(); if (version !== revision || stopped) return; convRows = list.conversations || []; convCurrent = selected || chat.session || list.here || ''; if (!sheet.hidden) renderSheet(); }
     } catch { if (!stopped) connection(false); }

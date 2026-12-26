@@ -21,7 +21,9 @@ pieces/<slot>-<name>.json:
     needs_machine {vendor, arch, installed}, installed_not_offered (true: setup does not offer it),
     needs_kernel, kernel_not_shipped (true: no installation brings that kernel by
     itself, so the piece is offered only where it was found), fits {model}, state ('planned'), fixed (cannot be taken off,
-    and why), download (the kind of its own row in the download queue, for one that does not come with the model's files), faster, overlaps, value.
+    and why), download (the kind of its own row in the download queue, for one that does not come with the model's files),
+    package {model, name} (the same for one that beside_models.json lists: its files, sizes and hashes stand there alone; until
+    they are published the piece is as good as planned), faster, overlaps, value.
     A piece a person added: id user/<first 12 of the file's sha256>, no code, and source {host: huggingface|modelscope,
     repo, revision, file, bytes, sha256, license} or {url, bytes, sha256, license}; license {name, url, base};
     made_from {sha256, converter} in source for a file converted here; target video|image; checked {at, engine, result},
@@ -45,8 +47,8 @@ TYPES = ('int', 'number', 'bool', 'choice')
 SPEC = ({'schema', 'id', 'kind', 'license', 'run', 'groups', 'stages', 'slots', 'compute', 'original'}, set())
 SLOT = ({'id', 'name', 'required', 'many', 'fallback', 'by', 'params'}, set())
 PIECE = ({'id', 'version', 'slots', 'layer', 'bind', 'picture', 'saves', 'show'},
-         {'value', 'where', 'params', 'rules', 'needs', 'excludes', 'idle', 'needs_machine', 'needs_kernel', 'kernel_not_shipped', 'installed_not_offered', 'fits', 'state',
-          'faster', 'overlaps', 'download', 'source', 'target', 'checked', 'code'})
+         {'value', 'where', 'params', 'rules', 'needs', 'excludes', 'suits', 'idle', 'needs_machine', 'needs_kernel', 'kernel_not_shipped', 'installed_not_offered', 'fits', 'state',
+          'faster', 'overlaps', 'download', 'package', 'source', 'target', 'checked', 'code'})
 ROW = ({'when', 'stack', 'params', 'evidence', 'since'}, set())
 PARAM = ({'type', 'default', 'ready'}, {'min', 'max', 'step', 'choices', 'ui_min', 'ui_max'})
 SOURCE = ({'bytes', 'sha256', 'license'}, {'host', 'repo', 'revision', 'file', 'url', 'made_from'})
@@ -122,6 +124,11 @@ def check_piece(piece, where, problems):
         for rule in piece.get(key, []):
             if set(rule.get('source', {})) != {'file', 'says'}:
                 problems.append('%s: every %s names where the engine refuses it' % (piece['id'], key))
+    if 'package' in piece:
+        package = piece['package']
+        if added or 'download' in piece or not isinstance(package, dict) or set(package) != {'model', 'name'} \
+                or not all(isinstance(value, str) and re.fullmatch('[a-z0-9][a-z0-9.-]*', value) for value in package.values()):
+            problems.append('%s package: the model and the name of a package of beside_models.json, on a shipped piece without a download' % piece['id'])
     source = piece.get('source')
     if added and source is None:
         problems.append('%s: an added piece says where its file is from' % piece['id'])
@@ -194,7 +201,26 @@ def load(root=ROOT):
         _agree(specs, pieces, rows, problems)
     if problems:
         raise Invalid(problems)
-    return dict(specs=specs, pieces=pieces, rows=rows)
+    return published(dict(specs=specs, pieces=pieces, rows=rows))
+
+
+def packages():
+    """beside_models.json; {} where these files stand without it."""
+    try:
+        return json.loads((ROOT.parent / 'beside_models.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+
+
+def published(data):
+    """The data with every piece planned whose package cannot be fetched from anywhere yet."""
+    if not any('package' in piece for piece in data['pieces'].values()):
+        return data
+    listed = packages()
+    models = listed.get('models', {}) if listed.get('repo') and listed.get('revision') else {}
+    pieces = {identity: piece if 'package' not in piece or piece['package']['name'] in models.get(piece['package']['model'], {}).get('packages', {})
+              else dict(piece, state='planned') for identity, piece in data['pieces'].items()}
+    return dict(data, pieces=pieces)
 
 
 def _agree(specs, pieces, rows, problems):

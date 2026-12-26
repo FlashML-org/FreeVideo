@@ -3,12 +3,15 @@
 No CUDA context, model import, profile change or client-supplied resource claim
 is involved. Unsupported graphs use the scheduler's exclusive lane.
 """
+from functools import lru_cache
 import json
 import math
+import os
 from pathlib import Path
+import shutil
 import struct
 
-from .admission import Envelope, HostMemory
+from .admission import Envelope, Held, HostMemory
 from .hardware import Hardware, cgroup_memory
 from .media_request import MAX_LISTED
 from .policy import (BLOCK_BYTES, ENCODER_HOST_BYTES, adaln_extra_bytes, decoder_workspace,
@@ -41,12 +44,79 @@ def probe_host_memory():
     if group['limit_bytes'] is not None:
         total = min(total, group['limit_bytes'])
         physical = min(physical, group.get('reclaimable_available_bytes', group['available_bytes']))
+    if commit is not None:
+        commit += page_file_growth(memory)
     available = min(physical, commit) if commit is not None else physical
     hardware = Hardware('', (), 0, 0, total, available,
                         system='Windows' if windows() else 'Linux')
     reserve = resource_budget(hardware)['ram_system_reserve_bytes']
     return HostMemory(max(0, physical - reserve),
                       max(0, (commit if commit is not None else physical) - reserve))
+
+
+class WorkerMemory:
+    """What each card's worker and the processes it started hold now (admission.Held), by its card."""
+
+    def __init__(self, workers):
+        self.workers = workers      # () -> {card: process id}, only of workers that run
+        self.readers = {}
+
+    def __call__(self):
+        found = {}
+        for card, pid in self.workers().items():
+            try:
+                found[card] = self._windows(pid) if windows() else self._linux(pid)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue        # it gets no credit
+        return found
+
+    def _windows(self, pid):
+        from .win32 import ProcessMemory
+        row = self.readers.setdefault(pid, ProcessMemory()).sample(pid)
+        if row['unreadable_memory_pids']:
+            raise ValueError('Unreadable worker memory')
+        # Graphics memory is charged to a process's commit without being resident; clean pages of mapped weights are
+        # resident without being counted as available (win32.ProcessMemory.sample).
+        return Held(row['private_working_set_bytes'], row['private_commit_bytes'], row['reclaimable_mapped_bytes'])
+
+    @staticmethod
+    def _linux(pid):
+        from .ram import _tree
+        own = 0
+        for each in _tree(pid):
+            try:
+                rows = Path('/proc/%d/status' % each).read_text(encoding='utf-8').splitlines()
+            except OSError:
+                continue            # it ended
+            own += sum(int(row.split()[1]) * 1024 for row in rows if row.startswith('RssAnon:'))
+        # Available memory counts clean file pages already. Memory the graphics driver locks may be missing here: less credit.
+        return Held(own, own)
+
+
+def page_file_growth(memory):
+    """How far Windows may still raise its commit limit by itself: half of what the page file can still grow, 0 where that is
+    not known. The limit it reports is the present one; it grows the page file as that is reached.
+
+    A system-managed page file grows to three times the memory, and to no more than an eighth of its volume
+    (learn.microsoft.com, Introduction to page files). Graphics memory is charged to commit in full without being
+    written there, so two 24 GB cards need more than a 64 GB computer usually reports. Half: other programs grow too."""
+    limit, total = memory.get('commit_limit_bytes'), memory['total_bytes']
+    if type(limit) is not int:
+        return 0
+    from .host_pressure import _page_file_setting, managed_page_file_drives
+    managed, largest = _page_file_setting()
+    current = max(0, limit - total)
+    if managed:
+        # With files on several drives nothing says how much of the present size lies on which: the one with least room counts.
+        system, largest = os.environ.get('SystemDrive', 'C:'), None
+        for drive in {system if drive == '?:' else drive for drive in managed_page_file_drives()}:
+            try:
+                volume = shutil.disk_usage(drive + '\\')
+            except OSError:
+                return 0
+            room = min(3 * total, volume.total // 8, current + max(0, volume.free - PAGE_FILE_DISK_SPARE_BYTES))
+            largest = room if largest is None else min(largest, room)
+    return max(0, (largest or 0) - current) // 2
 
 
 def _checkpoint_storage(path, expected):
@@ -95,6 +165,31 @@ def _checkpoint_storage(path, expected):
     if not expanded:
         raise ValueError('Empty model')
     return expected, expanded
+
+
+@lru_cache(maxsize=4)
+def published_steps(weights):
+    """The first-pass step counts whose sampling tables come with the model (8) or are published for these very weights
+    (adaln_assets.weight_identity), whatever media the request has."""
+    every = {'t2va', 'i2va', 'ref2va_audio', 'ref2va_av'}
+    catalog = json.loads(Path(__file__).with_name('prepared_models.json').read_text(encoding='utf-8'))
+    found = {}
+    for bank in [catalog.get('optional_adaln', {})] + catalog.get('optional_adaln_sets', []):
+        for table in bank.get('tables', []):
+            if table['identity']['weights'] != weights:
+                continue
+            found.setdefault(len(table['identity']['timesteps']), set()).add(table.get('task'))
+    return frozenset({8} | {steps for steps, tasks in found.items() if tasks >= every})
+
+
+def usual_steps(inputs):
+    return (inputs.get('two_pass', True) and inputs.get('base_steps', 8) == 8 and inputs.get('refine_steps', 3) == 3)
+
+
+def tables_ready(inputs, weights):
+    """Whether a slim model takes this request's steps without the projections it was installed without."""
+    return (inputs.get('base_steps', 8) in published_steps(weights)
+            and (not inputs.get('two_pass', True) or inputs.get('refine_steps', 3) == 3))
 
 
 # Longest request one prompt can carry: a 30 s video, the chain planner's first split.
@@ -166,22 +261,27 @@ class PromptEnvelope:
         encoder = 'text_encoders/' + machine['encoder']
         if encoder not in {row['file'] for row in manifest} or not self.devices:
             return None
+        # A request that names no model may still be made with other weights than the installation's own. What those hold
+        # was not measured with attached media or other step counts.
+        from .chosen_model import usual
+        if (assets or not usual_steps(inputs)) and usual(machine) != ('', ''):
+            return None
         cache = Path(machine['cache'])
         prepared_manifest = json.loads((cache / 'manifest.json').read_text(encoding='utf-8'))
         if prepared_manifest.get('online_lora'):
             return None
         groups = list(prepared_manifest['groups'])
-        from .adaln_assets import SLIM_FORMATS, projection_groups, validate_catalog
+        from .adaln_assets import SLIM_FORMATS, projection_groups, validate_catalog, weight_identity
         slim = prepared_manifest.get('format') in SLIM_FORMATS
         catalog = groups + projection_groups(prepared_manifest) if slim else groups
         if (prepared_manifest.get('precision', 'bf16') not in ('fp8', 'int8', 'bf16')
                 or sorted(row['group'] for row in catalog) != expected_groups(Path(machine['base']))):
             return None
         if slim:
-            # Other schedules may restore omitted projections or build tables;
-            # their preparation peak is not described by this adapter.
-            if (not inputs.get('two_pass', True) or inputs.get('base_steps', 8) != 8
-                    or inputs.get('refine_steps', 3) != 3):
+            # The step counts with published tables take the same host memory as 8
+            # (measured with 16, 20 and 32 steps, in one pass and in two). Others
+            # restore the omitted projections, whose peak is not described here.
+            if not tables_ready(inputs, weight_identity(prepared_manifest)):
                 return None
             groups += [row for row, _ in validate_catalog(prepared_manifest,
                        len(projection_groups(prepared_manifest)))]
@@ -226,8 +326,10 @@ class PromptEnvelope:
         # Every picture, clip or sound keeps a full set of decoded frames and may add
         # a reference residual of its own. A continued part also decodes its overlap.
         from .comfy_assets import media_kind
+        stills = 0
         for row in assets:
             kind = media_kind(row['file'])
+            stills += kind == 'image'
             workspace += output + (0 if kind == 'audio' else residual) + (2 * output if kind == 'video' else 0)
         if inputs.get('continue_from'):
             workspace += output
@@ -246,28 +348,61 @@ class PromptEnvelope:
             reference_workspace = (HOST_WEIGHT_HEADROOM + ENCODER_HOST_BYTES + residual_host_headroom(reference)
                                    + decoder_workspace(reference) + 3 * (1344 * 768 * 243 * 3)
                                    + UPSCALER_HOST_BYTES + adaln_extra_bytes(reference))
-            return multi_gpu_envelope(self.devices, gpu_commit, max(0, workspace - reference_workspace))
+            # A still has one frame, and the same films with and without pictures held the same (4.9-6.1 and 4.7-6.6 GiB).
+            workspace -= stills * int((output + residual) * (1 - min(1, 8 / canvas['frames'])))
+            clips = len(assets) - stills + bool(inputs.get('continue_from'))
+            return multi_gpu_envelope(self.devices, gpu_commit, max(0, workspace - reference_workspace),
+                planned_pinned_bytes(self.devices, canvas, prepared_manifest.get('precision'), stills, clips))
         return Envelope(host, host - pinned + gpu_commit, pinned)
 
 
 GIB = 1 << 30
 # Two or more GPUs: measured per-task host use of one resident worker. Private
-# anonymous memory peaked at 6.4 GiB on the largest admitted request; pinned
-# weights follow each card's placement, 16.9 GiB on 16 GB-class cards and
-# 8.9 GiB on 24 GB-class cards, and cards of 32 GB and above are bounded by the
-# 24 GB figure. Mapped weight files add 0.3-0.5 GiB of page cache once per machine.
+# anonymous memory peaked at 6.4 GiB on the largest admitted request, and at 3.3-4.9 GiB
+# in 69 films of a 24 GB card at 1344x768 (what cannot be reclaimed, less the locked weights).
+# A film's whole footprint reads higher, 20-23 GiB: the rest is mapped weight files, which
+# are reclaimable and which two workers share.
+# Locked weights follow the placement (planned_pinned_bytes): 8 GiB on Linux and 17-20 GiB on Windows
+# for the same request on a 24 GB card. The figures below are the least that is assumed.
 PRIVATE_TASK_BYTES = int(7.5 * GIB)
 MAPPED_ONCE_BYTES = GIB // 2
 PINNED_SMALL_CARD_BYTES = 17 * GIB
 PINNED_LARGE_CARD_BYTES = 9 * GIB
 SMALL_CARD_LIMIT_BYTES = 20 * GIB
+# The planner never locks more weights than this (policy.choose).
+PINNED_MOST_BYTES = 22_000_000_000
+# What the desktop and other programs keep of a card: less room there means more weights in memory.
+CARD_IN_USE_BYTES = 3 * GIB // 2
+# A page file is not counted on for the last of the disk.
+PAGE_FILE_DISK_SPARE_BYTES = 20 * GIB
 multi_gpu_calls = 0
 
 
-def multi_gpu_envelope(devices, gpu_commit, extra_private=0):
+def planned_pinned_bytes(devices, canvas, precision, stills=0, clips=0):
+    """The weights a request keeps locked in memory on the card that needs the most, as the planner places it on a computer
+    with memory to spare. A picture is counted as one latent frame, a clip or sound as the length of the video."""
+    from .policy import ResourceBudgetError, choose
+    frames = stills + clips * canvas['latent_frames']
+    canvas = dict(canvas, task='ref2va_av' if frames else 't2va',
+                  reference_video_tokens=frames * math.ceil(canvas['video_tokens'] / canvas['latent_frames']))
+    most = 0
+    for total, capability in {(device.total_bytes, tuple(device.capability)) for device in devices}:
+        backend = 'torch-flash' if capability[0] == 10 else 'sage2'
+        hardware = Hardware('', capability, total, total - CARD_IN_USE_BYTES, 256 * GIB, 240 * GIB,
+                            system='Windows' if windows() else 'Linux')
+        try:
+            plan = choose(hardware, canvas=canvas, attention=backend + '/' + backend, available_backends={backend},
+                          precision='int8' if precision == 'int8' else 'fp8')
+        except ResourceBudgetError:
+            return PINNED_MOST_BYTES   # placed in a way of its own; all weights at most
+        most = max(most, int(plan.engine['pin_host_gb'] * 1e9))
+    return most
+
+
+def multi_gpu_envelope(devices, gpu_commit, extra_private=0, planned_pinned=0):
     global multi_gpu_calls
     multi_gpu_calls += 1
     smallest = min(device.total_bytes for device in devices)
-    pinned = PINNED_SMALL_CARD_BYTES if smallest < SMALL_CARD_LIMIT_BYTES else PINNED_LARGE_CARD_BYTES
+    pinned = max(planned_pinned, PINNED_SMALL_CARD_BYTES if smallest < SMALL_CARD_LIMIT_BYTES else PINNED_LARGE_CARD_BYTES)
     host = PRIVATE_TASK_BYTES + extra_private + MAPPED_ONCE_BYTES + pinned
     return Envelope(host, host - pinned + gpu_commit, pinned)

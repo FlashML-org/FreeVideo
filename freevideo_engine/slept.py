@@ -7,6 +7,7 @@ import sys
 import time
 
 NOTICED = 5.   # seconds; less is the clocks' own difference
+CLOCK_GOES_ON = sys.platform == 'win32'    # whether time.monotonic and time.perf_counter count the sleep too
 LATE = 60.     # the most that counts between two calls of an Awake clock, unless it is given another
 
 
@@ -33,6 +34,11 @@ def since(before):
     if before is None or now is None or now - before < NOTICED:
         return None
     return round(now - before)
+
+
+def in_clock(before):
+    """`since(before)` where a time measured with this program's own clocks holds that sleep; None elsewhere."""
+    return since(before) if CLOCK_GOES_ON else None
 
 
 class Awake:

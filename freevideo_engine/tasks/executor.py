@@ -68,10 +68,6 @@ class ComfyExecutor:
     def port(self):
         return self.owner.port
 
-    def _scheduler(self):
-        get = getattr(self.port, 'scheduler', None)
-        return get() if callable(get) else None
-
     # Requests -------------------------------------------------------------------------------------------
     def second_pass(self, node, video):
         return specs.upscale_prompt(node, video)
@@ -103,8 +99,6 @@ class ComfyExecutor:
         return self.port.position(handle['prompt_id'])
 
     def progress(self, handle):
-        if self._scheduler() is not None:
-            return self.port.progress(handle['node'], prompt_id=handle['prompt_id'])
         return self.port.progress(handle['node'])
 
     def result(self, handle, history):

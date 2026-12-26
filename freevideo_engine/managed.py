@@ -186,5 +186,19 @@ def main(argv=None):
         return 1
 
 
+def finish(code):
+    """End this command with the engine's own exit code. A status Windows ended the engine with (0xC0000005, 0xC000012D) is
+    more than SystemExit takes and would leave here as -1, an ordinary failure to whoever started the command."""
+    if not isinstance(code, int) or code <= 0x7FFFFFFF:
+        raise SystemExit(code)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    from .win32 import kernel32
+    kernel32().ExitProcess(code)
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    finish(main())

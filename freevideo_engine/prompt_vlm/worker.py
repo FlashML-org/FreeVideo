@@ -180,7 +180,7 @@ def failure(error, mode='rewrite'):
     Tokenizers may quote only a fragment of either draft: replacing the full
     prompt in an exception is not sufficient to make that exception private.
     """
-    allowed = {'ram_space', 'image_size', 'context_length', 'invalid_output', 'out_of_memory'}
+    allowed = {'split_failed', 'ram_space', 'image_size', 'context_length', 'invalid_output', 'out_of_memory'}
     message = str(error)
     fallback = 'ask_failed' if mode == 'ask' else 'rewrite_failed'
     code = message if message in allowed else 'out_of_memory' if 'out of memory' in message.lower() else fallback
@@ -1020,6 +1020,7 @@ def split(folder, value, stats):
         # One more try with the rules restated after what was wrong (the same request gives the same answer under
         # greedy decoding); resending the wrong answer would not fit the cache.
         reason = (getattr(error, 'details', None) or {}).get('condition')
+        refused = [reason or 'no_answer']       # by name only, never the words
         retry = [messages[0], {'role': 'user', 'content': [{'type': 'text', 'text': (
             split_user_text(value) + '\n\n' + split_retry(value, reason, notes.pop('dropped', None)))}]}]
         retry_inputs = tokenize(processor, retry)
@@ -1032,8 +1033,9 @@ def split(folder, value, stats):
             for answer in answers:
                 try:
                     parts = parts or validate_split(answer, value, strict=strict, notes=notes)
-                except ValueError:
-                    pass
+                except ValueError as again:
+                    refused.append((getattr(again, 'details', None) or {}).get('condition') or type(again).__name__)
+        stats['split_refused'] = refused[:6]
         if parts is None:
             raise ValueError('split_failed')
     stats['stage'] = 'complete'

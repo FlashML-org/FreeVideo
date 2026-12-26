@@ -26,6 +26,7 @@ from pathlib import Path
 
 from . import editor_export as export
 from . import editor_export_options
+from . import hant, known_reasons
 from .keep_awake import awake_for
 
 FPS = 24
@@ -98,7 +99,7 @@ def _whole(value, minimum=0):
 
 def validate_request(body):
     """Wire body -> clean request dict. ValueError on anything unexpected."""
-    if not isinstance(body, dict) or set(body) - {'kind', 'id', 'revision', 'source', 'lines', 'language', 'range'}:
+    if not isinstance(body, dict) or set(body) - {'kind', 'id', 'revision', 'source', 'lines', 'language', 'range', 'script'}:
         raise ValueError('Invalid request')
     kind = body.get('kind')
     if kind not in ('align', 'transcribe'):
@@ -136,6 +137,11 @@ def validate_request(body):
         request['lines'] = list(lines)
     elif lines is not None:
         raise ValueError('Lines belong to alignment only')
+    if 'script' in body:
+        # How heard Chinese is written; the recogniser itself writes Simplified. Given lines are never rewritten.
+        if kind != 'transcribe' or body['script'] != 'hant':
+            raise ValueError('Invalid script')
+        request['script'] = 'hant'
     return request
 
 
@@ -335,6 +341,8 @@ def run_job(request, *, root, loader=None, resolver=None, mixer=None, engine=Non
                     language = found.get('language') or language
                     found = found.get('lines')
                 lines = shape_transcript(found, offset, bound)
+                if request.get('script') == 'hant' and language in ('zh', 'yue'):
+                    lines = hant.heard(lines)
         except (EarsError, Cancelled):
             raise
         except MemoryError as error:
@@ -342,11 +350,27 @@ def run_job(request, *, root, loader=None, resolver=None, mixer=None, engine=Non
         except Exception as error:
             logging.getLogger(__name__).exception('Subtitle ears (%s) failed', kind)
             # The speech part is there but does not load: a missing file, or a library this computer refuses.
-            raise EarsError('no_engine' if isinstance(error, ImportError) else 'failed', type(error).__name__) from None
+            raise EarsError('no_engine' if isinstance(error, ImportError) else 'memory' if _card_memory(error) else 'failed', type(error).__name__) from None
     check()
     return dict(kind=kind, language=language, fps=FPS, range=dict(start=offset, frames=bound),
                 lines=lines, matched=sum(1 for l in lines if l['matched']), total=len(lines),
                 engine=str(getattr(engine, 'name', 'engine')), seconds=round(time.monotonic() - started, 2))
+
+
+def _file_reason(error, root):
+    """The export's reason; a refused file that another program holds is said as that (Windows refuses both alike), and
+    one outside the output folder is a source that cannot be read, never the output folder's fault."""
+    from .disk_space import file_reason
+    reason = export._reason(error)
+    if reason != 'not_writable' or not isinstance(error, OSError):
+        return reason
+    held, name = file_reason(error, write=True), error.filename
+    return held if held == 'in_use' or not isinstance(name, str) or Path(name).is_relative_to(root) else 'unreadable'
+
+
+def _card_memory(error):
+    """Whether the speech runtime ended for want of memory: it says so only in the words of its own error."""
+    return isinstance(error, RuntimeError) and any(word in str(error).lower() for word in ('out of memory', 'failed to allocate', 'bad_alloc', 'bad allocation'))
 
 
 class EarsQueue:
@@ -444,7 +468,7 @@ class EarsQueue:
                     elif isinstance(error, EarsError):
                         job.update(state='failed', reason=error.reason, **{'class': error.cause})
                     else:
-                        job.update(state='failed', reason='memory' if isinstance(error, MemoryError) else export._reason(error),
+                        job.update(state='failed', reason='memory' if isinstance(error, MemoryError) else _file_reason(error, self.root),
                                    **{'class': type(error).__name__})
 
 
@@ -506,6 +530,10 @@ def register():
 
     def pack_state():
         install = installer.state()   # before the files are looked for: a download that ends in between would be done with no file
+        if install['state'] == 'failed' and not install.get('exception'):
+            # What ended it, for the page's sentence where the reason has none of its own.
+            names = (known_reasons.row_exception(installer._table()[0], row) for row in installer._ids)
+            install = dict(install, exception=next(filter(None, names), None))
         return dict(subtitle_pack.status(), install=install)
 
     @server.routes.get('/freevideo/editor/subtitle-pack')

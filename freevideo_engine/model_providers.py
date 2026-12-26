@@ -1,11 +1,13 @@
 """The providers model_store's table is built from, one per kind of model. A kind is added here when its
 installer has been moved behind the store; the installer's own install function does the downloading, with the
 same checks, receipts and failure codes as before."""
+import json
 import shutil
 import sys
 import time
 from pathlib import Path
 
+from .long_paths import io_path
 from .model_store import Cancelled, ModelError, Provider
 
 
@@ -19,10 +21,11 @@ def _bytes_progress(progress):
 class PackProvider(Provider):
     """One row for a whole pack: the pack's functions say its size, whether it is there, and how to fetch it."""
 
-    def __init__(self, kind, row_id, *, size, missing, ready, run, remove, unsupported=lambda: None, needs=()):
+    def __init__(self, kind, row_id, *, size, missing, ready, run, remove, unsupported=lambda: None, needs=(), files=lambda: []):
         self.kind, self.row_id = kind, row_id
         self._size, self._missing, self._ready = size, missing, ready
         self._run, self._remove, self._unsupported, self._needs = run, remove, unsupported, tuple(needs)
+        self._files = files
 
     def rows(self):
         total = self._size()
@@ -34,6 +37,9 @@ class PackProvider(Provider):
 
     def remove(self, row_id):
         self._remove()
+
+    def files(self, row_id):
+        return self._files()
 
 
 class ImagePack(Provider):
@@ -152,7 +158,7 @@ def fast_provider(base, engine_root=None):
         'fast', 'fast-pack', size=lambda: sum(row['bytes'] for row in fast_pack.rows(spec)),
         missing=lambda: fast_pack.missing_bytes(folder(), spec), ready=lambda: fast_pack.present(folder(), spec),
         run=lambda progress, check: fast_pack.install(folder(), progress, check, engine_root=engine_root, spec=spec),
-        remove=remove)
+        remove=remove, files=lambda: fast_pack.wanted(folder(), spec))
 
 
 def swap_provider(base, engine_root=None):
@@ -227,7 +233,7 @@ def prompt_provider(base, engine_root=None):
     return PackProvider('prompt', 'prompt-vlm', size=size, missing=lambda: 0 if assets.ready(root()) else size(),
                         ready=lambda: assets.ready(root()), run=run,
                         remove=lambda: shutil.rmtree(str(assets.directory(root())), ignore_errors=True),
-                        unsupported=lambda: None if assets.available() else 'unsupported')
+                        unsupported=lambda: None if assets.available() else 'unsupported', files=lambda: assets.files(root()))
 
 
 def dubbing_provider(base, engine_root=None):
@@ -279,10 +285,116 @@ def file_provider(base, engine_root=None):
     return Files(engine_root)
 
 
+class Beside(Provider):
+    """The packages beside_models.json publishes, a row each: the base of a model, and what goes beside it, which needs the base.
+
+    A row counts what is still to be fetched. What is made here from weights that are installed already counts as had: a person
+    with the earlier weights is told what is downloaded, not what is written."""
+    kind = 'beside'
+    LOOK_AGAIN = 20.            # seconds: a folder somebody removed by hand is noticed then; a hundred files are looked at each time
+
+    def __init__(self, engine_root, spec=None, clock=time.monotonic, **more):
+        if engine_root is None:
+            raise ValueError('No installation')
+        self.root, self.spec, self.clock, self.more, self.looked = Path(engine_root), spec, clock, more, None
+
+    @staticmethod
+    def row_id(model, package):
+        return 'beside-%s-%s' % (model, package)
+
+    def _stamp(self, models):
+        from . import beside_install
+        found = []
+        for path in (self.root / 'machine.json', *(beside_install.notes_file(self.root, model) for model in models)):
+            try:
+                said = io_path(path).stat()
+                found.append((said.st_mtime_ns, said.st_size))
+            except OSError:
+                found.append(None)
+        return found
+
+    def rows(self):
+        from . import beside_install
+        offered = beside_install.offered(self.spec)
+        if not offered:
+            return []
+        stamp, now = self._stamp(dict(offered)), self.clock()
+        if self.looked is None or self.looked[0] != stamp or now - self.looked[1] >= self.LOOK_AGAIN:
+            self.looked = stamp, now, self._look(offered)
+        return [dict(row) for row in self.looked[2]]
+
+    def _look(self, offered):
+        from . import beside_install
+        spec = self.spec or beside_install.catalog()
+        machine = json.loads(io_path(self.root / 'machine.json').read_text(encoding='utf-8'))
+        mac, found = machine.get('device_backend') == 'mps', []
+        base = {model: beside_install.look(self.root, model, spec=spec) for model in dict(offered)}
+        for model, package in offered:
+            total = sum(row['bytes'] for row in spec['models'][model]['packages'][package]['files'])
+            both = base[model] if package == 'base' else beside_install.look(self.root, model, [package], spec=spec)
+            left = both['download_bytes'] - (0 if package == 'base' else base[model]['download_bytes'])
+            entry = (machine.get('models') or {}).get(model) or {}
+            made = both['made_bytes'] - (0 if package == 'base' else base[model]['made_bytes'])
+            named = 'cache' in entry if package == 'base' else package in (entry.get('loras') or {}) or bool(
+                spec['models'][model]['packages'][package].get('sparse') and entry.get('sparse'))
+            found.append(dict(id=self.row_id(model, package), kind=self.kind, bytes=total, 
+                              # One that is here and is not named has something left to do, however little.
+                              have_bytes=min(max(0, total - left), total if named and both['ready'] else total - 1), made=max(0, made),
+                              ready=bool(named and both['ready']),
+                              unsupported='platform' if mac else None, needs=[] if package == 'base' else [self.row_id(model, 'base')]))
+        return found
+
+    def run(self, row_id, progress, check):
+        """Told in the bytes the page named before it began: the installer counts all files of the base, those already here and
+        those made here too, and a small package would begin at 99 of 100."""
+        from . import beside_install
+        wanted, first = next(row['bytes'] - row['have_bytes'] for row in self.rows() if row['id'] == row_id), []
+
+        def told(done, total):
+            first[:] = first or [done]
+            progress(round(wanted * (done - first[0]) / (total - first[0])) if total > first[0] else wanted, wanted)
+        model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
+        try:
+            beside_install.install(self.root, model, [] if package == 'base' else [package], progress=told, check=check, spec=self.spec, **self.more)
+        finally:
+            self.looked = None
+
+    def failed(self, row_id, error):
+        details = getattr(error, 'details', None) or {}
+        reason, more = super().failed(row_id, error)
+        # In the words of the queue's other rows (accel_page._short), which looks at the folder's drive again: one that has been
+        # cleared since is no longer short.
+        lacks = {name: details[key] for name, key in (('need', 'needed_bytes'), ('free', 'free_bytes')) if key in details}
+        return reason, dict(more, **lacks, **(dict(folder=str(self.root)) if 'need' in lacks else {}))
+
+    def remove(self, row_id):
+        """Only what stands beside the base: other weights may be made of the base (shared_weights)."""
+        from . import beside_install
+        model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
+        if package == 'base':
+            raise ModelError('in_use')
+
+        def let_go():
+            # An idle engine would read the files again at the path it knows.
+            from .tasks.engine_executor import release_idle
+            answer = release_idle('clean')
+            return bool(answer.get('released')) or answer.get('reason') == 'nothing_held'
+        try:
+            beside_install.remove(self.root, model, package, spec=self.spec, let_go=let_go)
+        except beside_install.Stopped as error:
+            raise ModelError(error.reason) from error
+        finally:
+            self.looked = None
+
+
+def beside_provider(base, engine_root=None):
+    return Beside(engine_root)
+
+
 def default_providers(base, engine_root=None):
     providers = []
     for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider, lora_provider,
-                 file_provider):
+                 file_provider, beside_provider):
         try:
             providers.append(make(base, engine_root))
         except Exception:

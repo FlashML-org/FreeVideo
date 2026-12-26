@@ -236,8 +236,9 @@ def known_copy(row, notes):
     return None
 
 
-def _take(source, row, check):
-    """Link or copy a file that is already here, reading it once more on the way. False: fetch it instead."""
+def _take(source, row, check, *, fingerprint=None, told=None):
+    """Link or copy a file that is already here, reading it once more on the way. False: fetch it instead. `fingerprint`: what
+    the file was when its content was checked just now, so it is not read for that again; `told`: hears how far it is."""
     from . import local_models
     ask = dict(row, sha256=digest(row))
     methods = ['copy'] if row['bytes'] <= SMALL else ['hardlink', 'copy']
@@ -249,7 +250,8 @@ def _take(source, row, check):
                 raise ModelError('disk_space', dict(folder=str(folder), need=row['bytes'], free=free))      # a download needs no less
         try:
             local_models.import_file(ask, row['path'], dict(source=str(source), digest=local_models.expected(ask), bytes=row['bytes'],
-                                                            method=method), callback=lambda *_, **__: check())
+                                                            method=method, fingerprint=fingerprint),
+                                     callback=told or (lambda *_, **__: check()))
             return True
         except (OSError, ValueError):
             continue

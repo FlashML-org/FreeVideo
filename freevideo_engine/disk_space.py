@@ -173,9 +173,19 @@ else:
             pass
         return best[0], set(best[1].split(','))
 
+    def _windows_filesystem(path):
+        """'msdos' for FAT32, the one Windows file system that cannot hold the models; exFAT can, and so can one whose name
+        cannot be read, as far as anybody knows."""
+        from .local_models import volume_filesystem
+        try:
+            return 'msdos' if volume_filesystem(path) == 'FAT32' else ''
+        except (OSError, ValueError, AttributeError):
+            return ''
+
     def _volume(path):
         usage = shutil.disk_usage(path)
-        filesystem, options = _linux_mount(path) if sys.platform.startswith('linux') else ('', set())
+        filesystem, options = (_linux_mount(path) if sys.platform.startswith('linux') else
+                               (_windows_filesystem(path), set()) if sys.platform == 'win32' else ('', set()))
         # Named as macOS does, so one set of checks serves both.
         filesystem = {'vfat': 'msdos', 'msdos': 'msdos', 'exfat': 'exfat'}.get(filesystem, filesystem or None)
         return dict(key='fs:%d' % os.stat(path).st_dev, mount=None, name=None, filesystem=filesystem,

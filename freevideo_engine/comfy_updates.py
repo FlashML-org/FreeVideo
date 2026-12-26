@@ -219,6 +219,7 @@ def register():
     if server is None or getattr(server, '_freevideo_updates', None):
         return
     # Capture once: replacing files on disk cannot update a running engine.
+    from . import device_rights
     from .launcher_bridge import ENV, request as ask_launcher
     bridge = os.environ.get(ENV) or None
     status = UpdateStatus(installed_build(Path(__file__).parent), bridge=bridge)
@@ -228,6 +229,8 @@ def register():
     @server.routes.get('/freevideo/updates')
     async def updates(request):
         value = status.snapshot(client=request.query.get('client') == '1')
+        if not device_rights.may_change(request):
+            value = device_rights.updates_view(value)
         return web.json_response(value, headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/updates/media')
@@ -283,6 +286,8 @@ def register():
         value = body.get('direction') if isinstance(body, dict) else None
         if value not in ('back', 'earlier', 'forward', 'unskip', 'cancel'):
             return web.json_response(dict(status='invalid'), status=400)
+        if not device_rights.may_change(request) and not device_rights.version_allowed(body):
+            return device_rights.refused()
         if (status.launcher() or {}).get('rollback') is None:
             return web.json_response(dict(status='unavailable'), status=409)
         if value in ('back', 'earlier', 'forward') and generating():
@@ -296,6 +301,8 @@ def register():
     async def update_auto(request):
         # Whether updates install by themselves, and that the one question about it has been answered.
         from .launcher_bridge import setting
+        if not device_rights.may_change(request):
+            return device_rights.refused()
         try:
             body = await request.json()
         except ValueError:

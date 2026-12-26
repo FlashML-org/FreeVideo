@@ -25,6 +25,7 @@ def summary_report(report):
     """Fresh structure, not a redacted copy of arbitrary diagnostic text."""
     from . import diagnostic_resources as diagnostic
     from .compilation_diagnostics import sanitize as compiler_summary
+    from .speedups import public as speedups
     summary = report.get('summary') or {}
     engine = report.get('engine') or {}
     hardware = summary.get('hardware') or {}
@@ -112,6 +113,8 @@ def summary_report(report):
     if isinstance(report.get('runtime_code'), dict):
         result['build_id'] = hashlib.sha256(json.dumps(report['runtime_code'],sort_keys=True).encode()).hexdigest()
     result.update(_measurements(summary, ('request_seconds','seconds_per_completed_nfe')))
+    if rows := speedups(summary.get('speedups')):
+        result['speedups'] = rows
     for row in (summary.get('stages') or [])[:16]:
         if row.get('stage') in ('text_encoding','model_load','sampling','latent_save','decode_save','other_or_unmeasured','installation'):
             result['stages'].append(dict(stage=row['stage'], **_measurements(row, ('seconds',))))

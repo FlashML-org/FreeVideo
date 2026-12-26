@@ -142,12 +142,11 @@ def prepare(cache, adapters, output_root=None):
         place = model_folder.entry(output, cache, identity['source_manifest_sha256'])
         refreshed = saved.get(model_folder.KEY) != place
         saved[model_folder.KEY] = place
+        known = model_folder.shared(cache)
         for group in saved['groups']:
-            path = model_folder.file(output, cache, group['file'])
-            stamp = fingerprint(path)
-            if not online_lora_folders.same_file(stamp, saved['lora_file_stamps'].get(group['file'])):
-                if digest(path) != group['sha256']:
-                    raise ValueError('Adapter cache changed: ' + str(path))
+            noted = saved['lora_file_stamps'].get(group['file'])
+            stamp = model_folder.checked(output, cache, group, noted, known)
+            if stamp is not noted:
                 saved['lora_file_stamps'][group['file']] = stamp
                 refreshed = True
         if refreshed:
@@ -220,9 +219,9 @@ def prepare(cache, adapters, output_root=None):
                    root_bytes=root_bytes,
                    max_block_bytes=max((v for k, v in block_bytes.items() if k != 'root'), default=0))
     online = dict(version=1, blocks=specs, block_bytes=block_bytes, summary=summary)
-    records = list(manifest['groups']) + records
+    records, known = list(manifest['groups']) + records, model_folder.shared(cache)
     save(marker, dict(manifest, source_id=key, groups=records, online_lora=online,
-        lora_identity=identity, lora_file_stamps={r['file']: fingerprint(model_folder.file(output, cache, r['file'])) for r in records},
+        lora_identity=identity, lora_file_stamps={r['file']: model_folder.stamp(output, cache, r['file'], known) for r in records},
         model_folder=model_folder.entry(output, cache, identity['source_manifest_sha256']),
         total_bytes=manifest['total_bytes'] + sum(r['bytes'] for r in records if r['group'].startswith('lora/'))))
     _tidy(cache, output)

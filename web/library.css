@@ -161,6 +161,8 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
   border-radius:var(--fv-r-lg);text-align:left}
 .fv-library .fv-library-selection[hidden],.fv-library .fv-library-undo[hidden]{display:none}
 .fv-library .fv-library-selection strong{font-size:var(--fv-fs-2,13px);font-weight:600;white-space:nowrap}
+.fv-library .fv-library-selection:not([data-asking]){width:fit-content;max-width:100%;padding-inline-start:var(--fv-sp-8,8px)}
+.fv-library .fv-library-selection small:empty{display:none}
 .fv-library .fv-library-selection small{font-size:var(--fv-fs-1,12px);line-height:1.5;color:var(--fv-fg3);min-width:0}
 .fv-library .fv-library-selection-actions{display:flex;align-items:center;gap:var(--fv-sp-4,4px);margin-left:auto}
 .fv-library .fv-library-bar-keep{white-space:nowrap;flex:none}

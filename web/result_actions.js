@@ -344,7 +344,7 @@ export function resultActions(record, t, {diagnostic = null, secondPass = null, 
                 // Under the picture the key names the state ("Favourite" / "Favourited"), after Download; its hover card says what a press does.
                 button.lastElementChild.textContent = record.favorite ? t('Favorited', '已收藏') : t('Favorite', '收藏');
                 button.dataset.fvTipName = record.favorite ? t('Favorited', '已收藏') : t('Favorite', '收藏');
-                button.dataset.fvTipUse = record.favorite ? t('Take this video out of favorites', '把这条视频移出收藏') : t('Keep it at the top of Creations', '在作品里置顶保留');
+                button.dataset.fvTipUse = record.favorite ? t('Take this video out of favorites', '把这条视频移出收藏') : t('Add this video to favorites', '把这条视频加入收藏');
                 button.setAttribute('aria-label', button.lastElementChild.textContent);
                 return;
             }

@@ -30,7 +30,7 @@ from . import file_memo, shared_file
 from .origin_scheme import effective_scheme
 from .comfy_library import _ID, _plain, _video, finished
 from .system import windows
-from .editor_frames import frame_not_after, last_frame_end
+from .editor_frames import frame_not_after, last_frame_end, picture_stream, sound_place
 from .editor_limits import PROJECT_BYTES
 from . import keep_awake
 from .editor_speed import validate_clip, register_reverse
@@ -883,6 +883,23 @@ def cleanup_projects(root, now=None):
                 _LOG.warning('Editor uncommitted directory cleanup failed; continuing.')
 
 
+def cleanup_uploads(root, now=None):
+    """Remove what uploads cut off by a stop or a power cut left behind (up to 8 GB each, shown nowhere): folders with
+    nothing but the unfinished file, not written to for an hour."""
+    now = time.time() if now is None else now
+    folder = _editor_path(root, 'imports')
+    if not folder.is_dir():
+        return
+    for path in folder.iterdir():
+        if not _IMPORT.fullmatch(path.name):
+            continue
+        try:
+            names = [entry.name for entry in _import_path(root, path.name).parent.iterdir()]
+            if names == ['upload.partial'] and now - max(path.stat().st_mtime, (path / names[0]).stat().st_mtime) > 3600:
+                shutil.rmtree(path)
+        except (OSError, ValueError):
+            _LOG.warning('Editor unfinished upload cleanup failed; continuing.')
+
 
 def duration(record):
     return max((clip['start'] + clip['frames'] for track in record['tracks'] for clip in track['clips']), default=0)
@@ -1269,7 +1286,7 @@ def probe(path):
     from .media_encoding import clip_seconds
     from .editor_frames import display_frame
     with av.logging.Capture(local=True), av.open(str(path)) as container:
-        video = next(iter(container.streams.video), None)
+        video = picture_stream(container)
         audio = next(iter(container.streams.audio), None)
         if video is None and audio is None:
             raise ValueError('Media has no playable streams')
@@ -1614,6 +1631,7 @@ def _poster(image, destination):
 def transcode(root, identity):
     """Stream one video frame/audio packet at a time with software codecs only."""
     import av
+    import numpy as np
     from PIL import Image, ImageDraw
     from .media_encoding import clip_seconds
     from .editor_frames import display_frame
@@ -1626,7 +1644,7 @@ def transcode(root, identity):
         with _TRANSCODING, av.logging.Capture(local=True), av.open(str(original)) as reader:
             step[0] = 'streams'
             original_info = dict(width=0, height=0)
-            vin = next(iter(reader.streams.video), None)
+            vin = picture_stream(reader)
             ain = next(iter(reader.streams.audio), None)
             if vin is None and ain is None:
                 raise ValueError('No media')
@@ -1673,8 +1691,28 @@ def transcode(root, identity):
                             writer.mux(packet)
                         next_video += 1
 
+                def emit_silence(count):
+                    nonlocal audio_pos
+                    while count > 0:
+                        frame = av.AudioFrame.from_ndarray(np.zeros((2, min(count, 32000)), np.float32), format='fltp', layout='stereo')
+                        frame.sample_rate, frame.pts, frame.time_base = 32000, audio_pos, Fraction(1, 32000)
+                        audio_pos += frame.samples
+                        count -= frame.samples
+                        for packet in aout.encode(frame):
+                            writer.mux(packet)
+
                 def emit_audio(frame):
                     nonlocal audio_pos, decoded_audio
+                    stamp = sound_place(round((Fraction(frame.pts) * frame.time_base - origin) * 32000), audio_pos, 32000) if frame.pts is not None else None
+                    if audio_pos is None:
+                        audio_pos = stamp or 0
+                    elif stamp is not None and audio_pos < stamp <= max(0, seconds) * 32000:
+                        # A recorder leaves out silent stretches, and a damaged file misses some: what follows keeps its
+                        # time, as in the export. A time past the file's own length is a wrong one.
+                        if stamp > 0:
+                            audio_pos = max(audio_pos, 0)
+                            emit_silence(stamp - audio_pos)
+                        audio_pos = stamp
                     if audio_pos < 0:
                         skip = min(-audio_pos, frame.samples)
                         audio_pos += skip
@@ -1719,9 +1757,6 @@ def transcode(root, identity):
                             previous_end = last_frame_end(previous_time, frame, vin.average_rate or vin.guessed_rate or FPS)
                         else:
                             step[0] = 'audio'
-                            if audio_pos is None:
-                                audio_pos = round(frame_time * 32000)
-                            frame.pts = None  # Normalize the retained preview clock.
                             for item in resampler.resample(frame):
                                 emit_audio(item)
                         now = time.monotonic()
@@ -1827,6 +1862,10 @@ class ImportManager:
             cleanup_projects(self.root)
         except (OSError, ValueError):
             _LOG.warning('Editor uncommitted directory cleanup failed; continuing.')
+        try:
+            cleanup_uploads(self.root)
+        except (OSError, ValueError):
+            _LOG.warning('Editor unfinished upload cleanup failed; continuing.')
         try:
             for left in _editor_path(self.root, 'imports').glob('.deleting-*'):
                 shutil.rmtree(left, ignore_errors=True)

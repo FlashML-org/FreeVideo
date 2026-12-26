@@ -143,15 +143,46 @@ def conditioning_cache(checkpoint):
     return InputCache(identity)
 
 
-def _check_admission(admission, sampling):
+def _smaller_requests(resource, canvas, args, task, *, staged, scale, **admission_options):
+    """The smaller requests that fit the memory free now, named as the planner on the other platforms names them. Each
+    one passes request_admission with its margin, so none is offered that the second pass may stop."""
+    from .macos_compute import request_admission
+    from .policy import smaller_requests
+    from .two_pass import plan
+
+    def fits(width, height, frames):
+        try:
+            sampling = plan(geometry(width, height, frames=frames), args.two_pass, task, base_steps=args.base_steps or 8,
+                            refine_steps=args.refine_steps, staged=staged, scale=scale)
+            return request_admission(resource, sampling, **admission_options)['state'] == 'fits'
+        except ValueError:
+            return False
+
+    return smaller_requests(canvas['width'], canvas['height'], canvas['frames'], fits)
+
+
+def _check_admission(admission, sampling, smaller=None):
+    """Refuse a request larger than this Mac can ever allocate, before anything loads. `smaller()` names what fits now."""
     if admission['state'] == 'refuse':
-        # error_panel.js shows the lower-resolution advice for this text.
-        raise MemoryError('Generation needs at least %.1f GiB of unified memory for %s at %d × %d; '
-                          'this Mac can allocate at most %.1f GiB.' % (
-                              math.ceil(admission['needed_bytes'] / GiB * 10) / 10,
-                              'the second pass' if admission['phase'] == 'refinement' else 'this video',
-                              admission['width'], admission['height'],
-                              math.floor(admission['capacity_bytes'] / GiB * 10) / 10))
+        # The page shows the lower-resolution advice for this text (failure/advice.ts, error_panel.js).
+        text = ('Generation needs at least %.1f GiB of unified memory for %s at %d × %d; '
+                'this Mac can allocate at most %.1f GiB.' % (
+                    math.ceil(admission['needed_bytes'] / GiB * 10) / 10,
+                    'the second pass' if admission['phase'] == 'refinement' else 'this video',
+                    admission['width'], admission['height'],
+                    math.floor(admission['capacity_bytes'] / GiB * 10) / 10))
+        try:
+            rows = smaller() if smaller is not None else []
+        except Exception:  # A suggestion is advisory; the refusal stands.
+            rows = []
+        if not rows:
+            raise MemoryError(text)
+        from .policy import describe_alternatives
+        # The planner's own words, which the page turns into a card that offers these sizes.
+        error = MemoryError('FreeVideo resource planning could not admit this request: RAM\n%s\n%s' % (
+            text, describe_alternatives(rows)))
+        error.details = dict(insufficient=['ram'], ram_requirement='host_staging', alternatives=rows)
+        raise error
     if admission['state'] == 'tight':
         print(json.dumps(dict(event='unified_memory_tight', phase=admission['phase'],
                               needed_bytes=admission['needed_bytes'],
@@ -164,14 +195,15 @@ def run(args):
     from .sleep_guard import awake
     from .generate import child
     from .support_report import write as write_debug, code_identity
-    from .two_pass import plan
+    from .two_pass import plan, first_pass_steps
     require_native()
     from . import fast_tier
     # The fastest mode: one pass of its two steps; refused with a preview, a continuation and the like (as on CUDA).
     fast_spec = fast_tier.request(args)
     from .preview import validate_flags, source as preview_source
     preview = getattr(args, 'preview', False) is True
-    validate_flags(preview, getattr(args, 'refine_from', None), args.two_pass, getattr(args, 'base_steps', None))
+    validate_flags(preview, getattr(args, 'refine_from', None), args.two_pass, getattr(args, 'base_steps', None),
+                   getattr(args, 'made_for_steps', None))
     refine_source = preview_source(args.refine_from, native=True) if getattr(args, 'refine_from', None) else None
     # Whether the preview still has its first pass; if not, it is sampled again here, as the preview's own request was.
     first_pass_kept = refine_source is not None and refine_source['input'] is not None
@@ -197,7 +229,7 @@ def run(args):
         from .generate import hide_tail_geometry
         if getattr(args, 'continue_from', None) is not None and args.frames is not None:
             part_frames(args.frames)
-        from .media_request import read as read_media, task_for, cache_key, TASKS
+        from .media_request import read as read_media, task_for, cache_key, TASKS, validate_middle
         from .original_audio import cli_media, prepare_request
         media = cli_media(args, read_media(args.media))
         original_audio, original_canvas = prepare_request(media, args.width, args.height,
@@ -206,6 +238,7 @@ def run(args):
             raise ValueError('The fastest mode cannot be used with the original sound of a video')
         canvas = original_canvas or geometry(args.width, args.height, frames=args.frames, seconds=args.seconds,
                                              shortest=getattr(args, 'continue_from', None) is not None)
+        validate_middle(media, canvas['frames'])
         canvas, hide_tail = hide_tail_geometry(canvas,
             Path(args.prompt_file).read_text(encoding='utf-8') if getattr(args, 'hide_tail', False) and args.prompt_file else None,
             getattr(args, 'hide_tail', False) and original_audio is None, preview=bool(preview or refine_source))
@@ -245,8 +278,10 @@ def run(args):
             raise ValueError('Native media encoding requires its input files')
         from .generate import upscale_factor
         sampling = plan(canvas, args.two_pass, task, base_steps=args.base_steps or 8, refine_steps=args.refine_steps,
-                        staged=bool(preview or refine_source), scale=upscale_factor(args))
-        if continuation is not None and not sampling['enabled'] and sampling['base_steps'] != 8:
+                        staged=bool(preview or refine_source), scale=upscale_factor(args),
+                        made_for=getattr(args, 'made_for_steps', None))
+        if (continuation is not None and not sampling['enabled']
+                and sampling['base_steps'] != first_pass_steps(sampling.get('made_for'))):
             raise ValueError(sampling['reason'] + ' A continuation needs two-pass generation.')
         from .paths import base_path, checkpoint_path
         base = str(Path(args.base or base_path()).resolve())
@@ -277,7 +312,17 @@ def run(args):
                                                                   working_set_bytes=working_set,
                                                                   reference_tokens=reference_tokens, continuation=continuation,
                                                                   fast_mode=fast_spec and fast_spec['mode'])
-        _check_admission(admission, sampling)
+
+        def smaller(**rows):
+            # A clip, a continuation and a finished preview fix the size and the length of the video.
+            if original_audio is not None or continuation is not None or refine_source is not None:
+                return []
+            return _smaller_requests(resource, canvas, args, task, staged=bool(preview), scale=upscale_factor(args),
+                                     preview=preview, working_set_bytes=working_set,
+                                     fast_mode=fast_spec and fast_spec['mode'], **rows)
+        # References are counted once they are encoded: before that nothing can be said to fit with them.
+        _check_admission(admission, sampling, None if media.get('references') else
+                         lambda: smaller(reference_tokens=reference_tokens))
         if preview:
             report['preview'] = dict(geometry=dict(sampling['first'], fps=canvas['fps']))
         if refine_source:
@@ -297,7 +342,8 @@ def run(args):
                     ram_budget_bytes=resource['ram_budget_bytes'],
                     minimum_available_bytes=(engine_floor(output.with_suffix('.engine.json'), resource)
                                              if name == 'engine' else resource['emergency_floor_bytes']),
-                    ram_budget_is_estimate=resource['ram_budget_is_estimate'])
+                    ram_budget_is_estimate=resource['ram_budget_is_estimate'],
+                    metrics=output.with_suffix('.engine.json') if name == 'engine' else None)
             if not adapters:
                 from .online_lora_folders import tidy
                 for row in tidy(prepared_cache):
@@ -417,7 +463,8 @@ def run(args):
                 admission = report['memory_admission'] = request_admission(resource, sampling, preview=preview,
                     working_set_bytes=working_set, reference_tokens=reference_tokens, text_tokens=text_tokens,
                     continuation=continuation, fast_mode=fast_spec and fast_spec['mode'])
-                _check_admission(admission, sampling)
+                _check_admission(admission, sampling,
+                                 lambda: smaller(reference_tokens=reference_tokens, text_tokens=text_tokens))
             report['phase'] = 'engine'
             save(output.with_suffix('.request.json'), report)
             print(json.dumps(dict(event='sampling_plan', **sampling, **({'preview': True} if preview else {}))), flush=True)
@@ -462,6 +509,8 @@ def run(args):
                       cancelled=isinstance(error, KeyboardInterrupt))
         if getattr(error, 'memory_record', None):
             report['preflight_memory'] = error.memory_record
+        if getattr(error, 'details', None):
+            report['resource_error'] = error.details
         if 'runtime_hardware' not in report:
             identify_refused(report, inventory, code_identity)
         raise

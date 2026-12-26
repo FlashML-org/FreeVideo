@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "id": "h3",
+  "kind": "video+audio",
+  "license": {
+    "key": "model",
+    "consent": true
+  },
+  "run": {
+    "adapter": "freevideo_engine.adapters.vdn:VDN"
+  },
+  "groups": {
+    "text": {
+      "files": {
+        "nvfp4": [
+          {
+            "catalog": "image_models.json",
+            "group": "h3-text-encoder"
+          }
+        ]
+      }
+    },
+    "dit": {
+      "files": {
+        "int8": [
+          {
+            "catalog": "beside_models.json",
+            "model": "h3",
+            "package": "base"
+          }
+        ]
+      },
+      "blocks": 50,
+      "always_resident": [
+        "root",
+        "adaln"
+      ]
+    },
+    "video_vae": {
+      "files": {
+        "fp16": [
+          {
+            "catalog": "model_files.json",
+            "repo": "OpenVDN/vdn-minimax-h3",
+            "under": "h3-base/vae"
+          }
+        ]
+      },
+      "streamable": true
+    },
+    "audio_vae": {
+      "files": {
+        "full": [
+          {
+            "catalog": "model_files.json",
+            "repo": "OpenVDN/vdn-minimax-h3",
+            "under": "h3-base/audio_vae"
+          }
+        ]
+      }
+    }
+  },
+  "stages": [
+    {
+      "id": "encode",
+      "use": "text"
+    },
+    {
+      "id": "pass1",
+      "use": "dit"
+    },
+    {
+      "id": "pass2",
+      "use": "dit",
+      "when": "two_pass"
+    },
+    {
+      "id": "decode_video",
+      "use": "video_vae"
+    },
+    {
+      "id": "decode_audio",
+      "use": "audio_vae"
+    },
+    {
+      "id": "save"
+    }
+  ],
+  "slots": [
+    {
+      "id": "model",
+      "name": "Model",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "model/h3"
+      ],
+      "by": [],
+      "params": {}
+    },
+    {
+      "id": "precision",
+      "name": "Precision",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "precision/h3-int8"
+      ],
+      "by": [
+        {
+          "name": "pass",
+          "ready": false
+        }
+      ],
+      "params": {}
+    },
+    {
+      "id": "sampler",
+      "name": "Steps",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "sampler/h3-turbo"
+      ],
+      "by": [],
+      "params": {}
+    },
+    {
+      "id": "attention_global",
+      "name": "Attention",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "attention/sage2",
+        "attention/torch-flash",
+        "attention/cudnn",
+        "attention/fa2",
+        "attention/fa4"
+      ],
+      "by": [
+        {
+          "name": "pass",
+          "ready": false
+        }
+      ],
+      "params": {}
+    },
+    {
+      "id": "attention_view",
+      "name": "What attention looks at",
+      "required": false,
+      "many": false,
+      "fallback": [],
+      "by": [
+        {
+          "name": "pass",
+          "ready": false
+        }
+      ],
+      "params": {}
+    }
+  ],
+  "compute": [
+    {
+      "when": {
+        "precision": [
+          "h3-int8"
+        ]
+      },
+      "value": "int8"
+    }
+  ],
+  "original": [
+    "model/h3",
+    "precision/h3-int8",
+    "sampler/h3-turbo",
+    "attention/torch-flash"
+  ]
+}

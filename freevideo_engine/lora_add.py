@@ -15,6 +15,7 @@ import errno
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import select
@@ -28,6 +29,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from .keep_awake import awake_for
+from .known_reasons import exception_name
 
 CHUNK = 1 << 20
 RESERVE = 64 * 2**20          # free space kept beyond the file itself
@@ -371,7 +373,7 @@ def download(url, folder, progress, check, *, opener=None, resolver=None, on_nam
         progress(dict(done=0, total=total))
         read = getattr(response, 'read1', None) or response.read      # what has arrived, not a whole chunk
         try:
-            with staging.open('xb') as output:
+            with _local(staging) as output:
                 while True:
                     check()
                     chunk = read(CHUNK)
@@ -387,7 +389,7 @@ def download(url, folder, progress, check, *, opener=None, resolver=None, on_nam
             raise
         except (OSError, http.client.HTTPException) as error:
             check()            # the stop key ended the connection: that is a stop, not a break
-            raise _failure(error) from None
+            raise _failure(error) from error
         check()                # an end made by the stop key looks like the end of the data
         if total and done != total or not done:
             raise AddError('incomplete')
@@ -400,43 +402,100 @@ def download(url, folder, progress, check, *, opener=None, resolver=None, on_nam
         link.close()
 
 
-def _failure(error):
+def _failure(error, other='connection'):
+    """`other`: what an error is that says nothing more. A site's connection fails with an OSError as well, so only the place
+    that caught it knows: 'not_writable' for a file on this computer."""
     from .disk_space import ran_out
+    from .failure_details import disk_code
     if isinstance(error, OSError) and ran_out(error):
         return AddError('disk_space')
     if isinstance(error, PermissionError) or getattr(error, 'errno', None) in (errno.EACCES, errno.EROFS):
         return AddError('not_writable')
     if getattr(error, 'errno', None) == errno.ENAMETOOLONG:
         return AddError('bad_name')
-    return AddError('connection')
+    return AddError('not_writable' if other == 'connection' and isinstance(error, OSError) and disk_code(error) else other)
 
 
 # ─── the staging file, the check and the move ────────────────────────────────────────────────────────────────────
 
-def _stage(folder):
+class _local:
+    """A file of ours, open for writing (`mode`). What the system refuses to it is said as the file's failure: beside it bytes
+    are read from a connection, whose errors look the same."""
+
+    def __init__(self, path, mode='xb'):
+        self.path, self.mode = path, mode
+
+    def __enter__(self):
+        self.file = self._do(self.path.open, self.mode)
+        return self
+
+    def write(self, data):
+        return self._do(self.file.write, data)
+
+    def __exit__(self, kind, error, trace):
+        if kind is None:
+            self._do(self.file.close)       # the last bytes go to the disk here
+            return
+        try:
+            self.file.close()
+        except OSError:
+            pass                            # what ended the transfer is the reason, not this
+
+    @staticmethod
+    def _do(call, *args):
+        try:
+            return call(*args)
+        except OSError as error:
+            raise _failure(error, 'not_writable') from error
+
+
+def _stage(folder, other='not_writable'):
     from .long_paths import io_path
     place = io_path(Path(folder) / STAGING)
     try:
         place.mkdir(parents=True, exist_ok=True)
     except OSError as error:
-        raise _failure(error) from None
+        raise _failure(error, other) from error
     _sweep(place)
-    return place / (uuid.uuid4().hex + '.partial')
+    # The time stands in the name: a second name of a file somebody has (accel_file) is as old as that file.
+    return place / ('%x-%s.partial' % (int(time.time()), uuid.uuid4().hex))
+
+
+def sweep(folder):
+    """What a closed program left in the staging folder goes without another add. Nothing is made where there is no such folder."""
+    from .long_paths import io_path
+    place = io_path(Path(folder) / STAGING)
+    if not _sweep(place):
+        return                          # one that is empty may have been made for a file just now
+    try:
+        place.rmdir()                   # only when it is empty
+    except OSError:
+        pass
+
+
+def _begun(staging):
+    """The time in the name of a staging file, 0 for one without."""
+    try:
+        return int(staging.name.split('-')[0], 16)
+    except ValueError:
+        return 0
 
 
 def _sweep(place):
     """Removes what a closed program left in the staging folder. By age (a writer touches its file at least every time-out),
-    not by process number: another instance, or this one, may be writing a file there right now."""
-    cutoff = time.time() - STALE
+    not by process number: another instance, or this one, may be writing a file there right now. How many went."""
+    cutoff, gone = time.time() - STALE, 0
     try:
         for old in place.glob('*.partial'):
             try:
-                if old.stat().st_mtime < cutoff:
+                if max(old.stat().st_mtime, _begun(old)) < cutoff:
                     old.unlink()
+                    gone += 1
             except OSError:
                 pass
     except OSError:
         pass
+    return gone
 
 
 def _drop(staging):
@@ -461,7 +520,7 @@ def _whole(staging):
             header = json.loads(file.read(length))
         size = io_path(staging).stat().st_size
         end = max([int(row['data_offsets'][1]) for key, row in header.items() if key != '__metadata__'] or [0])
-    except (OSError, ValueError, KeyError, IndexError, TypeError, struct.error):
+    except (OSError, ValueError, KeyError, IndexError, OverflowError, TypeError, struct.error):
         return False
     return size == 8 + length + end
 
@@ -492,7 +551,7 @@ def finish(staging, name, folder, *, checker=None):
             except FileExistsError:
                 continue
             except OSError as error:
-                raise _failure(error) from None
+                raise _failure(error, 'not_writable') from error
     raise AddError('bad_name')
 
 
@@ -504,6 +563,7 @@ class Adder:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = None
+        self.url = None              # the link being added
         self.link = None             # the connection being waited on, for the stop key to end
         self.value = dict(state='idle')
 
@@ -516,12 +576,15 @@ class Adder:
             self.value.update(kwargs)
 
     def start(self, url):
-        """Raises AddError for a link that is not acceptable; a download already running is left as it is."""
+        """Raises AddError for a link that is not acceptable, and `busy` while another one is being added; the same link
+        asked for again is answered with how far it is."""
         check_url(url)
         with self.lock:
             if self.thread is not None and self.thread.is_alive():
+                if self.url != url.strip():
+                    raise AddError('busy')
                 return dict(self.value)
-            self.stop = threading.Event()
+            self.stop, self.url = threading.Event(), url.strip()
             self.value = dict(state='running', done=0, total=0, name=None, started=time.time())
             self.thread = threading.Thread(target=awake_for('download', self._run), args=(url.strip(), self.stop), name='freevideo-lora-add', daemon=True)
             self.thread.start()
@@ -561,8 +624,11 @@ class Adder:
             self._set(state='cancelled')
         except AddError as error:
             self._set(state='failed', reason=error.reason, verdict=error.verdict)
-        except Exception:
-            self._set(state='failed', reason='failed')
+            if error.__cause__ is not None:     # the page has the reason; the log keeps what the system said
+                logging.getLogger(__name__).warning('[FreeVideo] Adding a LoRA stopped (%s): %s', error.reason, exception_name(error))
+        except Exception as error:  # noqa: BLE001 - every end of the download is its state's
+            logging.getLogger(__name__).warning('[FreeVideo] Adding a LoRA stopped', exc_info=error)
+            self._set(state='failed', reason='failed', exception=exception_name(error))
 
 
 # ─── a file from the user's computer ─────────────────────────────────────────────────────────────────────────────
@@ -579,7 +645,7 @@ async def receive(reader, folder, *, checker=None):
     try:
         size = 0
         try:
-            with staging.open('xb') as output:
+            with _local(staging) as output:
                 while True:
                     chunk = await part.read_chunk(size=CHUNK)
                     if not chunk:
@@ -589,7 +655,7 @@ async def receive(reader, folder, *, checker=None):
                     size += len(chunk)
                     output.write(chunk)
         except OSError as error:
-            raise _failure(error) from None
+            raise _failure(error) from error
         if size == 0:
             raise AddError('empty')
         if await reader.next() is not None:
@@ -627,7 +693,7 @@ def add_routes(routes, adder, folder):
                 return reply(adder.cancel())
             return reply(adder.start(body.get('url')))
         except AddError as error:
-            return reply({'state': 'failed', 'reason': error.reason}, 400)
+            return reply({'state': 'failed', 'reason': error.reason}, 409 if error.reason == 'busy' else 400)
         except (ValueError, TypeError):
             return reply({'state': 'failed', 'reason': 'failed'}, 400)
 

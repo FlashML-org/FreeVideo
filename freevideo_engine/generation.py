@@ -93,7 +93,11 @@ REQUESTED_LEVELS = ('light', 'medium', 'high', 'max', 'fast', 'acceleration')
 ATTENTION_KEY = 'freevideo_attention'
 # Which choice of a set it was (accel_sets `at`): a failure counts against that one alone, and one given up since is not tried.
 SET_KEY = 'freevideo_set'
-GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY, ATTENTION_KEY, SET_KEY)
+# The model that set names and its acceleration LoRA, by the names of machine.json (chosen_model); written the same way.
+MODEL_KEY, LORA_KEY = 'freevideo_model', 'freevideo_model_lora'
+# False: that set leaves out the sparse attention the model brings. Not there: the engine uses it where it was measured.
+SPARSE_KEY = 'freevideo_model_sparse'
+GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY, ATTENTION_KEY, SET_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY)
 
 
 def requested_level(prompt, node_id):
@@ -117,9 +121,23 @@ def chosen_set(prompt, node_id):
     return value if isinstance(value, str) else ''
 
 
+def chosen_model(prompt, node_id):
+    """(model, lora) a request's graph carries (MODEL_KEY, LORA_KEY), ('', '') for the installation's own model."""
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    inputs = (node.get('inputs') or {}) if isinstance(node, dict) else {}
+    model, lora = (value if isinstance(value, str) else '' for value in (inputs.get(MODEL_KEY), inputs.get(LORA_KEY)))
+    return (model, lora) if model else ('', '')
+
+
+def chosen_sparse(prompt, node_id):
+    """False where a request's graph leaves the sparse attention of its model out (SPARSE_KEY), else None."""
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    return False if isinstance(node, dict) and (node.get('inputs') or {}).get(SPARSE_KEY) is False else None
+
+
 def without_shown_estimate(prompt, node_id):
     """The prompt to save with the video: this node's inputs without what the graph carries for this run only (the
-    shown time, the requested level and the chosen attention)."""
+    shown time, the requested level, the chosen attention and the chosen model)."""
     node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
     if not isinstance(node, dict) or not any(key in (node.get('inputs') or {}) for key in GRAPH_ONLY_KEYS):
         return prompt
@@ -211,10 +229,12 @@ FIELDS = ('text', 'width', 'height', 'seconds', 'seed', 'first', 'last', 'refere
           'media', 'two_pass', 'force_regenerate', 'base_steps', 'refine_steps', 'preview', 'refine_from',
           'continue_from', 'frames', 'first_frame_reference', 'voice_reference', 'hide_tail', 'step_cache',
           'upscale_factor', 'allow_empty_prompt', 'chain', 'upscale_from', 'upscale_to', 'fast_mode',
-          'shown_estimate', 'not_rewritten', 'requested_level', 'region_edit', 'attention', 'chosen_set')
+          'shown_estimate', 'not_rewritten', 'requested_level', 'region_edit', 'attention', 'chosen_set',
+          'model', 'model_lora', 'model_sparse')
 # Inputs added after parts were first saved for the engine: a request without one reads its default.
 LATER = {'upscale_from': '', 'upscale_to': '', 'fast_mode': 'none', 'shown_estimate': None, 'not_rewritten': False,
-         'requested_level': None, 'region_edit': '', 'attention': '', 'chosen_set': ''}
+         'requested_level': None, 'region_edit': '', 'attention': '', 'chosen_set': '',
+         'model': '', 'model_lora': '', 'model_sparse': None}
 
 
 NO_REDRAW_ON_MAC = 'Redrawing an area is not available on Mac yet'
@@ -248,14 +268,17 @@ def run(inputs, host):
     beside Generate, for the report only, or None), not_rewritten (a queued prompt rewrite was not made, so the
     result says the prompt is as written; a text is the reason), requested_level (the level the request names for itself, or None: it
     only names the work) attention (the attention chosen on the acceleration page, as tiers.attention reads it; '' for the
-    engine's own choice) and chosen_set (which choice of a set that was, '' for none). Returns dict(output, report, measured, summary, relative, output_root,
-    reused)."""
+    engine's own choice), chosen_set (which choice of a set that was, '' for none), model and model_lora (the names of that
+    set's model and its acceleration LoRA, '' for the installation's own model) and model_sparse (False: without the sparse
+    attention that model brings). Returns dict(output, report, measured, summary, relative, output_root, reused)."""
+    from . import accel_use
+    inputs, made_for, set_gone = accel_use.settle(inputs, lambda: host.output_root())      # asked for only where a set needs it
     (text, width, height, seconds, seed, first, last, references, loras, conditioning, media, two_pass,
      force_regenerate, base_steps, refine_steps, preview, refine_from, continue_from, frames, first_frame_reference,
      voice_reference, hide_tail, step_cache, upscale_factor, allow_empty_prompt, chain, upscale_from,
      upscale_to, fast_mode, shown_estimate,
-     not_rewritten, requested_level, region_edit, attention, chosen_set) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
-    from . import accel_use
+     not_rewritten, requested_level, region_edit, attention, chosen_set, model,
+     model_lora, model_sparse) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
     requested_level, attention, chosen_set = accel_use.queued(requested_level, attention, chosen_set)
     # A generation starts: Create stops offering its first-run example prompts.
     from . import first_generation
@@ -291,6 +314,10 @@ def run(inputs, host):
             if not image_model_ready():
                 raise ValueError(NEEDS_IMAGE_MODEL)
     options = request_options(continue_from, node_frames(frames))
+    if options.get('continue_from') and chain is None and voice_reference is not True:
+        # Continued on its own; a chain has already chosen for each of its parts (ComfyHost.continued).
+        from .continued_voice import request_voice
+        text, media, voice_reference = request_voice(text, media)
     notes = []
     if detailed_instead:
         from .work_upscale import FRAME_ROUTE
@@ -303,12 +330,14 @@ def run(inputs, host):
             step_cache=step_cache_option(step_cache).get('step_cache'),
             upscale_factor=upscale_option(upscale_factor).get('upscale_factor', 2),
             parts=chain.get('count', 1) if chain is not None else 1)
-    if options.get('continue_from') or chain is not None and chain.get('count', 1) > 1:
-        base_steps, refine_steps, step_cache, note = part_steps(base_steps, refine_steps, step_cache)
+    in_parts = options.get('continue_from') or chain is not None and chain.get('count', 1) > 1
+    if in_parts:
+        base_steps, refine_steps, step_cache, note = part_steps(base_steps, refine_steps, step_cache, made_for)
         if note:
             two_pass = True
             notes.append(note)
-    if options.get('continue_from') and not two_pass:
+    if (options.get('continue_from') or in_parts and model) and not two_pass:
+        # With an acceleration LoRA the first part too: the next one goes on from its small first pass, and all look alike.
         two_pass = True
         notes.append('Extending a video needs "Faster second pass", so it is on for this part.')
     if options.get('continue_from') and preview:
@@ -320,8 +349,8 @@ def run(inputs, host):
     if not refine_from and not upscale_from:
         validate_steps(base_steps, refine_steps, two_pass)
     # An idle picture model stays when the planner places this video the same beside it; only a plain
-    # text-to-video request is planned here, anything with media or a continuation stops it as before.
-    plain = not any((first, last, references, loras, conditioning, media, refine_from, upscale_from,
+    # text-to-video request is planned here, anything with media, a continuation or another model stops it as before.
+    plain = not any((first, last, references, loras, conditioning, media, refine_from, upscale_from, model,
                      options.get('continue_from'), chain is not None and chain.get('count', 1) > 1))
     try:   # the image option must never keep a video from starting: without a plan the picture model stops
         video = dict(width=width, height=height, seconds=seconds, steps=base_steps, two_pass=two_pass,
@@ -350,8 +379,8 @@ def run(inputs, host):
         from . import video_warm
         wait = dict(join=video_warm.request_geometry(
             width, height, seconds, two_pass=two_pass, base_steps=base_steps, refine_steps=refine_steps,
-            scale=upscale_option(upscale_factor).get('upscale_factor', 2), frames=options.get('frames')),
-            cancelled=host.cancel_requested, on_wait=waiting)
+            scale=upscale_option(upscale_factor).get('upscale_factor', 2), frames=options.get('frames'),
+            made_for=made_for), cancelled=host.cancel_requested, on_wait=waiting)
     if frames_upscale:
         # A frame-wise upscale stops only the idle compile and the warm-ups: pictures, prompt help, music and sound
         # separation keep their models.
@@ -379,7 +408,7 @@ def run(inputs, host):
             sampled = sampling_canvas(geometry(width, height, seconds=seconds),
                                       conditioned=conditioning is not None)[0]
             total_steps = plan(sampled, True, base_steps=base_steps,
-                               refine_steps=refine_steps)['total_steps']
+                               refine_steps=refine_steps, made_for=made_for)['total_steps']
         except ValueError:
             pass
     bar = host.progress_bar(total_steps)
@@ -393,7 +422,7 @@ def run(inputs, host):
         host.say(notice)
     if two_pass and not refine_from and not preview and not upscale_from:
         from .two_pass import one_pass_note
-        step_note = one_pass_note(base_steps)
+        step_note = one_pass_note(base_steps, made_for)
         if step_note:
             logging.warning('[FreeVideo] %s', step_note)
             notice = notice + '\n' + step_note if notice else step_note
@@ -446,19 +475,21 @@ def run(inputs, host):
     from .stopped_run import text_only
     exported_inputs.text_only = text_only(first, last, references, loras, conditioning, media)
     try:
-        from . import fast_fallback
+        from . import chosen_model, fast_fallback
         from .tiers import REFINE_STEPS, TIERS
         light = TIERS['light']
-        # The launcher's set gave the steps too, or only the attention under a level of the person's own: then that level,
+        # The launcher's set gave the steps too, or only the attention and the model under a level of the person's own: then that level,
         # Fast as well, is made again without it.
-        steps_chosen = requested_level == 'acceleration'
-        chosen = steps_chosen or bool(attention)
+        # Steps for the LoRA of another model are no use to the installation's own: Light makes it then.
+        from .two_pass import first_pass_steps
+        steps_chosen = requested_level == 'acceleration' or first_pass_steps(made_for) != light['steps']
+        chosen = steps_chosen or bool(attention or model)
 
         def with_light(reason):
             return lambda message: progress(dict(message, route_note=fast_fallback.notes(reason)[0]))
 
         def once(reason=None, off=None):
-            # `reason`: why Light makes it. `off`: why the same level makes it without the chosen attention.
+            # `reason`: why Light makes it. `off`: why the same level makes it without the chosen attention and model.
             why = reason or off
             return comfy_bridge.generate(text, width, height, seconds, seed, output_root,
                 metadata=metadata.get('workflow', metadata), progress=progress if why is None else with_light(why),
@@ -481,6 +512,8 @@ def run(inputs, host):
                 **({'region_edit': region} if region is not None else {}),
                 **(step_cache_option(step_cache) if reason is None or not steps_chosen else {}),
                 **({'attention': attention} if attention and why is None else {}),
+                **({'model': model, 'model_lora': model_lora} if model and why is None else {}),
+                **({'model_sparse': False} if model and model_sparse is False and why is None else {}),
                 **(upscale_option(upscale_factor) if reason is None or not steps_chosen else {}),
                 **(fast_mode_option(fast_mode) if reason is None else {}),
                 **({'after_fast': why} if why is not None else {}),
@@ -495,11 +528,18 @@ def run(inputs, host):
             if not fast_mode_option(fast_mode):
                 return once(off=reason), None
             return fast_fallback.make(lambda why: once(why, off=reason), cancelled=host.cancel_requested, queued=host.queued)
-        if chosen:
+        if set_gone:                # its files were deleted while the video waited: nothing was tried, and no failure of the set
+            try:
+                output, light_used = without_set(fast_fallback.SET_GONE)
+                light_used = light_used or fast_fallback.notes(fast_fallback.SET_GONE)[1]
+            finally:
+                fast_fallback.ROW.passed(host.queued())
+        elif chosen:
             root = comfy_bridge.installation_root()
             try:
                 output, light_used = fast_fallback.make_set(
-                    once, without_set, keeps_level=not steps_chosen, given_up=accel_use.given_up(root, chosen_set),
+                    once, without_set, keeps_level=not steps_chosen,
+                    given_up=accel_use.given_up(root, chosen_set), gone=lambda: not accel_use.there(root, model, model_lora),
                     cancelled=host.cancel_requested, ended=lambda failed: accel_use.ended(root, chosen_set, failed))
             finally:
                 fast_fallback.ROW.passed(host.queued())

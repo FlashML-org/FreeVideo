@@ -571,6 +571,16 @@ def earlier(root, build, fetch=False):
     return previous(root, back, fetch=fetch) if back is not None else None
 
 
+def none_opens_before(root, version):
+    """Whether no version earlier than this product version can still be opened here, by going back once or several times.
+    What only those read may go then. False when the noted versions cannot be read: nothing is known about them."""
+    from .release_notes import older
+    if not entries(root):
+        return False
+    return not any(not row.get('product_version') or older(_release(row), dict(product_version=version))
+                   for row in entries(root) if _complete(row) or fetchable(row))
+
+
 REQUEST = 'go-back.json'
 PAUSED = 'automatic-paused.json'
 SWITCH = 'switch-here.json'
@@ -827,6 +837,8 @@ def go(root, build, target, *, switch_engine, launch):
         raise RuntimeError('This version is not noted yet, so a switch could not come back to it')
     back = target['built_at'] < build['built_at']
     left = _left_note(mine, target) if back else mine
+    note, before = io_path(_updates(root) / STATE), state(root)     # the going back before this one
+    when = note.stat().st_mtime_ns if before else 0
 
     def stay():
         # This version keeps running: its own engine source goes back in place, however far the switch went.
@@ -871,11 +883,20 @@ def go(root, build, target, *, switch_engine, launch):
                 marker.write_bytes(kept)
             raise
     except BaseException:
-        # The other version did not start: this one stays, with its own engine source and no note of a switch.
+        # The other version did not start: this one stays, with its own engine source and no note of this switch. The note
+        # of the going back before it returns, with its time: the way forward, and the version not offered again.
         stay()
         overlays()
         try:
-            io_path(_updates(root) / STATE).unlink()
+            if before:
+                try:
+                    save(note, before, durable=True)
+                    os.utime(note, ns=(when, when))
+                except OSError:
+                    if state(root) != before:       # on a full disk this switch's note may not have been written either
+                        note.unlink()       # better none than the one of a switch that did not happen
+            else:
+                note.unlink()
         except OSError:
             pass
         if withdrawn is not None:

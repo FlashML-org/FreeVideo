@@ -80,3 +80,31 @@ export async function retryAgentPost(api, path, body, {retry = async () => body,
         if (!body) return response;
     }
 }
+
+const JOBS = '/freevideo/agent/v1/jobs/';
+// One job a page asked for, from its request to its end. `own` is the page's handle {job, cancelled}: `job` is the id
+// once the engine has accepted it. A cancel pressed before that is kept and sent as soon as there is an id.
+export async function cancelAgentJob(api, own) {
+    own.cancelled = true;
+    if (own.job) await agentPost(api, `${JOBS}${encodeURIComponent(own.job)}/cancel`, {}).catch(() => {});
+}
+export function acceptAgentJob(api, own, id) {
+    own.job = id;
+    if (own.cancelled) void cancelAgentJob(api, own);
+}
+// One read of a job, over a lost connection: a computer that slept, a network that dropped or FreeVideo starting again
+// ends no job, so the page asks again every 2 s and gives up after `tries` in a row without an answer (about 2 minutes).
+// Rejects with {code: 'missing'} for a job the engine does not know, and with what stood in the way when it gives up.
+export async function readAgentJob(api, id, {wait = 25, tries = 60, stopped = () => false,
+    pause = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
+    for (let lost = 1; ; lost++) {
+        let problem;
+        try {
+            const reply = await agentGet(api, `${JOBS}${encodeURIComponent(id)}?wait=${wait}`);
+            if (reply.ok) return await reply.json();
+            problem = Object.assign(new Error('http_' + reply.status), {code: reply.status === 404 ? 'missing' : 'http_' + reply.status});
+        } catch (value) { problem = value; }
+        if (problem?.code === 'missing' || lost >= tries || stopped()) throw problem;
+        await pause(2000);
+    }
+}

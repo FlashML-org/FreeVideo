@@ -12,10 +12,12 @@ export const PICTURE_ORDER = ['face', 'front', 'three_quarter'];
 // subjects: [{name, description, pictures: [first, last] | null, audio: number | null}]. This is the one JS place for
 // the wording; its Python twin is subject_definitions() and tests/fixtures/subject_definitions.json holds the cases
 // both sides must reproduce character for character.
+// They are one line, which ends where the first line does: a description typed in several would cut them short.
+const oneLine = description => String(description || '').trim().replace(/\.+$/, '').replace(/[ \t]*[\r\n][ \t\r\n]*/g, ' ');
 export function subjectDefinitions(subjects) {
     const parts = subjects.map((subject, index) => {
         let text = `<Subject ${index + 1}> is ${subject.name}`;
-        const description = String(subject.description || '').trim().replace(/\.+$/, '');
+        const description = oneLine(subject.description);
         text += description ? `: ${description}.` : '.';
         const tags = [];
         if (subject.pictures) {
@@ -132,12 +134,12 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
     result += text.slice(at);
     const places = placed.map(place => {
         const number = place.rows.map(index => numbers.get(index)).filter(Boolean)[0];
-        const description = String(place.description || '').trim().replace(/\.+$/, '');
+        const description = oneLine(place.description);
         return `setting: ${place.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the place.`;
     });
     const objects = placedProps.map(thing => {
         const number = thing.rows.map(index => numbers.get(index)).filter(Boolean)[0];
-        const description = String(thing.description || '').trim().replace(/\.+$/, '');
+        const description = oneLine(thing.description);
         return `prop: ${thing.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the object.`;
     });
     if (!order.length && !places.length && !objects.length) return {text: result, subjects: []};

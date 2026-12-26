@@ -23,7 +23,7 @@ from .paths import data_root
 SCHEMA = 1
 COMPUTE_FILES = ('activation_staging.py', 'residual.py', 'adaln.py', 'adaln_assets.py', 'attention.py', 'blocks.py',
                  'keyframes.py', 'guide_layout.py', 'media_request.py', 'media_conditioning.py', 'media_encoding.py', 'reference_sampler.py', 'lora_cache.py',
-                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'resident_models.py', 'decode_stream.py', 'streamed_weights.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
+                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'resident_models.py', 'decode_stream.py', 'streamed_weights.py', 'around_cache.py', 'block_upload.py', 'shared_reading.py', 'weight_delta.py', 'weight_own.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
                  'encoder_lowmem.py',
                  'kernel_capabilities.py', 'gpu_budget.py', 'worker.py', 'resident_worker.py', 'failure_cleanup.py',
                  'geometry.py', 'head_chunk.py', 'offload.py', 'packing.py', 'runtime.py',
@@ -94,11 +94,13 @@ def identity(machine, hardware):
     weights = json.loads(manifest.read_text(encoding='utf-8'))
     stamps = {}
     required = required_models(json.loads((package / 'model_files.json').read_text(encoding='utf-8')), machine['cache'])
-    from . import vae_files
+    from . import model_folder, vae_files
     required = vae_files.select(required, Path(machine['model_root']))[0]    # the decoder's FP32 shard may be gone (FP16 now)
     extra = [model_target(row, Path(machine['model_root']), Path(machine['encoder_model_root'])) for row in required]
     from .long_paths import io_path
-    for path in [encoder, *(Path(machine['cache']) / g['file'] for g in weights['groups']), *extra]:
+    known = model_folder.shared(machine['cache'])
+    held = [place for g in weights['groups'] for place in model_folder.sources(machine['cache'], g['file'], known)]
+    for path in [encoder, *held, *extra]:
         status = io_path(path).stat()
         stamps[str(path.resolve())] = [status.st_size, status.st_mtime_ns, status.st_ctime_ns]
     specs = json.loads((package / 'dependencies.json').read_text(encoding='utf-8'))
@@ -530,11 +532,16 @@ def _host_cache_trial(row, base, live_ram_available, pinning_limit_bytes, live_r
             or not _positive(ram.get('ram_observation_samples'))):
         return None
     if hardware.get('system') == 'Linux':
-        if (ram.get('ram_guard_metric') != 'PSS' or reader.get('enabled') is not True
-                or reader.get('failure') or not _positive(reader.get('read_bytes'))):
+        if ram.get('ram_guard_metric') != 'PSS':
             return None
         working = ram.get('inference_peak_working_pss_bytes')
-        waited = reader.get('wait_seconds')
+        if _positive(offload.get('direct_passed_bytes')):
+            # Read beside the compute into staging buffers: what a step still waited for.
+            waited = offload.get('host_prefetch_wait_seconds' if offload.get('host_prefetch') else 'host_stage_seconds')
+        elif reader.get('enabled') is True and not reader.get('failure') and _positive(reader.get('read_bytes')):
+            waited = reader.get('wait_seconds')
+        else:
+            return None
         evidence = {'inference_peak_working_pss_bytes': working,
                     'disk_wait_seconds': waited, 'bottleneck': 'disk reads'}
     elif hardware.get('system') == 'Windows':

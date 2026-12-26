@@ -7,9 +7,6 @@ A failed install is started once more by itself the first time the page asks; th
 Only a page service the launcher gave its engine folder to answers (`engine` in the application); any other answers
 {state: 'ready'} so the page reads it as nothing to wait for.
 """
-import json
-import time
-
 from aiohttp import web
 
 from . import engine_install, log_tail
@@ -27,27 +24,6 @@ def disk_full(engine):
     return any(word in text for word in DISK_WORDS)
 
 
-def _auto_path(engine):
-    return engine_install.folder(engine) / 'engine-install-auto.json'
-
-
-def _auto_used(engine):
-    try:
-        return json.loads(_auto_path(engine).read_text(encoding='utf-8')).get('used') is True
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def _mark_auto(engine, used):
-    try:
-        if used:
-            _auto_path(engine).write_text(json.dumps(dict(used=True, at=time.time())), encoding='utf-8')
-        else:
-            _auto_path(engine).unlink()
-    except OSError:
-        pass
-
-
 def answer(app, *, press=False):
     """The record for the page. `press`: the person's Retry (starts the install whatever the automatic one did)."""
     engine = app.get('engine')
@@ -55,10 +31,10 @@ def answer(app, *, press=False):
         return dict(state='ready', step='', done=0, total=0, reason=None, disk=False)
     record = engine_install.read(engine)
     if record['state'] == 'ready':
-        _mark_auto(engine, False)
-    elif record['state'] in ('failed', 'absent') and (press or (record['state'] == 'failed' and not _auto_used(engine))):
+        engine_install.mark_auto(engine, False)
+    elif record['state'] in ('failed', 'absent') and (press or (record['state'] == 'failed' and not engine_install.auto_used(engine))):
         if not press:
-            _mark_auto(engine, True)
+            engine_install.mark_auto(engine, True)
         try:
             record = engine_install.start(engine, app.get('engine_python'), source=app.get('engine_source'))
         except OSError:

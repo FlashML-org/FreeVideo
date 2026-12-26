@@ -232,6 +232,8 @@ def add(routes, tasks, *, allowed, write_allowed, feed=None):
         reader = asyncio.ensure_future(drain())
         try:
             with feed.subscribe() as waiter:
+                # A line that closed is noticed at once, not at the next reading: FreeVideo waits for it when it ends.
+                reader.add_done_callback(lambda _: waiter.event.set())
                 await socket.send_str(json.dumps(dict(type='hello', v=1, epoch=feed.epoch, revision=feed.revision)))
                 sent = None
                 while not socket.closed and not reader.done():

@@ -5,23 +5,36 @@ again without it (fast_fallback), and a set that fails for two videos one after 
 recommended again until something else is chosen. Each request says which choice it was queued with (accel_sets `at`), so a
 failure counts against that one alone, and what still waits with one given up is made without it from the start.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
+import json
 import logging
 import os
 from pathlib import Path
+import sys
 import threading
+import time
 
 SWITCH = 'FREEVIDEO_ACCEL_PAGE'
 LEVEL = 'acceleration'          # what such a request names itself (generation.REQUESTED_LEVELS)
 IN_A_ROW = 2
 GIVEN_UP = 8                    # choices given up that are remembered, for what still waits with them
+# What a request is made with when the model its steps were meant for is not used.
+RECOMMENDED = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache='none', upscale_factor='2')
 _lock, _machine = threading.Lock(), {}
+_with_model = set()             # the choices (`at`) seen since this process started whose set names a model
 
 
 def shown():
     """Whether there is an acceleration page at all: the launcher asks this for the page, and everything here asks it for what was
     chosen there. Without the page nothing says so anywhere, and a set chosen while there was one stays in its file and
     counts for nothing: every video is made as recommended."""
-    return os.environ.get(SWITCH) == '1'
+    return os.environ.get(SWITCH) == '1' and sys.platform != 'darwin'       # no piece of it runs on a Mac
+
+
+class NotKnown(RuntimeError):
+    """It cannot be said now which set is in use, or what computer this is. That is not the recommended set: a page keeps
+    what it has."""
 
 
 def _sets(root):
@@ -29,63 +42,279 @@ def _sets(root):
     return Sets(root)
 
 
-def machine(root):
-    """accel_facts.machine_facts, asked again only when the installation's record was written since: the card stays the same
-    while this process runs, and weights of another precision are recorded there."""
-    from .accel_facts import machine_facts
+def added(root):
+    """The pieces a person added on the page; none without the page."""
+    return (_sets(root).read().get('added') or []) if shown() else []
+
+
+ANSWER = 60.        # seconds the installation's Python may take to say what computer this is
+AGAIN = 60.         # and before it is asked again when it could not
+WAIT = 2.5          # and how long a page waits for the very first answer, when nothing was remembered either (a video: ready)
+
+
+def _asked(root):
+    """What accel_facts says in the Python that makes the videos, as the launcher's page asks it. This service has a Python of
+    its own without the attention packages: asked here, a chosen attention would be one the computer does not have."""
+    from .launcher_accel import facts
+    said, stops = {}, []
+    late = threading.Timer(ANSWER, lambda: [stop() for stop in stops])
+    late.daemon = True
+    late.start()
+    try:
+        facts(root, said.update, stops, 'machine')
+    finally:
+        late.cancel()
+    if not said.get('machine'):
+        raise RuntimeError('The installation could not be asked what computer this is (%s)' % (said.get('error') or 'NoAnswer'))
+    return said['machine']
+
+
+class _Computer:
+    """What is known of one installation's computer, and the asking that goes on behind the requests."""
+
+    def __init__(self):
+        self.facts = None               # the last answer
+        self.record = ''                # both files (_files) as they were when that was asked for ('': never)
+        self.page = None                # the answer the launcher's page kept, as it was when it was read here
+        self.failed = None              # when it could not be asked last; None once it answered
+        self.begun, self.asking = 0., False
+        self.first = threading.Event()  # it was asked once, with an answer or without
+
+
+def _written(path):
+    """Changes whenever the file does; None when there is none."""
     from .long_paths import io_path
     try:
-        said = io_path(Path(root) / 'machine.json').stat()
-        stamp = said.st_mtime_ns, said.st_size
+        said = io_path(path).stat()
     except OSError:
-        stamp = None
+        return None
+    return said.st_mtime_ns, said.st_size
+
+
+def _files(root):
+    """What an answer was asked for: the installation's record, and what the launcher's page heard last."""
+    from .accel_sets import FACTS
+    return _written(root / 'machine.json'), _written(root / FACTS)
+
+
+def _ask(root, kept, record):
+    said = None
+    try:
+        said = _asked(root)
+    except Exception as error:                      # noqa: BLE001 - what is known stays, and it is asked again later
+        logging.warning('[FreeVideo] The installation could not be asked what computer this is: %s', error)
     with _lock:
-        kept = _machine.get(str(root))
-        if kept is None or kept[0] != stamp:
-            kept = _machine[str(root)] = stamp, machine_facts()
-        return kept[1]
+        kept.asking = False
+        if said:
+            kept.record, kept.failed = record, None
+            if kept.page == record[1] or kept.facts is None:
+                kept.facts = said               # else the page heard something newer meanwhile, and it is asked again
+        else:
+            kept.failed = time.monotonic()
+    kept.first.set()
+
+
+def machine(root, wait=None):
+    """The computer as the acceleration page knows it. It is asked for behind the requests, once and again when the
+    installation's record was written since (weights of another precision are recorded there) or the launcher's page heard
+    something else (a package was added), and what is known is used meanwhile: the last answer, or the page's when that is
+    newer. Only the very first answer is waited for, and not for long (`wait`, else WAIT). NotKnown when there is nothing at all."""
+    if not shown():
+        raise NotKnown('There is no acceleration page')     # nobody is asked and nothing is waited for
+    root = Path(root)
+    record = _files(root)
+    page = record[1]
+    with _lock:
+        kept = _machine.setdefault(str(root), _Computer())
+        read = page != kept.page
+    said = _sets(root).remembered().get('machine') if read else None
+    with _lock:
+        if read:
+            kept.page = page
+            kept.facts = said or kept.facts
+        now = time.monotonic()
+        if not kept.asking and (kept.record != record if kept.failed is None else now - kept.failed >= AGAIN):
+            threading.Thread(target=_ask, args=(root, kept, record), name='freevideo-acceleration-computer', daemon=True).start()
+            kept.begun, kept.asking = now, True
+        left = kept.begun + (WAIT if wait is None else wait) - now if kept.facts is None and kept.failed is None else 0
+    if left > 0:
+        kept.first.wait(left)
+    if kept.facts is None:
+        raise NotKnown('It is not known what computer this is')
+    return kept.facts
+
+
+def _read(root):
+    try:
+        return _kept(root)
+    except OSError as error:
+        raise NotKnown('The chosen acceleration cannot be read now (%s)' % type(error).__name__) from error
 
 
 def _in_use(root):
-    if not shown():
-        return None
+    return _read(root)['using'] if shown() else None
+
+
+def ready(root):
+    """For a video that is about to be made: wait until it can be said which set is in use and what computer this is. A video
+    is worth more time than a page's reading, up to the first answer's own. Call it with no lock held."""
+    until = time.monotonic() + WAIT
+    while True:
+        try:
+            if _in_use(root):
+                machine(root, ANSWER)
+            return
+        except NotKnown as error:
+            # The file may only be on its way to be replaced: a moment later it can be read. The computer was waited for already.
+            if not isinstance(error.__cause__, OSError) or time.monotonic() >= until:
+                logging.warning('[FreeVideo] A video is made without the chosen acceleration: %s', error)
+                return
+        time.sleep(.1)
+
+
+def _kept(root):
+    """What is kept, with a set that waited for its files taken into use once they are here."""
+    sets = _sets(root)
+    kept = sets.read()
+    if kept.get('wanted') and _here(root, kept['wanted']):
+        try:
+            if sets.arrived(kept['wanted']):
+                kept = sets.read()
+        except OSError as error:            # it cannot be written now: the one in use goes on, and the next video asks again
+            logging.warning('[FreeVideo] The acceleration that was waited for could not be taken into use: %s', type(error).__name__)
+    return kept
+
+
+def _here(root, wanted):
+    """Whether the files a chosen set waited for have come since. The launcher's page looks as well, while it is open; the
+    download goes on without it."""
+    from .accel_page import here
+    from .comfy_bridge import engine_model_root
+    from .model_providers import default_providers
+    from .model_store import Store
     try:
-        return _sets(root).read()['using']
-    except OSError:
-        return None                 # it cannot be read now: a video is made as recommended
+        base = engine_model_root(environ=dict(FREEVIDEO_HOME=str(root)))
+        return here(wanted, Store(root, default_providers(base, root)).table()['models'])
+    except Exception:                       # noqa: BLE001 - it is asked again with the next video
+        logging.exception('[FreeVideo] Whether the chosen acceleration is here could not be read')
+        return False
+
+
+def _data(kept):
+    """The pieces there are, with those that were added with a link."""
+    from .accel_link import base, readable
+    from .schemes import read
+    data = read.load()
+    if base(data) is None or not kept.get('added'):
+        return data
+    return dict(data, pieces=dict(data['pieces'], **readable(data, kept['added'])))
 
 
 def request(root, data=None, facts=None, using=None):
-    """What a video's request says for the chosen set (accel_page.as_request); None: the recommended one, nothing to say."""
+    """What a video's request says for the chosen set (accel_page.as_request); None: the recommended one, nothing to say.
+    A set that names a model says nothing while that model or its LoRA is not installed: its steps are for that one alone.
+    NotKnown when neither can be said now."""
     using = using or _in_use(root)
     if not using:
         return None
     from .accel_page import as_request
-    from .schemes import read
-    return as_request(data or read.load(), using['stack'], facts or machine(root))
+    if data is None:
+        data = _data(_read(root))
+    if any('package' in data['pieces'].get(entry.get('id'), {}) for entry in using['stack']):
+        _with_model.add(str(using.get('at') or ''))
+    said = as_request(data, using['stack'], facts or machine(root))
+    if said and said.get('model') and not _fits(said, _installed(_record(root), said['model'], said['model_lora'])):
+        return None
+    return said
+
+
+def _record(root):
+    from .long_paths import io_path
+    try:
+        value = json.loads(io_path(Path(root) / 'machine.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _installed(record, model, lora):
+    """The machine record and the `generate` arguments of a named model (chosen_model.choose); None: it cannot be used here."""
+    from .chosen_model import choose
+    if record.get('device_backend') == 'mps':
+        return None                 # a Mac makes videos with the installation's own model only
+    try:
+        return choose(record, model, lora)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def there(root, model, lora):
+    """Whether a named model and its LoRA are on this computer; without a name nothing is missing, and a record that cannot be
+    read at the moment says nothing about them."""
+    if not model:
+        return True
+    from .long_paths import io_path
+    from .lora_repo import Added
+    try:
+        io_path(Path(root) / 'machine.json').read_bytes()
+        Added(root).read(strict=True)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return True
+    return _installed(_record(root), model, lora) is not None
+
+
+def _fits(values, found):
+    """Whether these steps can run with a model that was found: two passes need the count its LoRA was made for."""
+    from .chosen_model import made_for
+    from .two_pass import first_pass_steps
+    return bool(found) and (values.get('two_pass') is False or values.get('base_steps') == first_pass_steps(made_for(found[1])))
+
+
+def _with(root, using, said):
+    """What model_in_use says of a set's request; None: its files are not on this computer."""
+    from .chosen_model import lora_file, made_for
+    found = _installed(_record(root), said['model'], said['model_lora'])
+    return found and dict(at=str(using.get('at') or ''), request=said, machine=found[0], made_for=made_for(found[1]), lora=lora_file(found[1]))
+
+
+def model_in_use(root, values=None):
+    """The model of the set in use, for what is worked out before a request is queued: {at, request, machine, made_for,
+    lora}, `machine` the record with its weights and `lora` its LoRA's file (chosen_model.lora_file). With `values`, only
+    when a request with those steps is made with it. None: the installation's own model."""
+    try:
+        using = _in_use(root)
+        said = request(root, using=using) if using else None
+        if not said or not said.get('model'):
+            return None
+        found = _with(root, using, said)
+    except NotKnown:
+        return None                         # it is asked again with the next question
+    except Exception:                       # noqa: BLE001 - worked out as recommended
+        logging.exception('[FreeVideo] The chosen acceleration could not be read')
+        return None
+    return found if found and (values is None or _suits(values, found)) else None
 
 
 def chosen(root, data=None, facts=None):
     """The chosen set as Create shows it: {at, name, original, request}; None: the recommended one. `at` changes with every
-    choice, `name` is the person's own ('' when it was never saved)."""
+    choice, `name` is the person's own ('' when it was never saved). NotKnown when neither can be said now."""
     if not shown():
         return None
     from .accel_bench import Bench
-    from .schemes import read
-    try:
-        kept = _sets(root).read()
-    except OSError:
-        return None
+    kept = _read(root)
     using = kept['using']
     if not using:
         return None
-    data, facts = data or read.load(), facts or machine(root)
+    data, facts = data or _data(kept), facts or machine(root)
     said = request(root, data, facts, using)
     if said is None:
         return None                 # a piece of it is not usable any more: videos are made as recommended
     bench = Bench(data, facts)
     original = bench.ready_made('original')
-    return dict(at=str(using.get('at') or ''), request=said, original=bool(original) and bench.alike(original, using['stack']),
+    # `timed` is false where the expected times say nothing about this set: a piece of it was never measured.
+    return dict(at=str(using.get('at') or ''), request=said, timed=not bench.unlike(using['stack']), original=bool(original) and bench.alike(original, using['stack']),
                 name=next((row['name'] for row in kept['sets'] if bench.alike(row['stack'], using['stack'])), ''))
 
 
@@ -98,52 +327,238 @@ def first_word(root):
     return said and dict(said, level=card_start(lambda: root).get('quality') is not None)
 
 
+def _row(values):
+    two, cache = values.get('two_pass') is not False, values.get('step_cache')
+    fast = values.get('fast_mode')
+    return (None if fast in (None, '', 'none') else fast, int(values.get('base_steps') or 8), two,
+            int(values.get('refine_steps') or 3) if two else 3, None if cache in (None, '', 'none') else cache,
+            float(values.get('upscale_factor') or 2) if two else 2.)
+
+
 def own_steps(inputs, said):
     """Whether a request's steps are the set's and no level's."""
-    def row(values):
-        two, cache = values.get('two_pass') is not False, values.get('step_cache')
-        fast = values.get('fast_mode')
-        return (None if fast in (None, '', 'none') else fast, int(values.get('base_steps') or 8), two,
-                int(values.get('refine_steps') or 3) if two else 3, None if cache in (None, '', 'none') else cache,
-                float(values.get('upscale_factor') or 2) if two else 2.)
     if inputs.get('continue_from'):
         return False
     try:
-        mine = row(inputs)
-        return mine == row(said) and _level(*mine) is None
+        mine = _row(inputs)
+        return mine == _row(said) and _level(*mine) is None
     except (TypeError, ValueError):
         return False
 
 
+def _suits(inputs, use):
+    """Whether a request can be made with the model of the set in use (model_in_use): its steps are the set's, or it runs
+    the two passes its LoRA was made for. A level of other steps, Fast and a redrawn area stay on the installation's own
+    model, and a continued part has the model of the video it goes on from (settle)."""
+    from .two_pass import first_pass_steps
+    if inputs.get('continue_from') or inputs.get('region_edit'):
+        return False
+    try:
+        mine = _row(inputs)
+        return mine == _row(use['request']) or bool(
+            use['lora'] and mine[0] is None and mine[2] and mine[1] == first_pass_steps(use['made_for']))
+    except (TypeError, ValueError):
+        return False
+
+
+def steps_of_a_set(root, base):
+    """Whether two passes with this count in the first can only be left from a set with a model: the installation's own
+    has none but the usual count, and a LoRA on this computer was made for this one. A card or an older work keeps the
+    steps, not the set."""
+    from .chosen_model import step_counts
+    return base in step_counts(_record(root))
+
+
+def _left_over(inputs, level, seen, root):
+    """Whether a request that gets no model has the steps of a set that names one. Two passes at another count than 8
+    say so by themselves: without such a set they are never asked for in a set's name, nor by a card that kept them."""
+    if inputs.get('continue_from'):
+        return False
+    try:
+        fast, base, two = _row(inputs)[:3]
+    except (TypeError, ValueError):
+        return False
+    if fast is not None:
+        return False
+    if level != LEVEL:
+        return two and root is not None and steps_of_a_set(root, base)
+    return (isinstance(seen, str) and seen in _with_model or two and base != RECOMMENDED['base_steps'])
+
+
+# What a waiting job kept of the set in use when it was added (kept), for the video in parts that is begun with it now.
+_waited = ContextVar('freevideo_acceleration_kept', default=None)
+
+
+def kept(root):
+    """What a job that waits for its turn keeps of the chosen set: {at, request}, {} where the recommended one is in use; None: not
+    known now, or no page: then it is read as the video is begun. Call it with no lock held: a first answer is waited for."""
+    if not shown():
+        return None
+    try:
+        folder = root()
+        ready(folder)
+        using = _in_use(folder)
+        said = using and request(folder, using=using)
+    except Exception as error:              # noqa: BLE001 - the job is taken all the same
+        if not isinstance(error, NotKnown):
+            logging.exception('[FreeVideo] The chosen acceleration could not be read')
+        return None
+    return dict(at=str(using.get('at') or ''), request=said) if said else {}
+
+
+@contextmanager
+def waited(row):
+    """The videos begun within it have the set their job was added with, not the one in use now."""
+    token = _waited.set(row if isinstance(row, dict) else None)
+    try:
+        yield
+    finally:
+        _waited.reset(token)
+
+
 def stamp(prompt, node, root):
-    """Write the chosen attention, and which choice it was, into a request as it is queued. It goes with every level, and a set
-    chosen later changes nothing already waiting. A page that has not yet seen the set in use sends the steps of an earlier
-    one with its `at`: those are made as they are, without the attention of a set they do not belong to. A second pass and an upscale go on from a finished video and take what that one had."""
-    from .generation import ATTENTION_KEY, REQUESTED_LEVEL_KEY, SET_KEY, requested_level
+    """Write the chosen attention and model, and which choice it was, into a request as it is queued. The attention goes with
+    every level, the model with the steps it is for (_suits), and a set chosen later changes nothing already waiting. A page
+    that has not yet seen the set in use sends the steps of an earlier one with its `at`: those are made as they are, without
+    the attention of a set they do not belong to, or as recommended when they were for a model. Where it cannot be said now
+    what is in use, such steps are still those of the set the page names, and a failure counts against it; its attention stays
+    out, as nobody can say that it is here. A second pass and an upscale go on from a finished video and take what that one
+    had."""
+    from .generation import ATTENTION_KEY, LORA_KEY, MODEL_KEY, REQUESTED_LEVEL_KEY, SET_KEY, SPARSE_KEY, requested_level
     inputs = (prompt.get(node) or {}).get('inputs')
     if not isinstance(inputs, dict):
         return
-    inputs.pop(ATTENTION_KEY, None)         # only what is chosen here, never what a file or another program says
+    for key in (ATTENTION_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY):
+        inputs.pop(key, None)               # only what is chosen here, never what a file or another program says
     seen = inputs.pop(SET_KEY, None)
-    if not shown() and requested_level(prompt, node) == LEVEL:
+    level = requested_level(prompt, node)
+    if not shown() and level == LEVEL:
         inputs.pop(REQUESTED_LEVEL_KEY)     # its steps are left, like any others
     if inputs.get('refine_from') or inputs.get('upscale_from'):
         return
+    named = isinstance(seen, str) and seen and requested_level(prompt, node) == LEVEL
+    before = _waited.get()
+    folder = using = said = use = None
     try:
         folder = root()
-        using = _in_use(folder)
-        if using and seen and requested_level(prompt, node) == LEVEL and seen != using.get('at'):
-            return
-        said = using and request(folder, using=using)
-    except Exception:                       # noqa: BLE001 - the video is made as recommended
-        logging.exception('[FreeVideo] The chosen acceleration could not be read')
-        return
+        if shown():
+            if before is None:
+                ready(folder)
+                using = _in_use(folder)
+            else:
+                using = before
+        if using and not (named and seen != using.get('at')):
+            said = request(folder, using=using) if before is None else using.get('request')
+            if said and said.get('model'):
+                # A job that waited may name files that are gone since: its turn says so (settle).
+                use = _with(folder, using, said) or dict(request=said, made_for=None, lora=None)
+                use = use if _suits(inputs, use) else None
+    except Exception as error:              # noqa: BLE001 - the video is made all the same
+        if not isinstance(error, NotKnown):
+            logging.exception('[FreeVideo] The chosen acceleration could not be read')
+        said = use = None
+        if named:
+            inputs[SET_KEY] = seen
     if said:
         inputs[SET_KEY] = str(using.get('at') or '')
         if not requested_level(prompt, node) and own_steps(inputs, said):
             inputs[REQUESTED_LEVEL_KEY] = LEVEL     # a canvas card or a program with the set's steps: the set, as in Create
         if said['attention']:
             inputs[ATTENTION_KEY] = said['attention']
+    if use:
+        inputs[MODEL_KEY] = said['model']
+        if said['model_lora']:
+            inputs[LORA_KEY] = said['model_lora']
+        if not said['model_sparse']:
+            inputs[SPARSE_KEY] = False
+    elif _left_over(inputs, requested_level(prompt, node) or level, inputs.get(SET_KEY) or seen, folder):
+        if requested_level(prompt, node) == LEVEL:      # else a card's own steps: the attention goes with every level
+            for key in (ATTENTION_KEY, SET_KEY, REQUESTED_LEVEL_KEY):
+                inputs.pop(key, None)
+        inputs.update(RECOMMENDED)
+
+
+def _names_of(root, at, names):
+    """Whether the set in use, by its `at`, is made with this (model, lora)."""
+    use = model_in_use(root)
+    return bool(use) and use['at'] == at and (use['request']['model'], use['request']['model_lora']) == names
+
+
+def _made_with(video, output_root):
+    """((model, lora), sparse, gone) a finished video was made with, by the request saved beside it; ('', '') for the
+    installation's own, also when there is none or that model is `gone`. `sparse`: False when it left the sparse attention of
+    its model out, else None. A video joined from parts is asked for its first one."""
+    from . import chosen_model, comfy_bridge, comfy_chain
+    from .long_paths import io_path
+    folder = Path(video).parent
+    for _ in range(2):
+        try:
+            state = json.loads(io_path(folder / 'comfy-request.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            state = None
+        command = state.get('command') if isinstance(state, dict) else None
+        if isinstance(command, list):
+            names, gone = ('', ''), False
+            try:
+                if '--cache' in command:
+                    names = chosen_model.names(comfy_bridge.installation()[1], command)
+            except chosen_model.NotInstalled:
+                gone = True
+            except (OSError, ValueError, KeyError):
+                pass
+            return names, False if state.get('model_sparse') is False else None, gone
+        root = Path(output_root).resolve() / 'FreeVideo'
+        first = comfy_chain.first_part(folder.relative_to(root).as_posix()) if folder.is_relative_to(root) else None
+        if not first:
+            break
+        folder = root / first
+    return ('', ''), None, False
+
+
+def settle(inputs, output_root):
+    """(inputs, made_for, gone) of a request whose turn it is, with the model it is made with: the one it was queued with, for a
+    continued part the one of the video it goes on from, at that one's steps. A model that is no longer there takes the
+    steps of its set with it. `made_for`: the count its LoRA was made for, None for the usual one. `gone`: whether files of
+    the model it was queued with, or its film was begun with, are not on this computer any more, which is said to the person. A second pass and an
+    upscale read theirs from the finished video themselves (comfy_bridge.generate)."""
+    from .comfy_continuation import optional_text
+    names = inputs.get('model') or '', inputs.get('model_lora') or ''
+    named, gone = bool(names[0]), False
+    others = any(optional_text(inputs.get(key)) for key in ('refine_from', 'upscale_from', 'region_edit'))
+    previous, sparse = None if others else optional_text(inputs.get('continue_from')), None
+    if previous:
+        from .generation import request_options
+        names, sparse, gone = _made_with(request_options(previous).get('continue_from') or '', output_root())
+        gone = gone and shown()
+    elif not named:
+        return inputs, None, False
+    if names[0] and not others:
+        from . import comfy_bridge
+        from .chosen_model import made_for
+        from .two_pass import first_pass_steps
+        root, machine = comfy_bridge.installation()
+        # Without the page no set counts, nor its model; a film keeps the model it was begun with.
+        found = _installed(machine, *names) if previous or shown() else None
+        gone = found is None and shown()
+        if found:
+            count, values = made_for(found[1]), dict(inputs, model=names[0], model_lora=names[1])
+            if previous:
+                values['model_sparse'] = sparse         # as the film has it so far, whichever set is in use
+                if inputs.get('base_steps') != first_pass_steps(count):
+                    values.update(two_pass=True, base_steps=first_pass_steps(count), refine_steps=3, step_cache='none')
+                if inputs.get('chosen_set') and (given_up(root, inputs['chosen_set'])
+                                                 or not _names_of(root, inputs['chosen_set'], names)):
+                    # The set is not tried again, or it is about another model than the film's: how this part ends says
+                    # nothing about it.
+                    values.update(attention='', chosen_set='')
+            if _fits(values, found):
+                return values, count, False
+    if not named:
+        return inputs, None, gone
+    values = dict(inputs, model='', model_lora='', model_sparse=None, attention='', chosen_set='')
+    if inputs.get('requested_level') == LEVEL or inputs.get('base_steps') != RECOMMENDED['base_steps']:
+        values.update(RECOMMENDED, requested_level=None)
+    return values, None, gone
 
 
 def queued(level, attention, at):
@@ -165,6 +580,8 @@ def card_start(root):
     on: the name of a level where its steps are one, else its steps. None: the recommended set, the card's own default."""
     try:
         said = request(root())
+    except NotKnown:
+        return None
     except Exception:                       # noqa: BLE001 - the card is made as recommended
         logging.exception('[FreeVideo] The chosen acceleration could not be read')
         return None
@@ -229,12 +646,26 @@ def ended(root, at, failed):
 
 
 def told(root):
-    """chosen(root()) for a page; None when it cannot be read: the page goes on with its own levels."""
+    """What a page is told: {chosen}, null for the recommended one; {chosen: null, unknown: true} when it cannot be said now,
+    and the page keeps what it has."""
     try:
-        return chosen(root())
+        return dict(chosen=chosen(root()))
+    except NotKnown:
+        pass                                # said in the log where it is asked
     except Exception:                       # noqa: BLE001
         logging.exception('[FreeVideo] The chosen acceleration could not be read')
-        return None
+    return dict(chosen=None, unknown=True)
+
+
+def in_grid(root):
+    """The same as the capability grid carries it: what is to be added to its answer, nothing for the recommended set."""
+    said = told(root)
+    if said['chosen']:
+        return dict(acceleration=said['chosen'])
+    if said.get('unknown'):
+        return dict(acceleration_unknown=True)
+    gone = last_given_up(root)
+    return dict(acceleration_given_up=gone) if gone else {}
 
 
 def last_given_up(root):
@@ -247,8 +678,41 @@ def last_given_up(root):
         return ''
 
 
+def again(root, queue=None, wake=None):
+    """Download the files of the set in use that are not here any more; how many downloads that is. ModelError: one cannot
+    begin. The set stays the one in use, and the videos after the last file are made with it."""
+    from .accel_page import rows_of
+    using = _in_use(root)
+    if not using:
+        return 0
+    if queue is None:
+        from . import model_downloader
+        from .model_routes import build
+        queue, base = build(engine_root=root)
+        wake = lambda: model_downloader.ensure_running(queue.folder, base)
+    from .model_store import LIVE
+    rows = rows_of(_data(_sets(root).read()), queue.table()['models'])
+    lacks = {rows[entry['id']]['id']: rows[entry['id']] for entry in using['stack'] if entry['id'] in rows and rows[entry['id']]['state'] != 'ready'}
+    for identity, row in lacks.items():
+        if row['state'] not in LIVE:
+            queue.act(identity, 'install' if 'install' in row['can'] else 'resume')
+    if lacks:
+        wake()
+    return len(lacks)
+
+
 def register_routes(server, web, root):
+    @server.routes.post('/freevideo/acceleration/again')
+    async def download_again(_request):
+        import asyncio
+        try:
+            count = await asyncio.to_thread(lambda: again(root()))
+        except Exception as error:              # noqa: BLE001 - the page says that it did not start
+            logging.warning('[FreeVideo] The files of the chosen acceleration could not be asked for', exc_info=True)
+            return web.json_response(dict(reason=getattr(error, 'reason', None) or 'failed'), status=409, headers={'Cache-Control': 'no-store'})
+        return web.json_response(dict(started=count), headers={'Cache-Control': 'no-store'})
+
     @server.routes.get('/freevideo/acceleration')
     async def acceleration(_request):
         import asyncio
-        return web.json_response(dict(chosen=await asyncio.to_thread(told, root)), headers={'Cache-Control': 'no-store'})
+        return web.json_response(await asyncio.to_thread(told, root), headers={'Cache-Control': 'no-store'})

@@ -198,29 +198,42 @@ def active_text(project, number):
     return result
 
 
+@lru_cache(maxsize=8)
+def _drawn(text, style, kind, width, height):
+    """One text as it is laid over the picture: (its part of the frame, its place), None when nothing is to be seen. It
+    is the same on every frame it is shown on: drawn once, or a long film with subtitles takes hours longer to export."""
+    from PIL import Image, ImageDraw
+    style=dict(style); layout=text_layout(text,style,kind,width,height)
+    layer=Image.new('RGBA',(width,height)); draw=ImageDraw.Draw(layer)
+    x,y,w,h=layout['bounds']; size=layout['size']
+    if style['backing'] == 'box':
+        draw.rounded_rectangle((x-size*.5,y-size*.15,x+w+size*.5,y+h+size*.15),radius=size*.15,fill=(0,0,0,153))
+    # Per-character placement disables platform-specific kerning and ligatures.
+    # Outline is one translucent black layer; the opaque fill is drawn over it.
+    for line,(x,y) in zip(layout['lines'],layout['positions']):
+        for char in line:
+            if layout['stroke']:
+                draw.text((x,y),char,font=layout['font'],anchor='ls',fill=(0,0,0,217),stroke_width=layout['stroke'],stroke_fill=(0,0,0,217))
+            draw.text((x,y),char,font=layout['font'],anchor='ls',fill=style['color'])
+            x+=layout['font'].getlength(char)
+    box=layer.getchannel('A').getbbox()
+    return box and (layer.crop(box),box)
+
+
 def paint(pixels, entries, width, height):
     """Pure RGB -> RGB. No entries returns the original array, byte for byte."""
     if not entries: return pixels
-    from PIL import Image, ImageDraw
+    from PIL import Image
     import numpy as np
-    result=Image.fromarray(pixels, 'RGB').convert('RGBA')
+    result=np.array(pixels)
     for clip in entries:
-        style=clip['style']; layout=text_layout(clip['text'],style,clip['text_kind'],width,height)
-        layer=Image.new('RGBA',(width,height)); draw=ImageDraw.Draw(layer)
-        x,y,w,h=layout['bounds']; size=layout['size']; opacity=clip.get('opacity',1)
-        if style['backing'] == 'box':
-            draw.rounded_rectangle((x-size*.5,y-size*.15,x+w+size*.5,y+h+size*.15),radius=size*.15,fill=(0,0,0,153))
-        # Per-character placement disables platform-specific kerning and ligatures.
-        # Outline is one translucent black layer; the opaque fill is drawn over it.
-        for line,(x,y) in zip(layout['lines'],layout['positions']):
-            for char in line:
-                if layout['stroke']:
-                    draw.text((x,y),char,font=layout['font'],anchor='ls',fill=(0,0,0,217),stroke_width=layout['stroke'],stroke_fill=(0,0,0,217))
-                draw.text((x,y),char,font=layout['font'],anchor='ls',fill=style['color'])
-                x+=layout['font'].getlength(char)
-        if opacity < 1: layer.putalpha(layer.getchannel('A').point(lambda p: round(p*opacity)))
-        result=Image.alpha_composite(result,layer)
-    return np.array(result.convert('RGB'))
+        drawn=_drawn(clip['text'],tuple(sorted(clip['style'].items())),clip['text_kind'],width,height); opacity=clip.get('opacity',1)
+        if drawn is None: continue
+        layer,(left,top,right,bottom)=drawn
+        if opacity < 1: layer=layer.copy(); layer.putalpha(layer.getchannel('A').point(lambda p: round(p*opacity)))
+        below=Image.fromarray(result[top:bottom,left:right],'RGB').convert('RGBA')
+        result[top:bottom,left:right]=np.asarray(Image.alpha_composite(below,layer).convert('RGB'))
+    return result
 
 
 def paint_project(pixels, project, number, width, height):

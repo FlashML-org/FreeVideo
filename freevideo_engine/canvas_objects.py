@@ -25,13 +25,14 @@ from . import canvas_words, request_paths
 from .canvas_box import DEFAULT_FRAME, card_size
 from .canvas_store import ENHANCED_KEY, TURN, TURN_NAME
 from .media_request import MAX_MIDDLE
-from .picture_open import open_picture
+from .picture_open import open_picture, shown_size
 
 REF = re.compile(r'^(job|work|image|cast|input|import):(.{1,300})$')
 JOB_ID = re.compile(r'^j[0-9a-f]{12}$')
 WORK_ID = re.compile(r'^\d{4}-\d{2}-\d{2}/[0-9a-f]{32}$')
 # A progress phase as the engine names it (jobs_view.CODE): a short word, never a sentence or a path.
 PHASE = re.compile(r'[a-z][a-z0-9_-]{0,47}')
+EXCEPTION = re.compile(r'[A-Z]\w{0,70}( -?\d{1,10})?')
 IMAGE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._ -]{0,199}\.(?:png|jpe?g|webp)$', re.IGNORECASE)
 CAST_ID = re.compile(r'^c[0-9a-f]{12}$')
 # A file in ComfyUI's input folder: relative, no '..', no backslash or colon, a known media type.
@@ -349,10 +350,15 @@ class Objects:
         error = view.get('error')
         if value['state'] == 'failed' and isinstance(error, dict):
             value.update(failure(error))
-            # The phase it stopped in (its last progress message): an unexplained stop is named by it on the card.
-            phase = progress.get('phase') or progress.get('stage')
-            if isinstance(phase, str) and PHASE.fullmatch(phase):
+            # The phase it stopped in (its last progress message): an unexplained stop is named by it on the card. A job
+            # that has a reason of its own keeps it: the card would say the phase in its place.
+            phase = error.get('phase') or progress.get('phase') or progress.get('stage')
+            if isinstance(phase, str) and PHASE.fullmatch(phase) and unexplained(value):
                 value['phase'] = phase
+            # What stopped it by name (a class and its number), for a card that finds no cause to say.
+            name = error.get('exception')
+            if isinstance(name, str) and EXCEPTION.fullmatch(name) and unexplained(value):
+                value['exception'] = name
         changed = self.cast_changes(spec)
         if changed:
             value['cast_updated'] = changed
@@ -600,6 +606,9 @@ def failure(error):
     value['error'] = pair.get('error_en') or error.get('reason') or error.get('message') or value['error_code']
     if pair.get('error_zh'):
         value['error_zh'] = pair['error_zh']
+    said = program_said(error)
+    if said:
+        value['detail'] = said
     if isinstance(error.get('report_id'), str):
         value['report_id'] = error['report_id']
     if isinstance(error.get('resumable'), bool):
@@ -616,6 +625,11 @@ def failure(error):
     vram = free_vram(error.get('details'))
     if vram:
         value['vram'] = vram
+    # Or the Reserved VRAM someone set, which alone keeps it out (GiB).
+    reserve = next((detail['vram_reserve'] for detail in (error.get('details') if isinstance(error.get('details'), list) else [])
+                    if isinstance(detail, dict) and type(detail.get('vram_reserve')) in (int, float) and 0 < detail['vram_reserve'] < 1e4), None)
+    if reserve:
+        value['reserve'] = reserve
     # A sampling table that did not download: its numbers (the size, the levels that can be used now), never text.
     try:
         from .failure_details import sampling_table_details
@@ -635,6 +649,24 @@ def free_vram(details):
             if all(type(n) in (int, float) and 0 <= n < 1e6 for n in numbers.values()):
                 return numbers
     return None
+
+
+def unexplained(value):
+    """Whether a failure's view (failure) has only the general sentence for its reason."""
+    from .agent.errors import FAILURE_REASONS_EN
+    return value['error_code'] in ('generation_failed', 'internal_error') \
+        and value['error'] == FAILURE_REASONS_EN[value['error_code']]
+
+
+def program_said(error):
+    """What the program said when a job failed whose code names no cause (Jobs.program_text took out paths, prompts
+    and names; a job kept by an earlier version has its files' names, which go here), for the page to find a cause it knows. Never shown as it is. '' when it said nothing."""
+    from .agent.errors import ERRORS, without_file_names
+    code, message = error.get('code'), error.get('message')
+    if code not in ('generation_failed', 'internal_error', 'storage_unavailable') or not isinstance(message, str) \
+            or message == ERRORS[code][2]:
+        return ''
+    return without_file_names(message)
 
 
 def fits_now(details):
@@ -683,6 +715,7 @@ def refs_of(document):
 RUNNABLE = ('shot', 'image')
 TEXT_CARDS = ('text', 'enhance')  # the cards whose words a prompt link carries
 FOLLOWS = ('first', 'last', 'middle', 'reference', 'sound', 'continue', 'refine', 'prompt', 'lora')
+UPSCALES = {'2': 2, '1.5': 1.5, '1.2': 1.2}    # generation.UPSCALE_OPTIONS, as the request has them
 PASSES = {'off': dict(two_pass=False), 'on': dict(two_pass=True), 'preview': dict(two_pass=True)}
 FAST = 'fast'     # agent/schema.FAST: the level that has one pass of its own steps
 # Card settings (app/API.md, Cards) and where each goes in the request; seed_after is the page's, never sent.
@@ -1012,13 +1045,14 @@ def enhance_request(info, canvas, ref, pictures_of):
 
 def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, shot_prompt=None, versions=None,
                   mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, starts=None, without_words=(),
-                  many_to_h3=None):
+                  many_to_h3=None, picture_room=None):
     """(requests, rows, skipped). requests is the batch for Jobs; rows says which card and new version each request
     is (with the link problems found); skipped lists cards left out with a stable reason. `explicit` are the cards
     the person named. A locked card never runs, named or not (canvas item 23): it is skipped as locked. A card whose links ask what a request cannot take
     is skipped as invalid_links, unless `keep_problems` (plan shows them on the card's row instead). `cast_card(id)` reads a cast card; `shot_prompt(document, card, cast)` builds a
     script shot's prompt. `one_run(request)` says whether a request is made in one generation (one_generation).
     `many_to_h3()` says whether more pictures than Qwen-Image takes go to H3 Image here (most_pictures).
+    `picture_room(request)` says how many of a picture request's pictures this computer can use, None when all or unknown.
     `without_words` are the shots the person agreed to make with an empty prompt, for this run alone."""
     table = card_table(document)
     into = incoming_index(document)
@@ -1081,6 +1115,11 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
             if request is not None and len((request.get('media') or {}).get('references') or ()) > reference_limit():
                 over = dict(code='too_many_references', **({'kind': 'character'} if cast_revisions else {}))
                 problems = [row for row in problems if row.get('code') != 'too_many_references'] + [over]
+                if not keep_problems:
+                    reason = 'invalid_links'
+            fit = picture_room(request) if picture and picture_room is not None and request and request.get('images') and not problems else None
+            if fit is not None:
+                problems = [room_problem(fit)]
                 if not keep_problems:
                     reason = 'invalid_links'
             if refused:
@@ -1230,6 +1269,60 @@ def repeat_check(document, requests, rows, count):
                        refining=refining)
     if len(requests) * count > MAX_BATCH:
         raise RunError('invalid_repeat', 'At most %d runs at once.' % MAX_BATCH, path='/repeat', runs=len(requests) * count)
+
+
+def named_jobs(value):
+    """The requests of the same batch that a request takes something from ("@c0": a video it goes on from, a frame of
+    one, what it waits for)."""
+    if isinstance(value, dict):
+        value = [item for key, item in value.items() if key not in ('metadata', 'prompt', 'text')] + (
+            [value['prompt']] if isinstance(value.get('prompt'), dict) else [])
+    elif isinstance(value, str):
+        return {value[1:]} if value.startswith('@') else set()
+    return set().union(*map(named_jobs, value)) if isinstance(value, list) else set()
+
+
+def without_refused(requests, rows, refused):
+    """(requests, rows, skipped) of a batch without the cards that cannot be made. `refused`: {card: its problems}. A card
+    is left out with all its runs, and so is every card made from one left out (as `missing_upstream`): no part of it can
+    be made as the canvas says."""
+    left, gone = {}, set()
+    for request, row in zip(requests, rows):    # in run order: what a card is made from comes before it
+        if row['card'] not in left:
+            if named_jobs(request) & gone:      # refused too, but only for what is missing
+                left[row['card']] = dict(card=row['card'], reason='missing_upstream')
+            elif row['card'] in refused:
+                left[row['card']] = dict(card=row['card'], reason='invalid_request', problems=refused[row['card']])
+        if row['card'] in left:
+            gone.add(request['ref'])
+    kept = [(request, row) for request, row in zip(requests, rows) if row['card'] not in left]
+    return [request for request, _ in kept], [row for _, row in kept], list(left.values())
+
+
+def refused_cards(problems, rows, places, first=0):
+    """{card: its problems} from what Jobs says of a batch ("/jobs/3/seconds"): `places` is where each row's request is in
+    it, right after the rewrite of its own words when it has one (with_rewrites). Empty when a problem is of no row (the
+    batch itself): then nothing can be left out for it."""
+    at, found, before = {}, {}, first
+    for place, row in zip(places, rows):
+        at.update((index, row['card']) for index in range(before, place + 1))
+        before = place + 1
+    for problem in problems:
+        parts = str(problem.get('path') or '').split('/')
+        card = at.get(int(parts[2])) if len(parts) > 2 and parts[1] == 'jobs' and parts[2].isdigit() else None
+        if card is None:
+            return {}
+        told = request_problem(dict(problem, path='/' + '/'.join(parts[3:])))
+        if told not in found.setdefault(card, []):
+            found[card].append(told)
+    return found
+
+
+def still_written(infos, enhances, rows, forced):
+    """The rewrites that a card still in the batch takes, or that were asked for by name."""
+    wanted = {info['card'] for row in rows for info in row.get('enhance', ())} | {info['card'] for info in forced}
+    kept = [(card, job) for card, job in zip(infos, enhances) if card in wanted]
+    return {card: infos[card] for card, _ in kept}, [job for _, job in kept]
 
 
 def with_rewrites(requests):
@@ -1478,6 +1571,12 @@ def most_pictures(model, masked, loras, count=0, many_to_h3=None):
     if not model and count > MAX_IMAGES and many_to_h3 is not None and not many_to_h3():
         return MAX_IMAGES
     return H3_MAX_IMAGES
+
+
+def room_problem(most):
+    """This computer's own number, below the model's: `here` tells the two apart, and the assistant says `message`."""
+    return dict(code='too_many_references', most=most, here=True, message='This computer can use 1 reference image at a time.'
+                if most == 1 else 'This computer can use up to %d reference images at a time.' % most)
 
 
 def image_link_problems(document, card, links, *, many_to_h3=None):
@@ -1765,7 +1864,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
                 if cast is not None:
                     cast_revisions[cast['id']] = cast.get('revision', 0)
                     cast_views.append(dict(name=cast.get('name'), description=cast.get('description')))
-                    # A shot that extends a video takes no voices; else the model's number of them, in link order.
+                    # A shot that extends a video takes one voice at most (below); else the model's number of them, in link order.
                     from .agent import drama
                     own = source['id'] in spoken
                     heard = not own and not continued and voices < drama.MAX_VOICES
@@ -1893,9 +1992,11 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     if isinstance(settings.get('sampling'), dict):  # an imported card's own sampling block wins
         sampling.update(settings['sampling'])
     allowed = accepts.get('sampling_enums') or {}
+    if isinstance(sampling.get('upscale_factor'), str):     # the page and the launcher's set keep it as the node's widget shows it
+        sampling['upscale_factor'] = UPSCALES.get(sampling['upscale_factor'], sampling['upscale_factor'])
     for key in [key for key in sampling
                 if key not in accepts['sampling'] or (key in allowed and not enum_takes(sampling[key], allowed[key]))]:
-        unsupported.append(key)  # a field the request does not take, or a value it does not take ("1.5" for 1.5)
+        unsupported.append(key)  # a field the request does not take, or a value it does not take
         sampling.pop(key)
     if sampling:
         request['sampling'] = dict(request.get('sampling') or {}, **sampling)
@@ -1911,6 +2012,18 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         if '@' in written:
             request['prompt'] = mention_prompt(request['prompt'], strip_names(table, links, cast_card), linked,
                                                media['references'], shown, continued=continued)
+    if continued and not any(item.get('use') == 'original' for item in media['references']):
+        # The recording of the one character who speaks in it; each run judges its final words again (ComfyHost.continued).
+        from .continued_voice import one_voice
+        clips = {cast['id']: marked(dict(file=cast_voice(cast)), cast) for cast in cast_links.values() if cast and cast_voice(cast)}
+        rows = [dict(item, file=reference_file(item)) for item in media['references']]
+        given = one_voice(request.get('prompt') or '', rows + list(clips.values()))[1]
+        if waits and len(clips) == 1:
+            given = next(iter(clips.values()))  # its words are written first: who speaks is not known yet
+        if any(given is clip for clip in clips.values()) and len(rows) < reference_limit():
+            media['references'].append(given)
+            if left_out is not None:
+                left_out[:] = [name for name in left_out if (cast_lookup(cast_card, table[name]) or {}).get('id') != given['cast']['id']]
     if card.get('title'):
         request['label'] = card['title'][:120]
     elif written is not None and request.get('prompt', '') != typed:
@@ -1955,11 +2068,13 @@ def one_generation(request, port=None):
     from . import chain_plan
     from .agent import spec as specs
     from .agent.length import WAIT_SECONDS, capability_table, single_frame_limit
+    from .agent.reference_layout import layout
     limit = None
     if port is not None:
         try:
             probe = specs.normalize(dict({key: request[key] for key in LENGTH_SETTINGS if key in request}, prompt='x'))
-            table = capability_table(port, probe, wait=WAIT_SECONDS, task=specs.task(request.get('media') or {}))
+            task, references = layout(port, request) or (specs.task(request.get('media') or {}), None)     # as the submit counts them
+            table = capability_table(port, probe, wait=WAIT_SECONDS, task=task, references=references)
             limit = single_frame_limit(probe, table=table)
         except Exception:  # settings that do not normalize are refused when the request is submitted
             limit = None
@@ -2156,19 +2271,30 @@ def cast_media(cast, *, voice=True):
 # Plan, run and progress -----------------------------------------------------------------------------------------
 WARNING_CODES = {'Longer than 15 s is experimental': 'long_experimental',
                  'Reference generation is experimental': 'reference_experimental',
-                 'Above 2 MP takes much longer and needs more memory': 'large_size'}
+                 'Above 2 MP takes much longer and needs more memory': 'large_size',
+                 'Only the first part follows the reference video': 'reference_first_part'}
 WATCH_DAYS = 1
 ANSWERS_KEPT = 2000
 SWAP_TRIES = 10
+
+
+# What a refused request is told apart by (agent/jobs.py, agent/spec.py): the page has words of its own for each (app/src/generate/words.ts reasonWords).
+# A level of one pass and a preview never get this far: in_two_passes.
+REFUSED = {'parts_frames', 'continued_frames', 'continued_references', 'middle_outside', 'middle_same', 'cut_late', 'part_short', 'block_too_long', 'block_too_short', 'audio_use_invalid',
+    *('audio_original_' + why for why in ('format', 'range', 'short', 'long', 'limit', 'lead'))}
 
 
 def request_problem(problem):
     """A refusal from the request checks as the page reads it (settings the engine does not take never get this far:
     the compile names them as unsupported_setting)."""
     found = dict(code='invalid_request', path=problem.get('path'), message=problem.get('message'))
-    found.update((key, problem[key]) for key in ('most', 'no_length') if key in problem)  # a length too long to make
+    found.update((key, problem[key]) for key in ('most', 'no_length', 'one_run', 'least') if key in problem)  # lengths that are made
+    if problem.get('reason') in REFUSED:
+        found['reason'] = problem['reason']
     if problem.get('reason') in ('fast_parts', 'fast_continue'):  # the fastest level makes no video in parts, and extends none
         found[problem['reason']] = True
+    if 'reason' not in problem and re.fullmatch(r'(/jobs/\d+)?/media/middle/\d+/at', str(problem.get('path'))):
+        found['reason'] = 'middle_outside'      # 0 s, or past any length: refused before the video's own is known
     return found
 
 
@@ -2188,6 +2314,48 @@ def plannable(request):
             media.pop('middle')
         value['media'] = media or None
     return value
+
+
+def once_made(request, spec, input_root):
+    """What Jobs will refuse of a planned request for what plannable left out of it: a video it goes on from, or takes as a
+    reference or for its first or last frame, that another card of the same run makes first."""
+    from .agent.jobs import continuation_problems, middle_problems, original_audio_problems
+    if not named_jobs(request) or spec.get('kind') != 'generate' or 'two_pass' not in spec:     # a second pass has no steps to choose
+        return []
+    whole = dict(spec, media=request.get('media') or {}, **({'continue_from': request['continue_from']} if request.get('continue_from') else {}))
+    return [request_problem(problem) for problem in continuation_problems(whole) + middle_problems(whole) + original_audio_problems(whole, input_root)]
+
+
+def in_two_passes(request, port=None, input_root=''):
+    """Makes a video request what the engine makes of it where it extends a video or is made in parts: two passes of a level
+    that has them, without a preview first (comfy_continuation.part_steps; the creation panel does the same). The job store
+    refuses it otherwise, so its own checks say when. What changed: `level`, `preview` and `extends`, or None."""
+    from .agent import spec as specs
+    from .agent.jobs import continuation_problems, original_audio_problems
+    if request.get('kind') != 'generate' or request.get('refine_from'):
+        return None
+    if request.get('quality') in (None, 'light', 'medium') and not request.get('sampling') and not request.get('preview'):
+        return None
+    probe = plannable(request)
+    if request.get('continue_from') and 'continue_from' not in probe:
+        probe['continue_from'] = dict(from_job='j' + '0' * 12)    # a video of the same batch: which one does not matter here
+    try:
+        spec = specs.normalize(probe, port=port)
+        original_audio_problems(spec, input_root)     # a sound used as it is says how long the video is
+        found = {problem.get('path') for problem in continuation_problems(spec)} & {'/quality', '/preview'}
+    except specs.SpecError as error:
+        found = {'/quality'} if any(problem.get('reason') in ('fast_parts', 'fast_continue') for problem in error.errors) else set()
+    if not found:
+        return None
+    changed = dict(extends=bool(request.get('continue_from')))
+    if '/quality' in found:
+        own = request.get('sampling') or {}
+        changed['level'] = request['quality'] = 'medium' if str(own.get('upscale_factor')) == '1.5' else 'light'
+        request['sampling'] = dict(two_pass=True)
+    if request.get('preview'):
+        changed['preview'] = True
+        request['preview'] = False
+    return changed
 
 
 def warning_codes(warnings, chain):
@@ -2257,15 +2425,38 @@ class Runner:
                              cast_card=self.cast_card, shot_prompt=self.shot_prompt, mac=self.on_mac(),
                              keep_problems=keep_problems, accepts=accepted_settings(), pictures=self.pictures(document), starts=accel_use.card_start(installation_root),
                              one_run=lambda request: one_generation(request, getattr(self.jobs, 'port', None)),
-                             without_words=frozenset(without_words or ()), many_to_h3=self.many_to_h3())
-        for request in compiled[0]:
+                             without_words=frozenset(without_words or ()), many_to_h3=self.many_to_h3(),
+                             picture_room=self.picture_room)
+        for request, row in zip(*compiled[:2]):
             inside(request.get('media'), self.objects.input_root)
+            eased = in_two_passes(request, getattr(self.jobs, 'port', None), self.objects.input_root)
+            if eased:
+                row['eased'] = eased
         return compiled
 
     def many_to_h3(self):
         """For one reading of the cards: whether many pictures go to H3 Image here, asked once and only when a card has them."""
         ask = getattr(getattr(self.jobs, 'port', None), 'image_many_to_h3', None)
         return functools.cache(ask) if ask is not None else None
+
+    def picture_room(self, request):
+        """How many of the request's pictures this computer can use, when that is fewer than it has; else None, also when
+        it cannot be read (the run then finds out) or not even one fits (the run's own words say what is missing)."""
+        from .image_gen.image_model import H3
+        ask, names = getattr(getattr(self.jobs, 'port', None), 'image_reference_room', None), request['images']
+        if ask is None:
+            return None
+        try:
+            if self.jobs.made_with(request, len(names)) != H3:
+                return None
+        except Exception:  # noqa: BLE001 - a model to install is said by the run
+            return None
+        sizes = [self.file_size(name) for name in names]
+        if None in sizes:
+            return None
+        # A picture without a size of its own is made at 2048 x 2048 or in another shape of that area.
+        most = ask(sizes, request.get('width') or 2048, request.get('height') or 2048)
+        return most if most and most < len(names) else None
 
     def pictures(self, document):
         """{job ref: input file} of the finished picture jobs the picture cards' sources show (their files are what
@@ -2304,18 +2495,28 @@ class Runner:
 
     def picture_size(self, pictures, ref):
         """The width and height of a picture as it is shown, or None when it cannot be read."""
+        return self.file_size(picture_file(ref, pictures))
+
+    def file_size(self, file):
+        """The same of an input file by its name."""
         from PIL import Image
-        file, root = picture_file(ref, pictures), self.objects.input_root.resolve()
+        root = self.objects.input_root.resolve()
         try:
             path = (root / file).resolve()
             path.relative_to(root)
-            with open_picture(path) as picture:
-                turned = picture.getexif().get(0x0112, 1) in (5, 6, 7, 8)
-                return picture.size[::-1] if turned else picture.size
+            return shown_size(path)
         except (OSError, ValueError, TypeError, Image.DecompressionBombError):
             return None
 
-    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None):
+    def untimed(self):
+        """Whether the chosen acceleration has a piece nobody measured: the expected times say nothing about its videos."""
+        from . import accel_use
+        from .comfy_bridge import installation_root
+        return (accel_use.told(installation_root)['chosen'] or {}).get('timed') is False
+
+    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None, shown=False):
+        """`shown`: the times are for a person to read, so a video whose time nobody measured (untimed) has none, and nor has
+        the total. Else, as for the assistant's budget, the planner's are given and the answer says `untimed`."""
         from .agent import spec as specs
         from .agent.routes import plan as plan_request
         count = repeat_count(repeat)
@@ -2325,8 +2526,13 @@ class Runner:
         repeat_check(found['document'], requests, rows, count)
         table = card_table(found['document'])
         answer, total, low, high, ranged = [], 0, 0, 0, False
+        # The chosen acceleration goes with every new video; a picture has none, nor has a second pass (accel_use.stamp).
+        videos = [request.get('kind') == 'generate' and not request.get('refine_from') for request in requests]
+        untimed = any(videos) and self.untimed()
+        unsaid = [shown and untimed and video for video in videos]
         written, extra = set(), [0, 0, 0]  # enhance cards counted once; their time (total, low, high) is not repeated
-        for request, row in zip(requests, rows):
+        gone = set()    # the requests Jobs would refuse: what is made from one does not run either (run leaves both out)
+        for request, row, without in zip(requests, rows, unsaid):
             entry = dict(card=row['card'], estimate_s=None, frames=None, seconds=request.get('seconds'), warnings=[],
                          problems=list(row['problems']))
             for info in row.get('enhance', ()):  # a prompt written before this card: its time, on the first row that waits
@@ -2342,24 +2548,36 @@ class Runner:
                     ranged = ranged or bool(span)
             if entry['problems']:
                 pass
+            elif named_jobs(request) & gone:
+                gone.add(request['ref'])
+                entry['problems'] = [dict(code='missing_upstream')]
             elif self.jobs is None:
                 entry['problems'].append(dict(code='not_ready'))
             else:
                 try:
                     result = plan_request(self.jobs.port, plannable(request), self.jobs)
                 except specs.SpecError as error:
+                    gone.add(request['ref'])
                     entry['problems'] = [request_problem(problem) for problem in error.errors]
+                    refused = True
                 else:
+                    entry['problems'] = once_made(request, result.get('spec') or {}, self.objects.input_root)
+                    refused = bool(entry['problems'])
+                    if refused:
+                        gone.add(request['ref'])
+                if not refused:
                     geometry = result.get('geometry') or {}
                     entry.update(frames=geometry.get('frames'), seconds=geometry.get('seconds', entry['seconds']),
                                  warnings=warning_codes(result.get('warnings', []), result.get('chain_plan')))
                     blocks = (result.get('chain_plan') or {}).get('blocks') or []
+                    if row.get('eased'):
+                        entry['warnings'].append(dict(row['eased'], code='two_passes', parts=len(blocks)))
                     if blocks:
                         entry['chain'] = dict(parts=len(blocks))
-                    seconds, span = self.queue_estimate(result.get('spec'))
-                    if not isinstance(seconds, (int, float)):
+                    seconds, span = (None, None) if without else self.queue_estimate(result.get('spec'))
+                    if not without and not isinstance(seconds, (int, float)):
                         seconds = (result.get('estimate') or {}).get('seconds')
-                    if not isinstance(seconds, (int, float)):
+                    if not without and not isinstance(seconds, (int, float)):
                         seconds = self.rough_estimate(plan_request, request)
                         if seconds is not None:
                             entry['warnings'].append(dict(code='estimate_approximate'))
@@ -2382,8 +2600,9 @@ class Runner:
                     entry['warnings'].append(dict(code='seed_fixed_repeat'))
             answer.append(entry)
         total, low, high = total * count + extra[0], low * count + extra[1], high * count + extra[2]
-        return dict(revision=found['revision'], rows=answer, total_s=round(total), skipped=skipped,
-                    total_range=[round(low), round(high)] if ranged else None)
+        whole = not any(unsaid)
+        return dict(revision=found['revision'], rows=answer, total_s=round(total) if whole else None, skipped=skipped,
+                    total_range=[round(low), round(high)] if ranged and whole else None, **(dict(untimed=True) if untimed and not shown else {}))
 
     def canvas_lock(self, canvas):
         import threading
@@ -2429,6 +2648,8 @@ class Runner:
         With `edit`, pictures are changed as it says: each of `cards` in place, but those in `beside` from the photo they
         are linked to, as they stand."""
         count = repeat_count(repeat)
+        if edit is None and (canvas, key) not in self.answers:
+            self.set_ready(canvas, cards, scope)
         with self.canvas_lock(canvas):
             answer, made = self.answers.get((canvas, key)) or (None, None)
             if answer is None:
@@ -2442,6 +2663,20 @@ class Runner:
         # Outside the canvas's lock: a finished job's swap takes it too.
         self.tick(only=canvas)
         return answer
+
+    def set_ready(self, canvas, cards, scope):
+        """A video card nobody chose a quality on is made with the chosen acceleration, as it shows it: wait until that can
+        be said, before the canvas is locked. Pictures have none."""
+        table = card_table(self.store.get(canvas)['document'])
+        if scope == 'card' and isinstance(cards, list) and all(
+                isinstance(card, str) and (table.get(card) or {}).get('type') == 'image' for card in cards):
+            return
+        from . import accel_use
+        from .comfy_bridge import installation_root
+        try:
+            accel_use.ready(installation_root())
+        except (OSError, ValueError):
+            pass                    # no installation to be read: card_start says so
 
     def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=(), by=None, shows=None, made=None, without_words=None):
         """`made`: receives, for each card run, what its run is made from (made_from)."""
@@ -2487,16 +2722,26 @@ class Runner:
             material = material_of(document, [row['card'] for row in rows])
             for request, row in zip(requests, rows):
                 request['metadata']['canvas']['made_from'] = material[row['card']]
-            if made is not None:
-                made.update(made_from(canvas, requests))
         infos, enhances = self.rewrites_first(canvas, document, requests, rows, forced)
         for request in requests:    # last: nothing is added to a request's metadata after this
             canvas_words.fit(request['metadata'])
-        submitted, places = with_rewrites(requests)
-        try:
-            receipt, replayed = self.jobs.submit_request(dict(jobs=enhances + submitted), client='canvas', key='canvas.' + key)
-        except specs.SpecError as error:
-            raise RunError('invalid_request', str(error), problems=[request_problem(problem) for problem in error.errors]) from None
+        while True:
+            submitted, places = with_rewrites(requests)
+            try:
+                receipt, replayed = self.jobs.submit_request(dict(jobs=enhances + submitted), client='canvas', key='canvas.' + key)
+                break
+            except specs.SpecError as error:
+                # Jobs takes a batch whole or not at all. The cards it refuses are left out, as the plan says they are,
+                # with what is made from them, and the others run; nothing left to run is the refusal itself. So is any
+                # refusal of pictures changed as told: the cards made for them are taken away again whole (canvas_ops).
+                refused = refused_cards(error.errors, rows, [len(enhances) + place for place in places], len(enhances))
+                requests, rows, left = without_refused(requests, rows, refused)
+                if edit is not None or not refused or not requests:
+                    raise RunError('invalid_request', str(error), problems=[request_problem(problem) for problem in error.errors]) from None
+                skipped = skipped + left
+                infos, enhances = still_written(infos, enhances, rows, forced)
+        if edit is None and made is not None:   # of what runs only: another card's change does not make it another run
+            made.update(made_from(canvas, requests))
         # Jobs answers rows, or on a replay of the same key the rows it made the first time (or a receipt).
         everything = (list(receipt['jobs']) if isinstance(receipt, dict) else [job['id'] for job in receipt])
         written = dict(zip(infos, everything[:len(enhances)]))  # {enhance card: its rewrite's job}
@@ -3158,7 +3403,7 @@ def register(server=None):
         cards, scope = cards_scope(body)
         try:
             return reply(await asyncio.to_thread(runner.plan, request.match_info['id'], cards, scope,
-                                                 repeat=body.get('repeat'), without_words=body.get('without_words')))
+                                                 repeat=body.get('repeat'), without_words=body.get('without_words'), shown=True))
         except RunError as error:
             return failed(error)
 

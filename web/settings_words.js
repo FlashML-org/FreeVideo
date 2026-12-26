@@ -43,6 +43,8 @@ const SETUP_ERRORS = [
         () => t('Generations are running or queued. Install after they finish, or cancel them first.', '仍有生成正在进行或排队。请等待完成或先取消，再安装。')],
     [/^Finish or cancel queued (?:ComfyUI )?requests before calibrating$/,
         () => t('Generations are running or queued. Start measuring after they finish, or cancel them first.', '仍有生成正在进行或排队。请等待完成或先取消，再开始性能测量。')],
+    // Another device asked (device_rights.py): the computer itself is changed there only.
+    [/^Change this on the computer that runs FreeVideo\.$/, () => t('Change this on the computer that runs FreeVideo.', '请在运行 FreeVideo 的电脑上更改。')],
     [/^Wait for setup to finish$/, () => t('Installation is still running. Try again after it finishes.', '安装仍在进行，请在完成后重试。')],
     // The measurement refuses to start beside another setup task and names it; that is a
     // wait, not a fault, so it is shown as plain text without the report button.
@@ -54,8 +56,8 @@ const SETUP_ERRORS = [
         }],
     // The placement test's text encoder was stopped by the memory guard: the computer, not FreeVideo's own use, ran short.
     // The paging-file step is said only when Windows reports its commit headroom as exhausted.
-    [MEMORY_STOP, text => t('The performance measurement stopped because the computer ran out of available memory. Close memory-heavy programs, then start measuring again under Performance measurement in Advanced.',
-            '性能测量因电脑可用内存不足而停止。请关闭占用内存较多的程序，再到“高级”中的“性能测量”重新开始测量。')
+    [MEMORY_STOP, text => t('The performance measurement stopped because the computer ran out of available memory. You can start it again under Performance measurement in Advanced.',
+            '性能测量因电脑可用内存不足而停止，可在“高级”中的“性能测量”里重新开始。')
         + (text.includes('Windows commit headroom exhausted') ? t(' If it happens again, in Windows virtual memory settings, use a system-managed paging file on a drive with free space.',
             '仍然出现时，请在 Windows 虚拟内存设置中使用系统管理的分页文件，并确保所在磁盘有空闲空间。') : '')],
     [/^Inspect this installation again before installing$/, () => t('Click Check installation again, then Install.', '请重新点“检查安装”，再点“安装”。')],
@@ -65,6 +67,7 @@ const SETUP_ERRORS = [
         text => atLeast(text.match(/at least ([\d.]+) GiB$/)[1])],
     [/^Could not save resource settings: /,
         () => t('The setting could not be saved. Check that the installation folder can be written to.', '设置未能保存，请检查安装位置是否可以写入。')],
+    [/^Enter a token that begins with hf_ /, () => t('The token begins with hf_ and has only letters and digits. It can also be left empty.', '令牌应以 hf_ 开头，只含英文字母和数字；也可留空。')],
     [/^FreeVideo setup is missing\./, text => t('This folder has no finished FreeVideo installation. ', '该文件夹中没有已安装的 FreeVideo。') + repairStep(text)],
     [/^FreeVideo setup is incomplete in /, text => t('The installation in this folder is not finished. ', '该文件夹中的安装尚未完成。') + repairStep(text)
         + t(' Existing files are reused.', '已有文件会继续使用。')],

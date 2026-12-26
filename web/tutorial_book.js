@@ -32,7 +32,7 @@ const COPY = {
         stepOf: 'Step {step} of {total}', done: 'All done', doneNext: 'Done. Next: ', stepDone: 'Done this step', stepBack: 'Back', expand: 'Open the tutorial',
         noView: 'Could not open the Edit view. Choose "Edit" at the top.', noTarget: 'This item is not available here. Follow the steps above.', noHidden: 'The timeline has no clip with sound yet. Import or generate one first.',
         showcaseLine: 'A white model sets the motion and camera; the video comes out real.',
-        tips: {close: 'Close and go back to where you were', chapters: 'Learn each feature step by step', examples: 'See results; fill one in', toc: 'See every chapter', chapter: 'Open this chapter',
+        tips: {close: 'Close and go back to where you were', chapters: 'Learn each feature step by step', examples: 'See results, and use one as a start', toc: 'See every chapter', chapter: 'Open this chapter',
             follow: 'Keep the steps beside your work', tryIt: 'Fill in this example to generate', walk: 'Step through it on the real screen', goto: 'Fold the book and mark the control',
             again: 'Replay the three steps here', search: 'Find by title, summary and steps', prev: 'Open the previous chapter', next: 'Open the next chapter', example: 'See this example', back: 'Back to all examples',
             read: 'Open the chapter about this', getStarted: 'Fill this example in Autopilot', expand: 'Back to this chapter', followClose: 'Hide; nothing else changes',

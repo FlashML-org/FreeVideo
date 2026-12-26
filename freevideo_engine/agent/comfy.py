@@ -135,11 +135,12 @@ class ComfyPort:
 
     # Checks at submission (fast; files are checked again when the job starts) --------------------------------
     def check(self, spec):
+        from ..comfy_assets import listed_lora
         from .schema import diagnostic, editor_issues
         errors = []
         names = set(self.folders.get_filename_list('loras')) if spec.get('loras') else set()
         for i, row in enumerate(spec.get('loras', [])):
-            if row['name'] not in names:
+            if listed_lora(row['name'], names) is None:
                 errors.append(diagnostic('/loras/%d/name' % i, 'an installed LoRA listed by GET /freevideo/agent/v1', row['name']))
         def walk(value, pointer=''):
             if isinstance(value, list):
@@ -390,6 +391,15 @@ class ComfyPort:
         except Exception:  # noqa: BLE001 - as said above
             return True
 
+    def image_reference_room(self, sizes, width, height):
+        """How many of the reference pictures, from the first, this computer can use in one H3 picture; None when that
+        cannot be read (the run then finds out)."""
+        try:
+            service = self._image()
+            return service.reference_room(dict(sizes=[list(size) for size in sizes], width=width, height=height))['max']
+        except Exception:  # noqa: BLE001 - as said above
+            return None
+
     def image_start(self, action, value):
         try:
             return self.image.start(action, value)['job']
@@ -484,10 +494,20 @@ def run_error(port, text, run):
             # The line the refusal says when other programs hold the graphics card (policy.describe_free_vram), as
             # numbers: a canvas card has no engine text to read it from. A figure that only holds once Reserved VRAM is
             # automatic is left out: other programs are not the cause.
+            said = str(report.get('error_message') or '')
             free = re.search(r'Free VRAM needed: about ([\d.]+) GiB; free now: ([\d.]+) GiB of ([\d.]+) GiB(?!\. Set Reserved VRAM)',
-                             str(report.get('error_message') or ''))
+                             said)
             if free:
                 error['free_vram'] = dict(zip(('needed', 'free', 'total'), map(float, free.groups())))
+            # Its line when the request needs more than the card has in all names no free memory: the details do.
+            over = re.search(r'needs a GPU with about ([\d.]+) GiB of free VRAM; this one has ([\d.]+) GiB in all', said)
+            if over:
+                needed, total = map(float, over.groups())
+                available = round((details.get('gpu_available_bytes') or 0) / 2**30, 1)
+                error['free_vram'] = dict(needed=needed, free=available, total=total)
+            # An amount of Reserved VRAM someone set, which alone keeps the request out (policy.ResourceError).
+            if details.get('gpu_budget_with_automatic_reserve_bytes') and details.get('insufficient') == ['gpu'] and details.get('gpu_reserve_bytes'):
+                error['vram_reserve'] = round(details['gpu_reserve_bytes'] / 2**30, 2)
         failure = engine.get('failure') or {}
         if failure.get('kind') in ('gpu_oom', 'ram_pressure'):
             error.update(code='out_of_memory', retryable=True)

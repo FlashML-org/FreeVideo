@@ -104,6 +104,12 @@ def active_variant(root, catalog):
         cache = io_path(record['cache'])
     except (OSError, ValueError, KeyError, TypeError):
         return None, None
+    return variant_at(root, catalog, cache)
+
+
+def variant_at(root, catalog, cache):
+    """(the catalog variant of this installation that lies at `cache` or None, the folder's plain path)."""
+    root, cache = io_path(root), io_path(cache)
     for name, variant in catalog['variants'].items():
         expected = variant_folder(root, catalog, name) / variant['cache_prefix']
         try:
@@ -116,11 +122,18 @@ def active_variant(root, catalog):
 
 @plain_errors
 def complete(root, catalog, name):
-    """Every catalog file of the variant is present, regular, local and of its catalogued size."""
+    """Every catalog file of the variant is present, regular, local and of its catalogued size, or is a weight file that is read
+    from two others which are."""
     root = io_path(root)
     folder = variant_folder(root, catalog, name)
     prepared = root / 'prepared'
-    for row in catalog['variants'][name]['files']:
+    from .model_folder import without_held
+    cache = folder / catalog['variants'][name]['cache_prefix']
+    try:
+        rows = without_held([dict(row, prepared=True) for row in catalog['variants'][name]['files']], dict(directory=folder, cache=cache))
+    except OSError:
+        return False
+    for row in rows:
         path = folder / row['file']
         try:
             info = path.lstat()
@@ -376,8 +389,8 @@ def scan(root, catalog=None, expect_active=None):
         return plan
     active_folder = variant_folder(root, catalog, active)
     for name in catalog['variants']:
-        if name == active:
-            continue
+        if name == active or catalog['variants'][name].get('beside') or catalog['variants'][active].get('beside'):
+            continue  # Installed beside the usual one by choice (beside_install), not left over from a move.
         folder = variant_folder(root, catalog, name)
         if folder == active_folder:
             continue  # A shared revision folder also holds the files in use.

@@ -65,7 +65,8 @@ def _fetch(row, phase):
     except InterruptedError:
         raise JobError('cancelled', 'Cancelled') from None
     except editor_music.MusicFailed as error:
-        raise JobError('music_download_failed', 'The music model was not downloaded (%s)' % error.code, kind='music') from None
+        raise JobError('music_download_failed', 'The music model was not downloaded (%s)' % error.code, kind='music',
+                       exception=error.exception, cause=error.code) from None
 
 
 def _compose(jobs, row, service, out, frames, seed, quiet, phase, poll, *, caption=None):
@@ -95,4 +96,4 @@ def _compose(jobs, row, service, out, frames, seed, quiet, phase, poll, *, capti
                 fetched = True
                 _fetch(row, phase)
                 continue
-            raise JobError(error.code, 'The music was not made (%s)' % (error.reason or error.code), kind='music') from None
+            raise JobError(error.code, 'The music was not made (%s)' % (error.reason or error.code), kind='music', exception=error.exception) from None

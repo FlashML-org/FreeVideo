@@ -199,6 +199,8 @@ export function createJobStore({now = () => Date.now(), storage = null} = {}) {
 // ---------- Picture jobs: the worker's own status, polled from here so no view holds the loop ----------
 // The secret job key the worker hands out stays in this browser (IMAGE_KEY), never in a row: the row id is our own.
 const IMAGE_STATES = {waiting: 'queued', queued: 'running', running: 'running', done: 'done'};
+// What the resume list keeps of a picture's meta.
+const KEPT_META = ['batch', 'width', 'height', 'tier'];
 const defaultImageProgress = (stage, fraction, withImages, overall) => finite(overall) ? Math.min(.99, overall) : finite(fraction) ? Math.min(.99, fraction) : 0;
 // The worker forgot the job (it restarted): the run is over and its picture, if any, is in the history.
 const GONE = new Set(['unknown_job', 'closed']);
@@ -301,8 +303,10 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 if (state === 'failed') patch.failure = {code: status.error || 'generation_failed', report_id: status.report_id || null, stage: status.stage,
                     ...(status.error ? {} : {step: 'status'}),
                     fitted: status.fitted || null, memory: status.memory, need: status.need || null, other_usage: status.other_usage, message_zh: status.message_zh};
+                if (state === 'queued' && row.resumed) patch.resumed = false;
                 store.upsert(patch);
                 if (FINAL.has(state)) { forget(id); clients.delete(id); return; }
+                if (state === 'running' && entry.started_at === null) { entry.started_at = store.get(id).started_at; save(); }
                 // A stopped job is asked again at once, even if this answer left before the stop was taken.
                 wait = store.get(id)?.status === 'cancelling' ? poll : queuedWait(status);
             }
@@ -335,9 +339,10 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 if (error?.name === 'StoppedWaiting') { clients.delete(id); store.drop(id); throw error; }
                 throw refuse(error?.code || 'generation_failed', stepped(error, error?.code)); }
             if (!reply?.job) throw refuse(reply?.error || 'generation_failed', stepped(reply, reply?.error));
-            // The batch it is one of (a short random word) is kept too, so a reload does not take the batch apart.
-            keys[id] = {job: reply.job, model: request.model || null, withImages: Boolean(meta.withImages), created_at: store.get(id)?.created_at || now(), view,
-                ...(meta.batch ? {batch: meta.batch} : {})};
+            // The batch it is one of (a short random word) is kept too, so a reload does not take the batch apart, and the size
+            // it is made at. started_at: null until it begins (an entry kept before this has none).
+            keys[id] = {job: reply.job, model: request.model || null, withImages: Boolean(meta.withImages), created_at: store.get(id)?.created_at || now(), started_at: null, view,
+                ...Object.fromEntries(KEPT_META.filter(key => meta[key]).map(key => [key, meta[key]]))};
             save();
             // Stopped while the request was on its way: the engine gets the cancel now that the job has a key.
             if (store.get(id)?.status === 'cancelling') { await source.cancel(store.get(id)).catch(() => {}); }
@@ -364,8 +369,11 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
         async refresh() {
             for (const [id, entry] of Object.entries(keys)) {
                 if (!entry?.job) { forget(id); continue; }
-                if (!store.get(id)) store.upsert({id, kind: 'image', source: 'image', status: 'running', prompt: '', model: entry.model,
-                    created_at: entry.created_at, started_at: entry.created_at, view: entry.view || 'image', ...(entry.batch ? {meta: {batch: entry.batch}} : {})}, {revive: true});
+                // One not seen to begin waits until the service says; `resumed`: when it began is not known.
+                const waited = entry.started_at === null;
+                if (!store.get(id)) store.upsert({id, kind: 'image', source: 'image', status: waited ? 'queued' : 'running', prompt: '', model: entry.model,
+                    created_at: entry.created_at, started_at: waited ? undefined : entry.started_at ?? entry.created_at, view: entry.view || 'image', ...(waited ? {resumed: true} : {}),
+                    meta: {...(entry.withImages ? {withImages: true} : {}), ...Object.fromEntries(KEPT_META.filter(key => entry[key]).map(key => [key, entry[key]]))}}, {revive: true});
                 void track(id);
             }
         },

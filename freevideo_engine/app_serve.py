@@ -190,11 +190,14 @@ def page_file(root):
 
 
 def set_chosen():
-    """The set of the launcher's acceleration page that is in use, as accel_use.first_word says it; None: the recommended one."""
+    """The set of the launcher's acceleration page that is in use, as accel_use.first_word says it; None: the recommended one;
+    {} when it cannot be said yet, as for one that takes too long (SET_WAIT)."""
     from . import accel_use
     from .comfy_bridge import installation_root
     try:
         return accel_use.first_word(installation_root())
+    except accel_use.NotKnown:
+        return {}
     except Exception:           # noqa: BLE001 - the page opens all the same
         return None
 

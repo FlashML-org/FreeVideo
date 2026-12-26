@@ -78,8 +78,10 @@ def replace_bytes(path, data, *, temporary):
 def on_disk(*paths):
     """Return once these files, all in one folder, would be there after a power loss: until then a file just written, and its
     name, may be in the computer's memory only. Raises OSError when the disk does not say so."""
+    from .shared_file import patiently
     for path in paths:
-        with open(io_path(path), 'r+b' if windows() else 'rb') as stream:   # Windows does this only for a file opened for writing
+        # Windows does this only for a file opened for writing, which an antivirus looking at a new file refuses for a moment.
+        with patiently(lambda: open(io_path(path), 'r+b' if windows() else 'rb')) as stream:
             _to_disk(stream.fileno())
     if paths and not windows():                          # Windows keeps the name with the file
         folder = os.open(io_path(paths[0]).parent, os.O_RDONLY)

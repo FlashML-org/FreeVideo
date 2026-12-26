@@ -411,7 +411,10 @@ def ask_part(beats, ask, *, names=()):
         '、'.join(FRAMING_WORDS), low, high,
         ('人物：%s。' % '、'.join(names)) if names else '', _numbered(beats))
     for _ in range(3):
-        answer = builtin_director._ask(ask, prompt, [], schema)
+        try:
+            answer = builtin_director._ask(ask, prompt, [], schema, tell_cancelled=True)
+        except builtin_director.QuestionCancelled:
+            return None, _problem('stopped')     # cancelled in the job list: the same as Cancel on the card
         shots = usable_shots(answer, beats) if answer is not None else []
         if shots:
             return shots, None

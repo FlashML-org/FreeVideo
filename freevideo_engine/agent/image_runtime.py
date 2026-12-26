@@ -107,7 +107,7 @@ globalThis.__image_batch = text => {
     let doc = request.document;
     const results = [];
     const layer = id => doc.layers.find(l => l.id === id) || (() => { throw new c.ImageEditError('not_found', 'Layer not found'); })();
-    const commit = next => { ({history, future, doc} = c.commitStep({history, future}, next, %(limit)d)); };
+    const commit = next => { selection = c.keepSelection(selection, doc, next); ({history, future, doc} = c.commitStep({history, future}, next, %(limit)d)); };
     const follow = (before, after) => {
         if (before.width !== after.width || before.height !== after.height)
             selection = engine.scaleSelection(selection, after.width / before.width, after.height / before.height);

@@ -11,7 +11,7 @@ foreach ($name in @('PYTHONPATH', 'PYTHONHOME', 'PYTHONUTF8', 'PYTHONIOENCODING'
 }
 # freevideo-python-probe: begin
 # Select-FreeVideoPython -Probe PYTHON_PROBE_PY -Named PATH_OR_EMPTY -Candidates @(,@(path, prefix...)...)
-# Returns @{Path; Prefix; Problem}. Path is the first candidate that is a Python 3.9 or later loading every module the
+# Returns @{Path; Prefix; Problem}. Path is the first candidate that is a 64-bit Python 3.9 or later loading every module the
 # setup program imports at start (python_probe.py names the one that fails); Path is empty when none is, and Problem then
 # holds the reason of a named Python, which is the only candidate when it is given and is never passed over. Needs nothing else.
 function Select-FreeVideoPython {
@@ -90,7 +90,7 @@ try {
         # for the next candidate, and when none can the isolated Python below is installed. A Python the user named
         # with FREEVIDEO_PYTHON is never passed over.
         $selected = Select-FreeVideoPython -Probe (Join-Path $PSScriptRoot 'freevideo_engine\python_probe.py') -Named $env:FREEVIDEO_PYTHON -Candidates $freevideoCandidates
-        if ($env:FREEVIDEO_PYTHON -and -not $selected.Path) { throw "FREEVIDEO_PYTHON must point to a working Python 3.9 or later: $($selected.Problem)" }
+        if ($env:FREEVIDEO_PYTHON -and -not $selected.Path) { throw "FREEVIDEO_PYTHON must point to a working 64-bit Python 3.9 or later: $($selected.Problem)" }
         if ($selected.Path) { $freevideoPython = $selected.Path; $freevideoPythonPrefix = $selected.Prefix }
     }
     if (-not $freevideoPython) {

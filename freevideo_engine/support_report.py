@@ -12,6 +12,7 @@ import time
 from . import __version__
 from .monitoring import OtherPrograms, last_samples, power_limited, shared_gpu, thermal_slowdown, worker_gpu
 from . import interrupted_runs
+from .speedups import used
 from .diagnostics import Redactor, is_link, read_bounded
 from .diagnostic_resources import kernel_receipt
 from .monitoring import save
@@ -261,6 +262,7 @@ def summarize(report, engine, encoding):
     return dict(status='complete' if report.get('success') is True else 'incomplete',
         request_seconds=total, accounting=accounting, stages=stages, findings=hints,
         kernels=kernels or None,
+        speedups=used(engine, report) or None,
         largest_category=ranked[0]['stage'] if ranked else None,
         step_seconds=steps, completed_nfe=len(steps),
         sampling_plan=engine.get('sampling_plan') or report.get('sampling_plan'),
@@ -612,7 +614,7 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                         encoding=request.get('encoding_resources') or dict(ram=read_json('.encoding.memory.json')),
                         scope='Keep working RAM, PSS/RSS, commit and whole-GPU/allocator observations separate. '
                               'Cached encoder receipts do not describe this request’s peak.'),
-            bridge={k:bridge[k] for k in ('status', 'error', 'bridge_seconds', 'bridge_wall_seconds', 'sampling_cache_install', 'encoder_prewarm', 'traceback', 'busy_lock') if k in bridge},
+            bridge={k:bridge[k] for k in ('status', 'error', 'bridge_seconds', 'bridge_wall_seconds', 'sampling_cache_install', 'encoder_prewarm', 'traceback', 'busy_lock', 'ended_after_success_seconds') if k in bridge},
             collection_notes=notes, log_tails={})
         try:
             # What the Generation speed page says of this run, so a reader starts from it and can see a wrong one.

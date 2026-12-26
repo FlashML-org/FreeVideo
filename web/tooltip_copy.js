@@ -96,7 +96,7 @@ export const TIPS = {
     'studio.copyPath': {name: ['Copy path', '复制路径'], use: ['Copy where the video file is stored', '复制视频文件的位置']},
     'studio.reuse': {name: ['Reuse settings', '复用设置'], use: ['Fill the panel with this video’s settings', '把这条视频的设置填回面板']},
     'studio.extend': {name: ['Extend this video', '接着生成'], use: ['Make the next shot from its last frame', '从最后一帧接着生成下一段']},
-    'studio.favorite': {name: ['Favorite', '收藏'], use: ['Keep it at the top of Creations', '在作品里置顶保留']},
+    'studio.favorite': {name: ['Favorite', '收藏'], use: ['Add this video to favorites', '把这条视频加入收藏']},
     'studio.share': {name: ['Share', '分享'], use: ['Make a card or link to send', '做成可发送的卡片或链接']},
     'studio.report': {name: ['Download report', '下载报告'], use: ['Save details that help us fix problems', '保存帮助我们排查问题的信息']},
     'studio.delete': {name: ['Delete', '删除'], use: ['Move this video to Recently deleted', '把视频移到最近删除']},

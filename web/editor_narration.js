@@ -295,8 +295,11 @@ export function createEditorNarration({state, store, t, sources = () => new Map(
             return {text: words};
         },
         async cancel(selection = state.selection) {
-            const found = target(selection), job = found?.clip && (found.clip.job || owners.get(found.clip.id)?.job);
-            if (!job) return false;
+            const found = target(selection), own = found?.clip && owners.get(found.clip.id), job = found?.clip && (found.clip.job || own?.job);
+            if (!job) {
+                if (own) own.cancelled = true;   // still being asked for: the store stops it once it has an id
+                return !!own;
+            }
             store.stop(job);
             return true;
         },

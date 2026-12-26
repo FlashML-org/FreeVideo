@@ -162,7 +162,7 @@ print(done['result']['video']['path'])
 | `quality` | `light` | `light` 为两遍采样 8 + 3 步，一采为一半尺寸（最快）；`medium` 为两遍采样 8 + 3 步，一采尺寸更大，细节更多；`high` 为单遍 16 步并使用步间缓存；`max` 为单遍 20 步并使用步间缓存；`fast` 为最快档，用额外的小模型采样两步，仅在 `GET /` 列出 `fast_mode` 时可用（不能预览、接续、自定 `sampling` 或分段，每种拒绝带 `reason`）。Mac 上相同。 |
 | `sampling` | | `{two_pass, base_steps, refine_steps}`，会覆盖 `quality`。只有 `base_steps` 为 8 时才走两遍；其他步数按该步数单遍生成，任务结果里的 `notice` 会说明。 |
 | `media.first`、`media.last` | | 关键帧（图片）。只有首帧为图生视频，只有尾帧为尾帧生视频，两者都有为首尾帧生视频。 |
-| `media.middle` | | 视频在首帧和尾帧之间经过的图片，最多 3 张，每张为 `{file, at}`，`at` 以秒计。需要同时有 `first` 和 `last`，可以同时给参考素材（Mac 上除外）；接续的视频不使用中间帧。 |
+| `media.middle` | | 视频在首帧和尾帧之间经过的图片，最多 3 张，每张为 `{file, at}`，`at` 以秒计。需要同时有 `first` 和 `last`，可以同时给参考素材（Mac 上除外）；接续的视频不使用中间帧，分段生成的视频不能给中间帧和 `last`（`reason: parts_frames`）。 |
 | `media.references` | | 最多 32 个按顺序排列的图片、视频片段或音频（实验功能），可以和首帧、尾帧、中间帧同时使用（Mac 上除外）。视频片段可加 `depth: true`（只用它的深度引导前三步）、`lines: true`（只用它的轮廓）、`sound: false`（不用它的声音）或 `guide: true`（逐帧跟随，即换人；再加 `keep_source_audio: true` 时新视频保留它的声音）。图片可加 `cast: {id}`，场景加 `setting: true`、道具加 `prop: true`，表示它所属的卡片。参考视频和音频一次用到的长度等于生成的时长，最长 15 秒（模型本身的上限）：`start`（秒）指定从哪里开始取；之后剩下的不够时，起点往前移，让这一段落在文件末尾。任务结果里写明实际取了哪一段。 |
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`，名称来自 ComfyUI 的 `loras` 目录（`GET /` 会列出；LoRA 保存的触发词会加到提示词前，`add_trigger_words` 为 false 时不加）。强度 −100 到 100。 |
 | `allow_empty_prompt` | false | 为 `true` 且 `"prompt": ""` 时不写描述也生成。 |
@@ -290,7 +290,7 @@ MCP 提示词 `short_drama` 会引导 agent 完成同样的步骤：写剧本、
 
 镜头可以原样使用一句录好的台词：在它的 `references` 里写 `{"file": "line.wav", "use": "original", "range": {"start_sample": 48000, "end_sample": 192000}}`（以文件的采样为单位；不写 `range` 就用整段）。这个镜头的时长就是所选部分的时长，`seconds` 不起作用。每个镜头最多一段录音（WAV、FLAC 或 M4A，至少 1.7 秒），镜头不能带 `continue` 或 `first`；可以同时放图片，角色卡的声音不会一起发送。所选部分超出文件末尾，或比这台电脑上一个镜头能做的更长时，`plan` 和 `start` 会拒绝，不会截短。重拍不能改这种镜头的 `seconds`。
 
-FreeVideo 根据这些字段为每个镜头写 H3 提示词：风格、每个镜头相同的角色描述、说话人编号、`<d>[语言]` 台词，以及“不要字幕”（描述里有引号括起的招牌、屏幕文字时只禁字幕，不禁画面文字）。`continue` 表示以前一镜的最后一帧作为首帧，`idea` 表示这段文字先经过 `enhance` 改写。一个 VLM 任务按各镜头自己的描述给所有镜头打分，并检查画面上有没有字幕（H3 有时即使被要求也会给台词配字幕；剧本没有设置 `"captions": true` 时，带字幕的一条记 3 分）。低于 `min_score` 的镜头会换种子重拍，承接它的后续镜头也一起重拍。每个镜头保留得分最高的一条；承接镜头保留由所选前一镜生成的那一条。最后把选中的各条拼接成片。MCP 工具 `freevideo_drama_plan`、`_start`、`_get`、`_sheet`、`_choose`、`_reshoot`、`_finish`、`_cancel` 执行同样的持久拍摄操作；`_list` 找到未完成的片子。`_pause` 和 `_resume` 只用于说明只有用户能暂停和继续，agent 调用会得到 `not_allowed`。拍摄的子任务属于这部片子，不能用普通的任务恢复接口单独恢复，会返回 `managed_by_production`；要再拍这一镜，用 `reshoot`。某部片子遇到错误而暂时无法推进时，看板的 `stalled` 字段会给出原因，其他片子不受影响。
+FreeVideo 根据这些字段为每个镜头写 H3 提示词：风格、每个镜头相同的角色描述、说话人编号和 `<d>[语言]` 台词。`continue` 表示以前一镜的最后一帧作为首帧，`idea` 表示这段文字先经过 `enhance` 改写。一个 VLM 任务按各镜头自己的描述给所有镜头打分，并检查画面上有没有字幕（H3 有时会给台词配字幕；剧本没有设置 `"captions": true` 时，带字幕的一条记 3 分）。低于 `min_score` 的镜头会换种子重拍，承接它的后续镜头也一起重拍。每个镜头保留得分最高的一条；承接镜头保留由所选前一镜生成的那一条。最后把选中的各条拼接成片。MCP 工具 `freevideo_drama_plan`、`_start`、`_get`、`_sheet`、`_choose`、`_reshoot`、`_finish`、`_cancel` 执行同样的持久拍摄操作；`_list` 找到未完成的片子。`_pause` 和 `_resume` 只用于说明只有用户能暂停和继续，agent 调用会得到 `not_allowed`。拍摄的子任务属于这部片子，不能用普通的任务恢复接口单独恢复，会返回 `managed_by_production`；要再拍这一镜，用 `reshoot`。某部片子遇到错误而暂时无法推进时，看板的 `stalled` 字段会给出原因，其他片子不受影响。
 
 ### 由 FreeToken 担任导演
 
@@ -331,7 +331,7 @@ for shot in report['shots']:
 
 `POST P/cast/{id}/generate` 为没有用户图片的卡生成参考图。它提交一个普通的生成任务（同样排队，可用 `POST P/jobs/{id}/cancel` 取消）：人物站在纯色背景前，从正面慢慢转到背面；`face: true` 再加一段面部近景。返回 `{job, jobs, card}`，卡上显示 `generating: {job, face_job, replace, at, by}`；生成期间再调用返回 `already_generating`，`error.job` 是正在跑的任务。任务结束后，卡上加入转身每一段里最清楚的一帧（跳过糊帧和开头结尾），标为 `front`、`three_quarter`、`side`、`back`，带 `label_guess: true`（面部近景标 `face`），每张记 `from_job`，版本号加一；`generated` 记下任务、种子和提示词版本，每次调用换新种子。新图默认填空位；`replace: true` 时替换不是用户加的图。人物卡按描述判断画人物还是动物；用户说了画哪一种，就带上 `subject: "person"` 或 `subject: "animal"`（只对这次的图有效）。任务进行中用户改了图，或者用户改过图的卡由 agent 发起生成，新图放进 `candidates`（最多六张），用 `PATCH` 挪进 `images`。失败或取消时卡上记 `generate_error`（片子读不了是 `clip_unreadable`，片子里没有清楚的帧是 `no_sharp_frame`），原有的图不变。
 
-拍摄时在剧本里写 `characters.<key>.card` 引用人物卡。每一版提交的那一刻才读卡，所以改卡之后提交的版和重拍都用新的图和声音，已经提交的版不变。不接续上一镜的镜头，每个出场人物在所有显卡档都带两张图：一张各视角的拼图，再加一张正脸特写（没有正脸用正面图），声音每镜最多三段。拼图是标为 `sheet` 的图；卡里没有拼图而有至少两张其他图时，服务用这些图拼一张，和新建人物对话框的拼图一样：一行四格，浅灰底，第一格是脸部特写、宽约其余各格的 1.4 倍，后面依次是正面、侧面、背面，不带文字，3478×1398（四分之三或其他图只在这四种缺一时才补进空格）；图不足两张，或拼图做不出来时，只带正脸（没有就用正面图）。`cast_pictures_each` 是镜头里每人最多带的张数。接续上一镜时，每人也带同样的两张。提示词前加 `subject_definitions`，写明 `<Subject N>` 和它的 `<Picture …>`、`<Audio …>`。带不下所有人时，台词多的人优先。`POST P/drama/plan` 返回每镜的 `cast`、`references` 和 `cast_reference`：`cards`；`partial`（`cast_omitted` 里的人没带上，或 `cast_voice_omitted` 里的人只带了图、没带上声音）；`missing`（卡已删除，`cast_missing` 里的人按文字拍）；`inherited`（接续镜沿用上一镜的画面，不带参考）；`own`（镜头自己写了 `first` 或 `references`）。看板每镜显示同样的信息，每一版的 `cast` 是 `{卡: 版本号}`。人物库里没有的卡在 plan 时报错。
+拍摄时在剧本里写 `characters.<key>.card` 引用人物卡。每一版提交的那一刻才读卡，所以改卡之后提交的版和重拍都用新的图和声音，已经提交的版不变。不接续上一镜的镜头，每个出场人物在所有显卡档都带两张图：一张各视角的拼图，再加一张正脸特写（没有正脸用正面图），声音每镜最多三段：写了台词的镜头只带说话的人的，没写台词的带在场所有人的。拼图是标为 `sheet` 的图；卡里没有拼图而有至少两张其他图时，服务用这些图拼一张，和新建人物对话框的拼图一样：一行四格，浅灰底，第一格是脸部特写、宽约其余各格的 1.4 倍，后面依次是正面、侧面、背面，不带文字，3478×1398（四分之三或其他图只在这四种缺一时才补进空格）；图不足两张，或拼图做不出来时，只带正脸（没有就用正面图）。`cast_pictures_each` 是镜头里每人最多带的张数。接续上一镜时带同样的图；只有一个有录音的人说话时，也带他的录音，几个人说话或没人说话时，声音接着上一镜。提示词前加 `subject_definitions`，写明 `<Subject N>` 和它的 `<Picture …>`、`<Audio …>`。带不下所有人时，台词多的人优先。`POST P/drama/plan` 返回每镜的 `cast`、`references` 和 `cast_reference`：`cards`；`partial`（`cast_omitted` 里的人没带上，或 `cast_voice_omitted` 里的人只带了图、没带上声音）；`missing`（卡已删除，`cast_missing` 里的人按文字拍）；`inherited`（接续镜沿用上一镜的画面，不带参考）；`own`（镜头自己写了 `first` 或 `references`）。`cast_voice_shared` 列出同一镜里说话、又都有录音的人（两人或以上，镜头内部切几次都算同一镜）：一条视频里只有一个人用录音时才可靠，请拆成几镜。看板每镜显示同样的信息，每一版的 `cast` 是 `{卡: 版本号}`。人物库里没有的卡在 plan 时报错。
 
 ## 剪辑工程
 
@@ -533,7 +533,7 @@ MCP：`freevideo_session_create`、`freevideo_sessions`、`freevideo_session_eve
 
 - 英文段落 `integrated_multimodal_description`、`overall_soundscape`、`non_diegetic_music`（参考模式有六段），每段写成 `名称: 内容`，段与段之间空一行。
 - `[Shot 1]` 开头写风格和构图；之后的切镜写成 `[Shot 2] At 00:03.500, the camera cuts to …`。
-- 台词：`The woman (S1) says: <d>[Chinese] 还来得及吗？</d>`。不要把台词写在普通引号里，引号中的文字会被画到画面上。H3 有时仍会给台词配字幕，不需要时在描述末尾加上 “No subtitles, no on-screen text.”；镜头里要出现招牌或屏幕文字时改用 “No subtitles or captions.”。
+- 台词：`The woman (S1) says: <d>[Chinese] 还来得及吗？</d>`。不要把台词写在普通引号里，引号中的文字会被画到画面上。H3 有时会给台词配字幕。不要写 “No subtitles” 这类句子，实测中文台词写了反而更容易出现；成片后看一眼，有字幕就换种子重拍。
 - 只靠文字无法让同一张脸在切镜后保持一致。换场景时，从角色的图片开始（例如编辑过的前一镜头画面，或一张参考图）。
 
 ## 其他接口

@@ -1,4 +1,5 @@
 """VDN T2VA/FL2VA engine with file-backed weights and bounded layer offloading."""
+import contextlib
 import gc
 import hashlib
 import json
@@ -10,7 +11,7 @@ import types
 
 import torch
 
-from . import engine_preload, model_folder
+from . import engine_preload, model_folder, shared_reading
 from .adaln import CachedModulation, StepModulation, TableCache, ScheduleCursor, schedule_embeddings, schedule_timesteps
 from .attention import WindowAttention
 from .backends import get_backend
@@ -65,6 +66,13 @@ def weight_headroom(canvas, *, streamed, cpu_outputs, residual_offload):
     return room
 
 
+def renoising_passes(value):
+    """Which passes put new noise on the finished picture at each step: none, the 'first', or 'both'."""
+    if value not in (None, 'first', 'both'):
+        raise ValueError("New noise at each step is for the 'first' pass or for 'both'")
+    return value
+
+
 def pass_reserves(canvas, config, *, cpu_outputs, residual_offload):
     """(locked, RAM views): what a video of this size still allocates after the weights."""
     from .streamed_weights import HOST_VIEW_RESERVE
@@ -101,6 +109,7 @@ def table_settings(table_cache, adaln_cache=True):
 class Engine:
     model_kind = base_model.HYBRID   # base_model.describe of the prepared weights
     shifts = base_model.shifts(base_model.HYBRID)
+    renoise = None
 
     @torch.no_grad()
     def __init__(self, cache, *, base=None, checkpoint=None,
@@ -115,13 +124,15 @@ class Engine:
                  task='t2va', stream_weights=False, canvas=None, head_parallelism=1,
                  residual_offload=False, device_backend=None, gpu_allocation_bytes=None,
                  fetch_tables=True, adaln_task=None, step_cache=None, fast_tier=None, should_stop=None, shifts=None,
-                 sparse_attention=None):
+                 sparse_attention=None, weight_delta=None, renoise=None, step_points=None):
         from .step_cache import requested
         requested(step_cache)  # Validate the effective selection before loading weights.
         from . import sparse_attention as sparse
         sparse_asked, sparse_attention = sparse_attention, sparse.requested(sparse_attention)
         if shifts is not None and fast_tier is not None:
             raise ValueError('The fastest mode samples on its own points')
+        if weight_delta is not None and fast_tier is not None:
+            raise ValueError('The fastest mode brings its own adapter')
         self.device_backend = device_backend if device_backend is not None else get_backend()
         if gpu_allocation_bytes is not None and (type(gpu_allocation_bytes) is not int or gpu_allocation_bytes < 0):
             raise ValueError('GPU allocation limit must be a nonnegative byte count')
@@ -204,7 +215,8 @@ class Engine:
             # disposable optimization cache. The effective mode is reported.
             adaln_cache = True
         fast = None
-        self.raw_grid = None
+        from .step_grid import points
+        self.raw_grid = points(step_points, steps)
         if fast_tier is not None:
             # The adapter's own modulation replaces the tables; no 8-step table is read.
             from .fast_tier import RAW_GRID
@@ -214,17 +226,22 @@ class Engine:
                 raise ValueError('The fastest mode runs two steps on the int8 model')
             fast, self.raw_grid = Runtime(self.device_backend.device), RAW_GRID
         from .long_paths import io_path
+        weight_places = self.weight_places = shared_reading.Places(self.model_folder)
+        weight_file = weight_places.entry
         for group in manifest['groups']:
             # Through the long-path form, as the manifest was read: a deep install path is not a missing file. One
             # that is missing stops the run with FileNotFoundError, which the page answers by downloading the
             # model's missing files again (comfy_bridge.repair_model_files).
-            if io_path(model_folder.file(self.cache, self.model_folder, group['file'])).stat().st_size != group['bytes']:
+            places = ([self.cache / group['file']] if group['file'].startswith(model_folder.OWN) else weight_places.of(group['file']))
+            size = sum(io_path(place).stat().st_size for place in places)
+            if len(places) == 1 and size != group['bytes']:     # beside a base the bytes are checked as they are read
                 raise ValueError('Incomplete prepared weights')
         self.attention = WindowAttention(attention, query_chunk, window_batch,
                                          window_varlen=window_varlen,
                                          varlen_smooth_k=varlen_smooth_k, device_backend=self.device_backend)
         self.model_kind = base_model.describe(manifest)
         self.shifts = base_model.shifts(self.model_kind, shifts)
+        self.renoise = renoising_passes(renoise)
         model = base_model.skeleton(self.base, Path(checkpoint), self.model_kind)
         validate_catalog(manifest, len(model.transformer_blocks))
         self.nonlocal_reserve_bytes, self.host_view_reserve_bytes = pass_reserves(
@@ -261,15 +278,15 @@ class Engine:
                                   for index in range(streamed_refiner_count)]
                                  + [f'transformer_blocks.{index}.'
                                     for index in range(resident_blocks, len(model.transformer_blocks))])
-            streamed_paths = ([self.model_folder / 'root.safetensors'] if streamed_refiner_count else [])
-            streamed_paths += [self.model_folder / f'blocks/{index:02d}.safetensors'
+            streamed_paths = [weight_file('root.safetensors')] if streamed_refiner_count else []
+            streamed_paths += [weight_file(f'blocks/{index:02d}.safetensors')
                                for index in range(resident_blocks, len(model.transformer_blocks))]
             if not adaln_cache:
-                streamed_paths += [self.model_folder / f'adaln/{index:02d}.safetensors'
+                streamed_paths += [weight_file(f'adaln/{index:02d}.safetensors')
                                    for index in range(resident_blocks, len(model.transformer_blocks))]
             if streamed_prefixes:
                 streamed_source = SafetensorLayers(streamed_paths + lora_paths, streamed_prefixes, host_views=True,
-                                                   host_view_reserve=self.host_view_reserve_bytes)
+                                                   host_view_reserve=self.host_view_reserve_bytes, beside_compute=True)
                 self.stream_weight_source = streamed_source
                 # Only source-backed placeholders may remain empty between
                 # refinement requests; pinned groups keep their own storage.
@@ -281,7 +298,7 @@ class Engine:
             its values are dropped, and where RAM is that short the file cache
             cannot hold them until the first step either.
             """
-            if streamed_source is None or not streamed_source.direct_read or index < resident_blocks:
+            if streamed_source is None or not streamed_source.reads_while_loading or index < resident_blocks:
                 return None
             from .offload import loading_retains
             layer = streamed_refiner_count + index - resident_blocks
@@ -320,13 +337,21 @@ class Engine:
                 prepared_pins['views'] += int(streamed_source.adopt(index))
         precision = manifest.get('precision', 'bf16')
         actual_fp8_gemm = self.device_backend.prepare_linears(model, manifest, linear_compute, fp8_gemm)
-        root_weights = _load_safetensors(self.model_folder / 'root.safetensors')
+        root_weights = weight_places.load('root.safetensors', _load_safetensors)
         root_weights = {name: value if offload_refiner and name.startswith('token_refiner.refiner_blocks.') else value.to(self.device_backend.device)
                         for name, value in root_weights.items()}
         result = model.load_state_dict(root_weights, strict=False, assign=True)
         if result.unexpected_keys or any(not key.startswith('transformer_blocks.') for key in result.missing_keys):
             raise ValueError('Unexpected root weight keys')
         del root_weights
+        from .weight_delta import WeightDelta, on_card
+        weight_places.bind(model)
+        if weight_delta is not None:
+            WeightDelta(weight_delta['path']).bind(model)
+        on_card(model.norm_out)
+        for block in () if offload_refiner else model.token_refiner.refiner_blocks:
+            shared_reading.on_card(block)
+            on_card(block)
         if fast is not None:
             fast.install_root(model)
             fast.install_features(model, steps)
@@ -349,8 +374,10 @@ class Engine:
         self.schedule_hook = None
         embeddings = None
         if adaln_cache and fast is None:
-            self.cursor = ScheduleCursor(schedule_timesteps(steps, task=self.adaln_task, **self.shifts))
-        table_cache = (TableCache(self.model_folder, manifest['source_id'], steps, task=self.adaln_task, manifest=manifest,
+            self.cursor = ScheduleCursor(schedule_timesteps(steps, task=self.adaln_task, points=self.raw_grid, **self.shifts))
+        from .weight_delta import NO_TABLE, tables_manifest
+        table_cache = (TableCache(self.model_folder, manifest['source_id'], steps, task=self.adaln_task,
+                                 manifest=tables_manifest(manifest, weight_delta),
                                  timesteps=self.cursor.timesteps, channels=model.config.hidden_size, device='cpu',
                                  fetch=fetch_tables)
                        if adaln_cache and fast is None and (adaln_disk_cache or portable_adaln) else None)
@@ -364,85 +391,98 @@ class Engine:
         from .model_load_progress import PreparedBlocks
         block_progress = PreparedBlocks(len(block_order))
         block_progress.report()
-        if streamed_source is not None and streamed_source.direct_read:
+        if streamed_source is not None and streamed_source.reads_while_loading:
             # Pins and views are granted in the order blocks are prepared, and
             # the blocks RAM cannot keep are read from the drive every step.
             # Prepared in index order those were the last blocks of the model.
             from .streamed_weights import spread_layer_order
             block_order[resident_blocks:] = [resident_blocks + index for index in
                                              spread_layer_order(len(block_order) - resident_blocks)]
-        for prepared, index in enumerate(block_order, 1):
-            if should_stop is not None and should_stop():
-                raise engine_preload.LoadCancelled('The video model load was stopped for a request that needs the card')
-            block = model.transformer_blocks[index]
-            prefix = f'transformer_blocks.{index}.'
-            adaln_started = time.perf_counter()
-            table = table_cache.load(index, steps) if table_cache is not None else None
-            cache_hit = table is not None
-            if fast is not None:
-                block.adaln_proj = fast.modulation(index)
-            elif cache_hit:
-                block.adaln_proj = StepModulation(table, self.cursor)
-                table_cache_hits += 1
-                del table
-            else:
-                if not (self.model_folder / f'adaln/{index:02d}.safetensors').is_file():
-                    restore_projections(self.model_folder, manifest)
-                adaln = {name.removeprefix(prefix): value for name, value in
-                         _load_safetensors(self.model_folder / f'adaln/{index:02d}.safetensors').items()}
-            if adaln_cache and fast is None and not cache_hit:
-                if embeddings is None:
-                    _, embeddings = schedule_embeddings(model, steps, task=self.adaln_task,
-                                                        **self.shifts)
-                block.load_state_dict({name: value.to(self.device_backend.device) for name, value in adaln.items()}, strict=False, assign=True)
-                table = [block.adaln_proj(embedding) for embedding in embeddings]
-                if table_cache is not None:
-                    table_cache.save(index, CachedModulation(table, self.cursor))
-                block.adaln_proj = StepModulation(table, self.cursor)
-                del table, adaln
-            adaln_prepare_seconds += time.perf_counter() - adaln_started
-            bind_started = time.perf_counter()
-            weights = unread_weights(index)
-            unread = weights is not None
-            if not unread:
-                weights = _load_safetensors(self.model_folder / f'blocks/{index:02d}.safetensors')
-            weights = {name.removeprefix(prefix): value for name, value in weights.items()}
-            if not adaln_cache:
-                weights.update(adaln)
-            result = block.load_state_dict(weights, strict=False, assign=True)
-            if result.unexpected_keys or any(not key.startswith('adaln_proj.step_') for key in result.missing_keys):
-                raise ValueError(f'Incomplete block {index}: {result}')
-            del weights
-            if online_lora:
-                from .lora_online import attach_block
-                attach_block(block, index, self.cache, manifest, _load_safetensors)
-            if fast is not None:
-                # Outside the block's own tensors: the offloader and the prepared files never see them.
-                fast_replaced += fast.replace_matrices(index, block, index < resident_blocks)
-            if not adaln_cache:
-                # ``weights.update(adaln)`` leaves the source dictionary alive
-                # until the next iteration. Drop it before replacing this
-                # block's storage with a streamed placeholder.
-                del adaln
-            block_bind_seconds += time.perf_counter() - bind_started
-            if index < resident_blocks:
-                # Bind one immutable block, enqueue its copies, then prepare
-                # the next. Do not retain all 50 CPU mappings before starting
-                # the upload. Default-stream ordering protects sampling and
-                # the table copies without another GPU weight buffer.
-                from .offload import cpu_weights
-                self.resident_weight_bytes += sum(value.numel() * value.element_size() for _, value in cpu_weights(block))
-                upload_started = time.perf_counter()
-                block.to(self.device_backend.device, non_blocking=True)
-                upload_submit_seconds += time.perf_counter() - upload_started
-            elif streamed_source is not None:
-                # Keep only the bounded pinned subset or metadata. Immutable
-                # unpinned bytes are reopened by SafetensorLayers on demand,
-                # rather than accumulating until the first sampling step.
-                prepare_streamed(block, streamed_refiner_count + index - resident_blocks, unread)
-            block_progress.complete(adaln_cache=adaln_cache, adaln_reused_blocks=table_cache_hits,
-                resident_uploaded_blocks=min(prepared, resident_blocks),
-                phase='Load cached blocks and upload resident weights', seconds=time.perf_counter() - started)
+        from .block_upload import ahead
+        reads_ahead = ahead([weight_file(f'blocks/{index:02d}.safetensors') for index in range(resident_blocks)],
+                            [f'transformer_blocks.{index}.' for index in range(resident_blocks)], model.transformer_blocks)
+        with reads_ahead or contextlib.nullcontext():
+            for prepared, index in enumerate(block_order, 1):
+                if should_stop is not None and should_stop():
+                    raise engine_preload.LoadCancelled('The video model load was stopped for a request that needs the card')
+                block = model.transformer_blocks[index]
+                prefix = f'transformer_blocks.{index}.'
+                adaln_started = time.perf_counter()
+                table = table_cache.load(index, steps) if table_cache is not None else None
+                cache_hit = table is not None
+                if fast is not None:
+                    block.adaln_proj = fast.modulation(index)
+                elif cache_hit:
+                    block.adaln_proj = StepModulation(table, self.cursor)
+                    table_cache_hits += 1
+                    del table
+                else:
+                    if (weight_delta or {}).get('modulation'):
+                        raise LookupError(NO_TABLE)
+                    if not (self.model_folder / f'adaln/{index:02d}.safetensors').is_file():
+                        restore_projections(self.model_folder, manifest)
+                    adaln = {name.removeprefix(prefix): value for name, value in
+                             _load_safetensors(self.model_folder / f'adaln/{index:02d}.safetensors').items()}
+                if adaln_cache and fast is None and not cache_hit:
+                    if embeddings is None:
+                        _, embeddings = schedule_embeddings(model, steps, task=self.adaln_task,
+                                                            points=self.raw_grid, **self.shifts)
+                    block.load_state_dict({name: value.to(self.device_backend.device) for name, value in adaln.items()}, strict=False, assign=True)
+                    table = [block.adaln_proj(embedding) for embedding in embeddings]
+                    if table_cache is not None:
+                        table_cache.save(index, CachedModulation(table, self.cursor))
+                    block.adaln_proj = StepModulation(table, self.cursor)
+                    del table, adaln
+                adaln_prepare_seconds += time.perf_counter() - adaln_started
+                bind_started = time.perf_counter()
+                reading = reads_ahead is not None and index < resident_blocks
+                weights = reads_ahead.take(index) if reading else unread_weights(index)
+                unread = weights is not None and not reading
+                if weights is None:
+                    weights = weight_places.load(f'blocks/{index:02d}.safetensors', _load_safetensors)
+                weights = {name.removeprefix(prefix): value for name, value in weights.items()}
+                if not adaln_cache:
+                    weights.update(adaln)
+                result = block.load_state_dict(weights, strict=False, assign=True)
+                if result.unexpected_keys or any(not key.startswith('adaln_proj.step_') for key in result.missing_keys):
+                    raise ValueError(f'Incomplete block {index}: {result}')
+                del weights
+                if online_lora:
+                    from .lora_online import attach_block
+                    attach_block(block, index, self.cache, manifest, _load_safetensors)
+                if fast is not None:
+                    # Outside the block's own tensors: the offloader and the prepared files never see them.
+                    fast_replaced += fast.replace_matrices(index, block, index < resident_blocks)
+                    if (own := getattr(block, '_freevideo_own', None)) is not None:
+                        own.only(block)
+                if not adaln_cache:
+                    # ``weights.update(adaln)`` leaves the source dictionary alive
+                    # until the next iteration. Drop it before replacing this
+                    # block's storage with a streamed placeholder.
+                    del adaln
+                block_bind_seconds += time.perf_counter() - bind_started
+                if index < resident_blocks:
+                    # Bind one immutable block, enqueue its copies, then prepare
+                    # the next. Do not retain all 50 CPU mappings before starting
+                    # the upload. Default-stream ordering protects sampling and
+                    # the table copies without another GPU weight buffer.
+                    from .offload import cpu_weights
+                    self.resident_weight_bytes += sum(value.numel() * value.element_size() for _, value in cpu_weights(block))
+                    upload_started = time.perf_counter()
+                    block.to(self.device_backend.device, non_blocking=True)
+                    if reading:
+                        reads_ahead.uploaded(index)
+                    shared_reading.on_card(block)
+                    on_card(block)
+                    upload_submit_seconds += time.perf_counter() - upload_started
+                elif streamed_source is not None:
+                    # Keep only the bounded pinned subset or metadata. Immutable
+                    # unpinned bytes are reopened by SafetensorLayers on demand,
+                    # rather than accumulating until the first sampling step.
+                    prepare_streamed(block, streamed_refiner_count + index - resident_blocks, unread)
+                block_progress.complete(adaln_cache=adaln_cache, adaln_reused_blocks=table_cache_hits,
+                    resident_uploaded_blocks=min(prepared, resident_blocks),
+                    phase='Load cached blocks and upload resident weights', seconds=time.perf_counter() - started)
         if adaln_cache:
             del embeddings
         if self.cursor is not None:
@@ -498,13 +538,13 @@ class Engine:
             from .streamed_weights import SafetensorLayers
             prefixes = ([f'token_refiner.refiner_blocks.{index}.' for index in range(len(model.token_refiner.refiner_blocks))]
                         if offload_refiner and not cache_refined_text else [])
-            paths = [self.model_folder / 'root.safetensors'] if prefixes else []
+            paths = [weight_file('root.safetensors')] if prefixes else []
             prefixes += [f'transformer_blocks.{index}.' for index in range(resident_blocks, len(model.transformer_blocks))]
-            paths += [self.model_folder / f'blocks/{index:02d}.safetensors' for index in range(resident_blocks, len(model.transformer_blocks))]
+            paths += [weight_file(f'blocks/{index:02d}.safetensors') for index in range(resident_blocks, len(model.transformer_blocks))]
             if not adaln_cache:
-                paths += [self.model_folder / f'adaln/{index:02d}.safetensors' for index in range(resident_blocks, len(model.transformer_blocks))]
+                paths += [weight_file(f'adaln/{index:02d}.safetensors') for index in range(resident_blocks, len(model.transformer_blocks))]
             self.stream_weight_source = SafetensorLayers(paths + lora_paths, prefixes, host_views=True,
-                                                         host_view_reserve=self.host_view_reserve_bytes)
+                                                         host_view_reserve=self.host_view_reserve_bytes, beside_compute=True)
         self.host_preload_seconds = 0.
         self.pinned_model_bytes = prepared_pins['logical']
         self.pinned_host_allocated_bytes = 0
@@ -532,7 +572,8 @@ class Engine:
                                                            headroom_bytes=host_headroom,
                                                            nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
                                                            commit_reserve_bytes=self.gpu_commit_reserve(),
-                                                           progress=pin_report, limits=pin_limits)
+                                                           progress=pin_report, limits=pin_limits,
+                                                           source=self._pin_source(online_lora))
                 pin_seconds = time.perf_counter() - pin_start
             self.pinned_host_allocated_bytes = self.device_backend.host_memory_stats()['allocated_bytes.current']
             print(json.dumps({'event': 'host_weights_pinned', 'seconds': pin_seconds,
@@ -546,8 +587,9 @@ class Engine:
             preload_start = time.perf_counter()
             buffer = bytearray(8 * 1024 * 1024)
             from .work_progress import WorkProgress
-            read_files = [model_folder.file(self.cache, self.model_folder, group['file']) for group in manifest['groups']
-                          if not (group['group'].startswith('adaln/') and adaln_cache)]
+            read_files = [place for group in manifest['groups'] if not (group['group'].startswith('adaln/') and adaln_cache)
+                          for place in ([self.cache / group['file']] if group['file'].startswith(model_folder.OWN)
+                                        else weight_places.of(group['file']))]
             read_report = WorkProgress('load', 'weight_read', max(1, sum(path.stat().st_size for path in read_files)), 'bytes')
             bytes_read = 0
             for path in read_files:
@@ -619,6 +661,12 @@ class Engine:
             self.config['step_cache'] = step_cache
         if shifts is not None:
             self.config['shifts'] = list(shifts)
+        if weight_delta is not None:
+            self.config['weight_delta'] = dict(weight_delta)
+        if renoise:
+            self.config['renoise'] = renoise
+        if step_points is not None:
+            self.config['step_points'] = list(step_points)
         if sparse_asked is not None:
             self.config['sparse_attention'] = sparse_asked
         if fast_tier is not None:
@@ -640,8 +688,13 @@ class Engine:
         from .engine_rebind import rebind
         return rebind(self, cache, resident_blocks)
 
+    def set_weight_delta(self, settings):
+        """Take another acceleration LoRA, or none, without loading the model again (engine_rebind.change_weights)."""
+        from .engine_rebind import change_weights
+        return change_weights(self, settings)
+
     @torch.no_grad()
-    def set_sampling(self, steps, step_cache=None, shifts=None, task=None, adaln_task=None):
+    def set_sampling(self, steps, step_cache=None, shifts=None, task=None, adaln_task=None, renoise=None, step_points=None):
         """Sample the next video with another step count, step cache or time shifts, or for another task (with a first frame,
         with references); the model weights stay where they are.
 
@@ -651,13 +704,16 @@ class Engine:
         requested(step_cache)
         if self.closed or self.parked or self.config.get('fast_tier') is not None:
             raise RuntimeError('This engine keeps the sampling settings it was loaded with')
-        settings, asked = {}, base_model.shifts(self.model_kind, shifts)
+        from .step_grid import points
+        settings, asked, grid = {}, base_model.shifts(self.model_kind, shifts), points(step_points, steps)
         task = task or self.task
         table_task = modulation_task(task, adaln_task)
-        if (steps != self.config.get('steps') or asked != self.shifts or table_task != self.adaln_task) and self.cursor is not None:
+        if (steps != self.config.get('steps') or asked != self.shifts or grid != self.raw_grid or table_task != self.adaln_task) and self.cursor is not None:
             manifest = json.loads((self.cache / 'manifest.json').read_text(encoding='utf-8'))
-            cursor = ScheduleCursor(schedule_timesteps(steps, task=table_task, **asked))
-            table_cache = TableCache(self.model_folder, manifest['source_id'], steps, task=table_task, manifest=manifest,
+            cursor = ScheduleCursor(schedule_timesteps(steps, task=table_task, points=grid, **asked))
+            from .weight_delta import tables_manifest
+            table_cache = TableCache(self.model_folder, manifest['source_id'], steps, task=table_task,
+                                     manifest=tables_manifest(manifest, self.config.get('weight_delta')),
                                      timesteps=cursor.timesteps, channels=self.transformer.config.hidden_size,
                                      device='cpu', fetch=self.fetch_tables)
             blocks, tables = self.transformer.transformer_blocks, []
@@ -679,9 +735,10 @@ class Engine:
             settings = dict(table_settings(table_cache), adaln_table_cache_hits=len(blocks))
         if task != self.task:
             self.refined_text_memo = {}
-        self.steps, self.shifts, self.task, self.adaln_task = steps, asked, task, table_task
+        self.steps, self.shifts, self.raw_grid, self.task, self.adaln_task = steps, asked, grid, task, table_task
+        self.renoise = renoising_passes(renoise)
         self.config.update(settings, steps=steps, task=task)
-        for name in ('step_cache', 'shifts', 'adaln_task'):
+        for name in ('step_cache', 'shifts', 'adaln_task', 'renoise', 'step_points'):
             self.config.pop(name, None)
         if table_task != task:
             self.config['adaln_task'] = table_task
@@ -689,6 +746,10 @@ class Engine:
             self.config['shifts'] = list(shifts)
         if step_cache is not None:
             self.config['step_cache'] = step_cache
+        if renoise:
+            self.config['renoise'] = renoise
+        if step_points is not None:
+            self.config['step_points'] = list(step_points)
 
     def set_canvas(self, canvas):
         """Make the next video in another size or length, or with other references; the model weights stay where they are.
@@ -718,7 +779,7 @@ class Engine:
     def sample(self, *args, compute_options=None, **kwargs):
         from .pass_configuration import configuration
         from .refine_schedule import modulation
-        from .step_grid import using
+        from .step_grid import renoising, using
         if vars(self).get('fast') is not None:
             from .geometry import geometry
             canvas = geometry(kwargs.get('width', args[3] if len(args) > 3 else 1344),
@@ -726,7 +787,11 @@ class Engine:
                               frames=kwargs.get('frames', args[2] if len(args) > 2 else 243))
             # The token grid of the video rows the pixel head reads: latent frames, height and width / 32.
             self.fast.features.begin((canvas['latent_frames'], canvas['height'] // 32, canvas['width'] // 32))
-        with using(self.raw_grid), configuration(self, compute_options), modulation(self, kwargs.get('refine_schedule')) as prepared:
+        second = kwargs.get('refine_steps') is not None or kwargs.get('refine_schedule') is not None
+        seed = kwargs.get('seed', args[1] if len(args) > 1 else 0) if self.renoise and not (second and self.renoise == 'first') else None
+        # The second pass has a schedule of its own.
+        grid = None if second and vars(self).get('fast') is None else self.raw_grid
+        with using(grid), renoising(seed), configuration(self, compute_options), modulation(self, kwargs.get('refine_schedule')) as prepared:
             result = self._sample(*args, **kwargs)
             if prepared is not None:
                 result[2]['refinement_schedule_preparation'] = prepared
@@ -953,6 +1018,10 @@ class Engine:
                     owner.step_drive_reads, drive_reads[0] = total - drive_reads[0], total
                 cached = offloader.cached_bytes() if budget_refresh is not None else 0
                 peak = owner.device_backend.max_memory_reserved()
+                if budget_refresh is None and pass_cache.get('admitted_bytes'):
+                    # Blocks kept because there was room are not what the next video needs: it would let go of its
+                    # idle decoders for them. The two figures say which part of this pass's peak they were.
+                    pass_cache['peak_cache_bytes'] = max(pass_cache.get('peak_cache_bytes', 0), offloader.cached_bytes())
                 if budget_refresh is not None:
                     # Cache tensors are idle here; no forward hook or transfer
                     # owns them. Drop optional residency before lowering a cap.
@@ -1013,11 +1082,22 @@ class Engine:
                     commit = system_memory().get('commit_available_bytes')
                     allowance = pass_cache_allowance(pass_cache_budget_bytes, peak, free, gpu_reserve_bytes, commit)
                     pass_cache.update(measured_peak_reserved_bytes=peak, live_free_bytes=free,
-                                      commit_available_bytes=commit, admitted_bytes=allowance)
+                                      commit_available_bytes=commit, admitted_bytes=allowance,
+                                      workspace_peak_bytes=peak)
+                    # What this step left free counts, not the number of blocks planned for this size beforehand: that
+                    # estimate is for loading, and kept five where thirteen fit. A retry keeps none (no budget is given).
+                    # Windows does not say here what other programs take later, so nothing beyond the plan is kept there.
                     target = (max(0, pass_resident_blocks - owner.config['resident_blocks'])
-                              if pass_resident_blocks is not None else None)
-                    offloader.cache_between_steps(allowance, max_layers=target,
-                        allow_growth=len(self) + 1 < active_steps)
+                              if os.name == 'nt' and pass_resident_blocks is not None else None)
+                    offloader.cache_between_steps(allowance, max_layers=target, allow_growth=len(self) + 1 < active_steps)
+                elif offloader is not None and pass_cache.get('admitted_bytes') and len(self) < active_steps:
+                    # Another program took device memory meanwhile: give back as much of the kept blocks.
+                    short = gpu_reserve_bytes - owner.device_backend.memory_info()[0]
+                    if short > 0 and (cached := offloader.cached_bytes()):
+                        pass_cache['returned_bytes'] = pass_cache.get('returned_bytes', 0) + min(short, cached)
+                        offloader.cache_between_steps(max(0, cached - short), allow_growth=False)
+                        from .gpu_memory import empty_cache
+                        empty_cache()
                 if owner.config.get('residual_offload'):
                     residual_steps.append(dict(owner.transformer._freevideo_residual_stats))
                 if progressive:
@@ -1109,7 +1189,8 @@ class Engine:
             with progress.layers(self.transformer.transformer_blocks), watching(
                     self.transformer, resumed + active_steps, offset=resumed, refining=refining) as finite, \
                     self.device_backend.make_offloader(
-                    self.offload_layers, prefetch=self.prefetch, weight_source=self.stream_weight_source) as offloader, (
+                    self.offload_layers, prefetch=self.prefetch, weight_source=self.stream_weight_source,
+                    split=True) as offloader, (
                     mask_sampling(self.transformer, video_mask, seed, self.device_backend.device)
                     if video_mask is not None else sampling(
                     self.transformer, continuation, seed, self.device_backend.device,
@@ -1210,6 +1291,7 @@ class Engine:
                 if first_steps:
                     sampled['step_resume'] = dict(resumed_steps=resumed, saved=step_state.failed is None,
                                                   save_seconds=[round(value, 4) for value in step_state.save_seconds],
+                                                  **({'mixed_grouping': True} if step_state.mixed else {}),
                                                   **({'save_error': step_state.failed} if step_state.failed else {}))
                 # The final latents must be durable before exiting the weight
                 # offloader: its cleanup can fail after all NFE have completed.
@@ -1276,15 +1358,16 @@ class Engine:
         cache, note = None, None
         if self.input_cache_dir:
             from .input_cache import InputCache, digest
-            from .storage import fingerprint
             try:
                 implementation = Path(sys.modules[type(self.transformer).__module__].__file__)
-                identity = dict(manifest=digest(self.cache / 'manifest.json'), weights=fingerprint(self.model_folder / 'root.safetensors'),
+                identity = dict(manifest=digest(self.cache / 'manifest.json'), weights=model_folder.stamp(self.cache, self.model_folder, 'root.safetensors'),
                     engine=digest(Path(__file__)), upstream=digest(implementation), torch=str(torch.__version__),
                     # The layers pass through the loader: a result kept before a correction there is computed again.
                     loading=digest(Path(__file__).with_name('offload.py')),
                     arithmetic={k: self.config[k] for k in ('attention', 'linear_compute', 'fp8_gemm', 'inference_kernels', 'head_chunk', 'projection_chunk')},
                     **self.device_backend.arithmetic_identity())
+                if self.config.get('weight_delta'):     # the text refiner of the same files, but with other weights
+                    identity['weight_delta'] = self.config['weight_delta']['sha256']
                 cache = InputCache(identity, root=self.input_cache_dir, kind='refined-text')
                 found = cache.lookup(cache_key)
                 if found:
@@ -1304,7 +1387,7 @@ class Engine:
         if self.refiner_released and not self.stream_refiner_count:
             prefix = 'token_refiner.refiner_blocks.'
             values = {name.removeprefix(prefix): tensor for name, tensor in
-                      _load_safetensors(self.model_folder / 'root.safetensors').items() if name.startswith(prefix)}
+                      shared_reading.places(self).load('root.safetensors', _load_safetensors).items() if name.startswith(prefix)}
             if self.online_lora_root:
                 values.update({name.removeprefix(prefix): tensor for name, tensor in
                                _load_safetensors(self.cache / self.online_lora_root).items()})
@@ -1414,6 +1497,13 @@ class Engine:
         self.parked = None
         self.device_backend.synchronize()
         return moved
+
+    def _pin_source(self, online_lora):
+        """What pin_layer_weights reads the files with, or None where the layers hold more than their files do."""
+        source = self.stream_weight_source
+        if online_lora or getattr(source, 'beside_compute', False) is not True:
+            return None
+        return source, {id(layer): index for index, layer in enumerate(self.offload_layers)}
 
     def close(self):
         if self.closed:

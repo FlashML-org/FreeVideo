@@ -44,6 +44,7 @@ RATIO_IDS = ('video', 'original', 'free', *RATIOS)
 ANCHORS = ('center', 'top-left', 'top', 'top-right', 'left', 'right', 'bottom-left', 'bottom', 'bottom-right')
 MAX_PIXELS = 64 * 2**20
 MAX_OPERATIONS = 64
+MAX_NESTED = 64     # deleted layers kept within one another (copies of copies): at most as many as a document has layers
 TOOLS = ('paint', 'erase', 'clone', 'heal', 'blur', 'hide', 'reveal')
 OPS = ('stroke', 'fill', 'clear', 'gradient', 'fromSelection')
 
@@ -1021,6 +1022,55 @@ def _number(value, path, low=-math.inf, high=math.inf, positive=False):
     return value
 
 
+def _check_place(holder, path):
+    """Where a layer is, or was when an edit was made within a selection (web/image_editor_engine.js placeOf)."""
+    if not isinstance(holder, dict):
+        raise EditError(path, 'must be an object')
+    for key in ('cx', 'cy', 'rotation'):
+        _number(holder.get(key), '%s/%s' % (path, key))
+    for key in ('w', 'h'):
+        _number(holder.get(key), '%s/%s' % (path, key), positive=True)
+    for key in ('flipX', 'flipY'):
+        if not isinstance(holder.get(key, False), bool):
+            raise EditError('%s/%s' % (path, key), 'must be true or false')
+
+
+def _check_kept(entry, path):
+    """What an edit, a copy of another layer or a part of a selection keeps: where the layer was (place), and the layer
+    it was made from once that one was deleted (source)."""
+    if 'place' in entry:
+        _check_place(entry['place'], path + '/place')
+    if 'source' in entry:
+        source, path = entry['source'], path + '/source'
+        if path.count('/source') > MAX_NESTED:
+            raise EditError(path, 'copies of copies go too deep')
+        _check_place(source, path)
+        if not isinstance(source.get('id'), str) or source.get('kind') not in ('image', 'paint'):
+            raise EditError(path + '/kind', 'an image or paint layer is required')
+        _check_pixels(source, path)
+
+
+def _check_pixels(layer, path):
+    """What a layer's own pixels are made from: its size, the steps on it and the layer it copies."""
+    for key in ('nw', 'nh'):
+        _number(layer.get(key), '%s/%s' % (path, key), positive=True)
+    if layer['nw'] * layer['nh'] > MAX_PIXELS:
+        raise EditError(path, 'the layer is larger than %d pixels' % MAX_PIXELS)
+    if layer.get('src') is not None and not isinstance(layer['src'], str):
+        raise EditError(path + '/src', 'must be a file name')
+    if not isinstance(layer.get('ops') or [], list):
+        raise EditError(path + '/ops', 'must be a list')
+    for j, op in enumerate(layer.get('ops') or []):
+        _check_op(op, '%s/ops/%d' % (path, j))
+    copy = layer.get('copyOf')
+    if copy:
+        if not isinstance(copy, dict) or not isinstance(copy.get('layer'), str):
+            raise EditError(path + '/copyOf/layer', 'unknown layer')
+        if copy.get('selection') is not None:
+            _check_selection(copy['selection'], path + '/copyOf/selection')
+        _check_kept(copy, path + '/copyOf')
+
+
 def _check_selection(selection, path):
     if not isinstance(selection, dict) or not isinstance(selection.get('parts'), list):
         raise EditError(path, 'a selection needs parts')
@@ -1040,6 +1090,7 @@ def _check_selection(selection, path):
         if part['shape'] == 'wand':
             for key in ('u', 'v', 'tolerance'):
                 _number(part.get(key), '%s/%s' % (where, key))
+            _check_kept(part, where)
 
 
 def _check_op(op, path, mask=False):
@@ -1047,6 +1098,7 @@ def _check_op(op, path, mask=False):
         raise EditError(path, 'unsupported operation %r' % (op.get('type') if isinstance(op, dict) else op,))
     if op.get('selection') is not None:
         _check_selection(op['selection'], path + '/selection')
+    _check_kept(op, path)
     _number(op.get('opacity', 1) if op.get('opacity') is not None else 1, path + '/opacity', 0, 1)
     if op['type'] == 'stroke':
         if op.get('tool') not in TOOLS:
@@ -1099,12 +1151,8 @@ def _check(doc):
         path = '/layers/%d' % i
         if not isinstance(layer, dict) or layer.get('kind') not in ('image', 'paint', 'text', 'shape'):
             raise EditError(path + '/kind', 'unsupported layer kind')
-        for key in ('cx', 'cy', 'rotation'):
-            _number(layer.get(key), '%s/%s' % (path, key))
-        for key in ('w', 'h', 'nw', 'nh'):
-            _number(layer.get(key), '%s/%s' % (path, key), positive=True)
-        if layer['nw'] * layer['nh'] > MAX_PIXELS:
-            raise EditError(path, 'the layer is larger than %d pixels' % MAX_PIXELS)
+        _check_place(layer, path)
+        _check_pixels(layer, path)
         _number(layer.get('opacity', 1), path + '/opacity', 0, 1)
         if layer.get('blend', 'source-over') not in BLENDS:
             raise EditError(path + '/blend', 'unsupported blend %r' % (layer.get('blend'),))
@@ -1112,14 +1160,12 @@ def _check(doc):
             if key not in ADJUSTMENTS:
                 raise EditError('%s/adjust/%s' % (path, key), 'unknown adjustment')
             _number(value or 0, '%s/adjust/%s' % (path, key))
-        for j, op in enumerate(layer.get('ops') or []):
-            _check_op(op, '%s/ops/%d' % (path, j))
         if layer.get('mask') is not None:
             if not isinstance(layer['mask'], dict) or not isinstance(layer['mask'].get('ops'), list):
                 raise EditError(path + '/mask', 'a mask needs ops')
             for j, op in enumerate(layer['mask']['ops']):
                 _check_op(op, '%s/mask/ops/%d' % (path, j), mask=True)
-        if layer.get('copyOf') and layer['copyOf'].get('layer') not in ids:
+        if layer.get('copyOf') and layer['copyOf']['layer'] not in ids and not layer['copyOf'].get('source'):
             raise EditError(path + '/copyOf/layer', 'unknown layer')
         if layer['kind'] == 'text':
             t = layer.get('text')
@@ -1133,6 +1179,28 @@ def _check(doc):
                 raise EditError(path + '/shape/type', 'unsupported shape')
             if s.get('stroke'):
                 _number(s.get('width'), path + '/shape/width', positive=True)
+
+
+def kept_sources(doc):
+    """Every deleted layer a document is still drawn from, in the copies and selection parts made from it."""
+    def entry(value):
+        if value.get('source'):
+            yield value['source']
+            yield from layer(value['source'])
+        for part in (value.get('selection') or {}).get('parts', ()):
+            yield from entry(part)
+
+    def layer(value):
+        for item in (*(value.get('ops') or ()), *((value.get('mask') or {}).get('ops') or ()), value.get('copyOf') or {}):
+            yield from entry(item)
+
+    for value in doc['layers']:
+        yield from layer(value)
+
+
+def _placed(layer, edit):
+    """A layer where it was when an edit within a selection was made; where it is when the edit does not say."""
+    return dict(layer, **edit.get('place') or {})
 
 
 class _Renderer:
@@ -1153,28 +1221,33 @@ class _Renderer:
                 raise EditError(path, 'cannot read image %r' % (src,)) from None
         return self.images[src]
 
+    def made_from(self, ref):
+        """The layer a copy or a part of a selection was made from: its own copy of it once that layer was deleted."""
+        return ref.get('source') or self.layers.get(ref.get('layer'), (None, None))[1]
+
     def raster(self, layer, upto=None):
-        index = self.layers[layer['id']][0]
+        path = '/layers/%d' % self.layers[layer['id']][0] if layer['id'] in self.layers else '/layers'
         ops = layer.get('ops') or []
         upto = len(ops) if upto is None else max(0, min(len(ops), int(upto)))
-        key = (layer['id'], upto)
+        # A deleted layer has the id it had: its picture and its own list of steps tell it from another copy of it.
+        key = (layer['id'], layer.get('src'), id(layer.get('ops')), upto)
         if key in self.rasters:
             return self.rasters[key]
         h, w = _size(layer['nh']), _size(layer['nw'])
         out = np.zeros((h, w, 4), np.float32)
         if layer['kind'] == 'image' and layer.get('src'):
-            img = self.image(layer['src'], '/layers/%d/src' % index)
+            img = self.image(layer['src'], path + '/src')
             _draw(out, img, _s(w / img.shape[1], h / img.shape[0]))
         copy = layer.get('copyOf')
         if copy:
-            _, source = self.layers[copy['layer']]
+            source = self.made_from(copy)
             src = self.raster(source, copy.get('upto'))
             _draw(out, src, _s(w / src.shape[1], h / src.shape[0]))
             if copy.get('selection'):
-                _mask_with(out, self.selection(copy['selection'], source))
+                _mask_with(out, self.selection(copy['selection'], _placed(source, copy)))
         out = _q(out)
         for j, op in enumerate(ops[:upto]):
-            out = self.apply(layer, out, op, '/layers/%d/ops/%d' % (index, j))
+            out = self.apply(layer, out, op, '%s/ops/%d' % (path, j))
         self.rasters[key] = out
         return out
 
@@ -1187,7 +1260,7 @@ class _Renderer:
 
     def apply(self, layer, target, op, path, is_mask=False):
         h, w = target.shape[:2]
-        selection = self.selection(op['selection'], layer) if op.get('selection') else None
+        selection = self.selection(op['selection'], _placed(layer, op)) if op.get('selection') else None
         def within(img):
             return _mask_with(img, selection) if selection is not None else img
         opacity = op.get('opacity') if op.get('opacity') is not None else 1
@@ -1236,9 +1309,11 @@ class _Renderer:
                 out[...] = 0
             shape = part['shape']
             if shape == 'wand':
-                if part.get('layer') not in self.layers:
+                src = layer if part.get('layer') == layer['id'] else self.made_from(part)
+                if src is None:
                     continue
-                _, src = self.layers[part['layer']]
+                if src is not layer:
+                    src = _placed(src, part)
                 raster = self.raster(src, part.get('upto'))
                 m = wand(raster, part['u'], part['v'], part['tolerance'], part.get('contiguous', True))
                 _draw(out, m, to_local @ layer_matrix(src), op=op)

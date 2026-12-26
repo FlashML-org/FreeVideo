@@ -25,14 +25,14 @@ def first_pass_kept(output):
     return all((folder / name).is_file() for name in REMADE)
 
 
-def validate_flags(preview, refine_from, two_pass, base_steps=None):
+def validate_flags(preview, refine_from, two_pass, base_steps=None, made_for=None):
     if preview and refine_from:
         raise ValueError('Choose either a preview or an upscale of one, not both')
     if (preview or refine_from) and not two_pass:
         raise ValueError('Previews and their upscale use two-pass generation')
-    if preview and base_steps not in (None, 8):
-        # Two-pass runs only with 8 first-pass steps (two_pass.TWO_PASS_BASE_STEPS).
-        raise ValueError('A preview uses two-pass generation, which runs only with 8 first-pass steps')
+    from .two_pass import TWO_PASS_BASE_STEPS, first_pass_steps
+    if preview and (TWO_PASS_BASE_STEPS if base_steps is None else base_steps) != first_pass_steps(made_for):
+        raise ValueError('A preview uses two-pass generation, which runs only with %d first-pass steps' % first_pass_steps(made_for))
 
 
 def source(output, native=False):
@@ -93,6 +93,11 @@ def continuation_anchor(source_paths):
     return path if path is not None and path.is_file() else None
 
 
+def continuation_sound(source_paths):
+    """Whether a continued preview was made with a reference sound: its second pass hears what its first pass heard."""
+    return bool((_request(source_paths).get('continuation') or {}).get('sound'))
+
+
 def upscale_reads(cache, video, upscaler_checkpoint):
     """Files the upscale of this preview reads from disk, in the order it needs them.
 
@@ -109,8 +114,12 @@ def upscale_reads(cache, video, upscaler_checkpoint):
             cache = model_folder.find(cache, json.loads((Path(cache) / 'manifest.json').read_text(encoding='utf-8')))
         except (OSError, ValueError, KeyError, TypeError):
             pass    # only a read ahead: nothing is found then
-        blocks = sorted(Path(cache, 'blocks').glob('[0-9][0-9].safetensors'), key=lambda path: int(path.stem))
-        files += [path for path in blocks if int(path.stem) >= resident]
+        known = model_folder.shared(cache)
+        blocks = {path.name for path in Path(cache, 'blocks').glob('[0-9][0-9].safetensors')}
+        blocks |= {Path(name).name for name in (known or dict(files=()))['files'] if name.startswith('blocks/')}
+        for name in sorted(blocks, key=lambda name: int(Path(name).stem)):
+            if int(Path(name).stem) >= resident:
+                files += model_folder.sources(cache, 'blocks/' + name, known)
     if upscaler_checkpoint:
         files.append(Path(upscaler_checkpoint))
     files = [path for path in files if path.is_file()]

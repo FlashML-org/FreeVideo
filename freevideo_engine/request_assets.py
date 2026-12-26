@@ -32,9 +32,16 @@ def _sampling(root, machine, request):
         two_pass, base, refine = fast_tier.bridge_steps(request['fast_mode'])
         return plan(canvas, two_pass, task, base_steps=base, refine_steps=refine), []
     two_pass = bool(request.get('two_pass', True))
+    made_for, moved = None, {}
+    if request.get('model'):
+        # Another model has weights of its own, and tables that go with them.
+        from .chosen_model import choose, made_for as steps_of, shifts
+        machine, arguments = choose(machine, request['model'], request.get('model_lora', ''))
+        made_for, moved = steps_of(arguments), shifts(arguments)      # its time shifts have tables of their own
     sampled = plan(canvas, two_pass, task, base_steps=request.get('base_steps', 8),
-                   refine_steps=request.get('refine_steps', 3), scale=request.get('upscale_factor', 2))
-    rows = sampling_assets.pending(root, machine, sampled, task)
+                   refine_steps=request.get('refine_steps', 3), scale=request.get('upscale_factor', 2),
+                   made_for=made_for)
+    rows = sampling_assets.pending(root, machine, dict(sampled, **moved), task)
     items = []
     if rows:
         remote = rows[0]['table']['download']
@@ -79,7 +86,8 @@ def inspect(root, machine, request, *, lora_names=None):
 
     request: width, height, seconds, task, base_steps, refine_steps, two_pass,
     enhance (the prompt will be rewritten by the local model), loras (names),
-    references (kind/path rows; replace task) with media_base for relative paths.
+    references (kind/path rows; replace task) with media_base for relative paths,
+    model, model_lora (names of machine.json, where the request is made with another model).
     lora_names: the LoRA files that exist; None skips the LoRA check.
     Every item: id, kind, files, bytes, source (id of the source tried first,
     '' when not applicable) and action: 'auto' is fetched when Generate starts,

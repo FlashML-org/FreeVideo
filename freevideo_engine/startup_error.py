@@ -56,8 +56,20 @@ def save(detail, folder):
     return None
 
 
-def message(path):
-    """The short text for the person, in Chinese and English: what happened, where the details are, where to report."""
+def name_of(error):
+    """'ImportError', 'PermissionError 13', 'WinError 32', or '' without an error: never its text, which can hold a path.
+    (failure_details.error_name says the same, but the engine may be the part that failed.)"""
+    if error is None:
+        return ''
+    if type(getattr(error, 'winerror', None)) is int:
+        return 'WinError %d' % error.winerror
+    number = getattr(error, 'errno', None) if isinstance(error, OSError) else None
+    return type(error).__name__ + (' %d' % number if type(number) is int else '')
+
+
+def message(path, name=''):
+    """The short text for the person, in Chinese and English: what happened, where the details are, where to report, and
+    the error's name on a line of its own: a person whose FreeVideo does not open has nowhere else to look."""
     if path:
         where = '错误详情已保存到：\nThe details were saved to:\n' + str(path)
         report = '请在下面的地址提交问题，并附上这个文件：\nPlease report the problem here and attach the file:\n'
@@ -65,14 +77,15 @@ def message(path):
         # Nothing to attach: only where to report.
         where = '错误详情未能保存。\nThe details could not be saved.'
         report = '请在下面的地址提交问题：\nPlease report the problem here:\n'
-    return 'FreeVideo 未能启动。\nFreeVideo could not start.\n\n' + where + '\n\n' + report + ISSUES
+    return 'FreeVideo 未能启动。\nFreeVideo could not start.\n\n' + where + '\n\n' + report + ISSUES + ('\n\n' + name if name else '')
 
 
 def report(folder, detail=None):
     """Save the current exception's traceback and tell the person; returns the file it was saved to."""
+    name = name_of(sys.exc_info()[1])
     detail = detail if detail is not None else traceback.format_exc()
     path = save(detail, folder)
-    text = message(path)
+    text = message(path, name)
     if sys.stderr is not None:
         # A console shows the whole traceback; the short text comes last, where the person looks.
         sys.stderr.write(detail + '\n' + text + '\n')

@@ -91,7 +91,7 @@ def _ask_version(old, new, write):
         return None, False
 
 
-# The first-install window's light set (r13 B light); the launcher's other pages stay dark.
+# The launcher's colours on a light system (r13 B light), every page's.
 LITE_LOOK = dict(
     lite=True, bg='#ffffff', canvas='#f2f2f1', side='#fbfbfa', surface='#fdfdfc', raised='#ecebe8', hover='#e6e5e1',
     border='#dddcd7', sheen='#cfcec8', text='#1d1d1f', muted='#6e6e73', disabled='#a3a3a8',
@@ -192,6 +192,7 @@ BUSY = 'busy'           # truthy, as a window that is there
 BESIDE = '-beside'      # what a launcher adds to its name when the one that has the name never answers
 BESIDE_OPENS = 60       # seconds the launcher that opens beside it may take to its window, before another start goes ahead
 _beside_place = []      # the lock of the launcher that opened beside, held as long as it runs
+_opening_place = []     # the lock of the start that opens, from finding no launcher until it answers later starts
 
 
 def _give_foreground():
@@ -230,9 +231,14 @@ def _ask_to_show(name):
 def _take_beside(keep):
     """Whether no other start has the place beside the stuck launcher; with `keep` it is this one's from now on. It is taken
     before the window is made, which takes seconds, so of two starts that waited only one opens."""
+    return _take_place('beside.lock', _beside_place, keep)
+
+
+def _take_place(file, held, keep=True):
+    """The system gives the place back when the program that has it ends, however it ends."""
     from .desktop_runtime import launcher_root
     from .locking import runtime_lock
-    path = io_path(launcher_root()) / 'beside.lock'
+    path = io_path(launcher_root()) / file
     if not keep and not path.is_file():
         return True
     lock = runtime_lock(path, inherit=False)
@@ -245,10 +251,16 @@ def _take_beside(keep):
         log_error('The launcher folder takes no lock (%s); opening without one.' % error)
         return True
     if keep:
-        _beside_place.append(lock)
+        held.append(lock)
     else:
         lock.__exit__(None, None, None)
     return True
+
+
+def _opened():
+    """Later starts find this launcher by its name from now on, or another one has the window: the next may open again."""
+    while _opening_place:
+        _opening_place.pop().__exit__(None, None, None)
 
 
 def own_name(name, replacing=False):
@@ -275,6 +287,16 @@ def own_name(name, replacing=False):
         free = (not stuck or waited >= SILENT_LAUNCHER) and (_take_beside(keep=stuck) or late)
         if _ask_to_show(name + BESIDE) == b'ok':
             return None
+        if free and not stuck:
+            # Two quick clicks both find no launcher, and it takes seconds until one answers. The place first here too, then
+            # the question: one that had it has its window by now, or is gone; the start that has it is alone with the name.
+            free = _take_place('opening.lock', _opening_place) or late
+            reply = _ask_to_show(name)
+            if reply in (b'ok', b'busy'):
+                _opened()
+                if reply == b'ok':
+                    return None
+                stuck, started, free = True, time.monotonic(), False    # it has only just opened and answers in a moment
         if free:
             break
         time.sleep(.5)
@@ -476,7 +498,7 @@ def create_ui(session, *, show=True, instance=None):
                 if fonts != self.font_value:
                     self.font_value = fonts
                     self.fontsChanged.emit()
-                # Only the first-install window follows a light system; it turns dark as the installation begins.
+                # Every page follows the system's light or dark look.
                 lite = bool(system_light)
                 if lite != self.lite:
                     self.lite = lite
@@ -1046,7 +1068,7 @@ def create_ui(session, *, show=True, instance=None):
     engine.rootContext().setContextProperty('theme', theme(bridge.lite))
     engine.rootContext().setContextProperty('multimedia', multimedia_available())
     from .launcher_accel import create as acceleration
-    bridge.acceleration = acceleration(bridge, session.engine_root, making=session.generating)       # does nothing until a page opens it
+    bridge.acceleration = acceleration(bridge, session.engine_root, making=session.generating, queued=session.videos_wait)       # does nothing until a page opens it
     engine.rootContext().setContextProperty('accel', bridge.acceleration)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/Main.qml')))
     if not engine.rootObjects():
@@ -1055,6 +1077,7 @@ def create_ui(session, *, show=True, instance=None):
     window = engine.rootObjects()[0]
     window.setIcon(icon)
     bridge.instance = serve_instance(app, session, bridge, instance) if instance else None
+    _opened()
     # Clicking the Dock icon (or any activation) of a launcher running in the background brings the window back.
     if sys.platform == 'darwin':
         app.installEventFilter(QuitFilter(engine))

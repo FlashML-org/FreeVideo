@@ -5,11 +5,11 @@ Every block modulates its rows through ``adaln_proj`` from a small time table (o
 curve), with one set of six vectors per modality tag (0 image, 1 text, 2 audio, unused here). The six PDD output heads
 are stored as one full head followed by offsets from it.
 """
-import math
-
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from .reference_fit import canvas_size  # noqa: F401  (callers use it from here)
 
 HIDDEN, HEADS, HEAD_DIM, FFN, LAYERS, REFINER_LAYERS = 5376, 56, 128, 14336, 50, 2
 TEXT_DIM, PATCH_DIM, TIME_DIM, ROT_DIM, EPS = 5120, 96, 8, 96, 1e-5
@@ -256,12 +256,6 @@ def frame_grid(height, width, patch=2):
     sqrt_area = np.sqrt(height * width)
     grids = torch.meshgrid(spatial_axis(height, patch, sqrt_area), spatial_axis(width, patch, sqrt_area), indexing='ij')
     return torch.stack([g.reshape(-1) for g in grids], dim=-1)
-
-
-def canvas_size(height, width, min_area=2048 * 2048, multiple=32):
-    scale = max(1.0, math.sqrt(min_area / (width * height)))
-    return (max(multiple, round(height * scale / multiple) * multiple),
-            max(multiple, round(width * scale / multiple) * multiple))
 
 
 def positions_for(text_tokens, references, latent_h, latent_w):

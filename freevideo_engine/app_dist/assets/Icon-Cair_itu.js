@@ -1,0 +1,1 @@
+import{zf as e}from"./opening-deFFu3L5.js";var t=e();function n(){return(0,t.jsx)(`svg`,{width:`16`,height:`16`,viewBox:`0 0 16 16`,"aria-hidden":`true`,focusable:`false`,children:(0,t.jsx)(`path`,{d:`M4 4l8 8M12 4l-8 8`,stroke:`currentColor`,strokeWidth:`1.5`,strokeLinecap:`round`,fill:`none`})})}export{n as t};

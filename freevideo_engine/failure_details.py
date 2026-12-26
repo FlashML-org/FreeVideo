@@ -35,12 +35,12 @@ OWN_BUSY_DETAIL = ('FreeVideo is {task}. Try again when it finishes.', 'FreeVide
 
 
 # These show beside keys of different names (the page's Retry; the launcher's Resume, Repair or Retry installation), so no
-# sentence that both places show names a key.
+# sentence that both places show names a key. Each says what to do by itself: the page adds nothing after it.
 IMAGE_PACK_FAILURES = {
-    'disk_space': ('Not enough disk space to install the image model.', '磁盘空间不足，无法安装图像模型。'),
-    'offline': ('The network is unavailable; the image model could not be downloaded.', '网络不通，无法下载图像模型。'),
-    'source_failed': ('The image model could not be downloaded completely. The part already downloaded is kept. Please try again.',
-                      '图像模型未能下载完成。已下载的部分会保留，请重试。'),
+    'disk_space': ('Not enough disk space to install the image model. Free up some space, then try again.', '磁盘空间不足，无法安装图像模型。请空出空间后重试。'),
+    'offline': ('The network is unavailable; the image model could not be downloaded. Check the network connection, then try again.', '网络不通，无法下载图像模型。请检查网络连接后重试。'),
+    'source_failed': ('The image model could not be downloaded completely. The part already downloaded is kept. Check the network connection, then try again.',
+                      '图像模型未能下载完成，已下载的部分会保留。请检查网络连接后重试。'),
     'disk_failed': ('The disk that holds the models reported an error, so the download stopped. Check that the disk is connected, or keep the models on another disk, then try again.',
                     '存放模型的磁盘读写出错，下载已停下。请检查磁盘是否接好，或换一个磁盘存放模型，然后重试。'),
     'disk_away': ('The disk or network location that holds the models cannot be reached, so the download stopped. Connect it, then try again. The part already downloaded is kept.',
@@ -801,8 +801,8 @@ PLACE_RULES = (
       '安装位置中有一个文件夹名含有 Windows 不允许的字符、是 Windows 为设备保留的名称，或以空格或句点结尾。'
       '请修改该名称，或另选一个文件夹。')),
     (r'The path of the installation folder has a character such as', 'folder-name-invalid',
-     ('Setup cannot use this installation folder', '这个安装位置用不了'),
-     ('Its path has a character such as \u2160 or \u2460. Choose another folder.', '路径里有 \u2160、\u2460 这类字符。请另选一个文件夹。')),
+     ('Cannot install in this folder', '无法安装到这个文件夹'),
+     ('The path has a character such as \u2160 or \u2460. Choose another folder.', '路径里有 \u2160、\u2460 这类字符，请另选一个文件夹。')),
     (r'Missing or incomplete bundled file: ', 'missing-file',
      ('The installation files are incomplete', '安装文件不完整'),
      ('Extract the whole package again, and check that security software has not removed any files.',
@@ -827,17 +827,17 @@ def _joined(head, tail):
 # why it has none (Session.repair_unavailable): a task still running ('busy'), an
 # offline package ('bundled') or imported offline environment ('offline') it never
 # repairs, or no installed engine yet ('none').
-WITHOUT_REPAIR_NONE = ('Return to Installation and check the same folder to restore missing dependencies.',
-                       '返回安装设置，检查当前安装目录，补齐运行依赖。')
+WITHOUT_REPAIR_NONE = ('Go back to the Installation page and check the same folder to restore missing dependencies.',
+                       '返回“安装”页，检查当前安装目录，补齐运行依赖。')
 _KEPT = ('; the models and videos in the current folder are not deleted.', '；原文件夹里的模型和作品不会被删除。')
 _EXTRACT = ('Extract the downloaded package again into a new folder and start FreeVideo from there' + _KEPT[0],
             '请把下载的整合包重新解压到一个新文件夹，再从新文件夹启动 FreeVideo' + _KEPT[1])
 _IMPORT = ('On the Installation page in the sidebar, change Install location to a new folder, '
            'then click Replace package… under Import environment package and choose the downloaded environment package; '
-           'if you are online, you can instead choose Automatic as the install method there. '
+           'if you are online, you can click Use automatic download there instead. '
            'The models and videos in the current folder are not deleted.',
            '请在左侧“安装”页把“安装位置”改为一个新文件夹，然后在“导入运行环境包”中点击“更换环境包…”'
-           '并选择下载的运行环境包；能联网时，也可以在那里把安装方式改为“自动安装”。原文件夹里的模型和作品不会被删除。')
+           '并选择下载的运行环境包；能联网时，也可以点那里的“改用自动下载”。原文件夹里的模型和作品不会被删除。')
 RESTORE_UNCONFIRMED = ('The previous version could not be confirmed as restored, so FreeVideo may not start.',
                        '未能确认原来的版本已经恢复，FreeVideo 可能无法启动。')
 _BUNDLED_TAIL = ('The portable package cannot be repaired in one step. ' + _EXTRACT[0], '整合包版不能一键修复。' + _EXTRACT[1])
@@ -1162,6 +1162,12 @@ DRIVER_NOT_WORKING = (
      '请重新安装 580 或以上版本的 NVIDIA 显卡驱动，重启电脑后点击“重试启动”。'))
 
 
+def step_title(en, zh):
+    """The step's name (English, Chinese) in a title made from STEP_UNFINISHED; None for any other text."""
+    found = [re.fullmatch(re.escape(text).replace('%s', '(.+)'), title) for text, title in zip(STEP_UNFINISHED, (en, zh))]
+    return (found[0][1], found[1][1]) if all(found) else None
+
+
 def card_text(card, zh, launch=False):
     """(title, action) of one of the tables above in one language; launch: FreeVideo is starting."""
     action = card[2] if launch and len(card) > 2 else card[1]
@@ -1183,10 +1189,12 @@ SOURCE_REASONS = {
     'disk-full': ('Not enough disk space', '磁盘空间不足'),
     'write': ('Could not write the file', '无法写入文件'),
     'access-denied': ('Access denied, possibly by security software', '访问被拒绝，可能被安全软件拦截'),
+    'file-in-use': ('A file is in use by another program', '文件被其他程序占用'),
     'no-progress': ('No data received for a long time', '长时间没有收到数据'),
     'slow': ('Download too slow', '下载速度过低'),
     'integrity': ('File checksum did not match', '文件校验不符'),
     'size': ('File size did not match', '文件大小不符'),
+    'web-page': ('The source returned a web page instead of the file', '下载源返回的是网页，不是文件'),
     'no-resume': ('Resume not supported', '不支持续传'),
     'faster-source': ('Dropped for a faster source', '速度较慢，已换用其他源'),
     'redirect': ('Redirect refused', '重定向被拒绝'),
@@ -1296,7 +1304,17 @@ DETECTED = ('Detected: {model}', '检测到：{model}')
 DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
 INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
 IN_USE_BY = ('In use by: {name}. Close and try again.', '占用文件的程序：{name}。关闭后再重试。')
-VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, IN_USE_BY, *IMAGE_PACK_UNEXPECTED.values())
+# The lines of a GPU check that failed: the check's own text, and the pair a person reads for it.
+GPU_CHECK_STEP = ('Failed step: GPU check (exit code {code})', '失败步骤：GPU 检查（退出码 {code}）')
+GPU_CHECK_FOLDER = ('A required folder is missing ({name}): {path}', '缺少必需的文件夹（{name}）：{path}')
+GPU_CHECK_LINES = (
+    (r'Failed step: kernels \(exit code (?P<code>[^)]*)\)', GPU_CHECK_STEP),
+    (r'Required linear kernel did not pass\.', ('A required GPU check did not pass.', '显卡必需的运算检查没有通过。')),
+    (r'No attention backend passed\.', ('The GPU acceleration check did not pass.', '显卡加速检查没有通过。')),
+    (r'Required path missing \((?P<name>[^)]*)\): (?P<path>.+)', GPU_CHECK_FOLDER))
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, IN_USE_BY, GPU_CHECK_STEP, GPU_CHECK_FOLDER, *IMAGE_PACK_UNEXPECTED.values())
+# The title of a card that names the step; the name is itself a pair, so the two are looked up one by one (step_title).
+STEP_UNFINISHED = ('The step "%s" did not finish', '“%s”这一步未完成')
 # A card found only in the PCI list has no model name: the line names it in words of the interface language.
 DETECTED_NVIDIA = ('Detected: NVIDIA graphics card', '检测到：NVIDIA 显卡')
 
@@ -1353,11 +1371,14 @@ def launcher_failure(value, *, zh=False, **options):
     text, lines = _sources_block(str(value)) if value else ('', [])
     if not lines:
         return _launcher_failure(value, zh=zh, certificate=certificate_refused(text, lines), **options)
-    # The source lines never change which guidance applies, except a full disk:
-    # no other source can help, so the card keeps the disk space guidance.
-    if any((found := _SOURCE_LINE.match(line)) and found['cls'] == 'disk-full' for line in lines):
+    # The source lines never change which guidance applies, except where no other source can help: a full disk, and a
+    # file of this computer that every source stopped at (refused, or in use), which is no matter of the network.
+    classes = {found['cls'] for found in map(_SOURCE_LINE.match, lines) if found}
+    if 'disk-full' in classes:
         text += '\nNot enough disk space'
     failure = _launcher_failure(text, zh=zh, certificate=certificate_refused(text, lines), **options)
+    if failure.get('kind') == 'download' and classes and classes <= {'access-denied', 'file-in-use'}:
+        failure = _launcher_failure('being used by another process' if 'file-in-use' in classes else 'Access is denied', zh=zh, **options)
     sources = source_lines(lines, zh) if failure.get('kind') != SETUP_TOOL_DOWNLOAD else []
     if sources:
         failure['sources'] = '\n'.join(sources)
@@ -1415,6 +1436,15 @@ SETUP_STOPPED = {
                               'select Check & resume to continue.',
                               '安装因 Windows 注销或重启而停止。已完成的文件会保留，点“检查并继续”可继续安装。'),
 }
+# The first install's process went away without a word (engine_install 'stopped'): this is the first line of that failure.
+# Nobody stopped it and none of its steps failed, so its card names no step and asks for the report.
+CUT_OFF = 'The installation ended without a result'
+SETUP_CUT_OFF_TITLE = ('The installation was interrupted', '安装已中断')
+SETUP_CUT_OFF = ('Completed files are kept. Click "Continue install" to go on. If it is interrupted again, click "Report a problem".',
+                 '已完成的文件会保留，点“继续安装”可接着安装。如果再次中断，请点“提交问题”。')
+# The label of a step whose process said how it ended and not which step that was.
+UNKNOWN_STEP = 'unknown'
+UNKNOWN_STEP_FAILED = ('This step did not finish. Try again; if it keeps failing, report the problem.', '这一步未完成。请重试；仍然失败请提交问题。')
 _SETUP_INTERRUPTED = re.compile(r'^(?:KeyboardInterrupt: )?Setup interrupted by signal \d+(?:; Windows console event (\d+)\b.*)?$')
 
 
@@ -1467,6 +1497,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     stopped = '' if launch else setup_stopped(text)
     if stopped:
         return dict(title=SETUP_STOPPED_TITLE[zh], detail=SETUP_STOPPED[stopped][zh], action='', kind=stopped)
+    if not launch and cause.startswith(CUT_OFF):
+        # Before every cause below: what the log says before its end is no reason for it.
+        return dict(title=SETUP_CUT_OFF_TITLE[zh], detail=SETUP_CUT_OFF[zh], action='', kind='setup-interrupted')
     crowded = re.search(MODEL_FOLDER_CROWDED, text, re.M)
     if crowded:
         folder = crowded_folder or crowded.group(1).strip()
@@ -1594,14 +1627,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # (A GPU check that failed because what it needed could not be downloaded is a network failure: guidance below.)
         detail = summary[summary.index('Failed step: kernels ('):]
         detail = detail.partition('\nRetained step log:')[0]
-        if zh:
-            detail = detail.replace('Failed step: kernels (exit code ', '失败步骤：GPU 检查（退出码 ').replace(')\n', '）\n', 1)
-        detail = detail.replace('Required linear kernel did not pass.',
-                                '显卡必需的运算检查没有通过。' if zh else 'A required GPU check did not pass.')
-        detail = detail.replace('No attention backend passed.',
-                                '显卡加速检查没有通过。' if zh else 'The GPU acceleration check did not pass.')
-        detail = detail.replace('Required path missing',
-                                '缺少必需的文件夹' if zh else 'A required folder is missing')
+        for pattern, words in GPU_CHECK_LINES:
+            detail = re.sub(pattern, lambda found: fill(words[zh], found.groupdict()), detail)
         action = ('Open the details for the complete results. Send us the report and we\'ll tune FreeVideo for your device.',
                   '展开详情查看完整检查结果。把报告发给我们，我们会针对你的设备专门优化。')[zh]
         return dict(title='GPU 检查未通过' if zh else 'GPU validation failed', detail=detail + '\n' + action,
@@ -1694,8 +1721,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         (r'installation from offline packages; automatic installation does not change it|'
          r'Existing dependency is not a Git checkout of the pinned source', 'offline-installation',
          ('This folder holds an offline installation', '这个位置是离线包安装'),
-         ('Open it from the launcher. For an automatic installation, go back to Setup and choose another folder.',
-          '请在启动页直接打开这份安装。如需自动安装，请回到安装设置，换一个安装位置。')),
+         ('Open it from the launcher. For an automatic installation, go back to the Installation page and choose another folder.',
+          '请在启动页直接打开这份安装。如需自动安装，请回到“安装”页，换一个安装位置。')),
         # offline_packages.inspect_archive and check_runtime_platform.
         (r'The file is not a FreeVideo offline package', 'not-offline-package',
          ('This is not a FreeVideo offline package', '这不是 FreeVideo 离线包'),
@@ -1751,7 +1778,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           '请重启电脑后点击“重试安装”。重启后仍然失败时，请重新安装 NVIDIA 显卡驱动。')),
         (r'CUDA_CAPABILITY_UNKNOWN', 'gpu-detection',
          ('GPU information could not be read', '未能读取显卡信息'),
-         ('Retry hardware detection. Send us the report and we\'ll tune FreeVideo for your device.',
+         ('Click Check again. Send us the report and we\'ll tune FreeVideo for your device.',
           '请点“重新检查”。把报告发给我们，我们会针对你的设备专门优化。')),
         # Windows PowerShell 5.1 itself failed to initialize (.NET), before any FreeVideo script ran.
         (r'The shell cannot be started\. A failure occurred during initialization', 'powershell-start',
@@ -1772,7 +1799,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           '请检查安装目录的权限，并查看 Windows 安全中心的保护历史记录，然后重试。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'CURL_[A-Z_]+|Windows curl\.exe was not found', 'download-tool',
          ('The download tool is unavailable', '下载工具不可用'),
-         ('Retry installation to repair the tool automatically. Send us the report and we\'ll tune FreeVideo for your device.',
+         ('Click Retry installation; the launcher repairs the download tool automatically. Send us the report and we\'ll tune FreeVideo for your device.',
           '请点“重试安装”，启动器会自动修复下载工具。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'FreeVideo is still running a job', 'busy',
          ('A video is still generating', '还有视频正在生成'),
@@ -1808,8 +1835,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('Switching the download source or connection mode gives the same result. Send us the report and we\'ll tune FreeVideo for your device.',
           '更换下载源或连接方式后结果相同。把报告发给我们，我们会针对你的设备专门优化。')),
         # uv_bootstrap.DOWNLOAD_FAILED: every PyPI mirror and GitHub failed, round after round for minutes. One sentence and
-        # Retry installation; the sources tried stay in the details and the report.
-        (r'^FreeVideo could not download its installation tool from any source', SETUP_TOOL_DOWNLOAD,
+        # Retry installation; the sources tried stay in the details and the report. Setup's own report puts the error's name
+        # before the sentence, and the first installation's card the failed step's line above it.
+        (r'(?m:^)(?:Setup failed: )?(?:[\w.]+: )?FreeVideo could not download its installation tool from any source', SETUP_TOOL_DOWNLOAD,
          ('Download interrupted', '下载已中断'),
          ('FreeVideo could not download a tool it needs for installation from any source. Check the network connection and '
           'click "Retry installation"; files already downloaded are kept.',
@@ -1855,7 +1883,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # this computer. Reinstalling changes nothing, and it has no exception for one program.
         (APPLICATION_CONTROL, 'app-control',
          ('Windows blocked some runtime files', 'Windows 拦截了运行组件'), APPLICATION_CONTROL_ACTION),
-        (r'PermissionError|Access is denied|Permission denied|WinError 5\b|os error 5\b', 'permission',
+        (r'PermissionError|Access is denied|Permission denied|WinError 5\b|(?<!Input/output error \()os error 5\b', 'permission',
          ('Access denied', '访问被拒绝'), PERMISSION_ACTION),
         # A worker's own check of the cuDNN files it loaded (runtime_libraries).
         (r"FreeVideo's PyTorch library files do not match", 'runtime-libraries',
@@ -1865,7 +1893,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # Before the packages: a library that found no memory to load also says "DLL load failed".
         (r'CUDA (?:error: )?out of memory|torch\.OutOfMemoryError|Insufficient currently available memory|crossed its RAM budget|paging file is too small|页面文件太小|WinError 1455|os error 1455|'
          r"DefaultCPUAllocator: (?:not enough|can't allocate) memory", 'memory',
-         ('Memory is unavailable for this step', '这一步可用内存不足'),
+         ('Not enough memory for this step', '这一步可用内存不足'),
          ('Retry.', '请重试。')),
         # runtime_libraries.summary names packages whose files are gone (a numpy extension that cannot load).
         (r'ModuleNotFoundError|No module named|DLL load failed|Files of these Python packages are missing or have changed|'
@@ -1974,16 +2002,16 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
             if kind in ('download', 'model-source'):
                 # A setup that stopped on its network names the step first; the cause and the next step follow.
                 failed = re.search(r'^Failed step: ([\w.-]+) \(exit code (-?\w+)\)', text, re.M)
-                name = _step_name(failed.group(1), zh) if failed else ''
+                name = _step_name(failed.group(1), zh) if failed and failed.group(1) != UNKNOWN_STEP else ''
                 if not failed and re.search(r'Model download paused|download source failed for \S+\.(?:safetensors|pt|pth|bin|gguf|npz|npy)\b', text):
                     # The video model's own step has no step line; it names itself the same way.
                     name = ('Downloading video model', '下载视频模型')[zh]
                 if name:
                     if not failed:
                         # No step line to carry the next step: it stays the card's own action.
-                        return dict(title=('The step "%s" did not finish', '“%s”这一步未完成')[zh] % name,
+                        return dict(title=STEP_UNFINISHED[zh] % name,
                                     detail=title[zh], action=action[zh], kind=kind, step=True)
-                    return dict(title=('The step "%s" did not finish', '“%s”这一步未完成')[zh] % name,
+                    return dict(title=STEP_UNFINISHED[zh] % name,
                                 detail=title[zh] + '\n' + action[zh], action='', kind=kind)
             return dict(title=title[zh], detail=detail, action=action[zh], kind=kind)
     # Validation messages are already actionable. Show the cause, not a stack
@@ -2012,9 +2040,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
     step = re.search(r'^Failed step: ([\w.-]+) \(exit code (-?\w+)\)', text, re.M)
     if step:
         # The internal step id never reaches the card; the exit code stays in the technical details.
-        name = _step_name(step.group(1), zh)
+        name = _step_name(step.group(1), zh) if step.group(1) != UNKNOWN_STEP else ''
         if name:
-            title = ('The step "%s" did not finish', '“%s”这一步未完成')[zh] % name
+            title = STEP_UNFINISHED[zh] % name
         # The step's own line is internal. The last other error line is raw text, so it shows only
         # when it has a known sentence in this language; otherwise it stays in the technical details.
         other = [line for line in causes if not line.startswith(('Failed step:', 'Setup failed:'))]
@@ -2034,6 +2062,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # A traceback of the launcher's own error keeps its words, with the next step, as before.
         return dict(title=title, detail=(lan_error(detail, zh) + '\n' if detail else '') + UNKNOWN_NEXT_STEP[zh],
                     action='', kind='unknown')
+    if step and step.group(1) == UNKNOWN_STEP and not detail:
+        return dict(title=title, detail=UNKNOWN_STEP_FAILED[zh], action='', kind='unknown')
     if step:
         # The launcher's failure card shows the action only when there is no detail, so the next
         # step goes under the detail rather than being hidden by it.
@@ -2104,7 +2134,7 @@ PYTHON_FILE_BLOCKED_NEXT = {
                '并把 FreeVideo 的安装位置加入排除项，然后点击“重试安装”。'),
     'in-use': ('Close the programs that may be using files in the FreeVideo install location, or restart the computer, then choose '
                '"Retry installation".',
-               '请关闭可能正在使用 安装位置中文件的程序，或重新启动电脑，然后点击“重试安装”。'),
+               '请关闭可能正在使用 FreeVideo 安装位置中文件的程序，或重新启动电脑，然后点击“重试安装”。'),
     'policy': ('Ask the administrator of this computer to allow the FreeVideo install location, or install FreeVideo in another folder, '
                'then choose "Retry installation".',
                '请联系这台电脑的管理员允许 FreeVideo 的安装位置，或把 FreeVideo 安装到其他文件夹，然后点击“重试安装”。'),
@@ -2419,7 +2449,8 @@ def _mac_run(report, run, redactor):
         stage = stages.get(key)
         passed = isinstance(stage, dict) and stage.get('success') is True
         error = (redactor.text(str(row.get('error_message') or '')).strip().splitlines() or [''])[0][:160].replace('"', "'")
-        parts.append('%s retried once after "%s"; the retry %s' % (_plain(key, 20), error, 'passed' if passed else 'failed too'))
+        times = 'twice' if sum(isinstance(r, dict) and r.get('phase') == row.get('phase') for r in retries) > 1 else 'once'
+        parts.append('%s retried %s after "%s"; the retry %s' % (_plain(key, 20), times, error, 'passed' if passed else 'failed too'))
     return 'Run: ' + '; '.join(parts)
 
 

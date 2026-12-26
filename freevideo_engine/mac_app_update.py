@@ -99,6 +99,21 @@ def current_app(executable=None):
     return None
 
 
+def moved(executable=None):
+    """Whether the app this process runs from was moved since it started: its program is no longer where it was started.
+    Nothing can be put in its place then, until it is opened again from where it is now."""
+    program = Path(executable or sys.executable)
+    if sys.platform != 'darwin' or not any(parent.suffix == '.app' for parent in program.parents):
+        return False
+    try:
+        os.stat(program)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def replaceable(app=None):
     """Whether this app sits where the launcher may swap it for a new one."""
     app = app or current_app()

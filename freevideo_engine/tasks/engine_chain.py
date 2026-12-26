@@ -41,10 +41,12 @@ def graph_inputs(graph, node, folders):
     inputs = _inputs()
     # What the node reads from its own graph rather than as an input: the time the page showed beside Generate
     # (for the report only), a queued rewrite no queue made (the part is made with the prompt as it is), the level the
-    # request names for itself, and the attention it was queued with (accel_use.stamp).
+    # request names for itself, and the attention and the model it was queued with (accel_use.stamp).
+    model, model_lora = generation.chosen_model(graph, node)
     inputs.update(shown_estimate=generation.shown_estimate(graph, node), not_rewritten=request_left(graph, node),
                   requested_level=generation.requested_level(graph, node), attention=generation.chosen_attention(graph, node),
-                  chosen_set=generation.chosen_set(graph, node))
+                  chosen_set=generation.chosen_set(graph, node), model=model, model_lora=model_lora,
+                  model_sparse=generation.chosen_sparse(graph, node))
     for name, value in (row.get('inputs') or {}).items():
         if name in (*generation.GRAPH_ONLY_KEYS, ENHANCE_KEY):
             continue

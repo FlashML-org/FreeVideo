@@ -56,11 +56,9 @@ GUIDE = {
         'Voiceover: "says in an off-screen voiceover: <d>...</d> while his lips remain completely closed."',
         'Visible text goes in double quotes: a neon sign reading "营业中". Never put spoken words in quotes: '
         'quoted words are drawn on screen.',
-        'H3 may still caption spoken lines. When the shot should have no captions, end the description with '
-        '"No subtitles, no on-screen text." (or "No subtitles or captions." when the shot shows a sign or screen); '
-        'it still happens now and then, so ask the VLM whether text is drawn '
-        'over the picture and retake with another seed. A captioned frame that seeds the next shot can be cleaned '
-        'with the edit recipe operation remove_text.',
+        'H3 sometimes captions spoken lines. Do not write a sentence against it such as "No subtitles": in tests '
+        'with Chinese lines it brought more captions. Ask the VLM whether text is drawn over the picture and retake with another seed. '
+        'A captioned frame that seeds the next shot can be cleaned with the edit recipe operation remove_text.',
     ],
     'sound': [
         'overall_soundscape: 1-4 sentences of ambience, action sounds and breaths; N/A only for silence.',
@@ -191,6 +189,7 @@ GUIDE = {
     'whitebox': [
         'A white model is a rough 3D stand-in for the shot (boxes, camera, motion) rendered in the user\'s FreeVideo page. Used as a reference video that guides only the first steps, the final video keeps its layout and camera; what moves, and how, comes from the prompt.',
         'Use it only when the user asked for it: the user message carries whitebox=true, or the user says so. Never choose it yourself, and never suggest it as a default.',
+        'When the user gives a video and says to turn it into a white model, or wants only its camera and positions, write no scene: generate with that video as a reference with depth: true (FreeVideo renders a colorless white model of it and uses that) and say in the prompt what moves and how, since it guides only the first steps. When its motion is to be followed, give the whole video as an ordinary reference. A video given for its look, its people or its sound is not a white model.',
         'Write the scene with the prompt in whitebox_scene_prompt (replace {SHOT} with the user\'s one-sentence shot). POST /whitebox with the code and a one-sentence summary that says what moves and how (the page uses it as the prompt when the video is made from the card); it needs the page open and answers page_required otherwise: tell the user to open FreeVideo.',
         'Read GET /whitebox/{id} every few seconds. On failed, fix the code from error and send it again, at most 3 retries; if they all fail, tell the user and stop, with no silent fallback.',
         'On ready, ask the user to approve it first: write a confirm event with whitebox={work, seconds, summary}. After approval, generate with media.references=[{"library": work, "early_steps": K}] where K is about 3/8 of the first-pass steps rounded (8 steps -> 3, 20 steps -> 8; early_ratio in the ready answer), so the white model keeps the same share of the schedule on every quality level. The prompt describes the real look of the final video, not white boxes, and says what moves and how: without that the subject stays still. Use no other kind of reference with it unless the user gave one.',
@@ -245,6 +244,9 @@ GUIDE = {
             'does not show or the user wants changed; the same for a voice with a recording. Of someone without one keep the words identical across shots '
             '(face, hair, clothing, voice).' if REFERENCE_WINS else
             'Keep character descriptions identical across shots (same words for face, hair, clothing) and give each speaker the same voice description.'),
+        'At most one character with a voice recording speaks in one generated video (one job, one entry of screenplay.shots), '
+        'however many [Shot N] cuts it has. When another one answers, begin a new video from the reference pictures, not a '
+        'continuation of the last one; it may be short, as it holds one speaker\'s turn. Characters without a recording may talk together.',
         'Text alone does not keep a face identical across cuts. For a new scene with the same character, start '
         'from an image of them: a frame of an earlier shot edited into the new framing (media.first with edit), '
         'or a character picture as a reference (experimental).',
@@ -709,9 +711,10 @@ GUIDE['cast'] = [
     'Changes need the revision you read (body revision or If-Match); stale_revision returns the current card in '
     'error.card. Fields the user changed return changed_by_user: keep the user\'s version.',
     'Film with a card by setting characters.<key>.card. Cards are read when each take is submitted. Shots that '
-    'continue the previous one carry the same pictures and keep the voices of the previous shot; '
-    'POST /drama/plan shows each shot\'s cast. '
-    'A shot\'s own references replace the card pictures; references=[] sends none. '
+    'continue the previous one carry the same pictures and the recording of the one person who speaks in it, else keep the voices of the previous shot; '
+    'POST /drama/plan shows each shot\'s cast; correct the screenplay when cast_voice_shared (several people with a recording '
+    'speak in one generated video) or cast_voice_omitted (their recording is not sent) names someone who speaks. '
+    'A shot\'s own references come first (<Picture 1>, ...) and the card pictures follow; references=[] sends none. '
     'A shot with a carded character is at most one generation long on this machine (freevideo_capabilities reports it; 15 s when unknown); continue it in the next shot to go longer.',
     'POST /cast/{id}/generate makes reference pictures from the description as a normal job (face=true adds a close-up). '
     'It defaults to the installed image model, otherwise video frames (labels guessed, label_guess). '

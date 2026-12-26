@@ -180,10 +180,9 @@ def built(value):
     For any LoRAs, not only the fastest level's adapter; only the online placement. A folder is there only when all of
     its LoRAs could be built that way, so nothing about them is asked again."""
     import hashlib
-    from .media_request import digest, verify_files
+    from .media_request import verify_files
     from .monitoring import save
     from . import fast_pack, model_folder, online_lora_folders
-    from .storage import fingerprint
     adapters = [row for row in value.get('adapters') or [] if row.get('strength') != 0]
     own = [row for row in adapters if row.get('only_factors')]
     if (value.get('mode') != 'online' or not adapters or len(own) > 1
@@ -212,13 +211,11 @@ def built(value):
         if (saved.get('lora_identity') != identity
                 or saved.get(model_folder.KEY) != model_folder.entry(output, cache, identity['source_manifest_sha256'])):
             return None
-        refreshed = False
+        refreshed, known = False, model_folder.shared(cache)
         for group in saved['groups']:
-            path = model_folder.file(output, cache, group['file'])
-            stamp = fingerprint(path)
-            if not online_lora_folders.same_file(stamp, saved['lora_file_stamps'].get(group['file'])):
-                if digest(path) != group['sha256']:
-                    return None
+            noted = saved['lora_file_stamps'].get(group['file'])
+            stamp = model_folder.checked(output, cache, group, noted, known)       # ValueError: changed
+            if stamp is not noted:
                 saved['lora_file_stamps'][group['file']] = stamp
                 refreshed = True
         if refreshed:

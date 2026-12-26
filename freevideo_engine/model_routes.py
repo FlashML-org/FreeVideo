@@ -5,6 +5,7 @@ downloader that is already running is left alone, and one that ended is started 
 next read of the table while a row still waits (keep_running).
 """
 import asyncio
+import errno
 import logging
 import threading
 import time
@@ -17,7 +18,11 @@ from .locking import runtime_lock
 HEADERS = {'Cache-Control': 'no-store'}
 WAKE = ('install', 'resume')
 WAKE_SECONDS = 30.
+WAKE_TRIES = 3          # a downloader started this often that never stayed: the rows say so instead of waiting for ever
+STAYED_SECONDS = 10.    # one seen running this long after it was started did not end at once
 _WAKING, _gone = threading.Lock(), {}          # when each folder's downloader was first seen gone
+_tries = {}             # folder: (how often it was started again without staying, when it last was)
+_said = {}              # folder: {row id: (reason, more)} of rows given up whose end the queue file does not take
 
 
 def build(folder=None, base=None, engine_root=None):
@@ -32,25 +37,92 @@ def keep_running(store, base, rows, *, clock=time.monotonic):
     """Start the downloader again where a row still waits or downloads and none runs: it ended with the computer, with
     the job that started it, or by itself, and the row would stand still for ever. Only once it has been gone for
     WAKE_SECONDS, and not while a setup holds the installation: an update stops it on purpose just before it replaces
-    the files (launcher_session._downloads_stopped). Returns whether it was started."""
+    the files (launcher_session._downloads_stopped). Returns whether it was started.
+
+    After WAKE_TRIES that did not stay, the rows with an id fail, here in `rows` too: also when the queue file itself
+    takes nothing (a full disk), which is then the reason. A row without an id is counted by its own page (image_download)."""
     key = str(store.folder)
-    if not any(row['state'] in model_store.LIVE for row in rows) or model_downloader.running(store.folder):
+    live = [row for row in rows if row['state'] in model_store.LIVE]
+    if not live:
         with _WAKING:
             _gone.pop(key, None)
         return False
+    if model_downloader.running(store.folder):
+        with _WAKING:
+            _gone.pop(key, None)
+            if clock() - _tries.get(key, (0, clock()))[1] >= STAYED_SECONDS:
+                _forget(key)
+        return False
+    if model_downloader.stop_asked(store.folder):
+        return False                            # one started now ends at once, and is no failed try
     with _WAKING:
-        if clock() - _gone.setdefault(key, clock()) < WAKE_SECONDS:
+        if clock() - _gone.setdefault(key, clock()) < WAKE_SECONDS and key not in _said:
             return False
-        _gone[key] = clock()                    # one that ends at once is not started again at every read
+        tried = _tries.get(key, (0, 0))[0]
+        named = [row for row in live if row.get('id')]
+        if tried < WAKE_TRIES or not named:
+            _gone[key] = clock()                # one that ends at once is not started again at every read
+    if tried >= WAKE_TRIES and named:
+        _give_up(store, named, tried)
+        return False
+    started = False
     try:
         with runtime_lock(Path(store.folder) / 'setup.lock', inherit=False):
             pass
         model_downloader.ensure_running(store.folder, base)
-    except OSError as error:
-        if not isinstance(error, BlockingIOError):
-            logging.warning('[FreeVideo] The model downloader could not be started again', exc_info=True)
+        started = True
+    except BlockingIOError:
         return False
-    return True
+    except OSError:
+        logging.warning('[FreeVideo] The model downloader could not be started again', exc_info=True)
+    with _WAKING:
+        _tries[key] = tried + 1, clock()
+    return started
+
+
+def _forget(key):
+    _tries.pop(key, None)
+    _said.pop(key, None)
+
+
+def _give_up(store, rows, tries):
+    """No downloader stays: each row fails as one that ran and failed does, with what its provider says of it."""
+    key = str(store.folder)
+    with _WAKING:
+        said = _said.setdefault(key, {})
+    refused = None
+    try:
+        store.update(lambda value: None)        # a queue file that takes nothing is the reason itself: no room, no access
+    except OSError as error:
+        refused = error
+    for row in rows:
+        if row['id'] not in said:
+            said[row['id']] = _why(store, row['id'], tries, refused)
+        reason, more = said[row['id']]
+        try:
+            store.give_up(row['id'], reason, more)
+        except OSError as error:
+            refused = refused or error          # said by this answer, and written once the file takes it
+        row.update(state='failed', reason=reason, speed=0)
+        if 'can' in row:
+            row['can'] = store.can('failed', row.get('reused', False))
+    if refused is None:
+        with _WAKING:
+            _forget(key)
+            _gone.pop(key, None)
+
+
+def _why(store, row_id, tries, refused):
+    error = model_downloader.NotStarted('The downloader ended at once, %d times' % tries)
+    error.__cause__ = refused
+    logging.warning('[FreeVideo] The download of %s is given up: %s%s', row_id, error, '; %s' % refused if refused else '')
+    if refused is not None:
+        error.reason = 'disk_space' if refused.errno == errno.ENOSPC or getattr(refused, 'winerror', None) in (39, 112) else 'write_failed'
+    provider = next((p for p in store.providers.values() if any(r['id'] == row_id for r in p.rows())), None)
+    try:
+        return provider.failed(row_id, error)
+    except Exception:  # noqa: BLE001 - the row ends whatever its provider can say of it
+        return getattr(error, 'reason', 'failed'), {}
 
 
 def snapshot(store, base):
@@ -67,6 +139,8 @@ def snapshot(store, base):
 
 def act(store, base, row_id, action):
     state = store.act(row_id, action)
+    with _WAKING:
+        _forget(str(store.folder))              # asked for again: from the beginning
     if action in WAKE and store.read()['queue']:
         model_downloader.ensure_running(store.folder, base)
     return state
@@ -74,7 +148,7 @@ def act(store, base, row_id, action):
 
 def register(store=None, base=None):
     from aiohttp import web
-    from . import host
+    from . import device_rights, host
     server = host.server()
     if server is None or getattr(server, '_freevideo_models', None) is not None:
         return
@@ -109,7 +183,7 @@ def register(store=None, base=None):
         except ValueError:
             body = {}
         wanted = body.get('folders') if isinstance(body, dict) else None
-        if wanted is None:
+        if wanted is None or not device_rights.may_change(request):     # another device names no folder of this computer
             from .launcher_settings import extra_model_directories
             wanted = extra_model_directories()
         if not isinstance(wanted, list) or not all(isinstance(f, str) for f in wanted):
@@ -139,17 +213,22 @@ def register(store=None, base=None):
     async def place(request):
         """How much room a place has, for choosing where the models go."""
         from . import disk_space
+        if not device_rights.may_change(request):
+            return device_rights.refused()
         try:
             path = (await request.json()).get('path')
         except (ValueError, AttributeError):
             path = None
         if not isinstance(path, str) or not path.strip():
             return reply({'reason': 'invalid_request'}, 400)
-        folder = Path(path)
-        while not folder.exists() and folder.parent != folder:
-            folder = folder.parent
+
+        def room():
+            folder = Path(path)     # a folder on a computer that is away answers late: never on the page's own loop
+            while not folder.exists() and folder.parent != folder:
+                folder = folder.parent
+            return disk_space.free_bytes(folder)
         try:
-            free = await asyncio.to_thread(disk_space.free_bytes, folder)
+            free = await asyncio.to_thread(room)
         except OSError:
             return reply({'reason': 'unreadable'}, 400)
         return reply(dict(free_bytes=free))

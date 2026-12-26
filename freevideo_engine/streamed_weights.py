@@ -1,9 +1,16 @@
 """Reopen immutable safetensor layer views only while filling an offload slot."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import functools
+import mmap
+import os
 from pathlib import Path
+import random
+import sys
 import threading
 import time
+
+from .around_cache import REFUSED, SECTOR, held, open_file, read_at, supported
 
 
 _TORCH_DTYPES = {'BOOL': 'bool', 'U8': 'uint8', 'I8': 'int8', 'I16': 'int16',
@@ -48,6 +55,27 @@ def _fingerprint(path):
             digest.update(offset.to_bytes(8, 'little'))
             digest.update(stream.read(_SAMPLE))
     return digest.hexdigest()
+
+
+def _whole_file_matches(path, size):
+    """Whether this shard still has the sha256 its cache's manifest records. False when no manifest names it."""
+    import hashlib
+    import json
+    for folder in (path.parent, path.parent.parent):
+        try:
+            groups = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))['groups']
+            name = path.relative_to(folder).as_posix()
+            expected = [row['sha256'] for row in groups if row['file'] == name and row['bytes'] == size]
+            if not expected:
+                continue
+            digest = hashlib.sha256()
+            with path.open('rb', buffering=0) as stream:
+                while block := stream.read(8 << 20):
+                    digest.update(block)
+            return digest.hexdigest() == expected[0]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
 
 
 class CheckpointChangedError(ValueError):
@@ -121,7 +149,6 @@ def spread_layer_order(count):
 
 def release_file_pages(paths):
     """Advise away consumed clean pages; never remove or rewrite a weight file."""
-    import os
     advised, errors = 0, 0
     if not hasattr(os, 'posix_fadvise'):
         return advised, errors
@@ -322,8 +349,80 @@ class LayerReadAhead:
 
 
 _READ_PIECE = 8 << 20
+_scratch = threading.local()
 _reader = None
 _reader_lock = threading.Lock()
+
+
+@dataclass
+class _Span:
+    """Neighbouring pieces of a file that one read brings in."""
+
+    path: object
+    start: int
+    end: int
+    parts: list
+
+
+def _spans(pieces):
+    spans = []
+    for path, position, target in pieces:
+        last = spans[-1] if spans else None
+        if (last is not None and last.path == path and 0 <= position - last.end < SECTOR
+                and position + len(target) - last.start <= _READ_PIECE):
+            last.parts.append((position, target))
+            last.end = position + len(target)
+        else:
+            spans.append(_Span(path, position, position + len(target), [(position, target)]))
+    return spans
+
+
+class NextLoad:
+    """Whether weights that get a copy of their own while the model loads (the card's, locked memory) stay in the file cache as
+    well, so that a model let go of and loaded again comes from memory: only from a slow drive, and with room for all of them.
+    A fast drive gives them as soon again as the cache does, and filling it makes the first load longer. `keep` is for the
+    next read; the first one goes around the cache."""
+    ROOM = 4 * 2**30            # stays free beside them
+    SLOW = 2e9                  # bytes a second; an NVMe drive that others use as well was still at 2.4e9
+    TIMED = 64 * 2**20          # a read shorter than this says nothing of the drive
+
+    def __init__(self, size, *, beside=0):
+        """`size`: of all the files; `beside`: what else this load takes."""
+        from .hardware import cgroup_memory
+        from .system import system_memory
+        memory, limited = system_memory(), cgroup_memory().get('reclaimable_available_bytes')
+        room = memory.get('physical_available_bytes') or memory['available_bytes']
+        self.fits = size + beside + self.ROOM <= (room if limited is None else min(room, limited))
+        self.keep = False
+
+    def read(self, size, seconds):
+        if size >= self.TIMED:
+            self.keep = self.fits and size < seconds * self.SLOW
+
+
+def _in_memory(path, start, end):
+    """Whether the system may still hold these bytes of a file: three looks that never wait for the drive. Where it cannot
+    say, they are read as any file is.
+
+    A look that finds nothing brings its page in. Each time they fall elsewhere, or after three steps every block that is
+    always read from the drive would seem to be held.
+    """
+    if not hasattr(os, 'posix_fadvise'):        # Windows: nothing says it
+        return False
+    try:
+        handle = os.open(path, os.O_RDONLY)
+        try:
+            os.posix_fadvise(handle, 0, 0, os.POSIX_FADV_RANDOM)       # that page, not its neighbours too
+            return all(held(handle, start + int((end - start) * (part + random.random()) / 3)) is not False for part in range(3))
+        finally:
+            os.close(handle)
+    except OSError:     # not there: the read says so
+        return False
+
+
+def _reads_beside_compute(usual=True):
+    """FREEVIDEO_BLOCK_READS=cache keeps the reader that goes through the file cache, =direct takes the one around it."""
+    return dict(cache=False, direct=True).get(os.environ.get('FREEVIDEO_BLOCK_READS', '').strip().lower(), usual)
 
 
 def _reader_pool():
@@ -365,7 +464,6 @@ def _thread_page_priority():
     systems, on Windows versions without SetThreadInformation and with
     FREEVIDEO_PAGE_PRIORITY=off, where every read keeps normal priority.
     """
-    import os
     from .system import windows
     if not windows() or os.environ.get('FREEVIDEO_PAGE_PRIORITY', 'auto').lower() in ('off', '0', 'false'):
         return None
@@ -486,10 +584,26 @@ class ConvertedStore:
 class SafetensorLayers:
     def __init__(self, paths, prefixes, *, intermediate_dtype=None, direct_read=None, host_views=False,
                  host_view_reserve=HOST_VIEW_RESERVE, keep_converted=False, converted_room=None,
-                 converted_store=None):
+                 converted_store=None, beside_compute=False):
         from .system import windows
         self.converted_store = None
         self.direct_read = windows() if direct_read is None else direct_read
+        # Linux: the blocks of the video model are read into the staging buffers too, while the block before them
+        # computes. Those memory cannot keep for the next step go around the file cache, which would only throw out
+        # one block to hold another. On one NVMe drive, cold: 0.7-0.9 GB/s through one file-cache reader and a copy
+        # out of the mapping, 2.8-4.1 on four handles, 6.4 around the cache. No views: a page the system took back
+        # is read again unseen, on the inference thread.
+        self.beside_compute = beside_compute and sys.platform.startswith('linux') and _reads_beside_compute()
+        # Windows reads them beside the compute already, through the cache at the lowest page priority. Whether around it is
+        # faster is found out on each computer (read_choice), unless one of the two is asked for.
+        asked = _reads_beside_compute(None) if beside_compute and windows() else False
+        self.around_cache = (self.beside_compute or asked is not False) and supported()
+        self.find_out, self.read_choice = asked is None and self.around_cache, None
+        if self.beside_compute:
+            self.direct_read, host_views = True, False
+        # Windows takes its pins and views while the blocks load; elsewhere loading reads every block, as before.
+        self.reads_while_loading = self.direct_read and not self.beside_compute
+        self.shared_files = None
         self.prefixes = tuple(prefixes)
         self.intermediate_dtype = intermediate_dtype
         # Layers converted from their checkpoint dtype (the decoder's FP16
@@ -509,7 +623,10 @@ class SafetensorLayers:
         self.identity_lock = threading.Lock()
         # (path, 'path' or 'handle'): how often only st_ctime_ns moved while the content still matched.
         self.ctime_only = {}
+        self.verified = {}      # (path, mtime): whether the whole file still matched its manifest after only mtime moved
         self.keys = {}
+        self.stored = {}        # the name in the file, where it is another one (shared_reading.entry)
+        self.parts = {}         # {the path a file read from two would have: its layers' tensors}
         self.byte_ranges = {}
         # Layers that pinning could not hold but RAM can: read-only views of
         # their checkpoint bytes, adopted right after the first direct read.
@@ -529,7 +646,16 @@ class SafetensorLayers:
         # A read from the drive has kept the inference thread waiting; the
         # offloader then reads drive-backed layers further ahead (offload.py).
         self.reads_delay_compute = False
-        for path in sorted(set(Path(p).resolve() for p in paths)):
+        wanted = {}
+        for item in paths:
+            if isinstance(item, tuple):
+                whole, places = item
+                self.parts[Path(whole).resolve()] = set(places)
+                for name, (path, there) in places.items():
+                    wanted.setdefault(Path(path).resolve(), {})[there] = name
+            else:
+                wanted[Path(item).resolve()] = None
+        for path in sorted(wanted):
             self.files[path] = self.identity(path)
             self.fingerprints[path] = _fingerprint(path)
             with _open_safetensors(path, framework='np') as handle:
@@ -537,7 +663,6 @@ class SafetensorLayers:
                 # header offsets, never tensor storage or a file mapping.
                 if self.direct_read:
                     import json
-                    import os
                     import struct
                     with path.open('rb') as stream:
                         # Windows stat().ctime can be creation time while
@@ -552,13 +677,18 @@ class SafetensorLayers:
                             raise ValueError('Invalid safetensors header size')
                         header = json.loads(stream.read(length))
                     self.check(path)
-                for key in handle.keys():
+                for there in handle.keys():
+                    key = there if wanted[path] is None else wanted[path].get(there)
+                    if key is None:
+                        continue
                     if key in self.keys:
                         raise ValueError('Duplicate checkpoint tensor: ' + key)
                     self.keys[key] = path
+                    if key != there:
+                        self.stored[key] = there
                     if self.direct_read:
-                        spec = header[key]
-                        tensor = handle.get_slice(key)
+                        spec = header[there]
+                        tensor = handle.get_slice(there)
                         if spec['shape'] != tensor.get_shape() or spec['dtype'] != tensor.get_dtype():
                             raise ValueError('Checkpoint header changed: ' + key)
                         start, end = spec['data_offsets']
@@ -589,20 +719,24 @@ class SafetensorLayers:
             self._changed(path, 'handle', self.handle_files, observed)
 
     def _changed(self, path, source, baselines, observed):
-        """The identity moved. A change of the file itself stops the run; a change of st_ctime_ns alone is checked
-        against the shard's fingerprint and, while the content matches, becomes the new baseline.
+        """The identity moved. Another file or another size stops the run. A change of st_ctime_ns alone is checked
+        against the shard's fingerprint and, while the content matches, becomes the new baseline. A moved st_mtime_ns
+        (a sync or copy tool setting the time) needs the whole file to match the sha256 in its cache's manifest.
 
         Known limit: a shard rewritten in place at the same size, outside the header and the four sampled blocks,
         with its mtime written back, matches the fingerprint and the run goes on reading old and new weights mixed.
-        Only a deliberate rewrite does that; replacing a file (a new file ID) or writing it normally (mtime) still
-        stops the run."""
+        Only a deliberate rewrite does that; replacing a file (a new file ID) or writing other content still stops
+        the run."""
         import logging
         with self.identity_lock:
             expected = baselines[path]
             if observed == expected:
                 return   # another reader already took this change
             if observed[:_STRONG] != expected[:_STRONG]:
-                raise CheckpointChangedError(path, source, expected, observed)
+                if observed[:3] != expected[:3] or not self._still_as_recorded(path, observed):
+                    raise CheckpointChangedError(path, source, expected, observed)
+                baselines[path] = observed
+                return
             try:
                 same = _fingerprint(path) == self.fingerprints[path]
             except (OSError, ValueError):
@@ -615,7 +749,23 @@ class SafetensorLayers:
             logging.warning('[FreeVideo] Only the metadata change time of %s moved during streamed inference '
                             '(%s); its content still matches, the run goes on', path.name, source)
 
-    def stage_into(self, index, layout, planes):
+    def _still_as_recorded(self, path, observed):
+        """Only the modification time moved: read the whole file once for each new time, for both readers."""
+        import logging
+        key = path, observed[3]
+        if key not in self.verified:
+            same = _whole_file_matches(path, observed[2])
+            try:
+                same = same and self.identity(path)[2:4] == observed[2:4]   # and it was not written meanwhile
+            except OSError:
+                same = False
+            self.verified[key] = same
+            if same:
+                logging.warning('[FreeVideo] The modification time of %s moved during streamed inference; the whole '
+                                'file still matches its manifest, the run goes on', path.name)
+        return self.verified[key]
+
+    def stage_into(self, index, layout, planes, keep=None):
         """Read matching tensor bytes directly into the existing CPU slot.
 
         Windows pread otherwise creates a whole layer of temporary tensors
@@ -623,6 +773,7 @@ class SafetensorLayers:
         storage itself, so neither that allocation nor its CPU copy is needed.
         Dtype conversion (including VAE intermediate rounding) keeps the
         established tensor reader. Validate the entire plan before any write.
+        `keep` False: these bytes are for a copy of their own, the file cache need not hold them too.
         """
         if not self.direct_read or self.intermediate_dtype is not None:
             return False
@@ -687,16 +838,26 @@ class SafetensorLayers:
                                for at in range(0, size, _READ_PIECE)]
             size = sum(row[1] for entries in reads.values() for row in entries)
             # A layer about to become a view stays in this process, at normal priority.
-            keep = self._keeps_cached(index, size) or (
-                self.host_views is not None and host_view_fits(size, self.host_view_reserve))
+            if keep is None:
+                keep = self._keeps_cached(index, size) or (
+                    self.host_views is not None and host_view_fits(size, self.host_view_reserve))
             started = time.monotonic()
-            self._read_pieces(pieces, low_page_priority=not keep)
+            around = not keep and self.around_cache and not self._shares(reads)
+            choice = self._choice(reads) if around and self.find_out else None
+            if choice is not None:
+                around, tells = choice.around(index)
+            around = around and self.around_cache
+            self._read_pieces(pieces, low_page_priority=not keep, around=around)
+            if choice is not None and self.around_cache:        # else: the drive refused such reads
+                if choice.took(around, tells, size, time.monotonic() - started) is False:
+                    self.around_cache = False
             kind = 'kept' if keep else 'passed'
             with self.cache_lock:
                 self.read_stats[kind + '_layers'] += 1
                 self.read_stats[kind + '_bytes'] += size
                 self.read_stats[kind + '_seconds'] += time.monotonic() - started
-            if self.host_views is not None:
+            # Nothing of a layer read around the cache is in memory: a view would read all of it once more, page by page.
+            if self.host_views is not None and not (around and self.around_cache):
                 if host_view_fits(size, self.host_view_reserve):
                     self._adopt(index, reads, size)
                     if index in self.host_views:
@@ -715,11 +876,15 @@ class SafetensorLayers:
         longer fit, one layer of hysteresis. Without page priority every read
         is kept, as before.
         """
-        if _thread_page_priority() is None:
+        if _thread_page_priority() is None and not self.around_cache:
             return True
         from .system import system_memory
         memory = system_memory()
         available = memory.get('physical_available_bytes') or memory['available_bytes']
+        if self.around_cache:
+            from .hardware import cgroup_memory
+            limited = cgroup_memory().get('reclaimable_available_bytes')
+            available = available if limited is None else min(available, limited)
         with self.cache_lock:
             if index in self.cache_kept:
                 if self.cache_kept_bytes + CACHE_KEEP_SLACK <= available:
@@ -732,12 +897,38 @@ class SafetensorLayers:
                 return True
             return False
 
+    def _shares(self, paths):
+        """Windows empties a file's cached pages when it is opened around the cache: a file that several layers lie in may
+        hold one that is kept."""
+        from .system import windows
+        if not windows():
+            return False
+        if self.shared_files is None:
+            seen = {}
+            for index, prefix in enumerate(self.prefixes):
+                for key, path in self.keys.items():
+                    if key.startswith(prefix):
+                        seen.setdefault(path, set()).add(index)
+            self.shared_files = {path for path, layers in seen.items() if len(layers) > 1}
+        return not self.shared_files.isdisjoint(paths)
+
+    def _choice(self, paths):
+        """read_choice.ReadChoice for the drive of these files; None once it is known that around the cache is no faster there."""
+        with self.cache_lock:
+            if self.read_choice is None:
+                from .read_choice import ReadChoice
+                self.read_choice = ReadChoice(os.stat(next(iter(paths))).st_dev)
+        if self.read_choice.chosen is False:
+            self.around_cache = False
+            return None
+        return self.read_choice
+
     def _forget_cached(self, index):
         with self.cache_lock:
             if index in self.cache_kept:
                 self.cache_kept_bytes -= self.cache_kept.pop(index)
 
-    def _read_pieces(self, pieces, low_page_priority=False):
+    def _read_pieces(self, pieces, low_page_priority=False, around=False):
         """Read (path, position, destination) pieces on a few handles at once.
 
         One handle reading a streamed layer tensor by tensor leaves most of a
@@ -751,9 +942,16 @@ class SafetensorLayers:
         the calling thread alone. With low_page_priority every reader reads at
         the lowest page priority and restores its own afterwards.
         """
-        import os
         from contextlib import ExitStack
         from .tensor_io import read_threads
+        if around and pieces:
+            reach = {}      # a layer can lie in two files, such as with a LoRA beside it
+            for path, position, target in pieces:
+                start, end = reach.get(path, (position, position))
+                reach[path] = min(start, position), max(end, position + len(target))
+            if not all(_in_memory(path, *each) for path, each in reach.items()):
+                pieces = _spans(pieces)
+        around = bool(pieces) and isinstance(pieces[0], _Span)
         threads = min(read_threads(), len(pieces))
         # A reader still running when this call leaves would write into a slot
         # its caller may reuse. After a failure here a reader writes nothing
@@ -769,6 +967,8 @@ class SafetensorLayers:
             try:
                 streams = {}
                 with ExitStack() as opened, _low_page_priority(low_page_priority):
+                    if around:
+                        return self._read_spans(group, state)
                     for path, position, target in group:
                         if state['stop']:
                             return
@@ -807,6 +1007,62 @@ class SafetensorLayers:
         for future in futures:
             future.result()
 
+    def _read_spans(self, spans, state):
+        """Read whole sectors around the file cache into one aligned buffer, and copy out what each tensor needs."""
+        import numpy
+        handles = {}            # path: (descriptor, whether it reads around the cache)
+        if not hasattr(_scratch, 'room'):       # one aligned buffer for each reader thread, kept with it
+            _scratch.room = mmap.mmap(-1, _READ_PIECE + 2 * SECTOR)
+
+        def opened(path, around):
+            handles[path] = open_file(path, around), around
+            self.check_handle(path, _file_identity(os.fstat(handles[path][0])))
+        try:
+            with memoryview(_scratch.room) as room:
+                for span in spans:
+                    if state['stop']:
+                        return
+                    if span.path not in handles:
+                        around = self.around_cache
+                        try:
+                            opened(span.path, around)
+                        except OSError as error:
+                            if not around or error.errno not in REFUSED:
+                                raise
+                            self.around_cache = False      # this file system has only cached reads
+                            if span.path in handles:       # it was opened, and refused to say which file it is
+                                os.close(handles.pop(span.path)[0])
+                            opened(span.path, False)
+                    first = span.start // SECTOR * SECTOR
+                    wanted, done = span.end - first, 0
+                    whole = (wanted + SECTOR - 1) // SECTOR * SECTOR
+                    while done < wanted:
+                        # A short read ends on a sector everywhere but at the end of the file.
+                        done = done // SECTOR * SECTOR
+                        descriptor, around = handles[span.path]
+                        with room[done:whole] as target:
+                            try:
+                                count = read_at(descriptor, target, first + done)
+                            except OSError as error:
+                                # Each reader's own handle says how it reads: another one may have found this out already.
+                                if not around or error.errno not in REFUSED:
+                                    raise
+                                self.around_cache = False
+                                os.close(handles.pop(span.path)[0])
+                                opened(span.path, False)
+                                continue
+                        if count <= 0 or done + count < wanted and count < SECTOR:
+                            raise ValueError('Incomplete streamed checkpoint: ' + str(span.path))
+                        done += count
+                    for position, target in span.parts:
+                        at = position - first
+                        # numpy lets the other threads run while it copies; a memoryview would keep the thread that
+                        # launches the compute waiting.
+                        numpy.frombuffer(target, dtype='u1')[:] = numpy.frombuffer(room, dtype='u1', count=len(target), offset=at)
+        finally:
+            for descriptor, _ in handles.values():
+                os.close(descriptor)
+
     def layer_bytes(self, index):
         """Checkpoint bytes of one layer by stored dtype, from the headers alone."""
         prefix = self.prefixes[index]
@@ -833,7 +1089,7 @@ class SafetensorLayers:
         path = Path(path).resolve()
         tensors = {}
         for key, owner in self.keys.items():
-            if owner != path or not key.startswith(prefix):
+            if (key not in self.parts[path] if path in self.parts else owner != path) or not key.startswith(prefix):
                 continue
             _, _, stored, shape = self.byte_ranges[key]
             dtype = getattr(torch, _TORCH_DTYPES.get(stored, ''), None)
@@ -891,8 +1147,6 @@ class SafetensorLayers:
 
     def _adopt(self, index, reads, size):
         """Keep the layer just read resident as read-only views of its checkpoint."""
-        import mmap
-        import os
         import warnings
         import torch
         views, mappings = {}, []
@@ -945,8 +1199,8 @@ class SafetensorLayers:
         # is already the tight resource and can make the next transfer slower.
         # Linux keeps this bounded reader because clean file-cache pages are
         # reclaimable and MemAvailable accounts for them.
-        if windows():
-            return None
+        if windows() or self.beside_compute:
+            return None     # The offloader reads the next block into a staging buffer.
         plans = {}
         for index, layout in enumerate(layouts):
             if pinned[index]:
@@ -993,7 +1247,7 @@ class SafetensorLayers:
                           for path in paths}
                 for _, name, dtype, _, count, shape in layout:
                     key = prefix + name
-                    tensor = opened[self.keys[key]].get_tensor(key)
+                    tensor = opened[self.keys[key]].get_tensor(self.stored.get(key, key))
                     if tuple(tensor.shape) != tuple(shape) or tensor.numel() != count:
                         raise ValueError('Checkpoint layer shape changed: ' + key)
                     # Prepared VAE Linear values follow the original loader's

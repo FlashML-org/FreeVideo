@@ -18,19 +18,15 @@ from pathlib import Path
 
 import torch
 
-from . import h3_dit
+from . import h3_dit, reference_fit
 from .. import picture_size
 from ..resident_process import placed_encoder_bytes  # noqa: F401  (kept here: this module's callers and tests use the name)
 from ..log_tail import tail as log_tail
 from .h3_weights import load_h3_dit
+from .reference_fit import (PICTURE_CONTEXT, REFERENCE_SHORT_EDGE, REFUSE_ALLOWANCE, SIDE_MULTIPLE,  # noqa: F401
+                            VISION_SHORT_EDGE, bound_short_edge)
 
 MAX_REFERENCES = 16
-# The released edit pipeline's reference sizes: the VAE copy keeps its size while the short edge is within
-# [1024, 2048] and is scaled to the nearer bound otherwise; the vision copy has a short edge of exactly 1024. A
-# resized side rounds to 32. References are never resized to the output size.
-REFERENCE_SHORT_EDGE = (1024, 2048)
-VISION_SHORT_EDGE = 1024
-SIDE_MULTIPLE = 32
 REFERENCE_CACHE_RECIPE = 'h3-image-reference-moments-v1'
 
 
@@ -138,7 +134,6 @@ class KeptModels:
 # the resident worker keeps there, and what the picture process needs beside them.
 ENCODER_MIN_FREE = 5 * 2**30
 RESIDENT_CONTEXT = int(0.8 * 2**30)
-PICTURE_CONTEXT = int(0.75 * 2**30)
 PICTURE_SHARE = int(2.2 * 2**30)
 RESIDENT_ENCODE_MIN_FREE = ENCODER_MIN_FREE + RESIDENT_CONTEXT + PICTURE_SHARE
 
@@ -219,18 +214,9 @@ class Cancelled(Exception):
     pass
 
 
-def bound_short_edge(width, height, low, high, multiple=SIDE_MULTIPLE):
-    """(width, height) a reference is resized to for one consumer (the released pipeline's rule)."""
-    short = min(width, height)
-    if low <= short <= high:
-        return width, height
-    scale = (low if short < low else high) / short
-    return (max(multiple, round(width * scale / multiple) * multiple),
-            max(multiple, round(height * scale / multiple) * multiple))
-
-
-def reference_copies(references):
-    """[(vae copy, vision copy)] of PIL references: read upright, RGB, each copy sized for its consumer."""
+def reference_copies(references, edge=REFERENCE_SHORT_EDGE[1]):
+    """[(vae copy, vision copy)] of PIL references: read upright, RGB, each copy sized for its consumer. ``edge`` is
+    the upper bound of the VAE copy's short edge."""
     from PIL import Image, ImageOps
     copies = []
     for image in references:
@@ -241,26 +227,13 @@ def reference_copies(references):
         def fit(low, high):
             size = bound_short_edge(*image.size, low, high)
             return image if image.size == size else picture_size.resize(image, size, Image.LANCZOS)
-        copies.append((fit(*REFERENCE_SHORT_EDGE), fit(VISION_SHORT_EDGE, VISION_SHORT_EDGE)))
+        copies.append((fit(REFERENCE_SHORT_EDGE[0], edge), fit(VISION_SHORT_EDGE, VISION_SHORT_EDGE)))
     return copies
 
 
 def reference_sequence_rows(copies):
     """Rows the references add to the transformer's sequence: their latent patches and their vision tokens."""
-    rows = 0
-    for index, (vae_copy, vision_copy) in enumerate(copies):
-        width, height = vae_copy.size
-        rows += (height // 16 // 2) * (width // 16 // 2)
-        width, height = vision_copy.size
-        # The vision block with its two markers, and the label ("Picture 1: " is five tokens, "Picture 10: " six).
-        rows += round(height / 32) * round(width / 32) + 2 + 4 + len(str(index + 1))
-    return rows
-
-
-# What the streamed-only floor must leave free, beyond this process's CUDA context, for the request to be tried at
-# all. Under an 8 GiB cap 16 photos (floor 7.99 GiB) ran out in the first step with 0.84 GiB held in pieces; with the
-# context taken off the cap (7.25 GiB usable) 10 photos (floor 6.93 GiB, 0.32 GiB to spare) finished.
-REFUSE_ALLOWANCE = 0.25 * 2**30
+    return reference_fit.sequence_rows([(vae_copy.size, vision_copy.size) for vae_copy, vision_copy in copies])
 
 
 class ReferencesTooLarge(MemoryError):
@@ -304,12 +277,7 @@ def usable_bytes(vram_gib):
 
 def denoise_floor_bytes(copies, width, height):
     """The denoising stage's peak with nothing resident: the least any plan for these references needs."""
-    from .image_policy import ImageShape, stage_peaks
-    canvas_h, canvas_w = h3_dit.canvas_size(height, width)
-    return stage_peaks(ImageShape(), 0, 0, width=canvas_w, height=canvas_h,
-                       sequence_rows=reference_sequence_rows(copies))['denoise']
-
-
+    return reference_fit.floor_bytes(reference_sequence_rows(copies), width, height)
 
 
 # The staging reserve and the floor beside a kept DiT live in keep.py, which the page's process (no torch) reads too.
@@ -671,13 +639,20 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
 
     check()
     report('encode', 0, 1)
-    copies = reference_copies(references)
-    if copies and denoise_floor_bytes(copies, width, height) + REFUSE_ALLOWANCE > usable_bytes(vram_gib):
+    # The resident encoder worker's context is on the same card for good (reference_fit.BESIDE_ENCODER).
+    beside = reference_fit.BESIDE_ENCODER if resident_endpoint else 0
+    for edge in reference_fit.EDGES:
+        copies = reference_copies(references, edge)
+        if not copies or denoise_floor_bytes(copies, width, height) + REFUSE_ALLOWANCE <= usable_bytes(vram_gib) - beside:
+            break
+    else:
         # Refused before the text encoder starts: otherwise the request spends a minute or more there and runs out
         # in the first step. Filed under the reference stage, where the page asks for fewer references.
         if enter is not None:
             enter('encode')
         raise ReferencesTooLarge('the references need more memory than this card has, even with every block streamed')
+    if copies:
+        stats['reference_short_edge'] = edge
     shared_card = bool(resident_endpoint)
     placed = 0
     if resident_endpoint:
@@ -714,7 +689,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     from . import prompt_cache
     from .colour_words import spelled
     words = spelled(prompt)  # the model's copy only: records and the page keep what was typed
-    cond = prompt_cache.encode(
+    encode_words = lambda: prompt_cache.encode(
         words, [vision for _, vision in copies], stats=stats, encoder=encoder, use_saved=not encoder_on_card,
         cache=prompt_cache.open_cache(encoder=encoder, comfy_root=comfy_root, comfy_python=comfy_python or sys.executable,
                                       model_paths=model_paths),
@@ -724,6 +699,16 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
                                 release_gpu=not keep_encoder,
                                 # An encoder already on the card has nothing to load.
                                 loading=None if placed else report))
+    try:
+        cond = encode_words()
+    except ValueError as error:
+        # With references, no room on the card for the text encoder is answered as too many of them, not as a fault.
+        from ..policy import ResourceBudgetError
+        if not copies or not isinstance(error, ResourceBudgetError) or 'gpu' not in error.details['insufficient']:
+            raise
+        if enter is not None:
+            enter('encode')
+        raise ReferencesTooLarge('the card has no room to read these references') from error
     stats['encode_s'] = round(time.perf_counter() - tick, 2)
     report('encode', 1, 1)
     check()

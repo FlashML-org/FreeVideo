@@ -82,7 +82,7 @@ function saveOutbox(session, entry) {
         return true;
     } catch { console.info('[FreeVideo editor] Local outbox unavailable.'); return false; }
 }
-export function createSaveQueue({write, read, onSaved = () => {}, onConflict = () => {}, onCopied = () => {}, known = null, merge = null, onMerged = () => {},
+export function createSaveQueue({write, read, onSaved = () => {}, onConflict = () => {}, onGone = () => {}, onCopied = () => {}, known = null, merge = null, onMerged = () => {},
     onMemory = () => {}, onError = () => {}, onStatus = () => {}, clock = clockDefault, delay = 600,
     initial = null, getRecord = null, copySuffix = ' (copy)', session = null, create = null, attempt: resumedAttempt = null}) {
     const owner = session || holdSession();
@@ -123,6 +123,14 @@ export function createSaveQueue({write, read, onSaved = () => {}, onConflict = (
                     attempt = null; memory = true;
                     if (!memoryNoticed) { memoryNoticed = true; onMemory(); }
                     onSaved(body, true, localKey); return;
+                }
+                if (response.status === 404 && body.id) {
+                    // The edit itself is gone (deleted in another window, or its file was removed): what is here is saved as
+                    // a new one. Asked again under the old id, it could never be saved, and no other edit could be opened.
+                    const latest = copy(getRecord?.() || pending || sent);
+                    meta = {id: null, revision: 0}; createOperation = operationId(); lastSaved = null;
+                    onGone();
+                    attempt = null; pending = {...latest, ...meta}; retain(pending); retry = 0; return;
                 }
                 if (response.status === 409) {
                     const conflict = await response.json();
@@ -416,6 +424,7 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                     if (memory) memoryProjects.set(record.id || local, copy(state.record));
                 },
                 onConflict: (record, nameSuffix) => { state.adopt({id: null, revision: 0, nameSuffix}); },
+                onGone: () => { state.adopt({id: null, revision: 0}); },
                 onCopied: () => notice('conflict', 'This edit was changed elsewhere, so your changes here were saved as a copy.', '这个剪辑在别处改过，这里的改动已另存为副本。'),
                 onMemory: () => notice('memory', 'Changes are kept in this page for now. Update and restart to save them.', '改动暂存在这个页面里，更新并重启后会保存。', {whole: true}),
                 // Automatic retries stay quiet; switching away while unsaved warns in editor.js.
@@ -549,6 +558,8 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                     const value = capabilityPoints(reply, {...options, ...size});
                     const ready = {maxSeconds: value.maxSeconds, maxFollowSeconds: value.maxFollowSeconds, maxRequestFrames: value.maxRequestFrames,
                         sizes: reply.sizes, generationSize: size,
+                        // Nobody measured a video with the acceleration that was chosen when this was read (the bar hears of another).
+                        untimed: reply.acceleration?.timed === false,
                         estimate: frames => interpolate(value.points, frames / 24)};
                     onReady(ready); poller.dispose();
                 } catch { if (active) poller.dispose(); }
@@ -615,7 +626,8 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
         },
         // Subtitles from speech. What this computer can recognise; null where it cannot or the server is older.
         async ears() { return (await json('/freevideo/editor/ears'))?.available || null; },
-        async startEars(id, revision) { return (await json('/freevideo/editor/ears', post({kind: 'transcribe', id, revision})))?.job || null; },
+        // `language`: the page's. It is given, not read here: the engine links this module without the page's languages (agent/editor_runtime.py).
+        async startEars(id, revision, language) { return (await json('/freevideo/editor/ears', post({kind: 'transcribe', id, revision, ...(language === 'zh-Hant' ? {script: 'hant'} : {})})))?.job || null; },
         watchEars(id, fn, lost) { return watch(async () => (await json('/freevideo/editor/ears?' + new URLSearchParams({id})))?.job || null, fn, lost); },
         cancelEars: id => json('/freevideo/editor/ears/cancel', post({id})),
         // What recognising speech needs is downloaded on first use; null where the server has no such download.

@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, WSMsgType, client_exceptions, web
 from yarl import URL
-from . import device_pages, lan_addresses, lan_password, proxy_identity, shared_file
+from . import device_pages, lan_addresses, lan_password, open_lines, proxy_identity, shared_file
 from .origin_scheme import effective_scheme
 from .request_paths import INPUT_FOLDERS
 from .lan_auth import PasswordAuth, DEVICE_COOKIE, REMEMBER_SECONDS, LOGIN_DELAY
@@ -528,6 +528,7 @@ def create(upstream, token, engine=None):
     app = web.Application(client_max_size=0)
     app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)
+    open_lines.close_when_ending(app)
     app.router.add_route('*', '/{path:.*}', handle)
     return app
 
@@ -551,7 +552,7 @@ def main(argv=None):
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         context.load_cert_chain(args.tls_cert, args.tls_key)
     web.run_app(create(args.upstream, token, args.token_file.parent.parent), host=args.listen, port=args.port, ssl_context=context,
-                access_log=None, print=None)
+                access_log=None, print=None, shutdown_timeout=open_lines.REQUEST_SECONDS)
 
 
 if __name__ == '__main__':

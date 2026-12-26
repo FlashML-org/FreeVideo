@@ -4,7 +4,9 @@ Only implemented errors belong here. Future editor reasons (locked, overlap,
 range, text, audio_full, MissingGlyphs) stay reserved until those routes exist.
 """
 from contextvars import ContextVar
+import errno
 import math
+from pathlib import Path
 import re
 import uuid
 from ..image_gen.failure import STAGES as IMAGE_STAGES
@@ -47,14 +49,15 @@ ERRORS = {
     'expired': (409, False, 'The server keeps results for a limited time and cleared this one before it was fetched.', 'Submit the request again.'),
     'checksum': (409, True, 'The video fetched from the server was incomplete or damaged, so it was not saved.', 'Resume the job to fetch the result again.'),
     'canvas_interrupted': (409, False, 'The generation service restarted during this run, and nothing from it was kept.', 'Run it again.'),
+    'director_stopped': (409, False, 'The built-in director stopped working on this film after repeated errors.', 'Choose a take for each remaining shot, or change the film: the director then tries again.'),
     'interrupted': (409, True, 'The job was interrupted; completed blocks are retained.', 'POST /freevideo/agent/v1/jobs/{id}/resume to continue generation.'),
     'generation_failed': (409, True, 'Generation failed; completed blocks are retained.', 'POST /freevideo/agent/v1/jobs/{id}/resume to retry unfinished blocks.'),
-    'insufficient_memory': (409, False, 'The requested generation exceeds the available memory budget.', 'Use the numerical alternatives in details or close other GPU applications, then submit a new job with a new ref.'),
-    'out_of_memory': (409, True, 'The backend ran out of memory.', 'Close other GPU applications, then POST /freevideo/agent/v1/jobs/{id}/resume using the existing job ID.'),
+    'insufficient_memory': (409, False, 'The requested generation exceeds the available memory budget.', 'Use the alternatives in details, or wait until the graphics memory named there is free, then submit a new job with a new ref.'),
+    'out_of_memory': (409, True, 'The backend ran out of memory.', 'POST /freevideo/agent/v1/jobs/{id}/resume using the existing job ID once more memory is free.'),
     'vlm_unavailable': (503, True, 'The local vision-language service is unavailable.', 'In Settings, under Models, install the prompt model, then retry.'),
     'vlm_failed': (409, True, 'The local vision-language request failed.', 'Submit the question again with a new ref.'),
     'model_missing': (503, False, 'The required local model is not installed.', 'In Settings, under Models, install the prompt model, then retry.'),
-    'ram_space': (409, True, 'The local model has insufficient available system memory.', 'Close other memory-intensive applications and retry with a new ref.'),
+    'ram_space': (409, True, 'The local model has insufficient available system memory.', 'Retry with a new ref once more memory is free.'),
     'context_length': (422, False, 'The question and images exceed the local model context limit.', 'Shorten the question or send fewer images, then submit with a new ref.'),
     'invalid_output': (409, True, 'The backend output is invalid or unavailable.', 'Restore the saved output, then POST /freevideo/agent/v1/jobs/{id}/resume; for a vision-language job, submit a new request.'),
     'vlm_invalid_json': (409, True, 'The local model returned an answer that is not valid JSON.', 'Submit the question again with format=json and a new ref.'),
@@ -63,6 +66,7 @@ ERRORS = {
     'unsupported_media': (422, False, 'The local model accepts images, not this media type.', 'Use POST /freevideo/agent/v1/media/frame to extract an image before asking the model.'),
     'internal_error': (500, True, 'An internal error prevented this operation from completing.', 'Read the job list and report request_id if the error persists.'),
     'local_only': (403, False, 'This endpoint does not allow requests from this peer address.', 'Run the client on the FreeVideo computer and connect using its loopback address.'),
+    'device_not_allowed': (403, False, 'The person at the computer that runs FreeVideo has not allowed other devices to use the assistant.', 'Ask them to allow it on that computer, then send it again.'),
     'origin_forbidden': (403, False, 'Origin must match this FreeVideo instance; a different origin was received.', 'Open the page served by this FreeVideo instance, or use a local command-line client without Origin.'),
     'continuation_unavailable': (409, False, 'This backend cannot continue video blocks.', 'Use POST /plan for a supported single block (unknown limit: seconds<=15), or enable continuation and resume.'),
     'not_resumable': (409, False, 'Only failed, interrupted or cancelled generation jobs can resume.', 'Read the job; wait for active jobs or submit a new job for a different request.'),
@@ -261,8 +265,8 @@ RECOVERY = {
     'submission_unknown': 'Read the job list, then retry the original submission with the same ref.',
 }
 REPAIR = {
-    'out_of_memory': 'Close other GPU applications first. ',
-    'insufficient_memory': 'Close other GPU applications, or use the numerical alternatives in details and submit with a new ref. ',
+    'out_of_memory': 'Wait until more memory is free. ',
+    'insufficient_memory': 'Use the alternatives in details, or wait until the graphics memory named there is free. ',
     'storage_unavailable': 'Restore write access and free disk space first. ',
     'source_missing': 'Restore the missing source first. ',
     'chain_missing': 'Restore the saved chain receipt first. ',
@@ -287,9 +291,9 @@ def recovery(code, *, kind=None, stage='request', resumable=True):
     if kind == 'image' and code == 'disk_full':
         return 'Tell the user to free disk space, then submit the picture again with a new ref.'
     if kind == 'music' and code == 'out_of_memory':
-        return 'Close other GPU applications, then submit the music job again with a new ref.'
+        return 'Submit the music job again with a new ref once more memory is free.'
     if kind in ('stems', 'sound', 'finish_sound', 'voice', 'voice_lines', 'voice_say') and code == 'out_of_memory':
-        return 'Close other GPU applications, then submit the job again with a new ref.'
+        return 'Submit the job again with a new ref once more memory is free.'
     if kind == 'image' and code == 'no_memory':
         return 'Lower the picture dimensions or use fewer reference pictures, then submit with a new ref.'
     if kind in RECOVERY and stage == 'terminal':
@@ -315,12 +319,14 @@ def safe_details(value):
                     or k == 'confirm' and isinstance(v, str) and re.fullmatch(r'cf[0-9a-f]{10}', v)
                     # Why an address was refused (access.check): one of three fixed words, never request text.
                     or k == 'reason' and v in ('port', 'origin', 'name')
+                    # Whether another device waits for the answer here, with or without a page to ask on, or was told no (lan_assistant).
+                    or k == 'reason' and v in ('ask', 'closed', 'refuse')
                     # Whether a size that fits is at the asked length or the longest at the asked size.
                     or k == 'kind' and v in ('shorter', 'smaller')
                     else safe_details(v)) for k, v in value.items() if k == 'kind' and v in ('shorter', 'smaller') or k in {
             'field', 'path', 'allowed', 'got', 'limit_bytes', 'block', 'total',
             'width', 'height', 'frames', 'seconds', 'failure_kind', 'alternatives', 'system_memory', 'paging_stop',
-            'free_vram', 'needed', 'free',
+            'free_vram', 'needed', 'free', 'vram_reserve',
             'owner', 'agent', 'ui', 'count',
             'confirm', 'reason', 'port'}}
     if value is None or type(value) in (bool, int):
@@ -370,6 +376,8 @@ FAILURE_REASONS = {
                   '生成已被停止'),
     'stopped_by_user': ('Generation was stopped',
                         '生成已被停止'),
+    'director_stopped': ('The AI could not go on with this film',
+                         'AI 未能继续制作这部影片'),
     'interrupted': ('Generation was interrupted',
                     '生成中途被打断'),
     'server_restarted': ('The server restarted and cleared this run before the result was fetched',
@@ -434,11 +442,11 @@ FAILURE_REASONS = {
                         '生成的角色参考视频无法读取'),
     'invalid_request': ('The generation settings are outside the supported range',
                         '生成参数不符合支持的范围'),
-    'invalid_drama': ('The short film settings are invalid',
+    'invalid_drama': ('The short drama settings are invalid',
                       '短剧设置有误'),
     'reshoot_limit': ('This shot has reached its generation limit',
                       '这个镜头已达到可生成的次数上限'),
-    'production_limit': ('This short film has reached its task limit',
+    'production_limit': ('This short drama has reached its task limit',
                          '这部短剧已达到可生成的任务数量上限'),
     'export_failed': ('Exporting the video failed',
                       '导出成片时出错'),
@@ -466,6 +474,8 @@ FAILURE_REASONS = {
                               '页面会话已失效'),
     'origin_forbidden': ('This action came from a different web address and was refused',
                          '这次操作来自其他网址，已被拒绝'),
+    'device_not_allowed': ('Other devices are not allowed to use the AI assistant on this computer',
+                           '这台电脑没有允许其他设备使用 AI 助手'),
     'local_only': ('This action is available only on the computer running FreeVideo',
                    '这项操作只能在运行 FreeVideo 的电脑上进行'),
     'page_required': ('This action needs the FreeVideo page open in a browser',
@@ -498,9 +508,9 @@ FAILURE_REASONS = {
                        '这个镜头已手动选定，不会自动更改'),
     'nothing_to_cancel': ('There is no unfinished task to cancel',
                           '没有可以取消的未完成任务'),
-    'not_allowed': ('This short film can be stopped or continued only by hand on the page',
+    'not_allowed': ('This short drama can be stopped or continued only by hand on the page',
                     '这部短剧只能在页面上手动停止或继续'),
-    'already_ended': ('This short film has already ended',
+    'already_ended': ('This short drama has already ended',
                       '这部短剧已经结束'),
     'needs_confirmation': ('This action needs approval first',
                            '这项操作需要先确认'),
@@ -508,13 +518,13 @@ FAILURE_REASONS = {
                          '这项操作已被拒绝'),
     'turn_abandoned': ('This request was abandoned',
                        '这次请求已被放弃'),
-    'managed_by_production': ('This take belongs to a short film and cannot be continued on its own',
+    'managed_by_production': ('This take belongs to a short drama and cannot be continued on its own',
                               '这一条属于一部短剧，不能单独继续生成'),
     'stale_revision': ('The card has changed since it was read',
                        '卡片在读取后已有改动'),
     'changed_by_user': ('This part was changed by hand',
                         '这部分内容已被手动修改'),
-    'card_in_use': ('An unfinished short film uses this card',
+    'card_in_use': ('An unfinished short drama uses this card',
                     '有未完成的短剧正在使用这张卡片'),
     'already_generating': ('Reference images for this card are already being made',
                            '这张卡片的参考图正在生成'),
@@ -592,7 +602,7 @@ FAILURE_NEXT = {
                  '等来源视频生成完成后再试'),
     'image_size': ('Make the image smaller, then try again',
                    '缩小图片后再试'),
-    'managed_by_production': ('Reshoot this shot, or continue the short film',
+    'managed_by_production': ('Reshoot this shot, or continue the short drama',
                               '重拍这个镜头，或继续这部短剧'),
     'already_generating': ('Try again when the reference images are finished',
                            '等参考图生成完成后再试'),
@@ -642,12 +652,9 @@ FAILURE_NEXT = {
                         '先用启动器安装 FreeVideo，再打开“手机连接”'),
     'turn_abandoned': ('Submit it again when needed',
                        '需要时重新提交'),
-    'insufficient_memory': ('Close other programs that use the graphics card, or use a smaller size or a shorter length, then try again',
-                            '关闭其他占用显卡的程序，或缩小尺寸、缩短时长后再试'),
-    'no_memory': ('Close other programs that use the graphics card, or use a smaller image size, then try again',
-                  '关闭其他占用显卡的程序，或缩小图片尺寸后再试'),
-    'ram_space': ('Close other programs that use memory, then try again',
-                  '关闭其他占用内存的程序后再试'),
+    'insufficient_memory': ('Use a smaller size or a shorter length, then try again', '缩小尺寸或缩短时长后再试'),
+    'no_memory': ('Use a smaller image size, then try again', '缩小图片尺寸后再试'),
+    'ram_space': ('Try again when more memory is free', '可用内存足够后再试'),
     'model_missing': ('Install the required model in the launcher or in Settings, then try again',
                       '在启动器或设置中安装所需模型后再试'),
     'pack_missing': ('Download the image model under "Models" in Settings, then try again',
@@ -660,6 +667,8 @@ FAILURE_NEXT = {
                   '需要时重新提交'),
     'stopped_by_user': ('Submit it again when needed',
                         '需要时重新提交'),
+    'director_stopped': ('Choose a take for each remaining shot, or change the film to let the AI go on',
+                         '可以自己为剩下的镜头选定版本，或修改影片后让 AI 继续'),
     'interrupted': ('Try again',
                     '重试'),
     'server_restarted': ('Generate it again',
@@ -690,8 +699,8 @@ FAILURE_NEXT = {
                           '先处理前面失败的任务，再重新提交'),
     'lost': ('Submit it again',
              '重新提交一次'),
-    'unknown_job': ('Reload the page and check the task list; submit again if needed',
-                    '刷新页面后查看任务列表，必要时重新提交'),
+    'unknown_job': ('Reload the page and check "Run status"; submit again if needed',
+                    '刷新页面后查看“运行状态”，必要时重新提交'),
     'not_found': ('Reload the page and make sure it still exists, then try again',
                   '刷新页面后确认它还在，再重试'),
     'source_missing': ('Restore or regenerate the previous video, then extend it',
@@ -712,8 +721,8 @@ FAILURE_NEXT = {
                             '检查磁盘空间和文件夹写入权限后再试'),
     'disk_full': ('Free up disk space, then try again',
                   '清理磁盘空间后再试'),
-    'submit_interrupted': ('Check the task list to see whether it started; submit again if it did not',
-                           '查看任务列表确认是否已开始，没有再重新提交'),
+    'submit_interrupted': ('Check "Run status" to see whether it started; submit again if it did not',
+                           '在“运行状态”里确认是否已开始，没有再重新提交'),
     'timeout': ('Try again; if it happens again, use a shorter length or a smaller size',
                 '请重试；再次出现时，请缩短时长或降低尺寸'),
     'invalid_media': ('Use a file that plays normally, then try again',
@@ -722,7 +731,7 @@ FAILURE_NEXT = {
                         '重新生成这个角色参考视频后再试'),
     'invalid_request': ('Change the settings to a supported range, then try again',
                         '把设置改到可用范围内后再试'),
-    'invalid_drama': ('Check the drama settings, then try again',
+    'invalid_drama': ('Check the short drama settings, then try again',
                       '检查短剧设置后再试'),
     'reshoot_limit': ('Choose one of the existing takes, or add a new shot',
                       '改为选用已有的镜头，或新建一个镜头'),
@@ -736,6 +745,8 @@ FAILURE_NEXT = {
                           '把短于 10 秒的段合并或重新生成后再试'),
     'chain_rejected': ('Change the size or the length, then try again',
                        '更换尺寸或时长后再试'),
+    'device_not_allowed': ('Choose "Allow" on the computer that runs FreeVideo, then send it again',
+                           '在运行 FreeVideo 的电脑上点“允许”后再发送'),
     'local_only': ('Do this on the computer that runs FreeVideo',
                    '在运行 FreeVideo 的电脑上操作'),
     'page_required': ('Open the FreeVideo page in the browser, then do this there',
@@ -758,9 +769,9 @@ FAILURE_NEXT = {
                        '要更换时，请在页面上手动改选'),
     'nothing_to_cancel': ('Nothing to do; submit a new task when needed',
                           '无需操作，需要时再提交新任务'),
-    'not_allowed': ('Stop or continue this drama on the page',
+    'not_allowed': ('Stop or continue this short drama on the page',
                     '在页面上手动停止或继续这部短剧'),
-    'already_ended': ('Start a new drama when needed',
+    'already_ended': ('Start a new short drama when needed',
                       '需要时新建一部短剧'),
     'needs_confirmation': ('Confirm first, then run this action',
                            '确认后再执行这项操作'),
@@ -770,7 +781,7 @@ FAILURE_NEXT = {
                        '刷新页面查看最新内容后再改'),
     'changed_by_user': ('Continue from the content you edited by hand, or reload the page and try again',
                         '按手动修改后的内容继续，或刷新页面后重新操作'),
-    'card_in_use': ('Wait for the drama to end, or stop it first, then change this card',
+    'card_in_use': ('Wait for the short drama to end, or stop it first, then change this card',
                     '等短剧结束，或先停止它后再改这张卡片'),
     'project_changed': ('Reload the page to see the latest content, then change it again',
                         '刷新页面查看最新内容后再改'),
@@ -890,6 +901,64 @@ def reasons(error, kind=None):
     if step:
         result.update(next_zh=FAILURE_NEXT_ZH[code], next_en=FAILURE_NEXT_EN[code])
     return result
+
+
+# The codes that say no cause of their own: with them a job keeps the program's text (Jobs.program_text took the paths,
+# prompts and names out), and a page can find the cause in it. Any other code is its own reason.
+PROGRAM_TEXT = ('generation_failed', 'internal_error', 'out_of_memory', 'insufficient_memory', 'storage_unavailable')
+
+
+# A file's name after a placeholder for its folder, and a weights file's name anywhere, in quotes or bare. The folder's
+# kind and the ending stay, as does manifest.json: the page finds the cause by them. A bare name may hold spaces, but
+# only up to its ending: without one it stops at the first space.
+_PLACE, _WEIGHTS = r'<[A-Za-z]+>[/\\]+(?:(?:models|cache)[/\\]+)?', r'\.(?:safetensors|gguf|ckpt|pth?|bin)'
+_KEPT = r'(?!(?:(?:models|cache)[/\\]+)?manifest\.json)'
+_BARE = r"""(?:[^\s'"<>:]|'(?=\w))"""
+_FILE_NAME = re.compile(
+    r'''(?P<quote>['"])(?:(?P<place>''' + _PLACE + r''')''' + _KEPT + r'''(?:(?!(?P=quote))[^\n])*?(?P<ending>\.\w{1,12})?'''
+    r'''|(?:(?!(?P=quote))[^\n])*?(?P<weights>''' + _WEIGHTS + r'''))(?P=quote)'''
+    r'''|(?P<bare_place>''' + _PLACE + ')' + _KEPT + '(?:(?:' + _BARE + '{1,120} ){0,6}' + _BARE + r'''{0,120}(?P<bare_ending>\.\w{1,12})(?=[\s'"<>:,;)]|\.?$)|''' + _BARE + '+)'
+    r'''|[^\s'"<>:/\\]+(?P<bare_weights>''' + _WEIGHTS + r''')\b''', re.I)
+
+
+def _no_name(match):
+    part = match.groupdict(default='')
+    return part['quote'] + part['place'] + part['bare_place'] + '<FILE>' + part['ending'] + part['weights'] \
+        + part['bare_ending'] + part['bare_weights'] + part['quote']
+
+
+def without_file_names(text):
+    """`text` (its folders already replaced by placeholders) without the names of files: people name them."""
+    return _FILE_NAME.sub(_no_name, text)
+
+
+def storage_failed(error, folders=()):
+    """Whether an exception clearly is the disk's: no space left, or one of FreeVideo's own `folders` cannot be written.
+    A refused file anywhere else, or one another program holds open, is not said to be the storage."""
+    from ..disk_space import file_reason, ran_out
+    if ran_out(error):
+        return True
+    if not isinstance(error, OSError) or error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS) \
+            or file_reason(error, write=True) != 'not_writable':
+        return False
+    names = [Path(name) for name in (error.filename, error.filename2) if isinstance(name, str) and name]
+    return any(name.is_relative_to(folder) for name in names for folder in folders)
+
+
+EXCEPTION_LINE = re.compile(r'(?:Cause:\s+)?(?:[A-Za-z_]\w*\.)*([A-Z]\w{0,60}(?:Error|Exception))(?::\s*(?:\[(Errno|WinError) (\d{1,10})\])?|\s*$)')
+
+
+def exception_name(text):
+    """The class name, with the system's number, that a failure's text starts with ('PermissionError 13', 'WinError 5'), as
+    failure_details.error_name says it of an exception; '' when it starts with none. Never any of the words after it."""
+    lines = str(text or '').strip().splitlines()
+    if lines and lines[0].startswith('FreeVideo generation failed'):
+        lines = lines[1:]
+    found = EXCEPTION_LINE.match(lines[0].strip()) if lines else None
+    if found is None:
+        return ''
+    name, system, number = found.groups()
+    return 'WinError ' + number if system == 'WinError' else name + (' ' + number if number else '')
 
 
 def capture_other_usage(error):

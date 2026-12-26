@@ -59,6 +59,24 @@ def start_menu_directory():
     return _shell_folder(0x02, 'Start menu')  # CSIDL_PROGRAMS
 
 
+def tell_windows(stage, path):
+    """Explorer hears of the link when it is saved, under its first name; the desktop it then did not draw the icon on
+    showed nothing until it was refreshed. So it is told of the last name as well. Never a reason to fail."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        call = ctypes.WinDLL('shell32').SHChangeNotify
+        call.argtypes = [wintypes.LONG, wintypes.UINT, ctypes.c_wchar_p, ctypes.c_wchar_p]
+        call.restype = None
+        here = 0x0005 | 0x3000  # SHCNF_PATHW, SHCNF_FLUSHNOWAIT
+        for event, first, second in ((0x0001, stage, path),             # SHCNE_RENAMEITEM
+                                     (0x0002, path, None),              # SHCNE_CREATE, when it never knew the first name
+                                     (0x2000, path, None)):             # SHCNE_UPDATEITEM, when the same name starts another copy now
+            call(event, here, plain_text(str(first)), second and plain_text(str(second)))
+    except (OSError, AttributeError, ValueError):
+        pass
+
+
 def write_link(path, target, arguments, working_directory, icon):
     """Use IShellLinkW / IPersistFile, including Unicode and redirected desktops."""
     import ctypes as c
@@ -325,6 +343,7 @@ def _place(folder, entry, target, arguments, icon):
             error.folder_refused = isinstance(error, PermissionError) or '0x80070005' in text or 'access is denied' in text
             raise
         os.replace(stage, path)     # refused while the older link is open somewhere: that passes, whatever its error number
+        tell_windows(stage, path)
     finally:
         if stage.exists(): stage.unlink()
     return dict(status='created', path=str(path), target=str(target), arguments=arguments, sha256=digest(path))

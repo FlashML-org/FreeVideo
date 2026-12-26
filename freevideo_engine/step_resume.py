@@ -35,6 +35,7 @@ before every forward, from the sampler's starting noise: that noise is taken bef
 the held clip and selection are part of what a saved step belongs to.
 """
 import os
+from functools import partial
 from pathlib import Path
 import threading
 import time
@@ -42,7 +43,6 @@ import time
 from . import shared_file
 
 VERSION = 1
-VIDEO_SHIFT, AUDIO_SHIFT = 12., 3.        # the vendored sampler's defaults
 
 
 class ResumeRejected(RuntimeError):
@@ -52,8 +52,11 @@ class ResumeRejected(RuntimeError):
 class StepState:
     """Saves the rows after each step, and applies a matching saved step once."""
 
-    def __init__(self, path, identity, steps):
+    def __init__(self, path, identity, steps, grouping=None):
         self.path, self.identity, self.steps = Path(path), identity, steps
+        # How this pass groups its work, and whether any step before was made in other groups (decode_resume.step_identity).
+        self.grouping, self.mixed = grouping, False
+        self._made = None       # which rows the scheduler made last is for
         self.saved = self.resume = None
         self.start = 0
         self.previous_seconds = []
@@ -95,15 +98,20 @@ class StepState:
         if (None if cache is None else (cache.get('kind'), cache.get('threshold'), cache.get('steps'))
                 if isinstance(cache, dict) else False) != self.with_cache:
             return None
+        identity, grouping = saved.get('identity'), saved.get('grouping')
+        if 'grouping' not in saved:
+            from .decode_resume import split_identity
+            identity, grouping = split_identity(identity)
         done = saved.get('completed')
         if (saved.get('fixed_audio', False) is not self.fixed_audio or saved.get('version') != VERSION
-                or saved.get('identity') != self.identity
+                or identity != self.identity
                 or saved.get('steps') != self.steps or type(done) is not int
                 or not 0 < done < self.steps or len(saved.get('step_seconds', ())) != done
                 or not all(isinstance(saved.get(key), torch.Tensor) and bool(saved[key].isfinite().all())
                            for key in self._kinds())):
             return None
         self.resume, self.start = saved, done
+        self.mixed = saved.get('mixed') is True or grouping != self.grouping
         self.previous_seconds = [float(seconds) for seconds in saved['step_seconds']]
         self.finished = done
         return saved
@@ -111,13 +119,13 @@ class StepState:
     def scheduler(self, shift=12., **options):
         """The engine scheduler for the sampler: resumed, and observed."""
         from .step_grid import scheduler
-        return scheduler(shift, start=self.start, observer=self._observe, **options)
+        # The samplers make the one of the video first, then that of the sound. Their time shifts do not tell which is which:
+        # an acceleration LoRA brings its own.
+        kind = 'audio' if self._made == 'video' else 'video'
+        self._made = kind
+        return scheduler(shift, start=self.start, observer=partial(self._observe, kind), **options)
 
-    def _observe(self, scheduler, sample, updated):
-        kind = {VIDEO_SHIFT: 'video', AUDIO_SHIFT: 'audio'}.get(scheduler.shift)
-        if kind is None:
-            self.failed = 'unknown schedule'
-            return
+    def _observe(self, kind, scheduler, sample, updated):
         if self.resume is not None and kind not in self._verified and not (self.prefix is not None and kind == 'audio'):
             import torch
             # `sample` is the sampler's own tensor, overwritten right after this
@@ -220,7 +228,8 @@ class StepState:
             else:
                 extra['audio'] = self._rows['audio'].detach().to('cpu', copy=True)
             value = dict(version=VERSION, identity=self.identity, steps=self.steps, completed=self.finished,
-                         step_seconds=list(self.previous_seconds), video=video, **extra)
+                         step_seconds=list(self.previous_seconds), video=video, grouping=self.grouping,
+                         mixed=self.mixed, **extra)
         except Exception as error:
             self.failed = str(error) or type(error).__name__
             self._rows = {}

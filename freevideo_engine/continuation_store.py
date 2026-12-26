@@ -205,6 +205,29 @@ def load(video_path, *, directory=None):
         return None
 
 
+def carry(source, target, *, size, frames, directory=None):
+    """Give `target`, a video that ends with exactly `source`'s own ending, the record `source` kept.
+
+    `size` and `frames` are the source video's picture size and length: a record that does not describe
+    them is left where it is. False when nothing was carried. The place in the chain stays the source's,
+    so a video continued from `target` starts where one continued from `source` would.
+    """
+    from .continuation import OVERLAP_FRAMES
+    value = load(source, directory=directory)
+    if value is None:
+        return False
+    metadata = dict(value['metadata'])
+    kept = metadata['geometry']
+    shown = kept['frames'] - (OVERLAP_FRAMES if metadata['chain']['segment'] > 1 else 0)
+    if (kept['width'], kept['height']) != tuple(size) or shown != frames:
+        return False
+    # The seam sound belongs to the pair of videos it was made between.
+    metadata.pop('audio_lead_in', None)
+    write(_path(video_id(target), directory),
+          dict({key: value[key] for key in ('video_lo', 'video_hi', 'audio')}, metadata=metadata))
+    return True
+
+
 def delete(video_path):
     delete_id(video_id(video_path))
 
@@ -213,7 +236,7 @@ def delete_id(identifier):
     _path(identifier).unlink(missing_ok=True)
 
 
-def prune(keep=64):
+def prune(keep=256):
     if type(keep) is not int or keep < 0:
         raise ValueError('Continuation retention must be a nonnegative integer')
     records = []

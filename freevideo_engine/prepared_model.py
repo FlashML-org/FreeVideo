@@ -19,6 +19,7 @@ CATALOG = Path(__file__).with_name('prepared_models.json')
 # (connect, total) seconds per pass; slow-network retries stop once the budget is spent.
 PREFLIGHT_PASSES = ((5, 12), (10, 30))
 PREFLIGHT_SECONDS = 150
+BEGUN = 10**9       # bytes of a download that are worth going on with
 
 
 @plain_errors
@@ -43,7 +44,53 @@ def catalog():
         prefix = variant['cache_prefix']
         if prefix + '/manifest.json' not in names:
             raise ValueError('Prepared variant is missing its pinned cache manifest')
+    value['variants'].update(_beside())
     return value
+
+
+def _beside():
+    """The models of beside_models.json as variants, once they are published: a first installation takes the usual one of
+    them for its own, and a file of it that went missing comes back as any other model file does."""
+    from . import beside_install
+    spec, found = beside_install.catalog(), {}
+    there = beside_install.copied(spec)
+    if spec.get('repo') and spec.get('revision'):
+        for name, model in spec['models'].items():
+            base = model['packages']['base']
+            place = beside_install.place('', spec, name, 'base')
+            found[name] = dict(repo=spec['repo'], revision=spec['revision'], beside=True, folder=place.parents[len(PurePosixPath(base['folder']).parts) - 1].name,
+                               cache_prefix='%s/%s' % (base['folder'], model['cache']),
+                               files=[dict(row, file=file, **({'modelscope': dict(there, file=file)} if there else {})) for row in base['files']
+                                      for file in ['%s/%s' % (base['folder'], row['file'])]])
+    return found
+
+
+def int8_variant(value, root):
+    """Which INT8 model this installation has, or gets when it has none yet.
+
+    Only a first installation gets the usual one of beside_models.json as its own. One that has a model keeps it as its own,
+    and the other is installed beside it: an earlier version it may go back to does not know those weights. A first
+    installation that an earlier version began, and that has more than BEGUN of the other model already, goes on with it."""
+    from . import beside_install
+    from .variant_cleanup import active_variant, variant_folder
+    active, cache = active_variant(root, value)
+    if active and value['variants'][active].get('beside'):
+        return active
+    usual = (beside_install.catalog().get('default') or {}).get('model')
+    if cache is not None or usual not in value['variants']:
+        return 'int8_convrot'
+    begun = {name: _bytes_in(variant_folder(io_path(root), value, name)) for name in ('int8_convrot', usual)}
+    return 'int8_convrot' if begun['int8_convrot'] > max(BEGUN, begun[usual]) else usual
+
+
+def _bytes_in(folder):
+    total = 0
+    for path in folder.rglob('*') if folder.is_dir() else ():
+        try:
+            total += path.stat().st_size
+        except OSError:         # taken away just now
+            continue
+    return total
 
 
 def preferred_format(hardware):
@@ -70,19 +117,22 @@ def folder_name(value, variant):
 
 
 @plain_errors
-def select(capability, root, *, scale_granularity=None):
+def select(capability, root, *, scale_granularity=None, variant=None):
     value = catalog()
     scale = scale_granularity or ('per_tensor' if capability[0] >= 10 else 'rowwise')
     if scale not in ('rowwise', 'per_tensor', 'int8_convrot'):
         raise ValueError('Unknown prepared model scale format')
-    variant = value['variants'].get(scale)
+    # A Mac's engine and the offline packages know the first INT8 model only (they name no capability, or the variant).
+    name = variant or (int8_variant(value, root) if scale == 'int8_convrot' and capability is not None else scale)
+    variant = value['variants'].get(name)
     if variant is None:
         return None  # Never change quantization to make an artifact fit a GPU.
     # Adding another format must not move an existing installation to a new
     # directory or redownload its unchanged model. Variants may pin separately.
     revision = variant.get('revision', value['revision'])
     folder = resolved(Path(root).expanduser()) / 'prepared' / folder_name(value, variant)
-    return dict(repo=value['repo'], revision=revision, scale_granularity=scale,
+    return dict(repo=variant.get('repo', value['repo']), revision=revision, scale_granularity=scale,
+                **({'variant': name} if variant.get('beside') else {}),
                 directory=plain(folder), cache=plain(folder / variant['cache_prefix']),
                 private=value.get('private', False), format=value['format'])
 
@@ -92,15 +142,16 @@ def files(selection):
     if not selection:
         return []
     value = catalog()
-    if any(selection.get(k) != value[k] for k in ('repo', 'format')):
+    variant = value['variants'].get(selection.get('variant', selection['scale_granularity']))
+    repo = (variant or {}).get('repo', value['repo'])
+    if selection.get('repo') != repo or selection.get('format') != value['format']:
         raise ValueError('Prepared model selection changed; review setup again')
-    variant = value['variants'].get(selection['scale_granularity'])
     if variant is None or resolved(selection['cache']) != resolved(Path(selection['directory']) / variant['cache_prefix']):
         raise ValueError('Invalid prepared model cache path')
     revision = variant.get('revision', value['revision'])
     if selection.get('revision') != revision:
         raise ValueError('Prepared model selection changed; review setup again')
-    return [dict(row, repo=value['repo'], revision=revision, prepared=True,
+    return [dict(row, repo=repo, revision=revision, prepared=True,
                  official_only=bool(value.get('private'))) for row in variant['files']]
 
 

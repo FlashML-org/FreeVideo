@@ -1,0 +1,30 @@
+{
+  "id": "model/h3",
+  "version": 1,
+  "slots": [
+    "model"
+  ],
+  "layer": "weights",
+  "bind": "process",
+  "picture": "same",
+  "saves": [],
+  "show": {
+    "name": "H3",
+    "line": {
+      "words": "scheme.model.h3"
+    }
+  },
+  "value": {
+    "spec": "h3"
+  },
+  "code": 21,
+  "package": {
+    "model": "h3",
+    "name": "base"
+  },
+  "needs_machine": {
+    "vendor": [
+      "nvidia"
+    ]
+  }
+}

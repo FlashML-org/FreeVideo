@@ -40,6 +40,7 @@ import json
 import os
 from pathlib import Path
 
+from . import slept
 from .hardware import GiB
 from .policy import ResourceBudgetError
 
@@ -221,10 +222,12 @@ PENDING_LIMIT = 65536
 
 class StepEvents:
     """New `sampling_start` and `step` events of a worker log, read from where the last call stopped; never holds the
-    file open."""
+    file open. Where the clock goes on while the computer sleeps (Windows), a step it slept through says hours: they are
+    taken off, or a few slower steps after it would read as many times the usual time and stop the run."""
 
     def __init__(self, path):
         self.path, self.offset, self.pending = Path(path), 0, b''
+        self.asleep = slept.total()
 
     def __call__(self):
         try:
@@ -244,5 +247,16 @@ class StepEvents:
                 except (ValueError, UnicodeError):
                     continue
                 if isinstance(event, dict) and event.get('event') in EVENTS:
-                    events.append(event)
+                    events.append(self._awake(event))
         return events
+
+    def _awake(self, event):
+        if event['event'] == 'sampling_start':
+            self.asleep = slept.total()     # what came before a pass is in none of its steps
+            return event
+        napped, seconds = slept.in_clock(self.asleep), event.get('seconds')
+        # A step shorter than the sleep was over before it and is only read now: the one it slept in comes next.
+        if napped is None or type(seconds) not in (int, float) or seconds <= napped:
+            return event
+        self.asleep = slept.total()
+        return dict(event, seconds=seconds - napped)

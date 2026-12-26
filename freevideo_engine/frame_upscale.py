@@ -478,8 +478,7 @@ def model_frame(weights, device):
         except RuntimeError as error:
             if not memory_ran_out(error):
                 raise
-            raise UpscaleError('upscale_memory', 'Not enough GPU memory to upscale. Close other programs that use '
-                               'the GPU, then try again') from error
+            raise UpscaleError('upscale_memory', 'Not enough GPU memory to upscale. Try again when more of it is free') from error
     return frame
 
 

@@ -27,7 +27,7 @@ from . import execution_paths
 from .top_level_modules import load
 from .monitoring import save
 from .long_paths import io_path, resolved, plain, plain_errors
-from . import disk_space, network, windows_blocked
+from . import disk_space, known_reasons, network, windows_blocked
 from .launcher_settings import default_language
 from .system import windows
 
@@ -135,11 +135,33 @@ def retry_after(error):
     return min(MAX_SERVER_WAIT_SECONDS, max(d for d in delays if d == d))
 
 
+def _file_kind(error):
+    """What the system answered about a file of the update on this computer: 'disk', 'in-use', 'denied', 'threat' (security
+    software), or 'write' for any other answer; None when the error is not about a file. A network error is an OSError too."""
+    if not isinstance(error, OSError) or isinstance(error, (urllib.error.URLError, ConnectionError, TimeoutError,
+                                                            socket.gaierror, ssl.SSLError)):
+        return None
+    winerror = getattr(error, 'winerror', None)
+    if type(winerror) is int and winerror >= 10000:     # Winsock's own numbers
+        return None
+    if disk_space.ran_out(error):
+        return 'disk'
+    if winerror == 225:
+        return 'threat'
+    if winerror in (32, 33) or error.errno in (errno.EBUSY, getattr(errno, 'ETXTBSY', errno.EBUSY)):
+        return 'in-use'
+    if winerror in (5, 19) or winerror is None and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return 'denied' if winerror or error.filename is not None else None      # a connection a firewall refuses names no file
+    from .failure_details import disk_code
+    return 'write' if error.filename is not None or disk_code(error) else None
+
+
 def failure_kind(error):
     if isinstance(error, UpdateUnavailable):
         return error.kind
-    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-        return 'disk'
+    kind = _file_kind(error)
+    if kind:
+        return kind
     if isinstance(error, urllib.error.HTTPError):
         headers = {str(k).lower(): v for k, v in (error.headers or {}).items()}
         if error.code == 429 or (error.code == 403 and
@@ -174,15 +196,24 @@ def mac_install_failure(reason, zh=False):
     return MAC_INSTALL_FAILURES.get(reason, ('', ''))[bool(zh)]
 
 
+# Ends whose sentence gives no cause: the error's name goes with it.
+UNEXPLAINED = ('write', 'unexpected')
+
+
 def error_text(row, zh=False):
     """Product copy stays separate from raw exceptions, URLs and credentials."""
+    from .failure_details import PERMISSION_ACTION_OTHER, PLAIN_CAUSES, UPDATE_START_BLOCKED
     messages = {
+        'denied': PLAIN_CAUSES['denied'][0],
         'rate_limited': ('The update service is busy.', '更新服务繁忙。'),
         'missing': ('The files for the new version are still being published.', '新版本的文件还在发布中。'),
         'blocked': ('The update service could not be reached.', '无法访问更新服务。'),
         'connection': ('Could not connect to the download server.', '无法连接下载服务器。'),
         'invalid': ('The downloaded update files are incomplete or damaged.', '下载的更新文件不完整或已损坏。'),
         'disk': ('There is not enough disk space to download the update.', '磁盘空间不足，无法下载更新。'),
+        'in-use': PLAIN_CAUSES['in-use'][0],
+        'threat': UPDATE_START_BLOCKED['threat'],
+        'write': ('The update could not be saved. Try again.', '更新文件无法保存，请重试。'),
         'withdrawn': ('This version is no longer offered, so it was not installed. You can keep using the current version.',
                       '这个版本已不再提供，因此没有安装。当前版本可以照常使用。'),
         'unexpected': ('The update stopped because of an error in FreeVideo. If it happens again, use "Report a problem".',
@@ -192,6 +223,8 @@ def error_text(row, zh=False):
     if message is None:
         return row.get('error', '')  # Other frontend errors retain their own copy.
     text = message[bool(zh)]
+    if row.get('error_code') == 'denied':       # what to do, not that it is tried again: nobody else can allow it
+        return text + ('' if zh else ' ') + PERMISSION_ACTION_OTHER[bool(zh)]
     if row.get('retry_at'):
         return text + ('稍后会自动重试，当前版本可以照常使用。' if zh else
                        ' FreeVideo will try again later. You can keep using the current version.')
@@ -1115,9 +1148,17 @@ def download(candidate, root, token='', *, progress=None, cancel=None, language=
         # reports a failed write (23), and what is free now against what is still to come tells the same.
         kept = min(asset['bytes'], partial.stat().st_size) if partial.is_file() else 0
         short = asset['bytes'] - kept + 16*2**20 - disk_space.free_bytes(target.parent)
-        if (short > 0 or any(row.get('reason') == 'curl-23' for row in getattr(error, 'attempts', None) or ())
-                or any(row.get('error_class') in ('disk-full', 'write') for row in getattr(error, 'package_attempts', None) or ())):
+        rows = getattr(error, 'package_attempts', None) or ()
+        if short > 0 or any(row.get('error_class') == 'disk-full' for row in rows):
             raise UpdateUnavailable('disk', need=max(short, 0)) from error
+        if (any(row.get('reason') == 'curl-23' for row in getattr(error, 'attempts', None) or ())
+                or any(row.get('error_class') == 'write' for row in rows)):
+            # Room is left, so it is not the disk's size: a write of our own to the same place says what it is.
+            from .image_gen.image_pack import _write_answer
+            answer = _write_answer(Path(str(target) + '.partial'))[0]
+            if answer is not None:
+                raise answer from None
+            raise UpdateUnavailable('write') from error
         raise UpdateUnavailable('connection') from error
     cancelled()
     if build_target(candidate) == 'linux-x86_64':
@@ -1491,7 +1532,10 @@ def resumed_update(current, root, *, seconds=600):
             result = dict(source=source, pages=source != 'start' and (record.get('pages') is True or source == 'browser'))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
-    save(updates / 'resumed.json', dict(revision=current['revision'], at=time.time()), durable=True)
+    try:
+        save(updates / 'resumed.json', dict(revision=current['revision'], at=time.time()), durable=True)
+    except OSError:
+        pass        # asked while the launcher opens, which a full disk must not stop: at worst the next start asks once more
     return result
 
 
@@ -1756,9 +1800,11 @@ class UpdateClient:
                         elapsed_seconds=time.monotonic() - began)])
                     if isinstance(error, UpdateUnavailable) and error.need > 0:
                         row['need_bytes'] = error.need
+                    if row['error_code'] in UNEXPLAINED:
+                        row['exception'] = known_reasons.exception_name(error)
                     if row['error_code'] == 'unexpected':
                         log.exception('Launcher update %s stopped unexpectedly', operation)
-                if (not stopped and row['error_code'] not in ('invalid', 'disk', 'withdrawn')
+                if (not stopped and row['error_code'] not in ('invalid', 'disk', 'withdrawn', 'threat', *(() if operation == 'check' else ('write',)))
                         and (operation == 'check' or self.failures <= MAX_DOWNLOAD_RETRIES)):
                     delay = max(min(MAX_RETRY_SECONDS, RETRY_SECONDS * 2**min(self.failures - 1, 4)),
                                 retry_after(error))
@@ -1769,7 +1815,7 @@ class UpdateClient:
                 # and only retries; the failure of a check that is shown stays current.
                 if quiet and self.state.get('retry_operation') != 'check':
                     return
-                row['error'] = error_text(row)
+                row['error'] = known_reasons.with_error_name(error_text(row), row.get('exception'))
                 self.state = row
         if operation != 'check':
             from .keep_awake import awake_for

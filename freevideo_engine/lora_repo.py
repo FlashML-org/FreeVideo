@@ -382,7 +382,7 @@ def judge(text, size, targets=None):
     try:
         end = max([int(row['data_offsets'][1]) for row in header.values()] or [0])
         types = Counter(str(row['dtype']) for row in header.values())
-    except (KeyError, IndexError, TypeError, ValueError):
+    except (KeyError, IndexError, OverflowError, TypeError, ValueError):       # 1e999 in a header is read as infinity
         raise ValueError('Not a safetensors file') from None
     if not shapes or 8 + len(text) + end != size:
         raise ValueError('Not a safetensors file')
@@ -577,7 +577,7 @@ def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, mir
         part.parent.mkdir(parents=True, exist_ok=True)
         have = part.stat().st_size if part.is_file() else 0
     except OSError as error:
-        raise lora_add._failure(error) from None
+        raise lora_add._failure(error, 'not_writable') from None
     if not lora_add._free(part.parent, source['bytes'] - min(have, source['bytes']) + RESERVE):
         raise AddError('disk_space')
     urls, idle, last, wrong = file_urls(source, mirror=mirror), 0, None, 0
@@ -630,7 +630,7 @@ def _transfer(url, part, total, progress, check, opener, resolver, token):
             if (response.getheader('Content-Length') or str(total)).strip() != str(total):
                 raise AddError('server')              # not the file that was looked at
         read, looked = getattr(response, 'read1', None) or response.read, 0.
-        with part.open('ab' if have else 'wb') as output:
+        with lora_add._local(part, 'ab' if have else 'wb') as output:
             progress(have, total)
             while have < total:
                 if time.monotonic() - looked > .3:    # check() reads the queue's file
@@ -724,6 +724,17 @@ class LoraProvider(Provider):
         _discard(entry)                                # the staging folder; a part left of a file that turned out to be here
         self.added.change(lambda rows: rows[row_id].update(file=given, reused=reused) if row_id in rows else None)
         progress(entry['source']['bytes'], entry['source']['bytes'])
+
+    def cancelled(self, row_id):
+        """As run() does when it is cancelled: the row leaves the list, so nobody could go on from the part or remove it."""
+        try:
+            entry = self.added.certain().get(row_id)
+            if entry and not entry.get('file') and Path(entry['folder']).is_dir():
+                _discard(entry)
+                if not part_of(entry).exists():       # held by another program: its record stays, and the next add clears both
+                    self.added.forget(row_id)
+        except OSError:
+            pass                                      # it is cancelled all the same; the next add clears it
 
     def remove(self, row_id):
         """Deletes the file only while it is still the one that was added, and only when it was fetched here. The record

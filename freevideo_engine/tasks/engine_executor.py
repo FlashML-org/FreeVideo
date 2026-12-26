@@ -477,7 +477,7 @@ def _inputs(**values):
                   continue_from='', frames=0, first_frame_reference=False, voice_reference=False, hide_tail=False,
                   step_cache='none', upscale_factor='2', allow_empty_prompt=False, upscale_from='', upscale_to='',
                   fast_mode='none', shown_estimate=None, not_rewritten=False, requested_level=None, region_edit='',
-                  attention='', chosen_set='')
+                  attention='', chosen_set='', model='', model_lora='', model_sparse=None)
     inputs.update(values)
     return inputs
 

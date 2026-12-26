@@ -96,9 +96,9 @@ def resolve_paths(value, *, folders=None):
             raise ValueError('invalid_loras')
         return path
 
-    if any(row['name'] not in names for row in rows):
+    from ..comfy_assets import listed_lora, resolve_loras
+    if any(listed_lora(row['name'], names) is None for row in rows):
         raise ValueError('lora_not_found')
-    from ..comfy_assets import resolve_loras
     resolved = resolve_loras(json.dumps(rows), names, resolve)
     return [dict(name=row['name'], **item) for row, item in zip(rows, resolved)]
 

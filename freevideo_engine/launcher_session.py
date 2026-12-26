@@ -165,9 +165,10 @@ CHINESE_ONLY = set()
 class VersionSwitchFailed(Exception):
     """Going to another version stopped; `reason` is a short word the page can show. `short`: for 'disk', the bytes
     still to free as the download itself counted them (0 when not known)."""
-    def __init__(self, reason, short=0):
+    def __init__(self, reason, short=0, exception=None):
         super().__init__(reason)
         self.reason, self.short = reason, int(short or 0)
+        self.exception = exception      # the name of the error behind it, where the update client kept one
 
 
 def _switch_reason(error):
@@ -180,8 +181,16 @@ def _switch_reason(error):
         return 'security'
     if getattr(error, 'errno', None) == errno.ENOSPC or getattr(error, 'winerror', None) == 112:
         return 'disk'
+    from .launcher_update import _file_kind
+    kind = _file_kind(error)
+    if kind in ('in-use', 'denied'):
+        return kind
     reason = getattr(error, 'reason', None) or str(error) or type(error).__name__
-    return {'connection': 'network'}.get(reason, reason)
+    return {'connection': 'network', 'threat': 'security'}.get(reason, reason)
+
+
+# Reasons a switch that failed has a sentence of its own for (Main.qml backFailure).
+SWITCH_WORDED = ('disk', 'busy', 'downloads_running', 'network', 'security')
 
 
 def _free_bytes(folder):
@@ -214,6 +223,7 @@ class Session:
     update_snoozed = {}
     # Going back to the previous version: a switch in progress, and whether this build was noted in the ledger.
     version_switch = None
+    weights_stay = None     # what keeps the whole weight files an earlier version needs, while going back to it
     version_switch_cancel = None
     version_refused = None   # {direction, reason} of a switch that something running held back, until that has ended
     version_stay = False     # that switch turns updating by itself off (change_version)
@@ -263,6 +273,7 @@ class Session:
     foreign_state = foreign_thread = None
     clients_polled = queue_polled = foreign_polled = receipt_polled = resume_until = resume_polled = bridge_polled = 0.
     bridge_pending = False
+    update_moved = False   # Update was pressed in a Mac app that was moved while it runs: the window says what to do
     bridge_written = (0., None)
     update_checked = 0.
     settle_at = None
@@ -534,6 +545,29 @@ class Session:
                       '路径中的第 {number} 个文件夹名含有 Windows 不允许出现在文件夹名中的控制字符。请修改该名称，或另选一个文件夹。',
                       {'number': number})
 
+    def location_problem_text(self, found):
+        """The line under a folder field for a folder nothing can be installed in (installed_files.location_problem)."""
+        if found == 'number-sign':
+            return self.t('The installation path cannot contain "#". Choose another folder.',
+                          '安装位置的路径里不能有“#”，请换一个文件夹。')
+        if found == 'fat32':
+            return self.t('This disk is formatted as FAT32, which cannot hold model files larger than 4 GB. Choose another disk.',
+                          '这块磁盘的格式是 FAT32，放不下 4 GB 以上的模型文件。请换一块磁盘。')
+        return ''
+
+    def location_problem(self, now=False):
+        """What is wrong with the folder on the location page, said there while another can be chosen. Read off the
+        interface thread and again from time to time, as a disk may be slow to answer or be changed; now=True: at once."""
+        if self.page != 'comfy' or not self.form['new_comfy']:
+            return ''
+        engine, destination = self.form['engine'].strip(), self.form['destination']
+        def read():
+            return installed_files.location_problem(engine or installed_files.chosen(destination)[1])
+        try:
+            return self.location_problem_text(read() if now else disk_space._cache.get(('location', engine, destination), read))
+        except (OSError, RuntimeError, ValueError):
+            return ''       # said by the step that uses the folder
+
     def chinese(self):
         """Whether text written as an (English, Chinese) pair shows its Chinese: the interface is Simplified Chinese. Other
         languages read their file through t(); functions that only take zh= give them English for now."""
@@ -556,7 +590,8 @@ class Session:
 
     def first_use_failure(self):
         """Why the first start's engine install ended in failure, as the text the failure card reads ('' when it did not).
-        The failed step and its exit code come from the install's own output; without them the record's step and reason."""
+        The failed step and its exit code come from the install's own output. Without them it names none: the installation
+        went away without a word (CUT_OFF, and what is known about its end), or said only how or why it ended."""
         selection = getattr(self.controller, 'selection', None) or {}
         if not selection.get('page_only') or not selection.get('engine'):
             return ''
@@ -566,13 +601,39 @@ class Session:
             if record['state'] != 'failed':
                 return ''
             lines = engine_install.failure_text(selection['engine']).splitlines()
+            ending = engine_install.ending(selection['engine'])
         except (OSError, ValueError, KeyError):
             return ''
-        code = str(record.get('reason') or '').replace('exit_', '') or 'unknown'
         if not any(line.startswith('Failed step: ') for line in lines):
-            step = re.sub(r'[^\w.-]+', '-', record.get('step') or 'engine').strip('-') or 'engine'
-            lines.insert(0, 'Failed step: %s (exit code %s)' % (step, code))
+            from .failure_details import CUT_OFF, UNKNOWN_STEP
+            if record.get('reason') == 'stopped' and not engine_install.says_why(selection['engine']):
+                lines[:0] = [CUT_OFF + (', during "%s"' % record['step'] if record.get('step') else ''), *ending]
+            else:
+                # It says how or why it ended, not which of its steps did not finish: no name is put to it.
+                code = str(record.get('reason') or '').replace('exit_', '') or 'unknown'
+                lines[:0] = ['Failed step: %s (exit code %s)' % (UNKNOWN_STEP, code), *ending]
         return '\n'.join(lines)
+
+    first_use_continued = False
+
+    def _continue_first_use(self):
+        """A first install whose process goes away without a word while the launcher is open (something ended it, or the page
+        service that had started it again was stopped) goes on once by itself: started from here, it does not end with the
+        page. A step that failed says why on its card instead. A launcher opened later offers to go on (install_continues)."""
+        selection = getattr(self.controller, 'selection', None) or {}
+        if (self.first_use_continued or self.smoke or self.page not in ('comfy', 'models', 'progress')
+                or not selection.get('page_only') or not selection.get('engine') or self.task_busy(downloads=False)):
+            return
+        from . import engine_install
+        record = engine_install.read(selection['engine'])
+        if (record['state'], record['reason']) != ('failed', 'stopped') or engine_install.says_why(selection['engine']):
+            return
+        self.first_use_continued = True
+        engine_install.mark_auto(selection['engine'], True)
+        try:
+            engine_install.start(selection['engine'], selection.get('python'), source=selection.get('source'))
+        except OSError:
+            pass    # its card says so
 
     def task_busy(self, downloads=True):
         """Work that must finish before another installation operation starts. downloads=False: a picture model's download is
@@ -620,7 +681,7 @@ class Session:
         raise ValueError(self.t('Choose your installation folder first.', '请先选择安装位置。'))
 
     def install_continues(self):
-        """The first page's folder holds an installation the person cancelled: its key goes on with it."""
+        """The first page's folder holds an installation the person cancelled or that was cut off: its key goes on with it."""
         if self.page != 'comfy' or not self.first_start():
             return False
         from . import engine_install
@@ -746,6 +807,9 @@ class Session:
             found = windows_names.refused(value)
             if found:
                 raise ValueError(self.folder_name_problem(found))
+            found = key == 'engine' and installed_files.location_problem(value)
+            if found:
+                raise ValueError(self.location_problem_text(found))
         if key in ('separate', 'repair', 'new_comfy', 'sampling_caches', 'lan_access', 'lan_moved', 'image_model', 'prompt_model', 'prompt_hint_dismissed'):
             value = bool(value)
         if key == 'url':
@@ -1097,6 +1161,15 @@ class Session:
                 and getattr(self.controller, 'fixed_environment', False) is not True
                 and getattr(self.controller, 'first_use_supported', lambda: False)() is True)
 
+    def offline_way(self):
+        """Whether the card of a first installation that could not download leads to the offline packages: where there is
+        an environment package (Windows), and nothing is installed or imported yet that the change would put aside.
+        Only for the installation of the environment alone: the long one downloads models too, and the package holds none."""
+        environment_alone = self.first_use_failure() or (
+            self.first_use_run and (self.controller.state or {}).get('action') != 'install')
+        return bool(runtime_packages_supported() and self.repair_request is None and self.first_start('progress')
+                    and environment_alone)
+
     def start_mode(self):
         """The first start of a new installation: one \"Get started\" with the install location beside it. Anything else
         (an existing folder, an imported environment package, a repair, models to reuse) keeps the long setup pages."""
@@ -1347,6 +1420,12 @@ class Session:
                 self.first_use_failure_shown = False
                 self.page = 'progress'
                 self.started = time.monotonic()
+            elif kind == 'install' and self.first_use_run and (self.controller.state or {}).get('action') == 'first_use':
+                # The first start failed before or beside its engine install (no connection yet): that same start again.
+                # The plan below is the long setup's, which installs the models too.
+                self.controller.run('first_use', self.first_use_values())
+                self.page = 'progress'
+                self.started = time.monotonic()
             elif kind in ('check', 'install'):
                 # Recompute the plan and live disk space; never install a stale
                 # failed review or discard completed/resumable downloads.
@@ -1404,6 +1483,8 @@ class Session:
             # the model step's packages: back, with none imported, is that first page again, not the long setup page.
             self.edit('model_method', 'auto')
         if name == 'back':
+            if self.page == 'progress' and self.first_use_failure():
+                self.first_use_failure_shown = True     # its card was seen here: the page does not turn back to it
             self._model_step_asks_as_shown()
             # The first start has no models page between the location and the install: one step back is the location.
             self.page = 'comfy' if self.page == 'models' or self.first_use_run else 'models'
@@ -1413,6 +1494,13 @@ class Session:
                                              exception=None, denied=None)
             self.first_use_run = False
             return
+        if name == 'offline-packages':
+            # From the failure card: back to the first page, with "Offline install" chosen and its import page open.
+            if self.offline_way():
+                self.first_use_run = True       # the way back that leaves its failure behind, to the first page
+                self.action('back')
+                self.edit('environment_method', 'manual')
+            return
         if name == 'browser':
             self.open_browser(); return
         if name == 'delete_archives':
@@ -1421,6 +1509,8 @@ class Session:
             self.delete_archives(dialog=True); return
         if name == 'keep_archives':
             self.keep_archives(); return
+        if name == 'app_moved_seen':
+            self.update_moved = False; return
         if name in ('shortcut', 'shortcut_seen'):
             shortcut = self.controller.state.get('shortcut') or {}
             if shortcut.get('say') and (self.controller.selection or {}).get('engine'):
@@ -1449,6 +1539,8 @@ class Session:
             # A rejected entry never reaches the form, so the text still shown must not continue into the old location.
             if self.form['new_comfy'] and self.field_error.get('key') == 'destination':
                 raise ValueError(self.field_error.get('message') or self.t('Choose a valid installation folder first.', '请先选择有效的安装位置。'))
+            if self.location_problem(now=True):
+                return      # the page says it under the folder
             installed_files.chosen(self.form['destination']) if self.form['new_comfy'] else installed_files.existing(self.form['comfy'])
             if self.environment_alone():
                 # As the automatic first install: the environment, and FreeVideo opens. Models come later, or with the
@@ -1825,6 +1917,15 @@ class Session:
         url = (self.controller.selection or self.selected or {}).get('url') or self.form['url']
         return queue_busy(url)
 
+    def videos_wait(self):
+        """Whether the opened ComfyUI holds a job that has not begun (read from the acceleration page's thread)."""
+        from .comfy_launcher_runtime import get_json, loopback_url
+        url = (self.controller.selection or self.selected or {}).get('url') or self.form['url']
+        try:
+            return bool(get_json(loopback_url(url) + '/queue', timeout=3).get('queue_pending'))
+        except (OSError, ValueError, AttributeError):
+            return False
+
     close_waiting = 0   # the videos the last close_choice() found waiting in a paused queue, or all that is unfinished
     close_pictures = 0  # the pictures among them
 
@@ -2010,7 +2111,8 @@ class Session:
                     engine_clicked=running and self.image_engine_clicked)
 
     def _image_pack_report_line(self, installer=None):
-        """Where and how the pack operation stopped, for the issue form: stage, code and exception class only."""
+        """Where and how the pack operation stopped, for the issue form: stage, code and exception class, and for a download
+        that no source could give what each source answered."""
         installer = installer or self.image_installer
         report = installer.failure_report() if installer else None
         if not isinstance(report, dict):
@@ -2027,7 +2129,8 @@ class Session:
         parts += [str(write.get('step') or '')] + [('curl %d' % write['curl']) if type(write.get('curl')) is int else '',
                                                    str(write.get('errno') or ''),
                                                    ('WinError %d' % write['winerror']) if type(write.get('winerror')) is int else '']
-        return 'Image pack: ' + ', '.join(part for part in parts if part)
+        from .network import sources_text
+        return 'Image pack: ' + ', '.join(part for part in parts if part) + sources_text((error.get('details') or {}).get('sources') or [])
 
     def image_pack_report(self):
         if self.image_installer:
@@ -2114,6 +2217,7 @@ class Session:
             enough = True
         failure = ''
         if active.get('state') == 'failed':
+            unknown = active.get('reason') == 'download_failed' and active.get('error')
             failure = {'disk_space': self.t('Not enough disk space.', '磁盘空间不足。'),
                        'ram_space': self.t('Not enough free memory to prepare this model. Resume to try again.',
                                            '可用内存不足，无法准备这个模型。请点击“继续”重试。'),
@@ -2126,6 +2230,7 @@ class Session:
                        'busy': self.t('Another download of this model is running.', '这个模型正在被另一处下载。')}.get(
                 active.get('reason'), self.t('The download stopped. Choose "Resume" to continue. Send us the report and we\'ll tune FreeVideo for your device.',
                                              '下载中断。请点击“继续”。把报告发给我们，我们会针对你的设备专门优化。'))
+            failure = self.named(failure, unknown)
         return dict(ready=ready, checking=checking, total_bytes=total, enough_disk=enough, busy=busy, install=active, failure=failure,
                     can_act=not (self.model_actions_blocked() or checking),
                     downloaded_bytes=active.get('done', 0), title=self.t(*NAMES['text']),
@@ -2289,6 +2394,11 @@ class Session:
             return make(language == 'zh-Hans')
         return self._paired(make(False), make(True), getattr(make, '__qualname__', 'text'))
 
+    def named(self, text, exception):
+        """`text` in the interface language with an error's name in it (known_reasons.with_error_name)."""
+        from .known_reasons import with_error_name
+        return with_error_name(text, exception, zh=self.ui_language().startswith('zh'))
+
     def _paired(self, en, zh, where):
         if isinstance(en, dict) and isinstance(zh, dict):
             return {key: self._paired(en.get(key), zh.get(key), where + '.' + str(key)) for key in {**en, **zh}}
@@ -2306,11 +2416,14 @@ class Session:
                 return '\n'.join(self._paired(a, b, where) for a, b in zip(lines_en, lines_zh))
             if not held:
                 # A line made with values (a detected card and driver) is looked up as the pair it was made from.
-                from .failure_details import VALUE_LINES
+                from .failure_details import STEP_UNFINISHED, VALUE_LINES, step_title
                 from .i18n import made_from
                 found = made_from(VALUE_LINES, en, zh)
                 if found:
                     return self.t(*found)
+                name = step_title(en, zh)
+                if name:
+                    return self.t(*STEP_UNFINISHED) % self._paired(*name, where)
             return self.t(en, zh)
         return en
 
@@ -2773,6 +2886,11 @@ class Session:
         self.update_checked = time.monotonic()
         self.updater.run('check')
 
+    def _app_moved(self):
+        """The Mac app was moved while it runs: nothing can take its place until it is opened again from where it is now."""
+        from . import mac_app_update
+        return bool(self.updater and self.updater.current.get('packaging') == 'app' and mac_app_update.moved())
+
     def _open_release_page(self):
         """A package the user installs themselves (macOS app, Windows folder): the release
         page opens and the reminder closes. True when this update was handled that way."""
@@ -2800,6 +2918,13 @@ class Session:
         the engine bundled with this launcher. Downloading, waiting for running
         ComfyUI jobs and restarting continue from tick()."""
         if self.engine_updating or self.update_restarting:
+            return
+        if self.update_key() and self._app_moved():
+            self.pending_update = self.update_intent = None
+            self._snooze_update()
+            self.update_moved = True
+            if source == 'browser':
+                self.attention += 1     # asked for on the page; the answer is in this window
             return
         if self._open_release_page():
             return
@@ -2997,6 +3122,10 @@ class Session:
             return
         row = self.updater.state
         if row.get('status') != 'ready' or self.update_restarting:
+            return
+        if self._app_moved():
+            # Moved while the download or a video was waited for: the update is offered again, and its key says what to do.
+            self.update_intent, self.update_waiting, self.update_waits_since = None, False, None
             return
         if self.next_start_install:
             busy = self._queue_busy(any_server=True)
@@ -3317,7 +3446,16 @@ class Session:
             view['after_failure'] = True
         from .launcher_update import error_text, manual_install, release_page
         if row.get('error_code'):
-            view['error'] = self.both(lambda zh: error_text(row, zh))
+            # The name goes in after the translation: with it no language file would hold the sentence.
+            view['error'] = self.named(self.both(lambda zh: error_text(row, zh)), row.get('exception'))
+            if view.get('after_failure') and row['error_code'] not in ('connection', 'blocked'):
+                # The start failed and so did the new version: only a lost network is one to check. No word of a later
+                # retry: the person is at this page to start FreeVideo now.
+                view['after_failure_reason'] = self.named(self.both(lambda zh: error_text(dict(row, retry_at=None), zh)), row.get('exception'))
+                if row['error_code'] in ('withdrawn', 'denied'):
+                    # The first alone: withdrawn's second sentence says the installed version works, and that is the one that did
+                    # not start; what follows the reason here already says to try again.
+                    view['after_failure_reason'] = re.sub(r'(?<=[.。।]).*', '', view['after_failure_reason'], flags=re.S)
             if row['error_code'] == 'withdrawn':
                 view['withdrawn'] = True    # nothing failed and nothing is left to retry, download or report
         view['release_page'] = release_page(self.updater.current) if self.updater else ''
@@ -3336,7 +3474,9 @@ class Session:
                     waits_for='download' if self.update_waiting and self.update_waits_since is not None else '',
                     channel=self.updater.current.get('channel') if self.updater else None,
                     track=self.updater.current.get('track', 'stable') if self.updater else 'stable',
-                    manual=bool(self.updater and manual_install(self.updater.current, self.updater)),
+                    # A moved app keeps its Update key, which says what to do.
+                    manual=bool(self.updater and not self._app_moved() and manual_install(self.updater.current, self.updater)),
+                    moved=self.update_moved,
                     check_requested=self.pending_check is not None or row.get('status') == 'checking',
                     check_text=self.t(*ACTION_COPY['checking_update']))
         # Versions between the one in use and the update, so skipped notes are not lost.
@@ -3617,13 +3757,28 @@ class Session:
                 raise
 
         def work():
+            began = time.monotonic()
+
+            def preparing(done, total):
+                """The page has a row with its key to cancel for what takes a while: the download's, with other words."""
+                spent = time.monotonic() - began
+                if spent > 2 and done < total:
+                    show('downloading', done, total, preparing=True, remaining_seconds=round(spent * (total - done) / done) if done else None)
             try:
                 if fetch:
                     self._fetch_version(row, show, cancel=cancel)
+                    began = time.monotonic()
                     if cancel.is_set():
                         raise VersionSwitchFailed('cancelled')
                     show('working')
                 self._stop_model_downloads()
+                # Minutes, once the model shares its weights with a base: a version from before that needs them whole.
+                from . import shared_weights
+                if selected.get('engine'):
+                    # Kept with the session: until this program ends, with the other version open, or this one stays.
+                    self.weights_stay = shared_weights.before_going_back(Path(selected['engine']), version, source=self.source,
+                                                                         progress=preparing, cancelled=cancel.is_set)
+                    show('working')
                 owns = getattr(self.controller, 'owns_server', None)
                 url = getattr(self.controller, 'server_url', None)
                 if callable(owns) and owns() is True and url:
@@ -3643,6 +3798,9 @@ class Session:
                 self.update_restarting = True
                 self.closing = True
             except Exception as error:
+                if self.weights_stay is not None:
+                    self.weights_stay.close()
+                    self.weights_stay = None
                 if self.switch_stopped:     # this version stays: FreeVideo opens here again (_start_after_relaunch)
                     self.controller.state = dict(self.controller.state, status='ready')
                     self.relaunch_start, self.switch_stopped = True, False
@@ -3655,6 +3813,8 @@ class Session:
                 elif isinstance(error, BlockingIOError) and self._changed_elsewhere():
                     self.version_switch = None      # it began since the check above
                     self._refuse_version(direction, video=False)
+                elif reason == 'disk_space':        # for the whole weight files that version needs
+                    show('failed', reason='disk', need=error.details['needed_bytes'], free=error.details['free_bytes'])
                 elif reason == 'disk' and fetch:
                     asset = (row.get('candidate') or row.get('package') or {}).get('asset') or {}
                     # Where the package goes, which can be another disk than the launcher's own folder.
@@ -3663,7 +3823,10 @@ class Session:
                     show('failed', reason=reason, need=free + short if short else (asset.get('bytes') or 0) + 16*2**20,
                          free=free)
                 else:
-                    show('failed', reason=reason)
+                    import traceback
+                    from .known_reasons import exception_name
+                    log_error('Going to version %s failed:\n%s' % (version, traceback.format_exc()))
+                    show('failed', reason=reason, exception=getattr(error, 'exception', None) or exception_name(error))
         threading.Thread(target=work, name='freevideo-version', daemon=True).start()
 
     def _go_back_when_asked(self, now):
@@ -3741,6 +3904,22 @@ class Session:
             self.version_waiting = None
             self._refuse_version(direction, video=False)
 
+    def _version_switch_view(self):
+        """The switch as the launcher shows it. `text`: why it failed, where the program knows it from the file itself, or
+        the plain sentence with the error's name where nobody foresaw it."""
+        move = self.version_switch
+        if not move or move.get('phase') != 'failed' or move.get('reason') in SWITCH_WORDED:
+            return move
+        from .launcher_update import error_text
+        if move.get('reason') in ('in-use', 'denied'):
+            return dict(move, text=self.both(lambda zh: error_text(dict(error_code=move['reason']), zh)))
+        if not move.get('exception'):
+            return move
+        current = (self.updater.current if self.updater else {}).get('product_version')
+        text = (self.t('Could not go back. This is still {current}.', '没有退回成功，现在仍是 {current}。', {'current': current}) if current
+                else self.t('Could not go back.', '没有退回成功。'))
+        return dict(move, text=self.named(text, move['exception']))
+
     def cancel_version_switch(self):
         """Stop the download of a version switch; once the engine files are being switched it can not be stopped."""
         if (self.version_switch or {}).get('phase') != 'downloading' or self.version_switch_cancel is None:
@@ -3783,7 +3962,8 @@ class Session:
         if cancel is not None and cancel.is_set():
             raise VersionSwitchFailed('cancelled')
         if status != 'ready':
-            raise VersionSwitchFailed(state.get('error_code') or status or 'failed', short=state.get('need_bytes'))
+            raise VersionSwitchFailed(state.get('error_code') or status or 'failed', short=state.get('need_bytes'),
+                                      exception=state.get('exception'))
 
     def _downloads_stopped(self):
         """The detached model download is stopped (or none runs), so an update may replace files; False means wait."""
@@ -4064,6 +4244,7 @@ class Session:
         self._repair_lost_python()
         self._start_after_relaunch()
         self._resume_interrupted_setup()
+        self._continue_first_use()
         if self.page in ('comfy', 'models') and self.first_use_failure() and not self.first_use_failure_shown:
             # The first install ended in failure behind the page: its failure card is the page, not the first page again.
             self.first_use_failure_shown = True
@@ -4691,6 +4872,7 @@ class Session:
         interrupted = ('Network interrupted; resumes automatically when it returns (downloaded parts are kept)',
                        '网络中断，恢复后会自动继续（已下载的部分会保留）')
         stalled_names = set()
+        from .failure_details import CUT_OFF
         for name in FAMILIES:
             if name == 'image' and name not in by_id:
                 continue  # Optional weights have their own receipt; video ready cannot make them ready.
@@ -4716,7 +4898,7 @@ class Session:
             total = item.get('total_bytes', 0)
             done = total if state == 'ready' else min(total,
                     item.get('verified_bytes', 0)+item.get('downloaded_bytes', 0))
-            if state == 'waiting' and re.search(r'^Failed step: ', str(raw_error or ''), re.M):
+            if state == 'waiting' and re.search(r'^Failed step: |^' + CUT_OFF, str(raw_error or ''), re.M):
                 # The step that stopped the setup left this one unchecked; it is not "waiting" for anything.
                 state = 'unfinished'
                 shown = ('Not started', '未开始')
@@ -4984,7 +5166,7 @@ class Session:
                                model_list=launcher_models.model_list(self, image_pack, prompt_model),
             prompt_model=prompt_model, bytes_per_second=speed,
             disk=disk, decimal_sizes=True, zh=self.chinese(), ui_language=self.ui_language(), **self.language_view(),
-            form=dict(self.form), start_mode=self.start_mode(), first_start=self.first_start(), install_continues=self.install_continues(), first_models=self.first_start('models'), environment_alone=self.page == 'comfy' and self.environment_alone(), env_only_steps=bool((self.page == 'comfy' and self.environment_alone()) or self.first_use_run or self.first_use_installing() or self.first_use_failure()),
+            form=dict(self.form), offline_way=self.offline_way(), start_mode=self.start_mode(), first_start=self.first_start(), install_continues=self.install_continues(), first_models=self.first_start('models'), environment_alone=self.page == 'comfy' and self.environment_alone(), env_only_steps=bool((self.page == 'comfy' and self.environment_alone()) or self.first_use_run or self.first_use_installing() or self.first_use_failure()),
             model_choice=self.model_choice(), image_only=self.image_only_choice(),
             image_installed=self.installed_machine().get('video_model') is False,
             image_models_installed=self.image_models_installed(),
@@ -5009,7 +5191,7 @@ class Session:
             video_model_guide=self.both(video_instructions),
             adaln_dialog=self.adaln_dialog_view(error, update),
             selected=bool(self.selected), can_repair=self.can_repair(), repair_offered=repair_offered, error=error,
-            previous_version=ways.get('back') or '', earlier_version=ways.get('earlier') or '', version_switch=self.version_switch, version_refused=self.version_refused,
+            previous_version=ways.get('back') or '', earlier_version=ways.get('earlier') or '', version_switch=self._version_switch_view(), version_refused=self.version_refused,
             # A confirmed switch kept while the queue is still being asked (change_version): its key says it is checking.
             version_checking=self.version_checking(),
             field_error=dict(self.field_error or {}), retry_kind=self.retry_kind(), notice=self.notice,
@@ -5049,7 +5231,7 @@ class Session:
             archives_dialog=archive_dialog, archives_busy=self.archives_busy, can_delete_archives=archives_idle,
             archives_toast=(self.t('Freed %s', '已释放 %s') % self.archive_size(self.archives_freed)
                             if self.archives_freed and time.monotonic() < self.archives_toast_until else ''),
-            install_location=self.install_location(),
+            install_location=self.install_location(), location_problem=self.location_problem(),
             can_shortcut=bool(self.controller.selection and self.controller.selection.get('ready')),
             update=self.notes_in_language(update), notes_zh=self.notes_zh(), engine_update_available=bool(row.get('engine_update_available')),
             settings_path=str(self.store.primary),

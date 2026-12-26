@@ -97,6 +97,8 @@ def setup_memory_status(row, verbose=False, *, system=None):
 # free when planning minus the 2 GiB reserve, so on a machine with 2 GiB or
 # less free it was 0 and the first sample stopped the install.
 WINDOWS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
+# The most a 32-bit process is told by the CUDA driver, whatever the card has: not a size, and no reason to stop.
+GPU_MEMORY_NOT_READ = 2**32 - 1
 # failure_details reads the size back from this sentence; 8 GB is the published minimum (README).
 GPU_MEMORY_TOO_SMALL = 'This graphics card has %d GB of graphics memory, which is not enough for FreeVideo; it needs at least 8 GB.'
 MACOS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
@@ -488,8 +490,10 @@ def inventory(gpu=None):
         capability = (0, 0)
     ram = system_memory()
     limit, available = cgroup_capacity(include_reclaimable=True)
-    hardware = Hardware(selected['name'], capability,
-        int(float(selected['memory.total']) * 2**20), int(float(selected['memory.free']) * 2**20),
+    total, free = (int(float(selected[name]) * 2**20) for name in ('memory.total', 'memory.free'))
+    if total == GPU_MEMORY_NOT_READ:
+        total = free = 0        # unknown; selected_gpu keeps what the driver said
+    hardware = Hardware(selected['name'], capability, total, free,
         ram['total_bytes'], min(ram['available_bytes'], available) if available is not None else ram['available_bytes'],
         platform.system(), cgroup_ram_limit=limit, gpu_uuid=selected['uuid'],
         driver_version=selected['driver_version'])
@@ -620,7 +624,7 @@ def installation_model_files(prepared, reuse_cache, sampling_caches, model_dir=N
     from . import vae_files
     files = vae_files.select(files, model_dir)[0]
     files += prepared_model.files(prepared)
-    if prepared or (reuse_cache and usable_with(reuse_cache)):
+    if prepared and not prepared.get('variant') or (reuse_cache and usable_with(reuse_cache)):     # the tables belong to its weights
         files += install_files(bool(sampling_caches))
     return files
 
@@ -667,6 +671,22 @@ def resolve_prepared_format(requested, saved, hardware):
         return 'fp8'
     from .prepared_model import preferred_format
     return preferred_format(hardware) or 'fp8'
+
+
+def measured_hardware(plan, run_dir):
+    """The card as the installed engine measured it, for machine.json, when setup itself could not read its memory: the pages
+    take the sizes they offer from it. Nothing otherwise, as the plan of this run has it then."""
+    planned = plan.get('inventory', {}).get('hardware')
+    if not isinstance(planned, dict) or planned.get('vram_total') != 0:
+        return {}
+    from .device_change import KEPT_KEYS
+    try:
+        measured = json.loads((Path(run_dir) / 'kernel-capabilities.json').read_text(encoding='utf-8'))['hardware']
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if measured.get('gpu_uuid') != planned.get('gpu_uuid') or not measured.get('vram_total'):
+        return {}
+    return {'hardware': {key: value for key, value in dict(planned, **measured).items() if key in KEPT_KEYS}}
 
 
 def require_int8_kernels(plan, kernel_report):
@@ -754,6 +774,36 @@ def installed_release(root):
     except OSError:
         source = None
     return source_release(source) if source else {}
+
+
+def replaceable_links(source, target):
+    """Remove the links in target that a copy of source makes again: shutil.copytree writes over files but stops at a
+    link that is already there, which an unfinished setup leaves. Only links go, never a file or a folder."""
+    for folder, folders, files in os.walk(source):
+        for name in (*folders, *files):
+            link = Path(folder, name)
+            placed = Path(target) / link.relative_to(source)
+            if link.is_symlink() and placed.is_symlink():
+                placed.unlink()
+
+
+def launcher_python(uv, prepared, request, version, env):
+    """The Python the launcher installed in `prepared`, when it is this version and answers. One that cannot be
+    started or does not answer in time (security software) is not used: setup installs its own instead."""
+    try:
+        found = subprocess_output.run_external([str(uv), '--no-config', 'python', 'find', '--managed-python',
+                                                '--no-python-downloads', request],
+                                               env=dict(env, UV_PYTHON_INSTALL_DIR=str(prepared)), capture_output=True, timeout=30)
+        if found.returncode:
+            return None
+        candidate = Path(found.stdout.strip())
+        if not candidate.is_file() or not candidate.resolve().is_relative_to(prepared.resolve()):
+            return None
+        check = subprocess_output.run_python([str(candidate), '-I', '-B', '-c',
+            'import platform; print(platform.python_version())'], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return candidate if check.returncode == 0 and check.stdout.strip() == version else None
 
 
 def updated_meanwhile(root, before):
@@ -913,7 +963,7 @@ def plan(args, *, local_progress=None, stage=None):
             cache_format['scale_granularity'] = 'int8_convrot'
     if uv_folder_problem(root, layout, system):
         errors.append('The path of the installation folder has a character such as \u2160 or \u2460. Setup cannot use it '
-                      'while the FreeVideo source is in a folder with a space in its path. Choose another installation folder.')
+                      'while the FreeVideo source is in a folder with a space in its path. Choose another installation folder. (%s)' % root)
     model_dir = Path(args.models or saved.get('model_root') or root / 'models' / 'vdn').expanduser().resolve()
     encoder_dir = Path(args.encoder_models or saved.get('encoder_model_root') or prior.get('encoder_dir') or root / 'models' / 'encoder').expanduser().resolve()
     for folder in (root, model_dir, encoder_dir):
@@ -974,7 +1024,8 @@ def plan(args, *, local_progress=None, stage=None):
                                              or image_pack.first_choice(saved.get('image_group')))
         found = image_pack.status(model_dir, group=image_group)
         image_download = found['total_bytes'] - found['verified_bytes']
-    files = [] if only_image else installation_model_files(prepared, reuse_cache, sampling_caches, model_dir)
+    from .model_folder import without_held
+    files = [] if only_image else without_held(installation_model_files(prepared, reuse_cache, sampling_caches, model_dir), prepared)
     local_reuse = None
     local_folder = getattr(args, 'reuse_models', None)
     local_manifest = getattr(args, 'reuse_models_manifest', None)
@@ -1278,7 +1329,8 @@ def display(value, ui=None, *, verbose=False):
     rows = ([('GPU', h['gpu_name'] + ' · MPS'),
              ('Unified memory', '%.1f GiB / %.1f GiB available' % (h['ram_total']/GiB, h['ram_available']/GiB))]
             if value.get('device_backend') == 'mps' else
-            [('GPU', '%s · %.1f GiB / %.1f GiB free' % (h['gpu_name'], h['vram_total']/GiB, h['vram_free']/GiB)),
+            [('GPU', '%s · %.1f GiB / %.1f GiB free' % (h['gpu_name'], h['vram_total']/GiB, h['vram_free']/GiB)
+              if h['vram_total'] else h['gpu_name']),
              ('RAM', '%.1f GiB / %.1f GiB available%s' % (usable_ram/GiB, min(usable_ram, h['ram_available'])/GiB,
                                                        ' · container limit' if usable_ram < h['ram_total'] else ''))])
     rows += [('Install in', value['root']),
@@ -1361,7 +1413,8 @@ def display_details(value, ui=None):
              ('Unified memory', '%.2f GiB total / %.2f GiB available' % (h['ram_total']/GiB, h['ram_available']/GiB))]
             if value.get('device_backend') == 'mps' else
             [('GPU', '%s · SM %s' % (h['gpu_name'], '.'.join(map(str, h['capability'])))),
-             ('VRAM', '%.2f GiB total / %.2f GiB free' % (h['vram_total']/GiB, h['vram_free']/GiB)),
+             ('VRAM', '%.2f GiB total / %.2f GiB free' % (h['vram_total']/GiB, h['vram_free']/GiB) if h['vram_total']
+              else 'not read; the installed engine measures it'),
              ('RAM', '%.2f GiB total / %.2f GiB available' % (h['ram_total']/GiB, h['ram_available']/GiB))])
     limits = [value.get(key) for key in ('vram_gib', 'ram_gib')]
     rows.append(('Resources', 'Automatic · current available VRAM/RAM' if all(v is None for v in limits)
@@ -1666,13 +1719,28 @@ def reusable_kernel_receipt(path, hardware_data):
 
 
 def installed_beside(root):
-    """The models installed beside this installation's own, as machine.json names them just now (chosen_model)."""
+    """The models installed beside this installation's own (beside_install), as machine.json names them just now. Its folder may
+    have been moved since, or be on a drive with another letter: what moved along is named where it is."""
     from .long_paths import io_path
     try:
-        models = json.loads(io_path(Path(root) / 'machine.json').read_text(encoding='utf-8')).get('models')
+        machine = json.loads(io_path(Path(root) / 'machine.json').read_text(encoding='utf-8'))
+        models, was = machine.get('models'), machine.get('root')
     except (OSError, ValueError, AttributeError):
         return {}
-    return {'models': models} if isinstance(models, dict) and models else {}
+
+    def here(value):
+        if isinstance(value, dict):
+            return {key: here(each) for key, each in value.items()}
+        if isinstance(value, list):
+            return [here(each) for each in value]
+        try:
+            moved = Path(root) / Path(value).relative_to(was)
+            return str(moved) if io_path(moved).exists() else value
+        except (OSError, TypeError, ValueError):        # no path, or of another folder
+            return value
+    if not isinstance(models, dict) or not models:
+        return {}
+    return {'models': here(models) if isinstance(was, str) and was and Path(was) != Path(root) else models}
 
 
 class Installer:
@@ -1719,12 +1787,13 @@ class Installer:
                 lambda done, total: prepare_step(ui, 'Checking the environment', done, total)) if ui is not None else None)
         # Moving a working installation to int8 checks the int8 kernels first
         # (execute), so a GPU that fails them keeps its configuration as it was.
-        # With changed files that check cannot run; the one after installing still does.
+        # With changed or missing files that check cannot run; the one after installing still does.
         self.int8_check_first = (value.get('prepared_format') == 'int8_convrot' and saved.get('ready') is True
                                  and self.system != 'Darwin' and self.pythons['engine'].is_file()
                                  and not self.damaged_before
                                  # The environment's Python cannot start: the environment step repairs it first.
-                                 and not (self.system == 'Windows' and environment_python_orphaned(self.pythons['engine'])))
+                                 and not (self.system == 'Windows' and environment_python_orphaned(self.pythons['engine']))
+                                 and not self.missing_files(self.pythons['engine'], 'unified' if self.layout == 'unified' else 'engine'))
         if not self.int8_check_first:
             self.mark_unfinished()
         # The kernel checks of the installation are kept and decide every later video: they run without other programs'
@@ -2485,23 +2554,15 @@ class Installer:
         # and unpack another copy. Existing installations keep their own base.
         if prepared.is_dir() and not any(current.glob(self.versions.get('python_request')
                                                       or 'cpython-' + self.versions['python'] + '-*')):
-            env = dict(self.env, UV_PYTHON_INSTALL_DIR=str(prepared))
             uv = self.ensure_uv() if str(uv) == self.env.get('FREEVIDEO_UV') else uv
-            found = subprocess_output.run_external([str(uv), '--no-config', 'python', 'find', '--managed-python',
-                                    '--no-python-downloads', self.python_request()],
-                                   env=env, capture_output=True, timeout=30)
-            if found.returncode == 0:
-                candidate = Path(found.stdout.strip())
-                if candidate.is_file() and candidate.resolve().is_relative_to(prepared.resolve()):
-                    check = subprocess_output.run_python([str(candidate), '-I', '-B', '-c',
-                        'import platform; print(platform.python_version())'], capture_output=True, timeout=30)
-                    if check.returncode == 0 and check.stdout.strip() == self.versions['python']:
-                        self.env['UV_PYTHON_INSTALL_DIR'] = str(prepared)
-                        # -I ignores PYTHONIOENCODING: without -X utf8 a path the
-                        # system code page cannot spell fails the print.
-                        self.command('python-bootstrap-reuse', subprocess_output.python_command([candidate, '-I', '-B', '-c',
-                                     'import sys; print("Reusing verified bootstrap Python: " + sys.executable)']))
-                        return
+            candidate = launcher_python(uv, prepared, self.python_request(), self.versions['python'], self.env)
+            if candidate:
+                self.env['UV_PYTHON_INSTALL_DIR'] = str(prepared)
+                # -I ignores PYTHONIOENCODING: without -X utf8 a path the
+                # system code page cannot spell fails the print.
+                self.command('python-bootstrap-reuse', subprocess_output.python_command([candidate, '-I', '-B', '-c',
+                             'import sys; print("Reusing verified bootstrap Python: " + sys.executable)']))
+                return
         # A Python already here whose python.exe is gone or does not answer (security software) is installed again,
         # once: before the download when it is found broken, or after it when it breaks at once.
         from . import managed_python
@@ -2613,7 +2674,7 @@ class Installer:
                         source=self.spec['sageattention']['commit'], compiler=compiler['identity'])
         wheel_dir = Path(self.plan['wheel_cache']) / wheel_key(identity)
         manifest = wheel_dir / 'manifest.json'
-        record = json.loads(manifest.read_text(encoding='utf-8')) if manifest.is_file() else None
+        record = read_state(manifest)
         cached = False
         if record and not self.plan['rebuild_sage']:
             filename = record['filename']
@@ -2629,7 +2690,7 @@ class Installer:
             toolkit = self.install_toolkit(identity['cuda'])
             sage = self.clone('SageAttention', self.spec['sageattention']['url'], self.spec['sageattention']['commit'])
             stamp = sage / '.freevideo-build.json'
-            previous_identity = json.loads(stamp.read_text(encoding='utf-8')) if stamp.is_file() else None
+            previous_identity = read_state(stamp)
             if (self.plan['rebuild_sage'] or previous_identity != identity) and (sage / 'build').exists():
                 (sage / 'build').rename(sage / ('build.previous-' + self.run_dir.name))
             save(stamp, identity)
@@ -2716,7 +2777,7 @@ class Installer:
         triple = conda_triple()
         compilers = {'CC': prefix / 'bin' / (triple + '-gcc'), 'CXX': prefix / 'bin' / (triple + '-g++')}
         receipt, content = prefix / '.freevideo-gcc.json', {k: spec[k] for k in ('version', 'packages')}
-        if not (receipt.is_file() and json.loads(receipt.read_text(encoding='utf-8')) == content
+        if not (read_state(receipt) == content
                 and all(path.is_file() for path in compilers.values())):
             micromamba, packages = self.fetch_conda_lock(spec, 'gcc-linux', 'compiler')
             if prefix.is_symlink():
@@ -2786,7 +2847,7 @@ class Installer:
         prefix = self.root / 'tools' / ('git-' + spec['version'])
         executable = prefix / 'bin' / 'git'
         receipt, content = prefix / '.freevideo-git.json', {k: spec[k] for k in ('version', 'packages')}
-        if not (receipt.is_file() and json.loads(receipt.read_text(encoding='utf-8')) == content and executable.is_file()):
+        if not (read_state(receipt) == content and executable.is_file()):
             micromamba, packages = fetch(spec)
             # conda writes the prefix into the installed files, so the
             # environment is created in place; an interrupted one is replaced.
@@ -2906,7 +2967,7 @@ class Installer:
         receipt = toolkit / '.freevideo-toolkit.json'
         complete = lambda: all((toolkit / name).is_file() and (toolkit / name).stat().st_size
                                for name in spec['required_files'])
-        if receipt.is_file() and json.loads(receipt.read_text(encoding='utf-8')) == spec and complete():
+        if read_state(receipt) == spec and complete():
             return toolkit
         # CUDA 13 splits CRT and NVVM into additional archives. An nvcc binary
         # alone is not a usable compiler, especially after interrupted setup.
@@ -2916,6 +2977,7 @@ class Installer:
             self.fetch(self.versions['cuda_redist_base'] + component['relative_path'], archive, component['sha256'])
             unpack(archive, self.root / 'tools' / 'cuda-components')
             unpacked = self.root / 'tools' / 'cuda-components' / archive.name.removesuffix('.tar.xz')
+            replaceable_links(unpacked, toolkit)
             shutil.copytree(unpacked, toolkit, dirs_exist_ok=True, symlinks=True)
         if not (toolkit / 'lib64').exists() and not (toolkit / 'lib64').is_symlink():
             (toolkit / 'lib64').symlink_to('lib', target_is_directory=True)
@@ -2952,7 +3014,7 @@ class Installer:
             'setup_run': str(self.run_dir), 'ready': True, **installed_beside(self.root)}
 
     def device_configuration(self):
-        return {'gpu_uuid': self.plan['inventory']['selected_gpu']['uuid']}
+        return {'gpu_uuid': self.plan['inventory']['selected_gpu']['uuid'], **measured_hardware(self.plan, self.run_dir)}
 
     def check_kernels(self, python, kernel_report, *, paths=True):
         # Kernel probes execute real CUDA work and take roughly a minute on a
@@ -3061,6 +3123,12 @@ class Installer:
             self.command('storage', [python, '-m', 'freevideo_engine.provision', '--plan', self.run_dir / 'plan.json',
                                      '--cleanup', '--out', self.run_dir / 'storage.json'])
         self.record_kernel_validation(results, kernel_report)
+        beside = None if image_only else (self.plan.get('prepared_model') or {}).get('variant')
+        if beside:
+            # What the usual requests need beside these weights: without it none is made (chosen_model.usual).
+            from .beside_install import catalog
+            lora = (catalog().get('default') or {}).get('lora')
+            self.command('acceleration', [python, '-m', 'freevideo_engine.beside_install', '--root', self.root, beside, *([lora, '--or-earlier'] if lora else [])])
         self.ui.phase('Finish setup', total - 1, total)
         configuration = self.machine_configuration(python, encoder_python, comfy, prepared)
         # Commit readiness only after all steps pass. Failed/rerun setup files
@@ -3248,8 +3316,9 @@ def install_image_model(engine_root, model_root, *, choice=None, library=None, c
     try:
         image_pack.install(Path(model_root), progress, engine_root=Path(engine_root), group=group)
     except image_pack.PackError as error:
-        from .failure_details import IMAGE_PACK_FAILURES
-        reason = IMAGE_PACK_FAILURES.get(error.reason, IMAGE_PACK_FAILURES['failed'])[0]
+        from .failure_details import image_pack_failure
+        from .known_reasons import exception_name
+        reason = image_pack_failure(error.reason, stage='download', error=exception_name(error))['detail']
         print('The image model was not downloaded: %s The video model is ready; download the image model later from '
               'the launcher.' % reason, file=sys.stderr)
     except (OSError, ValueError, RuntimeError) as error:

@@ -4,6 +4,7 @@ import json
 from .bootstrap import Installer as SharedInstaller, SOURCE
 from . import macos_bootstrap as native, prebuilt_wheels
 from .monitoring import save
+from .runtime_libraries import missing_packages, reinstall_arguments
 
 
 class Installer(SharedInstaller):
@@ -64,10 +65,14 @@ class Installer(SharedInstaller):
         task('unified-venv', lambda: None if python.is_file() else
              self.command('unified-venv', [uv, 'venv', '--python', native.PYTHON_VERSION, self.root / 'envs/unified']),
              ('python',), writer)
-        task('runtime', lambda: self.packages('unified-packages', [uv, 'pip', 'install', '--python', python,
-            '-r', SOURCE / 'constraints/macos-runtime-requirements.txt', '-c', native.constraints(),
-            *prebuilt_wheels.arguments(self.root)]),
-            ('unified-venv',), writer)
+        def runtime():
+            # uv takes a package at the pinned version as installed even when its files are gone; PyTorch is one of
+            # them here, so every missing package is named, unlike Installer.repairing.
+            fresh = reinstall_arguments(missing_packages(python, native.constraints()))
+            return self.packages('unified-packages', [uv, 'pip', 'install', '--python', python, *fresh,
+                '-r', SOURCE / 'constraints/macos-runtime-requirements.txt', '-c', native.constraints(),
+                *prebuilt_wheels.arguments(self.root)])
+        task('runtime', runtime, ('unified-venv',), writer)
         task('engine', lambda: self.packages('unified-engine', [uv, 'pip', 'install', '--python', python,
             '--no-deps', '-e', SOURCE]), ('runtime',), writer)
         task('vdn-source', lambda: self.command('vdn-source', [python, '-c',

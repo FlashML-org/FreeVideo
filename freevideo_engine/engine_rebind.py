@@ -10,7 +10,8 @@ from pathlib import Path
 
 import torch
 
-from . import model_folder
+from . import model_folder, shared_reading
+from .weight_delta import WeightDelta, blocks as delta_blocks, off_card, on_card
 
 
 def _manifest(folder):
@@ -26,14 +27,15 @@ def _source(engine, manifest, cache, model, first):
     from .streamed_weights import SafetensorLayers
     count, refiners = len(engine.transformer.transformer_blocks), engine.stream_refiner_count
     streamed = range(first, count)
-    paths = [model / 'root.safetensors'] if refiners else []
-    paths += [model / f'blocks/{index:02d}.safetensors' for index in streamed]
+    weight_file = shared_reading.places(engine).entry
+    paths = [weight_file('root.safetensors')] if refiners else []
+    paths += [weight_file(f'blocks/{index:02d}.safetensors') for index in streamed]
     if not engine.config['adaln_cache']:
-        paths += [model / f'adaln/{index:02d}.safetensors' for index in streamed]
+        paths += [weight_file(f'adaln/{index:02d}.safetensors') for index in streamed]
     paths += [cache / spec['file'] for spec in manifest.get('online_lora', {}).get('blocks', {}).values()]
     source = SafetensorLayers(paths, [f'token_refiner.refiner_blocks.{index}.' for index in range(refiners)]
                               + [f'transformer_blocks.{index}.' for index in streamed],
-                              host_views=True, host_view_reserve=engine.host_view_reserve_bytes)
+                              host_views=True, host_view_reserve=engine.host_view_reserve_bytes, beside_compute=True)
     source.reads_delay_compute = engine.stream_weight_source.reads_delay_compute
     return source
 
@@ -71,11 +73,13 @@ def _lock_additions(engine, layer):
     return True
 
 
-def _off_the_card(engine, block, source, index, locked):
-    """A block the card gives back: locked in host memory where the plan's allowance has room beside the `locked` bytes,
-    else read when needed. Returns what it takes of the allowance, counted as loading does (_pin_reservation)."""
+def _off_the_card(engine, block, source, index, number, locked):
+    """Block `number`, which the card gives back: locked in host memory where the plan's allowance has room beside the
+    `locked` bytes, else read when needed. Returns what it takes of the allowance, counted as loading does (_pin_reservation)."""
     from .offload import _pin_reservation, cpu_weights
     block.to('cpu')
+    off_card(block, f'transformer_blocks.{number}', shared_reading.places(engine))
+    shared_reading.off_card(block)      # host memory keeps the bytes of the files
     config, allowance = engine.config, None
     if config.get('pin_host_gb'):
         allowance = max(0, int(config['pin_host_gb'] * 1e9) - locked)
@@ -97,14 +101,63 @@ def _onto_the_card(engine, block, index, cache, model, manifest):
     if hasattr(block, '_freevideo_streamed_layout'):
         files = [f'blocks/{index:02d}.safetensors'] + ([] if engine.config['adaln_cache'] else [f'adaln/{index:02d}.safetensors'])
         lora = manifest.get('online_lora', {}).get('blocks', {}).get(str(index))
-        for file in files + ([lora['file']] if lora else []):
-            values.update(_load_safetensors(model_folder.file(cache, model, file)))
+        for file in files:
+            values.update(shared_reading.places(engine).load(file, _load_safetensors))
+        if lora:
+            values.update(_load_safetensors(cache / lora['file']))
         del block._freevideo_streamed_layout
     prefix = f'transformer_blocks.{index}.'
     for name, value in cpu_weights(block):
         if not value.numel():
             value.data = values[prefix + name]
     block.to(engine.device_backend.device)
+    shared_reading.on_card(block)
+    on_card(block)
+
+
+@torch.no_grad()
+def change_weights(engine, settings):
+    """Another acceleration LoRA (weight_delta), or none. The layers that stay on the card give back the old one and take
+    the new, also those that lie in host memory just now (parked, and not wanted there by the next plan: rebind gives
+    them their place later); for the others only what is added on their way to the card changes. Raises, or leaves
+    `engine.rebinding` set, when the engine is not to be used any more."""
+    if engine.closed or engine.parked is not None or engine.rebinding or engine.config.get('fast_tier') is not None:
+        raise RuntimeError('This engine keeps the weights it was loaded with')
+    held = engine.config.get('weight_delta')
+    if (settings or {}).get('modulation') != (held or {}).get('modulation') and engine.cursor is None:
+        raise RuntimeError('This engine computes its modulation from the weights it was loaded with')      # no tables to change
+    if settings is not None and held is not None and settings['sha256'] == held['sha256']:
+        if settings.get('modulation') != held.get('modulation'):
+            engine.config['steps'] = None       # only the sampling tables: set_sampling reads them before the next video
+        engine.config['weight_delta'] = dict(settings)
+        return dict(resident_layers=0)
+    layers = {}
+    if settings is not None:
+        new = WeightDelta(settings['path'])      # read whole before the first block changes
+        layers = new.layers
+    model, resident = engine.transformer, 0
+    engine.rebinding = True
+    # By the plan, not by where the tensors are: a parked block that was not brought back still holds the change.
+    keeps = [model.norm_out, *list(model.transformer_blocks)[:engine.config['resident_blocks']],
+             *([] if engine.config['offload_refiner'] else model.token_refiner.refiner_blocks)]
+    keeps = {id(layer) for layer in keeps}
+    for name, layer in delta_blocks(model):
+        on = id(layer) in keeps
+        if on:
+            off_card(layer, name, shared_reading.places(engine))
+            resident += name != 'norm_out'
+        layer._freevideo_change = layers.get(name)
+        if on:
+            on_card(layer)
+    engine.refined_text_memo = {}       # the text refiner's weights change too
+    if (settings or {}).get('modulation') != (held or {}).get('modulation'):
+        engine.config['steps'] = None   # its sampling tables are other ones: set_sampling reads them before the next video
+    engine.config.pop('weight_delta', None)
+    if settings is not None:
+        engine.config['weight_delta'] = dict(settings)
+    engine.device_backend.synchronize()
+    engine.rebinding = False
+    return dict(resident_layers=resident)
 
 
 @torch.no_grad()
@@ -159,7 +212,7 @@ def rebind(engine, cache, resident_blocks=None):
             engine.device_backend.unload_streamed_layer(layer, source, index)
     pinned = engine.pinned_host_allocated_bytes - engine.pinned_model_bytes + (_locked(layers) if held > wanted else 0)
     for index in range(wanted, held):
-        pinned += _off_the_card(engine, blocks[index], source, len(refiners) + index - wanted, pinned)
+        pinned += _off_the_card(engine, blocks[index], source, len(refiners) + index - wanted, index, pinned)
     for index in range(held, wanted):
         _onto_the_card(engine, blocks[index], index, cache, folder, after)
 

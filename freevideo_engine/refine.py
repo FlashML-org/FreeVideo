@@ -24,7 +24,7 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
                      seed, device, *, initial_latents, refine_steps, step_seconds=None,
                      conditions=None, video_shift=12., audio_shift=3., refine_schedule=None, timestep_task=None,
                      resume=None, step_checkpoint=None):
-    from .step_grid import scheduler
+    from .step_grid import refined, scheduler
     from diffusers.modular_pipelines.minimax_h3.before_denoise import (
         MiniMaxH3PrepareLayoutStep, MiniMaxH3Ref2VAPrepareLayoutStep, patchify_video_latents)
     from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
@@ -172,8 +172,8 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
             # the frame preview itself. The call only reads; the update below is unchanged.
             from .frame_preview import observe
             observe(prediction[0, condition_rows:], video_t, video_rows[condition_rows:])
-        video_rows[condition_rows:] = video_scheduler.step(
-            prediction[0, condition_rows:].float(), video_t, video_rows[condition_rows:], return_dict=False)[0]
+        video_rows[condition_rows:] = refined(
+            video_scheduler, prediction[0, condition_rows:].float(), video_t, video_rows[condition_rows:])[0]
         if step_seconds is not None:
             if str(device).startswith('cuda'):
                 torch.cuda.synchronize(device)

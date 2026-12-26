@@ -86,6 +86,18 @@ def _owns_storage(tensor):
 TRIM_INTERVAL_BYTES = 256 << 20
 
 
+def _straight(device, mapped):
+    """Whether tensors go to `device` through small reused buffers instead of one new host tensor each."""
+    return device.type == 'cuda' and not mapped
+
+
+def _holds(wide, narrow):
+    """Whether every value of floating dtype `narrow` is one of `wide`."""
+    import torch
+    return wide == narrow or wide in {torch.float16: (torch.float32, torch.float64), torch.bfloat16: (torch.float32, torch.float64),
+                                      torch.float32: (torch.float64,)}.get(narrow, ())
+
+
 def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, mapped=False):
     """Read one tensor at a time, with no retained full state dictionary.
 
@@ -138,7 +150,7 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
         # file mapping, so one handle per shard retains nothing consumed.
         with (safe_open(str(path), framework='pt', device='cpu') if mapped
               else open_tensors(str(path), framework='pt')) as handle:
-            views = None
+            views, straight = None, {}
             for name in names:
                 parent, _, leaf = name.rpartition('.')
                 owner = model.get_submodule(parent) if parent else model
@@ -154,6 +166,12 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
                     target = torch.empty(reference.shape, dtype=dtype, device='meta')
                     streamed_count += 1
                     streamed_bytes += target.numel() * target.element_size()
+                elif _straight(device, mapped) and handle.stored_dtype(name) == dtype and _holds(reference.dtype, dtype):
+                    # The file's own bytes are the values wanted: read below, straight to the device.
+                    target = straight[name] = torch.empty(reference.shape, dtype=dtype, device=device)
+                    converted += int(dtype != reference.dtype)
+                    loaded += target.numel() * target.element_size()
+                    trimmed = loaded
                 else:
                     view = mapped and device.type == 'cpu'
                     if view and views is None:
@@ -163,7 +181,10 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
                         raise ValueError('VAE weight is not floating point: ' + name)
                     # from_pretrained converts to the skeleton's dtype, including
                     # the rounding of a non-FP32 checkpoint tensor, before any cache.
-                    value = source.to(dtype=reference.dtype)
+                    # A tensor stored in the dtype it is computed in skips a wider step
+                    # in between: it would come back bit for bit.
+                    value = (source if source.dtype == dtype and _holds(reference.dtype, dtype)
+                             else source.to(dtype=reference.dtype))
                     # Otherwise a CPU result is copied unless it owns exactly its
                     # own bytes, so a small tensor never retains a read buffer.
                     target = value.to(device=device, dtype=dtype, copy=device.type == 'cpu' and not view
@@ -185,7 +206,9 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
                 else:
                     owner._buffers[leaf] = target
                 del target
-            del views
+            if straight:
+                handle.fill(straight)
+            del views, straight
         from .ram import release_freed_heap
         release_freed_heap()
         current = path.stat()

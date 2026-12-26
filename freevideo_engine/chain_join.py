@@ -10,11 +10,15 @@ source range once, with a sample-identity receipt.
 """
 from datetime import datetime
 from fractions import Fraction
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
+import platform
 import shutil
+import threading
+import time
 import uuid
 
 from . import shared_file, video_threads
@@ -22,6 +26,8 @@ from . import shared_file, video_threads
 FPS = 24
 SEAM_TAIL = 12000
 SEAM_HEAD = 240
+# Held while a saved video is replaced or a replacement is settled, so that no other thread looks at the folder half way.
+REPLACING = threading.Lock()
 
 
 class JoinCancelled(InterruptedError):
@@ -761,6 +767,151 @@ def _replace_target(root, replace, identity, sources):
     return None
 
 
+def _facts(video, description):
+    info = os.stat(video)
+    return dict(bytes=info.st_size, mtime_ns=info.st_mtime_ns, description=description.read_bytes().decode('utf-8'))
+
+
+def _fits(video, facts):
+    """Whether this is the video the facts are of. Some disks keep times only to two seconds."""
+    try:
+        info = os.stat(video)
+    except FileNotFoundError:
+        return False
+    return info.st_size == facts['bytes'] and abs(info.st_mtime_ns - facts['mtime_ns']) <= 2 * 10**9
+
+
+def _computer():
+    """This computer's name: a process number in a note says nothing about a program on another one sharing the folder."""
+    return hashlib.sha256(platform.node().encode('utf-8', 'replace')).hexdigest()[:16]
+
+
+def _replacing_now(state, note):
+    """Whether the program that wrote this note may still be at it."""
+    from .processes import started_at
+    if state.get('computer') in (None, _computer()):
+        if state['pid'] == os.getpid():
+            return False
+        # The process number alone may be a later program's: the time it was created tells.
+        created = started_at(state['pid'], shared=True)
+        if created is not None and state['created'] is not None:
+            return created == state['created']
+        if created is None and not _exists(state['pid']):
+            return False
+    # Not to be told from here: a replacement takes moments, so an hour later it is over.
+    return abs(time.time() - note.stat().st_mtime) < 3600
+
+
+def _exists(pid):
+    import psutil
+    return psutil.pid_exists(pid)
+
+
+def _swap(staged, temporary, target, cancelled):
+    """Put a new video and its description in place of a saved one's. The two cannot change in one step, so a note says first
+    what is replaced by what: with it `settle` ends a replacement that failed here, or one cut off, after the next start."""
+    from .monitoring import on_disk, save
+    from .processes import started_at
+    from .shared_file import patiently, replace
+    path = target.with_suffix('.request.json')
+    backup = target.with_name('.join-backup-' + uuid.uuid4().hex + '.mp4')
+    note, copied = backup.with_suffix('.json'), []
+    with REPLACING:
+        try:
+            old = _facts(target, path)
+            # The note comes before the backup, so a backup is never without one.
+            save(note, dict(computer=_computer(), pid=os.getpid(), created=started_at(os.getpid(), shared=True), old=old, new=_facts(staged, temporary)),
+                 plain_paths=False, durable=True)
+            try:
+                os.link(target, backup)
+            except OSError:
+                shutil.copyfile(target, backup)
+                copied = [backup]
+                try:
+                    os.utime(backup, ns=(old['mtime_ns'], old['mtime_ns']))
+                except OSError:
+                    pass
+            # All three are on the disk before the saved video goes: a power loss after that still finds them whole.
+            patiently(lambda: on_disk(note, staged, *copied))       # a scan of the new file may hold it for a moment
+            _check(cancelled)
+            replace(staged, target)
+            replace(temporary, path)
+        finally:
+            settle(note)
+
+
+def settle(note):
+    """Bring the replacement this note is of to one state: the new video when it and its description are both in place, else the
+    old video and the old description. The backup goes only then, the note last, so this too can be cut off and done again.
+    Whatever the note does not explain (a file changed since, two videos it cannot tell apart) stays as it is, with the
+    backup. So does everything while another process is replacing, or when a file is in use: the next start tries again.
+    Call with REPLACING held. Never raises."""
+    from .monitoring import on_disk, replace_bytes
+    from .shared_file import replace
+    video, path = note.with_name('video.mp4'), note.with_name('video.request.json')
+    backup, thumbnail = note.with_suffix('.mp4'), note.with_name('video.thumbnail.jpg')
+    try:
+        state = json.loads(note.read_text(encoding='utf-8'))
+        if _replacing_now(state, note):
+            return
+        old, new = state['old'], state['new']
+        before, after = (facts['description'].encode('utf-8') for facts in (old, new))
+        described = path.read_bytes() if path.exists() else None
+        is_old, is_new = _fits(video, old), _fits(video, new)
+        if is_new and described == after:
+            made = 0
+        elif (described in (None, before, after) and not (described == after and not video.exists())      # moved away since
+                and (is_old != is_new or not video.exists())
+                and (is_old or backup.is_file() and backup.stat().st_size == old['bytes'])):
+            if described != before:
+                replace_bytes(path, before, temporary=path.with_name(path.name + '.old.tmp'))
+            if not is_old:
+                replace(backup, video)
+            made = new['mtime_ns']      # a thumbnail from before is of the old video
+        else:
+            logging.info('[FreeVideo] A saved video changed since its replacement was cut off; both copies are kept.')
+            return
+        try:
+            if thumbnail.stat().st_mtime_ns >= made:
+                thumbnail.unlink()
+        except OSError:
+            pass
+        on_disk(note)       # the folder too: the names changed above, before the other copy goes
+        backup.unlink(missing_ok=True)
+        note.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        logging.warning('[FreeVideo] A replaced video could not be tidied up now; its earlier copy is kept.', exc_info=True)
+
+
+def _carry_record(sources, target, joined):
+    """A film joined whole ends with its last block's own frames, so it continues from that block's record."""
+    import av
+    try:
+        counts = []
+        for source in sources:
+            with av.open(str(source)) as container:
+                counts.append(container.streams.video[0].frames)
+        if joined['frames'] != sum(counts):
+            return  # The end was cut: the last block's record describes frames the film does not have.
+        directory = None
+        try:
+            from . import host
+            host.folders()
+            from .comfy_bridge import installation_root
+            directory = installation_root() / 'continuations'
+        except ImportError:  # No page service installed.
+            pass
+        from .continuation_store import carry
+        carry(sources[-1], target, size=(joined['width'], joined['height']), frames=counts[-1], directory=directory)
+    except MemoryError:
+        raise
+    except Exception:
+        # Without a record the film is still continued, from its own ending.
+        logging.warning('[FreeVideo] The joined video keeps no continuation record', exc_info=True)
+
+
 def join_outputs(outputs, identity, cancelled=None, frames=None, replace=None, leads=None, expected_seams=None,
                  speaking=None, *, original_audio=None, progress=None, allow_unrepaired=False, result=None,
                  output_root=None):
@@ -787,12 +938,18 @@ def join_outputs(outputs, identity, cancelled=None, frames=None, replace=None, l
     # A saved video is a folder the library lists once its report says it is complete.
     target = _replace_target(root, replace, identity, sources)
     replacing = target is not None
+    if replacing:
+        # One cut off earlier is settled first, so that what is replaced now is a video with its own description.
+        with REPLACING:
+            for note in sorted(target.parent.glob('.join-backup-*.json')):
+                settle(note)
+                # Another program holds a file of it, or it is not clear which video is which: the new one is a work of its own.
+                replacing = replacing and not note.exists()
     folder = target.parent if replacing else root / 'FreeVideo' / datetime.now().strftime('%Y-%m-%d') / uuid.uuid4().hex
     target = folder / 'video.mp4'
     staged = target.with_name('.join-result-' + uuid.uuid4().hex + '.mp4') if replacing else target
     path = target.with_suffix('.request.json')
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
-    backup = target.with_name('.join-backup-' + uuid.uuid4().hex + '.mp4') if replacing else None
     try:
         kept = None
         if leads is not None:
@@ -832,23 +989,9 @@ def join_outputs(outputs, identity, cancelled=None, frames=None, replace=None, l
             os.fsync(stream.fileno())
         _check(cancelled)
         if replacing:
-            try:
-                os.link(target, backup)
-            except OSError:
-                shutil.copyfile(target, backup)
-            _check(cancelled)
-            shared_file.replace(staged, target)
-        try:
+            _swap(staged, temporary, target, cancelled)
+        else:
             shared_file.replace(temporary, path)
-        except BaseException:
-            if replacing:
-                shared_file.replace(backup, target)
-            raise
-        if replacing:
-            try:
-                target.with_suffix('.thumbnail.jpg').unlink(missing_ok=True)
-            except OSError:
-                pass
     except BaseException:
         if not replacing:
             for name in ('video.mp4', 'video.request.json'):
@@ -862,5 +1005,6 @@ def join_outputs(outputs, identity, cancelled=None, frames=None, replace=None, l
         temporary.unlink(missing_ok=True)
         if replacing:
             staged.unlink(missing_ok=True)
-            backup.unlink(missing_ok=True)
+    if original_audio is None:  # A chosen soundtrack is not the sound the record holds.
+        _carry_record(sources, target, joined)
     return target.relative_to(root).as_posix()

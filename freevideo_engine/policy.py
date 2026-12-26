@@ -657,6 +657,12 @@ class ResourceBudgetError(ValueError):
                           self.details['gpu_budget_with_automatic_reserve_bytes']/GiB))
         return lines
 
+    def withdraw_automatic_reserve(self):
+        """The automatic reserve was offered on the floor of the check that refused, and the whole request does not start with it."""
+        before = '\n'.join(self._budget_lines('gpu', 'VRAM'))
+        del self.details['gpu_budget_with_automatic_reserve_bytes']
+        self.args = (self.args[0].replace(before, '\n'.join(self._budget_lines('gpu', 'VRAM')), 1),) + self.args[1:]
+
     def state_free_vram_needed(self, needed):
         """Say the minimum and the shortfall from the free VRAM the whole request needs.
 
@@ -710,8 +716,10 @@ def feasible_alternatives(hardware, canvas, **options):
     separately.
     """
     from .geometry import geometry
-    keep = {key: canvas[key] for key in ('task', 'steps', 'reference_video_tokens', 'reference_audio_tokens',
-                                          'reference_text_tokens', 'early_reference') if key in canvas}
+    # Everything the request says beside its size and length goes with every candidate (its fastest mode, its references,
+    # its steps): one left out would be checked as another request, and the size named here refused again.
+    keep = {key: value for key, value in canvas.items()
+            if key not in geometry(canvas['width'], canvas['height'], frames=canvas['frames']) and key != 'sampling_plan'}
 
     def fits(width, height, frames):
         try:
@@ -721,13 +729,24 @@ def feasible_alternatives(hardware, canvas, **options):
                 sampling = canvas['sampling_plan']
                 candidate['sampling_plan'] = plan(candidate, sampling['enabled'], canvas.get('task', 't2va'),
                     base_steps=sampling['base_steps'], refine_steps=sampling['refine_steps'] or 3,
-                    scale=sampling.get('scale', 2))
+                    staged=sampling.get('staged', False), scale=sampling.get('scale', 2),
+                    made_for=sampling.get('made_for'))
             choose(hardware, **dict(options, canvas=candidate))
             return True
         except (ResourceBudgetError, ValueError):
             return False
 
-    width, height, frames = canvas['width'], canvas['height'], canvas['frames']
+    return smaller_requests(canvas['width'], canvas['height'], canvas['frames'], fits)
+
+
+def offered(frames):
+    """The length named for `frames`, to a tenth of a second and never above it: asked for again, a length rounded up
+    is one step of frames longer, and that is refused."""
+    return math.floor(frames / 24 * 10 + 1e-9) / 10
+
+
+def smaller_requests(width, height, frames, fits):
+    """The smaller requests feasible_alternatives describes, each admitted by `fits(width, height, frames)`."""
     result = []
     lengths = [n for n in range(39, frames, 17)]
     low, high, best = 0, len(lengths) - 1, None
@@ -738,7 +757,7 @@ def feasible_alternatives(hardware, canvas, **options):
         else:
             high = middle - 1
     if best is not None:
-        result.append(dict(kind='shorter', width=width, height=height, frames=best, seconds=round(best / 24, 1)))
+        result.append(dict(kind='shorter', width=width, height=height, frames=best, seconds=offered(best)))
     ratio = width / height
     for megapixels in (1.5, 1., .75, .5):
         area = megapixels * 1024 * 1024
@@ -748,7 +767,7 @@ def feasible_alternatives(hardware, canvas, **options):
             continue
         if fits(smaller_width, smaller_height, frames):
             result.append(dict(kind='smaller', width=smaller_width, height=smaller_height, frames=frames,
-                               seconds=round(frames / 24, 1)))
+                               seconds=offered(frames)))
             break
     return result
 
@@ -761,6 +780,21 @@ def describe_alternatives(rows):
 
 
 LARGEST_CARD_BYTES = 128 * GiB  # the largest card a refusal looks at for what a request needs
+
+
+def _planned_stages(options):
+    """The stage that refused, and the video stage that follows it."""
+    return [options, *([{key: value for key, value in options.items() if key != 'stage'}] if 'stage' in options else [])]
+
+
+def starts_with_automatic_reserve(hardware, **options):
+    """Whether this request, refused with the reserve the user set, starts with the automatic one."""
+    try:
+        for each in _planned_stages({key: value for key, value in options.items() if key != 'gpu_reserve_gib'}):
+            choose(hardware, **each)
+    except (ResourceBudgetError, ValueError):
+        return False
+    return True
 
 
 def free_vram_needed(hardware, *, larger_card=False, **options):
@@ -776,9 +810,7 @@ def free_vram_needed(hardware, *, larger_card=False, **options):
     """
     if shared_pool(hardware):
         return None
-    stages = [options]
-    if 'stage' in options:
-        stages.append({key: value for key, value in options.items() if key != 'stage'})
+    stages = _planned_stages(options)
 
     def starts(free):
         trial = replace(hardware, vram_free=free, vram_total=max(hardware.vram_total, free))
@@ -809,12 +841,15 @@ def free_vram_needed(hardware, *, larger_card=False, **options):
 
 
 def describe_free_vram(hardware, needed):
-    """One parseable line for logs, reports and the error panel. Rounded so the figure named is enough."""
+    """One parseable line for logs, reports and the error panel. Rounded so the figure named is enough, and so that it is
+    above the card's own exactly when the request is: a canvas card tells the two cases apart by these numbers."""
+    total = round(hardware.vram_total / GiB, 1)
+    about = math.ceil(needed * 10 / GiB) / 10
     if needed > hardware.vram_total:  # Not "free up to": no amount freed on this card starts it.
         return 'This request needs a GPU with about %.1f GiB of free VRAM; this one has %.1f GiB in all.' % (
-            math.ceil(needed * 10 / GiB) / 10, hardware.vram_total / GiB)
+            max(about, total + .1), total)
     return 'Free VRAM needed: about %.1f GiB; free now: %.1f GiB of %.1f GiB.' % (
-        math.ceil(needed * 10 / GiB) / 10, math.floor(hardware.vram_free * 10 / GiB) / 10, hardware.vram_total / GiB)
+        min(about, total), math.floor(hardware.vram_free * 10 / GiB) / 10, total)
 
 
 def memory_fraction(budget_bytes, total_bytes):
@@ -848,10 +883,16 @@ class Policy:
     capacity_trial: bool = False
     lora_max_block_bytes: int = 0
     lora_root_bytes: int = 0
+    # The file an acceleration LoRA is kept as (weight_delta): host memory beside the weights; 0 without one.
+    weight_change_bytes: int = 0
     preview_decoder_bytes: int = 0
     commit_gpu_limit_bytes: int | None = None
     # Other programs' memory the RAM budget counts (memory_take); 0 when none was taken.
     ram_taken_bytes: int = 0
+    # The resident blocks the time model is told when a resident block was given for the second transfer slot: the
+    # count before the swap. The model counts resident blocks and not slots, so the estimate stays where it was until
+    # the slot is measured on Windows; None when no block was given.
+    estimate_resident_blocks: int | None = None
 
     def to_dict(self):
         # Saved policies of machines without a commit limit, or that took no memory, keep their shape.
@@ -860,6 +901,10 @@ class Policy:
             del value['commit_gpu_limit_bytes']
         if not value['ram_taken_bytes']:
             del value['ram_taken_bytes']
+        if not value['weight_change_bytes']:
+            del value['weight_change_bytes']
+        if value['estimate_resident_blocks'] is None:
+            del value['estimate_resident_blocks']
         return value
 
     def legacy_profile(self):
@@ -1310,11 +1355,34 @@ def _choose_plan(hardware: Hardware, *, canvas=None, stage='generation', **optio
 
 
 
-def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto',
+# Adding a weight change to a block on the card (weight_delta.add): 31 MB measured beside the block, for changes of 0.2 to 1.3 GB.
+WEIGHT_CHANGE_WORKSPACE = 32 * 2**20
+
+
+def _choose(hardware: Hardware, **options):
+    """_choose_once; when a resident block went for a second transfer slot of a smaller card, the time model
+    is told the resident blocks the planner gave without those rules (Policy.estimate_resident_blocks): it counts
+    resident blocks and not slots, so the estimate stays as it was until the slot is measured on Windows.
+
+    Until then these rules are off; FREEVIDEO_SECOND_SLOT=1 turns them on, for those measurements."""
+    import os
+    asked = os.environ.get('FREEVIDEO_SECOND_SLOT', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+    plan = _choose_once(hardware, new_slot_rules=asked, **options)
+    if plan.estimate_resident_blocks is None:
+        return plan
+    try:
+        before = _choose_once(hardware, new_slot_rules=False, **options).engine['resident_blocks']
+    except ResourceBudgetError:
+        before = None
+    return replace(plan, estimate_resident_blocks=before if before is not None and before != plan.engine['resident_blocks']
+                   else None)
+
+
+def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto',
             gpu_reserve_gib=None, ram_reserve_gib=None, available_backends=None, canvas=None,
             demonstrated_ram_bytes=None, allow_capacity_trial=False, stage='generation',
             lora_max_block_bytes=0, lora_root_bytes=0, precision='fp8', step_cache_bytes=0,
-            commit_cap=None, slot_from_cap=False, loaded_blocks=None):
+            commit_cap=None, slot_from_cap=False, loaded_blocks=None, weight_change_bytes=0, new_slot_rules=True):
     """precision is the prepared cache's: int8 caches run int8 projections.
 
     commit_cap is the sampling budget the Windows commit headroom allows, or None.
@@ -1332,7 +1400,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     if type(lora_root_bytes) is not int or lora_root_bytes < 0:
         raise ValueError('LoRA root bytes must be a nonnegative integer')
     if stage == 'encoding':
-        lora_max_block_bytes = lora_root_bytes = 0
+        lora_max_block_bytes = lora_root_bytes = weight_change_bytes = 0
     lora = bool(lora_max_block_bytes or lora_root_bytes)
     block_bytes = BLOCK_BYTES + lora_max_block_bytes
     # Two transfer slots plus bounded raw-SwiGLU/LoRA workspace. Resident and
@@ -1343,9 +1411,11 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     if stage == 'generation':
         # Refuses a step count or task without a sampling schedule.
         table_host = max(0, adaln_extra_bytes(canvas) - TABLE_ROOM)
+    table_host += weight_change_bytes            # read whole, and kept beside the weights
     fast2 = canvas is not None and fast_mode(canvas) == 'fast2'
     fast_weights = FAST2_EXTRA_WEIGHT_BYTES if fast2 and stage == 'generation' else 0
-    placement_workspace = lora_workspace + step_cache_bytes + fast_weights
+    placement_workspace = (lora_workspace + step_cache_bytes + fast_weights
+                           + (WEIGHT_CHANGE_WORKSPACE if weight_change_bytes else 0))
     if canvas is not None:
         checked = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
         if any(canvas.get(k) != checked[k] for k in ('width', 'height', 'frames', 'video_tokens')):
@@ -1659,6 +1729,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                      + (held * block_bytes if group > 16 else 0)), 4)
     resident = (4 if ampere else 1) if twelve else 3
     residual_offload = False
+    slot_credit = 0  # resident blocks given for the second transfer slot (Policy.estimate_resident_blocks)
     cpu_outputs = False
     no_weights = False
     if small:
@@ -1944,9 +2015,22 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
             # after two allocator retries; 1344x768x243 without blocks, 3.88 and
             # 4.52 with none. Every 0.3.2 Windows staging plan held no blocks.
             resident = 0
-        if windows_int8_full and not residual_offload and not prefetch and resident >= 1:
-            # The second transfer slot in place of one resident block.
+        windows_int8_small = (desktop and int8 and not lora and legs == ['sage2', 'sage2'] and effective_tokens is not None
+                              and canvas['frames'] <= WINDOWS_SMALL_HEAD8_FRAMES
+                              and effective_tokens <= WINDOWS_SMALL_HEAD8_TOKENS)
+        # The small-request swap was measured without references: with them the reference fit decides the window. Nor where
+        # host memory cannot hold every block that is copied: one slot reads the next of those from the drive beside the
+        # compute (offload.LayerOffloader, host prefetch), two do not, and which is faster there is not measured.
+        swap_held = (50 - max(0, resident - 1)) * block_bytes + int(2.5 * GiB) <= ram_budget
+        if ((windows_int8_full or (windows_int8_small and new_slot_rules and swap_held and not reference_rows)) and not residual_offload
+                and not prefetch and resident >= 1):
+            # The second transfer slot in place of one resident block. A two-pass request's first pass needs it more than
+            # its second: the fewer the tokens, the larger the share of a step the copies take. Measured 960x544 int8,
+            # same bits: a 9.7 GiB budget's first-pass steps 11% faster (seven blocks either way); a 7.0 GiB budget,
+            # four blocks against three and the slot, first pass 11% and second pass 17% at the lower quartile.
             prefetch, resident = True, resident - 1
+            # Only the small-request swap is new to the time model; the full-canvas one is in its fit already.
+            slot_credit = 0 if windows_int8_full else 1
     pinned_like = None
     whole_stack = False
     if not small:
@@ -1958,8 +2042,16 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # all there costs no host copy and no locked pages, and the sampling
         # latents come out the same (measured at 1280x704, 96 GB).
         # Windows keeps its own margin: the display can take card memory mid-run.
-        whole_stack = (hardware.system != 'Windows' and
+        # Unified memory holds nothing in host memory either, so there every
+        # block left out was read from the model file again at each step.
+        whole_stack = ((hardware.system != 'Windows' or unified_memory(hardware)) and
                        gpu_budget - _vram().activation(head, effective_tokens) - WHOLE_STACK_MARGIN >= 50 * block_bytes)
+        if whole_stack and hardware.system == 'Windows':
+            # The workspace measured on Windows is larger than that margin where the blocks just fit, so they also have
+            # to fit beside it, counted as below without the second transfer slot: no block is moved then.
+            workspace = (_vram().windows_workspace(effective_tokens, prefetch=False, ff_stash=not int8, small_canvas=True)
+                         + max(0, _vram().activation(head, effective_tokens) - _vram().activation(8, effective_tokens)))
+            whole_stack = gpu_budget - workspace >= 50 * block_bytes
         # The pinned subset below keeps the size sixteen heads give it: a
         # wider group's activations come out of the same budget, and a lower
         # count here would only lock more host memory, which no run measured.
@@ -1993,6 +2085,23 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         windows_workspace = _vram().windows_workspace(effective_tokens, prefetch=prefetch, ff_stash=not int8,
                                                          small_canvas=True)
         windows_workspace += max(0, _vram().activation(head, effective_tokens) - _vram().activation(8, effective_tokens))
+        if (new_slot_rules and int8 and not lora and legs == ['sage2', 'sage2'] and not prefetch and not residual_offload
+                and gpu_budget < PREFETCH_GPU_BUDGET and not reference_rows
+                and windows_workspace + _vram().block_bytes() <= gpu_budget
+                and (50 - max(0, min(resident, int((gpu_budget - windows_workspace) / block_bytes)) - 1)) * block_bytes
+                + int(2.5 * GiB) <= ram_budget):
+            # The second transfer slot below 13.5 GiB too, for one resident block: with most of the stack streamed,
+            # each layer copied between two layers' compute adds its transfer to the step. The checks below still
+            # give the slot up before it costs host retention or the workspace itself. Only where host memory holds every
+            # copied block (as for the small requests above), below the line where
+            # Windows has the slot anyway, and without references (their fit sets the window batch; not measured).
+            # Measured with an 11.2 GiB budget, 960x544 / 10 s int8, five resident blocks against four and the
+            # slot: second-pass steps 20% faster at the lower quartile, first-pass steps 3% (the fastest 17%), the
+            # same bits.
+            prefetch = twelve_slot = True
+            windows_workspace += _vram().block_bytes()
+        else:
+            twelve_slot = False
         if prefetch and gpu_budget < 14 * GiB:
             # Saving a transfer slot must not turn fully retained host weights
             # into per-step disk reads. Compare both placements, including the
@@ -2015,7 +2124,11 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
         # tensor; only the larger cards, which have no such fit, reserve it separately.
         statistics = (_vram().linear_statistics(head, effective_tokens) if gpu_budget > WINDOWS_STATISTICS_RESERVE_FROM
                       and hardware.architecture not in UNIFIED_MEMORY_ARCHITECTURES else 0)
+        held_before = resident
         resident = min(resident, max(0, int((gpu_budget - windows_workspace - statistics) / block_bytes)))
+        if twelve_slot and prefetch:
+            slot_credit = min(held_before, max(0, int((gpu_budget - windows_workspace + _vram().block_bytes() - statistics)
+                                                      / block_bytes))) - resident
         # Do not enable FF recomputation merely to retain all host mappings.
         # Native 5060 Ti measurements show that doing so makes the same layer
         # 18% slower. Reopening an unpinned layer can hit the OS file cache and
@@ -2335,7 +2448,7 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
     # and decoded in 15.3 s instead of 24.6 s on the RTX PRO 6000, with peaks
     # of 4.65 and 4.67 GiB reserved.
     decoder_linear_cache = (hardware.system == 'Linux'
-                            or (hardware.architecture in ('ampere', 'ada', 'blackwell-rtx')
+                            or (hardware.architecture in ('ampere', 'ada', 'blackwell-rtx', 'blackwell-unified')
                                 and hardware.system == 'Windows'))
     # Temporal streaming bounds the live clip workspace, so use spare VRAM for
     # the repeatedly-read decoder blocks before spending RAM on host copies. At
@@ -2381,5 +2494,6 @@ def _choose(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto'
                                linear_compute_cache=decoder_linear_cache, **pixel_head),
                   'Architecture-specific candidate; validate this exact policy on the target GPU.', notes,
                   capacity_trial=capacity_trial, lora_max_block_bytes=lora_max_block_bytes,
-                  lora_root_bytes=lora_root_bytes,
-                  commit_gpu_limit_bytes=commit_limit, ram_taken_bytes=budget.get('ram_taken_bytes', 0))
+                  lora_root_bytes=lora_root_bytes, weight_change_bytes=weight_change_bytes,
+                  commit_gpu_limit_bytes=commit_limit, ram_taken_bytes=budget.get('ram_taken_bytes', 0),
+                  estimate_resident_blocks=min(50, resident + slot_credit) if prefetch and slot_credit > 0 else None)

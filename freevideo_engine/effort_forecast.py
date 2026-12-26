@@ -65,8 +65,15 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
     if (report.get('result_cache_hit') or video.get('sampling_reused')
             or video.get('first_pass_reused') or video.get('phase') != 'complete'):
         return None
-    if (video.get('config') or {}).get('model') is not None:
-        # Another model than the one these records predict: its steps cost something else.
+    lora = report.get('weight_delta') or (report.get('model_lora') or {}).get('sha256')
+    if (video.get('config') or {}).get('model') is not None and not lora:
+        # Another model than the one these records predict: its steps cost something else. With an acceleration LoRA the
+        # record says so below, and answers for that one alone.
+        return None
+    command = report.get('command')
+    if (isinstance(command, list) and '--attention' in command[:-1] and command[command.index('--attention') + 1] != 'auto'
+            or (video.get('config') or {}).get('sparse_attention') is not None):
+        # Made with an attention chosen by name: another speed per step than the engine's own choice, which every figure is for.
         return None
     hardware = report.get('profile', {}).get('policy', {}).get('hardware', {})
     if not same_device(hardware, gpu_uuid) or hardware.get('system') != system:
@@ -85,6 +92,9 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
     # Requests that needed recovery do not describe the cost of one normal run.
     attempts = report.get('resource_attempts') or []
     if len(attempts) > 1:
+        return None
+    # Nor does one the computer slept through: on Windows the hours asleep are in its stage and step times.
+    if positive(report.get('slept_seconds')):
         return None
     passes = video.get('sampling_passes') if plan.get('enabled') else [video]
     preview = bool(report.get('preview') or plan.get('preview'))
@@ -131,6 +141,12 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
     if plan.get('enabled') and plan.get('scale', 2) != 2:
         # Rows without the key upscaled 2x, as every two-pass run before the factor was.
         record['upscale_factor'] = plan['scale']
+    if plan.get('enabled') and plan.get('made_for') is not None:
+        # The first-pass count its acceleration LoRA was made for: the run is planned again with it (capabilities).
+        record['made_for'] = plan['made_for']
+    if lora:
+        # The acceleration LoRA of another model, by its file (chosen_model.lora_file): its times are its own.
+        record['lora'] = lora
     if not stage_details:
         # The slider history carries no flow marker, and a preview (one pass)
         # is never a whole-request sample: estimate() would read its missing
@@ -217,14 +233,15 @@ def report_step_cache(report):
 
 
 def estimate(records, canvas, *, base_steps=8, refine_steps=3, two_pass=True, task='t2va', adapters=False,
-             step_cache=None, cache_share=None, upscale_factor=2):
+             step_cache=None, cache_share=None, upscale_factor=2, made_for=None, lora=None):
     """Whole-request seconds from local runs of this shape.
 
     Runs with the requested step cache come first. Without one, plain runs stand
     in with their first pass scaled by `cache_share` (tiers.sampling_share by
     default) and a wider range; a cached run never stands in for a plain request.
     A two-pass run with another upscale factor stands in the same way, its
-    sampling scaled by tiers.upscale_share.
+    sampling scaled by tiers.upscale_share. Runs with an acceleration LoRA
+    (`lora`, and the count it was `made_for`) and the others never do for each other.
     """
     from .two_pass import validate_steps
     from .tiers import sampling_share, upscale_share
@@ -234,11 +251,13 @@ def estimate(records, canvas, *, base_steps=8, refine_steps=3, two_pass=True, ta
         # The factor this canvas really runs: a small canvas samples both passes at its own size.
         from .two_pass import plan
         upscale_factor = plan(dict(width=canvas['width'], height=canvas['height'], frames=canvas['frames']), True,
-                              base_steps=base_steps, refine_steps=refine_steps, scale=upscale_factor).get('scale', 2)
+                              base_steps=base_steps, refine_steps=refine_steps, scale=upscale_factor,
+                              made_for=made_for).get('scale', 2)
     upscale_factor = upscale_factor if two_pass else 2
     candidates = []
     for row in records:
         if (row.get('flow', 'full') != 'full' or row['task'] != task or row['adapters'] != adapters
+                or row.get('lora') != lora or row['two_pass'] and row.get('made_for') != made_for
                 or row['shape'] != {k: canvas[k] for k in ('width', 'height', 'frames')}):
             continue
         cache = row.get('step_cache')
@@ -382,7 +401,7 @@ def machine_scales(records, request, hardware, params=None):
     for row in recent:
         found = {}
         try:
-            if (not _believable(row) or row.get('fast') != request.get('fast')
+            if (not _believable(row) or row.get('fast') != request.get('fast') or row.get('lora') != request.get('lora')
                     or row.get('step_cache') != request.get('step_cache')
                     or row.get('adapters', False) != bool(request.get('lora_count'))):
                 continue
@@ -457,8 +476,10 @@ def _stage_forecast(records, request, cold_flags, prior, version=None):
         # behind: its samples are kept only when the whole record computes.
         found, total = [], None
         try:
-            # The fastest mode runs another model (and decoder): its runs and the others' do not describe each other.
-            if not _believable(row) or row.get('fast') != request.get('fast'):
+            # The fastest mode runs another model (and decoder), an acceleration LoRA other weights: their runs and the
+            # others' do not describe each other.
+            if (not _believable(row) or row.get('fast') != request.get('fast') or row.get('lora') != request.get('lora')
+                    or row['two_pass'] and request.get('two_pass', True) and row.get('made_for') != request.get('made_for')):
                 continue
             same_task = row.get('task') == request.get('task', 't2va')
             same_lora = row.get('adapters', False) == bool(request.get('lora_count'))

@@ -716,6 +716,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     const REVERSE_PICTURE = 'Describe this image so that a text-to-image model can recreate it as closely as possible. Cover the main subjects and their appearance, age, clothing, pose and expression; every object and where it is in the frame; the background and setting; lighting and time of day; colour palette; camera angle, shot size and lens feel; and the medium or art style (photo, illustration, 3D render, ink painting and so on). Copy any visible text exactly, inside double quotes. Write one flowing paragraph of plain description, with no lists and no preamble, about 120 to 200 words.';
     const reverseErrorText = error => isNetworkTypeError(error) ? networkText(error) : ({
         busy: t('A task is running. Writing a prompt from media is available when it finishes.', '当前有任务正在运行，完成后才能生成提示词。'),
+        setup_required: t('Complete FreeVideo installation first.', '请先完成 FreeVideo 安装。'),
         unreadable_video: t('Could not read frames from this video. Choose another file.', '无法读取这个视频的画面，请换一个文件。'),
         unsupported_media: t('Only images and videos can be turned into a prompt.', '只能用图片或视频生成提示词。'),
         invalid_media: t('Could not read this image. Choose another file.', '无法读取这张图片，请换一个文件。'),

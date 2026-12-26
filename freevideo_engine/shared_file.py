@@ -5,8 +5,10 @@ the file is being replaced; an antivirus scan of a file just written does the sa
 sides try again, a few times. What is still refused then (or refused for another reason) is raised as it is.
 Standard library only.
 """
+from contextlib import suppress
 import os
 from pathlib import Path
+import stat
 import time
 
 from .system import windows
@@ -15,7 +17,8 @@ TRIES = 8               # 2.8 seconds in all
 WAIT_SECONDS = .1
 
 
-def _patiently(action, sleep, tries):
+def patiently(action, sleep=time.sleep, tries=TRIES):
+    """What `action` gives, tried again while Windows refuses it."""
     for attempt in range(tries):
         try:
             return action()
@@ -28,7 +31,7 @@ def _patiently(action, sleep, tries):
 
 def replace(source, target, *, sleep=time.sleep, tries=TRIES):
     """os.replace for a target others may be reading."""
-    _patiently(lambda: os.replace(source, target), sleep, tries)
+    patiently(lambda: os.replace(source, target), sleep, tries)
 
 
 def retry_set_aside(folder):
@@ -47,7 +50,15 @@ def retry_set_aside(folder):
             continue
 
 
+def remove(path, *, sleep=time.sleep, tries=TRIES):
+    """The file is gone, if it was there: also one others may be reading, and a read-only one, which Windows refuses to remove."""
+    if windows():
+        with suppress(OSError):
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    patiently(lambda: Path(path).unlink(missing_ok=True), sleep, tries)
+
+
 def read_text(path, *, sleep=time.sleep, tries=TRIES):
     """The text of a file another process may be replacing. tries=1: for a window or page that looks again by itself and must
     not stand still."""
-    return _patiently(lambda: Path(path).read_text(encoding='utf-8'), sleep, tries)
+    return patiently(lambda: Path(path).read_text(encoding='utf-8'), sleep, tries)

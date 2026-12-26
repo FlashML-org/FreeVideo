@@ -216,7 +216,7 @@ def photo_prompt(subject=cast_subject.PERSON):
                 'body %s, %s. Keep exactly the same animal, colours and markings as in image 1.' % (stands, extent, BACKDROP))
     return ('Image 1 shows the person. Make it a clean character reference photo: the whole body from head to '
             'feet. Turn the head and body to face us. Neutral pose with the arms relaxed, %s. Keep exactly '
-            'the same person, face, hair and clothes as in image 1. Preserve all existing accessories; '
+            'the same person, face, hair and clothes as in image 1, with the same body shape and proportions. Preserve all existing accessories; '
             'add no new accessories.' % BACKDROP)
 
 

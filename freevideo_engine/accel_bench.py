@@ -17,6 +17,13 @@ STEPS = 50                                  # how many steps back are kept
 RUN = 1.                                    # seconds: changes of one setting closer together than this are one step
 TIMED = ('sampler', 'step_cache')      # what the estimate knows about; anything else is named as left out
 ATTENTION = {'attention_global', 'attention_window'}
+SECOND = 3                                  # the steps of a second pass the estimate counts, whatever a set has (see estimate)
+
+
+def counted(order, machine):
+    """The attention the estimate counts on, of the engine's order for a place: what capabilities._admit plans with, whether or
+    not this computer has it. The data-centre Blackwell cards have no kernel of the first one, and it counts the second."""
+    return next(iter(order[1:] if machine.get('arch') == 'blackwell-datacenter' else order), None)
 
 
 def _same(one, other):
@@ -32,7 +39,8 @@ class Bench:
         self.seconds, self.missing, self.clock = seconds, missing, clock
         # The video models, the one the recommended stacks are for first. A stack may be on any of them.
         rows = [row['when'].get('model') for row in data['rows']]
-        self.models = sorted((name for name, spec in data['specs'].items() if spec['kind'].startswith('video')),
+        planned = {piece['value']['spec'] for piece in data['pieces'].values() if 'model' in piece['slots'] and piece.get('state') == 'planned'}
+        self.models = sorted((name for name, spec in data['specs'].items() if spec['kind'].startswith('video') and name not in planned),
                              key=lambda name: (rows.index(name) if name in rows else len(rows), name))
         self._resolved, self._starts = {}, {}
         self.using = copy.deepcopy(using) if using else self.ready_made(SETS[0])
@@ -191,6 +199,16 @@ class Bench:
         stack, items, done = self._asked(self.stack, self._entry(slot, identity, places, settings))
         return self._step(stack, items) if done else self._refuse(items)
 
+    def put_all(self, pairs):
+        """Several (slot, piece) put on as one step, or none of them."""
+        stack, items = self.stack, []
+        for slot, identity in pairs:
+            stack, told, done = self._asked(stack, self._entry(slot, identity, None))
+            if not done:
+                return self._refuse(told)
+            items += [item for item in told if item not in items]
+        return self._step(stack, items)
+
     def take(self, slot, identity):
         """Take a piece off, from every place it stands in. Where one must stand, another of the stack takes over."""
         stack, items = self.stack, []
@@ -248,25 +266,40 @@ class Bench:
         return True
 
     # ---- what the page shows -----------------------------------------------------------------------------------
-    def estimate(self, stack):
-        """{seconds, left_out}. `left_out`: places where the stack differs from the recommended one in a way the estimate does
-        not know about; the figure is then not this stack's own, and no difference may be drawn from it."""
-        got, usual, slots = self.resolved(stack), self.resolved(self.ready_made(SETS[0])), self.slots_of(stack)
-        used = {key: item['id'] for key, item in got['used'].items()}
-        known = {key: item['id'] for key, item in usual['used'].items()}
-        slot = {key: key if key in self.data['pieces'] else key.split('/')[0] for key in used}
-        left = {slot[key] for key, identity in used.items() if slot[key] in slots and slot[key] not in TIMED
-                and identity not in {value for other, value in known.items() if other.split('/')[0] == slot[key]}}
-        quick = any(self.data['pieces'].get(identity, {}).get('download') == 'fast' for identity in used.values())
-        cache = next((identity for key, identity in used.items() if slot[key] == 'step_cache'), None)
+    def _used(self, stack):
+        """[(slot, piece)] of what a stack runs with, one for each pass."""
+        return [(key if key in self.data['pieces'] else key.split('/')[0], item['id']) for key, item in self.resolved(stack)['used'].items()]
+
+    def unlike(self, stack):
+        """The places where a stack has a piece the recommended one has not, and that was never timed: no time that is known says
+        anything about its videos, whatever steps they are made with."""
+        slots, usual = self.slots_of(stack), self._used(self.ready_made(SETS[0]))
+        return {slot for slot, identity in self._used(stack) if slot in slots and slot not in TIMED and (slot, identity) not in usual}
+
+    def plan(self, stack):
+        """What the time of a stack depends on: {sampler, step_cache, fast}."""
+        got, used = self.resolved(stack), self._used(stack)
+        quick = any(self.data['pieces'].get(identity, {}).get('download') == 'fast' for _, identity in used)
+        cache = next((identity for slot, identity in used if slot == 'step_cache'), None)
         if any(note['id'] == cache and note['code'] == 'no_effect' for note in got['notes']):
             cache = None                # with so few steps it skips none: as fast as without it
-        plan = dict(sampler=got['sampler'], step_cache=cache.split('/')[-1] if cache else None, fast=quick)
-        # Every figure there is was measured on one model and with the attention this computer takes by itself: another model, or
-        # another attention, has none of its own yet, and the usual one's beside it would say that nothing changes.
-        other = any('spec' in self.data['pieces'][used[key]].get('value', {}) for key in used if slot[key] in left)
-        known = self.seconds is not None and got['state'] != 'cannot_run' and not other and not left & ATTENTION
-        return dict(seconds=self.seconds(plan) if known else None, left_out=[name for name in slots if name in left])
+        return dict(sampler=got['sampler'], step_cache=cache.split('/')[-1] if cache else None, fast=quick)
+
+    def estimate(self, stack):
+        """{seconds, left_out}. `left_out`: places where the stack has what the estimate does not know about; the figure is then
+        not this stack's own, and no difference may be drawn from it."""
+        got, used, slots, left = self.resolved(stack), self._used(stack), self.slots_of(stack), self.unlike(stack)
+        # Every figure there is was measured on one model and with one attention: another model, or another attention, has none
+        # of its own yet, also where this computer takes another by itself because it has not got that one.
+        left |= {slot for slot, identity in used if slot in ATTENTION and identity != counted(slots[slot]['fallback'], self.machine)}
+        other = any('spec' in self.data['pieces'][identity].get('value', {}) for slot, identity in used if slot in left)
+        # Only until capabilities.request_seconds takes the steps of the second pass: these lines and SECOND go then, and
+        # accel_page hands it the set's.
+        uncounted = got['sampler'].get('two_pass') and got['sampler'].get('refine_steps', SECOND) != SECOND
+        if uncounted:
+            left.add('sampler')
+        known = self.seconds is not None and got['state'] != 'cannot_run' and not other and not left & ATTENTION and not uncounted
+        return dict(seconds=self.seconds(self.plan(stack)) if known else None, left_out=[name for name in slots if name in left])
 
     def look(self, slot, identity, places=None):
         """What putting a piece on would do: nothing is changed."""

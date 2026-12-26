@@ -1079,6 +1079,8 @@ class Controller:
                 # An engine that ended while open keeps its "stopped" notice.
                 self.state = dict(self.state, status='restart-required' if self.state.get('engine_exit') else 'ready')
         elif self.access_proxy.poll() is not None:
+            from .launcher_session import log_error
+            log_error('Access from other devices stopped: its program ended with exit code %s' % self.access_proxy.poll())
             self._access_stopped()
         elif time.monotonic() - self.access_polled >= 5:
             if self.server is None and server_info(self.selection['url'])['status'] == 'offline':
@@ -1109,7 +1111,13 @@ class Controller:
                 self.check_access_proxy()
             except Exception:
                 # A failed token/interface read withdraws the unusable link, keeps
-                # the local page and lets the user turn access on again.
+                # the local page and lets the user turn access on again. The page says only that it stopped:
+                # why goes to the launcher's log, which a report carries.
+                import traceback
+                from .launcher_session import log_error
+                code = proxy.poll()
+                log_error('Access from other devices stopped%s:\n%s' % (
+                    '' if code is None else ' (its program ended with exit code %s)' % code, traceback.format_exc()))
                 child._access_stopped()
                 if child is not self:
                     self._sync_access(False)

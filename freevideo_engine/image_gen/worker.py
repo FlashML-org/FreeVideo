@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import LINE_LIMIT, keep
+from . import LINE_LIMIT, keep, reference_fit
 from .failure import Context, classify_exception, exception_details, host_memory_shortage, safe_plan
 from .step_preview import LIMIT as PREVIEW_LIMIT
 from ..picture_open import open_picture
@@ -454,6 +454,10 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     if back_check is not None:
                         plan = dict(plan or {}, back_check=back_check)
                 result = dict(phase='result', path=value['path'], seconds=time.monotonic() - started, plan=plan)
+                edge = (runner.stats().get('h3') or {}).get('reference_short_edge')
+                if type(edge) is int and edge < reference_fit.REFERENCE_SHORT_EDGE[1]:
+                    # The references were made smaller to fit this card: the picture's record says to which size.
+                    result['reference_edge'] = edge
                 try:
                     from ..input_cache import used
                     # The cached encodings this picture read or wrote: deleting the picture removes the ones only it used.

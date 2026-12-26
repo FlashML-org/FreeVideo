@@ -48,7 +48,7 @@ def _people(rows):
 
 
 def _described(kind, thing, number, shows):
-    description = told(str(thing['description']), kind=kind).rstrip('.')
+    description = drama.one_line(told(str(thing['description']), kind=kind))
     return '%s: %s%s. <Picture %d> shows the %s.' % (kind, thing['name'], ': ' + description if description else '', number, shows)
 
 

@@ -80,7 +80,8 @@ def continued(exported, notes=None, voice=False):
            for row in media.get('references', [])) \
             or media.get('conditioning_info') \
             or (exported or {}).get('conditioning'):
-        lines.append('A continued part uses picture references only. Video, audio and pre-encoded inputs are skipped.')
+        lines.append('A continued part uses picture references%s only. %s and pre-encoded inputs are skipped.' % (
+            (' and one voice', 'Other video, audio') if spoken else ('', 'Video, audio')))
     for line in filter(None, lines):
         logging.info('[FreeVideo] %s', line)
         if notes is not None:

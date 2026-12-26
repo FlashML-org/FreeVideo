@@ -42,7 +42,7 @@ def prepared_files(cache):
         folder = ['prepared', prepared_model.folder_name(value, variant), *variant['cache_prefix'].split('/')]
         if found[-len(folder):] == [os.path.normcase(part) for part in folder]:
             prefix = variant['cache_prefix'] + '/'
-            return {row['file'][len(prefix):]: dict(row, repo=value['repo'], revision=revision, prepared=True,
+            return {row['file'][len(prefix):]: dict(row, repo=variant.get('repo', value['repo']), revision=revision, prepared=True,
                                                      official_only=bool(value.get('private')))
                     for row in variant['files'] if row['file'].startswith(prefix)}
     return None
@@ -61,10 +61,17 @@ def incomplete(cache):
     if files is None:
         return None
     from .adaln_assets import asset_path
+    from .model_folder import held, noted
     found = {}
+    try:
+        known = noted(cache)        # OSError: cannot be looked at now, which is no reason to fetch the whole model
+    except ValueError:
+        known = None                # damaged: the whole files have to come back
     for name, row in files.items():
         if name.startswith(TABLES):
             continue
+        if known and held(cache, name, known):
+            continue        # read from two others on purpose; were one of them gone or cut, the whole file comes back and is used
         try:
             path = long_paths.io_path(asset_path(cache, name))  # a deep install passes Windows' 259 characters
             present = path.is_file() and path.stat().st_size == row['bytes']
@@ -185,9 +192,9 @@ def repair(cache, *, progress=None, interrupted=None, root=None, environ=None, m
         free = disk_space.free_bytes(cache)   # the nearest folder that exists: the whole model folder may be gone
     except OSError:
         free = None
+    no_room = 'Not enough disk space to download them again: %.0f MiB needed, %.0f MiB free.'
     if free is not None and free < total + RESERVE:
-        raise failed('Not enough disk space to download them again: %.0f MiB needed, %.0f MiB free.'
-                     % ((total + RESERVE) / 2**20, free / 2**20))
+        raise failed(no_room % ((total + RESERVE) / 2**20, free / 2**20))
     # Sources ranked at setup, with the current download settings and fallback (as sampling_assets.prepare).
     plan = _download_plan(root)
     plan.update(quiet=True, resource_check=check)
@@ -217,6 +224,8 @@ def repair(cache, *, progress=None, interrupted=None, root=None, environ=None, m
         except Exception as error:
             if stopped[0] or str(error).startswith(FILES_MISSING):
                 raise
+            if disk_space.ran_out(error):       # something else filled it meanwhile
+                raise failed(no_room % ((total - before[0] + RESERVE) / 2**20, disk_space.free_bytes(cache) / 2**20)) from error
             raise failed('They could not be downloaded again: ' + str(error)[:300]) from error
         before[0] += row['bytes']
         if progress:

@@ -1069,10 +1069,9 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             kind = 'warn'; parts = [icon('warn'), el('span', 'fv-iv-slot-tx', t('An image named in the prompt was removed; choose it again with @', '提示词里引用的参考图已移除，请用 @ 重新选择'))];
         }
         else if (s.state === 'failed') {
-            // Said whole (the line grows to hold it), with the button the sentence names.
+            // Said whole (the line grows to hold it); the service's reason says what to do. The button stands under it.
             const said = s.reason
-                ? t('{model} download failed: {reason}. Try again; if it still fails, choose "Report a problem".', '{model} 下载失败：{reason}。请重试；仍然失败时，请点击“提交问题”。',
-                    { model: model.short, reason: s.reason.replace(/[.。]$/, '') })
+                ? t('{model} download failed: {reason}', '{model} 下载失败：{reason}', { model: model.short, reason: s.reason })
                 : t('{model} download failed. Try again; if it still fails, choose "Report a problem".', '{model} 下载失败。请重试；仍然失败时，请点击“提交问题”。', { model: model.short });
             kind = 'warn'; whole = true;
             // The sentence has the whole line and its button sits under it, in either language (image_view.css .fv-iv-slot-body).
@@ -1102,7 +1101,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         const limit = machineLimit(model.id, info, fittedAreas[model.id]), now = size();
         if (!Number.isFinite(limit.area) || now.width * now.height <= limit.area * 1.02) return '';
         const smaller = sizeFor(model.id, ratioValue(shapeOf()), limit.area);
-        return t('May not fit this computer; it would be made at about {size}', '这台电脑可能无法生成这个尺寸，会自动改为约 {size}', { size: sizeText(smaller) });
+        return t('Probably too large for this computer; it would be made at about {size}', '这台电脑可能无法生成这个尺寸，会自动改为约 {size}', { size: sizeText(smaller) });
     }
     // The left panel's first screen is whole: groups that would be cut at its bottom fold for this screen only
     // (the saved choice stays), least needed first; more room opens them again. A group the user opens stays open.

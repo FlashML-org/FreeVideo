@@ -30,6 +30,16 @@ ROLES = ('first', 'last', 'middle', 'reference')  # what a media row may be used
 REFERENCE_INPUTS = ('reference', *(f'reference_{i}' for i in range(2, 9)))
 
 
+def listed_lora(name, names):
+    """The file of the LoRA list that `name` means, None when it is not there. ComfyUI on Windows lists a file in a
+    subfolder as people\\face.safetensors and FreeVideo as people/face.safetensors: a request saved with one still finds
+    the file by the other."""
+    if name in names:
+        return name
+    same = name.replace('\\', '/')
+    return next((row for row in names if row.replace('\\', '/') == same), None)
+
+
 def resolve_loras(serialized, names, resolve, previous=None):
     """Resolve a UI stack through Comfy's registered libraries, never raw paths."""
     serialized = optional_text(serialized, '[]')
@@ -56,10 +66,11 @@ def resolve_loras(serialized, names, resolve, previous=None):
         shown = ''.join(c for c in name if c.isprintable())[:200]
         if not name.lower().endswith('.safetensors'):
             raise ValueError(f'The LoRA "{shown}" is not a .safetensors file')
-        if name not in available:
+        found = listed_lora(name, available)
+        if found is None:
             raise ValueError(f'The LoRA "{shown}" is not in your ComfyUI loras folders')
         if strength != 0:
-            result.append({'path': str(Path(resolve(name)).resolve()), 'strength': strength})
+            result.append({'path': str(Path(resolve(found)).resolve()), 'strength': strength})
     return result
 
 
@@ -210,12 +221,12 @@ def resolve_assets(serialized, input_directory):
     return result
 
 
-def continued_assets(serialized, voice=False):
+def continued_assets(serialized, voice=False, given=None):
     """The panel rows a continued part uses: every enabled image reference in panel order.
 
     Its frames and sounds stay in the panel for parts that start fresh, but never reach a continued part's checks.
     The exceptions are a sound used as is, of which every part plays its own range (original_audio_chain.block_prompt),
-    and with voice the reference sound."""
+    and with voice the reference sound; or `given`, the row of the recording the part speaks with."""
     try:
         rows = json.loads(serialized)
     except (TypeError, ValueError):
@@ -233,7 +244,18 @@ def continued_assets(serialized, voice=False):
                 image = False
             if image:
                 pictures.append(row)
-    return json.dumps([_kept_row(row) for row in pictures] + original + (voices(serialized) if voice else []))
+    return json.dumps([_kept_row(row) for row in pictures] + original
+                      + ([given] if given else voices(serialized) if voice else []))
+
+
+def references_in_use(serialized):
+    """The panel's enabled reference rows, in the order sent."""
+    try:
+        rows = json.loads(serialized)
+    except (TypeError, ValueError):
+        return []
+    return [row for row in rows if isinstance(row, dict) and row.get('enabled', True) is True and row.get('role') == 'reference'
+            and isinstance(row.get('file'), str)] if isinstance(rows, list) else []
 
 
 def voices(serialized):

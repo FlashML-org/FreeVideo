@@ -120,7 +120,7 @@ function loraStrengthBox(initial, commit, said = null) {  // said: {text, value,
     // An emptied box goes back to the strength in use, and the line says so.
     let kept = String(initial);
     input.oninput = () => { if (said) said.text = ''; sync(); }; input.onchange = () => {
-        if (input.value === '' && kept !== '') { input.value = kept; sync(); note.say(t('Back to {kept}', '已恢复为 {kept}', { kept })); mark.hidden = true; return; }
+        if (input.value === '' && kept !== '') { input.value = kept; sync(); note.say(t('Set back to {kept}', '已恢复为 {kept}', { kept })); mark.hidden = true; return; }
         const ok = note.settle(); sync();
         if (said) { said.text = note.line && !note.line.hidden ? note.line.textContent : ''; said.value = Number(input.value); }
         if (note.line && !note.line.hidden) mark.hidden = true; // one line under the box: this one replaces the range note until the next input
@@ -2597,7 +2597,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (!present) stats.hidden = true;
         budget.textContent = r.result_cache_hit || r.preview ? '' : unified
             ? (Number.isFinite(r.unified_reserve_bytes) ? `${t('Reserved unified memory', '预留统一内存')} ${number(r.unified_reserve_bytes, 2 ** 30, 'GB')}` : '')
-            : (Number.isFinite(r.gpu_budget_bytes) ? `${t('VRAM budget', '可用显存预算')} ${number(r.gpu_budget_bytes, 2 ** 30, 'GB')} · ${t('Device', '显卡总量')} ${number(r.gpu_total_bytes, 2 ** 30, 'GB')}` : '');
+            : (Number.isFinite(r.gpu_budget_bytes) ? `${t('VRAM budget', '可用显存预算')} ${number(r.gpu_budget_bytes, 2 ** 30, 'GB')} · ${t('Total VRAM', '显存总量')} ${number(r.gpu_total_bytes, 2 ** 30, 'GB')}` : '');
         // One report entry: the diagnostic export joins the report menu once a result exists.
         progress.report.dataset.covered = 'true';
         // While a run is under way, an older video picked from the list keeps the run's progress (and its report) as it

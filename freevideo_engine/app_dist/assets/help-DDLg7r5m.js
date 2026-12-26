@@ -1,1 +1,0 @@
-export{El as queuedFallbackText}from"./creation-Dq1_o-xL.js";

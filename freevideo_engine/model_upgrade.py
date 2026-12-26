@@ -18,6 +18,7 @@ launcher closed before the release, or a file was in use), or an int8 download
 the GPU then failed to run - are offered for removal, and removed only on
 request.
 """
+from contextlib import suppress
 import errno
 import json
 from pathlib import Path
@@ -132,6 +133,10 @@ def setup_download(root, machine, selection):
                        or root / 'models' / 'encoder').expanduser())
     from . import vae_files
     rows = vae_files.select(rows, model_dir)[0]    # decoder shards: FP16 only, or converted here from FP32 (no download)
+    if selection.get('cache'):
+        from .model_folder import without_held
+        with suppress(OSError):
+            rows = without_held(rows, selection)
     present = 0
     for row in rows:
         try:

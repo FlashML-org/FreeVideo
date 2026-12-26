@@ -117,8 +117,9 @@ export function parseSRT(text, result = {}) {
     for (const block of blocks) {
         let entry;
         try {
-            const lines = block.split('\n'); if (/^\d+$/.test(lines[0])) lines.shift();
-            const match = /^(\d{2,3}):([0-5]\d):([0-5]\d)[,.](\d{3}) --> (\d{2,3}):([0-5]\d):([0-5]\d)[,.](\d{3})$/.exec(lines.shift()); check(match && lines.length, 'srt');
+            const lines = block.split('\n'); if (/^\s*\d+\s*$/.test(lines[0])) lines.shift();
+            // As other programs write it too: one-digit hours, blanks at the end, a place on the picture after the times.
+            const match = /^\s*(\d{1,3}):([0-5]\d):([0-5]\d)[,.](\d{3})\s*-->\s*(\d{1,3}):([0-5]\d):([0-5]\d)[,.](\d{3})(?:\s.*)?$/.exec(lines.shift()); check(match && lines.length, 'srt');
             const time = i => Math.round((Number(match[i])*3600+Number(match[i+1])*60+Number(match[i+2])+Number(match[i+3])/1000)*24);
             const start = time(1), stop = time(5), content = lines.join('\n');
             check(stop > start && stop <= 1e7 && !/[\u0000-\u0008\u000b-\u001f\u007f\ud800-\udfff]/u.test(content), 'srt');

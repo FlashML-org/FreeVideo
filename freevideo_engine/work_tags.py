@@ -90,7 +90,7 @@ def _mirrored(folder):
         _apply(value, [dict(tag, action='make', old=True) for tag in kept['tags']]
                + [dict(action='put', works=[work], add=ids, remove=[], old=True) for work, ids in kept['items'].items()])
         return value
-    except (user_store.StoreError, OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (user_store.StoreError, ValueError, KeyError, TypeError, AttributeError):   # an OSError: the caller tries again
         return _new()
 
 

@@ -15,10 +15,10 @@ import re
 from .default_prompt import DEFAULT_PROMPT
 
 # Each rule can be switched off by itself. Only the first has been compared on real videos: a paragraph that says "no
-# music" against the same paragraph without that sentence and with an N/A score section. The other two stay off until
-# such a comparison has shown that they help.
+# music" against the same paragraph without that sentence and with an N/A score section. The other stays off until such
+# a comparison has shown that it helps. There is none for captions: 7 of 16 films with a
+# sentence against them had some, 1 of 16 without it.
 NO_MUSIC_RULE = True
-NO_CAPTIONS_RULE = False
 NO_NARRATOR_RULE = False
 
 SECTION = re.compile(r'(?m)^[ \t]*non_diegetic_music[ \t]*:[ \t]*(.*?)(?=\n\s*\n|\Z)', re.S)
@@ -39,7 +39,7 @@ STARTER_MUSIC = _words(SECTION.search(DEFAULT_PROMPT).group(1))
 # Traditional characters and their simplified forms, one for one, so that places in the text stay the same.
 _PAIRS = ('樂乐無无沒没別别刪删關关閉闭電电劇剧廳厅節节學学課课師师視视頻频說说話话聲声對对帶带額额現现請请許许嚴严講讲問问'
           '詞词臺台標标題题會会畫画個个鋼钢隊队雜杂這这誌志並并過过寫写著着誰谁開开樣样種种從从僅仅鏡镜頭头們们裡里裏里'
-          '給给訴诉應应韻韵換换號号隨随後后點点來来間间時时結结場场鐘钟為为搖摇滾滚歡欢觀观園园彎弯線线於于聽听嗩唢吶呐風风長长內内')
+          '給给訴诉應应韻韵換换號号隨随後后點点來来間间時时結结場场鐘钟為为搖摇滾滚歡欢觀观園园彎弯線线於于聽听嗩唢吶呐風风長长內内環环')
 _SIMPLIFIED = str.maketrans(dict(zip(_PAIRS[::2], _PAIRS[1::2])))
 
 # Words somebody says or reads that the rewrite's own patterns leave out: over several lines, in single quotes, in
@@ -101,9 +101,11 @@ _ZH = [
 _ZH_LISTED = r'(?:中文|英文|任何)?(?:字幕|文字|水印|标志|商标|标题|台词|对白|对话|旁白|解说|人声|音效|logo)'
 _EN_LISTED = (r'(?:(?:on-?screen|visible|burned-in|any|added)\s+)?(?:subtitles?|captions?|text|watermarks?|logos?|titles?|credits|voice-?overs?|'
               r'narration|narrator|dialogue|speech|vocals|sound\s+effects)')
-_ZH.append(re.compile(_ZH_NEG + _ZH_FILLER + r'(?:' + _ZH_LISTED + r'\s*(?:、|和|及|以及|或|与|跟)\s*){1,6}' + _ZH_TERM + r'(?=\s*(?:\Z|[,，。.;；!！?？\n)）]))', re.I))
-_EN += [_in_line(r'\b(?:no|without)\s+' + _EN_LISTED + r'(?:\s*,\s*' + _EN_LISTED + r')' + rest + _EN_TERM + r'(?=\s*(?:\Z|[' + ends + r'\n)]))')
-        for rest, ends in ((r'{0,5}\s*,?\s*(?:or|and|nor)\s+(?:any\s+)?', ',;.!?'), (r'{1,5}\s*,\s*(?:any\s+)?', ';.!?'))]
+_LISTS = [re.compile(_ZH_NEG + _ZH_FILLER + r'(?:' + _ZH_LISTED + r'\s*(?:、|和|及|以及|或|与|跟)\s*){1,6}' + _ZH_TERM + r'(?=\s*(?:\Z|[,，。.;；!！?？\n)）]))', re.I)]
+_LISTS += [_in_line(r'\b(?:no|without)\s+' + _EN_LISTED + r'(?:\s*,\s*' + _EN_LISTED + r')' + rest + _EN_TERM + r'(?=\s*(?:\Z|[' + ends + r'\n)]))')
+           for rest, ends in ((r'{0,5}\s*,?\s*(?:or|and|nor)\s+(?:any\s+)?', ',;.!?'), (r'{1,5}\s*,\s*(?:any\s+)?', ';.!?'))]
+_ZH.append(_LISTS[0])
+_EN += _LISTS[1:]
 
 # The same words the other way round: "not without music", "don't cut the music", 不能没有音乐, 不要关掉音乐.
 _EN_TURNED = re.compile(r"\b(?:not|never|no|nobody|nothing|nowhere|hardly|cannot)\b|n[’']t\b", re.I)
@@ -223,7 +225,20 @@ _BESIDE = re.compile(r'\s*(?:(?:(?:just|only|keep|with|and|but|只有|只要|只
                      r'(?:\s*(?:and|和|与|跟)\s*(?:the\s+)?' + _SOUND_HERE + r')*|please|pls|thanks|thank\s+you|谢谢[你您]?|'
                      r'(?:(?:photo)?realistic|cinematic|natural\s+lighting|high\s+quality|(?:ultra\s+)?hd|高清|超清|写实|真实|电影感|高质量|自然光|'
                      r'\d+\s*(?:k|p|fps|s|sec(?:onds?)?|秒|帧)?|\d+\s*[:：x×]\s*\d+)\s*(?:横屏|竖屏)?)\s*', re.I)
+# "Only ambient sound", 只要环境声: a request for no score too. Only with the word for all the sound of a place: 只有雨声 and "only the
+# sound of rain" may just tell how quiet it is.
+_EN_PLACE = r'(?:(?:natural|ambient|environmental|diegetic|on-?location)\s+(?:sounds?|noises?|audio|ambience)|ambience)'
+_ZH_PLACE = r'(?:现场|自然)?(?:环境|自然|现场|同期)(?:的|原)?(?:声音?|音效?|录音)'
+_ONLY_SOUND = re.compile(
+    r'\s*(?:' + _LABEL + r')?(?:(?:please|and|but|with|i|we|want|need|use|keep|there\s+(?:is|should\s+be))\s+)*(?:'
+    r'(?:only|just)\s+(?:(?:use|keep|want|have|add|the)\s+)*' + _EN_PLACE + r'(?:\s*(?:and|&)\s*(?:the\s+)?' + _SOUND_HERE + r')*|'
+    + _EN_PLACE + r'(?:\s*(?:and|&)\s*(?:the\s+)?' + _SOUND_HERE + r')*\s+only)' + _EN_TAIL + r'\s*|'
+    r'\s*(?:' + _LABEL + r')?(?:请|但是?|而且?|也|都|同时|另外|全程|全片|(?:整个)?(?:视频|影片|声音)[里中]?|我|最好|希望)*'
+    r'(?:只|仅)(?:要|有|留|保留|需要?|想要|用|使用|能有)?(?:有|下)?\s*(?!(?<=有)..的)' + _ZH_PLACE + r'(?:\s*(?:、|和|与|跟|及|以及)\s*' + _SOUND_HERE + r')*(?:就?可以|就够)?' + _ZH_TAIL + r'\s*|'
+    r'\s*(?:audio|sounds?)\s*:\s*(?:ambient|natural|environmental)\s+only\s*', re.I)
 _MARK = re.compile(r'(?m:^[ \t]*(?:\w+_\w+[ \t]*:|\d+[.、)）]))|[,;!?\ufffc\n()（），。；！？、～~【】\[\]*•\u2600-\u27bf\ufe0f\U0001f000-\U0001faff]|\.(?!\w)|(?<!\S)[-–](?!\S)|—+')
+_LIST_LEAD = re.compile(r'\s*(?:' + _LABEL + r')?(?:(?:please|and|but|with|also|请|但是?|也|都|同时|另外|全程|全片|千万|一定)\s*)*', re.I)
+_LIST_TAIL = re.compile(r'(?:' + _EN_TAIL + '|' + _ZH_TAIL + r')\s*', re.I)
 _KANA = re.compile(r'[\u3041-\u30ff]')     # Japanese: its sentences are not read, and 無 or 伴奏 alone say too little
 
 
@@ -233,10 +248,21 @@ def _requests(text):
     if _KANA.search(seen):
         return seen, rows
     end = len(seen)
+    lists = [found.span() for pattern in _LISTS for found in pattern.finditer(seen)]
     for mark in [*reversed(list(_MARK.finditer(seen))), None]:
+        if mark and any(a <= mark.start() < b for a, b in lists):
+            continue                    # between the things of one list
         start = mark.end() if mark else 0
         clause = seen[start:end]
-        if clause.strip():
+        listed = next(((a, b) for a, b in lists if start <= a and b <= end and _LIST_TAIL.fullmatch(seen, b, end)), None)
+        if listed:
+            before = seen[start:listed[0]]
+            if not _LIST_LEAD.fullmatch(before):
+                if before[-1:].isspace() and not _JOINED_ELSE.search(before):
+                    rows.append((*listed, {each.lastgroup for each in _THING.finditer(seen, *listed)}))
+                break
+            rows.append((start, end, {each.lastgroup for each in _THING.finditer(seen, *listed)}))
+        elif clause.strip():
             found = _REQUEST.fullmatch(clause) if len(clause) < 200 else None
             joined = None if found else _JOINED.search(clause, max(0, len(clause) - 120))
             if found:
@@ -250,6 +276,8 @@ def _requests(text):
                 if not _JOINED_ELSE.search(clause[:joined.start()]):
                     rows.append((start + joined.start(), end, {each.lastgroup for each in _THING.finditer(joined.group(0))}))
                 break
+            elif len(clause) < 200 and _ONLY_SOUND.fullmatch(clause):
+                rows.append((start, end, {'music'}))
             elif not _BESIDE.fullmatch(clause):
                 break
         if mark and mark.group(0) == '\ufffc':
@@ -273,7 +301,15 @@ _NOT_A_NAME = re.compile(r'(?:the\s+)?(?:audio|sounds?|(?:background\s+)?music|b
                          r'requirements?|colou?rs?|lens|(?:aspect\s+)?ratio\s*\d*|(?:shot|scene|part|clip)\s*(?:\d*|type)|(?:create|make|generate)\s+(?:me\s+)?an?\s+.{0,20}|\d[\d.\s\-–~～s秒]*|'
                          r'声音|音频|音效|(?:背景)?音乐|配乐|场景|画面|画质|风格|镜头.{0,3}|运镜|景别|光影|要求|备注|注意?|(?:负面|反向)?提示词|时长|比例|分辨率|'
                          r'尺寸|色彩|主角|画面内容|主体|人物|角色|动作|情绪|色调|构图|背景|环境|主题|内容|标题|剧情|故事|类型|描述|说明|视频|时间|地点|氛围|光线|.{0,8}(?:视频|影片|短片)|'
-                         r'\w+_\w+)\s*', re.I)
+                         r'\w+_\w+|'
+                         # A picture, or where it is, told before the colon: "A wide shot of a beach: ...", "At a small station: ...".
+                         r"(?:(?:an?|the|this|one)\s+(?:(?!(?:in|of|at|on|from|with|by|and)\b)[\w'’-]+\s+){0,4}|(?:(?:extreme|cinematic|wide|medium|full|long|low|high|aerial|"
+                         r'drone|overhead|tracking|static|handheld|establishing|opening|slow[- ]motion|low-angle|high-angle)\s+){0,3})'
+                         r"(?:shot|scene|view|close-?\s?up|montage|footage|sequence|time-?lapse)(?:\s+(?:in|of|at|on|from|inside|outside|over|across|through)\s+[\w\s'’-]+)?|"
+                         r'(?:at|in|on|inside|outside|under|near|beside|behind|during|over|above|along|across)\s+(?:an?|the)\s+'
+                         r"(?:(?:of|in|at|on|by|near)\s+(?:an?|the)\s+|(?!(?:the|an?|and|he|she|they|it)\b)[\w'’-]+\s+){0,8}(?!(?:he|she|they|it)\b)[\w'’-]+|"
+                         r'一[个段幅组].{0,14}(?:场景|画面|镜头|特写)|(?:大?特写|近景|中景|全景|大?远景|航拍|俯拍|仰拍)(?:镜头)?|'
+                         r'(?:清晨|早晨|早上|午后|下午|傍晚|黄昏|夜晚|晚上|深夜|夜里|雨夜|冬日|夏日|秋日|春日)的?[^在]{1,10}[里上中旁边外下])\s*', re.I)
 _CAPITALS = re.compile(r"(?m)^[ \t]*[A-Z][A-Z .'’]{1,30}(?:\([^)\n]{1,20}\))?[ \t]*$")
 _OPEN_QUOTE = re.compile(r'[“”„«»「」『』"]')
 # A shot, or a moment: the request may be meant for that one only.
@@ -377,42 +413,11 @@ def no_narrator(text):
     return scene + '\n\n' + rest[:sounds.start(1)] + written + rest[sounds.end(1):]
 
 
-# Writing the picture is asked to show, or a word about captions either way.
-_SHOWN = re.compile(r'\b(?:signs?|signboards?|billboards?|banners?|posters?|titles?|captions?|subtitles?|lettering|text|logos?|'
-                    r'labels?|watermarks?|screens?|credits|neon|newspapers?)\b|字幕|招牌|牌子|字样|标语|横幅|海报|标题|文字|'
-                    r'写着|印着|片名|屏幕|标志', re.I)
-
-
-def captions_ruled_out(shown=False):
-    """The sentence that keeps spoken lines from being drawn as captions; shown: the picture has writing of its own."""
-    return 'No subtitles or captions.' if shown else 'No subtitles, no on-screen text.'
-
-
-def no_captions(text):
-    """The prompt with that sentence at the end of the description, when somebody speaks in it and it asks for no writing
-    in the picture and says nothing about captions itself."""
-    if not NO_CAPTIONS_RULE or not isinstance(text, str):
-        return text
-    from .prompt_vlm.rules import QUOTED, TAGGED, split_source
-    lines = split_source(text)[2]
-    if not lines or _SHOWN.search(_seen(text)):
-        return text
-    for quote in QUOTED.finditer(TAGGED.sub(' ', text)):
-        if next(words for words in quote.groups() if words is not None).strip() not in lines:
-            return text  # Quoted words nobody says are writing in the picture.
-    sound = SOUND_HEADING.search(text)
-    scene, rest = (text[:sound.start()], '\n\n' + text[sound.start():]) if sound else (text, '')
-    scene = scene.rstrip()
-    if not scene:
-        return text
-    return scene + ('' if scene[-1] in '.!?。！？…>”"」』»' else '.') + ' ' + captions_ruled_out() + rest
-
-
 def for_model(text):
     """(the text for the video model, the names of the rules that changed it). Every request for a video takes its text
     through here, on every system and for every part of a longer video."""
     used = []
-    for name, rule in (('no_music', no_music), ('no_narrator', no_narrator), ('no_captions', no_captions)):
+    for name, rule in (('no_music', no_music), ('no_narrator', no_narrator)):
         told = rule(text)
         if told != text:
             used.append(name)

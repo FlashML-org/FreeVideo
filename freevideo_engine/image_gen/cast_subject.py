@@ -509,6 +509,33 @@ def _close_up(description):
     return re.sub(r'\s+', lambda run: '\n' if '\n' in run[0] else ' ', description or '')
 
 
+# "Young" is a person's own word in some languages ("una joven", "genç"), and an animal's age beside its name.
+_YOUNG_WORD = re.compile(r'(?<!\w)(?:joven|jovem|jeune|junge[rs]?|молод(?:ой|ая|ое|ий|а)|genç)(?!\w) ?', re.IGNORECASE)
+_ZH_YOUNG_WORD = re.compile(r'^((?:[一二两兩这這那]\s*)?[只匹头隻頭羽尾])(?:很|非常)?(?:年轻|年輕)的?')
+_COUNTED_ONE = re.compile(r'^(?:une?|una|uma|ein[er]?)\s|(?<!\w)bir(?!\w)', re.IGNORECASE)
+# With "young" before them these are ambitious young men.
+_YOUNG_MEN = re.compile(r'(?<!\w)jeunes? (?:loup|coq|lion|poulain|requin|premier)|(?<!\w)junger? (?:hüpfer|hund|hirsch|wilder)|(?<!\w)genç (?:bir )?(?:aslan|kurt)(?!\w)', re.IGNORECASE)
+
+
+def _without_young(said):
+    """The first phrase without the word for young, where it can only tell an animal's age: one animal, counted ("un jeune chat
+    roux", "一只年轻的橘猫") or in a coat's colour and more ("молодой рыжий кот"). Else, and where the animal's word may be a
+    name ("молодой Лев") or a set phrase for people, the phrase as it is."""
+    if _ZH_YOUNG_WORD.match(said):
+        plain = _ZH_YOUNG_WORD.sub(r'\1', said)
+        return said if _is_a_saying(plain) else plain
+    if len(_YOUNG_WORD.findall(said)) != 1 or _YOUNG_MEN.search(said):
+        return said
+    plain = _YOUNG_WORD.sub('', said).strip()
+    words = plain.split()
+    if not (_COUNTED_ONE.search(said) or len(words) > 1) or not _simple_subject(plain) or _is_a_saying(plain):
+        return said
+    german = words[0].lower().startswith('ein')   # its nouns are all written with a capital
+    if any(word.lower() in _STILL_PEOPLE for word in words) or not german and any(word[0].isupper() for word in words[1:]):
+        return said
+    return plain
+
+
 def _person_or_animal(description):
     """A person unless the whole of the description is about an animal."""
     text = (description or '').strip()
@@ -517,6 +544,8 @@ def _person_or_animal(description):
     said = next((piece.strip() for piece in _PIECE.split(text) if piece.strip()), '')
     if _is_a_saying(said) and not _ANIMAL_LOOKS.search(text):
         return PERSON
+    if (aged := _without_young(said)) != said:
+        said, text = aged, text.replace(said, aged, 1)
     text = _plain_words(text)
     if _PERSON_RE.search(_CUB.sub(' ', _POSSESSIVE.sub(' ', text))) or _GARMENT_RE.search(text) or _MORE_GARMENT.search(text):
         return PERSON

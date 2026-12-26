@@ -104,6 +104,11 @@ export function layerMatrix(layer) {
     m.scaleSelf(layer.w / layer.nw, layer.h / layer.nh);
     return m;   // layer native pixels → D
 }
+// Where a layer is. An edit within a selection keeps it (place), the selection being in document pixels: the part it
+// changed then goes with the layer when the layer moves, turns or changes size.
+export const placeOf = l => ({cx: l.cx, cy: l.cy, w: l.w, h: l.h, rotation: l.rotation, flipX: l.flipX, flipY: l.flipY});
+// The layer a copy, or a part of a selection, was made from: its own copy of it (source) once that layer was deleted.
+const madeFrom = (doc, ref) => ref.source || doc.layers.find(l => l.id === ref.layer);
 // The document area the canvas covers, for sizing new paint layers.
 export function documentBounds(doc) {
     const c = canvasRect(doc), inv = orientMatrix(doc).inverse();
@@ -143,9 +148,36 @@ export function scaleSelection(selection, sx, sy) {
         if (p.feather) q.feather = p.feather * k;
         if (p.shape === 'rect' || p.shape === 'ellipse') Object.assign(q, {x: p.x * sx, y: p.y * sy, w: p.w * sx, h: p.h * sy});
         if (p.pts) q.pts = p.pts.map(([x, y]) => [x * sx, y * sy]);
-        return q;
+        return scaleKept(q, sx, sy);
     };
     return {...selection, feather: (selection.feather || 0) * k, parts: selection.parts.map(part)};
+}
+// Floating-point dust (1344.0000000000002) is rounded away; real fractions stay.
+const tidy = v => Math.abs(v - Math.round(v)) < 1e-6 ? Math.round(v) : v;
+// How much a layer turned by rotation grows along its own width and height.
+function growth(rotation, sx, sy) {
+    const a = (rotation || 0) * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
+    return [Math.hypot(sx * cos, sy * sin), Math.hypot(sx * sin, sy * cos)];
+}
+// A layer, or the place of one, in a document scaled by sx, sy.
+export function scalePlace(place, sx, sy) {
+    const [fx, fy] = growth(place.rotation, sx, sy);
+    return {...place, cx: tidy(place.cx * sx), cy: tidy(place.cy * sy), w: tidy(place.w * fx), h: tidy(place.h * fy)};
+}
+// What an edit, a copy of another layer or a part of a selection keeps in document pixels.
+const scaleKept = (entry, sx, sy) => ({...entry, ...(entry.selection && {selection: scaleSelection(entry.selection, sx, sy)}),
+    ...(entry.place && {place: scalePlace(entry.place, sx, sy)}), ...(entry.source && {source: scaleLayer(entry.source, sx, sy)})});
+// A layer with its edits. A paint layer is remade at the new size, unless it is a copy: that is drawn from the other layer.
+function scaleLayer(l, sx, sy) {
+    const next = scalePlace(l, sx, sy), scaleOps = ops => ops.map(op => scaleKept(op, sx, sy));
+    if (l.ops) next.ops = scaleOps(l.ops);
+    if (l.mask) next.mask = {...l.mask, ops: scaleOps(l.mask.ops)};
+    if (l.copyOf) next.copyOf = scaleKept(l.copyOf, sx, sy);
+    if (l.kind === 'paint' && !l.copyOf) {
+        const [fx, fy] = growth(l.rotation, sx, sy);
+        Object.assign(next, {nw: tidy(l.nw * fx), nh: tidy(l.nh * fy)});
+    }
+    return next;
 }
 
 // The document at another size: its picture (the crop) becomes width × height pixels. Every
@@ -163,20 +195,8 @@ export function resizeDocument(doc, width, height, keep = true, measure = measur
     if (keep) kx = ky = Math.max(kx, ky);
     const [sx, sy] = doc.rotate % 180 ? [ky, kx] : [kx, ky];
     const k = Math.sqrt(sx * sy);
-    // How much a layer turned by rotation grows along its own width and height.
-    const stretch = rotation => {
-        const a = rotation * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
-        return [Math.hypot(sx * cos, sy * sin), Math.hypot(sx * sin, sy * cos)];
-    };
-    const scaleOps = ops => ops.map(op => op.selection ? {...op, selection: scaleSelection(op.selection, sx, sy)} : op);
-    // Floating-point dust (1344.0000000000002) is rounded away; real fractions stay.
-    const tidy = v => Math.abs(v - Math.round(v)) < 1e-6 ? Math.round(v) : v;
     const layers = doc.layers.map(l => {
-        const [fx, fy] = stretch(l.rotation || 0);
-        const next = {...l, cx: tidy(l.cx * sx), cy: tidy(l.cy * sy), w: tidy(l.w * fx), h: tidy(l.h * fy)};
-        if (l.ops) next.ops = scaleOps(l.ops);
-        if (l.mask) next.mask = {...l.mask, ops: scaleOps(l.mask.ops)};
-        if (l.copyOf?.selection) next.copyOf = {...l.copyOf, selection: scaleSelection(l.copyOf.selection, sx, sy)};
+        const next = scaleLayer(l, sx, sy);
         if (l.kind === 'text') {
             const text = {...l.text, size: Math.max(1, Math.round(l.text.size * k * 10) / 10)}, size = measure(text);
             return {...next, text, ...size, w: size.nw * l.w / l.nw, h: size.nh * l.h / l.nh};
@@ -184,9 +204,9 @@ export function resizeDocument(doc, width, height, keep = true, measure = measur
         if (l.kind === 'shape') {
             const shape = {...l.shape, width: (l.shape.width || 0) * k};
             if (l.shape.radius) shape.radius = l.shape.radius * k;
+            const [fx, fy] = growth(l.rotation, sx, sy);
             return {...next, shape, nw: tidy(l.nw * fx), nh: tidy(l.nh * fy)};
         }
-        if (l.kind === 'paint' && !l.copyOf) return {...next, nw: tidy(l.nw * fx), nh: tidy(l.nh * fy)};
         return next;
     });
     const e = doc.extend;
@@ -948,6 +968,16 @@ export function wand(raster, u, v, tolerance, contiguous) {
     return m;
 }
 
+// The files a document is drawn from: the pictures of its layers and of the deleted ones still drawn from, and the
+// objects click select found.
+export function filesOf(doc) {
+    const pictures = new Set(), objects = new Set();
+    const entry = e => { if (e.file) objects.add(e.file); if (e.source) layer(e.source); e.selection?.parts.forEach(entry); };
+    const layer = l => { if (l.src) pictures.add(l.src); [...l.ops || [], ...l.mask?.ops || [], ...l.copyOf ? [l.copyOf] : []].forEach(entry); };
+    doc.layers.forEach(layer);
+    return {pictures, objects};
+}
+
 // ---------------------------------------------------------------------------
 // Rendering with caches. A layer's raster is rebuilt only when its edits change.
 
@@ -958,8 +988,7 @@ export class Renderer {
         this.layers = new Map();
     }
     async load(doc) {
-        const files = new Set(doc.layers.filter(l => l.src).map(l => l.src));
-        await Promise.all([...files].map(f => this.image(f)));
+        await Promise.all([...filesOf(doc).pictures].map(f => this.image(f)));
     }
     image(file) {
         if (!this.images.has(file)) {
@@ -990,11 +1019,15 @@ export class Renderer {
         return shape;
     }
     async preload(doc) {
-        for (const l of doc.layers) if (l.src) {
-            const img = await this.image(l.src), held = this.images.get(l.src);
+        const read = async file => {
+            const img = await this.image(file), held = this.images.get(file);
             // Closed while the picture was still being read (release): there is nothing to keep it in.
             if (held) held.value = img;
-        }
+        };
+        const {pictures, objects} = filesOf(doc);
+        for (const file of pictures) await read(file);
+        // An object whose file is gone selects nothing; the rest opens as it was.
+        for (const file of objects) await read(file).catch(() => {});
         await loadFonts(textFonts(doc)).catch(error => console.warn('FreeVideo image editor fonts unavailable; using fallback fonts.', error));
     }
     // Raster of a layer at scale × its native pixels, edits applied (before
@@ -1013,10 +1046,10 @@ export class Renderer {
             const c = canvas(w, h), ctx = context(c);
             if (layer.kind === 'image' && layer.src) drawSource(ctx, this.images.get(layer.src).value, w, h, exact);
             if (layer.copyOf) {
-                const src = doc.layers.find(l => l.id === layer.copyOf.layer);
+                const src = madeFrom(doc, layer.copyOf);
                 if (src) {
                     ctx.drawImage(this.raster(doc, src, scale, layer.copyOf.upto, exact), 0, 0, w, h);
-                    if (layer.copyOf.selection) maskWith(c, this.selectionMask(doc, layer.copyOf.selection, {layer: src, scale}));
+                    if (layer.copyOf.selection) maskWith(c, this.selectionMask(doc, layer.copyOf.selection, {layer: {...src, ...layer.copyOf.place}, scale}));
                 }
             }
             entry = {source: this.sourceKey(layer), ops: [], canvas: c};
@@ -1069,7 +1102,7 @@ export class Renderer {
     }
     apply(doc, layer, target, op, scale, isMask = false) {
         const w = target.width, h = target.height, ctx = target.getContext('2d');
-        const selection = op.selection ? this.selectionMask(doc, op.selection, {layer, scale}) : null;
+        const selection = op.selection ? this.selectionMask(doc, op.selection, {layer: {...layer, ...op.place}, scale}) : null;
         const within = img => selection ? maskWith(img, selection) : img;
         if (op.type === 'fromSelection') {
             ctx.clearRect(0, 0, w, h);
@@ -1124,23 +1157,29 @@ export class Renderer {
         const out = canvas(w, h), ctx = context(out);
         // D → layer pixels at this scale.
         const toLocal = new DOMMatrix().scaleSelf(scale, scale).multiplySelf(layerMatrix(layer).inverse());
+        // The layer a part was found on, where it was then: the layer drawn into, or another one.
+        const found = part => {
+            if (part.layer && part.layer === layer.id) return layer;
+            const src = madeFrom(doc, part);
+            return src && {...src, ...part.place};
+        };
         for (const part of selection.parts) {
             ctx.globalCompositeOperation = part.mode === 'subtract' ? 'destination-out' : part.mode === 'intersect' ? 'destination-in' : 'source-over';
             if (part.mode === 'replace') ctx.clearRect(0, 0, w, h);
             ctx.save();
             if (part.shape === 'wand') {
-                const src = doc.layers.find(l => l.id === part.layer);
+                const src = found(part);
                 if (src) {
                     const r = this.raster(doc, src, scale, part.upto ?? src.ops.length);
                     const m = wand(r, part.u, part.v, part.tolerance, part.contiguous);
-                    const toSrc = new DOMMatrix().scaleSelf(scale, scale).multiplySelf(layerMatrix(layer).inverse()).multiplySelf(layerMatrix(src)).scaleSelf(1 / scale, 1 / scale);
+                    const toSrc = new DOMMatrix(toLocal).multiplySelf(layerMatrix(src)).scaleSelf(1 / scale, 1 / scale);
                     ctx.setTransform(toSrc); ctx.drawImage(m, 0, 0);
                 }
             } else if (part.shape === 'mask') {
                 // A picture the service made from a click: white where the object is, the size of its layer's pixels.
-                const src = doc.layers.find(l => l.id === part.layer), shape = this.maskShape(part.file);
+                const src = found(part), shape = this.maskShape(part.file);
                 if (src && shape) {
-                    const toSrc = new DOMMatrix().scaleSelf(scale, scale).multiplySelf(layerMatrix(layer).inverse()).multiplySelf(layerMatrix(src))
+                    const toSrc = new DOMMatrix(toLocal).multiplySelf(layerMatrix(src))
                         .scaleSelf(src.nw / shape.width, src.nh / shape.height);
                     ctx.setTransform(toSrc); ctx.imageSmoothingEnabled = false; ctx.drawImage(shape, 0, 0);
                 }

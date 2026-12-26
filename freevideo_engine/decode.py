@@ -51,7 +51,6 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         wide_path.parent.mkdir(parents=True, exist_ok=True)
     phase('vae_load')
     from diffusers import AutoencoderKLMiniMaxH3
-    from . import shared_file
     from .video_threads import encode_video
     from src.inference.render import PIXEL_MEAN, PIXEL_STD, FPS
 
@@ -172,6 +171,13 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
     rgb_mapping = None
     streamed_timings = {}
     chunks, chunk_reader = [], _ChunkReader()
+    from .decode_write import Later, begin
+    from .shared_file import replace
+    destination = Path(out_path)
+    temporary = destination.with_name(destination.stem + '.partial' + destination.suffix)
+    # The usual video is encoded while it is decoded. One whose frames are cut, scaled or kept in 16 bits is written afterwards.
+    writer = begin(base, temporary, FPS, wide_path is not None, hide_tail_frames, continuation is not None,
+                   original_audio is not None, output_size is not None, held=64 if stream_output else None)
     try:
         # Autocast follows the original renderer. The opt-in Linear cache stores
         # its existing FP16 compute values once; all other weights stay FP32.
@@ -186,7 +192,12 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                 directory = Path(artifacts_dir) if artifacts_dir else Path(out_path).with_suffix('.artifacts')
                 frames, rgb_mapping, streamed_timings = render_rgb(vae, latents * std + mean,
                     PIXEL_MEAN, PIXEL_STD, directory/'rgb.npy', progress=decoded,
-                    **({'wide_path': wide_path} if wide_path is not None else {}))
+                    **({'wide_path': wide_path} if wide_path is not None else {}),
+                    **({'finished': writer.put} if writer is not None else {}))
+            elif writer is not None:
+                from .decode_stream import render_frames
+                frames, streamed_timings['decoded_nonfinite_values'] = render_frames(
+                    vae, latents * std + mean, PIXEL_MEAN, PIXEL_STD, writer.put, progress=decoded)
             else:
                 from .decode_stream import count_decoded_clips
                 uncount = count_decoded_clips(vae, latents.shape[2], decoded)
@@ -198,6 +209,8 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         if offloader is not None:
             offload_stats = offloader.stats()
     except BaseException as error:
+        if writer is not None:
+            writer.stop()
         if wide_path is not None:
             from .video_10bit import discard_store
             discard_store(None, wide_path)
@@ -211,6 +224,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             offloader.close()
         if tile_decoder is not None:
             tile_decoder.close()
+    saving = None
     try:
         del vae, offloader, tile_decoder, mean, std
         if offload:
@@ -221,7 +235,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         # Bound postprocessing memory by frame chunks; use the same FP32 operations
         # and rounding before converting to uint8. Do this on CPU after decoding.
         invalid_values = streamed_timings.get('decoded_nonfinite_values', 0)
-        if not stream_output:
+        if not stream_output and writer is None:
             phase('video_postprocess')
             from .decoded_pixels import count_invalid
             frames = torch.empty((video.shape[2], video.shape[3], video.shape[4], 3), dtype=torch.uint8)
@@ -258,7 +272,13 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             rate = original_audio['sample_rate']
             frames = frames[:(count * FPS + rate - 1) // rate]
         artifact_seconds = streamed_timings.get('decoded_artifact_save_seconds', 0.)
-        if artifacts_dir:
+        if artifacts_dir and writer is not None:
+            import numpy as np
+            artifacts_dir = Path(artifacts_dir)
+            artifacts_dir.mkdir(parents=True, exist_ok=True)
+            if not stream_output:
+                saving = Later(lambda: np.save(artifacts_dir / 'rgb.npy', frames.numpy(), allow_pickle=False))
+        elif artifacts_dir:
             import numpy as np
             phase('rgb_save')
             tick = time.perf_counter()
@@ -329,9 +349,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                     wav.setframerate(rate)
                     wav.writeframes(pcm.tobytes())
                 artifact_seconds += time.perf_counter() - tick
-        destination = Path(out_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_name(destination.stem + '.partial' + destination.suffix)
         encode_started = time.perf_counter()
         phase('mp4_save')
         picture = frames
@@ -339,7 +357,17 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             # The model rendered a larger size; only the picture is scaled.
             from .output_fit import fit_frames
             picture = fit_frames(frames, *output_size)
-        if original_audio is not None:
+        if writer is not None:
+            if rate != writer.rate:
+                raise ValueError('The sound decoder and its configuration name different sampling rates')
+            if saving is not None:
+                saving.result()
+                artifact_seconds += time.perf_counter() - encode_started
+                streamed_timings['frames_saved_beside_seconds'] = saving.seconds
+                encode_started = time.perf_counter()
+            writer.finish(audio)
+            replace(temporary, destination)
+        elif original_audio is not None:
             from .original_audio import mux
             # Encode picture only; audio never enters the model decoder or AAC encoder.
             try:
@@ -361,11 +389,15 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                 temporary.unlink(missing_ok=True)
         else:
             encode_video(picture, fps=FPS, output_path=str(temporary), audio=audio, audio_sample_rate=rate)
-            shared_file.replace(temporary, destination)
+            replace(temporary, destination)
         frame_count = len(frames)
         if wide is not None:
             tenbit = _write_10bit(wide, output_10bit, output_size, audio, rate, FPS, phase)
     finally:
+        if writer is not None:
+            writer.stop()                       # a finished file was renamed
+            if saving is not None:
+                saving.thread.join()
         if wide_path is not None:
             from .video_10bit import discard_store
             wide = picture = None
@@ -375,7 +407,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             rgb_mapping._mmap.close()
             retained = Path(artifacts_dir) if artifacts_dir else directory
             if (continuation is not None or hide_tail_frames or original_audio is not None) and (retained / 'rgb-new.npy').is_file():
-                (retained / 'rgb-new.npy').replace(retained / 'rgb.npy')
+                replace(retained / 'rgb-new.npy', retained / 'rgb.npy')
     paging.mark(None)
     return {**({'original_audio': original_receipt} if original_receipt is not None else {}),
             **({'output_10bit': tenbit} if output_10bit is not None else {}),
@@ -386,6 +418,9 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             **audio_level,
             'audio_load_decode_seconds': audio_seconds, 'encode_seconds': time.perf_counter() - encode_started,
             'decoded_artifact_save_seconds': artifact_seconds,
+            'video_written_while_decoding': writer is not None,
+            'encoder_wait_seconds': streamed_timings.get('encoder_wait_seconds'),
+            'frames_saved_beside_seconds': streamed_timings.get('frames_saved_beside_seconds'),
             'streamed_video_output': stream_output, 'streamed_vae_weights': stream_weights,
             'vae_resident_blocks': resident_blocks,
             'decoded_nonfinite_values': invalid_values,
@@ -454,8 +489,8 @@ def decode_again_when_invalid(decode):
         try:
             return decode(latents, audio_latents, out_path, **options)
         except InvalidPixels as error:
-            first = str(error)
-            first_error = error
+            # Not the error itself: it holds the failed decode's frames.
+            first, share, report = str(error), error.share, error.report
         if latents is not None and not bool(torch.isfinite(latents).all()):
             raise InvalidPixels(first)
         # Outside the handler: the failed decode's frames, and the weights they hold, are released before loading again.
@@ -465,15 +500,15 @@ def decode_again_when_invalid(decode):
         damaged = decoder_files.damaged(options.get('base'))
         if damaged:
             decoder_files.forget(options.get('base'), damaged)
-            raise decoder_files.DecoderFilesDamaged(damaged, first_error.report)
+            raise decoder_files.DecoderFilesDamaged(damaged, report)
         again = dict(options, offload=True, resident_blocks=0, pin_weights=False, preload=False, stream_weights=True,
                      linear_compute_cache=False, model_cache=None, wide_numbers=True, compile_decoder=False)
         try:
             result = decode(latents, audio_latents, out_path, **again)
         except InvalidPixels as error:
             raised = InvalidPixels(first)
-            raised.share = first_error.share
-            raised.report = dict(first=first_error.report, second=error.report, decoder_files_verified=damaged is not None)
+            raised.share = share
+            raised.report = dict(first=report, second=error.report, decoder_files_verified=damaged is not None)
             raise raised from error
         return dict(result, decode_retried=True, decode_retry_reason=first, decoder_files_verified=damaged is not None)
     return run
@@ -535,12 +570,13 @@ def _write_10bit(wide, output_10bit, output_size, audio, rate, fps, phase):
     destination = Path(output_10bit['path'])
     temporary = destination.with_name(destination.stem + '.partial' + destination.suffix)
     try:
-        from . import shared_file, video_10bit
+        from . import video_10bit
+        from .shared_file import replace
         phase('mp4_save')
         picture = video_10bit.fit_frames16(wide, *output_size) if output_size is not None else wide
         video_10bit.write(picture, temporary, fps=fps, codec=output_10bit.get('codec', 'h264'),
                           audio=audio, audio_sample_rate=rate)
-        shared_file.replace(temporary, destination)
+        replace(temporary, destination)
         return dict(saved=True, path=str(destination), codec=output_10bit.get('codec', 'h264'),
                     seconds=time.perf_counter() - started)
     except Exception as error:

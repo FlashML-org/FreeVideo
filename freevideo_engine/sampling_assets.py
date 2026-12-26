@@ -95,9 +95,10 @@ def available_levels(cache, shared, manifest, kind, catalog):
 
 @plain_errors
 def tables():
+    from .beside_install import banks as beside
     from .prepared_model import CATALOG
     catalog = json.loads(io_path(CATALOG).read_text(encoding='utf-8'))
-    banks = catalog.get('optional_adaln_sets', []) + [catalog.get('optional_adaln', {})]
+    banks = catalog.get('optional_adaln_sets', []) + [catalog.get('optional_adaln', {})] + beside()
     seen, result = set(), []
     for bank in banks:
         for table in bank.get('tables', []):
@@ -108,7 +109,7 @@ def tables():
             seen.add(table['directory'])
             # The tables for other step counts (about 54 GB) are fetched only
             # by the request that uses one; offline packs leave them out.
-            result.append(dict(table, download={k: bank[k] for k in ('repo', 'revision', 'prefix')},
+            result.append(dict(table, download={k: bank[k] for k in ('repo', 'revision', 'prefix', 'modelscope') if k in bank},
                                on_demand=bool(bank.get('on_demand')),
                                offline_pack=bank.get('offline_pack', True) is not False))
     return result
@@ -240,11 +241,24 @@ def retire_superseded(machine):
     return result
 
 
+def shifts(table):
+    """(video, audio): the time shifts of the steps this table is for, read from its times.
+
+    Of N even steps, step K has the time t with t / (1 - t) = K / (N - K) / shift. A single step is the same with every
+    shift: nothing is given for it."""
+    times = table['identity']['timesteps']
+    if len(times) == 1:
+        return ()
+    ratio = 1 / (len(times) - 1)
+    return tuple(ratio * (1 - time) / time for time in times[1][:2])
+
+
 def select(manifest, sampling, task, catalog=None, cache=None):
     """The published tables one request samples with; the single selection rule.
 
     prepare() fetches exactly these and pending() reports them without touching disk. A cache that holds the original
     projections computes the upscale clock's table from them, as before it was published (TableCache does the same).
+    `sampling` names the time shifts (video, audio) only where an acceleration LoRA has its own.
     """
     from . import adaln_assets as assets
     from .refine_schedule import COMMUNITY, UPSCALE
@@ -256,7 +270,8 @@ def select(manifest, sampling, task, catalog=None, cache=None):
             return (count == 3 and sampling.get('refine_schedule') == UPSCALE
                     and not (cache is not None and assets.sources_present(cache, manifest)))
         return (count == 3 and sampling.get('refine_schedule') == COMMUNITY if refinement(table)
-                else count == sampling['base_steps'])
+                else count == sampling['base_steps'] and all(abs(found - given) < .01 * given for found, given
+                                                             in zip(shifts(table), sampling.get('shifts') or (12., 3.))))
     return kind, [t for t in (tables() if catalog is None else catalog) if t.get('task') == kind
                   and needed(t) and t['identity']['weights'] == weights]
 
@@ -295,7 +310,9 @@ def mirrored(remote, row):
     from . import network
     path = remote['prefix'] + '/' + row['file']
     spec = dict(repo=remote['repo'], revision=remote['revision'], file=path)
-    if network.modelscope_mapping(spec) is None:
+    if remote.get('modelscope'):            # a bank of beside_models.json says where its own copy is
+        spec['modelscope'] = dict(remote['modelscope'], file=path)
+    elif 'modelscope' not in remote and network.modelscope_mapping(spec) is None:
         spec['modelscope'] = dict(repo=MIRROR['repo'], revision=MIRROR['revision'], file=MIRROR['folder'] + '/' + path)
     return spec
 

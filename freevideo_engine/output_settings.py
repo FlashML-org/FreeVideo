@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import shared_file
 from .monitoring import save
 
 FILE = 'output-settings.json'
@@ -24,11 +25,14 @@ def available():
         return False
 
 
-def read(root):
-    """{'ten_bit': bool, 'image_copy': bool}; a 10-bit copy that cannot be read is off, a picture copy is on."""
+def read(root, strict=False):
+    """{'ten_bit': bool, 'image_copy': bool}; a 10-bit copy that cannot be read is off, a picture copy is on. With
+    ``strict``, for a file that is written back, one that is there and cannot be read is an error."""
     try:
-        value = json.loads((Path(root) / FILE).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+        value = json.loads(shared_file.read_text(Path(root) / FILE, tries=shared_file.TRIES if strict else 1))
+    except (OSError, ValueError) as error:
+        if strict and isinstance(error, OSError) and not isinstance(error, FileNotFoundError):
+            raise
         return dict(ten_bit=False, image_copy=True)
     value = value if isinstance(value, dict) else {}
     return dict(ten_bit=value.get('ten_bit') is True, image_copy=value.get('image_copy') is not False)
@@ -41,7 +45,7 @@ def write(root, ten_bit=None, image_copy=None):
             raise ValueError(name + ' is switched on or off')
     if ten_bit and not available():
         raise ValueError('This installation cannot write 10-bit video')
-    result = read(root)
+    result = read(root, strict=True)
     if ten_bit is not None:
         result['ten_bit'] = ten_bit
     if image_copy is not None:

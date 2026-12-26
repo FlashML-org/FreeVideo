@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from .exit_diagnostics import OWN_MEMORY_KEYS
-from .long_paths import AUTHORIZATION, EMAIL, ends_at_user_folder
+from .long_paths import AUTHORIZATION, EMAIL, REQUEST_FIELD, ends_at_user_folder, file_reason
 # What of a web address stays is one rule for every report (report_addresses); these names stay here too.
 from .report_addresses import DOWNLOAD_CONFIGS, URL, own_repositories, public_hosts, site, sub_addresses
 
@@ -24,7 +24,7 @@ MAX_DIAGNOSTICS = 3000
 # stays and the rest of a path goes ("<PATH>/Jonq Smith/x.txt").
 # A file URL first (file:///home/..., file://localhost/C:/..., %-escaped): its slashes would not start a path below.
 PATH = re.compile(r'''(?<![\w/])(?i:file):(?://[^/\s"'<>]*)?(?:/+|(?=[A-Za-z]:[\\/]))[^'"<>|\r\n]*'''
-                  r'|(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|~[\\/]|(?<![\w.])\.{1,2}[\\/](?!(?:setup|test)\.(?:sh|ps1)(?![\w/\\-]|\.\w)|freevideo(?:\.ps1)?(?![\w/\\-]|\.\w)))[^\'"<>|\r\n]+|(?<=<PATH>)/[^\'"<>|\r\n]*[\\/][^\'"<>|\r\n]*|(?<![\w/.])/[\w.\-]+(?:/[^\'"<>|\r\n]+)+')
+                  r'|(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|~[\\/]|(?<![\w.])\.{1,2}[\\/](?!(?:setup|test)\.(?:sh|ps1)(?![\w/\\-]|\.\w)|freevideo(?:\.ps1)?(?![\w/\\-]|\.\w)))[^\'"<>|\r\n]+|(?<=<PATH>)/[^\'"<>|\r\n]*[\\/][^\'"<>|\r\n]*|(?<![\w/.])(?!' + REQUEST_FIELD + r')/[\w.\-]+(?:/[^\'"<>|\r\n]+)+')
 # The file types a report names (web/error_panel.js FILE_TYPES): after one of them, in one case, the words that follow
 # stay. Any other ".word" is part of a folder name ("jonq.smith files", "my.trip to x"), and the path goes whole.
 FILE_TYPES = (
@@ -77,7 +77,7 @@ def _place(match):
         return '<path>' + last[line.end():]
     name = None if ends_at_user_folder(value) else AFTER_FILE_NAME.search(last)
     words = last[name.end():] if name else ''
-    return '<path>' + (words if WORDS_AFTER_FILE.match(words) else '')
+    return '<path>' + (words if WORDS_AFTER_FILE.match(words) else file_reason(value))
 
 
 # The pinned model lists FreeVideo ships. Their file names are public, and a report must say which one failed;
@@ -130,19 +130,22 @@ def scrub(value):
     return _tokens_removed(EMAIL.sub('<email>', value))
 
 
-def summary(report, machine=None, engine_exit=None, latest=False):
+def summary(report, machine=None, engine_exit=None, latest=False, unmatched=False):
     """The diagnostic summary: the same redacted fields the report form uses, no prompt or picture.
 
     report is the parsed diagnostic report of the latest generation (or None);
     machine is the installation's machine record (or None);
     engine_exit is why the ComfyUI before this one stopped (engine_exit.public: numbers and fixed words), or None.
     latest says report was not asked for by name: it is whatever ran last, not necessarily what failed.
+    unmatched says a failure was asked about and no generation record is its own.
     """
     out = {}
     analysis = report.get('analysis') if isinstance(report, dict) else None
     if latest and isinstance(analysis, dict):
         # First, so an address cut to length keeps it.
         out['summary_of'] = 'latest generation, not necessarily the failed task'
+    if unmatched:
+        out['generation_record'] = 'none matching this failure'
     if isinstance(engine_exit, dict) and engine_exit:
         out['engine_exit'] = engine_exit
     hardware = {}
@@ -194,15 +197,21 @@ def setup_hardware(machine):
         return {}
 
 
-def collect(report_id=None):
-    """The diagnostic summary for the latest generation, or for this machine alone before any."""
+def collect(report_id=None, failure=False):
+    """The diagnostic summary for the latest generation, or for this machine alone before any.
+
+    failure: the report is about something that failed, so only the generation named by report_id is its own; without
+    one, no other generation stands in for it.
+    """
     report = machine = None
-    latest = False
+    latest = unmatched = False
     try:
         from .comfy_progress import REPORTS
         with REPORTS.lock:
-            latest = report_id not in REPORTS.runs
-            token = next(reversed(REPORTS.runs), None) if latest else report_id
+            named = report_id in REPORTS.runs
+            unmatched = failure and not named
+            latest = not failure and not named
+            token = report_id if named else next(reversed(REPORTS.runs), None) if latest else None
         if token:
             report = json.loads(REPORTS.snapshot(token))
     except (KeyError, OSError, RuntimeError, ValueError, TypeError):
@@ -223,4 +232,5 @@ def collect(report_id=None):
         stopped = public(current(installation_root()))
     except Exception:
         stopped = None
-    return summary(report, machine, stopped, latest)
+    # Named, but its record could not be read: the report has no generation of its own either.
+    return summary(report, machine, stopped, latest, unmatched or failure and report is None)

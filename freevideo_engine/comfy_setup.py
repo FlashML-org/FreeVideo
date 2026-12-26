@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 
-from . import request_paths, windows_names
+from . import device_rights, request_paths, windows_names
 from .log_tail import tail as log_tail
 from .long_paths import io_path, resolved, plain, plain_text, plain_errors
 from .comfy_bridge import installation, installation_root, source_root
@@ -191,7 +191,8 @@ class Setup:
             detail = str(error)
         from .sampling_assets import total_bytes
         from .launcher_settings import extra_model_directories
-        return dict(root=str(root), ready=ready, detail=detail,
+        # Ready without the video model: a first installation puts in the engine alone, and an installation can be for images only.
+        return dict(root=str(root), ready=ready, detail=detail, video_installed=machine is not None and machine.get('video_model') is not False,
                     libraries=discover_libraries(self.folder_paths), extra_libraries=extra_model_directories(), token=self.token,
                     environment='Managed FreeVideo environment; ComfyUI packages are kept',
                     restart_required=False, downloads=self.downloads(download_root or root),
@@ -605,9 +606,11 @@ def register():
 
     @server.routes.get('/freevideo/setup')
     async def info(request):
+        here = device_rights.may_change(request)
         try:
-            root=setup.validate_root(request.query['root'], asked=True) if request.query.get('root') else None
-            return web.json_response(dict(discovery=setup.discovery(root), task=setup.status()))
+            root=setup.validate_root(request.query['root'], asked=True) if here and request.query.get('root') else None
+            value = dict(discovery=setup.discovery(root), task=setup.status())
+            return web.json_response(value if here else device_rights.setup_view(value))
         except (OSError, ValueError) as error:
             return web.json_response({'error': str(error)}, status=400)
 
@@ -617,10 +620,14 @@ def register():
         # cross-site forms cannot trigger filesystem changes or installations.
         if not secrets.compare_digest(request.headers.get('X-FreeVideo-Setup', ''), setup.token):
             return web.json_response({'error': 'Reload the setup panel'}, status=403)
+        if request.match_info['action'] in device_rights.SETUP and not device_rights.may_change(request):
+            return device_rights.refused()
         try:
             value = await request.json()
             if not isinstance(value, dict):
                 raise ValueError('Invalid setup request')
+            if not device_rights.may_change(request):
+                value.pop('root', None)     # another device names no folder of this computer
             name = request.match_info['action']
             if name == 'inspect':
                 result = setup.inspect(value)

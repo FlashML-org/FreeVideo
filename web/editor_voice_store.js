@@ -1,15 +1,15 @@
 // The dubbing calls of the editor page, through the engine's agent routes like the sound separation: each one is a job
 // read until it ends. The job leaves the project alone (lay: false); the page puts the new sound in itself, so its own
 // saves never clash with the job and the change can be undone.
-import {agentGet, agentPost, retryAgentPost} from './agent_session.js';
+import {acceptAgentJob, agentGet, agentPost, cancelAgentJob, readAgentJob, retryAgentPost} from './agent_session.js';
 import {randomUUID} from './random_id.js';
 
 const ROOT = '/freevideo/agent/v1';
 const ACTIVE = ['waiting', 'queued', 'running', 'cancelling'];
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const detail = progress => { try { return JSON.parse(progress?.detail || 'null') || {}; } catch { return {}; } };
 // `paths` are the fields the service refused (its details rows), for what a page decides from the field rather than from the wording.
 export const failure = (value, fallback) => Object.assign(new Error(value?.code || value?.error?.code || fallback), {code: value?.code || value?.error?.code || fallback, detail: String(value?.message || value?.error?.message || ''),
+    exception: value?.exception || value?.error?.exception || null,    // the name of an error nobody foresaw, for the page's sentence
     paths: (value?.details || value?.error?.details || []).map(row => String(row?.path || '')).filter(Boolean)});
 
 // What the engine offers for changing a voice: `ready` once the dubbing model is there, `install` where this machine could
@@ -41,19 +41,19 @@ export function createVoiceStore({api, state, queue}) {
     }
     // `own` keeps the job to itself: a new line said meanwhile is stopped on its own, never by the redub's Cancel.
     async function job(name, body, progress = () => {}, own = null) {
-        await saved();
-        const project = state.record.id, tool = own || (running = {job: null});
+        const tool = own || (running = {job: null});
         try {
+            await saved();
+            if (tool.cancelled) throw failure(null, 'cancelled');
+            const project = state.record.id;
             const response = await retryAgentPost(api, path(name), {revision: state.record.revision, ...body, ref: uuid()});
             const answer = await response?.json().catch(() => null);
             let current = answer?.job || answer?.jobs?.[0];
             if (!response?.ok || !current?.id) throw failure(answer, 'voice_failed');
-            tool.job = current.id;
+            acceptAgentJob(api, tool, current.id);
             while (ACTIVE.includes(current.status)) {
                 progress({phase: current.progress?.phase, status: current.status, ...detail(current.progress)});
-                const reply = await agentGet(api, `${ROOT}/jobs/${encodeURIComponent(tool.job)}?wait=25`);
-                if (!reply.ok) { await wait(1000); continue; }
-                current = await reply.json();
+                current = await readAgentJob(api, tool.job, {stopped: () => state.record.id !== project});
                 if (state.record.id !== project) throw failure(null, 'project_changed');
             }
             if (current.status === 'succeeded' || (current.status === 'cancelled' && current.result)) return current.result;
@@ -73,18 +73,16 @@ export function createVoiceStore({api, state, queue}) {
             if (info.phase === 'dubbing') progress({index: info.index, count: info.count, line: info.line, remaining_seconds: info.remaining_seconds});
         }),
         shorten: ({line, target_seconds}) => sync('shorten', {line, target_seconds}),
-        cancel: () => { if (running?.job) agentPost(api, `${ROOT}/jobs/${encodeURIComponent(running.job)}/cancel`, {}).catch(() => {}); },
+        cancel: () => { if (running) void cancelAgentJob(api, running); },
         // The lines of a whole sound clip, for the voices a new line can be said in; stopped on its own.
         hear: ({found, own}) => job('lines', {selection: selection(found)}, undefined, own),
-        // A new line in the voice of a sound clip of the edit, `seconds` long; `own.job` is the job once it is accepted.
+        // A new line in the voice of a sound clip of the edit, `seconds` long; `own.job` is the job once it is accepted, and
+        // `own.cancelled` set before that stops it as soon as it is.
         say: ({text, seconds, reference, own, progress = () => {}}) => job('say', {text, seconds, voice: {reference}}, info => progress(info), own),
         // The same job read again after the page opened anew.
         follow: async (id, progress = () => {}) => {
             for (;;) {
-                const reply = await agentGet(api, `${ROOT}/jobs/${encodeURIComponent(id)}?wait=25`);
-                if (reply.status === 404) throw failure(null, 'missing');
-                if (!reply.ok) { await wait(1000); continue; }
-                const current = await reply.json();
+                const current = await readAgentJob(api, id);
                 if (!ACTIVE.includes(current.status)) {
                     if (current.status === 'succeeded') return current.result;
                     throw failure(current.error, current.status === 'cancelled' ? 'cancelled' : 'voice_failed');

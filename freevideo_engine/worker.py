@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import threading
 import time
 
 if __name__ == '__main__':
@@ -15,6 +14,7 @@ if __name__ == '__main__':
 
 import torch
 
+from .compiler_keys import prefetch_compiler_keys
 from .device_index import observed_card
 from .policy import memory_fraction
 from .runtime import Engine
@@ -31,32 +31,6 @@ def main():
     request = json.loads(Path(args.request).read_text(encoding='utf-8'))
     with worker_signals(), runtime_lock():
         generate(request)
-
-
-def prefetch_compiler_keys():
-    """Hash the installed torch and Triton sources while models load.
-
-    The first torch.compile in a process hashes every installed torch source
-    file into its cache key; on Windows with real-time scanning that took
-    7-8 s of the first sampling step. torch caches the value per process and
-    can compute it ahead; the keys themselves are unchanged."""
-    def work():
-        try:
-            from torch._inductor import codecache
-        except Exception:
-            return
-        for key in (getattr(codecache, 'torch_key', None), getattr(codecache, 'triton_key', None)):
-            try:
-                prefetch = getattr(key, 'prefetch', None)
-                if callable(prefetch):
-                    prefetch()
-                elif callable(key):
-                    key()
-            except Exception:
-                pass  # The first compile computes it as before.
-    thread = threading.Thread(target=work, name='freevideo-compiler-keys', daemon=True)
-    thread.start()
-    return thread
 
 
 def device_memory_report(budget_bytes, allocator_limit_bytes=None, *, reserve_bytes=0, capacity_trial=False):
@@ -104,7 +78,8 @@ def generate(request, resident=None):
                             refine_steps=request['sampling_plan']['refine_steps'] if request['sampling_plan']['enabled'] else 3,
                             staged=request['sampling_plan'].get('staged', False),
                             scale=request['sampling_plan'].get('scale', 2),
-                            schedule=request['sampling_plan'].get('refine_schedule') if request.get('upscale_source') else None)
+                            schedule=request['sampling_plan'].get('refine_schedule') if request.get('upscale_source') else None,
+                            made_for=request['sampling_plan'].get('made_for'))
             if request['sampling_plan'] != expected:
                 raise ValueError('Sampling plan does not match the requested canvas and task')
             metrics['sampling_plan'] = expected
@@ -220,6 +195,9 @@ def generate(request, resident=None):
                 resident.gpu_budget = min(resident.gpu_budget, limit)
         save(request['metrics'], metrics)
         manifest = json.loads((Path(request['cache']) / 'manifest.json').read_text(encoding='utf-8'))
+        if (change := request['engine_options'].get('weight_delta')) is not None:
+            from .weight_delta import beside
+            manifest = beside(manifest, change)
         if continuation is not None and 'tail' in continuation:
             # Nothing was stored for the previous video: its ending is encoded here, before any model of
             # this run is loaded, and every later attempt reads the same record.
@@ -509,12 +487,13 @@ def generate(request, resident=None):
                     return {}
                 try:
                     from .step_resume import StepState, step_path
-                    from .decode_resume import step_identity
+                    from .decode_resume import step_grouping, step_identity
                     identity = step_identity(request, first_options)
                     if held is not None:
                         from .video_mask import data_identity
                         identity['held'] = data_identity(held)
-                    return dict(step_state=StepState(step_path(artifacts), identity, engine.steps))
+                    return dict(step_state=StepState(step_path(artifacts), identity, engine.steps,
+                                                    grouping=step_grouping(request, first_options)))
                 except (OSError, KeyError, ValueError, TypeError) as error:
                     metrics['step_resume_error'] = str(error)
                     return {}
@@ -666,7 +645,9 @@ def generate(request, resident=None):
                                 lift_canvas = sampling_plan['upscale_target']
                                 retry_upscale = False
                                 upscale_failures = []
+                                headroom = getattr(resident, 'host_headroom', None)
                                 metrics['latent_upscale'] = dict(estimated_workspace_bytes=need,
+                                    **({'host_headroom_bytes': headroom} if type(headroom) is int else {}),
                                     available_workspace_bytes=max(0, available), attempted_below_estimate=memory_saving,
                                     buffer_reuse=memory_saving, allocation_retries=0, allocation_failures=upscale_failures)
                                 save(request['metrics'], metrics)

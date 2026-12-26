@@ -195,7 +195,7 @@ class Breakdowns:
             ask = self.ask_for(canvas, stop.is_set)
             rows, people, problem = scripts.plan_parts(text, ask, progress=progress, stop=stop.is_set, skip=skip, met=met,
                                                        english=False)
-            stopped = stop.is_set()
+            stopped = stop.is_set() or getattr(problem, 'code', None) == 'stopped'
             done, total = value['done'], value['total']
             if not rows:
                 final = dict(state='cancelled') if stopped else dict(state='failed', error=_why(problem), done=done, total=total)

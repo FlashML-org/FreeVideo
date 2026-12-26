@@ -26,9 +26,9 @@ RETRIED = ('inference_failed', 'worker_exit')
 
 
 class MusicError(Exception):
-    def __init__(self, code, reason=None):
+    def __init__(self, code, reason=None, exception=None):
         super().__init__(code)
-        self.code, self.reason = code, reason
+        self.code, self.reason, self.exception = code, reason, exception     # exception: the worker's own error, by name
 
 
 class Preempted(Exception):
@@ -77,7 +77,7 @@ def install(model_root, engine_root, progress, cancelled):
     try:
         image_pack.install(model_root, moved, check, engine_root=engine_root, group='music')
     except image_pack.PackError as error:
-        raise MusicError('music_download_failed', error.reason) from None
+        raise MusicError('music_download_failed', error.reason) from error
 
 
 def environment(root):
@@ -222,5 +222,6 @@ def _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, roo
                                 errors.read().decode('utf-8', 'replace'))
                 code = value.get('error')
                 raise MusicError('out_of_memory' if code == 'out_of_memory' else 'music_failed',
-                                 code if isinstance(code, str) else 'timeout' if timed_out else 'worker_exit')
+                                 code if isinstance(code, str) else 'timeout' if timed_out else 'worker_exit',
+                                 value.get('exception') or (None if timed_out or not process.returncode or code else 'exit code %d' % process.returncode))
             return value

@@ -269,7 +269,8 @@ def failure(error):
     low = text.lower()
     if isinstance(error, MemoryError) or 'out of memory' in low:
         return dict(code='out_of_memory')
-    return dict(code='failed', error=type(error).__name__)
+    from ..failure_details import error_name
+    return dict(code='failed', error=error_name(error))
 
 
 def main():

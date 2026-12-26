@@ -50,6 +50,8 @@ def _machine_context():
     if isinstance(machine.get('hardware'), dict):
         observed.update(machine['hardware'])
     machine['hardware'] = observed
+    from .chosen_model import is_own
+    machine['other_weights'] = is_own(machine)
     # Receipt read only: tells the page the first run still compiles.
     machine['compile_owed'] = compile_owed(root)
     try:
@@ -473,7 +475,8 @@ def custom_estimate(snapshot, query):
     frames = geometry(seconds=query['seconds'])['frames']
     seconds = request_seconds(machine, records, width=query['width'], height=query['height'], frames=frames,
                               steps=query['steps'], two_pass=query['two_pass'], adapters=query['adapters'],
-                              step_cache=query['step_cache'], upscale=query['upscale'], version=__version__)
+                              step_cache=query['step_cache'], upscale=query['upscale'], version=__version__,
+                              made_for=query.get('made_for'), lora=query.get('lora'))
     return max(1, int(seconds + .5)) if seconds is not None and seconds > 0 else None
 
 
@@ -579,6 +582,12 @@ def register():
             with cache.lock:
                 snapshot = cache.snapshot
             try:
+                from .accel_use import model_in_use
+                from .comfy_bridge import installation_root
+                own = await asyncio.to_thread(model_in_use, installation_root(), dict(base_steps=query['steps'],
+                    two_pass=query['two_pass'], step_cache=query['step_cache'], upscale_factor=query['upscale']))
+                if own:     # made with that model: planned with its steps, timed by its own runs
+                    query.update(made_for=own['made_for'], lora=own['lora'])
                 seconds = await asyncio.to_thread(custom_estimate, snapshot, query)
             except Exception:
                 logging.debug('[FreeVideo] A custom step count could not be timed.', exc_info=True)
@@ -593,10 +602,15 @@ def register():
         await asyncio.to_thread(_keep_assumed, row)
         return web.json_response(dict(status='ok'))
 
+    async def with_set(result):
+        """The set in use on the launcher's acceleration page goes with every answer: Create and the cards list it as a level."""
+        from . import accel_use, comfy_bridge
+        return dict(result, **await asyncio.to_thread(accel_use.in_grid, comfy_bridge.installation_root))
+
     @server.routes.get('/freevideo/capabilities')
     async def capabilities(request):
         if mac:
-            return web.json_response(await asyncio.to_thread(mac_fast_grid), headers={'Cache-Control': 'no-store'})
+            return web.json_response(await with_set(await asyncio.to_thread(mac_fast_grid)), headers={'Cache-Control': 'no-store'})
         try:
             key = _query(request.query)
         except (ValueError, TypeError, OverflowError, RecursionError) as error:
@@ -607,14 +621,7 @@ def register():
         except Exception:
             cache._log_once()
             result = dict(UNAVAILABLE)
-        # The set in use on the launcher's acceleration page, which Create and the cards list as a level.
-        from . import accel_use, comfy_bridge
-        chosen = await asyncio.to_thread(accel_use.told, comfy_bridge.installation_root)
-        if chosen is not None:
-            result = dict(result, acceleration=chosen)
-        elif gone := await asyncio.to_thread(accel_use.last_given_up, comfy_bridge.installation_root):
-            result = dict(result, acceleration_given_up=gone)
-        return web.json_response(result, headers={'Cache-Control': 'no-store'})
+        return web.json_response(await with_set(result), headers={'Cache-Control': 'no-store'})
 
 
 def changed():

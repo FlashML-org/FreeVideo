@@ -14,7 +14,7 @@ import shutil
 import threading
 import time
 import uuid
-from . import disk_space
+from . import disk_space, shared_file
 
 BACKFILL_MARKER = '.workflow-backfill.json'
 BACKUP_NAME = 'video.before-workflow.mp4'
@@ -78,7 +78,7 @@ def embed_comfy_metadata(path, *, prompt=None, workflow=None, backup=None, exact
             if backup.stat().st_size != size:
                 raise ValueError('The backup is incomplete')
         original = path.stat()
-        os.replace(temporary, path)
+        shared_file.replace(temporary, path)
         _restore_times(path, original)
         return True
     except Exception:

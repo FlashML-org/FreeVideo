@@ -43,7 +43,7 @@ MODELS_MARKER = 'offline-package.json'
 PACK_INVENTORY = 'models/model-pack.json'
 RUNTIME_MARKER = 'runtime.json'
 # network.retain_partial and local_models.import_file: <name>[.partial].<reason>-<time_ns>
-RETAINED = re.compile(r'(?P<name>.+?)(?:\.partial)?\.(?:hash-rejected|oversized-response|oversized|resume-unavailable|'
+RETAINED = re.compile(r'(?P<name>.+?)(?:\.partial)?\.(?:hash-rejected|oversized-response|oversized|resume-unavailable|resume-bad-argument|'
                       r'restart-approved|rejected|switch-retained|local-import)-\d{6,}')
 STAGE = re.compile(r'(?P<sha>[0-9a-f]{16})-[A-Za-z0-9_-]+(?:\.(?:restart-approved|switch-retained|rejected)-\d{6,})?')
 

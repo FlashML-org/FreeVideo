@@ -10,7 +10,6 @@ import logging
 import os
 from pathlib import Path
 import tempfile
-import time
 import wave
 
 import numpy as np
@@ -171,6 +170,7 @@ def separator(jobs):
     A video that starts meanwhile stops the separation and the sample is kept as it was."""
     try:
         from ..comfy_bridge import installation
+        from .. import slept
         from ..stems import service
         from .routes import stems_supported
         from .stems import _busy
@@ -182,9 +182,9 @@ def separator(jobs):
         server = getattr(jobs.port, 'server', None)
 
         def separate(source, out_dir):
-            deadline = time.monotonic() + LIMIT
+            clock = slept.Awake()
             # The model deleted meanwhile would make the service download it: that stops the separation instead.
-            return service.separate(source, out_dir, server=server, cancelled=lambda: time.monotonic() > deadline
+            return service.separate(source, out_dir, server=server, cancelled=lambda: clock() > LIMIT
                                     or not service.ready(machine['model_root']))
         return separate
     except Exception:  # noqa: BLE001 - no machine information, or no engine here: no cleaning
