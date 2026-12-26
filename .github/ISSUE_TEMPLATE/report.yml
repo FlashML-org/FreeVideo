@@ -13,7 +13,7 @@ body:
     id: report
     attributes:
       label: Diagnostic report / 诊断报告
-      description: Please drag the downloaded report (FreeVideo-report-….json or .zip) here. A link appears when the upload finishes. In FreeVideo, select Diagnostic report under a finished video. / 请将下载的诊断报告（FreeVideo-report-….json 或 .zip，在 FreeVideo 视频下方点击「诊断报告」获得）拖到这里，上传完成后会出现一个链接。
+      description: Please drag the downloaded report (FreeVideo-report-….json or .zip) here. A link appears when the upload finishes. In FreeVideo, select Diagnostic report ("Download report" in newer versions) under a finished video. / 请将下载的诊断报告（FreeVideo-report-….json 或 .zip，在 FreeVideo 视频下方点击「诊断报告」（新版按钮叫「下载报告」）获得）拖到这里，上传完成后会出现一个链接。
       placeholder: Drop FreeVideo-report-….json or .zip here / 将 FreeVideo-report-….json 或 .zip 拖到这里
     validations:
       required: true
