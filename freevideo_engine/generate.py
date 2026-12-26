@@ -35,18 +35,27 @@ from .resource_history import ResourceHistory
 # driver teardown never returns would otherwise hold the request forever, so
 # the controller ends a worker that recorded this failure and is still running.
 FAILED_WORKER_GRACE_SECONDS = 20.
+# One that recorded success has written every file and only has to return; it is ended after this long too.
+FINISHED_WORKER_GRACE_SECONDS = 90.      # a kept worker gives memory back first
 
 
 class FailureReceipt:
-    """Whether the worker's metrics file records a request ended by a CUDA error."""
-    def __init__(self, command):
+    """Whether the worker's metrics file records a request ended by a CUDA error, or (`made`) one that succeeded."""
+    made = False
+
+    def __init__(self, command, path=None):
         self.path = self.stamp = None
         self.found = False
         self.since = time.time_ns()  # A receipt left by an earlier request is not this worker's.
         try:
             request = json.loads(Path(command[command.index('--request') + 1]).read_text(encoding='utf-8'))
-            self.path = Path(request['metrics']) if request.get('metrics') else None
+            self.path = Path(request['metrics']) if request.get('metrics') else path and Path(path)
         except (ValueError, IndexError, KeyError, OSError, TypeError):
+            pass
+        try:
+            found = self.path and self.path.stat()
+            self.stamp = found and (found.st_mtime_ns, found.st_size)     # also where the clock was set back since
+        except OSError:
             pass
 
     def recorded(self):
@@ -61,6 +70,7 @@ class FailureReceipt:
         except (OSError, ValueError):
             return False  # Unreadable or half written: read again at the next poll.
         self.stamp = stamp
+        self.made = isinstance(metrics, dict) and metrics.get('success') is True
         failure = metrics.get('failure') if isinstance(metrics, dict) else None
         self.found = (isinstance(failure, dict) and metrics.get('success') is False
                       and failure.get('kind') == 'cuda_error')
@@ -82,8 +92,9 @@ def host_pid(env):
 
 
 def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_start=None,
-          minimum_available_bytes=None, ram_budget_is_estimate=False, paging_guard=None):
-    """paging_guard: a paging_guard.PagingGuard for a run of the memory fallback, fed this worker's step events and
+          minimum_available_bytes=None, ram_budget_is_estimate=False, paging_guard=None, metrics=None):
+    """metrics: where this worker writes how it ended, when its request does not say so itself.
+    paging_guard: a paging_guard.PagingGuard for a run of the memory fallback, fed this worker's step events and
     the host's paging readings; it writes one paging_slow line when paging slows a step, and stops the run (PagingStop)
     when paging keeps it slow enough to take more than twice its time."""
     from .ram import ProcessMemory
@@ -118,8 +129,9 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             oom_before = oom_baseline(process.pid)
         except Exception:
             oom_before = None
-        receipt = FailureReceipt(command)
-        failed_since = None
+        receipt = FailureReceipt(command, metrics)
+        failed_since = made_since = None
+        ended = False
         try:
             if on_start:
                 on_start(process.pid)
@@ -183,11 +195,25 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
                         print(json.dumps({'event': 'worker_ended_after_failure',
                                           'seconds': telemetry['worker_unresponsive_after_failure_seconds']}), flush=True)
                         raise WorkerExit(None, log)
+                elif receipt.made:
+                    made_since = time.monotonic() if made_since is None else made_since
+                    waited = time.monotonic() - made_since
+                    if waited >= FINISHED_WORKER_GRACE_SECONDS:
+                        telemetry['worker_unresponsive_after_success_seconds'] = waited
+                        print(json.dumps({'event': 'worker_ended_after_success', 'seconds': waited}), flush=True)
+                        try:
+                            processes.stop(process)
+                        except Exception as error:   # noqa: BLE001 - its files are complete either way
+                            telemetry['worker_stop_error'] = repr(error)
+                        if module != 'freevideo_engine.worker' and not processes.gone(process):
+                            raise WorkerExit(None, log)      # the next stage needs the card it still holds
+                        ended = True
+                        break
                 try:
                     process.wait(timeout=.5)
                 except subprocess.TimeoutExpired:
                     pass
-            code = process.returncode
+            code = 0 if ended else process.returncode
             if code:
                 telemetry['worker_exit'] = dict(exit_reading(code), memory=memory_sample())
                 kills = None
@@ -249,7 +275,8 @@ def suggest_alternatives(error, hardware, options):
     staging = short == ['ram'] and error.details.get('ram_requirement') == 'host_staging'
     if not (short == ['gpu'] or staging) or not options.get('canvas'):
         return
-    from .policy import describe_alternatives, describe_free_vram, feasible_alternatives, free_vram_needed
+    from .policy import (describe_alternatives, describe_free_vram, feasible_alternatives, free_vram_needed,
+                         starts_with_automatic_reserve)
     try:
         rows = feasible_alternatives(hardware, options['canvas'],
                                      **{key: value for key, value in options.items() if key not in ('canvas', 'stage')})
@@ -258,7 +285,11 @@ def suggest_alternatives(error, hardware, options):
     if rows:
         error.details['alternatives'] = rows
         error.args = (str(error) + '\n' + describe_alternatives(rows),)
-    # A reserve the user set, which alone keeps the request out, has its own line in the refusal.
+    # A reserve the user set, which alone keeps the request out, has its own line in the refusal. The refusal compares only
+    # the floor of its first check, which a longer video does not raise: the line stays only where the whole request starts.
+    if ('gpu_budget_with_automatic_reserve_bytes' in error.details
+            and not starts_with_automatic_reserve(hardware, **options)):
+        error.withdraw_automatic_reserve()
     if staging or 'gpu_budget_with_automatic_reserve_bytes' in error.details:
         return
     try:
@@ -293,7 +324,8 @@ def paging_alternatives(canvas, selected):
         options = dict(available_backends=set(str(engine.get('attention') or 'sage2').split('/')),
                        precision='int8' if engine.get('linear_compute') == 'int8' else 'fp8',
                        lora_max_block_bytes=policy.get('lora_max_block_bytes', 0),
-                       lora_root_bytes=policy.get('lora_root_bytes', 0))
+                       lora_root_bytes=policy.get('lora_root_bytes', 0),
+                       weight_change_bytes=policy.get('weight_change_bytes', 0))
         with held():
             return feasible_alternatives(detect(), canvas, **options)
     except Exception:  # A suggestion is advisory; the stop stands as it is.
@@ -337,6 +369,21 @@ def await_released_gpu(raw, expected_free, detect, *, clock=time.monotonic, paus
             best, rose = raw.vram_free, clock()
     return raw, dict(polls=polls, seconds=clock() - first, expected_free_bytes=expected_free,
                      free_bytes=raw.vram_free, recovered=raw.vram_free >= target)
+
+
+def planned_canvas(args, canvas):
+    """The request as the planner is asked about it: its size and length with what its options change."""
+    asked = dict(canvas)
+    if getattr(args, 'task', None):
+        asked['task'] = args.task
+    if getattr(args, 'fast_mode', None) is not None:
+        # The planner puts the pixel head where the VAE decode was and counts two steps.
+        from .fast_tier import STEPS
+        asked.update(fast_mode=args.fast_mode, steps=STEPS)
+    if getattr(args, 'step_cache', None):
+        # The planner keeps the first-block cache only where it fits.
+        asked['step_cache'] = args.step_cache
+    return asked
 
 
 def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environment=None):
@@ -387,16 +434,7 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                 options['vram_gib'], options['ram_gib'] = budget_caps(performance, hardware, options['vram_gib'],
                                                                       options['ram_gib'])
                 row['performance'] = performance
-            planning_canvas = dict(canvas)
-            if getattr(args, 'task', None):
-                planning_canvas['task'] = args.task
-            if getattr(args, 'fast_mode', None) is not None:
-                # The planner puts the pixel head where the VAE decode was and counts two steps.
-                from .fast_tier import STEPS
-                planning_canvas.update(fast_mode=args.fast_mode, steps=STEPS)
-            if getattr(args, 'step_cache', None):
-                # The planner keeps the first-block cache only where it fits.
-                planning_canvas['step_cache'] = args.step_cache
+            planning_canvas = planned_canvas(args, canvas)
             kernels = {}
             try:
                 offered = available_backends(hardware, probe_missing=False, evidence=kernels)
@@ -414,6 +452,9 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                 options['lora_max_block_bytes'] = args._lora_max_block_bytes
             if getattr(args, '_lora_root_bytes', 0):
                 options['lora_root_bytes'] = args._lora_root_bytes
+            if getattr(args, 'weight_delta', None):
+                from .weight_delta import host_bytes
+                options['weight_change_bytes'] = host_bytes(args.weight_delta[0])
             if encoding_stage:
                 options['stage'] = 'encoding'
             # While FreeVideo's own idle models can still be released below, a refusal goes there first; the slower
@@ -824,7 +865,8 @@ def _run(args):
     two_pass = getattr(args, 'two_pass', True)
     preview = getattr(args, 'preview', False) is True
     from .preview import validate_flags, source as preview_source
-    validate_flags(preview, getattr(args, 'refine_from', None), two_pass, requested_steps)
+    made_for = getattr(args, 'made_for_steps', None)
+    validate_flags(preview, getattr(args, 'refine_from', None), two_pass, requested_steps, made_for)
     refine_source = preview_source(args.refine_from) if getattr(args, 'refine_from', None) else None
     # Whether the preview still has its first pass; if not, it is sampled again here, as the preview's own request was.
     first_pass_kept = refine_source is not None and refine_source['input'] is not None
@@ -925,11 +967,17 @@ def _run(args):
         if pictures:
             continuation['pictures'] = len(pictures)
         if voice_reference is not None:
+            # The film's own opening sound gives way to its first frame; a sound that was given is used beside it. The second
+            # pass of a preview made before that leaves the sound out like its first pass, which is kept.
+            beside = own_voice is not None
+            if beside and refine_source:
+                from .preview import continuation_sound
+                beside = continuation_sound(refine_source)
             if original_audio is not None:
                 voice_reference['reason'] = 'original_audio'
-            elif first_frame is not None and not pictures:
+            elif first_frame is not None and not pictures and not beside:
                 voice_reference['reason'] = 'first_frame'
-            elif continue_anchor is not None:
+            elif continue_anchor is not None and not beside:
                 voice_reference['reason'] = 'anchor'
             elif args.conditioning:
                 # Preencoded conditioning cannot take another reference.
@@ -994,15 +1042,19 @@ def _run(args):
                        engine=profile['engine'], decoder=profile['decoder'],
                        allocator_config=profile['allocator_config'], policy=profile)
     base_steps = requested_steps if requested_steps is not None else profile['engine'].get('steps', 8)
-    if getattr(args, 'shifts', None):
-        from .base_model import HYBRID, shifts
-        shifts(HYBRID, args.shifts)  # Two usable numbers, before anything is loaded.
-        if getattr(args, 'fast_mode', None):
-            raise ValueError('The fastest mode samples on its own points')
+    from .step_grid import check_options
+    check_options(*(getattr(args, name, None) for name in ('shifts', 'renoise', 'step_cache', 'fast_mode', 'step_points')), steps=base_steps)
     sparse = None
     if getattr(args, 'sparse_attention', None):
         from .sparse_attention import for_weights
         sparse = for_weights(args.sparse_attention, args.cache)     # before anything is loaded
+    from .weight_delta import beside as with_change
+    weight_delta = None
+    if getattr(args, 'sampling_tables', None) and not getattr(args, 'weight_delta', None):
+        raise ValueError('Other sampling tables go with a weight change')
+    if getattr(args, 'weight_delta', None):
+        from .weight_delta import for_weights as change_for
+        weight_delta = change_for(*args.weight_delta, args.cache, getattr(args, 'sampling_tables', None))
     validate_steps(base_steps, refine_steps, two_pass, unaccelerated=_unaccelerated(args.cache))
     profile['engine']['steps'] = base_steps
     if args.profile and getattr(args, 'step_cache', None):
@@ -1025,15 +1077,16 @@ def _run(args):
     from .base_model import check_request
     check_request(manifest, getattr(args, 'fast_mode', None))
     if continuation is not None:
-        from .two_pass import plan as continuation_plan
+        from .two_pass import plan as continuation_plan, first_pass_steps
         validate_route(task=profile['engine'].get('task', 't2va'), anchor=anchored,
                        original_audio=original_audio is not None)
         planned = continuation_plan(canvas, two_pass, base_steps=base_steps, refine_steps=refine_steps,
-                                    staged=bool(preview or refine_source or upscale_work), scale=upscale_factor(args))
-        if two_pass and not planned['enabled'] and base_steps != 8:
+                                    staged=bool(preview or refine_source or upscale_work), scale=upscale_factor(args),
+                                    made_for=made_for)
+        if two_pass and not planned['enabled'] and base_steps != first_pass_steps(made_for):
             raise ValueError(planned['reason'] + ' A continuation needs two-pass generation.')
         continuation_first = planned['first']
-        continuation = usable_continuation(continuation, canvas, None if active_loras else manifest, planned)
+        continuation = usable_continuation(continuation, canvas, None if active_loras else with_change(manifest, weight_delta), planned)
     if fast_spec is not None and manifest.get('precision') != 'int8':
         raise ValueError('The fastest mode needs the int8 model')
     if manifest.get('precision', 'bf16') not in ('fp8', 'int8', 'bf16'):  # weights.prepare names none: unquantized
@@ -1081,6 +1134,8 @@ def _run(args):
         report['fast_tier'] = dict(mode=fast_spec['mode'], adapter_sha256=fast_spec['adapter_sha256'])
     if model_lora is not None:
         report['model_lora'] = dict(sha256=model_lora['sha256'], bytes=model_lora['bytes'])
+    if weight_delta is not None:
+        report['weight_delta'] = weight_delta['sha256']
     if continuation is not None:
         report['continuation'] = continuation_summary(continuation, hide_tail_frames=hide_tail_frames)
         if 'tail' in continuation:
@@ -1114,7 +1169,8 @@ def _run(args):
     if as_written is not None:
         # Parts of a canvas shot's prompt sent in the script's language, and why (page_state.prompt_as_written).
         report['prompt_as_written'] = as_written
-    started = time.perf_counter()
+    from . import slept
+    started, asleep = time.perf_counter(), slept.total()
     applied = None
     def interrupted(signum, frame):
         raise KeyboardInterrupt(f'Request interrupted by signal {signum}')
@@ -1155,11 +1211,13 @@ def _run(args):
                         ram_budget_bytes=profile['inference_ram_budget_gb'] * 1e9)
                     prepared = json.loads(lora_result.read_text(encoding='utf-8'))
                 args.cache = Path(prepared['cache'])
+                if weight_delta is not None:    # it belongs on weights nothing was merged into
+                    change_for(*args.weight_delta, args.cache, getattr(args, 'sampling_tables', None))
                 report['lora'] = prepared['report']
                 args._lora_max_block_bytes = prepared['report'].get('max_block_bytes', 0)
                 args._lora_root_bytes = prepared['report'].get('root_bytes', 0)
                 if continuation is not None:
-                    continuation = usable_continuation(continuation, canvas, read_manifest(args.cache))
+                    continuation = usable_continuation(continuation, canvas, with_change(read_manifest(args.cache), weight_delta))
                     if 'tail' in continuation:
                         report['continuation']['context'] = 'encoded'
                 if args._lora_max_block_bytes or args._lora_root_bytes:
@@ -1213,16 +1271,17 @@ def _run(args):
                 if machine_path.is_file():
                     try:
                         machine = json.loads(machine_path.read_text(encoding='utf-8'))
-                        same_inputs = (base_cache.resolve() == Path(machine['cache']).resolve()
-                            and args.encoder == machine['encoder']
+                        same_encoder = (args.encoder == machine['encoder']
                             and Path(args.comfy_python).absolute() == Path(machine['comfy_python']).absolute()
                             and (args.comfy_root or comfy_root()).resolve() == Path(machine['comfy_root']).resolve()
                             and args.model_paths and args.model_paths.resolve() == Path(machine['model_paths']).resolve())
-                        if same_inputs:
-                            # The text cache needs only the encoder and its code: no git, no video models.
+                        if same_encoder:
+                            # The text cache needs only the encoder and its code: no git, no video models. A video made
+                            # with another model than the installation's own (chosen_model) has the same text.
                             from .input_cache import InputCache
                             input_cache = InputCache(tuning.text_identity(machine, hardware))
                             report['input_cache'].update(enabled=True, directory=str(input_cache.root))
+                        if same_encoder and base_cache.resolve() == Path(machine['cache']).resolve():
                             identity = tuning.identity(machine, hardware)
                             state, reason = tuning.load_state(identity)
                             if active_loras:
@@ -1292,7 +1351,7 @@ def _run(args):
                     from .two_pass import plan as plan_first_pass
                     first_pass = first_pass_size(plan_first_pass(
                         canvas, two_pass, task_for(media), base_steps=base_steps, refine_steps=refine_steps,
-                        staged=bool(preview or refine_source), scale=upscale_factor(args)))
+                        staged=bool(preview or refine_source), scale=upscale_factor(args), made_for=made_for))
                     if first_pass:
                         encoding['first_pass'] = first_pass
                 conditioning_key = cache_key(encoding['prompt'], media, canvas, first_pass)
@@ -1430,7 +1489,7 @@ def _run(args):
             sampling_plan = plan_sampling(canvas, two_pass, profile['engine'].get('task', 't2va'),
                                           base_steps=base_steps, refine_steps=refine_steps,
                                           staged=bool(preview or refine_source or upscale_work), scale=upscale_factor(args),
-                                          schedule=UPSCALE if upscale_work else None)
+                                          schedule=UPSCALE if upscale_work else None, made_for=made_for)
             report['sampling_plan'] = sampling_plan
             from .given_pictures import record as record_given
             report['given_media'] = record_given(media)
@@ -1443,7 +1502,7 @@ def _run(args):
                                original_audio=original_audio is not None,
                                **(dict(sound=True, media=media) if voice_reference and voice_reference['used'] else {}))
                 continuation = usable_continuation(continuation, canvas,
-                    read_manifest(args.cache), sampling_plan)
+                    with_change(read_manifest(args.cache), weight_delta), sampling_plan)
                 if 'tail' in continuation:
                     report['continuation']['context'] = 'encoded'
             if preview:
@@ -1628,8 +1687,14 @@ def _run(args):
                     selected['engine'] = dict(selected['engine'], fast_tier=fast_spec['mode'])
                 if getattr(args, 'shifts', None):
                     selected['engine'] = dict(selected['engine'], shifts=list(args.shifts))
+                if getattr(args, 'renoise', None):
+                    selected['engine'] = dict(selected['engine'], renoise=args.renoise)
+                if getattr(args, 'step_points', None):
+                    selected['engine'] = dict(selected['engine'], step_points=list(args.step_points))
                 if sparse is not None:
                     selected['engine'] = dict(selected['engine'], sparse_attention=sparse)
+                if weight_delta is not None:
+                    selected['engine'] = dict(selected['engine'], weight_delta=weight_delta)
                 request.update(engine_options=selected['engine'], decoder_options=selected['decoder'],
                                ram_budget_bytes=round(selected['inference_ram_budget_gb'] * 1e9),
                                ram_budget_is_estimate=ram_budget_is_estimate(args),
@@ -1723,6 +1788,9 @@ def _run(args):
                 # The epoch pairs with the worker's own events to time its start.
                 print(json.dumps({'event': 'decode_resume' if resume_decode else 'video_start', 'resource_attempt': attempt,
                                   'engine': selected['engine'], 'decoder': selected['decoder'],
+                                  # Only while the slot is there: a retry gives it back with the blocks.
+                                  'estimate_resident_blocks': (selected.get('policy') or {}).get('estimate_resident_blocks')
+                                  if selected['engine'].get('prefetch') else None,
                                   'epoch': time.time()}), flush=True)
                 from .policy_fallback import taken_bytes
                 from .paging_guard import PagingGuard, PagingStop
@@ -1746,7 +1814,7 @@ def _run(args):
                     if isinstance(error, PagingStop) and took is not None:
                         error.details['memory_take'] = took
                     elif isinstance(error, PagingStop):
-                        error.name_alternatives(paging_alternatives(canvas, selected))
+                        error.name_alternatives(paging_alternatives(planned_canvas(args, canvas), selected))
                     try:
                         error.metrics = json.loads(destination.with_suffix('.engine.json').read_text(encoding='utf-8'))
                     except (OSError, ValueError):
@@ -1931,6 +1999,8 @@ def _run(args):
             from .policy import _TAKE_EVIDENCE
             _TAKE_EVIDENCE.reset(take_token)
         report['request_seconds'] = time.perf_counter() - started
+        if (napped := slept.in_clock(asleep)) is not None:
+            report['slept_seconds'] = napped     # part of the seconds above and of a stage's
         receipts = cache_receipts(report)
         if receipts:
             report.setdefault('input_cache', {})['receipts'] = receipts

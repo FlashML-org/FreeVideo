@@ -29,7 +29,7 @@ ColumnLayout {
         // Standing alone, an English sentence starts with a capital letter; a first word with its own capitals (macOS) stays.
         return name.length <= (wide ? 16 : 40) ? [name, sentence.replace(/^[a-z](?=[a-z]*(?![A-Za-z]))/, function(letter) { return letter.toUpperCase() })] : null
     }
-    FontMetrics { id: tagFont; font.pixelSize: theme.micro }
+    FontMetrics { id: tagFont; font.family: backend.fontFamily; font.pixelSize: theme.micro }
     // One label column per list, so every sentence starts at the same place.
     function tagColumn(changes) {
         var widest = 0
@@ -38,7 +38,8 @@ ColumnLayout {
             if (parts)
                 widest = Math.max(widest, tagFont.advanceWidth(parts[0]))
         }
-        return widest ? Math.min(Math.ceil(widest) + 12, Math.round(room * 0.4)) : 0
+        // 6 on each side, and the pixel a Text takes past its letters' advance (without it the widest label is cut short).
+        return widest ? Math.min(Math.ceil(widest) + 13, Math.round(room * 0.4)) : 0
     }
     // One change: its label (parts[0]) and sentence (parts[1]), or the whole text after a bullet.
     component Change: GridLayout {

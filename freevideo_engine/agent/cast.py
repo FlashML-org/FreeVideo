@@ -62,6 +62,10 @@ SHEET_MAX = len(SHEET_CELLS)
 SHEET_FILL = .03  # how far a picture's shape may differ from its cell's and still fill it (a 4:5 close-up in the face cell)
 SHEET_SIZE = (sum(width for width, _ in SHEET_CELLS) + (SHEET_MAX + 1) * SHEET_GAP, SHEET_CELLS[0][1] + 2 * SHEET_GAP)  # 3478 x 1398
 _SHEETS_SEEN = set()
+# The picture shown small for a character whose only whole picture is a sheet: all of it on a clear ground (the box shows its
+# own), within the middle square of a 3:4 picture, so that neither a square nor a 3:4 box cuts it.
+SMALL_SIZE = (768, 1024)
+_NO_SMALL = set()   # those that could not be made: said once, not tried again by each list of cards
 
 
 # A close-up of the head keeps who the person is (name, age, sex, origin, build, face, hair) and leaves out what they wear
@@ -199,10 +203,23 @@ def view(card):
         value['told'] = {key: reference_words.told(card.get('description'), kind=card['kind'], heard=key == 'heard') for key in ('shown', 'heard')}
     if card.get('_sheet'):
         value['sheet'] = media_view(card['_sheet'])  # the sheet made from the pictures, when the card has none of its own
+    if card.get('_small'):
+        value['small'] = media_view(card['_small'])  # the whole sheet on a clear ground, where a close-up would be shown
     return value
 
 
+def small_view(card):
+    """What stands for the close-up of a character that has a sheet and neither close-up nor front (Library.small), or
+    None. `card` is a stored card or a public one."""
+    if isinstance(card.get('small'), dict):
+        return card['small']
+    return media_view(card['_small']) if card.get('_small') else None
+
+
 def thumbnail(card):
+    small = small_view(card)
+    if small is not None:
+        return small
     images = card['images']
     # The close-up when the card has one, else the front picture; shown small, a full-length picture is only a coat.
     chosen = next((row for label in ('face', 'front') for row in images if row['label'] == label), images[0] if images else None)
@@ -210,9 +227,9 @@ def thumbnail(card):
 
 
 def face_view(card):
-    """The card's close-up (the picture labelled face) as a media view, or None when it has none."""
+    """The card's close-up (the picture labelled face) as a media view, else what stands for it (small_view), or None."""
     chosen = next((row for row in card.get('images') or [] if row.get('label') == 'face'), None)
-    return media_view(chosen['media']) if chosen else None
+    return media_view(chosen['media']) if chosen else small_view(card)
 
 
 def full_view(card):
@@ -226,8 +243,10 @@ def full_view(card):
 
 
 def row_view(card):
-    """One list row: identity, short text and one thumbnail reference (never the picture itself)."""
-    return dict(id=card['id'], kind=card['kind'], name=card['name'], description=card['description'],
+    """One list row: identity, short text and one thumbnail reference (never the picture itself), named again as `small`
+    when it is the whole sheet on a clear ground, which is shown from its middle."""
+    small = small_view(card)
+    return dict(dict(small=small) if small is not None else {}, id=card['id'], kind=card['kind'], name=card['name'], description=card['description'],
                 origin=card['origin'], revision=card['revision'], updated_at=card['updated_at'],
                 images=len(card['images']), voice=card['voice'] is not None,
                 generating=card.get('generating') is not None, thumbnail=thumbnail(card),
@@ -637,14 +656,14 @@ class Cast:
             sheet = self.sheet(card)
             if sheet is not None:
                 card['_sheet'] = sheet
-        return view(card)
+        return view(self._shown(card))
 
     def pictures(self, identities):
         """{card id: {'full': full_view, 'face': face_view}} for those of `identities` the library holds, read under its
         lock: what a list of cards shows beside its rows, without reading each card whole (get() also builds a
         character's sheet of views)."""
         with self.changed:
-            cards = [self.records[i]['card'] for i in identities if isinstance(i, str) and i in self.records]
+            cards = [self._shown(self.records[i]['card']) for i in identities if isinstance(i, str) and i in self.records]
             return {card['id']: dict(full=full_view(card), face=face_view(card)) for card in cards}
 
     def list(self, *, q=None, kind=None, origin=None, production=None, limit=50):
@@ -659,7 +678,7 @@ class Cast:
             if production is None:
                 quarantined = {path for path in self.directory.glob('*.json.bad-*') if path.is_file()}
                 unreadable = len(quarantined | {path for path in self._unreadable if path.exists()})
-            return dict(cards=[row_view(c) for c in rows[:limit]], total=len(rows), unreadable=unreadable)
+            return dict(cards=[row_view(self._shown(c)) for c in rows[:limit]], total=len(rows), unreadable=unreadable)
 
     def update(self, identity, value, *, by='builtin', ref=None, revision=None, local=False, client=None):
         shape = schema.cast_schema('update', local=local)
@@ -880,6 +899,40 @@ class Cast:
             logging.getLogger(__name__).warning('no sheet for card %s', card.get('id'), exc_info=True)
             return None
 
+    def _shown(self, card):
+        small = self.small(card)
+        return dict(card, _small=small) if small is not None else card
+
+    def small(self, card):
+        """The picture that stands for this character's close-up, as a media item, or None when the card has a close-up or
+        a front of its own, or no sheet. Cut to a small box a sheet shows half of two people; this one is the whole
+        sheet on a clear ground. Named by the sheet's file, which is never written again under its name."""
+        images = card.get('images') or []
+        labels = [row['label'] for row in images]
+        if card.get('kind') != 'character' or 'sheet' not in labels or 'face' in labels or 'front' in labels:
+            return None
+        source = images[labels.index('sheet')]['media'].get('file')
+        if not isinstance(source, str):
+            return None
+        port = self.jobs.port
+        try:
+            relative = 'freevideo/agent/%s/small-%s.png' % (card['id'], hashlib.sha256(source.encode('utf-8')).hexdigest()[:16])
+            if relative in _NO_SMALL:
+                return None
+            target = port.input_path(relative, create=True)
+            if not target.is_file():
+                temporary = target.with_name(target.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
+                try:
+                    compose_small(port.input_path(source), temporary)
+                    os.replace(temporary, target)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            return dict(file=relative)
+        except Exception:  # Without it the sheet itself is shown, cut to the box.
+            _NO_SMALL.add(relative)
+            logging.getLogger(__name__).warning('no small picture for card %s', card.get('id'), exc_info=True)
+            return None
+
     def used(self, identities, film):
         """Record that a film uses these cards; a film never leaves used_by once it is there."""
         with self.changed:
@@ -1026,6 +1079,8 @@ class Cast:
                 if not card.get('generating') or not card.get('_generating'):
                     continue
                 rows = {job: self.jobs.jobs.get(job) for job in _generation_jobs(card['generating'])}
+                if not self.jobs.unopened.isdisjoint(rows):
+                    continue      # one of them is only not read yet, not gone: the card waits for the next start
                 if all(row is None or row['status'] in DONE for row in rows.values()):
                     ready.append((identity, deepcopy(card['generating']), deepcopy(card['_generating']),
                                   {job: deepcopy(row) for job, row in rows.items()}))
@@ -1250,6 +1305,29 @@ def _sheet_intact(path):
     return True
 
 
+def _on_ground(opened):
+    """A decoded picture, upright and with the sheet's ground where it is clear."""
+    from PIL import Image, ImageOps
+    picture = ImageOps.exif_transpose(opened)
+    if picture.mode in ('RGBA', 'LA', 'P'):
+        flat = Image.new('RGB', picture.size, SHEET_GROUND)
+        picture = picture.convert('RGBA')
+        flat.paste(picture, mask=picture.getchannel('A'))
+        picture = flat
+    return picture.convert('RGB')
+
+
+def compose_small(source, out):
+    """Write one PNG of SMALL_SIZE with the whole of this picture within its middle square, on a clear ground."""
+    from PIL import Image
+    width, height = SMALL_SIZE
+    ground = Image.new('RGBA', SMALL_SIZE)
+    with open_picture(source) as opened:
+        picture = picture_size.contain(_on_ground(opened), (width, width), Image.LANCZOS)
+    ground.paste(picture, ((width - picture.width) // 2, (height - picture.height) // 2))
+    ground.save(out, format='PNG')
+
+
 def compose_sheet(pictures, out):
     """Write one PNG of these pictures (two to four, as file bytes or paths), in the given order: always one row of the
     four cells of SHEET_CELLS (the first one wider), a light grey ground (cells with no picture stay empty), no text.
@@ -1257,19 +1335,13 @@ def compose_sheet(pictures, out):
     share their top and bottom edges, the few pixels over trimmed evenly from its sides; any other picture is scaled
     whole to fit its cell and centred, nothing cropped."""
     import io
-    from PIL import Image, ImageOps
+    from PIL import Image
     gap = SHEET_GAP
     sheet = Image.new('RGB', SHEET_SIZE, SHEET_GROUND)
     left = gap
     for (width, height), source in zip(SHEET_CELLS, pictures):
         with open_picture(io.BytesIO(source) if isinstance(source, bytes) else source) as opened:
-            picture = ImageOps.exif_transpose(opened)
-            if picture.mode in ('RGBA', 'LA', 'P'):
-                flat = Image.new('RGB', picture.size, SHEET_GROUND)
-                picture = picture.convert('RGBA')
-                flat.paste(picture, mask=picture.getchannel('A'))
-                picture = flat
-            picture = picture.convert('RGB')
+            picture = _on_ground(opened)
             shape = (picture.width / picture.height) / (width / height)
             picture = (picture_size.fit(picture, (width, height), Image.LANCZOS) if abs(shape - 1) <= SHEET_FILL
                        else picture_size.contain(picture, (width, height), Image.LANCZOS))

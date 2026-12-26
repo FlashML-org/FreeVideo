@@ -747,6 +747,49 @@ class ChainRunner:
                     found.update(name for name in row['segments'] if name != row['output'])
             return found
 
+    @staticmethod
+    def _being_made(record):
+        return record['state'] in store.ACTIVE or record['output_state'] == 'joining'
+
+    def parts_kept(self, leaving, exists):
+        """The part videos that stay when the joined videos `leaving` go: those of a joined video that is still there, is
+        being made, or stopped before it had a video and can be tried again (one the person cancelled is not waited for).
+        A chain redone from one part has the parts before it from the chain it was redone from."""
+        leaving = set(leaving)
+        def stays(output):
+            return output is not None and output not in leaving and exists(output)
+        def unfinished(record):
+            return record['join'] and record['output'] is None and record['state'] != 'cancelled'
+        with self.lock:
+            kept = {row['output'] for record in self.records.values()
+                    if self._being_made(record) or unfinished(record) or stays(record['output'])
+                    for row in record['blocks'] if row['output'] is not None}
+            return kept.union(*(row['segments'] for row in self.forgotten.values() if stays(row['output'])))
+
+    def needs(self, output):
+        """Whether a chain that runs, waits or is being joined still needs this video: as a part of its own, as what a part
+        not made yet goes on from, or as the earlier video the join takes the place of."""
+        key = _work_key(output)
+        def same(value):
+            return isinstance(value, str) and _work_key(value) == key
+        with self.lock:
+            for record in list(self.records.values()):
+                if not self._being_made(record):
+                    continue
+                if (record['join'] and any(same(row['output']) for row in record['blocks'])
+                        or record['output_state'] == 'joining' and same(record['output'])):
+                    return True
+                for block in record['blocks']:
+                    if block['state'] == 'done':
+                        continue
+                    try:
+                        sources = self._sources(record, block)
+                    except ValueError:      # it goes on from a chain that is gone
+                        continue
+                    if any(source is not None and same(source['output']) for source in sources.values()):
+                        return True
+        return False
+
     def first_part_of(self, output):
         """The video the given joined video begins with, or None for any other video."""
         with self.lock:
@@ -1201,14 +1244,18 @@ class ChainRunner:
                     block_inputs[key] = (source['output'] or '') if source is not None else ''
                 for name in getattr(self.host, 'continuation_inputs', ()):
                     prompt[node]['inputs'].pop(name, None)
+                prompt[node]['inputs'].update(self.inputs(block_inputs))
                 # A part that continues footage takes no keyframes of its own: it starts from the footage.
                 # The host's media inputs name what only a part that starts fresh keeps.
                 if any(source is not None for source in sources.values()):
                     for name in getattr(self.host, 'media_inputs', ()):
                         prompt[node]['inputs'].pop(name, None)
                     if hasattr(self.host, 'continued'):
-                        self.host.continued(prompt, node, **({'voice': True} if voice == 'speaks' else {}))
-                prompt[node]['inputs'].update(self.inputs(block_inputs))
+                        # The description a split part's words come from, as it was written.
+                        whole = (record['snapshot']['prompt'][node]['inputs'].get('text')
+                                 if split is not None and split['state'] in ('done', 'failed') else None)
+                        self.host.continued(prompt, node, **({'voice': True} if voice == 'speaks' else {}),
+                                            **({'whole': whole} if isinstance(whole, str) else {}))
                 if voice == 'waits' and hasattr(self.host, 'voice_waits'):
                     self.host.voice_waits(prompt, node)
                 if record.get('original_audio') is not None:
@@ -1267,7 +1314,14 @@ class ChainRunner:
             return record['state'] == 'cancelling' or self.closed.is_set()
         split = getattr(self.host, 'split_texts', None)
         parts, reason = None, 'unavailable'
-        if split is not None:
+        if isinstance(value['text'], str):
+            # Times written in the description say which part each moment belongs to: nothing is left to the prompt model.
+            from .prompt_vlm.rules import timed_split
+            try:
+                parts = timed_split(value)
+            except Exception:
+                logging.exception('[FreeVideo] Splitting the description by its times failed')
+        if parts is None and split is not None:
             try:
                 parts, reason = split(value, cancelled)
             except Exception:

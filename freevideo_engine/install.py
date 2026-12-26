@@ -17,6 +17,10 @@ from . import network, subprocess_output
 # The model code needs everything but the repository's example prompt files (about 70 of its 72 MB); FreeVideo reads none
 # of them. Kept here, not in dependencies.json, whose vdn entry also names the offline runtime package.
 VDN_SPARSE = ('/*', '!/prompts/')
+# Diffusers is installed from src/, with setup.py and the other files at its top; the folders named here are more than half
+# of the download. Both patches change files under src/ only. The last two are links into docs/, and would lead nowhere.
+DIFFUSERS_SPARSE = ('/*', '!/docs/', '!/examples/', '!/tests/', '!/scripts/', '!/benchmarks/', '!/docker/', '!/.github/',
+                    '!/CONTRIBUTING.md', '!/PHILOSOPHY.md')
 
 
 def install(root=None, *, packages=False):
@@ -33,7 +37,7 @@ def install(root=None, *, packages=False):
         head, dirty = network.repository_state(root, 'git', None)
         if head != spec['commit'] or dirty:
             raise RuntimeError('Existing VDN checkout does not match the clean pinned dependency; use another --vdn-root.')
-        diffusers = prepare_diffusers(root, dependencies)
+        diffusers = prepare_diffusers(root, dependencies, sparse=DIFFUSERS_SPARSE)
     if packages:
         # Install Torch explicitly first; preserve that CUDA build here.
         if not os.environ.get('FREEVIDEO_UV') and importlib.util.find_spec('pip') is None:
@@ -98,8 +102,12 @@ FOLDER_DENIED = 'FreeVideo could not move a folder in the installation'
 FOLDER_DENIED_PATH = 'INSTALL_FOLDER_PATH'
 
 
-def prepare_diffusers(root, dependencies):
-    """Build the official two-patch tree atomically; never reset a user checkout."""
+def prepare_diffusers(root, dependencies, *, sparse=None):
+    """Build the official two-patch tree atomically; never reset a user checkout.
+
+    With `sparse` only the files these patterns keep are downloaded. The scripts that make the offline packages read every
+    file of the commit from this checkout, so they leave it out.
+    """
     spec = dependencies['diffusers']
     target = root / dependencies['vdn']['diffusers_subdirectory']
     built = False
@@ -131,7 +139,7 @@ def prepare_diffusers(root, dependencies):
         scratch = network.git_scratch_folder() if network.git_folder_too_deep(root / 'engine-diffusers-0') else None
         checkout = scratch / 'repo' if scratch else root / ('engine-diffusers-' + str(time.time_ns()))
         try:
-            network.clone(checkout, spec['url'], spec['base'])
+            network.clone(checkout, spec['url'], spec['base'], sparse=list(sparse) if sparse else None, partial=bool(sparse))
             patches = sorted(io_path(root / 'diffusers_patches').glob('*.patch'))
             if len(patches) != 2:
                 raise RuntimeError('Expected the two pinned VDN Diffusers patches')

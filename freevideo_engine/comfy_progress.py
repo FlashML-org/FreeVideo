@@ -3,12 +3,12 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import logging
-import os
 import re
 import threading
 import time
 import uuid
 
+from . import shared_file
 from .progress_timeline import Timeline
 
 
@@ -287,9 +287,9 @@ class ReportDownloads:
         try:
             with self.index_lock:
                 try:
-                    rows = json.loads(index.read_text('utf-8'))
-                except (OSError, ValueError):
-                    rows = {}
+                    rows = json.loads(shared_file.read_text(index))
+                except (FileNotFoundError, ValueError):
+                    rows = {}       # one that is there and cannot be read is not written over
                 rows = {key: value for key, value in (rows if isinstance(rows, dict) else {}).items()
                         if isinstance(value, str)}
                 self.roots.add(index.parent.parent)
@@ -305,14 +305,14 @@ class ReportDownloads:
     def _write_index(index, rows):
         temporary = index.with_name('report-ids.%s.tmp' % uuid.uuid4().hex)
         temporary.write_text(json.dumps(rows), 'utf-8')
-        os.replace(temporary, index)
+        shared_file.replace(temporary, index)
 
     def forget(self, root, runs=None, held=()):
         """A work deleted for good leaves no report number behind: drop the numbers of the given run folders (by
         name) from this process and from <root>/.agent/report-ids.json. With runs=None (at start-up), drop the rows
         whose run folder no longer exists, which deletions of an earlier version left, except those of the run names in
-        ``held`` (Recently deleted, which may bring them back). An index that cannot be read
-        is removed: it is only a convenience, and what it holds can no longer be checked."""
+        ``held`` (Recently deleted, which may bring them back). A damaged index
+        is removed: it is only a convenience, and what it holds can no longer be checked. One that another program holds stays."""
         root = Path(root)
         names = None if runs is None else {run for run in runs if isinstance(run, str) and run}
         if names is not None and not names:
@@ -324,11 +324,14 @@ class ReportDownloads:
         index = root / '.agent' / 'report-ids.json'
         with self.index_lock:
             try:
-                rows = json.loads(index.read_text('utf-8'))
+                rows = json.loads(shared_file.read_text(index))
             except FileNotFoundError:
                 return
-            except (OSError, ValueError):
+            except ValueError:
                 rows = None
+            except OSError:
+                logging.getLogger(__name__).warning('[FreeVideo] Could not read the report index after a deletion.')
+                return
             try:
                 if not isinstance(rows, dict):
                     index.unlink()
@@ -540,7 +543,8 @@ def register():
     @server.routes.get('/freevideo/feedback-info')
     async def feedback_info(request):
         from . import feedback
-        info = await asyncio.to_thread(feedback.collect, request.query.get('report_id'))
+        info = await asyncio.to_thread(feedback.collect, request.query.get('report_id'),
+                                       request.query.get('failure') == '1')
         return web.json_response(info, headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/stems-support')

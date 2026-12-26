@@ -1,4 +1,5 @@
 """User paths; importing the CLI or planner never initializes CUDA."""
+import importlib
 import os
 from pathlib import Path
 import sys
@@ -40,21 +41,46 @@ def installed_model_root():
 INSTALL_UNREADABLE = 'INSTALL_FOLDER_UNREADABLE:'
 
 
+def _unreadable(error, folder, call):
+    code = getattr(error, 'winerror', None)
+    return RuntimeError('%s %s a folder in the installation (%s failed, %s): %s' % (
+        INSTALL_UNREADABLE, 'Windows does not let FreeVideo read' if code == 5 else 'FreeVideo could not read', call,
+        'WinError %d' % code if code else 'errno %s' % error.errno, folder))
+
+
 def _installed(path):
     """Whether this file of the installation is there; a refusal to look is said as one, not as a crash."""
     try:
         return path.is_file()
     except OSError as error:
-        code = getattr(error, 'winerror', None)
-        raise RuntimeError('%s %s a folder in the installation (stat failed, %s): %s' % (
-            INSTALL_UNREADABLE, 'Windows does not let FreeVideo read' if code == 5 else 'FreeVideo could not read',
-            'WinError %d' % code if code else 'errno %s' % error.errno, path.parent)) from error
+        raise _unreadable(error, path.parent, 'stat') from error
+
+
+def _model_code_folders(root):
+    """The folders Python lists to find the model code add_vdn puts in reach, outermost first."""
+    return root, root / 'src', root / 'src/models', root / 'diffusers/src', root / 'diffusers/src/diffusers'
+
+
+def model_code_listed(root=None):
+    """Raise the refusal (INSTALL_UNREADABLE) when a folder the model code is imported from may be entered but not listed.
+    Python finds a module by listing its folder and takes a refusal for an empty one: the files are seen one by one, and
+    the import still ends in "No module named 'src'". A folder that is missing is not said here."""
+    from .install_permissions import denied
+    root = (root or vdn_root()).resolve()
+    for folder in _model_code_folders(root):
+        try:
+            with os.scandir(folder):
+                pass
+        except OSError as error:
+            if denied(error):
+                raise _unreadable(error, folder, 'list') from error
 
 
 def model_code_readable(root=None):
-    """Whether this process can look at both files add_vdn needs (a refusal counts as no)."""
+    """Whether this process can look at both files add_vdn needs and list the folders they are in (a refusal counts as no)."""
     root = (root or vdn_root()).resolve()
     try:
+        model_code_listed(root)
         return _installed(root / 'src/models/hybrid_attention.py') and _installed(root / 'diffusers/src/diffusers/__init__.py')
     except RuntimeError:
         return False
@@ -68,15 +94,17 @@ def repair_model_code_permissions():
     or 'failed'. Only the model-code folder inside the installation is ever changed (install_permissions)."""
     from . import install_permissions
     root = vdn_root().resolve()
-    # The folders setup moves into place there (network.clone's checkout and install.prepare_diffusers's), outermost
-    # first: only one this process may not list is named, one prompt for each (in practice one: the inner one cannot
-    # be looked at until the outer one is readable). Never the same one twice.
-    layers, named = (root, root / 'diffusers'), []
+    # Outermost first: only one this process may not list is named, one prompt for each (in practice one, a folder setup
+    # moved into place: network.clone's checkout or install.prepare_diffusers's; what is in it takes its permissions).
+    # Never the same one twice.
+    layers, named = sorted({root / 'diffusers', *_model_code_folders(root)}, key=lambda path: len(path.parts)), []
     while (folder := install_permissions.refused_folder(layers)) is not None and folder not in named:
         named.append(folder)
         outcome = install_permissions.repair(folder, install_root())
         if outcome != 'done':
             return outcome
+    # A folder listed while it was refused is empty to Python until its caches are dropped: the repair does not change its time.
+    importlib.invalidate_caches()
     return 'done' if model_code_readable(root) else 'failed'
 
 
@@ -84,16 +112,17 @@ def add_vdn(root=None):
     root = (root or vdn_root()).resolve()
     if not _installed(root / 'src/models/hybrid_attention.py'):
         raise RuntimeError('VDN dependency is missing. Run freevideo setup or set FREEVIDEO_VDN_ROOT.')
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
     # Editable-install .pth files retain the original absolute checkout path.
     # Resolve the pinned sibling source explicitly when a workspace is mounted
     # or moved under a different prefix (for example a capacity container).
     diffusers = root / 'diffusers' / 'src'
     if not _installed(diffusers / 'diffusers/__init__.py'):
         raise RuntimeError('Patched Diffusers dependency is missing. Run freevideo setup --install-packages.')
-    if str(diffusers) not in sys.path:
-        sys.path.insert(0, str(diffusers))
+    model_code_listed(root)     # before the first path is added: see repair_model_code_permissions on Python's caches
+    for path in (root, diffusers):
+        if str(path) not in sys.path:
+            importlib.invalidate_caches()
+            sys.path.insert(0, str(path))
     from .app_control import tolerate_blocked_scipy
     tolerate_blocked_scipy()
     from .fa4_guard import activate

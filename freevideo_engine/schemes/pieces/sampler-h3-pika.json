@@ -1,0 +1,80 @@
+{
+  "id": "sampler/h3-pika",
+  "version": 1,
+  "slots": [
+    "sampler"
+  ],
+  "layer": "steps",
+  "bind": "weights",
+  "picture": "changes",
+  "saves": [
+    "steps"
+  ],
+  "show": {
+    "name": "Pika",
+    "line": {
+      "words": "scheme.sampler.h3-pika"
+    }
+  },
+  "fits": {
+    "model": [
+      "h3"
+    ]
+  },
+  "params": {
+    "steps": {
+      "type": "int",
+      "min": 8,
+      "max": 8,
+      "step": 1,
+      "default": 8,
+      "ready": true
+    },
+    "two_pass": {
+      "type": "bool",
+      "default": true,
+      "ready": true
+    },
+    "refine_steps": {
+      "type": "int",
+      "min": 3,
+      "max": 3,
+      "step": 1,
+      "default": 3,
+      "ready": true
+    },
+    "upscale": {
+      "type": "choice",
+      "choices": [
+        1.2,
+        1.5,
+        2
+      ],
+      "default": 2,
+      "ready": true
+    }
+  },
+  "rules": [
+    {
+      "rule": "two_pass_needs_steps",
+      "steps": 8,
+      "source": {
+        "file": "two_pass.py",
+        "says": "TWO_PASS_BASE_STEPS = 8"
+      }
+    },
+    {
+      "rule": "second_fewer_than_first",
+      "unless": 3,
+      "source": {
+        "file": "two_pass.py",
+        "says": "Second-pass steps must be fewer than first-pass steps"
+      }
+    }
+  ],
+  "code": 24,
+  "package": {
+    "model": "h3",
+    "name": "pika-8step"
+  }
+}

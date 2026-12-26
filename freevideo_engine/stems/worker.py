@@ -26,11 +26,14 @@ def main(argv=None):
                 code = 'out_of_memory'
         except ImportError:
             pass
+        if isinstance(exc, MemoryError):
+            code = 'out_of_memory'
         if isinstance(exc, FileNotFoundError):
             code = 'model_missing'
         elif type(exc).__name__ == 'SeparationError' and exc.args:
             code = str(exc.args[0])
-        result = dict(ok=False, error=code, detail=str(exc)[:2000])
+        from ..failure_details import error_name
+        result = dict(ok=False, error=code, exception=error_name(exc), detail=str(exc)[:2000])
         status = 1
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return status

@@ -11,6 +11,7 @@ latents are kept.
 The record describes the ending as a first block of 39 frames. Only the sound
 clock reads that length: the kept sound ends exactly where the picture ends.
 """
+import json
 import math
 from pathlib import Path
 
@@ -207,22 +208,33 @@ def _sound(video_path, seconds):
 def encode(tail, base, *, device='cuda', before_upload=None, posterior='mode'):
     """Encode the files of `read` into the three tensors of a continuation record."""
     import gc
+    from contextlib import ExitStack
     import numpy as np
     import torch
-    from .media_encoding import encode_visual
+    from .media_encoding import _retry_in_host_memory, encode_visual
     from .vae_weights import load_audio_vae, load_video_encoder
-    empty = torch.mps.empty_cache if torch.device(device).type == 'mps' else (
+    on_mps = torch.device(device).type == 'mps'
+    empty = torch.mps.empty_cache if on_mps else (
         torch.cuda.empty_cache if torch.device(device).type == 'cuda' else lambda: None)
-    result = {}
+    result, memory = {}, None
+    # On a Mac each stage of the encoder brings its own weights and ends before the next one begins, as for a reference
+    # video (media_encoding.encode_latents). The operations are the same; a memory failure is tried once more with less held.
     vae, _ = load_video_encoder(base, before_upload=None if before_upload is None else
-                                lambda model: before_upload(model, False), device=device)
-    for name in ('hi', 'lo'):
-        pixels = np.load(tail[name], mmap_mode='r', allow_pickle=False)
-        latent = encode_visual(vae, pixels, device=device, posterior=posterior)
-        if latent.shape[2] != LATENT_FRAMES:
-            raise ValueError('Unexpected continuation latent frames')
-        result['video_' + name] = latent.numpy()
-        del pixels, latent
+                                lambda model: before_upload(model, False), device='cpu' if on_mps else device)
+    with ExitStack() as bounded:
+        if on_mps:
+            from .backends.mps_vae_encode import bounded_encoder
+            bounded.enter_context(torch.no_grad())      # the Mac worker leaves it on; no weight here has a gradient
+            memory = bounded.enter_context(bounded_encoder(vae, device=device))
+        for name in ('hi', 'lo'):
+            pixels = np.load(tail[name], mmap_mode='r', allow_pickle=False)
+            latent = _retry_in_host_memory(memory, lambda: encode_visual(vae, pixels, device=device, posterior=posterior))
+            if latent.shape[2] != LATENT_FRAMES:
+                raise ValueError('Unexpected continuation latent frames')
+            result['video_' + name] = latent.numpy()
+            del pixels, latent
+    if memory is not None:
+        print(json.dumps(dict(event='media_encode_memory', video_encoder=memory)), flush=True)
     del vae
     gc.collect()
     empty()
@@ -275,7 +287,6 @@ def _cache_file(tail, manifest, device):
     sampled sizes, the weights, the two encoders' files and the device that ran them.
     """
     import hashlib
-    import json
     from .continuation import identity
     from .continuation_store import root
     try:

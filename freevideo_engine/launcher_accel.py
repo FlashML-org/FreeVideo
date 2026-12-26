@@ -16,16 +16,16 @@ FRESH = 60.         # an answer younger than this is not asked for again
 LOOK = 3.           # and at whether a video is being made, which asks ComfyUI
 
 
-def facts(folder, say, stop):
-    """Ask the installation's own Python (accel_facts); `say(answer)` for every line it gives."""
+def facts(folder, say, stop, *wanted):
+    """Ask the installation's own Python (accel_facts); `say(answer)` for every line it gives. `wanted`: only these of them."""
     from . import processes
     from .model_downloader import installed_python
     python, source, environ = installed_python(folder)
     environ = dict(environ, FREEVIDEO_HOME=str(folder), PYTHONIOENCODING='utf-8')
-    process = processes.popen(processes.module_command('freevideo_engine.accel_facts', python=python, source=source),
+    process = processes.popen(processes.module_command('freevideo_engine.accel_facts', *wanted, python=python, source=source),
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environ, cwd=str(folder),
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    stop.append(process.kill)
+    stop.append(lambda: processes.end(process))
     seen = told = False
     with process.stdout as lines:
         for line in lines:
@@ -38,7 +38,7 @@ def facts(folder, say, stop):
     process.wait()
     if not seen:
         say(dict(machine=None, error='NoAnswer'))
-    if not told:
+    if not told and (not wanted or 'estimate' in wanted):
         say(dict(estimate=None, error='NoAnswer'))
 
 
@@ -108,22 +108,17 @@ class Reader:
 def installed_page(folder):
     """The page of an installation: its queue of downloads and what it keeps."""
     from . import __version__, disk_space, fast_pack, model_downloader
-    from .accel_link import USABLE, Links
+    from .accel_link import Links, base as takes_loras, loras
     from .accel_page import Page
     from .comfy_bridge import engine_model_root
     from .model_providers import default_providers
     from .model_store import Store
+    from .schemes import read
 
-    def loras():
-        from .comfy_library import lora_folder
-        from .swap_lora import installation_folders
-        folders = installation_folders(folder)
-        if folders is None:
-            raise FileNotFoundError('loras')
-        return lora_folder(folders)
     base = engine_model_root(environ=dict(FREEVIDEO_HOME=str(folder)))
     store = Store(folder, default_providers(base, folder))
-    return Page(folder, queue=store, version=__version__, links=Links(folder, store, loras) if USABLE else None,
+    data = read.load()
+    return Page(folder, queue=store, version=__version__, data=data, links=Links(folder, store, lambda: loras(folder)) if takes_loras(data) else None,
                 wake=lambda: model_downloader.ensure_running(folder, base),
                 # The least any download leaves free; one that leaves more says so itself.
                 room=lambda: disk_space.free_bytes(base) - fast_pack.RESERVE)
@@ -132,9 +127,10 @@ def installed_page(folder):
 class Worker:
     """One thread that owns a Page. `changed(view)`, `answered(kind, about, value)` are called on it."""
 
-    def __init__(self, page, ask_facts, changed, answered, making=None):
+    def __init__(self, page, ask_facts, changed, answered, making=None, queued=None):
         self.make_page, self.ask_facts, self.changed, self.answered = page, ask_facts, changed, answered
         self.making = making            # whether a video is being made now
+        self.queued = queued            # whether others wait behind it
         self.page, self.jobs, self.stops, self.last, self.ended = None, queue.Queue(), [], None, False
         self.thread = threading.Thread(target=self._run, name='freevideo-acceleration', daemon=True)
         self.thread.start()
@@ -174,7 +170,7 @@ class Worker:
             self._one(job)
 
     def _later(self, work, name):
-        threading.Thread(target=lambda: self.do(name, work()), name='freevideo-acceleration-link', daemon=True).start()
+        threading.Thread(target=lambda: self.ask(name, '', name, work()), name='freevideo-acceleration-link', daemon=True).start()
 
     def _one(self, job):
         name, arguments, *asked = job
@@ -189,24 +185,26 @@ class Worker:
             self._ask()
         if name == 'poll' and self.making is not None and time.monotonic() - self.looked >= LOOK:
             self.looked = time.monotonic()
-            busy = self._making()
-            value, self.busy = value or busy != self.busy, busy
+            busy = self._asked(self.making)
+            behind = busy and self._asked(self.queued)
+            value, self.busy, self.behind = value or (busy, behind) != (self.busy, self.behind), busy, behind
         if (name != 'poll' or value) and (self.jobs.empty() or asked):      # while a slider moves, only the last change is drawn
             self._show()
         if asked:
             self.answered(asked[0], asked[1], value)
 
-    busy, looked = False, -LOOK
+    busy, behind, looked = False, False, -LOOK
 
-    def _making(self):
+    @staticmethod
+    def _asked(question):
         try:
-            return bool(self.making())
+            return bool(question and question())
         except Exception:               # noqa: BLE001 - not known is not busy
             return False
 
     def _show(self):
         try:
-            view = dict(self.page.view(), making=self.busy)
+            view = dict(self.page.view(), making=self.busy, queued=self.behind)
         except Exception as error:      # noqa: BLE001
             logging.exception('[FreeVideo] The acceleration page could not be drawn')
             view = dict(ready=False, failure=type(error).__name__)
@@ -227,7 +225,13 @@ class Worker:
             self.do('fact', dict(machine=None, error=type(error).__name__))
 
 
-def create(parent, folder, page=None, ask_facts=None, making=None):
+def ask_file(title, kind):
+    """The path of a file the person chooses, '' for none."""
+    from PySide6.QtWidgets import QFileDialog
+    return QFileDialog.getOpenFileName(None, title, '', '%s (*.safetensors)' % kind)[0]
+
+
+def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, ask_file=ask_file):
     """The object for `setContextProperty('accel', …)`. `folder()`: the engine folder of the selected installation."""
     from PySide6.QtCore import Property, QObject, Signal, Slot
 
@@ -263,7 +267,7 @@ def create(parent, folder, page=None, ask_facts=None, making=None):
                 self.lookReady.emit(about[0], about[1], value or {})
             elif kind == 'code':
                 self.codeReady.emit(about, value or {})
-            elif kind == 'link' and value:
+            elif kind in ('link', 'file_placed') and value:
                 self.linkAdded.emit(value)
             elif kind == 'use' and not value:
                 self.refused.emit()
@@ -320,7 +324,7 @@ def create(parent, folder, page=None, ask_facts=None, making=None):
                     return
                 self.worker = Worker(page or (lambda: installed_page(where)),
                                      lambda say, stop: self._listen(where, say),
-                                     self.arrived.emit, self.answer.emit, making)
+                                     self.arrived.emit, self.answer.emit, making, queued)
 
         @Slot()
         def close(self):
@@ -429,6 +433,13 @@ def create(parent, folder, page=None, ask_facts=None, making=None):
         @Slot(str)
         def lookLink(self, address):
             self.do('look_link', address)
+
+        @Slot(str, str)
+        def pickFile(self, title, kind):
+            """A LoRA file of this computer, looked at as a link is."""
+            path = ask_file(title, kind)
+            if path:
+                self.do('look_file', path)
 
         @Slot(str)
         def chooseLink(self, file):

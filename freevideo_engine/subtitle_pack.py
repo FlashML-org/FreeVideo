@@ -10,6 +10,7 @@ A catalog without a `revision` is not published yet: `status()` says so and
 `available()` of the speech engine stays False, so subtitles remain manual.
 """
 import json
+import logging
 import os
 from pathlib import Path
 import platform
@@ -19,7 +20,7 @@ import threading
 import time
 import zipfile
 
-from . import disk_space
+from . import disk_space, known_reasons
 from .keep_awake import awake_for
 
 GROUPS = ('runtime', 'speech', 'language')
@@ -325,13 +326,18 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
             check()
             path = folder / row['file']
             remote = remote_spec(spec, row)
+            if path.exists():
+                network.retain_partial(path, 'set-aside')   # cut short, or the user's: the download refuses to write over it
 
             def moved(current, size, speed, **kwargs):
                 progress(dict(phase='download', done=done + current, total=total))
-            network.download(network.model_urls(plan, remote), path, row['sha256'], moved,
-                             network=plan, size=row['bytes'], keep_partial=True, stall_seconds=30,
-                             slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True,
-                             replace_wrong=True)
+            try:
+                network.download(network.model_urls(plan, remote), path, row['sha256'], moved,
+                                 network=plan, size=row['bytes'], keep_partial=True, stall_seconds=30,
+                                 slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True,
+                                 replace_wrong=True)
+            except network.DownloadError as error:
+                raise known_reasons.written(error, path, row['bytes'])
             ledger[str(path)] = provision.file_identity(path, row)
             save(folder / LEDGER, ledger)
             done += row['bytes']
@@ -343,11 +349,9 @@ def install(groups=GROUPS, root=None, progress=None, check=None):
     except InterruptedError:
         raise
     except Exception as error:
-        # A disk that fills up during the download says so, as the Fast and Replace person packs do; anything else is
-        # the download's failure.
-        from .failure_details import image_pack_error_code
-        full = str(error) == 'disk_space' or image_pack_error_code(error) == 'disk_space'
-        raise PackError('disk_space' if full else 'download_failed') from error
+        # What is known of it is said (a full disk, no network, a folder that cannot be written), as the picture model's
+        # download does; anything else is the download's failure.
+        raise PackError(known_reasons.download_reason(error)) from error
 
 
 class Installer:
@@ -397,6 +401,7 @@ class Installer:
         except InterruptedError:
             self._set(state='cancelled', reason=None)
         except PackError as error:
-            self._set(state='failed', reason=error.reason)
-        except Exception:
-            self._set(state='failed', reason='failed')
+            self._set(state='failed', reason=error.reason, exception=known_reasons.exception_name(error))
+        except Exception as error:  # noqa: BLE001 - every end of the download is its state's
+            logging.getLogger(__name__).warning('[FreeVideo] Subtitle download failed', exc_info=error)
+            self._set(state='failed', reason=known_reasons.download_reason(error), exception=known_reasons.exception_name(error))

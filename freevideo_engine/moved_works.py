@@ -6,6 +6,8 @@ are read under the present one.
 """
 from pathlib import Path
 
+from .installed_files import FOLDER
+
 
 def _split(path):
     """(the folder that holds FreeVideo, the place below it with '/'), or None for a path that has no such place."""
@@ -36,7 +38,28 @@ def here(value, saved, video):
     old, new = _split(saved), _split(video)
     if old is None or new is None or old[1] != new[1] or old[0] == new[0]:
         return value
-    before, root = old[0].replace('\\', '/') + '/', Path(new[0]).resolve()
+    return _moved(value, old[0], new[0])
+
+
+def along(value, was, now):
+    """`value` with each path under `was`, the installation a record was written in, read under the present one: a LoRA
+    in its model folder moved along with it. So did what stands beside it: the files folder with the LoRAs and pictures
+    people keep (FreeVideo-files, ComfyUI in older installations), or, where the installation is in a person's own
+    ComfyUI, that one's models and input. As in `here`, only a path to something that is there is changed."""
+    if not isinstance(was, str) or not was or Path(was) == Path(now):
+        return value
+    was, now = was.rstrip('\\/'), Path(now)
+    folders, beside = [(was, now)], was.replace('\\', '/').rpartition('/')[0]
+    if beside:
+        folders += [(beside + '/' + old, now.parent / new) for old, new in (
+            (FOLDER, FOLDER), ('ComfyUI', 'ComfyUI'), ('ComfyUI', FOLDER), ('models', 'models'), ('input', 'input'))]
+    for old, new in folders:
+        value = _moved(value, old, new)
+    return value
+
+
+def _moved(value, was, now):
+    before, root = was.replace('\\', '/') + '/', Path(now).resolve()
 
     def move(item):
         if isinstance(item, dict):

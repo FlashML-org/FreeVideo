@@ -471,8 +471,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '剪辑视图：选中的一段和提示词框已用红框标出。', en: 'The Edit view, with the selected part and the prompt box outlined in red.'},
         },
         steps: {
-            zh: ['点顶部的“剪辑视图”。', '在时间线上选中要处理的一段。', '在下方提示词框中填写这一段的内容，点“生成”，生成下一段。', '在右侧“画面”中可调整缩放、位置和旋转，或点“裁剪”；窗口窄于 1280 时，先点“调整”打开该面板。', '完成后点右上角的“导出”保存。'],
-            en: ['Choose "Edit" at the top.', 'Select a part on the timeline.', 'Write what happens in this part in the prompt box below and choose "Generate" to extend the video.', 'Under "Video" on the right, adjust scale, position and rotation, or choose "Crop". On a window narrower than 1280 pixels, choose "Adjust" first to open the panel.', 'When done, choose "Export" at the top right.'],
+            zh: ['点顶部的“剪辑视图”。', '要接着生成，选中视频后面自动加上的那一段；要重新生成，选中已有的一段。', '在下方提示词框中写明这一段的内容，点“生成”。', '在右侧“画面”中可调整缩放、位置和旋转，或点“裁剪”；窗口窄于 1280 时，先点“调整”打开该面板。', '完成后点右上角的“导出”保存。'],
+            en: ['Choose "Edit" at the top.', 'To extend the video, select the part added after it. To make a part again, select that part.', 'Write what happens in this part in the prompt box below, then choose "Generate".', 'Under "Video" on the right, adjust scale, position and rotation, or choose "Crop". On a window narrower than 1280 pixels, choose "Adjust" first to open the panel.', 'When done, choose "Export" at the top right.'],
         },
         example: {
             assets: [],
@@ -514,8 +514,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '剪辑视图：选中的接着生成的一段和“素材”按钮已用红框标出。', en: 'The Edit view, with the selected continuation and the Media button outlined in red.'},
         },
         steps: {
-            zh: ['选中要接着生成的一段。', '点“素材”，上传或生成图片。', '填写描述，然后点“生成”。'],
-            en: ['Select the part to extend.', 'Choose "Media" to upload or generate images.', 'Describe it, then choose "Generate".'],
+            zh: ['选中视频后面自动加上的那一段。', '点“素材”，上传或生成图片。', '填写描述，然后点“生成”。'],
+            en: ['Select the part added after the video.', 'Choose "Media" to upload or generate images.', 'Describe it, then choose "Generate".'],
         },
         example: {
             assets: [],
@@ -643,8 +643,8 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Right-click an empty spot on a sound track and choose "Narration".', 'The line goes on the Voice track (or on the Dialogue track after separating tracks), which is added if missing. The range runs from the click to the next clip, up to 5 s.', 'Under "Voice", choose a speaker, an imported clip or a recording. "Pick a sound clip…" lets you click one on the timeline, and ▶ plays a sample.', 'Write what to say and choose the generate button.'],
         },
         limits: {
-            zh: ['话比选区长时，后面有空位就按完整长度放入；会盖住后面的片段时不放入，选区和文字保留。', '放入后可以撤销，也可在“台词”中点“重新配音”改写。'],
-            en: ['If the line is longer than the selection, it is placed at full length when there is room after it. If it would cover the next clip, it is not placed, and the selection and text are kept.', 'A placed line can be undone, or changed with "Redub" under "Lines".'],
+            zh: ['话比选区长时，后面有空位就按完整长度放入；会盖住后面的片段时不放入，选区和文字保留。', '放入后可以撤销，也可在“台词”中点“重新配音”改写。', '旁白可以说中文、英语、日语、韩语、德语、法语、西班牙语、意大利语和俄语。'],
+            en: ['If the line is longer than the selection, it is placed at full length when there is room after it. If it would cover the next clip, it is not placed, and the selection and text are kept.', 'A placed line can be undone, or changed with "Redub" under "Lines".', 'Narration can be in Chinese, English, Japanese, Korean, German, French, Spanish, Italian or Russian.'],
         },
     },
     {
@@ -828,8 +828,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '一个视频正在生成时，顶栏的运行状态和展开的“运行状态”面板：顶栏的运行状态和面板底部的“停止”按钮已用红框标出。', en: 'The status in the top bar while a video is being generated, with the Run status panel open; the status and the Stop button at the bottom of the panel are outlined in red.'},
         },
         steps: {
-            zh: ['点顶部的“设置”，在“外观”里打开“在运行状态中显示本机数据”。', '没有任务时，顶栏的运行状态显示显存占用和显卡温度；有任务时改为显示任务进度。', '点顶栏的运行状态打开“运行状态”面板：上面是进行中的任务（有多个任务时，列表顶上会写预计全部完成的时间），“本机”下是显存、温度、显卡占用和磁盘可用，面板开着时每 2 秒更新一次。', '要停下正在生成的视频，点面板底部的“停止”（有任务进行或排队时才有），再在提问下点“停止”确认；正在生成的不会保留，排队的任务会暂停，点“继续队列”恢复。'],
-            en: ['Choose "Settings" at the top, and under "Appearance" turn on "Show this computer in the status".', 'With no task running, the status in the top bar shows the video memory in use and the graphics card temperature; while a task runs it shows the task\'s progress instead.', 'Choose the status in the top bar to open the Run status panel: running tasks at the top (with several tasks, a line above them says when all of them should be done), and under "This computer" the video memory, temperature, graphics card load and free disk, updated every 2 seconds while the panel is open.', 'To stop the video being generated, choose "Stop" at the bottom of the panel (there while a task runs or waits), then "Stop" again under the question. What is being made is not kept and waiting tasks pause; choose "Resume queue" to go on.'],
+            zh: ['点顶部的“设置”，在“外观”里打开“在顶栏显示本机数据”。', '没有任务时，顶栏的运行状态显示显存占用和显卡温度；有任务时改为显示任务进度。', '点顶栏的运行状态打开“运行状态”面板：上面是进行中的任务（有多个任务时，列表顶上会写预计全部完成的时间），“本机”下是显存、温度、显卡占用和磁盘可用，面板开着时每 2 秒更新一次。', '要停下正在生成的视频，点面板底部的“停止”（有任务进行或排队时才有），再在提问下点“停止”确认；正在生成的不会保留，排队的任务会暂停，点“继续队列”恢复。'],
+            en: ['Choose "Settings" at the top, and under "Appearance" turn on "Show this computer in the top bar".', 'With no task running, the status in the top bar shows the video memory in use and the graphics card temperature; while a task runs it shows the task\'s progress instead.', 'Choose the status in the top bar to open the Run status panel: running tasks at the top (with several tasks, a line above them says when all of them should be done), and under "This computer" the video memory, temperature, graphics card load and free disk, updated every 2 seconds while the panel is open.', 'To stop the video being generated, choose "Stop" at the bottom of the panel (there while a task runs or waits), then "Stop" again under the question. What is being made is not kept and waiting tasks pause; choose "Resume queue" to go on.'],
         },
         limits: {
             zh: ['显存达到 95% 或温度达到 85 °C 时，数值以红色显示。', '顶栏变窄时先只留显存数字，再只留图标；点图标仍能打开面板。', '不打开这项设置时，顶栏不显示本机数据，也不在后台读取；“运行状态”面板里的“本机”照常显示。'],
@@ -901,9 +901,9 @@ export const TUTORIAL_ALIASES = {
     'image-gen': {zh: ['文生图', '画图', '出图'], en: ['text to image', 'image generation']},
     'image-references': {zh: ['图生图', '参考图出图'], en: ['image to image', 'img2img']},
     'first-last-frame': {zh: ['首尾帧', '起始帧', '结束帧', '首帧', '尾帧'], en: ['start frame', 'end frame', 'first frame', 'last frame']},
-    'middle-frames': {zh: ['关键帧', '插帧'], en: ['keyframe', 'keyframes']},
-    'reference-video': {zh: ['图生视频', '参考生视频'], en: ['image to video', 'i2v']},
-    'cast-sheet': {zh: ['人物', '角色一致', '三视图', '人设'], en: ['character', 'consistent character', 'turnaround']},
+    'middle-frames': {zh: ['关键帧'], en: ['keyframe', 'keyframes']},
+    'reference-video': {zh: ['图生视频', '参考生视频', '数字人', '对口型', '口播', '唱歌', 'MV'], en: ['image to video', 'i2v', 'talking head', 'lip sync', 'singing', 'music video']},
+    'cast-sheet': {zh: ['人物', '角色一致', '三视图', '人设', '音色', '配音', '对白', '台词', '多角色'], en: ['character', 'consistent character', 'turnaround', 'voice', 'dialogue', 'lines', 'several characters']},
     'scenes-props': {zh: ['背景', '场景图', '道具图'], en: ['background', 'location', 'prop']},
     'replace-person': {zh: ['换人', '换脸', '换角色'], en: ['swap person', 'face swap', 'swap character']},
     'replace-two-people': {zh: ['双人替换', '换两个人'], en: ['two-person swap', 'swap two people']},
@@ -913,7 +913,7 @@ export const TUTORIAL_ALIASES = {
     'lora': {zh: ['风格模型', '微调模型'], en: ['style model', 'fine-tuned model']},
     'quality-tiers': {zh: ['画质', '档位', '清晰度', '速度'], en: ['quality', 'speed', 'resolution']},
     'refine': {zh: ['预览', '二次采样', '精修'], en: ['preview', 'second pass', 'refine']},
-    'run-modes': {zh: ['批量生成', '多个版本', '循环生成', '多条描述'], en: ['batch', 'many takes', 'loop', 'multiple prompts']},
+    'run-modes': {zh: ['批量生成', '多个版本', '循环生成', '多条描述', '每条时长'], en: ['batch', 'many takes', 'loop', 'multiple prompts', 'length per video']},
     'long-video': {zh: ['长视频', '多段', '连续生成'], en: ['long video', 'longer', 'multi-part']},
     'extend-video': {zh: ['续写', '延长', '接着生成', '视频续写'], en: ['extend', 'continue video', 'make longer']},
     'continue-or-new-shot': {zh: ['换镜头', '新镜头', '转场'], en: ['new shot', 'cut', 'transition']},
@@ -934,7 +934,7 @@ export const TUTORIAL_ALIASES = {
     'library-reuse': {zh: ['同款', '复用', '再生成一次'], en: ['reuse', 'same settings', 'remix']},
     'upscale': {zh: ['超分', '4K', '提高分辨率', '变大'], en: ['4K', 'enlarge', 'higher resolution', 'super resolution']},
     'library-organize': {zh: ['分类', '归类', '整理', '找作品', '回收站'], en: ['organize', 'sort', 'find a video', 'trash', 'side by side']},
-    'library-export': {zh: ['导出', '下载', '保存视频', '收藏'], en: ['export', 'download', 'save video', 'favorites']},
+    'library-export': {zh: ['导出', '下载', '保存视频', '收藏', '补帧', '插帧', '48 帧', '更流畅'], en: ['export', 'download', 'save video', 'favorites', 'frame interpolation', '48 fps', 'smoother']},
     'system-status': {zh: ['显存', '内存', '状态', '占用'], en: ['vram', 'memory', 'gpu', 'status']},
     'launcher-close': {zh: ['后台', '退出', '关闭'], en: ['background', 'quit', 'exit']},
     'troubleshoot': {zh: ['报错', '出错', '失败', '问题', '诊断报告'], en: ['error', 'failed', 'problem', 'diagnostic report']},

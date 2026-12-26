@@ -22,7 +22,7 @@ from . import shared_file
 from .locking import runtime_lock
 
 VERSION = 1
-KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubbing', 'upscale', 'lora', 'file')
+KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubbing', 'upscale', 'lora', 'file', 'beside')
 # absent: never chosen. queued: waits for the downloader. downloading / paused / checking: in progress.
 # ready: on disk and verified. failed: stopped with a reason. unsupported: this machine cannot use it.
 STATES = ('absent', 'queued', 'downloading', 'paused', 'checking', 'ready', 'failed', 'unsupported')
@@ -47,7 +47,8 @@ class ModelError(Exception):
 
 class Provider:
     """What a kind of model supplies. Rows are dicts: id, kind, bytes, have_bytes, needs=[ids], ready, unsupported
-    (a reason or None), and reused (optional) when its file was the user's own before. `run` fetches one row:
+    (a reason or None), reused (optional) when its file was the user's own before, and made (optional): bytes written here
+    from what is on the disk already, which take room and no download. `run` fetches one row:
     progress(done, total) is called as bytes arrive and check() raises Paused / InterruptedError to stop; the files
     already written are kept. `remove` deletes its files."""
     kind = None
@@ -60,6 +61,9 @@ class Provider:
 
     def remove(self, row_id):
         raise NotImplementedError
+
+    def cancelled(self, row_id):
+        """A row that stood still was given up, so no run() hears of it. Most keep what is there: installing goes on from it."""
 
     def failed(self, row_id, error):
         """(reason, more) of a run that ended with `error`: what its row says of it."""
@@ -175,7 +179,7 @@ class Store:
         return dict(id=row['id'], kind=row['kind'], bytes=total, have_bytes=row.get('have_bytes', 0), state=state,
                     done=done, total=kept.get('total', total) if state != 'ready' else total,
                     speed=kept.get('speed', 0) if state == 'downloading' else 0, reason=kept.get('reason'),
-                    needs=list(row.get('needs', ())), can=self.can(state, reused), reused=reused)
+                    needs=list(row.get('needs', ())), can=self.can(state, reused), reused=reused, made=row.get('made', 0))
 
     @staticmethod
     def can(state, reused=False):
@@ -203,7 +207,10 @@ class Store:
             for item in needs + [row_id]:
                 self._move(value, item, wanted if item == row_id else 'queued', only_absent=item != row_id)
             return wanted
-        return self.update(change)
+        answer = self.update(change)
+        if wanted == 'absent' and row['state'] in ('queued', 'paused', 'failed'):
+            self.providers[row['kind']].cancelled(row_id)
+        return answer
 
     def _move(self, value, row_id, state, only_absent=False):
         kept = value['rows'].setdefault(row_id, {})

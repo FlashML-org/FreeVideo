@@ -41,19 +41,21 @@ def node_frames(value):
     return value
 
 
-def part_steps(base_steps, refine_steps, step_cache):
+def part_steps(base_steps, refine_steps, step_cache, made_for=None):
     """(base_steps, refine_steps, step_cache, note) for a continued part or any part of a video made in parts.
 
-    The engine continues a video only in two passes, and two passes run only with 8 first-pass steps
-    (two_pass.TWO_PASS_BASE_STEPS). Other steps would let the first part finish and refuse the next,
-    so every part samples 8 + 3, the same for the whole film. note is None when nothing changed.
+    The engine continues a video only in two passes, and two passes run only with 8 first-pass steps,
+    or those the acceleration LoRA was made for (two_pass.first_pass_steps). Other steps would let the first part
+    finish and refuse the next, so every part samples 8 + 3 (or that count + 3), the same for the whole film. note is
+    None when nothing changed.
     """
-    from .two_pass import TWO_PASS_BASE_STEPS
-    if base_steps == TWO_PASS_BASE_STEPS:
+    from .two_pass import first_pass_steps
+    steps = first_pass_steps(made_for)
+    if base_steps == steps:
         return base_steps, refine_steps, step_cache, None
-    return (TWO_PASS_BASE_STEPS, 3, 'none',
+    return (steps, 3, 'none',
             'Parts of a long video and extended parts use %d + 3 steps with "Faster second pass". '
-            '%d first-pass steps apply only to a single video.' % (TWO_PASS_BASE_STEPS, base_steps))
+            '%d first-pass steps apply only to a single video.' % (steps, base_steps))
 
 
 def request_frames(value):

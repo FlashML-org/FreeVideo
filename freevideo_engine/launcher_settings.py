@@ -312,6 +312,11 @@ class Store:
                     values[key] = current[key]
         payload = sanitize(dict(values, language=language, installation=selection,
                                 setup=setup, saved_at_ns=time.time_ns(), computer=self._mark()))
+        before = (self.read().get('installation') or {}).get('engine')
+        if before and before != (payload.get('installation') or {}).get('engine'):
+            # Two more saves and nothing knows of that one any more; it may use another installation's model.
+            from .shared_weights import say_used
+            say_used(before)
         failures, written = [], []
         for path in self.paths:
             try:

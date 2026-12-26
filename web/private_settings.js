@@ -40,7 +40,8 @@ export function privacySettings(t, api) {
             const value = await json('/freevideo/private/review');
             group.hidden = false;
             tokens = (value.items || []).map(item => item.token);
-            size.textContent = tokens.length ? t('{count} files, {size}', '{count} 个文件，共 {size}', { count: tokens.length, size: amount(value.bytes || 0) })
+            const count = tokens.length, bytes = amount(value.bytes || 0);
+            size.textContent = count === 1 ? t('{count} file, {size}', '{count} 个文件，共 {size}', { count, size: bytes }) : count ? t('{count} files, {size}', '{count} 个文件，共 {size}', { count, size: bytes })
                 : t('Nothing to clean up', '没有可清理的文件');
         } catch (error) {
             tokens = [];
@@ -52,7 +53,8 @@ export function privacySettings(t, api) {
     confirming(clean, t('Clean up', '清理'), t('Confirm clean up', '确认清理'), async () => {
         try {
             const value = await json('/freevideo/private/clean', {tokens});
-            size.textContent = t('Removed {removed} files, {size}', '已删除 {removed} 个文件，共 {size}', { removed: value.removed, size: amount(value.freed_bytes || 0) });
+            const bytes = amount(value.freed_bytes || 0), removed = value.removed;
+            size.textContent = removed === 1 ? t('Removed {removed} file, {size}', '已删除 {removed} 个文件，共 {size}', { removed, size: bytes }) : t('Removed {removed} files, {size}', '已删除 {removed} 个文件，共 {size}', { removed, size: bytes });
         } catch { size.textContent = t('The clean up did not finish. Try again.', '清理未完成，请重试。'); }
         await new Promise(done => setTimeout(done, 1500)); await review();
     });
@@ -64,7 +66,7 @@ export function privacySettings(t, api) {
     limit.value = String(2e9);
     const clear = button(t('Clear cache', '清除缓存')); clear.disabled = true;
     const cache = row({iconName: 'disk', title: t('Cache', '缓存'), sub: t('Kept so a repeated prompt or image starts sooner', '让重复的提示词和图片更快开始'), end: [cacheSize, clear]});
-    const cacheLimit = row({title: t('Cache limit', '缓存上限'), sub: t('The oldest goes first when it is full', '满了先删最久没用的'), end: [segmented(limit, {label: t('Cache limit', '缓存上限')})]});
+    const cacheLimit = row({title: t('Cache limit', '缓存上限'), sub: t('When it is full, what has gone unused longest goes first', '存满后先删除最久没有使用的'), end: [segmented(limit, {label: t('Cache limit', '缓存上限')})]});
     const busyWhy = t('Available when nothing is being generated.', '没有正在生成的任务时可用。');
     const usage = async () => {
         try {

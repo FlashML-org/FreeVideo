@@ -18,7 +18,7 @@ def selection(runtime, hardware):
     scale = ('int8_convrot' if preferred_format(hardware) == 'int8_convrot'
              else 'per_tensor' if hardware.capability[0] >= 10 else 'rowwise')
     edge = Path(runtime) / 'models' / 'edge'
-    chosen = select(hardware.capability, runtime, scale_granularity=scale)
+    chosen = select(hardware.capability, runtime, scale_granularity=scale, variant=scale)      # what the packages hold
     if chosen is None:
         raise ValueError('No prepared model matches this GPU')
     return dict(chosen, directory=str(edge), cache=str(edge / catalog()['variants'][scale]['cache_prefix']))

@@ -60,7 +60,7 @@ export function filterRows(rows, {filter = 'all', query = '', sort = 'new'} = {}
         const m = meta.get(row.file);
         if (filter === 'fav' && !meta.isFav(row.file)) return false;
         if (filter === 'today' && stampOf(row, m) < today) return false;
-        if (filter.includes('-') && filter !== 'all' && m?.model !== filter) return false;
+        if (filter.includes('-') && filter !== 'all' && (m?.model ?? row.model) !== filter) return false;  // the service names each work's model; the record holds only some
         if (q && !promptOfRow(row).toLowerCase().includes(q) && !String(row.name || row.file).toLowerCase().includes(q)) return false;
         return true;
     });

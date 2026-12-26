@@ -395,7 +395,7 @@ async function workflowBackfill(collection, t, before = null) {
         actions.replaceChildren();
         while ((value = await status()) && value.state === 'running') await new Promise(resolve => setTimeout(resolve, 1500));
         const result = value?.result || {};
-        heading.textContent = result.embedded ? t('Settings added to {embedded} videos', '已为 {embedded} 个视频补上生成设置', { embedded: result.embedded }) : t('No video was changed', '没有视频被改动');
+        heading.textContent = result.embedded ? result.embedded === 1 ? t('Settings added to {embedded} video', '已为 {embedded} 个视频补上生成设置', { embedded: result.embedded }) : t('Settings added to {embedded} videos', '已为 {embedded} 个视频补上生成设置', { embedded: result.embedded }) : t('No video was changed', '没有视频被改动');
         text.textContent = result.embedded
             ? t('Drop them back onto FreeVideo to bring back the settings they were made with. Each original is kept as a backup in the same folder.', '把它们拖回 FreeVideo，可以还原生成时的设置。每个原视频都已在同一文件夹中另存了一份备份。')
             : t('Videos that could not be checked safely were left as they were.', '无法安全确认的视频都保持原样。');
@@ -407,8 +407,11 @@ async function workflowBackfill(collection, t, before = null) {
     }
     if (value.state === 'running') { follow(); return; }
     heading.textContent = t('Add settings to earlier videos', '为之前的视频补上生成设置');
-    text.textContent = t('{count} earlier videos can get the settings they were made with, so dropping them back onto FreeVideo brings those settings back. Nothing changes before confirming, and each original is kept as a backup in the same folder (about {size} GB in all).',
-        '有 {count} 个之前生成的视频可以补上生成时的设置；补上后，把它们拖回 FreeVideo 会还原这些设置。确认前不会改动任何文件，每个原视频都会在同一文件夹中另存一份备份（共约 {size} GB）。', { count: value.count, size: gb(value.bytes) });
+    text.textContent = value.count === 1
+        ? t('{count} earlier video can get the settings it was made with, so dropping it back onto FreeVideo brings those settings back. Nothing changes before confirming, and the original is kept as a backup in the same folder (about {size} GB).',
+            '有 {count} 个之前生成的视频可以补上生成时的设置；补上后，把它们拖回 FreeVideo 会还原这些设置。确认前不会改动任何文件，每个原视频都会在同一文件夹中另存一份备份（共约 {size} GB）。', { count: value.count, size: gb(value.bytes) })
+        : t('{count} earlier videos can get the settings they were made with, so dropping them back onto FreeVideo brings those settings back. Nothing changes before confirming, and each original is kept as a backup in the same folder (about {size} GB in all).',
+            '有 {count} 个之前生成的视频可以补上生成时的设置；补上后，把它们拖回 FreeVideo 会还原这些设置。确认前不会改动任何文件，每个原视频都会在同一文件夹中另存一份备份（共约 {size} GB）。', { count: value.count, size: gb(value.bytes) });
     const run = button(t('Add settings', '补上设置'), async () => {
         run.disabled = later.disabled = true;
         try { if (!(await post('run')).ok) throw new Error(); follow(); }
@@ -994,7 +997,7 @@ export function openLibrary(t, options = {}) {
         // A preview's timings describe only its first pass; they stay in its report.
         stats.hidden = row.preview || ![row.sample_seconds, row.request_seconds, row.vram_peak_bytes, row.ram_peak_bytes].some(measured);
         budget.textContent = !row.preview && measured(row.gpu_budget_bytes)
-            ? `${t('VRAM budget', '可用显存预算')} ${number(row.gpu_budget_bytes, 2 ** 30, 'GB')} · ${t('Device', '显卡总量')} ${number(row.gpu_total_bytes, 2 ** 30, 'GB')}` : '';
+            ? `${t('VRAM budget', '可用显存预算')} ${number(row.gpu_budget_bytes, 2 ** 30, 'GB')} · ${t('Total VRAM', '显存总量')} ${number(row.gpu_total_bytes, 2 ** 30, 'GB')}` : '';
         // Sound that could not be kept as it was: what it is stored as, and that the original stays.
         const stored = row.original_audio?.stored_as;
         sound.textContent = typeof stored === 'string' && stored ? `${t('Sound', '声音')} ${stored} · ${t('original kept', '原声已保留')}` : '';
@@ -1079,7 +1082,7 @@ export function openLibrary(t, options = {}) {
         : reason === 'editor-in-use' ? t('Not deleted: these edits use it: ', '未删除：这些剪辑正在使用它：') + kept.join(', ')
         : reason === 'editor-unavailable' ? t('Not deleted: saved edits could not be checked. Try again in a moment.', '未删除：暂时无法检查已保存的剪辑，请稍后再试。')
         : reason === 'continuation-in-use' ? t('Not deleted: a video continuing from it is running or queued. Try again after it finishes.', '未删除：接在这条视频后面的生成正在运行或排队，请等它完成后再试。')
-        : reason === 'in-use' ? t('Not deleted: its second pass is running, or the video is still open. Try again in a moment.', '未删除：正在用它跑二采，或视频仍被占用，请稍后再试。')
+        : reason === 'in-use' ? t('Not deleted: its second pass is running, or the video is still open. Try again in a moment.', '未删除：正在用它进行二采，或视频仍被占用，请稍后再试。')
         // Through a linked day folder: where it is saved, when that is another day of the library (the server names it).
         : reason === 'linked-folder' ? (/^\d{4}-\d{2}-\d{2}$/.test(kept[0] || '')
             ? t('Not deleted: it is shown here through a linked folder. Delete it under {date}, where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到 {date} 下删除，那里是它实际保存的位置。', { date: dayName(kept[0]) })

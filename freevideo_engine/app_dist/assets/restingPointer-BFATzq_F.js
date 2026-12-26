@@ -1,0 +1,1 @@
+import{Ap as e}from"./opening-deFFu3L5.js";var t=!1;function n(){if(t)return;t=!0;let n=document.querySelector(`.fv-stage`);if(!n)return;let r,i=()=>{clearTimeout(r),n.removeAttribute(`data-rests`),r=setTimeout(()=>n.setAttribute(`data-rests`,``),e.keyRest)};for(let e of[`pointermove`,`pointerdown`,`keydown`])addEventListener(e,i,{passive:!0,capture:!0});i()}export{n as watch};

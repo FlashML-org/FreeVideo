@@ -47,7 +47,8 @@ WEIGHT_PLACEMENT = ('transfers', 'h2d_bytes', 'host_stage_seconds', 'h2d_seconds
     'pinned_layer_count', 'streamed_layer_count', 'pinned_buffer_bytes', 'pageable_buffer_bytes', 'cuda_buffer_bytes',
     'direct_read_layers', 'direct_read_bytes',
     'host_prefetch_reads', 'host_prefetch_wait_seconds', 'host_prefetch_buffer_bytes',
-    'pass_cache_budget_bytes', 'pass_cache_bytes', 'pass_cache_hits', 'pass_cache_layer_count')
+    'pass_cache_budget_bytes', 'pass_cache_bytes', 'pass_cache_hits', 'pass_cache_layer_count',
+    'shared_base_kept_layers', 'shared_base_layers')
 ERROR_CATEGORIES = ('cuda_out_of_memory', 'torch_allocator_out_of_memory',
                     'host_memory_allocation', 'cuda_error', 'checkpoint_changed', 'other')
 ENCODER_DTYPES = ('uint8', 'int8', 'int16', 'int32', 'int64', 'float16', 'bfloat16',
@@ -336,10 +337,10 @@ def decoder_measurements(value):
     value = mapping(value)
     result = numbers(value, ('vae_load_seconds', 'video_decode_seconds',
         'audio_load_decode_seconds', 'video_postprocess_seconds', 'encode_seconds',
-        'decoded_artifact_save_seconds', 'decode_save_seconds', 'vae_resident_blocks',
+        'decoded_artifact_save_seconds', 'encoder_wait_seconds', 'frames_saved_beside_seconds', 'decode_save_seconds', 'vae_resident_blocks',
         'vae_pinned_weight_bytes', 'decoded_nonfinite_values', 'audio_rms', 'audio_peak', 'audio_samples'))
     for key in ('vae_linear_compute_cache', 'resident_vae_cache_hit', 'resident_audio_vae_cache_hit',
-                'streamed_video_output', 'streamed_vae_weights', 'decode_retried'):
+                'streamed_video_output', 'streamed_vae_weights', 'decode_retried', 'video_written_while_decoding'):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     if value.get('decode_without_compiling'):
@@ -960,6 +961,9 @@ def attempts(rows):
         if model.get('attention') == 'full':    # H3 as published; the usual weights say nothing
             asked = dict(zip(('video_shift', 'audio_shift'), shifts))
             item['model'] = dict(attention='full', **numbers(dict(model, **asked), ('video_shift', 'audio_shift')))
+            change = mapping(config.get('weight_delta')).get('sha256')      # the acceleration LoRA, by its published file
+            if isinstance(change, str) and re.fullmatch('[0-9a-f]{64}', change):
+                item['model']['weight_change'] = change
         item['timing'] = numbers(metrics, ('work_seconds', 'load_seconds', 'sample_seconds',
             'latent_save_seconds', 'decode_save_seconds'))
         if 'seconds' in numbers(row, ('seconds',)):

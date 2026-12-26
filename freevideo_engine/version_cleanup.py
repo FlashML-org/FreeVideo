@@ -8,7 +8,8 @@ ComfyUI, none of these is read again. Removal is limited to copies FreeVideo
 itself wrote:
 
 * updates/<sha256>/ in the launcher folder: the executable that digest names,
-  checked, and interrupted downloads; never the running or approved one, a
+  checked, and interrupted downloads that stood still for a day; on a Mac the
+  disk image, checked, with its two notes; never the running or approved one, a
   newer one downloaded and waiting to start, nor one a shortcut, a pinned
   taskbar item or a Dock item starts;
 * source/<version>-<hash>/ in the launcher and installation folders: unmodified
@@ -19,7 +20,8 @@ itself wrote:
   editable mode;
 * launcher/application/<sha256>/ in the installation: the launcher an earlier
   desktop shortcut started, checked by its digest; never the current target or
-  one any shortcut, pinned item or Dock item starts;
+  one any shortcut, pinned item or Dock item starts, nor one that another
+  account using this installation has noted for its own (launcher/accounts);
 * application/<sha256>/ in the launcher folder: the same copies for
   installations too deep for a shortcut path; never one any shortcut, pinned
   item or running launcher starts, this installation's target, or a copy of a
@@ -57,6 +59,11 @@ DIGEST = re.compile(r'[0-9a-f]{64}(?:-[0-9a-f]{8})?')
 ENVIRONMENT = re.compile(r'comfyui-[0-9a-f]{16}')
 RETIRED = re.compile(r'(?P<name>.+)\.retired-[0-9a-f]{8}')
 EXECUTABLES = ('FreeVideo.exe', 'FreeVideo-Linux-x86_64.AppImage')
+# What launcher_update downloads into updates/<sha256>/, and what a Mac's update writes beside its disk image.
+PACKAGES = (*EXECUTABLES, 'FreeVideo-Windows-arm64.exe', 'FreeVideo-Mac-arm64.dmg')
+MAC_NOTES = ('staged.txt', 'swap-app.sh')
+STILL_SECONDS = 24 * 3600   # an update that arrived, or went on arriving, since then may be the one being installed
+ACCOUNT_DAYS = 90       # how long the copies another account's icons start are kept after it last used FreeVideo
 
 
 def tree_bytes(path):
@@ -287,6 +294,16 @@ def sources(parent, root, keep, current):
     return rows
 
 
+def unfinished(name):
+    """Whether launcher_update writes this name while a package arrives: the part, where it came from, and a copy that did
+    not pass its check. Earlier versions wrote download-*.partial."""
+    from .failed_copies import _SUFFIX
+    if name.startswith('download-') and name.endswith('.partial'):
+        return True
+    return any(name in (package + '.partial', package + '.partial.source.json')
+               or name.startswith(package) and _SUFFIX.fullmatch(name[len(package):]) for package in PACKAGES)
+
+
 def downloads(parent, root, keep):
     """Launcher updates other than the running and the approved one."""
     rows = []
@@ -302,9 +319,15 @@ def downloads(parent, root, keep):
             continue
         try:
             names = [item.name for item in path.iterdir()]
-            executables = [name for name in names if name in EXECUTABLES]
-            extras = [name for name in names if name not in EXECUTABLES and not (name.startswith('download-') and name.endswith('.partial'))]
-            if extras or len(executables) > 1 or (executables and digest(path / executables[0]) != path.name[:64]):
+            packages = [name for name in names if name in PACKAGES]
+            arriving = [name for name in names if unfinished(name)]
+            notes = [name for name in names if name in MAC_NOTES and 'FreeVideo-Mac-arm64.dmg' in packages]
+            if len(packages) + len(arriving) + len(notes) != len(names) or len(packages) > 1:
+                continue
+            if (any(name not in EXECUTABLES for name in names)
+                    and max((path / name).lstat().st_mtime for name in names) > time.time() - STILL_SECONDS):
+                continue
+            if packages and digest(path / packages[0]) != path.name[:64]:
                 continue
         except OSError:
             continue  # Unreadable: kept.
@@ -510,6 +533,62 @@ def shortcut_targets():
     return {path for path in map(resolved, found) if path}
 
 
+def other_accounts_possible(engine):
+    """Whether another account of this computer may use the installation: not one inside this account's own folder."""
+    home = Path.home()
+    if Path(plain(engine)).is_relative_to(home):
+        return False
+    try:
+        return any(entry.is_dir() and entry.name.lower() not in
+                   (home.name.lower(), 'public', 'default', 'default user', 'all users', 'shared') for entry in os.scandir(home.parent))
+    except OSError:
+        return True
+
+
+def _noted_copies(path):
+    return {str(name) for name in json.loads(path.read_text(encoding='utf-8'))['copies']}
+
+
+def copies_of_other_accounts(engine, launcher_root, linked, targets):
+    """The launcher copies in this installation that the icons of other accounts start, by folder name; None while that is
+    not known. Two Windows accounts can use one installation, and neither can read the other's desktop, Start menu and
+    pinned items: each notes here which copies its own start, whenever it cleans up. A note counts until its account has not
+    done so for ACCOUNT_DAYS, so one that is gone holds no disk space for ever."""
+    folder = io_path(engine) / 'launcher' / 'accounts'
+    mine = folder / (hashlib.sha256(os.path.normcase(plain_text(launcher_root)).encode('utf-8')).hexdigest()[:16] + '.json')
+    used = {path.parent.name for path in (targets if linked is None else linked) if DIGEST.fullmatch(path.parent.name)}
+    if linked is None:      # this account's icons cannot be read now: what it noted last still holds
+        try:
+            used |= _noted_copies(mine)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    try:
+        if not folder.is_dir() and other_accounts_possible(engine):
+            # Nobody could note anything before: what is there now may be another account's.
+            save(folder / 'earlier.json', dict(copies=sorted(
+                path.name for kind in ('application', 'application.noindex') for path in (folder.parent / kind).glob('*') if DIGEST.fullmatch(path.name))))
+        save(mine, dict(copies=sorted(used)))
+    except OSError:
+        pass
+    found = set()
+    for path in folder.glob('*.json'):
+        if path.name == mine.name:
+            continue
+        try:
+            if abs(time.time() - path.stat().st_mtime) > ACCOUNT_DAYS * 86400:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                continue
+            found |= _noted_copies(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    return found
+
+
 def superseded(candidate, current):
     """Whether the running launcher is this build or a newer one of the same kind."""
     if current is None:
@@ -660,11 +739,15 @@ def run(*, launcher_root=None, launcher_source=None, launcher_build=None, runnin
                 drop(path, engine, 'engine-source')
             result['released_bytes'] += finish_retired(engine / 'launcher' / 'source', engine, VERSION)
         targets = recorded_targets(engine)
-        if targets and linked is not None:
+        others = copies_of_other_accounts(engine, launcher_root, linked, targets) if launcher_root else set()
+        if others is None:
+            result['kept'].append(dict(kind='launcher-copies', reason='another account unreadable'))
+        elif targets and linked is not None:
             keep = {*(path.parent for path in targets), *(path.parent for path in [*running, *linked, *rollback['exes']])}
             for folder in ('application', 'application.noindex'):
                 for path in applications(engine / 'launcher' / folder, engine, keep):
-                    drop(path, engine, 'launcher-copy')
+                    if path.name not in others:
+                        drop(path, engine, 'launcher-copy')
                 result['released_bytes'] += finish_retired(engine / 'launcher' / folder, engine, DIGEST)
         # Environments and downloads belong to installation: never race it.
         try:

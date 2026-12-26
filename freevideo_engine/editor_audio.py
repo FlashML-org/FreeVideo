@@ -140,8 +140,12 @@ def apply_track_audio(block, block_start, track, tracks, *, rate=48000, fps=24, 
         output.fill(0)
         return output
     added = np.zeros_like(output)
+    # Only what lies in this block: a clip reaches past its own ends by less than its crossfade (at most 120 frames).
+    # The clips before and after stay in, as their crossfades reach in here.
+    first, last = block_start * fps / rate - 121, (block_start + count) * fps / rate + 121
+    clips = [clip for clip in track['clips'] if clip['start'] < last and clip['start'] + clip['frames'] > first]
     plans = []
-    for raw in crossfade_reads(track, rate, fps):
+    for raw in crossfade_reads(dict(track, clips=clips), rate, fps):
         extra = (extras or {}).get(raw['right'], {})
         data = {}
         for name in ('left_tail', 'right_head'):
@@ -151,7 +155,7 @@ def apply_track_audio(block, block_start, track, tracks, *, rate=48000, fps=24, 
             data[name] = value
         plans.append(dict(raw, tail=min(raw['left_tail'], data['left_tail'].shape[1]),
                           head=min(raw['right_head'], data['right_head'].shape[1]), extra=data))
-    for clip in track['clips']:
+    for clip in clips:
         start = _samples(clip['start'], rate, fps)
         stop = _samples(clip['start'] + clip['frames'], rate, fps)
         incoming = next((p for p in plans if p['right'] == clip['id']), None)

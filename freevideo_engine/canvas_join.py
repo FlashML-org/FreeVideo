@@ -161,8 +161,10 @@ class Joins:
             more = dict(code=error.code)
         except InterruptedError:     # video_concat.ConcatCancelled: stopped while another join was being made
             state = 'stopped'
-        except Exception:
+        except Exception as error:  # noqa: BLE001 - the card says how it ended
             log.exception('[FreeVideo] A join card could not be joined')
+            from .known_reasons import file_answer
+            more = file_answer(error)
         finally:
             with self.lock:
                 self.running.pop((canvas, card), None)

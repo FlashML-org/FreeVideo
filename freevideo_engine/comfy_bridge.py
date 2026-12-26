@@ -26,6 +26,42 @@ from .request_paths import on_network
 from . import interrupted_runs
 from . import stopped_run as stopped_text
 
+# A request's process writes its report last. Once that says the video is made it only has to exit; one that does not is
+# ended after this long, for until then the video is in the library while its task says 99%.
+MADE_GRACE_SECONDS = 30.
+
+
+class MadeWatch:
+    """Whether the process started now has written that its video is made, and for how long it runs on since."""
+
+    def __init__(self, output, clock=time.monotonic):
+        self.path, self.clock, self.since = output.with_suffix('.request.json'), clock, None
+        self.stamp = self._stamp()       # one left by a run before this one says nothing of it
+
+    def _stamp(self):
+        try:
+            found = self.path.stat()
+        except OSError:
+            return None
+        return found.st_mtime_ns, found.st_size
+
+    def overdue(self):
+        """Seconds since it was made, once that is longer than an exit takes; None before."""
+        if self.since is None:
+            stamp = self._stamp()
+            if stamp is None or stamp == self.stamp:
+                return None
+            try:
+                made = json.loads(self.path.read_text(encoding='utf-8')).get('success') is True
+            except (OSError, ValueError, AttributeError):
+                return None              # half written: read again at the next look
+            self.stamp = stamp
+            if made:
+                self.since = self.clock()
+            return None
+        waited = self.clock() - self.since
+        return waited if waited >= MADE_GRACE_SECONDS else None
+
 
 # Longer than the longest yield window of a speculative placement (idle_encoder.KEPT_YIELD_SECONDS when the
 # worker keeps video models, plus its join slack), so a warm-up of the previous request on the same device
@@ -351,7 +387,8 @@ class WholeVideoProgress:
     @classmethod
     def for_request(cls, machine, canvas, output_directory, *, base_steps=8,
                     refine_steps=3, two_pass=True, preview=False, upscale=False,
-                    encoder_prewarm=None, options=None, step_cache=None, upscale_factor=2, fast=None):
+                    encoder_prewarm=None, options=None, step_cache=None, upscale_factor=2, fast=None, made_for=None,
+                    lora=None):
         import platform
         from .effort_forecast import start_context
         started, opened = time.perf_counter(), time.monotonic()
@@ -367,7 +404,8 @@ class WholeVideoProgress:
         tracker = cls(hardware=hardware, records=records, cold_flags=flags, started=started,
                       request=dict(canvas, base_steps=base_steps, refine_steps=refine_steps,
                                    two_pass=two_pass, flow='upscale' if upscale else 'preview' if preview else 'full',
-                                   step_cache=step_cache, upscale_factor=upscale_factor, fast=fast),
+                                   step_cache=step_cache, upscale_factor=upscale_factor, fast=fast, made_for=made_for,
+                                   **({'lora': lora} if lora else {})),
                       facts=dict(machine, hardware={**observed_hardware, **(machine.get('hardware') or {})}),
                       **(options or {}))
         tracker.history = (output_directory, machine, opened)
@@ -465,6 +503,9 @@ class WholeVideoProgress:
             engine = engine if isinstance(engine, dict) else {}
             decoder = decoder if isinstance(decoder, dict) else {}
             blocks = engine.get('resident_blocks')
+            # A block given for the second transfer slot still counts for the estimate (policy.Policy).
+            if type(placement.get('estimate_resident_blocks')) is int:
+                blocks = placement['estimate_resident_blocks']
             if type(blocks) in (int, float) and math.isfinite(blocks) and 0 <= blocks <= 50:
                 key = 'pass2_resident_blocks' if self.request['two_pass'] else 'pass1_resident_blocks'
                 self.request[key] = blocks
@@ -584,7 +625,8 @@ class WholeVideoProgress:
                 self.facts, self.records or [], width=request['width'], height=request['height'],
                 frames=request['frames'], steps=request['base_steps'], two_pass=request['two_pass'],
                 adapters=bool(request.get('lora_count')), step_cache=request.get('step_cache'),
-                upscale=request.get('upscale_factor') or 2, version=_engine_version())
+                upscale=request.get('upscale_factor') or 2, version=_engine_version(), made_for=request.get('made_for'),
+                lora=request.get('lora'))
             plain = {k: v for k, v in dict(request, task='t2va').items() if not k.startswith('reference_')}
             typical = predict_prior(self.hardware, plain, capabilities.TYPICAL_FLAGS, self.params)['stages']
             model = sum(typical[k]['seconds'] * (self.decode_scale if k == 'decode_save' else 1.) for k in STAGES)
@@ -1386,8 +1428,8 @@ def progress_message(event):
                     low_memory=dict(staging=bool(event.get('staging')), host_outputs=bool(event.get('host_outputs'))))
     if name == 'unified_memory_tight':
         # Mac, before encoding: other applications leave less unified memory
-        # than the largest sampling pass needs. Closing them during the first
-        # pass can still let it fit, so the page says so for the whole request.
+        # than the largest sampling pass needs. The page says it is slower for
+        # the whole request.
         return dict(label='Preparing video', timing_phase='load',
                     memory_tight=dict(phase=event.get('phase'), needed_bytes=event.get('needed_bytes'),
                                       allowance_bytes=event.get('allowance_bytes'),
@@ -1930,7 +1972,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
              fast_mode=None, shown_estimate=None, resume_run=None, requested_level=None, region_edit=None, after_fast=None,
-             model='', model_lora='', attention=None):
+             model='', model_lora='', model_sparse=None, attention=None):
     from .comfy_environment import NOT_DISPATCHED, control_process
     # Not only under the first `continue_from` check: the second pass of a preview takes continue_from from the
     # preview's saved command further down, and the checks after that use this name too.
@@ -2011,7 +2053,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         # The second pass never uses a step cache; the preview's own command keeps its flag.
         step_cache = argument(arguments, '--step-cache')
         # And it is made with the model of its first pass, whatever is chosen now.
-        model_of = arguments
+        model_of, model_sparse = arguments, previous.get('model_sparse')
         attention = argument(arguments, '--attention')      # the same video is gone on with
         # The preview's own permission for an empty prompt travels with its saved request.
         allow_empty_prompt = allow_empty_prompt or '--allow-empty-prompt' in arguments
@@ -2042,7 +2084,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         two_pass, base_steps, refine_steps = fast_tier.bridge_steps(fast_mode, preview=preview, refine_from=refine_from,
             continue_from=continue_from, upscale_from=upscale_from, step_cache=step_cache, upscale_factor=upscale_factor)
     from .preview import validate_flags
-    validate_flags(preview, upscale, two_pass, base_steps)
+    # An acceleration LoRA may be made for another count than 8; its record is read further down.
+    validate_flags(preview, upscale, two_pass, None if model_lora else base_steps)
     from .two_pass import validate_steps
     validate_steps(base_steps, refine_steps, two_pass)
     canvas = validate_request(prompt, width, height, seconds, seed, continue_from=continue_from, frames=frames,
@@ -2052,10 +2095,17 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     from . import chosen_model
     if model_of is not None:
         model, model_lora = chosen_model.names(machine, model_of)
+    elif fast_mode is not None and chosen_model.is_own(machine):
+        raise ValueError('The fastest mode was trained for other weights than these')
+    elif not model or model == chosen_model.OWN:                # the fastest mode and an upscale keep to its own weights
+        model, model_lora = chosen_model.usual(machine, own=bool(model or fast_mode or work))
     machine, model_arguments = chosen_model.choose(machine, model, model_lora)
+    made_for = chosen_model.made_for(model_arguments)
+    validate_flags(preview, upscale, two_pass, base_steps, made_for)
     if model_arguments and fast_mode is not None:
         raise ValueError('The fastest mode was trained for other weights than these')
-    sparse = chosen_model.sparse(machine, model)
+    # model_sparse False: this request leaves the sparse attention of its model out, though it is installed.
+    sparse = None if model_sparse is False else chosen_model.sparse(machine, model)
     continuation = None
 
     def check_ending():
@@ -2130,7 +2180,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 two_pass=bool(two_pass), fast_mode=fast_mode,
                 upscale_factor=upscale_factor, hide_tail=bool(hide_tail), allow_empty_prompt=allow_empty_prompt is True,
                 resources=resources, output=command_option(root), python=machine['python'], root=str(root),
-                **({'model': [model, model_lora]} if model else {}), **({'attention': attention} if attention else {}),
+                **({'model': [model, model_lora, *model_arguments]} if model else {}),
+                **({'attention': attention} if attention else {}),
                 **({'sparse_attention': sparse} if sparse else {}), **media)
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -2228,6 +2279,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     if after_fast:
         # Why the Fast level or the chosen set did not finish: this run makes the same video with Light, or without the set (fast_fallback).
         state['after_fast'] = after_fast
+    if model and model_sparse is False:
+        state['model_sparse'] = False       # its command names none either way for a length it is not used at (accel_use._made_with)
     if preview:
         state['preview'] = True
     if upscale:
@@ -2246,7 +2299,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         whole_progress = WholeVideoProgress.for_request(machine, canvas, output_directory,
             base_steps=base_steps, refine_steps=refine_steps, two_pass=two_pass,
             preview=preview, upscale=bool(upscale) and first_pass_kept, encoder_prewarm=state['encoder_prewarm'],
-            step_cache=None if upscale else step_cache, upscale_factor=upscale_factor, fast=fast_mode)
+            step_cache=None if upscale else step_cache, upscale_factor=upscale_factor, fast=fast_mode,
+            made_for=made_for, lora=chosen_model.lora_file(model_arguments))
     except Exception:
         # A progress estimate cannot prevent generation, even without its parameters.
         try:
@@ -2322,13 +2376,14 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         if upscale:
             # The preview's retained inputs, exactly as its request used them.
             arguments = command[command.index('generate') + 1:]
-            from .moved_works import here
+            from .moved_works import along, here
             media_base = Path(upscale[1]['output']).parent
             if '--media' in arguments:
                 kept = json.loads(Path(argument(arguments, '--media')).read_text(encoding='utf-8'))
-                extra['media'] = here(kept, upscale[1]['made_as'], upscale[0])
+                extra['media'] = along(here(kept, upscale[1]['made_as'], upscale[0]), upscale[1].get('installation'), root)
                 if extra['media'] != kept:
-                    # The folder of creations was moved since: the list the engine reads names the files where they are.
+                    # The folder of creations, or the installation with its LoRAs, was moved since: the list the engine
+                    # reads names the files where they are.
                     save(run / 'media.json', extra['media'])
                     command[command.index('--media') + 1] = str(run / 'media.json')
                     state['command'] = command
@@ -2408,7 +2463,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                                                conditioned=bool(extra.get('conditioning')))
         planned = plan(sampled, two_pass, 'ref2va' if anchored or pictured else task_for(extra.get('media', {})),
                        base_steps=base_steps, refine_steps=refine_steps, staged=staged,
-                       scale=upscale_factor, schedule=schedule)
+                       scale=upscale_factor, schedule=schedule, made_for=made_for)
         # By the frames that are sampled: a sound used as is sets the length, and a hidden tail adds to it.
         sparse_used = upscale is None and chosen_model.sparse_for(sparse, sampled['frames'], two_pass)
         if sparse_used:
@@ -2437,7 +2492,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                         anchored = False
                         planned = plan(sampled, two_pass, task_for(extra.get('media', {})),
                                        base_steps=base_steps, refine_steps=refine_steps, staged=staged,
-                                       scale=upscale_factor)
+                                       scale=upscale_factor, made_for=made_for)
             if continuation is None:
                 from .continuation import OVERLAP_FRAMES
                 state['continuation'] = dict(overlap_frames=OVERLAP_FRAMES,
@@ -2500,6 +2555,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         def asset_progress(message):
             if progress:
                 progress(dict(message, report_id=report_id))
+        sampled_with = dict(planned, **chosen_model.shifts(model_arguments), **({'step_cache': step_cache} if step_cache else {}))
         preparation_started = time.monotonic()
         try:
             # Reference audio selects its own tables; match the encoder's choice.
@@ -2509,7 +2565,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             # Tables follow the step count; the cache is carried for exact level recognition.
             # The fastest mode computes its modulation from the adapter and reads no table.
             preparation = dict(status='not_needed', seconds=0.) if fast_mode is not None else prepare_sampling_assets(
-                root, machine, dict(planned, step_cache=step_cache) if step_cache else planned, asset_task,
+                root, machine, sampled_with, asset_task,
                 progress=asset_progress, interrupted=interrupted, environ=environment)
         except BaseException:
             elapsed = time.monotonic() - preparation_started
@@ -2561,21 +2617,32 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 said=lambda task: send_progress({'label': 'Waiting for another FreeVideo task', 'waiting_task': task}),
                 stopped=lambda: bool(interrupted and interrupted()))
             with _device_generation_lease(environment) as held, (run / 'generate.log').open('wb') as log:
+                made, stopped_after = MadeWatch(output), None
                 process = processes.popen(command, env=environment, cwd=source, stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True, pass_fds=held)
                 state.update(status='running', pid=process.pid)
                 save(run / 'comfy-request.json', state)
                 while process.poll() is None:
                     poll()
+                    stopped_after = made.overdue()
+                    if stopped_after is not None:
+                        state['ended_after_success_seconds'] = round(stopped_after, 1)
+                        logging.warning('[FreeVideo] The video was made, but its process did not exit; it is ended.')
+                        try:
+                            processes.stop(process)
+                        except Exception:
+                            logging.warning('[FreeVideo] The process of a finished video could not be ended.', exc_info=True)
+                        break
                     try:
                         process.wait(timeout=.25)
                     except subprocess.TimeoutExpired:
                         pass
                 poll()
+                returncode = 0 if stopped_after is not None else process.returncode
                 # Only a failed run is looked at, and only once: the second run's failure is reported as it is.
-                went_wrong = bool(process.returncode) and attempt == 1 and calculation_not_finite(run)
-                repairable = went_wrong or bool(process.returncode) and attempt == 1 and model_file_not_found(machine, run)
-                if process.returncode and not repairable:
+                went_wrong = bool(returncode) and attempt == 1 and calculation_not_finite(run)
+                repairable = went_wrong or bool(returncode) and attempt == 1 and model_file_not_found(machine, run)
+                if returncode and not repairable:
                     from .comfy_launcher_api import repair_hint, request_repair
                     from .failure_details import generation_failure, runtime_explanation
                     hint = repair_hint()
@@ -2584,9 +2651,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                         # The launcher shows its Repair card when it next reads the page check.
                         request_repair(changed)
                     from .locking import own_holders
-                    raise RuntimeError(generation_failure(run, process.returncode, repair=hint,
+                    raise RuntimeError(generation_failure(run, returncode, repair=hint,
                                                           own_holders=own_holders()))
-            if not process.returncode:
+            if not returncode:
                 break
             # Outside the device lease: a download does not hold the GPU from other work.
             wrong = {}
@@ -2598,7 +2665,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             if not repaired:
                 from .comfy_launcher_api import repair_hint
                 from .failure_details import generation_failure
-                raise RuntimeError(generation_failure(run, process.returncode, repair=repair_hint()))
+                raise RuntimeError(generation_failure(run, returncode, repair=repair_hint()))
             if state.get('model_files_repaired'):
                 # Files were downloaded before this run too: both are kept, each download timed once.
                 repaired = dict(repaired, before_run=state['model_files_repaired'])
@@ -2607,8 +2674,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             if fast_mode is None:
                 # A model folder that was gone had no manifest to choose this request's sampling tables by: they
                 # are fetched now, as before the first run (present ones are only looked at).
-                again = prepare_sampling_assets(root, machine, dict(planned, step_cache=step_cache) if step_cache
-                                                else planned, asset_task, progress=asset_progress,
+                again = prepare_sampling_assets(root, machine, sampled_with, asset_task, progress=asset_progress,
                                                 interrupted=interrupted, environ=environment)
                 started += again['seconds']
             # The same run folder goes on (as a stopped run does); the first run's log stays beside it.
@@ -2642,7 +2708,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         completed_steps = steps(report.get('sampling_plan'))
         expected_plan = plan(sampled, two_pass, report.get('profile', {}).get('engine', {}).get('task', 't2va'),
                              base_steps=base_steps, refine_steps=refine_steps, staged=staged,
-                             scale=upscale_factor, schedule=schedule)
+                             scale=upscale_factor, schedule=schedule, made_for=made_for)
         shown = sampled
         if preview:
             # A preview decodes its first pass at the planned smaller canvas.
@@ -2713,6 +2779,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 logging.warning('FreeVideo could not free what a finished preview no longer needs.', exc_info=True)
         state.update(status='complete', request_seconds=report.get('request_seconds'),
                      engine_report=str(output.with_suffix('.engine.json')))
+        if not preview:
+            from .shared_weights import note_film
+            note_film(root, model)
         if work is not None:
             # The detailed 1.5x step's own time, for the next estimate of the upscale menu (upscale_estimate).
             from .upscale_estimate import remember

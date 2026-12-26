@@ -9,9 +9,23 @@ import time
 
 from . import accel_code, accel_link, accel_sets
 from .accel_bench import SETS, Bench
+from .model_providers import Beside
 from .schemes import read, resolve
 
+SPARSE = 'attention_view'    # the place of the sparse attention a model of beside_models.json brings
 LONG = 15           # seconds: from here on a length that does not fit at once is planned in parts
+
+
+def in_parts(plan):
+    """How each part of a video made in parts is made with a set (Bench.plan): the page's one place for it. The engine makes
+    them in two passes, and with other steps than those need it takes 8 and 3 and no cache (generation.run). The Fast
+    level's steps are no exception yet."""
+    from .comfy_continuation import part_steps
+    sampler = plan['sampler']
+    if 'steps' not in sampler:
+        return plan
+    steps, refine, cache, _ = part_steps(sampler['steps'], sampler.get('refine_steps', 3), plan['step_cache'])
+    return dict(sampler=dict(sampler, steps=steps, refine_steps=refine, two_pass=True), step_cache=None if cache == 'none' else cache, fast=False)
 
 
 class Seconds:
@@ -34,49 +48,95 @@ class Seconds:
             self._known[key] = self._request(plan, size, frames)
         return self._known[key]
 
-    def _request(self, plan, size, frames):
-        from .capabilities import request_seconds
+    def _request(self, plan, size, frames, own=False):
+        """The time of one request; `own`: whether it is that of this computer's own videos of exactly this request."""
+        from .capabilities import made_here, request_seconds
         sampler = plan['sampler']
         try:
-            return request_seconds(
+            return (made_here if own else request_seconds)(
                 self.machine, self.records, width=size['width'], height=size['height'], frames=frames, steps=sampler['steps'],
-                two_pass=bool(sampler.get('two_pass')), adapters=False, step_cache=plan['step_cache'],
+                two_pass=bool(sampler.get('two_pass')), step_cache=plan['step_cache'],
                 upscale=sampler.get('upscale', 2), version=self.version, **(dict(fast_mode='fast2') if plan['fast'] else {}))
         except (ValueError, KeyError, TypeError):
             return None         # a count of steps the estimate has no table for
 
-    def _work_out(self, plan, ask):
+    @staticmethod
+    def _size(ask):
         from .capabilities import sizes_for
+        return min(sizes_for(ask['ratio']), key=lambda row: abs(row['pixels'] - ask['pixels']))
+
+    def whole(self, plan, ask):
+        """The time where the length is made at once; None where it is made in parts, or not at all."""
+        from .geometry import geometry
+        if ask['seconds'] >= 2 * LONG:
+            return None
+        return self._one(plan, self._size(ask), geometry(seconds=ask['seconds'])['frames'])
+
+    def made_here(self, plan, ask):
+        """Whether the time is what such a video took on this computer. The sum of parts never is."""
+        from .geometry import geometry
+        if not self.records or self.whole(plan, ask) is None:
+            return False
+        size, frames = self._size(ask), geometry(seconds=ask['seconds'])['frames']
+        key = json.dumps(['own', plan, size, frames], sort_keys=True)
+        if key not in self._known:
+            self._known[key] = bool(self._request(plan, size, frames, own=True))
+        return self._known[key]
+
+    def _work_out(self, plan, ask):
         from .chain_plan import PlanError, plan as parts
         from .geometry import geometry
-        size = min(sizes_for(ask['ratio']), key=lambda row: abs(row['pixels'] - ask['pixels']))
-        if ask['seconds'] < 2 * LONG:
-            whole = self._one(plan, size, geometry(seconds=ask['seconds'])['frames'])
-            if whole is not None:
-                return whole
+        whole = self.whole(plan, ask)
+        if whole is not None:
+            return whole
+        size, part = self._size(ask), in_parts(plan)
         for longest in range(LONG, 2, -1):
             frames = geometry(seconds=longest)['frames']
-            if self._one(plan, size, frames) is None:
+            if self._one(part, size, frames) is None:
                 continue
             try:
                 blocks = parts(ask['seconds'], max_frames=frames, block_seconds=longest if longest < LONG else None)['blocks']
             except PlanError:
                 return None
-            each = [self._one(plan, size, block['frames']) for block in blocks]
+            if len(blocks) == 1:
+                continue                # at once it does not fit with the set's own steps: shorter ones
+            each = [self._one(part, size, block['frames']) for block in blocks]
             return None if None in each else sum(each)
         return None
+
+
+def here(wanted, rows):
+    """Whether all that a stack waited for (accel_sets.want) is on this computer, by the `rows` of the download queue."""
+    state = {row['id']: row['state'] for row in rows}
+    return all(state.get(identity) == 'ready' for identity in wanted['rows'])
+
+
+def rows_of(data, rows):
+    """{piece id: its row} of the pieces that are a download of their own, among the `rows` of the download queue."""
+    by_id, found = {row['id']: row for row in rows}, {}
+    for identity, piece in data['pieces'].items():
+        if 'download' in piece:
+            row = next((row for row in rows if row['kind'] == piece['download']), None)
+        elif 'package' in piece:
+            row = by_id.get(Beside.row_id(piece['package']['model'], piece['package']['name']))
+        else:
+            row = by_id.get(accel_link.row_id(piece)) if 'source' in piece and not accel_link.local(piece) else None
+        if row is not None:
+            found[identity] = row
+    return found
 
 
 def as_request(data, stack, machine):
     """What a video's request says for a stack (generation.FIELDS): what the engine works out from it on this computer, so that a
     piece it cannot use is not asked for. The weights are the installation's."""
     got = resolve.resolve(data, stack, machine)
-    if got['state'] == 'cannot_run':
-        return None
+    if got['state'] == 'cannot_run' or any(row['id'].startswith(read.USER) and row['id'] not in data['pieces'] for row in stack):
+        return None         # one that was added and is lost is not replaced by another one without a word
     used, sampler = got['used'], got['sampler']
     def name(slot):
         return used[slot + '/1']['id'].split('/')[-1] if slot + '/1' in used else None
-    places = ('attention_global', 'attention_window')
+    # A model without attention in windows has the one place.
+    places = [slot['id'] for slot in resolve.spec_of(data, stack)['slots'] if slot['id'] in ('attention_global', 'attention_window')]
     both = [name(slot) for slot in places]
     # Named only where it is not what the engine would take by itself: with a name it leaves this computer's tuned settings
     # aside and stops where it could have taken another one.
@@ -84,9 +144,21 @@ def as_request(data, stack, machine):
     usual = [next((i.split('/')[-1] for i in fallback.get(slot, ()) if resolve.usable(data, i, machine) is None), None) for slot in places]
     asked = '' if both == usual or None in both else '/'.join(both)
     quick = any(data['pieces'].get(row['id'], {}).get('download') == 'fast' for row in used.values())
+    pieces = [data['pieces'][identity] for identity in {row['id'] for row in used.values()} if identity in data['pieces']]
+    models = {piece['package']['model'] for piece in pieces if 'package' in piece}
+    if len(models) > 1 or models and quick:
+        return None                     # one video has one model, and Fast is made for the installation's own
+    model = next(iter(models), None)
     return dict(two_pass=bool(sampler.get('two_pass')), base_steps=sampler['steps'], refine_steps=sampler.get('refine_steps', 3),
                 upscale_factor='%g' % sampler.get('upscale', 2), step_cache=name('step_cache') or 'none',
-                fast_mode='fast2' if quick else 'none', attention=asked)
+                fast_mode='fast2' if quick else 'none', attention=asked,
+                **(dict(model=model, model_lora=next((_lora(piece) for piece in pieces if accel_link.SLOT in piece['slots']), ''),
+                        model_sparse=any(SPARSE in piece['slots'] for piece in pieces)) if model else {}))
+
+
+def _lora(piece):
+    """The name chosen_model knows the acceleration LoRA of a set by: its package, or the row of one that was added; '' for none."""
+    return piece['package']['name'] if 'package' in piece else accel_link.row_id(piece) if 'source' in piece else ''
 
 
 def any_machine(data):
@@ -117,7 +189,8 @@ class Page:
         self.problem = self.failure = None
         self.kept = self._read()
         if self.links is not None:
-            self.data['pieces'].update(accel_link.readable(self.data, self.kept.get('added')))
+            self.links.sweep()
+            self.data['pieces'].update(accel_link.readable(self.data, self.kept.get('added'), self.links.has))
         # Asking the installation takes seconds: until it answers, the computer is taken to be what it was the last time.
         # The very first time, one that can use everything: the page can be looked through and changed, but not used yet.
         last = self.sets.remembered()
@@ -201,22 +274,28 @@ class Page:
         return self.seconds(plan, self.kept['ask']) if self.seconds is not None else None
 
     def _rows(self):
-        """{piece id: its row in the queue} of the pieces that are a download of their own."""
+        """{piece id: its row in the queue} of the pieces that are a download of their own. A file of this computer is none, also
+        when the same file was to be downloaded once."""
         if self.queue is None:
             return {}
         try:
             rows = self.queue.table()['models']
         except OSError:
             return {}
-        return {identity: row for identity, piece in self.data['pieces'].items() if 'download' in piece or 'source' in piece
-                for row in rows if (row['id'] == accel_link.row_id(piece) if 'source' in piece else row['kind'] == piece['download'])}
+        return rows_of(self.data, rows)
+
+    def _needed(self, stack):
+        """The rows of the queue a stack still needs."""
+        rows = self._rows() if self.rows is None else self.rows
+        return [rows[identity] for identity in dict.fromkeys(entry['id'] for entry in stack) if identity in rows and rows[identity]['state'] != 'ready']
 
     def _missing(self, stack):
         rows = self._rows() if self.rows is None else self.rows
         lacks = {entry['id']: max(0, rows[entry['id']]['bytes'] - rows[entry['id']]['have_bytes']) for entry in stack
                  if entry['id'] in rows and rows[entry['id']]['state'] != 'ready'}
         # One that was added has no row until it is to be used.
-        added = {entry['id']: self.data['pieces'].get(entry['id'], {}).get('source') for entry in stack if entry['id'] not in rows}
+        added = {entry['id']: self.data['pieces'][entry['id']].get('source') for entry in stack
+                 if entry['id'] not in rows and entry['id'] in self.data['pieces'] and not accel_link.local(self.data['pieces'][entry['id']])}
         return dict(lacks, **{identity: source['bytes'] for identity, source in added.items() if source})
 
     rows = None         # the queue as this view reads it, once for all of its figures
@@ -322,35 +401,46 @@ class Page:
     def look_link(self, address):
         """What a link holds, as view()['link']. Nothing is downloaded or changed."""
         address = str(address).strip()[:2000]
-        if self.links is None or not address:
+        if self.links is None or self.bench is None or not self._links_work() or not address or self._placing():
             return False
         self.looks += 1
         number, self.link = self.looks, dict(state='looking', address=address)
         self.later(lambda: (number, address, self._looked(address)), 'link_looked')
         return True
 
-    def _looked(self, address):
+    def look_file(self, path):
+        """look_link() for a file of this computer: its header, and what it adds up to, are read; nothing is changed."""
+        if self.links is None or self.bench is None or not self._links_work() or not path or self._placing():
+            return False
+        self.looks += 1
+        number, self.link = self.looks, dict(state='looking', address='')
+        self.later(lambda: (number, '', self._looked(path, self.links.look_file, 'unreadable')), 'link_looked')
+        return True
+
+    def _looked(self, address, look=None, unknown='failed'):
+        """`unknown`: the reason of what nobody thought of. A file of this computer has no site that did not answer."""
         from .lora_add import AddError
         try:
-            found = self.links.look(address)
-            return dict(reason='not_repo') if found['kind'] != 'repo' else found
+            found = (look or self.links.look)(address)
+            return dict(reason='not_repo') if found['kind'] not in ('repo', 'file') else found
         except AddError as error:
             return dict(reason=error.reason)
         except Exception:               # noqa: BLE001 - whatever a site answers, the page goes on
-            logging.exception('[FreeVideo] A link could not be looked at')
-            return dict(reason='failed')
+            logging.exception('[FreeVideo] A link or a file could not be looked at')
+            return dict(reason=unknown)
 
     def link_looked(self, answer):
         number, address, found = answer
         if number != self.looks or self.link is None:
             return False                # closed since, or another link was asked for
-        rows = accel_link.rows(found) if 'files' in found else []
+        rows = accel_link.rows(found, self.data) if 'files' in found else []
         if not rows:
             self.link = dict(state='failed', address=address, reason=found.get('reason') or 'nothing')
             return True
         able = [row['file'] for row in rows if row['can']]
         self.found = found
         self.link = dict(state='found', address=address, repo=found['repo'], host=found['host'], license=found['license'].get('name'), rows=rows,
+                         lacks=[row['id'] for row in rows if row['id'] in self.data['pieces'] and self._brings(row['id'], found['host'] is None)],
                          chosen=found['chosen'] if found['chosen'] in able else able[0] if able else None)
         return True
 
@@ -360,12 +450,19 @@ class Page:
         self.link = dict(self.link, chosen=file)
         return True
 
+    def _placing(self):
+        """Whether a file is being put into the LoRA folder: until that is over, the field for links holds nothing else."""
+        return self.link is not None and self.link['state'] == 'placing'
+
     def close_link(self):
+        if self._placing() and not self.adding.stop():
+            return False                # it has its name in the folder by now: it is added after all
         self.link = None
+        return True
 
     def add_link(self):
         """The chosen file as one more piece, put on. Its id, or None. It is downloaded with the rest when the set is used."""
-        if self.bench is None or self.link is None or not self.link.get('chosen'):
+        if self.bench is None or self.link is None or self.link['state'] != 'found' or not self.link.get('chosen'):
             return None
         try:
             made = accel_link.piece(self.data, self.found, self.link['chosen'])
@@ -373,19 +470,114 @@ class Page:
             logging.exception('[FreeVideo] A piece could not be made of a link')
             self._tell('not_done')
             return None
-        if made['id'] in self.data['pieces']:       # on the list already: it is only put on
+        if made['id'] in self.data['pieces'] and not self._brings(made['id'], accel_link.local(made)):      # on the list already: it is only put on
             self.link = None
             if not self.bench._here(made['id']):
-                self.bench.put(accel_link.SLOT, made['id'])
+                self._put_added(made['id'])
             return made['id']
-        if not self._keep(self.sets.add, dict(piece=made, public=self.found['public'], official=self.found['official']))[1]:
+        kept = dict(piece=made, public=self.found['public'], official=self.found['official'])
+        if not accel_link.local(made):
+            return self._add(kept)
+        # A file of this computer goes into the LoRA folder first; from another disk that takes a while.
+        from .accel_file import Adding
+        self.looks += 1
+        number, found, adding = self.looks, self.found, Adding()
+        self.adding, self.link = adding, dict(self.link, state='placing')
+        self.later(lambda: (number, kept, self._placed(found, kept, adding)), 'file_placed')
+        return None
+
+    def _brings(self, identity, local):
+        """Whether adding a piece of the list again brings the file it lacks: from this computer (`local`), for one that was to be
+        downloaded or whose file was deleted, or by a download, for one that was a file of this computer and is gone."""
+        piece = self.data['pieces'][identity]
+        if accel_link.local(piece):
+            row = next((row for row in self.kept.get('added') or [] if row['piece']['id'] == identity), None)
+            return row is None or not self.links.has(row)
+        return local and self._rows().get(identity, {}).get('state') != 'ready'
+
+    def _placed(self, found, kept, adding):
+        """Also writes it down, so that it is on the list the next time when the page is left before it is there."""
+        from .lora_add import AddError
+        try:
+            put = self.links.place(found, adding)
+        except AddError as error:
+            return dict(reason=error.reason)
+        except Exception:               # noqa: BLE001
+            logging.exception('[FreeVideo] A file of this computer could not be added')
+            return dict(reason='unreadable')
+        try:
+            self.sets.add(dict(kept, **put))
+        except OSError:
+            return dict(put, kept=False)
+        return dict(put, kept=True)
+
+    def file_placed(self, answer):
+        """The piece's id once the file is in the folder and the piece is put on; None when it is not."""
+        number, kept, given = answer
+        if number != self.looks or self.link is None:
+            return None                 # given up since: nothing was put into the folder
+        if 'reason' in given:
+            self.link = dict(state='failed', address='', reason=given['reason'])
             return None
+        if not given['kept']:
+            self._tell('not_saved')
+            self.link = dict(self.link, state='found')
+            return None
+        self.kept = self._read()
+        return self._listed(kept['piece'])
+
+    def _add(self, kept):
+        if not self._keep(self.sets.add, kept)[1]:
+            self.link = self.link and dict(self.link, state='found')
+            return None
+        return self._listed(kept['piece'])
+
+    def _listed(self, made):
+        """An added piece that was just written down: on the page's list, and put on. Its id."""
+        again = made['id'] in self.data['pieces']
+        if again and accel_link.local(made):
+            self._not_awaited(accel_link.row_id(made))
         self._take_in(made)
         self.link = None
-        self.bench.put(accel_link.SLOT, made['id'])
-        self.bench.said['items'] = [dict(code='added', name=made['show']['name'])]
+        if again:                       # only where its file is from is new
+            if not self.bench._here(made['id']):
+                self._put_added(made['id'])
+            return made['id']
+        if not self._put_added(made['id']):         # it says why; what cannot be used is not kept either
+            self.sets.drop(made['id'])
+            self.kept = self._read()
+            self._leave(made['id'])
+            return None
+        # The model it brought along and what had to go are said behind it.
+        self.bench.said['items'] = [dict(code='added', name=made['show']['name'])] + [
+            item for item in self.bench.said['items'] if item['id'] not in (made['id'], None) and item.get('slot') != accel_link.SLOT]
         self.removed, self.removed_from = (self._not_added, made['id'], self.bench.stack), None
         return made['id']
+
+    def _links_work(self):
+        """Whether this computer can use the model an added LoRA goes with."""
+        model = accel_link.base(self.data)
+        return model is None or resolve.usable(self.data, model['id'], self.bench.machine) is None
+
+    def _put_added(self, identity):
+        """Put it on, with the model it goes with where the stack has another one."""
+        model = accel_link.base(self.data)
+        with_model = [('model', model['id'])] if model is not None and not self.bench._here(model['id']) else []
+        return self.bench.put_all([*with_model, (accel_link.SLOT, identity)])
+
+    def _not_awaited(self, name):
+        """The file of this download is here from elsewhere: a stack that waited for it waits for the others only."""
+        wanted = self.kept.get('wanted')
+        if not wanted or name not in wanted['rows']:
+            return
+        from .model_store import ModelError
+        try:
+            row = next((row for row in self.queue.table()['models'] if row['id'] == name), None)
+            if row and name in wanted['ours'] and 'cancel' in row['can']:
+                self.queue.act(name, 'cancel')
+        except (ModelError, OSError):
+            pass                        # it goes on, and finds the file there at its end
+        self._keep(self.sets.want, wanted['stack'], *([one for one in wanted[rows] if one != name] for rows in ('rows', 'ours')))
 
     def _not_added(self, identity, stack):
         """restore() right after add_link(): the stack as it was, and the piece off the list again. Nothing once anything else was done."""
@@ -411,11 +603,12 @@ class Page:
         self.bench.forget()
 
     def _link(self):
-        """What was found, and which of it the page has: `had` is 'used', 'on' (put on), 'listed' or None."""
+        """What was found, and which of it the page has: `had` is 'used', 'on' (put on), 'listed' or None. One that lacks its file is
+        only listed, so that there is a key to add it with."""
         if self.link is None or 'rows' not in self.link:
             return self.link
         def had(identity):
-            return None if identity not in self.data['pieces'] else 'used' if self._holds(identity, self.bench.using) and self.bench._here(identity) \
+            return None if identity not in self.data['pieces'] else 'listed' if identity in self.link['lacks'] else 'used' if self._holds(identity, self.bench.using) and self.bench._here(identity) \
                 else 'on' if self.bench._here(identity) else 'listed'
         return dict(self.link, rows=[dict(row, had=had(row['id'])) for row in self.link['rows']])
 
@@ -432,7 +625,10 @@ class Page:
             self._tell('added_in_use')
             return False
         if self.bench._here(identity):          # one must stand there: the recommended one
-            self.bench.put(accel_link.SLOT, next(entry['id'] for entry in self.bench.ready_made(SETS[0]) if entry['slot'] == accel_link.SLOT))
+            usual = next(slot['fallback'] for slot in resolve.spec_of(self.data, self.bench.stack)['slots'] if slot['id'] == accel_link.SLOT)
+            light = [entry['id'] for entry in self.bench.ready_made(SETS[0]) if entry['slot'] == accel_link.SLOT]
+            if not any(self.bench.put(accel_link.SLOT, other) for other in dict.fromkeys([*light, *usual]) if other != identity):
+                return False
         if not self._keep(self.sets.drop, identity)[1]:
             return False
         self._leave(identity)
@@ -527,6 +723,8 @@ class Page:
             return True
         self.bench.wear(self.shown['stack'], origin=(None, self.shown['name']))
         self.bench.said['items'] = [dict(code='code_worn', name=self.shown['name'])]
+        if self.shown['newer']:             # said under the code too, but the key may be pressed before that is read
+            self.bench.said['items'].append(dict(code='left_newer', n=self.shown['newer']))
         return True
 
     def save_code(self, name=None):
@@ -633,17 +831,16 @@ class Page:
         wanted = self.kept.get('wanted')
         if not wanted or self.bench is None:
             return given_up
-        rows = [row for row in self._rows().values() if row['id'] in wanted['rows']]
-        if len(rows) == len(wanted['rows']) and all(row['state'] == 'ready' for row in rows):
+        if here(wanted, self._rows().values()):
             try:
-                self.sets.use(wanted['stack'])
+                self.sets.arrived(wanted)
             except OSError:
                 if self.unkept != wanted:       # tried again at every look, said once
                     self.unkept = wanted
                     self._tell('not_saved')
                 return True
-            self.kept, self.unkept = self._read(), None
-            self.bench.using = [dict(entry) for entry in wanted['stack']]
+            self.unkept = None
+            self._followed()
         return True
 
     def _followed(self):
@@ -652,15 +849,47 @@ class Page:
         self.stamp = stamp
         if stamp == before or self.bench is None:
             return False
-        using, self.kept = self.kept['using'], self._read()
+        using, waited, self.kept = self.kept['using'], self.kept.get('wanted'), self._read()
+        new = self._added_since()
         now = (self.kept['using'] or {}).get('stack')
         if now == (using or {}).get('stack'):
-            return False
+            return new or self.kept.get('wanted') != waited         # its missing files came, and a video took it into use first
         self.bench.using = now or self.bench.ready_made('light')
         self.before = None
+        if (using or {}).get('at') in (self.kept.get('given_up') or ()):
+            self._tell('set_dropped')
         return True
 
-    stamp = said_checking = unkept = None
+    def _added_since(self):
+        """Take in what was added while this page was not open: a file still on its way when it was left. Whether there was any."""
+        if self.links is None or self._placing():
+            return False                # the one being added here is taken in at its end
+        new = [made for identity, made in accel_link.readable(self.data, self.kept.get('added'), self.links.has).items() if identity not in self.data['pieces']]
+        for made in new:
+            self._take_in(made)
+        return bool(new)
+
+    stamp = said_checking = unkept = adding = None
+
+    def _made_here(self, estimate, stack):
+        """Whether an estimate is what this computer took with this very set."""
+        return estimate['seconds'] is not None and not estimate['left_out'] and self.seconds is not None \
+            and self.seconds.made_here(self.bench.plan(stack), self.kept['ask'])
+
+    def _parts(self):
+        """The level each part is made at ('light' or 'medium') where the asked length is made in parts and those are not made with
+        the set's own steps; else None. With a model of its own every part is made with that one, which is no level."""
+        from .tiers import name_for
+        if any('package' in self.bench.data['pieces'].get(entry['id'], {}) for entry in self.bench.stack):
+            return None
+        plan, ask = self.bench.plan(self.bench.stack), self.kept['ask']
+        part = in_parts(plan)
+        if part == plan or self.bench.resolved(self.bench.stack)['state'] == 'cannot_run':
+            return None
+        if ask['seconds'] < 2 * LONG and (self.seconds is None or self.seconds.whole(plan, ask) is not None or self.seconds(plan, ask) is None):
+            return None                 # it is made at once, or nobody knows
+        sampler = part['sampler']
+        return name_for(sampler['steps'], True, sampler['refine_steps'], part['step_cache'], upscale=sampler.get('upscale', 2))
 
     # ---- what the page shows -----------------------------------------------------------------------------------
     def view(self):
@@ -681,8 +910,11 @@ class Page:
                 rows, same, made = self._code_rows()
                 chosen = [row for row in rows if row['ticked']]
                 made = self.shown['stack'] if len(chosen) == len(rows) else made
+                estimate = self.bench.estimate(made)
                 shown.update(rows=rows, same=same, picked=len(chosen),
-                             made=dict(self.bench.estimate(made), delta=self.bench.gain(made), bytes=sum(self._missing(made).values())))
+                             made=dict(estimate, made_here=self._made_here(estimate, made), delta=self.bench.gain(made), bytes=sum(self._missing(made).values())))
+            for row in view['layers']:
+                row['idle'] = self._idle(row['id'])
             self.said_checking = self.checking()
             view.update(ready=True, known=self.known, checking=self.said_checking, failure=self.failure if not self.known else None, sets=sets, ask=self.kept['ask'], loading=self._loading(), code=shown,
                         can_restore=self.removed is not None, problem=self.problem)
@@ -691,19 +923,30 @@ class Page:
             view['can_undo'] = view['can_undo'] or self._just_removed()
             view['hint'] = not self.kept.get('hinted')
             view['editing'] = self.editing if not any(row['current'] for row in sets) and self._set(self.editing) else None
-            view['links'], view['link'] = self.links is not None, self._link()
+            view['links'], view['link'] = self.links is not None and self._links_work(), self._link()
             view['added'] = [identity for identity, piece in self.data['pieces'].items() if 'source' in piece]
-            view['measured'] = bool(self.seconds and self.seconds.records)     # this computer's own videos, not its card's table
+            view['parts'] = self._parts()
+            view['measured'] = bool(self.seconds and self.seconds.records)     # goes by this computer's own videos, not its card's table alone
+            view['made_here'] = self._made_here(view['estimate'], self.bench.stack)
             return view
         finally:
             self.rows = None
+
+    def _idle(self, identity):
+        """Whether a piece that serves only some lengths does nothing for the video asked for."""
+        package = self.data['pieces'].get(identity, {}).get('package')
+        if package is None:
+            return False
+        from .chosen_model import idle
+        seconds = self.kept['ask']['seconds']           # a long video is made in parts, whose lengths are not known here
+        return idle(package, seconds if seconds < LONG else None, self.bench.resolved(self.bench.stack)['sampler'].get('two_pass'))
 
     def _stack_of(self, name):
         own = next((row['stack'] for row in self.kept['sets'] if row['uid'] == name), None)
         return self.bench.ready_made(name) if own is None else own
 
     def _apply(self, view):
-        state = 'cannot' if view['cannot'] else 'same' if view['same'] else 'download' if view['bytes'] else 'ready'
+        state = 'cannot' if view['cannot'] else 'download' if view['bytes'] else 'same' if view['same'] else 'ready'
         wanted = self.kept.get('wanted')
         if wanted and state == 'download' and view['loading'] and self.bench.alike(wanted['stack'], self.bench.stack):
             state = view['loading']['state']        # downloading, paused or failed
@@ -713,7 +956,8 @@ class Page:
         if state in ('download', 'paused', 'failed'):
             # What is here of a download that was stopped needs no room again.
             left = wanted if state == 'download' else max(0, view['loading']['bytes'] - view['loading']['done'])
-            short = state == 'failed' and view['loading'].get('short') or self._lacks(left)
+            made = sum(row.get('made', 0) for row in self._needed(self.bench.stack))
+            short = state == 'failed' and view['loading'].get('short') or self._lacks(left + made)
         return dict(state=state, reason=view.pop('cannot'), bytes=wanted, waits=view.pop('waits'), same=view.pop('same'), short=short)
 
     def _lacks(self, wanted):

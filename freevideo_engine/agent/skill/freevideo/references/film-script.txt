@@ -58,9 +58,8 @@ Minimal complete example (a 6 second generation with two cuts; a real one has fo
 
 subject_definitions:
 <Subject 1> is the first reference picture: a girl of about ten with a black bob, a green raincoat and a yellow school bag, round face, brown eyes. She looks like this in every cut.
-<Subject 2> is the second reference picture: a tall man in his forties with a short dark beard and a grey cardigan. He looks like this in every cut.
+<Subject 2> is the second reference picture: a tall man in his forties with a short dark beard and a grey cardigan. He looks like this in every cut and speaks in a low calm man's voice.
 <Audio 1> is the voice-timbre reference for <Subject 1> (S1), a clear young girl's voice.
-<Audio 2> is the voice-timbre reference for <Subject 2> (S2), a low calm man's voice.
 
 summary:
 [reference generation + audio reference] Live-action, warm natural light, shallow depth of field. In a warm kitchen at dusk, a girl holds out a mug to her father, who takes it and thanks her.
@@ -69,7 +68,6 @@ retention_analysis:
 <Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - face, black bob, green raincoat, yellow school bag.
 <Subject 2> (appears in [Shot 1], [Shot 2]): fully_preserved - face, beard, grey cardigan.
 <Audio 1>: reference - the target uses the voice timbre of this reference for <Subject 1>.
-<Audio 2>: reference - the target uses the voice timbre of this reference for <Subject 2>.
 
 detailed_description:
 [Shot 1] Medium shot over <Subject 2>'s right shoulder, camera at eye level, locked-off tripod camera, the framing stays fixed for the whole shot. <Subject 1> (S1) stands left of frame in her green raincoat with her yellow school bag on her back, facing him, and holds a white mug out with both hands. <Subject 2> sits at the table on the right of frame, facing her, his grey cardigan in the soft orange light of the window. <Subject 1> says warmly, her eyes on him: <d>[English] It is still warm.</d> Exactly as her voice stops, her lips close and stay closed. <Subject 1> is the only speaker in this shot; <Subject 2> listens with lips closed.

@@ -207,7 +207,7 @@ export function createAudioPanel(host, {state, player, t = translatorFor(null, f
         const detachReason = disabledReason(ctx, {needs: 'video', single: true}) || (locked ? t('This track is locked', '这条轨道已锁定') : '');
         detach.disabled = !!detachReason || !video?.source || !(video.link || rules.canRestoreOriginal(state.record, video.id));
         tip(detach, {name: detach.textContent, use: video?.detached_from ? t('Put the original sound back under the picture', '把原声放回画面下面') : t('Move the picture\'s sound to its own track', '把画面自带的声音拆到单独的轨道'),
-            why: !detach.disabled ? '' : detachReason || (!video?.source ? t('Select a finished picture clip', '先选中一段已生成的画面') : t('This clip has no sound of its own', '这一段没有自带的声音'))});
+            why: !detach.disabled ? '' : detachReason || (!video?.source ? t('Select a finished video clip', '先选中一段已生成的画面') : t('This clip has no sound of its own', '这一段没有自带的声音'))});
         detach.onclick = () => { if (video) video.detached_from ? actions.restoreAudio(video.id) : actions.detachAudio(video.id); };
         const target = count === 1 && clips.length === 1 && rules.canReplaceAudio(state.record, clips[0].id) ? clips[0] : null;
         replace.hidden = !target && mode.id === null; replace.disabled = !target || locked;

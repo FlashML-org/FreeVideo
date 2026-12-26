@@ -26,12 +26,12 @@ _UNSEEN = re.compile(
     r'近视|远视|色盲|脸盲|脸皮|脸面|面子|丢脸|变脸|不要脸|眼光|眼界|眼力|眼神|眼高|眼馋|眼红|眼里|心眼|嘴硬|嘴甜|嘴碎|嘴快|嘴毒|胡说|胡闹|胡来|胡思|看不|听不|离不开|从小|小时候|出生|以前|曾|开始|能|会|匠|裁缝|卖|修(?!长|身|饰|剪)', re.I)
 _LOOKS = re.compile(
     r"\b(?:man|woman|men|women|boy|girl|kid|child|baby|toddler|teen(?:ager)?|lady|gentleman|male|female|aged?|years?[- ]old|young|old|elderly|middle-aged|"
-    r"(?:twen|thir|for|fif|six|seven|eigh|nine)ties|tall|short|slim|slender|thin|fat|chubby|stocky|muscular|build|height|"
+    r"(?:twen|thir|for|fif|six|seven|eigh|nine)ties|tall|short|slim|slender|thin|fat|chubby|stocky|muscular|build|height|physique(?!\s+(?:train|coach|compet))|petite|plump(?!\s+up)|curvy(?!\s+(?:\w+\s+)?(?:roads?|streets?|paths?|lines?))|busty|heavyset|(?:heavily|slightly|powerfully) built|(?:thick|thin|slim|narrow) waist|skinny|lanky|obese|overweight|well-built|hourglass|flat[- ]chest(?:ed)?|(?<!\bon )(?:broad|narrow|wide)[- ](?:shoulder(?:s|ed)?|hips?|hipped|waist)|"
     r"hair(?:ed)?|bangs|fringe|ponytail|bun|braid(?:s|ed)?|curls?|curly|bald|bob|beard(?:ed)?|moustache|mustache|stubble|clean-shaven|face|faced|eyes?|eyed|eyebrows?|freckle[sd]?|skin(?:ned)?|"
     r"nose|lips?|ears?|scar|mole|glasses|sunglasses|earrings?|necklace|wear(?:s|ing)?|wore|dressed|clad|clothes|clothing|outfit|costume|"
     r"coat|raincoat|jacket|blazer|hoodie|sweater|cardigan|shirt|t-shirt|blouse|vest|dress|skirt|gown|suit|uniform|overalls|trousers|pants|jeans|shorts|shoes|sneakers|boots|heels|scarf|hat|cap|tie|gloves|belt|bag|backpack|"
     r"fur|furry|feathers?|tail|paws?|stripe[sd]?|spots?|spotted|(?:black|white|gr[ae]y|red|orange|yellow|green|blue|purple|pink|brown|beige|blond[e]?|silver|gold(?:en)?|navy)(?!\s+(?-i:[A-Z])))\b"
-    r"|[男女](?:人|子|孩|生|士|性|童|的|$)|老人|老头|老太|小孩|孩子|儿童|少年|青年|中年|老年|岁(?!月)|高个|矮个|个子|身材|身高|瘦|胖|壮|"
+    r"|[男女](?:人|子|孩|生|士|性|童|的|$)|老人|老头|老太|小孩|孩子|儿童|少年|青年|中年|老年|岁(?!月)|高个|矮个|个子|身材|身形|体型(?!教练|管理|训练)|体格(?!检查|测试)|身高|瘦|胖|壮|苗条|(?<!羽翼)丰满(?!的?(?:想象|故事|人物|形象|内容))|娇小|平胸|胸部[很较偏]?(?:大|小|平|丰满)|[宽窄]肩|肩膀[很较]?[宽窄]|细腰|腰[很较]?[细粗]|粗腰|大肚子|啤酒肚|溜肩|胯[很较]?[宽窄]|腿[很较]?[长短]|虎背熊腰|"
     r"头发|白发|黑发|金发|红发|发型|短发|长发|卷发|直发|马尾|刘海|辫|光头|[圆方长尖瘦胖小大子蛋红]脸|脸[型上颊蛋庞圆方长尖小大]|眼[睛眸镜角袋皮大小]|[大小圆细凤花独蓝绿黑褐]眼|眉毛|[浓粗细剑柳]眉|胡[子须茬]|[腮字小]胡|雀斑|皮肤|肤色|嘴唇|鼻(?!音)|耳环|疤|痣|"
     r"(?<![看说拆揭戳贯])穿(?!越|帮|透|梭|插|过|针)|戴(?:着|了|一|副|顶|眼镜|墨镜|帽|口罩|围巾|手套|手表|项链|耳|戒|头|面具|领带|红|黑|白)|风衣|外套|大衣|夹克|西装|衬衫|衫|T恤|毛衣|卫衣|马甲|旗袍|校服|制服|裙|裤|鞋(?!匠|店|厂)|靴|袜|帽|围巾|领带|背包|书包|手套|毛色|皮毛|尾巴|条纹|斑点|[黑白灰红橙黄绿蓝紫粉棕褐金银米]色(?!幽默)", re.I)
 # A recording gives these: whose voice it sounds like. How fast or how softly the lines are said is still told.

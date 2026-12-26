@@ -57,6 +57,40 @@ def memory_exhausted(stage, observed):
                  or FLOOR_FAILURE in message))
 
 
+# The finished sampling is on disk when decoding starts, so a decode that ran out of memory is made again by itself, each
+# time in a fresh process that needs less (macos_decode.tile_group_size).
+DECODE_RETRIES = 2
+DECODE_ROOM_BYTES = 4 * 2**30        # beyond the reserve: what four tiles together were measured to need
+NO_ALLOWANCE = 'No unified-memory allowance remains'
+
+
+def decode_retry(observed, returncode, earlier):
+    """How the decode that just failed is made again: dict(kind, killed, smaller), or None when it is not.
+
+    One that macOS ended (SIGKILL, no receipt) is made again only once, with the least memory: another try that takes as
+    much could bring down the whole computer. `earlier` are the answers given before in this request."""
+    if len(earlier) >= DECODE_RETRIES or any(row['killed'] for row in earlier):
+        return None
+    message = str(observed.get('error_message', ''))
+    # 137: how macos_process_host, which every stage runs under on a Mac, passes a SIGKILL on.
+    if returncode in (-9, 137) and 'receipt_error' in observed:
+        return dict(kind='unified_memory', killed=True, smaller=DECODE_RETRIES)
+    if observed.get('success') is not False or not any(text in message for text in (
+            'MPS backend out of memory', METAL_FAILURE, FLOOR_FAILURE, NO_ALLOWANCE)):
+        return None
+    return dict(kind='metal_command_buffer' if METAL_FAILURE in message else 'unified_memory',
+                killed=False, smaller=len(earlier) + 1)
+
+
+def wait_for_decode_room(resource):
+    """Memory the ended process or another program gives back can take a while to show as available."""
+    from .system import system_memory
+    deadline = time.monotonic() + SHORTFALL_WAIT_SECONDS
+    while (system_memory()['available_bytes'] - resource['reserve_bytes'] < DECODE_ROOM_BYTES
+            and time.monotonic() < deadline):
+        time.sleep(SHORTFALL_POLL_SECONDS)
+
+
 def joined_admission(engine, value):
     """Decide in the GPU worker, using its enforced cap and validated packed rows."""
     mode = sampling_lifetime(value['resources'])
@@ -187,6 +221,7 @@ def run(value):
                 stages = ['upscale', 'refinement', 'decode']
             joined = False
             retry = metal_retry = avoid_mlx = False
+            decode_retries = []
             for stage in stages:
                 if joined and stage in ('upscale', 'refinement'):
                     continue
@@ -204,6 +239,8 @@ def run(value):
                     retry_options = {'memory_retry': True} if retry and stage in ('first-pass', 'refinement') else {}
                     if retry_options and avoid_mlx:
                         retry_options['avoid_mlx'] = True
+                    if stage == 'decode' and decode_retries:
+                        retry_options = {'decode_smaller': decode_retries[-1]['smaller']}
                     save(request, dict(value, phase=stage, report=str(receipt), **retry_options))
                     tick = time.monotonic()
                     try:
@@ -212,8 +249,23 @@ def run(value):
                         processes.run([sys.executable, '-m', __name__, '--request', str(request)],
                             env=dict(os.environ, **{LOCK_ENV: str(descriptor)}),
                             pass_fds=(descriptor,), check=True)
-                    except subprocess.CalledProcessError:
+                    except subprocess.CalledProcessError as error:
                         failed = read_receipt(receipt)
+                        again = decode_retry(failed, error.returncode, decode_retries) if stage == 'decode' else None
+                        if again:
+                            decode_retries.append(again)
+                            result.setdefault('memory_retries', []).append(dict(phase=stage, **again,
+                                error_type=failed.get('error_type'), error_message=failed.get('error_message')
+                                or 'Decoding was ended by macOS (signal 9)',
+                                process_seconds=time.monotonic() - tick))
+                            attempt = len(decode_retries) + 1
+                            print(json.dumps(dict(event='resource_retry', retry=dict(failed_phase='decode',
+                                kind=again['kind'], attempt=attempt,
+                                max_attempts=attempt if again['killed'] else DECODE_RETRIES + 1,
+                                reuse_first_pass=True, reuse_sampling=True))), flush=True)
+                            receipt.unlink(missing_ok=True)
+                            wait_for_decode_room(value['resources'])
+                            continue
                         if failed.get('error_type') == 'ResumeRejected' and (artifacts / 'first-pass-step.pt').is_file():
                             # The saved step did not reach the sampler. Start the pass
                             # over without spending the retry.
@@ -586,6 +638,7 @@ def worker(value):
                         reuse_weights=True, refinement_resident_bytes=admission['refinement_resident_bytes'],
                         first_pass_saved=first_saved, phase_changed=changed,
                         staged=sampling.get('staged', False), scale=sampling.get('scale', 2),
+                        **(dict(made_for=sampling['made_for']) if sampling.get('made_for') is not None else {}),
                         **(dict(continuation=continuation) if continuation is not None else {}))
                     result.update(sampling_passes=measured['sampling_passes'],
                         shared_sampling_residency=measured['shared_sampling_residency'],
@@ -636,6 +689,9 @@ def worker(value):
             video, stats = upscale_latents(initial['video'], sampling, value['base'], backend)
             audio = initial['audio']
             first_tail = initial.get('continuation_first')
+            if first_tail is None:
+                # A preview keeps no ending of its first pass; the video made from it is gone on from like any other.
+                capture_first(initial['video'])
             result.update(upscale=stats, work_seconds=stats['stage_seconds'])
             name = 'upscaled.pt'
         elif phase == 'decode' and value.get('fast_tier') is not None:
@@ -673,7 +729,8 @@ def worker(value):
                 **(dict(audio_lead_in_callback=keep_audio_lead_in)
                    if continuation is not None and original_audio is None else {}),
                 **(dict(original_audio=original_audio) if original_audio is not None else {}),
-                **(dict(hide_tail_frames=hidden) if hidden else {}))
+                **(dict(hide_tail_frames=hidden) if hidden else {}),
+                **(dict(smaller=value['decode_smaller']) if value.get('decode_smaller') else {}))
             if original_audio is not None:
                 # What was written into the file replaces what was asked for, as on CUDA.
                 result['original_audio'] = result['decode']['original_audio']

@@ -25,19 +25,20 @@ _last_locked_bytes = 0
 _last_locked_lock = threading.Lock()
 
 
-def _locked_block_may_be_small(nbytes, device):
+def _locked_block_may_be_small(nbytes, device, let_go=False):
     """True when a locked buffer of `nbytes` must be left pageable: the allocator's cache could not be emptied for it.
 
     Called before every locked residual allocation. A size other than the one the cache was last emptied for waits for
     the device, which may still be copying into an old buffer, and empties the allocator's cache; the allocation then
     gets a block of its own. The size is remembered only when the cache was emptied, so without the hook every
-    allocation of that size stays pageable. The same size again, or one up to LOCKED_RENEW_BYTES, touches nothing.
+    allocation of that size stays pageable. The same size again, or one up to LOCKED_RENEW_BYTES, touches nothing, unless
+    the caller has just `let_go` of a smaller block, which lies in the cache whatever was asked for last.
     """
     global _last_locked_bytes
     if nbytes <= LOCKED_RENEW_BYTES:
         return False
     with _last_locked_lock:
-        if nbytes == _last_locked_bytes:
+        if nbytes == _last_locked_bytes and not let_go:
             return False
         from .torch_compat import empty_host_cache
         if device.type == 'cuda':
@@ -46,6 +47,16 @@ def _locked_block_may_be_small(nbytes, device):
             return True
         _last_locked_bytes = nbytes
         return False
+
+
+def locked_plane(count, dtype, device):
+    """A locked buffer for weights on their way to the device, not one the allocator kept from a smaller request: a text
+    layer and a video block fall into the same bucket. Where its cache cannot be emptied the buffer is taken as it
+    comes, as before: sending every block through pageable memory would cost each step."""
+    device = torch.device(device)
+    if device.type == 'cuda':
+        _locked_block_may_be_small(count * dtype.itemsize, device)
+    return torch.empty(count, dtype=dtype, pin_memory=True)
 
 
 class ResidualState:

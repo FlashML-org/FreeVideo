@@ -51,6 +51,9 @@ KEYS = {
     'freevideo.canvas.loop': 1 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
     'freevideo.app.studio_draft': 256 * KB,
+    # The image view's (app/src/image/draft.ts): prompt, boxes, seed and reference pictures, one entry for each of the last
+    # eight tabs. A picture edited there keeps its strokes, which can be long.
+    'freevideo.imageView.draft': 8 * MB,
     # The text of a problem report not sent yet (app/src/report): kept until it is sent or cleared.
     # The report box sets no length: as the prompt tags, this takes any text a page could keep.
     # Where 16 MB comes from: a page keeps a draft in localStorage, and MDN (Web API > Storage API > "Storage quotas and
@@ -93,7 +96,7 @@ KEYS = {
 }
 # Keys whose values name files without keeping them (private_refs: a deleted file may still go, and leaves the creation
 # draft): drafts that only offer again what was last set up.
-NOT_HOLDERS = frozenset({'freevideo.app.studio_draft', 'freevideo.app.studio_draft_moved', 'freevideo.app.report_draft'})
+NOT_HOLDERS = frozenset({'freevideo.app.studio_draft', 'freevideo.app.studio_draft_moved', 'freevideo.app.report_draft', 'freevideo.imageView.draft'})
 # Keys with a part of their own after a fixed start: the editor's unsent saves (one per session), a backup of
 # ComfyUI's unsaved workflow tabs, and each saved edit's view (what was typed for it and the parts queued to send).
 # Each family holds at most its number of keys (COPIES, or more for small values one per edit).

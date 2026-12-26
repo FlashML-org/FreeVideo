@@ -12,6 +12,7 @@ A file asked for without its current hash (a stylesheet or picture named from co
 """
 import argparse
 import asyncio
+from datetime import datetime, timedelta
 import hashlib
 import json
 import logging
@@ -23,8 +24,9 @@ import sys
 from types import SimpleNamespace
 
 from aiohttp import web, WSMsgType
+from aiohttp.abc import AbstractAccessLogger
 
-from . import host, proxy_identity, route_groups, startup_work
+from . import host, open_lines, proxy_identity, route_groups, startup_work
 from .app_entry import CREATE
 
 WEB = Path(__file__).resolve().parents[1] / 'web'
@@ -110,14 +112,10 @@ class PageHost:
         self.client_id = None
         self.loop = None
         self.app.on_startup.append(self._started)
-        self.app.on_shutdown.append(self._closing)
+        open_lines.close_when_ending(self.app)
 
     async def _started(self, app):
         self.loop = asyncio.get_running_loop()
-
-    async def _closing(self, app):
-        for socket in list(self.sockets.values()):
-            await socket.close()
 
     def add_own_routes(self):
         """The service's own routes; added last so FreeVideo's route groups are matched first."""
@@ -355,8 +353,15 @@ def build(base, *, models=None, web_root=WEB, listen='127.0.0.1', port=8190, eng
     return page
 
 
-# aiohttp's own line without the page a request came from: that address may hold the words of a description for a moment.
-ACCESS_LOG = '%a %t "%r" %s %b "-" "%{User-Agent}i"'
+class AnsweredLog(AbstractAccessLogger):
+    """The list of answered requests, kept by the launcher: without what follows the ? of an address (the key of a
+    link for another device, the size and length asked about) and without the page a request came from, which has it too
+    and may hold the words of a description for a moment."""
+
+    def log(self, request, response, time):
+        began = (datetime.now().astimezone() - timedelta(seconds=time)).strftime('%d/%b/%Y:%H:%M:%S %z')
+        self.logger.info('%s [%s] "%s %s" %s %s "%s"', request.remote, began, request.method, request.rel_url.raw_path,
+                         response.status, response.body_length, request.headers.get('User-Agent', '-'))
 
 
 def main(argv=None):
@@ -380,7 +385,8 @@ def main(argv=None):
         logging.info('[FreeVideo] %s', text)
         if note is not None:
             note.open()
-    web.run_app(page.app, host=listen_hosts(args.listen), port=args.port, print=listening, access_log_format=ACCESS_LOG)
+    web.run_app(page.app, host=listen_hosts(args.listen), port=args.port, print=listening, access_log_class=AnsweredLog,
+                shutdown_timeout=open_lines.REQUEST_SECONDS)
 
 
 if __name__ == '__main__':

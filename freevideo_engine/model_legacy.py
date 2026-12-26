@@ -47,12 +47,15 @@ class Through:
         if not rows:
             return self._installer.state()
         busy = [row for row in rows if row['state'] in ('queued', 'downloading', 'checking')]
+        if busy:
+            # The downloader may have ended with an update or with the computer: whoever asks how far it is starts it again.
+            # One that will not stay started fails the rows it leaves.
+            from . import model_routes
+            model_routes.keep_running(*self._table(), busy)
+            busy = [row for row in busy if row['state'] != 'failed']
         pick = busy[0] if busy else next((row for row in rows if row['state'] in ('failed', 'paused')), rows[0])
         value = install_value(pick)
         if busy:
-            # The downloader may have ended with an update or with the computer: whoever asks how far it is starts it again.
-            from . import model_routes
-            model_routes.keep_running(*self._table(), busy)
             value['done'], value['total'] = sum(r['done'] or 0 for r in busy), sum(r['total'] or 0 for r in busy)
         return value
 

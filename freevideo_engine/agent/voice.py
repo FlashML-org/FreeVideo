@@ -797,7 +797,7 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25)
                     began = None
                     continue
                 error = state.get('error')
-                raise JobError(DUB_CODES.get(error, 'voice_failed'), 'The voice could not be made (%s)' % error)
+                raise JobError(DUB_CODES.get(error, 'voice_failed'), 'The voice could not be made (%s)' % error, exception=state.get('exception'))
             rows = {}
             root = Path(service.input_directory())
             for item in made:

@@ -14,6 +14,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from . import known_reasons
 from .keep_awake import awake_for
 from .music.words import drop_clauses, split as split_words
 
@@ -27,17 +28,15 @@ PREEMPTIONS = 8
 POLL_SECONDS = .5
 _JOB_ID = re.compile(r'm-[0-9a-f]{32}')
 _FIELDS = {'frames', 'text', 'style', 'mood', 'seed', 'quiet', 'download'}
-REASONS = ('music_download_failed', 'disk_space', 'out_of_memory', 'music_failed', 'invalid_request', 'busy', 'unsupported', 'failed')
+# Why the model's download stopped, where that is known: image_pack's reasons, and 'paused' where somebody paused it.
+DOWNLOAD_REASONS = ('disk_space', 'disk_failed', 'disk_away', 'write_failed', 'offline', 'paused')
+REASONS = (*DOWNLOAD_REASONS, 'music_download_failed', 'out_of_memory', 'music_failed', 'invalid_request', 'busy', 'unsupported', 'failed')
 
 
-def _disk_or_network_reason(error, download=False):
-    """A full disk, or (while downloading) a lost network, as the reason the page already words; None when it is neither."""
+def _disk_reason(error):
+    """A full disk as the reason the page already words; None when it is not that."""
     from .disk_space import ran_out
-    if ran_out(error):
-        return 'disk_space'
-    if download and isinstance(error, (ConnectionError, TimeoutError)) or download and type(error).__name__ in ('URLError', 'HTTPError', 'ReadTimeout', 'ConnectTimeout', 'ChunkedEncodingError', 'IncompleteRead'):
-        return 'music_download_failed'
-    return None
+    return 'disk_space' if ran_out(error) else None
 
 
 # Presets: the genre and instruments, then the feeling and pace. Instrumental only, as the Agent asks for.
@@ -192,7 +191,9 @@ def fetch_model(pack, *, phase, cancelled, poll=1.):
             raise InterruptedError('cancelled')
         if not value['running']:
             # Paused, stopped or failed there: the next press goes on from what is on the disk.
-            raise MusicFailed('disk_space' if value['reason'] == 'disk_space' or not value['disk_ok'] else 'music_download_failed')
+            if not value['disk_ok']:
+                raise MusicFailed('disk_space')
+            raise MusicFailed(value['reason'] if value['reason'] in DOWNLOAD_REASONS else 'music_download_failed', value.get('exception'))
         phase('downloading', value['fraction'])
         time.sleep(poll)
 
@@ -222,6 +223,8 @@ class MusicQueue:
         value = {key: job[key] for key in ('id', 'state', 'phase', 'fraction', 'reason', 'result')}
         if job['state'] == 'failed' and job.get('log_mark') is not None:
             value['log_mark'] = job['log_mark']   # where the engine log ended at the failure (engine_log), for its report
+        if job['state'] == 'failed' and job.get('exception'):
+            value['exception'] = job['exception']   # the error's name, for a sentence that has no reason to give
         # Composing reports no steps; the page shows time instead, from how long it took here last time.
         if job['state'] == 'running' and job['phase'] == 'composing' and job['began'] is not None:
             value['elapsed'] = round(self.clock() - job['began'], 1)
@@ -343,9 +346,10 @@ class MusicQueue:
                         code = getattr(error, 'code', None)
                         if code not in REASONS:
                             logging.warning('[FreeVideo] Editor music failed', exc_info=error)
-                            code = _disk_or_network_reason(error) or 'music_failed'
+                            code = _disk_reason(error) or 'music_failed'
                         from . import engine_log
-                        job.update(state='failed', phase=None, reason=code, log_mark=engine_log.mark())
+                        job.update(state='failed', phase=None, reason=code, log_mark=engine_log.mark(),
+                                   exception=getattr(error, 'exception', None) or known_reasons.exception_name(error))
                 if not isinstance(error, Exception):
                     raise
 
@@ -355,9 +359,9 @@ class MusicBusy(Exception):
 
 
 class MusicFailed(Exception):
-    def __init__(self, code):
+    def __init__(self, code, exception=None):
         super().__init__(code)
-        self.code = code
+        self.code, self.exception = code, exception
 
 
 class MusicPack:
@@ -416,7 +420,9 @@ class MusicPack:
         if row is not None:
             running = row['state'] in ('queued', 'downloading', 'checking')
             value = dict(running=running, fraction=min(.99, row['done'] / row['total']) if running and row['total'] else 0.,
-                         reason=row['reason'] if row['state'] in ('failed', 'paused', 'queued') else None)
+                         reason='paused' if row['state'] == 'paused' else row['reason'] if row['state'] in ('failed', 'queued') else None)
+            exception = known_reasons.row_exception(self.table()[0], 'music-pack') if row['state'] == 'failed' else None
+            value.update(dict(exception=exception) if exception else {})
         if self._status is not None:
             pack = self._status(machine['model_root'])
         else:
@@ -476,18 +482,20 @@ class MusicPack:
             with self.lock:
                 self.value['fraction'] = max(self.value['fraction'], min(.99, float(fraction)))
 
-        reason = None
+        reason = exception = None
         try:
             service.install(model_root, root, progress, stop.is_set)
         except InterruptedError:
             pass
         except service.MusicError as error:
-            reason = error.reason or 'failed'
+            reason, exception = error.reason or 'failed', known_reasons.exception_name(error)
         except Exception as error:  # noqa: BLE001 - the page says it did not download; the log keeps why
             logging.warning('[FreeVideo] Music model download failed', exc_info=True)
-            reason = _disk_or_network_reason(error, download=True) or 'failed'
+            reason, exception = known_reasons.download_reason(error), known_reasons.exception_name(error)
+            reason = 'failed' if reason == 'download_failed' else reason
         with self.lock:
-            self.value = dict(running=False, fraction=0. if reason or stop.is_set() else 1., reason=reason)
+            self.value = dict(running=False, fraction=0. if reason or stop.is_set() else 1., reason=reason,
+                              **(dict(exception=exception) if exception else {}))
 
 
 def available(installation=None):

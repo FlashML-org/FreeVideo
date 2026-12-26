@@ -634,8 +634,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             case 'open-load': case 'open-session': return t('This edit could not be opened. Try again; if it still fails, choose "Report a problem".', '未能打开这个剪辑。请重试；仍然失败时，请点击“提交问题”。');
             case 'sources': return t('Details of the media on the timeline could not be loaded. Try again; if it still fails, choose "Report a problem".', '时间线上素材的信息未能加载。请重试；仍然失败时，请点击“提交问题”。');
             case 'projects': return t('The list of edits could not be loaded. Try again; if it still fails, choose "Report a problem".', '剪辑列表未能加载。请重试；仍然失败时，请点击“提交问题”。');
-            case 'init': return t('The editor could not finish starting. Try again; if it still fails, choose "Report a problem".', '剪辑页未能完成启动。请重试；仍然失败时，请点击“提交问题”。');
-            case 'components': return t('Some editor features could not be loaded. Try again; if it still fails, choose "Report a problem".', '剪辑页的部分功能未能加载。请重试；仍然失败时，请点击“提交问题”。');
+            case 'init': return t('The editor could not finish starting. Try again; if it still fails, choose "Report a problem".', '剪辑视图未能完成启动。请重试；仍然失败时，请点击“提交问题”。');
+            case 'components': return t('Some editor features could not be loaded. Try again; if it still fails, choose "Report a problem".', '剪辑视图的部分功能未能加载。请重试；仍然失败时，请点击“提交问题”。');
             case 'cancel-export': return t('The export could not be canceled. Try again; if it still fails, choose "Report a problem".', '未能取消导出。请重试；仍然失败时，请点击“提交问题”。');
             case 'frame': return t('The current frame could not be saved. Try again; if it still fails, choose "Report a problem".', '未能保存当前画面。请重试；仍然失败时，请点击“提交问题”。');
             case 'stems': return t('The voice and music could not be separated. Try again; if it still fails, choose "Report a problem".', '未能分离人声和伴奏。请重试；仍然失败时，请点击“提交问题”。');
@@ -2005,7 +2005,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 if (queue.dirty) return null;
                 if (!state.record.id) return {state: 'failed', reason: 'no_sound'};
                 for (let attempt = 0; ; attempt++) {
-                    try { return await store.startEars(state.record.id, state.record.revision); }
+                    try { return await store.startEars(state.record.id, state.record.revision, pageLanguage()); }
                     catch (value) {
                         if (value.status !== 409 || attempt >= 2) throw value;
                         queue.enqueue(state.record); await queue.flush();

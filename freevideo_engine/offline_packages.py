@@ -1037,12 +1037,19 @@ def place_model(item, here, progress=lambda **kw: None):
         raise ValueError(model_repair.FILE_CHANGED + ' ' + plain(target)) from error
     except OSError:
         pass
-    # Preserve an interrupted copy under a unique staging name; the final name
-    # is published only when complete, without replacing a newly arrived file.
+    # The final name is published only when the copy is complete, without replacing a newly arrived file. A copy that
+    # stops is of no use to the next try, which starts another: it goes, and leaves the room it took.
     with tempfile.NamedTemporaryFile(prefix='model-copy-', suffix='.copying',
                                     dir=target.parent, delete=False) as output:
         partial = Path(output.name)
-    copy_progress(src, partial, file_progress(progress, 'copy_bytes', src.stat().st_size))
+    try:
+        copy_progress(src, partial, file_progress(progress, 'copy_bytes', src.stat().st_size))
+    except BaseException:
+        try:
+            partial.unlink()
+        except OSError:
+            pass        # held by another program, or its disk is gone: the reason the copy stopped is the one to tell
+        raise
     publish_without_overwrite(partial, target)
     return model_repair.file_id(target)
 

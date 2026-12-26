@@ -4,7 +4,8 @@
 // (_meta.keywords.cut in web/locales/<tag>.json), which is read in that language's page as well.
 import { KEYWORDS, keywordList, keywordSource } from './i18n.js';
 
-const TIME = /^[ \t　]*(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?(?![\d.:])[ \t　]*([^\r\n]*)$/;
+// A line may say until when (0:02-0:05, 0:02 - 0:05:): it begins at the first.
+const TIME = /^[ \t　]*(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?(?:[ \t　]*[-\u2013\u2014~\uff5e\u301c\u5230\u81f3][ \t　]*\d{1,3}:[0-5]\d(?:\.\d{1,3})?(?!\d)[:：]?)?(?![\d.:])[ \t　]*([^\r\n]*)$/;
 const LOOSE = /^[ \t　]*\d{1,3}:\d{1,2}(?![\d:])/;
 const SPEECH = /^@?([^:：\s　][^:：]{0,11}?)[ \t　]*[:：][ \t　]*(\S[^\r\n]*)$/;
 const NAME_BREAK = /[,.;!?，。；！？]/;

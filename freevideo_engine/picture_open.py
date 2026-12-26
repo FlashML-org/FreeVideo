@@ -17,6 +17,13 @@ def open_picture(source):
     return image
 
 
+def shown_size(path):
+    """(width, height) of the picture at `path` as it is shown: a photo taken upright is higher than wide."""
+    with open_picture(path) as picture:
+        turned = picture.getexif().get(0x0112, 1) in (5, 6, 7, 8)
+        return picture.size[::-1] if turned else picture.size
+
+
 def _scales(stream):
     """Whether the JPEG at the start of `stream` is a kind that can be decoded smaller. Anything unusual: no."""
     if stream is None:

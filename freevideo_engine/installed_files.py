@@ -9,7 +9,8 @@ import os
 from pathlib import Path
 import shutil
 
-from . import kept_records, windows_names
+from . import disk_space, kept_records, windows_names
+from .finished_records import _settled
 from .long_paths import io_path, plain, plain_errors, resolved
 from .monitoring import save
 
@@ -62,6 +63,19 @@ def chosen(directory):
     if io_path(files).exists() and not io_path(files).is_dir():
         raise ValueError('The installation folder is a file: ' + plain(files))
     return files, parent / ENGINE
+
+
+def location_problem(engine):
+    """Why nothing can be installed in the engine folder `engine`, '' when it can: 'number-sign' (a '#' anywhere in its path:
+    uv takes it for the start of a URL's fragment, on every system, and does not find the engine's source, which it is
+    given only after PyTorch was downloaded) or 'fat32' (no file over 4 GB).
+    An installation that is there already works and is never named."""
+    engine = resolved(Path(engine).expanduser())
+    if (io_path(engine) / 'machine.json').is_file():
+        return ''
+    if '#' in plain(engine):
+        return 'number-sign'
+    return 'fat32' if disk_space.problem(engine) == 'fat32' else ''
 
 
 def engine_beside(files):
@@ -185,7 +199,7 @@ def _join(folder, into):
             except (OSError, ValueError):
                 continue
             if isinstance(rows, dict) and isinstance(there, dict):
-                save(target, {**rows, **there})
+                save(target, {**rows, **there}, durable=True)
                 path.unlink()
         else:
             stays.add(path.name)
@@ -200,9 +214,32 @@ def _move(path, target):
             raise
         partial = target.with_name('.%s.moving' % target.name)
         shutil.rmtree(partial) if partial.is_dir() else partial.unlink(missing_ok=True)
-        shutil.copytree(path, partial, symlinks=True) if path.is_dir() else shutil.copy2(path, partial)
-        partial.rename(target)
+        try:
+            shutil.copytree(path, partial, symlinks=True) if path.is_dir() else shutil.copy2(path, partial)
+            _on_disk(partial)
+            partial.rename(target)
+        except BaseException:
+            # The works are still where they were; a part of a copy would only fill the disk that had no room for it.
+            shutil.rmtree(partial, ignore_errors=True) if partial.is_dir() else partial.unlink(missing_ok=True)
+            raise
+        try:
+            _settled(target.parent)
+        except OSError:
+            pass        # some network folders have no such thing
         shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+
+def _on_disk(copy):
+    """Return once the other disk holds the copy: what it was made from is removed next, and a power loss must not take both."""
+    from .monitoring import on_disk
+    for folder, _, names in os.walk(copy) if copy.is_dir() else [(copy.parent, (), (copy.name,))]:
+        files = [Path(folder) / name for name in names]
+        # A link has nothing of its own to write, and Windows does this only for a file that may be written to.
+        try:
+            on_disk(*(file for file in files if not file.is_symlink() and (os.name != 'nt' or os.access(file, os.W_OK))))
+        except OSError as error:
+            if error.errno not in (errno.EINVAL, errno.ENOTSUP):        # some network folders cannot say it; the copy is whole
+                raise
 
 
 def _node_receipt(files):

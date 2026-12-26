@@ -253,8 +253,11 @@ def nvidia_smi():
     if found:
         return found
     if windows():
-        for path in (Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/nvidia-smi.exe',
-                     Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'NVIDIA Corporation/NVSMI/nvidia-smi.exe'):
+        # A 32-bit process is shown other folders under these names; Sysnative and ProgramW6432 name the real ones to it.
+        root, programs = Path(os.environ.get('SystemRoot', r'C:\Windows')), os.environ.get('ProgramFiles', r'C:\Program Files')
+        for path in (root / 'System32/nvidia-smi.exe', root / 'Sysnative/nvidia-smi.exe',
+                     *(Path(folder) / 'NVIDIA Corporation/NVSMI/nvidia-smi.exe'
+                       for folder in (os.environ.get('ProgramW6432') or programs, programs))):
             if path.is_file():
                 return str(path)
     raise RuntimeError('NVIDIA driver/nvidia-smi is missing. Install NVIDIA driver 580+ and restart before setup.')

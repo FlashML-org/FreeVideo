@@ -20,19 +20,20 @@ import threading
 import time
 import uuid
 
-from . import LINE_LIMIT, image_download, image_model, image_pack, keep, progress_model
+from . import LINE_LIMIT, image_download, image_model, image_pack, keep, progress_model, reference_fit
 from .. import model_repair, server_mode, slept
 from ..log_tail import tail as log_tail
 from .loras import ERRORS as LORA_ERRORS, resolve_selection
-from ..disk_space import ran_out
+from ..disk_space import file_reason, ran_out
 
 
+from .. import shared_file
 from ..download_settings import observed_speed
 from ..exit_diagnostics import clean_reading
 from ..monitoring import save
 from .failure import (Context, classify_exception, HOST_MESSAGE, host_memory_shortage, ERRORS, FailureError, MESSAGE_ZH, MESSAGES, NO_REPORT, STAGES, UNIFIED_MESSAGES,
                       classify_exception)
-from ..picture_open import open_picture
+from ..picture_open import open_picture, shown_size
 
 def messages(code):
     """A failure's sentence in English and Chinese, as message_en and message_zh; nothing for a code without one."""
@@ -125,6 +126,8 @@ UNDO_GRACE = 3
 KEEP_DAYS = 30
 # The 高清 size is offered from this much card memory; smaller cards keep one size.
 HIGH_SIZE_MIN_TOTAL = 6 * 1024 ** 3
+# Held back from a card's total where the driver does not say what it keeps (an 8 GB card: about 250 MiB).
+UNREAD_RESERVE = int(0.4 * 2**30)
 INFERENCE_TIMEOUT = 600.
 H3_INFERENCE_TIMEOUT = 1800.
 MOSS_INFERENCE_TIMEOUT = 1800.
@@ -723,27 +726,79 @@ class Service:
 
     def size_tiers(self, machine):
         """The sizes this card offers: the standard one always, the high one only with enough card memory."""
-        total = None
         unified = self.unified_total(machine)
         if unified is not None:
             from .image_policy import unified_budget
             total = unified_budget(unified)
-        elif machine.get('device_backend', 'cuda') == 'cuda':
-            from ..background_room import Gpu
-            from ..gpu_budget import open_bounded
-
-            def read():
-                gpu = Gpu(machine.get('gpu_uuid'))
-                try:
-                    memory = gpu.memory()
-                    return memory[1] if memory else None
-                finally:
-                    gpu.close()
-            try:
-                total = open_bounded(read, .5)
-            except (OSError, RuntimeError, AttributeError, ValueError):
-                total = None
+        else:
+            total = self.card_total(machine)
         return ['standard', 'high'] if total and total >= HIGH_SIZE_MIN_TOTAL else ['standard']
+
+    def card_total(self, machine, *, for_programs=False):
+        """All the memory of the separate card pictures are made on, or None when it cannot be read.
+
+        ``for_programs`` leaves out what the driver keeps for itself, as the engine's own total does.
+        """
+        if machine.get('device_backend', 'cuda') != 'cuda':
+            return None
+        from ..background_room import Gpu
+        from ..gpu_budget import open_bounded
+
+        def read():
+            gpu = Gpu(machine.get('gpu_uuid'))
+            try:
+                memory = gpu.memory()
+                if not memory:
+                    return None
+                if not for_programs:
+                    return memory[1]
+                reserved = gpu.reserved()
+                return memory[1] - (UNREAD_RESERVE if reserved is None else reserved)
+            finally:
+                gpu.close()
+        try:
+            return open_bounded(read, .5)
+        except (OSError, RuntimeError, AttributeError, ValueError):
+            return None
+
+    def reference_room(self, value):
+        """How many of the reference pictures, from the first, this computer can use in one H3 picture.
+
+        ``max`` counts those given; ``more`` says whether one more (the least demanding kind) would still fit. ``max``
+        is None when the card cannot be read: the page then keeps the model's own limit. Other programs' use of the
+        card is not counted; generating still refuses when it leaves too little.
+
+        The pictures are ``images`` (names) or, before they are uploaded, ``sizes``: [width, height] as seen upright.
+        """
+        def pixels(size):
+            return (isinstance(size, (list, tuple)) and len(size) == 2
+                    and all(type(side) is int and 1 <= side <= 65535 for side in size))
+        sizes, names = value.get('sizes'), value.get('images')
+        width, height = value.get('width'), value.get('height')
+        given = names if sizes is None else sizes
+        if (not isinstance(given, list) or len(given) > H3_MAX_IMAGES or not pixels((width, height))
+                or sizes is not None and not all(map(pixels, sizes))):
+            raise ValueError('invalid_request')
+        _, machine = self.installation()
+        total = self.card_total(machine, for_programs=True)
+        if not total:
+            return dict(max=None, more=True)
+        limit = machine.get('vram_gib')
+        beside = reference_fit.BESIDE_ENCODER if machine.get('model_root') and self.h3_resident(machine) else 0
+        usable = (min(int(limit * 2**30), total) if limit else total) - reference_fit.PICTURE_CONTEXT - beside
+        sizes = [tuple(size) for size in sizes or ()]
+        for name in names if given is names else ():
+            try:
+                with open_picture(self.media_path(name)) as image:
+                    # EXIF orientations 5 to 8 turn the picture on its side.
+                    sizes.append(image.size[::-1] if image.getexif().get(0x0112) in (5, 6, 7, 8) else image.size)
+            except OSError:
+                raise ValueError('invalid_media') from None
+        most = reference_fit.most(sizes, width, height, usable)
+        square = (reference_fit.REFERENCE_SHORT_EDGE[0],) * 2
+        more = (most == len(sizes) < H3_MAX_IMAGES
+                and reference_fit.pick_edge(sizes + [square], width, height, usable) is not None)
+        return dict(max=most, more=more)
 
     def pack_state(self, ready, problem=None):
         """Progress of the Qwen-Image download this page started, in both languages for a failure."""
@@ -1073,11 +1128,21 @@ class Service:
             record['reference_refs'] = list(refs)
         return record
 
-    def records(self, output=None):
+    @staticmethod
+    def rows_of(path, strict):
+        """What a history file holds. With ``strict``, for a file that is written back: one that is there and cannot be
+        read is an error, never no rows, which would then be written over all of them."""
         try:
-            rows = json.loads(((output or self.output_directory()) / RECORDS_FILE).read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+            return json.loads(shared_file.read_text(path, tries=shared_file.TRIES if strict else 1))
+        except (FileNotFoundError, ValueError):
             return {}
+        except OSError:
+            if strict:
+                raise
+            return {}
+
+    def records(self, output=None, strict=False):
+        rows = self.rows_of((output or self.output_directory()) / RECORDS_FILE, strict)
         return {name: row for name, row in rows.items() if isinstance(row, dict)} if isinstance(rows, dict) else {}
 
     def note_record(self, path, record):
@@ -1086,7 +1151,7 @@ class Service:
             return
         try:
             output = self.output_directory()
-            rows = self.records(output)
+            rows = self.records(output, strict=True)
             rows[Path(path).name] = record
             # A picture waiting in the trash keeps its record: undo needs it, and the final delete forgets its prompt by it.
             present = {entry.name for entry in output.iterdir()} | self.trashed_names(output)
@@ -1243,13 +1308,10 @@ class Service:
                 pass
         return {found.group(1) for found in (re.fullmatch(r'%s-(.+)' % TRASH_BATCH.pattern, entry) for entry in entries) if found}
 
-    @staticmethod
-    def made_by(output):
+    @classmethod
+    def made_by(cls, output, strict=False):
         """File name -> model id for the pictures that have a record; an unreadable file counts as no record."""
-        try:
-            rows = json.loads((output / MODELS_FILE).read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return {}
+        rows = cls.rows_of(output / MODELS_FILE, strict)
         if not isinstance(rows, dict):
             return {}
         return {name: model for name, model in rows.items() if isinstance(model, str) and model in image_model.MODELS}
@@ -1260,7 +1322,7 @@ class Service:
             return
         try:
             output = self.output_directory()
-            rows = self.made_by(output)
+            rows = self.made_by(output, strict=True)
             rows[Path(path).name] = model
             present = {entry.name for entry in output.iterdir()} | self.trashed_names(output)
             save(output / MODELS_FILE, {name: value for name, value in rows.items() if name in present}, durable=True)
@@ -1429,12 +1491,13 @@ class Service:
         output = self.output_directory()
         notes = self.notes_of(value, leaves)
         for key, filename, read in (('records', RECORDS_FILE, self.records), ('models', MODELS_FILE, self.made_by)):
-            rows = read(output)
-            missing = {leaf: noted for leaf, noted in notes.get(key, {}).items() if leaf not in rows}
-            if not missing:
+            if not notes.get(key):
                 continue
             try:
-                save(output / filename, {**rows, **missing})
+                rows = read(output, strict=True)
+                missing = {leaf: noted for leaf, noted in notes[key].items() if leaf not in rows}
+                if missing:
+                    save(output / filename, {**rows, **missing})
             except (OSError, ValueError):
                 logging.warning('[FreeVideo] Could not write back what a restored picture was made with.', exc_info=True)
 
@@ -1471,8 +1534,9 @@ class Service:
                 except FileNotFoundError:
                     failed.append(dict(file=name, reason='missing'))
                     continue
-                except OSError:
-                    failed.append(dict(file=name, reason='busy'))
+                except OSError as error:
+                    # In use, no permission or a full disk: each is something else for the user to do.
+                    failed.append(dict(file=name, reason=file_reason(error, write=True)))
                     continue
                 moved.append(path.name)
             if moved:
@@ -1495,7 +1559,7 @@ class Service:
             manifest = self.batch_record(token)
             trash = manifest.parent
             try:
-                value = json.loads(manifest.read_text(encoding='utf-8'))
+                value = json.loads(shared_file.read_text(manifest))
             except (OSError, ValueError):
                 raise ValueError('undo_expired') from None
             output = self.output_directory()
@@ -2022,10 +2086,16 @@ class Service:
             mask_path = self.media_path(mask)
             # A mask of another size is not refused: the worker scales it to the picture (nearest, so it stays a mask).
             try:
-                with open_picture(paths[0]), open_picture(mask_path):
+                with open_picture(mask_path):
                     pass
+                across, down = shown_size(paths[0])
             except OSError:
                 raise ValueError('invalid_media') from None
+            # What is made is laid over that picture: in another shape it would be stretched there. A side may be off by
+            # the 32 pixels it is rounded to.
+            width, height, ratio = *dimensions, across / down
+            if min(abs(width - height * ratio), abs(height - width / ratio)) >= 32:
+                dimensions = list(image_model.size_for(model or image_model.QWEN, ratio, width * height))
         cast_view = value.get('cast_view')
         if cast_view is not None and (cast_view != 'back' or len(paths) != 1 or mask_path is not None):
             raise ValueError('invalid_request')
@@ -2684,8 +2754,11 @@ class Service:
         if code == 'no_memory' and result.get('memory') != 'host' and context.machine.get('device_backend') != 'mps':
             from .failure import memory_need
             need = memory_need(context)
+            references = (getattr(context, 'request', None) or {}).get('references')
             if need:
                 result['need'] = need
+            elif stage == 'denoise' and type(references) is int and references > 0:
+                result['need'] = dict(references=references)
         if code in ('no_memory', 'small_memory'):
             from .failure import append_other_usage
             append_other_usage(result, context.machine)
@@ -2778,12 +2851,15 @@ class Service:
             if context.forecast.stages[0] == 'load':
                 context.forecast.update('load', 0.)
             context.forecast_key, context.forecast_history = key, history
+            context.asleep_before = slept.total()
         except (KeyError, TypeError, ValueError, OSError):
             context.forecast = None
 
     def keep_forecast(self, context):
         if getattr(context, 'forecast', None) is None:
             return
+        if slept.in_clock(getattr(context, 'asleep_before', None)) is not None:
+            return    # its stage times hold the computer's sleep: they say nothing about the next picture
         seconds = {row['stage']: row['seconds'] for row in context.timing.snapshot()}
         context.forecast_history.record(context.forecast_key, seconds)
 
@@ -3433,8 +3509,7 @@ class Service:
         if value.get('mask') and value.get('images'):
             from PIL import Image
             try:
-                with open_picture(value['images'][0]) as picture:
-                    return picture.size
+                return shown_size(value['images'][0])
             except (OSError, Image.DecompressionBombError):
                 pass
         return value['width'], value['height']
@@ -3677,7 +3752,12 @@ class Service:
                     self.note_model(path, value.get('model') or image_model.QWEN)
                     # How long this computer took to make it, kept with the picture: its card says it wherever it is put.
                     record = getattr(context, 'work_record', None)
-                    self.note_record(path, dict(record, seconds=round(seconds, 1)) if isinstance(record, dict) else record)
+                    if isinstance(record, dict):
+                        record = dict(record, seconds=round(seconds, 1))
+                        edge = row.get('reference_edge')
+                        if edge in reference_fit.ALL_EDGES[1:]:
+                            record['reference_edge'] = edge
+                    self.note_record(path, record)
                     self.copy_to_output(path)
                     receipts = row.get('receipts')
                     from ..private_refs import hold
@@ -3959,6 +4039,8 @@ def register():
                 result = await asyncio.to_thread(service.segment, value)
             elif name == 'face-box':
                 result = await asyncio.to_thread(service.face_box, value)
+            elif name == 'reference-room':
+                result = await asyncio.to_thread(service.reference_room, value)
             elif name == 'history':
                 result = service.history(value.get('offset', 0), value.get('limit'))
             elif name == 'history-delete':

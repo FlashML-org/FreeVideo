@@ -31,16 +31,26 @@ def validate_steps(base_steps=8, refine_steps=3, enabled=True, *, unaccelerated=
 
 
 # The learned latent lift and the three refinement steps were built and checked
-# for the 8-step first pass only. Any other first-pass count runs in one pass.
+# for the 8-step first pass only. Any other first-pass count runs in one pass,
+# unless the request's acceleration LoRA was made for that count (`made_for`).
 TWO_PASS_BASE_STEPS = 8
 
 
-def one_pass_note(base_steps):
+def first_pass_steps(made_for=None):
+    """The one first-pass count that goes in two passes: that of the acceleration LoRA, 8 when it names none."""
+    if made_for is None:
+        return TWO_PASS_BASE_STEPS
+    if type(made_for) is not int or not 1 <= made_for <= 32:
+        raise ValueError('The step count of an acceleration LoRA must be an integer between 1 and 32')
+    return made_for
+
+
+def one_pass_note(base_steps, made_for=None):
     """The sentence a request gets when its step count rules out two-pass, else None."""
-    if base_steps == TWO_PASS_BASE_STEPS:
+    if base_steps == first_pass_steps(made_for):
         return None
     return ('Two-pass generation runs only with %d first-pass steps; this request runs in one pass of %d step%s.'
-            % (TWO_PASS_BASE_STEPS, base_steps, '' if base_steps == 1 else 's'))
+            % (first_pass_steps(made_for), base_steps, '' if base_steps == 1 else 's'))
 
 
 # A first pass below this many pixels is too small for the learned lift: about
@@ -128,7 +138,7 @@ def first_canvas(target, scale):
 
 
 def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, staged=False, scale=2,
-         schedule=None):
+         schedule=None, made_for=None):
     """Align the smaller canvas, lift, center-crop, then refine at the target.
 
     Odd multiples of 32 need up to 32 extra pixels before the latent crop.
@@ -139,7 +149,9 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
     first pass (SCALES) on canvases of at least 512 on the short side; 2 is the
     original plan, byte for byte; the upscale of a finished video keeps its
     factor at every size. `schedule` names another three-step refinement
-    clock (refine_schedule.SIGMAS); None is the community one.
+    clock (refine_schedule.SIGMAS); None is the community one. `made_for` is the
+    step count of the request's acceleration LoRA (first_pass_steps), kept in the
+    plan only when it is not 8, so that the plan replays from its own receipt.
     """
     from .geometry import geometry
     from .media_request import TASKS
@@ -153,13 +165,15 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
     default = base_steps == 8 and (not enabled or refine_steps == 2)
     result = dict(version=1 if default else 2, requested=enabled, enabled=False, mode='vdn%d' % base_steps,
                   base_steps=base_steps, refine_steps=0, total_steps=base_steps, first=shape, second=None)
+    if first_pass_steps(made_for) != TWO_PASS_BASE_STEPS:
+        result['made_for'] = made_for
     if not enabled:
         result['reason'] = 'Two-pass generation is disabled.'
         return result
-    if base_steps != TWO_PASS_BASE_STEPS:
+    if base_steps != first_pass_steps(made_for):
         if not staged:
-            single = plan(canvas, False, task, base_steps=base_steps)
-            return dict(single, requested=True, reason=one_pass_note(base_steps))
+            single = plan(canvas, False, task, base_steps=base_steps, made_for=made_for)
+            return dict(single, requested=True, reason=one_pass_note(base_steps, made_for))
         # A preview and its upscale keep the first pass they were made with; the
         # receipt says so, because a replay without the flag would take the one-pass rule.
         result['staged'] = True
@@ -326,7 +340,7 @@ def stage_tokens(canvas):
         # The receipt records a non-default upscale factor and a staged first pass; the check replays both.
         expected = plan(canvas, task=canvas.get('task', 't2va'), base_steps=sampling['base_steps'],
                         refine_steps=sampling['refine_steps'], staged=sampling.get('staged', False),
-                        scale=sampling.get('scale', 2))
+                        scale=sampling.get('scale', 2), made_for=sampling.get('made_for'))
         if any(sampling.get(key) != expected[key] for key in ('first', 'second')):
             raise ValueError('Early reference sampling geometry disagrees with the request')
         from .geometry import geometry
@@ -504,6 +518,7 @@ def first_pass_policy(profile, canvas, sampling_plan):
                       gpu_reserve_gib=gpu_reserve / GiB, ram_reserve_gib=ram_reserve / GiB,
                       lora_max_block_bytes=policy.get('lora_max_block_bytes', 0),
                       lora_root_bytes=policy.get('lora_root_bytes', 0),
+                      weight_change_bytes=policy.get('weight_change_bytes', 0),
                       precision='int8' if profile['engine'].get('linear_compute') == 'int8' else 'fp8',
                       canvas=first, allow_capacity_trial=policy.get('capacity_trial', False),
                       loaded_blocks=profile['engine'].get('resident_blocks')).legacy_profile()

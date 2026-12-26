@@ -3,7 +3,9 @@ from collections import deque
 from pathlib import Path
 import threading
 import time
+import traceback
 
+from .. import known_reasons
 from ..keep_awake import awake_for
 from ..locking import runtime_lock
 from . import assets
@@ -76,20 +78,25 @@ class Installer:
         except BlockingIOError:
             with self.lock:
                 self.value.update(state='failed', reason='busy')
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - every end of the download is its state's
+            # The card has one of a few sentences; the launcher's log, which a report carries, keeps the whole of it.
+            from ..launcher_session import log_error
+            log_error('The prompt model download failed:\n' + traceback.format_exc())
             known = {'disk_space', 'ram_space'}
             with self.lock:
-                self.value.update(state='failed', reason=str(error) if str(error) in known else failure_reason(error))
+                self.value.update(state='failed', reason=str(error) if str(error) in known else failure_reason(error),
+                                  error=known_reasons.exception_name(error))
 
 
 def failure_reason(error):
     """What stopped the download, in words the card can act on; anything else stays 'download_failed'."""
-    import errno
     from ..network import DownloadError
     text = str(error).lower()
-    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-        return 'disk_space'
-    if isinstance(error, PermissionError) or (isinstance(error, OSError) and error.errno in (errno.EROFS, errno.EACCES, errno.EIO)):
+    known = {'disk_space': 'disk_space', 'write_failed': 'write_failed', 'disk_failed': 'write_failed', 'disk_away': 'write_failed',
+             'integrity_failed': 'verify_failed', 'offline': 'network_failed'}.get(known_reasons.download_reason(error))
+    if known:
+        return known
+    if known_reasons.stopped_writing(error):        # curl's exit 23: the file, never the network
         return 'write_failed'
     if any(word in text for word in ('sha256', 'checksum', 'hash mismatch', 'digest')):
         return 'verify_failed'

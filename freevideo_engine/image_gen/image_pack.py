@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from .. import disk_space, model_repair, network, provision, shared_file
 from ..keep_awake import awake_for
-from ..locking import runtime_lock
+from ..locking import runtime_lock, windows_open_error
 from ..monitoring import save
 from ..failure_details import (DISK_DROPS, Redactor, disk_code, error_name, image_pack_busy_lock, image_pack_error_code, image_pack_write_details,
                                redacted_launcher_error)
@@ -495,8 +495,32 @@ def _extract_replaced(root, engine_root, group, check):
 
 
 def _owned_intact(path, stamp):
-    return path.is_file() and isinstance(stamp, dict) and all(
-        stamp.get(k) == v for k, v in provision.file_identity(path, stamp).items())
+    """Whether the file at path is still the one noted as ours. Its change time may differ: it moves when another name of the
+    same file goes (the user's own copy a weight was linked from). A file put in its place has another file number, one
+    written over another modification time or size. Without a file number nothing may differ."""
+    if not path.is_file() or not isinstance(stamp, dict):
+        return False
+    now = provision.file_identity(path, stamp)
+    # On Windows ctime_ns is the time the file was created, which stays.
+    loose = ('change_time_ns' if 'change_time_ns' in now else 'ctime_ns',) if now['inode'] else ()
+    return all(stamp.get(k) == v for k, v in now.items() if k not in loose)
+
+
+def _begun_by_us(path, row):
+    """Whether what an unfinished download left of this row's file (`path`: its .partial or the record beside that) is ours
+    though it was never noted, or noted at another size: a computer that went off, or a process that was ended, stops a
+    download before it is. The record names the file's own checksum, and only FreeVideo's download writes one."""
+    if row is None or row.get('shared') or not path.is_file():
+        return False
+    record = path if path.name.endswith('.partial.source.json') else path.with_name(path.name + '.source.json')
+    expected = row.get('sha256') or row.get('git_blob')
+    try:
+        if not expected or _linked(record) or record.stat().st_size > 4096:
+            return False
+        value = json.loads(record.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(value, dict) and value.get('expected') == expected
 
 
 # The notice written next to the weights. The text lives here; licenses/NOTICE.txt carries the same words
@@ -951,6 +975,36 @@ def _download_plan(engine_root=None):
     return plan
 
 
+def _bring_in(folder, root, todo, ledger, progress, check):
+    """What of `todo` is already on this computer comes from there (model_reuse.bring_in); returns what is left to fetch."""
+    from .. import model_reuse
+    places = {row['file']: target(row, root) for row in todo}
+    # A file an unfinished swap left beside its place is put there by install().
+    asked = [dict(row, target=str(places[row['file']])) for row in todo
+             if not os.path.lexists(str(places[row['file']]) + '.replacing')]
+    brought = model_reuse.bring_in(asked, check, lambda done, total: progress(
+        dict(phase='verify', done=done, total=total, verify_done=done, verify_total=total)), beside=folder) if asked else ()
+    if not brought:
+        return todo
+    owned = _read(folder, OWNERSHIP)
+    with _step('record'):
+        for row in todo:
+            if row['file'] not in brought:
+                continue
+            path = places[row['file']]
+            ledger[str(path)] = provision.file_identity(path, row)
+            if row.get('shared'):
+                continue
+            for suffix in ('.partial', '.partial.source.json'):     # a download of it that was begun is of no more use
+                part = _side(folder, row, root, suffix)
+                if _owned_intact(part, owned.get(part.relative_to(folder).as_posix())):
+                    part.unlink(missing_ok=True)
+                    owned.pop(part.relative_to(folder).as_posix())
+            _own(folder, owned, path, row)      # the link or the copy is ours to remove; the file it came from is not
+        save(_path(folder, LEDGER), ledger)
+    return [row for row in todo if row['file'] not in brought]
+
+
 def _own(folder, owned, path, row=None):
     owned[path.relative_to(folder).as_posix()] = provision.file_identity(path, row or {})
     save(_path(folder, OWNERSHIP), owned)
@@ -1106,6 +1160,11 @@ def _write_answer(partial):
                     else:
                         time.sleep(WRITE_CHECK_WAIT)
     except OSError as answer:
+        if answer.errno == errno.EACCES and getattr(answer, 'winerror', None) is None and os.path.isfile(partial):
+            # Python's open gives Windows' "in use" and "no permission" one number: which it was is asked of Windows.
+            code = windows_open_error(io_path(partial))
+            if code in (32, 33):
+                answer.winerror = code
         return answer, None
     return None, left
 
@@ -1281,6 +1340,7 @@ def install(root=None, progress=None, check=None, *, engine_root=None, repair=Fa
             _extract_replaced(root, engine_root, group, check)
             with _step('check'):
                 ledger, todo = _verify(folder, root, progress, check, full=repair, group=group)
+            todo = _bring_in(folder, root, todo, ledger, progress, check)
             total = sum(r['bytes'] for r in todo)
             reserve = BACKGROUND_RESERVE if _background is not None else RESERVE
             # Each disk a file lands on must hold what lands there: the shared encoder goes to the video encoder
@@ -1378,7 +1438,7 @@ def install(root=None, progress=None, check=None, *, engine_root=None, repair=Fa
                 if _background is not None and partial.is_file():
                     pending_prefixes -= min(row['bytes'], partial.stat().st_size)
                 affinity = _side(folder, row, root, '.partial.source.json')
-                may_own = {p: not row.get('shared') and (not p.exists() or _owned_intact(p, owned.get(p.relative_to(folder).as_posix())))
+                may_own = {p: not row.get('shared') and (not p.exists() or _owned_intact(p, owned.get(p.relative_to(folder).as_posix())) or _begun_by_us(p, row))
                            for p in (partial, affinity)}
                 def moved(current, size, speed, **kwargs):
                     progress(dict(phase='download', done=done + current + pending_prefixes, total=total))
@@ -1451,17 +1511,24 @@ def _kinds(group):
     return kinds
 
 
+def _begun(group):
+    """What an unfinished download of a group may leave, by name, with the row it is of."""
+    return {row['file'] + end: row for row in rows(group=group) if not row.get('shared') for end in ('.partial', '.partial.source.json')}
+
+
 def removal_plan(root=None, *, group='image'):
     folder = base(root)
     owned = _read(folder, OWNERSHIP)
+    begun = _begun(group)
     papers = _papers(group)
     kinds = _kinds(group)
     allowed = {*papers, *kinds}
     for name in kinds:
         _path(folder, name, kind=kinds[name])
     files, skipped = [], []
-    for name, stamp in owned.items():
-        if name not in allowed or not isinstance(stamp, dict):
+    for name in [*owned, *(name for name in begun if name not in owned)]:
+        stamp = owned.get(name)
+        if name not in allowed or name in owned and not isinstance(stamp, dict):
             continue
         try:
             path = _path(folder, name, kind=kinds.get(name, 'record'))
@@ -1476,12 +1543,15 @@ def removal_plan(root=None, *, group='image'):
             # A weight the user replaced with a link is theirs now: neither the link nor what it leads to is removed.
             if not _linked(path) and _owned_intact(path, stamp):
                 files.append(dict(file=name, identity=stamp, bytes=path.stat().st_size))
-            else:
+            elif not _linked(path) and _begun_by_us(path, begun.get(name)):
+                files.append(dict(file=name, identity=provision.file_identity(path, {}), bytes=path.stat().st_size))
+            elif name in owned:
                 skipped.append(name)
         except FileNotFoundError:
             continue  # removed while this was read (a removal running beside it): nothing left to plan for
-    # The notice and agreement go last: a removal stopped part way leaves them beside the weights still there.
-    files.sort(key=lambda f: (f['file'] in papers, f['file'] == papers[0]))
+    # The notice and agreement go last: a removal stopped part way leaves them beside the weights still there. So does the record
+    # of a download after what it fetched: it is what tells whose that is.
+    files.sort(key=lambda f: (f['file'] in papers, f['file'] == papers[0], f['file'].endswith('.source.json')))
     return dict(files=files, bytes=sum(f['bytes'] for f in files), skipped=skipped)
 
 
@@ -1744,9 +1814,10 @@ class Installer:
         # No source lines in stack frames: a caller may have embedded user
         # data in source. Retain filenames, line numbers, functions and the
         # complete exception chain, redacted by the shared launcher policy.
-        stack, seen, cause = [], set(), error
+        stack, seen, cause, sources = [], set(), error, []
         while cause is not None and id(cause) not in seen:
             seen.add(id(cause))
+            sources = sources or getattr(cause, 'package_attempts', None) or []     # what each source and route answered
             stack.append('Traceback (most recent call last):\n')
             stack.extend('  File "%s", line %d, in %s\n' % (Path(frame.f_code.co_filename).name, line, frame.f_code.co_name)
                          for frame, line in traceback.walk_tb(cause.__traceback__))
@@ -1754,6 +1825,10 @@ class Installer:
             cause = cause.__cause__ or (None if cause.__suppress_context__ else cause.__context__)
             if cause is not None:
                 stack.append('Caused by:\n')
+        if sources:
+            details['sources'] = [{key: row[key] for key in ('source', 'route', 'host', 'error_class', 'code', 'proxy_from',
+                                                             'message', 'elapsed_seconds') if row.get(key)}
+                                  for row in sources[-network.SOURCE_LINES:]]
         report = dict(schema='freevideo.image-report', schema_version=1,
                       created_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                       kind='download' if action == 'install' else 'install', operation=action,
@@ -1769,6 +1844,7 @@ class Installer:
             self.reports[report_id] = report
             while len(self.reports) > 16:
                 del self.reports[next(iter(self.reports))]
+            details.pop('sources', None)
             self.value.update(state='failed', reason=code, report_id=report_id, **self._where(action, error), **details)
 
 

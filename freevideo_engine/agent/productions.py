@@ -174,6 +174,8 @@ def failure(view):
             take = next((t for t in reversed(shot['takes']) if t.get('error') and not t['stale']), {})
             if take:
                 return take['error'], take.get('task')
+    if view.get('director_stopped'):
+        return dict(code='director_stopped', message=errors.ERRORS['director_stopped'][2]), None
     return None, None
 
 
@@ -556,7 +558,8 @@ class Productions:
             row['prompt'] = drama.with_cast(row['prompt'], resolved)
             row.update(cast_reference=resolved['cast_reference'], cast=resolved['people'],
                        cast_omitted=resolved['omitted'], cast_voice_omitted=resolved['voice_omitted'],
-                       cast_missing=resolved['missing'], cast_pictures_each=pictures_each(resolved),
+                       cast_voice_shared=resolved['voice_shared'], cast_missing=resolved['missing'],
+                       cast_pictures_each=pictures_each(resolved),
                        references=len(resolved['references']) + resolved['own_pictures'])
             try:
                 spec._text(row['prompt'], '/screenplay/shots/%d/prompt' % i)
@@ -892,6 +895,8 @@ class Productions:
         for output in value['outputs']:
             output['project_id'] = (projects.get(output['job']) or {}).get('id')
         value['stalled'] = errors.with_reason(deepcopy(record.get('stalled')))
+        if self._director_stopped(record):
+            value['director_stopped'] = True
         value['progress'] = self._progress(record)
         value['over_budget'] = self._elapsed_budget(value['progress'])
         error, _ = failure(value)
@@ -925,7 +930,8 @@ class Productions:
                         elapsed_seconds=progress['elapsed_seconds'])
             state = record['state']
             join = next((j for j in state['joins'] if j['ref'] == state['current_join']), None)
-            error, _ = failure(dict(stalled=record.get('stalled'), join=join, shots=state['shots']))
+            error, _ = failure(dict(stalled=record.get('stalled'), join=join, shots=state['shots'],
+                                    director_stopped=self._director_stopped(record)))
             if error:
                 value.update(errors.reasons(error))
             return value
@@ -1137,6 +1143,12 @@ class Productions:
         self._directors[identity] = (thread, None)
         thread.start()
 
+    def _director_stopped(self, record):
+        """Whether the built-in director gave this film up and waits for it to change: the user chooses, or changes it."""
+        state = record['state']
+        gave_up = self._directors.get(state['id'], (None, None))[1]
+        return gave_up is not None and gave_up == state['revision'] and self._directing(state['id'])
+
     def _noted(self, identity, step):
         """One choice, reshoot or join of the built-in director as a finished step of the film's conversation."""
         session = (self.records.get(identity) or {}).get('session')
@@ -1183,6 +1195,8 @@ class Productions:
 
     def _run(self, identity):
         """Advance one film; a failure stalls only that film and is retried on the next tick."""
+        if self._unopened(identity):
+            return
         try:
             self._advance(identity)
         except Exception as error:  # noqa: BLE001 - one film must never stop the others
@@ -1202,6 +1216,14 @@ class Productions:
                 del draft['stalled']
                 self._bump(draft)
                 self._save(draft)
+
+    def _unopened(self, identity):
+        """Whether a task of the film could not be read at the start (Jobs.unopened). It is not gone: taken for that, its
+        shot would be filmed again beside it. The film stands still and goes on after the next start, when it is read. Of
+        a submission without its answer it is not known which task it was."""
+        record = self._record(identity)
+        return bool(self.jobs.unopened) and (bool(record.get('submitting'))
+                                             or not self.jobs.unopened.isdisjoint(record.get('tasks', {}).values()))
 
     def _interrupted(self, identity):
         """A submission marked before a restart whose child Jobs never recorded: accepted or not is unknown."""
@@ -1525,21 +1547,37 @@ class Productions:
                      if t['state'] == 'succeeded' and not t['stale']]
             parent = production._parent(record['state'], row)
             previous = parent['library_id'] if parent else None
-        result = dict(takes=[], previous=None)
+        result, gone = dict(takes=[], previous=None), []
         self.directory.mkdir(parents=True, exist_ok=True)
         with self.jobs.cpu, tempfile.TemporaryDirectory(dir=self.directory) as folder:
             for number, library, seconds in takes:
                 if not library:
                     raise JobError('no_video', 'Take has no saved video')
+                video = self._kept_video(library)
+                if video is None:
+                    gone.append(number)
+                    continue
                 output = Path(folder) / ('take-%d.jpg' % number)  # media never overwrites a finished file
                 count = frames or min(SHEET_MOST, max(SHEET_LEAST, math.ceil(seconds or 0)))
-                media.contact_sheet(self.jobs.port.library_video(library), output, count=count, columns=min(4, count))
+                media.contact_sheet(video, output, count=count, columns=min(4, count))
                 result['takes'].append(dict(take=number, image=output.read_bytes()))
-            if previous:
+            previous = self._kept_video(previous) if previous else None
+            if previous is not None:
                 output = Path(folder) / 'previous.png'
-                self.jobs.port.extract_frame(self.jobs.port.library_video(previous), output, 'last')
+                self.jobs.port.extract_frame(previous, output, 'last')
                 result['previous'] = output.read_bytes()
+        if gone:
+            result['gone'] = gone    # takes deleted from the library since: never chosen
         return result
+
+    def _kept_video(self, library):
+        """The saved video of a take, or None when it was deleted from the library."""
+        try:
+            return self.jobs.port.library_video(library)
+        except JobError as error:
+            if error.code != 'invalid_media':
+                raise
+            return None
 
     def segments(self, identity, shot):
         """The picture cuts of each usable take of a shot, with each part checked: what the director needs to
@@ -1556,7 +1594,9 @@ class Productions:
             for number, library, seconds, expected, qa in takes:
                 if not library or not (qa or {}).get('ok', False):
                     continue
-                path = self.jobs.port.library_video(library)
+                path = self._kept_video(library)
+                if path is None:
+                    continue
                 wanted = [t for t in expected if t > 0]
                 if not wanted:
                     continue  # no numbered cuts in the prompt: this take is only ever used whole
@@ -1667,4 +1707,4 @@ class _JobDirectorAdapter(DirectorAdapter):
             return dict(file=name)
         takes = [dict(take=t['take'], image=stored(t['image'], '.jpg')) for t in result['takes']]
         previous = stored(result['previous'], '.png') if result['previous'] is not None else None
-        return dict(takes=takes, previous=previous)
+        return dict(takes=takes, previous=previous, **({'gone': result['gone']} if result.get('gone') else {}))

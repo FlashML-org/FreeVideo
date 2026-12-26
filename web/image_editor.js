@@ -6,7 +6,7 @@
 import { cutTip } from './cut_tip.js';
 import { setTip } from './tip_words.js';
 import {BLENDS, emptyAdjust, migrate, blankDocument, orientedSize, orientMatrix, canvasRect, layerMatrix, scaleSelection,
-    rasterKinds, measureText, Renderer, traceOutline, simplifyLoop} from './image_editor_engine.js';
+    filesOf, rasterKinds, measureText, Renderer, traceOutline, simplifyLoop} from './image_editor_engine.js';
 import * as commands from './image_commands.js';
 import {FONT_KEYS, fontStack, fontLoaded, loadFont, loadFonts} from './fonts.js';
 import {api} from '../../scripts/api.js';
@@ -432,6 +432,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
     // ----- history ------------------------------------------------------------------
     // panels: true redraws the side panels and options; 'layers' only the layer list.
     function commit(next, panels = true) {
+        selection = commands.keepSelection(selection, doc, next);
         ({history, future, doc} = commands.commitStep({history, future}, next, HISTORY));
         refresh(panels);
     }
@@ -1974,7 +1975,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
     // keeps only the picture) keeps the ones its layers use.
     function releaseLeftovers(saved, finalDoc) {
         const keepsEdit = saved && !imageGenClient;
-        const used = new Set(keepsEdit ? finalDoc.layers.map(l => l.src).filter(Boolean) : []);
+        const used = keepsEdit ? filesOf(finalDoc).pictures : new Set();
         const uploads = [...sessionUploads].filter(f => !used.has(f));
         if (uploads.length) Promise.resolve().then(() => genClient.discardUploads?.(uploads)).catch(() => {});
         sessionUploads.clear();

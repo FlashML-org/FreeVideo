@@ -56,6 +56,7 @@ def rows(where, precision, capability, *, sampling=False):
     """The files `precision` runs from, as the installer lists them, each with the `path` it has or would get."""
     from . import prepared_model
     from .bootstrap import installation_model_files, model_target
+    from .model_folder import without_held
     if precision not in SCALES:
         raise ValueError('No files are listed for this precision: ' + str(precision))
     chosen = None
@@ -69,7 +70,7 @@ def rows(where, precision, capability, *, sampling=False):
             folder = Path(used).parents[len(prefix.parts) - 1]
             chosen = dict(chosen, directory=plain(folder), cache=plain(folder / prefix))
     found, seen = [], set()
-    for row in installation_model_files(chosen, None, sampling, where['models']):
+    for row in without_held(installation_model_files(chosen, None, sampling, where['models']), chosen):
         path = model_target(row, where['models'], where['encoder'], Path(chosen['directory']) if chosen else None)
         if str(path) not in seen:
             seen.add(str(path))

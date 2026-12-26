@@ -226,6 +226,28 @@ def int8_passed(receipt):
     return None if undecided(row) or import_failed(row) else False
 
 
+def moved_models(root, record):
+    """The models named beside, when the whole package was copied elsewhere since `record` was written: their paths
+    follow it. One whose weights did not come along is not named any more."""
+    models, engine = record.get('models'), record.get('root')     # configuration() writes the package's engine folder
+    if not models or not engine:
+        return {}
+    was, root = Path(engine).parent, Path(plain(root))      # the record's paths are written without the long-path prefix
+    if was == root:
+        return {}
+
+    def follow(entry):
+        if isinstance(entry, dict):
+            return {key: follow(item) for key, item in entry.items()}
+        if isinstance(entry, str) and Path(entry).is_absolute() and Path(entry).is_relative_to(was):
+            return str(root / Path(entry).relative_to(was))
+        return entry
+    moved = {name: follow(entry) for name, entry in models.items()}
+    def came(entry):
+        return isinstance(entry, dict) and io_path(Path(entry.get('cache') or '', 'manifest.json')).is_file()
+    return dict(models={name: entry for name, entry in moved.items() if entry == models[name] or came(entry)})
+
+
 def initialize(root, progress=lambda **kw: None):
     root = resolved(root)
     value = manifest(root)
@@ -248,7 +270,11 @@ def initialize(root, progress=lambda **kw: None):
         from .hardware import detect
         hardware = detect()
         from .bootstrap import installed_beside
-        machine = dict(configuration(root, value, hardware), **installed_beside(root/'engine'))      # written anew at each start
+        beside = installed_beside(root/'engine')
+        if beside:
+            record = json.loads(io_path(root/'engine/machine.json').read_text(encoding='utf-8'))
+            beside.update(moved_models(root, record))
+        machine = dict(configuration(root, value, hardware), **beside)      # written anew at each start
         save(root/'engine/machine.json', machine, durable=True)
         save(root/'engine/encoder-paths.yaml', {'freevideo': {
             'base_path': machine['encoder_model_root'], 'text_encoders': 'text_encoders/'}}, durable=True)
@@ -280,6 +306,8 @@ def initialize(root, progress=lambda **kw: None):
         if 'cache' in machine:
             save(root/'engine/prepared-cache.json', dict(cache=machine['cache'],
                  model_revision=machine['model_revision'], verified_at_epoch=time.time()), durable=True)
+        from .beside_install import put_back
+        put_back(root/'engine')
         kept_records.mend(root/'engine')
         progress(stage='gpu', detail=hardware.gpu_name, done=1, total=1)
     return machine

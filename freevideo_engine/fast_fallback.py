@@ -26,11 +26,13 @@ SENTENCES = dict(light_used='Fast did not finish, so Light was used.',
                  set_row_used='The chosen acceleration did not work for the last two videos, so "Light" was used.',
                  set_off_used='The chosen acceleration did not work, so this video was finished with it off.',
                  set_off_dropped='The chosen acceleration did not work twice in a row, so it is off now. The quality stays the same.',
-                 set_off_row_used='The chosen acceleration did not work for the last two videos, so this one was made without it.')
+                 set_off_row_used='The chosen acceleration did not work for the last two videos, so this one was made without it.',
+                 set_gone_used='The files of the chosen acceleration are gone, so this one was made without it.')
 SET_REASON = 'The set chosen on the acceleration page did not finish this video.\n'
 SET_OFF_REASON = 'The attention chosen on the acceleration page did not finish this video.\n'
 SET_ROW = 'The set chosen on the acceleration page was given up before this video was made.'
 SET_OFF_ROW = 'The attention chosen on the acceleration page was given up before this video was made.'
+SET_GONE = 'A file of the set chosen on the acceleration page is not on this computer any more.'
 ROW_REASON = 'Two videos before this one in the queue could not be made with the Fast level.'
 IN_A_ROW = 2
 PAUSE_SECONDS = 60.
@@ -52,6 +54,8 @@ def notes(reason):
             return codes[:2]
         if reason == row:
             return codes[3:]
+    if reason == SET_GONE:
+        return 'set_gone', 'set_gone_used'
     return STRAIGHT if reason == ROW_REASON else AGAIN
 
 
@@ -121,20 +125,26 @@ def make(once, *, cancelled, queued, row=ROW):
     return made, notes(reason)[1]
 
 
-def make_set(once, without, *, keeps_level, given_up, cancelled, ended):
+def make_set(once, without, *, keeps_level, given_up, cancelled, ended, gone=lambda: False):
     """The same for a chosen set. once() makes the video with it; without(reason) makes it without, and answers as make does:
     (what was made, the code of a Fast level that did not finish either or None). `keeps_level`: the level is the person's
-    own. `given_up`: the set was given up while this video waited, so it is not tried. ended(failed) keeps how it did and
-    says whether it is given up now; only a video that is finished once the set alone is gone is held against it."""
+    own. `given_up`: the set was given up while this video waited, so it is not tried. gone(): a file of it is not on this
+    computer (any more), which is no failure of the set. ended(failed) keeps how it did and says whether it is given up now;
+    only a video that is finished once the set alone is off is held against it."""
     codes, row = (SET_OFF, SET_OFF_ROW) if keeps_level else (SET, SET_ROW)
-    if given_up:
-        made, note = without(row)
-        return made, note or codes[4]
+
+    def untried(reason):
+        made, note = without(reason)
+        return made, note or notes(reason)[1]
+    if given_up or gone():
+        return untried(row if given_up else SET_GONE)
     try:
         made = once()
     except RuntimeError as error:
         if cancelled() or not set_helps(error):
             raise
+        if gone():          # deleted while the video was being prepared
+            return untried(SET_GONE)
         reason = (SET_OFF_REASON if keeps_level else SET_REASON) + str(error)[:3900]
         logging.warning('[FreeVideo] The chosen acceleration did not finish; making this video without it.')
     else:

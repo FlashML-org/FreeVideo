@@ -11,6 +11,7 @@ import atexit
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import copy_context
+import errno
 import hashlib
 from copy import deepcopy
 import json
@@ -29,7 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
 from . import schema, errors, assets, restart
-from .. import canvas_words, editor_live
+from .. import canvas_words, editor_live, shared_file, slept
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..system import windows
 from ..picture_open import open_picture
@@ -109,6 +110,11 @@ class JobError(Exception):
         self.code, self.message, self.details = code, message, details
 
     def view(self):
+        # What stopped it, for the page's sentence: the error's name ('PermissionError 13'), and the tool's own word for a download.
+        named = {key: self.details[key] for key in ('exception', 'cause') if isinstance(self.details.get(key), str) and self.details[key]}
+        return dict(self._built(), **named)
+
+    def _built(self):
         if self.details.get('show') is True:
             # A fixed sentence written at the raise site (no path, name or backend text): it is the reason.
             return errors.build(self.code, validation=True, message=self.message, details=[],
@@ -134,6 +140,23 @@ class ManagedByProduction(JobError):
                             next_action='This take belongs to film %s; reshoot the shot or wait for the user to continue.' % self.production)
 
 
+def stopped_phase(progress):
+    """The phase in a run's last progress message, as the engine names it (a word, never a sentence), or None."""
+    return next((name for name in ((progress or {}).get('timing_phase'), (progress or {}).get('phase'))
+                 if isinstance(name, str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', name)), None)
+
+
+def own_texts(value, key=None):
+    """What a person wrote in a request: its text fields, and any other value with a space or a letter outside ASCII
+    (the request's own words, sizes and ids have neither)."""
+    if isinstance(value, dict):
+        return [text for name, item in value.items() for text in own_texts(item, name)]
+    if isinstance(value, list):
+        return [text for item in value for text in own_texts(item, key)]
+    return [value] if isinstance(value, str) and value and (
+        key in (*Jobs.PROMPT_FIELDS, 'lyrics', 'part_prompts') or re.search(r'\s|[^\x00-\x7f]', value)) else []
+
+
 def chain_error(code, message, next_action, *, details=None, retryable=False):
     return JobError(code, message, details=details or [], next=next_action, retryable=retryable)
 
@@ -145,6 +168,12 @@ def single_block(spec, seconds=None):
                     continued=bool(spec.get('continue_from')), **specs.plan_options(spec))['single']
     except PlanError:
         return False  # Too long for one generation and it cannot be cut into parts: parts_problems says so.
+
+
+def recording(item):
+    """Whether a reference is a sound file, not used as it is: a voice."""
+    from .cast_mention import AUDIO
+    return isinstance(item.get('file'), str) and AUDIO.search(item['file']) is not None and item.get('use') != 'original'
 
 
 def continuation_problems(spec, prefix='', *, editor=None):
@@ -159,6 +188,12 @@ def continuation_problems(spec, prefix='', *, editor=None):
         return []
     why = ' when continuing a saved video or generating multiple blocks'
     problems = []
+    # Which of the two it is, and the longest one run makes with these settings, for pages to say in their own words.
+    continued = bool(spec.get('continue_from'))
+    known = {} if continued or editor is not None else one_run_length(spec)
+
+    def named(reason):
+        return dict(known, reason=('continued_' if continued else 'parts_') + reason)
     if not spec['two_pass']:
         # The quality name is a contract enum, never caller text.
         if spec.get('sampling_note'):
@@ -169,18 +204,45 @@ def continuation_problems(spec, prefix='', *, editor=None):
         else:
             problem = schema.diagnostic(prefix + '/quality', '"light" or "medium" (two-pass), or sampling.two_pass=true,' + why, None)
             got = '"%s" (one pass)' % spec['quality']
-        problems.append(dict(problem, got=got, message=problem['message'].replace('received None', 'received ' + got)))
+        problems.append(dict(problem, got=got, message=problem['message'].replace('received None', 'received ' + got),
+                             **named('steps' if spec.get('sampling_note') else 'level')))
     if spec['preview']:
-        problems.append(schema.diagnostic(prefix + '/preview', 'false' + why, True))
+        problems.append(dict(schema.diagnostic(prefix + '/preview', 'false' + why, True), **named('preview')))
+    if editor is None and not spec.get('continue_from'):
+        # A new video in parts: its first part takes the media like any video, and the later ones keep the pictures and the
+        # voice they can use (ComfyHost.continued), as in Create. A last or a middle picture would land inside that first part.
+        frames = [key for key in ('last', 'middle') if spec['media'].get(key)]
+        if frames:
+            problems.append(dict(schema.diagnostic(prefix + '/media/' + frames[0], 'absent when generating multiple blocks', None),
+                                 **named('frames')))
+        return problems
     others = [key for key, value in spec['media'].items() if key != 'references' and value]
     # A sound used as it is plays the continued part; it is not one of the pictures.
     pictures = [item for item in spec['media'].get('references') or [] if item.get('use') != 'original']
+    # A shot that continues a video may bring the recording of the one who speaks in it (continued_voice.one_voice):
+    # a sound marked with its character, or named as a voice in the prompt.
+    voiced = re.search(r'<Audio \d+> is its voice', str(spec.get('prompt'))) is not None
+    sounds = [item for item in pictures if spec.get('continue_from') and recording(item) and (voiced or item.get('cast'))]
     if others:
-        problems.append(schema.diagnostic(prefix + '/media', 'only references' + why + ' (continue_from carries the previous video)',
-                                          None))
-    elif not all(specs.still_picture(item) for item in pictures):
-        problems.append(schema.diagnostic(prefix + '/media/references', 'only pictures' + why, len(pictures)))
+        problems.append(dict(schema.diagnostic(prefix + '/media', 'only references' + why + ' (continue_from carries the previous video)',
+                                               None), **named('frames')))
+    elif len(sounds) > 1 or not all(specs.still_picture(item) or item in sounds for item in pictures):
+        problems.append(dict(schema.diagnostic(prefix + '/media/references', 'only pictures%s' % (
+            ', and one voice recording at most,' if spec.get('continue_from') else '') + why, len(pictures)), **named('references')))
     return problems
+
+
+def one_run_length(spec):
+    """{one_run: the longest whole seconds one run makes with these settings}, or {} when that cannot be told."""
+    from ..chain_plan import PlanError, plan
+    frames, options = single_frame_limit(spec), specs.plan_options(spec)
+    for seconds in range(min(int(spec['seconds']), 60), 1, -1):
+        try:
+            if plan(seconds, max_frames=frames, **options)['single']:
+                return dict(one_run=seconds)
+        except PlanError:
+            continue
+    return {}
 
 
 def original_audio_problems(spec, input_root, prefix='', *, editor=None):
@@ -206,7 +268,8 @@ def original_audio_problems(spec, input_root, prefix='', *, editor=None):
     try:
         chosen = selection(value, str(input_root))
     except AudioUseError as error:
-        return [schema.diagnostic(prefix + '/media/references', 'audio that can be used as it is (%s)' % error.message_en, None)]
+        return [schema.diagnostic(prefix + '/media/references', 'audio that can be used as it is (%s)' % error.message_en, None,
+                                  reason=error.code)]
     except (ValueError, OSError):
         return []
     if spec.get('continue_from'):
@@ -215,7 +278,8 @@ def original_audio_problems(spec, input_root, prefix='', *, editor=None):
         from ..chain_plan import OVERLAP
         if chosen['range']['start_sample'] < sample_at(OVERLAP, chosen['sample_rate']):
             return [schema.diagnostic(prefix + '/media/references',
-                                      'audio that can be used as it is (%s)' % AudioUseError('audio_original_lead').message_en, None)]
+                                      'audio that can be used as it is (%s)' % AudioUseError('audio_original_lead').message_en, None,
+                                      reason='audio_original_lead')]
     from ..geometry import geometry
     spec['seconds'] = float(chosen['seconds'])
     canvas = geometry(spec['width'], spec['height'], seconds=spec['seconds'])
@@ -236,9 +300,10 @@ def middle_problems(spec, prefix=''):
         where = prefix + '/media/middle/%d/at' % index
         if not 1 <= frame <= frames - 2:
             problems.append(schema.diagnostic(where, 'a time from %.2f to %.2f seconds in this %.2f s video' % (
-                1 / 24, (frames - 2) / 24, frames / 24), item['at']))
+                1 / 24, (frames - 2) / 24, frames / 24), item['at'], reason='middle_outside'))
         elif frame in seen:
-            problems.append(schema.diagnostic(where, 'a time at least one frame (1/24 s) from picture %d' % seen[frame], item['at']))
+            problems.append(schema.diagnostic(where, 'a time at least one frame (1/24 s) from picture %d' % seen[frame], item['at'],
+                                              reason='middle_same'))
         seen.setdefault(frame, index)
     return problems
 
@@ -253,7 +318,7 @@ def cut_problems(spec, seconds, prefix='', *, editor=None):
     if not late:
         return []
     problem = schema.diagnostic(prefix + '/prompt', 'shot cuts ("[Shot N] At MM:SS.mmm") before the end of the '
-                                '%.3f s video' % seconds, None)
+                                '%.3f s video' % seconds, None, reason='cut_late')
     got = 'a cut at %02d:%06.3f' % divmod(late[0], 60)
     return [dict(problem, got=got, message=problem['message'].replace('received None', 'received ' + got))]
 
@@ -317,6 +382,7 @@ def length_problem(seconds, continued, prefix='', *, minimum=None, frames=None):
     if minimum is not None:
         problem['message'] = ('Each continued part must be at least %d seconds. Make it longer. ' % minimum
                               + problem['message'])
+        problem.update(reason='part_short', least=minimum)
     return problem
 
 
@@ -735,6 +801,7 @@ class Jobs:
         self.limit_record_root = None  # The installation folder, set by the server; None keeps no record.
         self.jobs = {}
         self.unreadable = 0
+        self.unopened = set()  # Tasks whose file another program held at the start: kept as they are for the next one.
         self.lock = threading.RLock()
         # Each chain's view as progress() last read it, for a read made while the runner writes a receipt.
         self._chains_seen = {}
@@ -783,7 +850,7 @@ class Jobs:
 
     # Records -------------------------------------------------------------------------------------------
     def load(self):
-        self.unreadable = 0
+        self.unreadable, self.unopened = 0, set()
         if not self.directory.is_dir():
             return
         # One atomic batch receipt is the commit point. Later per-job records
@@ -803,7 +870,7 @@ class Jobs:
             if not re.fullmatch(r'b[0-9a-f]{32}', path.stem):
                 continue
             try:
-                batch = json.loads(path.read_text(encoding='utf-8'))
+                batch = json.loads(shared_file.read_text(path))
                 if not isinstance(batch, dict) or not isinstance(batch.get('jobs'), list):
                     raise ValueError
             except FileNotFoundError:
@@ -831,23 +898,30 @@ class Jobs:
             if not specs.JOB_ID.fullmatch(path.stem):
                 continue
             try:
-                row = json.loads(path.read_text(encoding='utf-8'))
+                row = json.loads(shared_file.read_text(path))
                 if not readable(row) or row['id'] != path.stem:
                     raise ValueError
                 records.append(row)
             except FileNotFoundError:
                 continue
-            except (OSError, ValueError):
+            except (OSError, ValueError) as error:
                 unreadable_ids.add(path.stem)
+                if isinstance(error, OSError):
+                    self.unopened.add(path.stem)
                 logging.getLogger(__name__).warning('Skipped an unreadable job file')
         if self._receipts is not None:
             for path in sorted(self.directory.glob('j*.pending')):
                 try:
-                    row = json.loads(path.read_text(encoding='utf-8'))
+                    row = json.loads(shared_file.read_text(path))
                     if readable(row) and path.name.startswith(str(row.get('id')) + '.'):
                         records.append(row)
-                except (OSError, ValueError):
+                except (FileNotFoundError, ValueError):
                     continue  # An interrupted staging write is not a receipt.
+                except OSError:
+                    identity = path.name.partition('.')[0]
+                    if specs.JOB_ID.fullmatch(identity):
+                        unreadable_ids.add(identity)
+                        self.unopened.add(identity)
             latest = {}
             for row in records:
                 if not isinstance(row, dict) or not specs.JOB_ID.fullmatch(str(row.get('id'))):
@@ -861,7 +935,8 @@ class Jobs:
                     latest[row['id']] = row
             records = list(latest.values())
         for row in records:
-            if readable(row):
+            # What is left of a held task is older than its file: a finished one would run again and be written over.
+            if readable(row) and row['id'] not in self.unopened:
                 if row.get('status') == 'running' and row['kind'] in ('assemble', 'export', 'listen', 'voice_lines', 'image_edit') + GPU_KINDS:
                     # The work ran in the process that stopped. Its request is whole, so it goes back in line
                     # in its place; restart says when it ends instead.
@@ -1020,6 +1095,8 @@ class Jobs:
     def touch(self, row, **changes):
         with self.lock:
             row.update(changes, updated_at=self.clock())
+            if changes.get('status') == 'running':
+                row['_asleep'] = slept.total()
             self.save(row)
 
     def finish(self, row, status, *, result=None, error=None, save=True):
@@ -1038,7 +1115,14 @@ class Jobs:
             if code == 'invalid_json' and row['kind'] in ('vlm', 'enhance'):
                 code = 'vlm_invalid_json'
             failure_reasons = errors.reasons(dict(error, code=code))
+            # The phase it stopped in, and the name of what stopped it: build() knows neither.
+            facts = {key: value for key, value in (('phase', error.get('phase')), ('cause', error.get('cause')), ('exception', error.get('exception')
+                     or (errors.exception_name(error.get('message')) if row['kind'] != 'image' else ''))) if value}
             if code != error.get('code') or not error.get('request_id') or row['kind'] == 'image':
+                # build() writes the code's general sentence: what the program said stays with the job, as it does
+                # for a video made in parts (generation_failure), without paths, prompts or names.
+                said = self.program_text(row, error['message']) if (row['kind'] != 'image' and code in errors.PROGRAM_TEXT
+                                                                    and error.get('message')) else ''
                 error = errors.build(code, details=error.get('details'),
                     request=row.get('request_id'), action_required=code != 'cancelled',
                     kind=row['kind'], stage='terminal', resumable=not row['spec'].get('refine_from'),
@@ -1046,6 +1130,9 @@ class Jobs:
                     other_usage=error.get('other_usage'))
                 if row['kind'] == 'image':
                     failure_reasons = {k: error[k] for k in errors.REASON_KEYS if k in error}
+                elif said:
+                    error['message'] = said
+                error.update(facts)
         if error is not None:
             error = {k: v for k, v in error.items() if k not in errors.REASON_KEYS}
             error = dict(error, request_id=row.get('request_id') or error['request_id'], **failure_reasons)
@@ -1078,6 +1165,9 @@ class Jobs:
             except Exception:
                 pass
         row.update(status=status, finished_at=self.clock(), updated_at=self.clock())
+        row.pop('slept_seconds', None)
+        if (napped := slept.since(row.pop('_asleep', None))) is not None:
+            row['slept_seconds'] = napped     # not work: the next estimates leave it out (tasks/estimate.took)
         if result is not None:
             row['result'] = result
         if error is not None:
@@ -1115,7 +1205,7 @@ class Jobs:
             if not re.fullmatch(r'b[0-9a-f]{32}', path.stem):
                 continue
             try:
-                batch = json.loads(path.read_text(encoding='utf-8'))
+                batch = json.loads(shared_file.read_text(path))
                 rows = batch.get('jobs') if isinstance(batch, dict) else None
                 if not isinstance(rows, list):
                     continue
@@ -1124,7 +1214,7 @@ class Jobs:
                 if kept == rows:
                     continue
                 if not kept:
-                    path.unlink(missing_ok=True)
+                    shared_file.remove(path)
                     continue
                 temporary = path.with_name(path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
                 try:
@@ -1132,7 +1222,7 @@ class Jobs:
                         json.dump(dict(batch, jobs=kept), stream, allow_nan=False)
                         stream.flush()
                         os.fsync(stream.fileno())
-                    os.replace(temporary, path)
+                    shared_file.replace(temporary, path)
                 finally:
                     temporary.unlink(missing_ok=True)
             except (OSError, ValueError, TypeError):
@@ -1319,6 +1409,9 @@ class Jobs:
                     return replay, True
         inputs = value['jobs'] if batch else [value]
         source = self.warm_capabilities(inputs)
+        # A video that waits is made with the acceleration chosen now, not with one chosen before its turn comes.
+        from .. import accel_use, comfy_bridge
+        acceleration = (accel_use.kept(comfy_bridge.installation_root) if any(raw.get('kind', 'generate') == 'generate' for raw in inputs) else None)
         with self.lock:
             # Another submit may have committed the same key while its tables warmed.
             receipt, replay = self.idempotency('submit', value, key, client)
@@ -1375,6 +1468,8 @@ class Jobs:
                     if spec['kind'] == 'generate' and not getattr(self.executor, 'comfy_rows', False):
                         # Rows that name no executor are ComfyUI's (switch_local): others name theirs.
                         row['executor'] = self.executor.name
+                    if spec['kind'] == 'generate' and acceleration is not None:
+                        row['acceleration'] = deepcopy(acceleration)
                     if errors.SESSION.get():
                         row['session'] = errors.SESSION.get()
                     if priority is not None:
@@ -1775,8 +1870,24 @@ class Jobs:
             self.touch(row, released_at=self.clock())
 
     def scheduler(self):
-        get = getattr(self.port, 'scheduler', None)
-        return get() if callable(get) else None
+        """The executor that gives each video a graphics card of its own (tasks/engine_pool), or None with one card."""
+        executor = self.local_executor()
+        return executor if getattr(executor, 'pooled', False) is True else None
+
+    def card_for(self, row):
+        """Whether this video would get a graphics card now, beside the videos already handed over. The others stay in
+        this queue, where a pause, being set aside and a new place in line still reach them; the executor counts its own
+        line, which has the page's videos too."""
+        taken = {other.get('chain_id') or (self.run_handle(other) or {}).get('run_id') or other['id']
+                 for other in self.active() if other is not row and other['kind'] == 'generate'
+                 and (other['status'] in ('queued', 'running', 'cancelling') or other.get('_dispatching'))
+                 and self.executor_for(other).local_gpu}
+        runner = self.chain_runner(retry=False)
+        if runner is not None:
+            with runner.lock:   # a video in parts keeps its place between two parts
+                taken |= {key for key, record in runner.records.items() if key != row.get('chain_id')
+                          and (record['state'] in ('queued', 'running', 'cancelling') or record['output_state'] == 'joining')}
+        return self.scheduler().accepting(taken)
 
     def prompt_progress(self, node, prompt_id):
         return self.executor.progress(dict(prompt_id=prompt_id, node=node))
@@ -1996,23 +2107,25 @@ class Jobs:
             ahead = queue['ahead'].get(row['id'])
             if not ahead or not ahead['count']:
                 return {}
-            seconds, known = 0., True
+            scheduler = self.scheduler()
+            free, known = [0.] * max(1, scheduler.cards_on() if scheduler is not None else 1), True   # when each card is free
             for entry in queue['entries'][:ahead['count']]:
                 other = self.jobs.get(entry.get('job_id'))
                 remaining = (self.progress(other) if other else {}).get('remaining_seconds')
                 if remaining is None:
                     known = False
                     break
-                seconds += remaining
+                free[free.index(min(free))] += remaining
+            seconds = min(free)
         except Exception:
             return {}
         value = dict(ahead=ahead['count'])
         if known:
             value['estimated_wait_seconds'] = int(seconds)
-        return dict(queue=value, notice='%d job%s ahead on the GPU, which runs one generation at a time%s. This job starts by itself; '
+        return dict(queue=value, notice='%d job%s ahead on the GPU, which runs one generation at a time%s%s. This job starts by itself; '
                     'it is not stuck and does not need a new submit. Keep calling freevideo_wait with this ID until it ends, '
                     'even if that takes many minutes, and leave the other jobs alone.' % (
-                        ahead['count'], '' if ahead['count'] == 1 else 's',
+                        ahead['count'], '' if ahead['count'] == 1 else 's', ' on each graphics card' if len(free) > 1 else '',
                         ', about %d s of work before it' % int(seconds) if known else ''))
 
     # Views ---------------------------------------------------------------------------------------------
@@ -2034,7 +2147,7 @@ class Jobs:
             result.update(cancel_requested=row.get('cancel_requested', False), attempt=row.get('attempt', 1))
             note = spec.get('sampling_note')
             if (note is None and row['status'] not in DONE and spec.get('two_pass') and not spec.get('preview')
-                    and not spec.get('refine_from')):
+                    and not spec.get('refine_from') and not spec.get('model_set')):
                 # A job stored before the one-pass rule and not yet run: the engine applies it when it runs.
                 # A finished one keeps what it did, which a stored request cannot tell.
                 from ..two_pass import one_pass_note
@@ -2321,7 +2434,7 @@ class Jobs:
         of them or in ComfyUI's queue, and a video never overtakes an earlier GPU job.
         """
         dispatches = []
-        generation_ahead = vlm_ahead = False
+        generation_ahead = vlm_ahead = cards_taken = False
         self.ticks += 1
         for row in sorted(self.active(), key=turn_key):
             try:
@@ -2363,8 +2476,9 @@ class Jobs:
                         continue
                     generation_ahead = True
                     if scheduler is not None:
-                        if not scheduler.accepting():
-                            continue
+                        cards_taken = cards_taken or not self.card_for(row)
+                        if cards_taken:
+                            continue   # nor does one behind it get a card
                     elif not row['spec'].get('refine_from') and (self.runner_busy() or self.activity.busy('video', exclude_owner=self)):
                         continue
                 elif kind in GPU_KINDS:
@@ -2435,6 +2549,8 @@ class Jobs:
     def ready(self, row):
         for dependency in row.get('depends_on', ()):
             other = self.jobs.get(dependency)
+            if other is None and dependency in self.unopened:
+                return 'dependency'
             status = other['status'] if other else 'failed'
             if status in ACTIVE:
                 return 'dependency'
@@ -2530,8 +2646,7 @@ class Jobs:
             # The request_id in the user's message is searched in the log: record the cause under it.
             logging.getLogger(__name__).exception('agent job %s (%s) failed unexpectedly, request %s',
                                                   row.get('id'), row.get('kind'), row.get('request_id'))
-            failure = ('failed', dict(code='internal_error', message='%s: %s' % (
-                type(error).__name__, str(error)[:2000])))
+            failure = ('failed', self.unexpected(error))
         finally:
             def settle():
                 with self.lock:
@@ -2541,6 +2656,15 @@ class Jobs:
                             self.finish(row, status, error=reason)
                         elif succeeded:
                             self.finish(row, 'succeeded', result=result)
+                        elif row['status'] == 'waiting' and row.get('_cancel'):
+                            # Cancelled while it was starting, and the start put it back to wait (a paused queue).
+                            row['cancelled_in_jobs'] = True
+                            self.finish(row, 'cancelled', error=chain_error('cancelled',
+                                        'Generation was cancelled before it started.',
+                                        'POST /freevideo/agent/v1/jobs/%s/resume to continue.' % row['id']).view())
+                        elif row['status'] == 'waiting':
+                            # Something else took the card first: a job that waits again holds nobody back meanwhile.
+                            self.release_gpu(row)
                     finally:
                         row.pop('_dispatching', None)
             await asyncio.to_thread(settle)
@@ -2627,7 +2751,8 @@ class Jobs:
     def legacy_one_pass_note(spec):
         """The note for an unfinished two-pass job stored before the one-pass rule, else None."""
         base = spec.get('base_steps', 8)
-        if (spec.get('sampling_note') is None and spec.get('two_pass') is True and not spec.get('preview')
+        if (spec.get('sampling_note') is None and not spec.get('model_set')
+                and spec.get('two_pass') is True and not spec.get('preview')
                 and not spec.get('refine_from') and type(base) is int and 1 <= base <= 32 and base != 8):
             from ..two_pass import one_pass_note
             return one_pass_note(base)
@@ -2662,7 +2787,12 @@ class Jobs:
                 if isinstance(prompt, dict):
                     prompt = self.rewritten(row, prompt['from_job'], prompt.get('fallback'))
                 target = (spec['width'], spec['height'])
-                assets = specs.asset_rows(spec['media'],
+                media = spec['media']
+                if spec.get('continue_from'):
+                    # A recording whose file is gone is left out: the voices of the video it continues carry on.
+                    media = dict(media, references=[item for item in media.get('references', [])
+                                                    if not recording(item) or self.port.input_path(item['file']).is_file()])
+                assets = specs.asset_rows(media,
                                           lambda item, name: self.media_file(row, item, name, target=target))
                 graph, prompt = executor.request(spec, node, prompt, assets)
                 with self.lock:
@@ -2737,7 +2867,7 @@ class Jobs:
             scheduler = self.scheduler()
             if (scheduler is None and (any(r['state'] in ('queued', 'running', 'cancelling') or r['output_state'] == 'joining'
                     for r in runner.records.values()) or self.executor.busy() or self.executor_for(row).busy())
-                    or scheduler is not None and not scheduler.accepting()
+                    or scheduler is not None and not self.card_for(row)
                     or self.port.vlm_busy() and not self.vlm_beside() or self.port.image_busy()):
                 return
             # Submit and plan refuse this up front; the backend can still change before a queued or resumed job starts.
@@ -2753,7 +2883,9 @@ class Jobs:
                 if resume:
                     chain = runner.resume(row['chain_id'], client_id='agent:' + row['id'])
                 else:
-                    chain = runner.create(payload)
+                    from .. import accel_use
+                    with accel_use.waited(row.get('acceleration')):
+                        chain = runner.create(payload)
             except ChainBusy:
                 if resume:
                     self.touch(row, status='waiting')
@@ -2771,9 +2903,12 @@ class Jobs:
                                          frames=single_frame_limit(row['spec']))
                 self.finish(row, 'failed', error=errors.validation([problem]))
                 return
-            except Exception:
+            except Exception as error:
                 row['resume_pending'] = False
-                if resume:
+                if not resume and errors.storage_failed(error, self.own_folders()):
+                    # A full disk is not a wrong setting: the reason must not send the person to change the size.
+                    self.finish(row, 'failed', error=self.unexpected(error))
+                elif resume:
                     self.finish(row, 'interrupted', error=chain_error('interrupted',
                         'The backend did not complete this resume request.',
                         'POST /freevideo/agent/v1/jobs/%s/resume to retry.' % row['id'], retryable=True).view())
@@ -2809,6 +2944,14 @@ class Jobs:
             except Exception as error:
                 self.poll_failure(row, error)
 
+    def behind_others(self, chain):
+        """Whether nothing of this video has started and its part waits for a graphics card, or for memory beside the others."""
+        scheduler = self.scheduler()
+        if scheduler is None:
+            return False
+        waiting = scheduler.snapshot()[1]
+        return bool(waiting) and any(block.get('prompt_id') in waiting for block in chain['blocks'])
+
     def _poll_chain(self, row):
         try:
             chain = self.chain(row['chain_id'])
@@ -2824,6 +2967,8 @@ class Jobs:
                       failed='failed', interrupted='interrupted', done='succeeded')[state]
         # A project generation fills each part from its own block; nothing is joined.
         unjoined = (editor or row.get('page_chain')) and chain['output_state'] == 'none'
+        if status == 'running' and row.get('started_at') is None and self.behind_others(chain):
+            status = 'queued'
         if state == 'done' and chain['output_state'] != 'done' and not unjoined:
             status = 'failed' if chain['output_state'] == 'failed' else 'running'
         if status in DONE:
@@ -2939,6 +3084,12 @@ class Jobs:
             return
         if outcome['failed'] or not summary:
             error = executor.error(history, handle)
+            try:
+                phase = stopped_phase(executor.progress(handle))
+            except Exception:  # noqa: BLE001 - the end is recorded without it
+                phase = None
+            if phase:
+                error = dict(error, phase=phase)
             self.finish(row, {'cancelled': 'cancelled', 'interrupted': 'interrupted'}.get(error['code'], 'failed'),
                         error=error)
             self.release_run(row)
@@ -3010,6 +3161,79 @@ class Jobs:
             raise ValueError('Video is not a nonempty regular file')
         return resolved
 
+    def own_folders(self):
+        """The folders jobs write to: a refused file in one of them is the storage's failure."""
+        return [Path(folder) for folder in (self.directory, self.port.output_root, self.port.input_root)]
+
+    def unexpected(self, error):
+        """The error of a job that an exception nobody expected ended. The system's own sentence (a file, a missing
+        module) is kept for the page to find the cause in; any other exception may quote what a person wrote, so only
+        its name is."""
+        from ..disk_space import ran_out
+        from ..failure_details import error_name
+        text = '%s: %s' % (type(error).__name__, str(error)[:2000])
+        refused = isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+        name = error_name(error)
+        if errors.storage_failed(error, self.own_folders()):
+            return dict(code='storage_unavailable', exception=name, **(dict(message=text) if ran_out(error) else {}))
+        # The page reads any refused file as the output folder's; this one is not known to be, so only its name is kept.
+        if refused or not isinstance(error, (OSError, ImportError)):
+            return dict(code='internal_error', exception=name, **({} if refused else dict(message=name)))
+        return dict(code='internal_error', exception=name, message=text)
+
+    def program_text(self, row, message, *texts):
+        """What the program said about a failure, as a job may keep and show it: no local path, no prompt (`texts`:
+        others than the request's own), no credential this program has, no file's name, nothing a person named; at most 2000 characters. '' when it
+        cannot be cleaned: the job ends all the same, without it."""
+        try:
+            return errors.without_file_names(self._cleaned(row, message, *texts))
+        except Exception:  # noqa: BLE001 - a job that is over must read as over
+            logging.getLogger(__name__).exception('What a job failed with could not be cleaned')
+            return ''
+
+    def _cleaned(self, row, message, *texts):
+        from ..diagnostics import ABSOLUTE_PATH, Redactor, plain_lora_file
+        from ..hf_auth import known
+        from ..long_paths import path_match
+        message = str(message)
+        # First, before a path or a prompt is taken out around it: an assistant reads this text and sends it on.
+        for secret in sorted(known(), key=len, reverse=True):
+            message = message.replace(secret, '<REDACTED>')
+        spec = row.get('spec') or {}
+        redactor = Redactor()
+        redactor.structured(spec)
+        redactor.learn_names(spec)
+        redactor.prompts.update(text for text in (*texts, *own_texts(spec), *self.source_texts(spec))
+                                if isinstance(text, str) and text)
+        # The page and the report both read this text, so it says "the selected LoRA file", never the file name or a template mark.
+        cause = plain_lora_file(redactor.text(message))
+        # A refused model or cache file is not the output folder's: the page tells them apart by the folder's name, which
+        # went with the path, so that one word is put back.
+        for match in ABSOLUTE_PATH.finditer(message):
+            folder = re.search(r'(?i)(model|cache)', match.group(0))
+            short = path_match(match)
+            if folder and short.startswith('<PATH>/'):
+                word = 'models' if folder.group(1).lower() == 'model' else 'cache'
+                cause = cause.replace(short, '<PATH>/%s/%s' % (word, short[7:]))
+        return cause.strip()[:2000]
+
+    def source_texts(self, spec):
+        """The prompts a request uses without holding them: the saved prompt of the video it refines or enlarges, and
+        the text another job wrote for it."""
+        found = []
+        source = spec.get('refine_from')
+        if isinstance(source, dict):
+            try:
+                video = self.job_video(source['from_job']) if 'from_job' in source else self.port.library_video(source['library'])
+                found.append(Path(video).with_name('prompt.txt').read_text(encoding='utf-8'))
+            except Exception:  # noqa: BLE001 - deleted or unreadable; its job below may still know the words
+                pass
+        for item in (source, spec.get('prompt')):
+            other = self.jobs.get(item.get('from_job')) if isinstance(item, dict) else None
+            if other:
+                found += [*own_texts(other.get('spec') or {}), (other.get('result') or {}).get('text')]
+        return found
+
     def generation_failure(self, row, chain):
         block = next((b for b in chain['blocks'] if b['state'] == 'failed'), None)
         reason = {}
@@ -3021,26 +3245,24 @@ class Jobs:
             except Exception as error:
                 self.log_poll_failure(row, error)
         try:
-            report_id = (self.prompt_progress(chain['node'], (block or {}).get('prompt_id')) or {}).get('report_id')
+            progress = self.prompt_progress(chain['node'], (block or {}).get('prompt_id')) or {}
         except Exception:
-            report_id = None
+            progress = {}
+        report_id, phase = progress.get('report_id'), stopped_phase(progress)
         code = reason.get('code', 'generation_failed')
         if code not in ('insufficient_memory', 'out_of_memory', 'generation_failed'):
             code = 'generation_failed'
+        # The part already says the disk stopped it (chain_errors.BLOCK): the job says so too, with the part's sentences
+        # where the video has several parts. 'storage_unreadable' is any file or connection error: the only part of a
+        # short video has no sentence for it, so that job keeps the general code, the program's text and the error's name.
+        stored = code == 'generation_failed' and ((block or {}).get('code') == 'disk_full'
+                                                  or (block or {}).get('code') == 'storage_unreadable' and len(chain['blocks']) > 1)
+        if stored:
+            code = 'storage_unavailable'
         message = str(reason.get('message') or (block or {}).get('error') or
                       'Generation failed; completed blocks are retained.')
-        for prefix in (str(self.port.output_root), str(Path.home())):
-            message = message.replace(prefix, '<local>')
-        prompt = row['spec'].get('prompt')
-        if isinstance(prompt, str) and prompt:
-            message = message.replace(prompt, '<prompt>')
-        # Enhanced prompts may differ from the submitted prompt.
-        if block:
-            text = (block.get('inputs') or {}).get('text')
-            if isinstance(text, str) and text:
-                message = message.replace(text, '<prompt>')
         detail = dict(block=block['index'] + 1 if block else None, total=len(chain['blocks']))
-        detail.update({key: reason[key] for key in ('alternatives', 'system_memory', 'paging_stop', 'free_vram', 'failure_kind', 'report') if key in reason})
+        detail.update({key: reason[key] for key in ('alternatives', 'system_memory', 'paging_stop', 'free_vram', 'vram_reserve', 'failure_kind', 'report') if key in reason})
         next_action = ('Lower the size or duration, then POST /freevideo/agent/v1/jobs to submit a new job.'
                        if code == 'insufficient_memory' else
                        'POST /freevideo/agent/v1/jobs/%s/resume to retry unfinished work.' % row['id'])
@@ -3048,17 +3270,14 @@ class Jobs:
             next_action = 'Use the alternatives in details to lower size or duration, then POST /freevideo/agent/v1/jobs.'
         failure = dict(chain_error(code, errors.ERRORS[code][2], next_action, details=[detail],
                            retryable=code != 'insufficient_memory').view(),
-                    **errors.reasons(dict(code=code, message=message)))
-        # The program's own text (paths and prompts already taken out, then the shared redaction) stays with the job:
-        # the page shows it under the reason and a problem report carries it, never only "Generation failed".
-        from ..diagnostics import Redactor, plain_lora_file
-        redactor = Redactor()
-        redactor.prompts.update(value for value in (prompt, ((block or {}).get('inputs') or {}).get('text'))
-                                if isinstance(value, str) and value)
-        # The page and the report both read this text, so it says "the selected LoRA file", never the file name or a template mark.
-        cause = plain_lora_file(redactor.text(message)).strip()[:2000]
+                    **errors.reasons(dict(code=code, message=message, **({key: block[key] for key in ('error_en', 'error_zh')
+                                          if block.get(key)} if stored and len(chain['blocks']) > 1 else {}))))
+        # The program's own text stays with the job: the page shows it under the reason and a problem report carries it,
+        # never only "Generation failed". Enhanced prompts may differ from the submitted prompt.
+        cause = self.program_text(row, message, ((block or {}).get('inputs') or {}).get('text'))
         if cause and cause != errors.ERRORS[code][2]:
             failure['message'] = cause
+        failure.update({key: value for key, value in (('phase', phase), ('exception', errors.exception_name(message))) if value})
         if isinstance(report_id, str) and re.fullmatch(r'[a-f0-9]{32}', report_id):
             failure['report_id'] = report_id
         return failure

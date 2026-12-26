@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 
-from .editor_frames import display_frame, frame_not_after, last_frame_end, shown_size
+from .editor_frames import display_frame, frame_not_after, last_frame_end, picture_stream, readable_frames, shown_size, sound_place
 from .comfy_continuation import audio_lead_in, apply_audio_lead_in
 from .editor_limits import PROJECT_BYTES
 from .editor_text import is_text_track, has_text_data, validate_text_project, paint_project, check_export_text, MissingGlyphs
@@ -192,24 +192,36 @@ class _VideoReader:
         self.clip = clip or {}
         self.container = None
         try:
-            self.container = av.open(str(path))
-            self.stream = self.container.streams.video[0]
-            self.stream.thread_count = 1
-            self.origin = Fraction(self.stream.start_time or 0) * self.stream.time_base
-            self.rate = self.stream.average_rate or self.stream.guessed_rate or FPS
-            desired = Fraction(first, FPS)
-            if desired > 0:
-                self.container.seek(int((self.origin + desired) / self.stream.time_base),
-                                    stream=self.stream, backward=True, any_frame=False)
-            self.decoder = iter(self.container.decode(self.stream))
-            self.index = 0
             self.cancelled = cancelled
             self.width, self.height = width, height
             self.previous = None
-            self.following = self._next()
             self.cached_frame = self.cached_pixels = None
+            desired = Fraction(first, FPS)
+            # A file without an index (a camera's MTS, a recorder's TS) can land after the place asked for: ask further
+            # back, and in the end read it from its beginning.
+            for back in (0, 5, 30, None):
+                from_start = back is None or desired <= back
+                if self.container is None or from_start:
+                    self.close()
+                    self.container = av.open(str(path))
+                    # Edits made before covers were told from videos can hold a cover as a clip.
+                    self.stream = picture_stream(self.container) or self.container.streams.video[0]
+                    self.stream.thread_count = 1
+                    self.origin = Fraction(self.stream.start_time or 0) * self.stream.time_base
+                    self.rate = self.stream.average_rate or self.stream.guessed_rate or FPS
+                if not from_start:
+                    self.container.seek(int((self.origin + desired - back) / self.stream.time_base),
+                                        stream=self.stream, backward=True, any_frame=False)
+                self.decoder = readable_frames(self.container, self.stream)
+                self.index = 0
+                self.following = self._next()
+                if from_start or self.following is not None and self.following[0] <= desired:
+                    break
             if self.following is None:
                 raise ExportError('unreadable')
+            if from_start and self.following[0] > 0:
+                # The first picture is shown from the start, as players and the import's preview do (AVI with B-frames).
+                self.following = Fraction(0), self.following[1]
         except BaseException as error:
             self.close()
             if isinstance(error, (ExportCancelled, ExportError)):
@@ -279,7 +291,7 @@ class _AudioReader:
             self.container = av.open(str(path))
             self.stream = self.container.streams.audio[0]
             self.stream.thread_count = 1
-            origin_stream = next(iter(self.container.streams.video), self.stream)
+            origin_stream = picture_stream(self.container) or self.stream
             self.origin = Fraction(origin_stream.start_time or 0) * origin_stream.time_base
             self.mono = len(self.stream.layout.channels) == 1
             self.rate = rate
@@ -307,26 +319,27 @@ class _AudioReader:
 
     def _chunks(self):
         import numpy as np
-        fallback = 0
-        for frame in self.container.decode(self.stream):
+        due = None  # Where the next piece goes when it follows this one.
+        for frame in readable_frames(self.container, self.stream):
             _check(self.cancelled)
             for item in self.resampler.resample(frame):
-                stamp = (round((Fraction(item.pts) * item.time_base - self.origin) * self.rate)
-                         if item.pts is not None else fallback)
+                stamp = (sound_place(round((Fraction(item.pts) * item.time_base - self.origin) * self.rate), due, self.rate)
+                         if item.pts is not None else due or 0)
                 data = item.to_ndarray()
                 if self.mono:
                     data = np.repeat(data, 2, axis=0)
                 if not np.isfinite(data).all():
                     raise ExportError('unreadable')
-                fallback = stamp + item.samples
+                due = stamp + item.samples
                 yield stamp, data
         for item in self.resampler.resample(None):
             _check(self.cancelled)
             data = item.to_ndarray()
             if self.mono:
                 data = np.repeat(data, 2, axis=0)
-            yield fallback, data
-            fallback += item.samples
+            due = due or 0
+            yield due, data
+            due += item.samples
 
     def samples(self, start, count):
         import numpy as np
@@ -1306,6 +1319,13 @@ class ExportQueue:
                 raise KeyError(identity)
             return self._view(self.jobs[identity])
 
+    def running(self):
+        """Every export not over yet, the one being made first, with its edit's name: for a page that did not start it
+        (opened anew, or another window), which shows it and can stop it."""
+        with self.lock:
+            rows = [dict(self._view(job), name=job['project'].get('name') or '') for job in self.jobs.values() if job['state'] == 'running']
+        return sorted(rows, key=lambda row: row['queued'])
+
     def cancel(self, identity):
         with self.lock:
             self.get(identity)
@@ -1420,6 +1440,10 @@ def register():
             return web.json_response({'reason': 'failed'}, status=404)
         except ValueError:
             return web.json_response({'reason': 'failed'}, status=400)
+
+    @server.routes.get('/freevideo/editor/exports')
+    async def running(request):
+        return web.json_response({'exports': queue.running()}, headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/editor/export/cancel')
     async def cancel(request):

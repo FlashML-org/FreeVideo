@@ -1,0 +1,29 @@
+{
+  "id": "attention/h3-sparse",
+  "version": 1,
+  "slots": [
+    "attention_view"
+  ],
+  "layer": "op",
+  "bind": "rebind",
+  "picture": "changes",
+  "saves": [
+    "speed"
+  ],
+  "show": {
+    "name": "Sparse attention",
+    "line": {
+      "words": "scheme.attention.sparse"
+    }
+  },
+  "code": 25,
+  "package": {
+    "model": "h3",
+    "name": "sparse-attention"
+  },
+  "fits": {
+    "model": [
+      "h3"
+    ]
+  }
+}

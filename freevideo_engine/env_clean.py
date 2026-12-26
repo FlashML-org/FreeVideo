@@ -26,7 +26,7 @@ OTHERS_FLOOR = 256 * 2**20
 NAMED_CANDIDATES = 12
 # Findings: from where on each is reported.
 DISK_SEVERE_BYTES = 10 * GiB
-VRAM_OTHERS_BYTES = GiB
+VRAM_OTHERS_BYTES, VRAM_OTHERS_PART = GiB, 1 / 8     # other programs' share of the card: both must be reached
 DISK_SLOW_MBPS = 200   # a measured read speed under this slows a request that reads weights from disk
 MEMORY_CLOSE = 1.5  # available under this many times the request's budget is worth a look
 # Finished requests looked at for the last plan's memory budget, newest first.
@@ -133,8 +133,8 @@ def last_budget(output_directory):
 
 
 def vram_reading(device=0, own=None):
-    """{'others': [{'name', 'gb'}], 'others_total_gb', 'free_gb'} or None without NVML; free_gb is the card's
-    free memory (total less used, whoever uses it), None when NVML gives no memory reading.
+    """{'others': [{'name', 'gb'}], 'others_total_gb', 'free_gb', 'total_gb'} or None without NVML; free_gb is the card's
+    free memory (total less used, whoever uses it), total_gb all it has, both None when NVML gives no memory reading.
 
     Windows often gives no per-process size; then others is empty and others_total_gb is what the card has in use
     beyond FreeVideo's own, when FreeVideo holds none of it (else None)."""
@@ -168,7 +168,7 @@ def vram_reading(device=0, own=None):
     if total is None and named:
         total = sum(row['bytes'] for row in named)
     free = None if memory is None else max(0, memory[1] - memory[0])
-    return dict(others=others, others_total_gb=_gb(total), free_gb=_gb(free))
+    return dict(others=others, others_total_gb=_gb(total), free_gb=_gb(free), total_gb=_gb(memory and memory[1]))
 
 
 def power_reading():
@@ -200,7 +200,7 @@ def findings(reading):
         elif free < MEMORY_CLOSE * need:
             found.append(dict(key='memory', severe=False))
     vram = reading.get('vram') or {}
-    if (vram.get('others_total_gb') or 0) >= VRAM_OTHERS_BYTES / GiB:
+    if (vram.get('others_total_gb') or 0) >= max(VRAM_OTHERS_BYTES / GiB, VRAM_OTHERS_PART * (vram.get('total_gb') or 0)):
         found.append(dict(key='vram', severe=False))
     disk = reading.get('disk') or {}
     if disk.get('free_gb') is not None and disk['free_gb'] < DISK_SEVERE_BYTES / GiB:

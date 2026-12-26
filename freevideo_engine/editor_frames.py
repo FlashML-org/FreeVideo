@@ -5,6 +5,13 @@ import struct
 from .hdr_frames import is_hdr, sdr
 
 
+def picture_stream(container):
+    """The file's first video stream, or None. The cover kept in a music file is told as one too: it is not a video."""
+    import av.stream
+    attached = getattr(getattr(av.stream, 'Disposition', None), 'attached_pic', 0)     # an older PyAV cannot tell
+    return next((stream for stream in container.streams.video if not (attached and stream.disposition & attached)), None)
+
+
 def orientation(frame):
     """(rows and columns swapped, then rows reversed, then columns reversed): what a player does to a saved picture to
     show it upright. From the file's own matrix, which also says mirrored; `frame.rotation` cannot."""
@@ -81,9 +88,12 @@ def frame_not_after(timestamp, number, fps=24):
     """Whether a decoded source frame may be displayed at timeline frame number.
 
     Consume every frame satisfying this predicate, including duplicate PTS;
-    keep the last consumed frame until the next one is due.
+    keep the last consumed frame until the next one is due. Matroska and FLV
+    keep whole milliseconds, and the start taken off a time is rounded too: up
+    to one late is that frame's own time, or a third of a 24 fps film shows
+    the frame before it again.
     """
-    return timestamp <= Fraction(number, fps)
+    return timestamp <= Fraction(number, fps) + Fraction(1, 1000)
 
 
 def last_frame_end(timestamp, frame, rate):
@@ -91,3 +101,27 @@ def last_frame_end(timestamp, frame, rate):
     duration = getattr(frame, 'duration', 0)
     return timestamp + (duration * frame.time_base if duration and frame.time_base
                         else Fraction(1, 1) / rate)
+
+
+def readable_frames(container, stream):
+    """The frames of a stream, damage passed over as the import's preview does it: a packet the decoder refuses is
+    skipped, and a file that cannot be read any further ends there."""
+    import av
+    packets = container.demux(stream)
+    while True:
+        try:
+            packet = next(packets)
+        except (StopIteration, av.error.InvalidDataError):
+            return
+        try:
+            frames = packet.decode()
+        except av.error.InvalidDataError:
+            continue
+        yield from frames
+
+
+def sound_place(stamp, due, rate):
+    """Where a piece of sound goes, in samples: right after the one before (`due`) unless its own time says a real gap or
+    overlap. Matroska keeps whole milliseconds only: every piece placed by its own time leaves a hole or an overlap of
+    some samples at each, heard as a buzz."""
+    return due if due is not None and abs(stamp - due) <= rate // 50 else stamp

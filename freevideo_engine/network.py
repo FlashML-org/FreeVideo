@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
+from . import disk_space
 from . import execution_paths
 from . import subprocess_output
 from .windows_ux import external_python, hidden_console
@@ -820,17 +821,22 @@ FAILURE_CLASSES = (
     # A word of its own: a host name that holds it (a mirror named like ghproxy) says nothing about a proxy.
     ('proxy', r'(?<![A-Za-z0-9.-])proxy|\b407\b'),
     ('dns', r'could not resolve|name or service not known|nodename nor servname|getaddrinfo|dns error|'
-            r'failed to lookup address|name resolution|no such host|winerror 11001\b'),
-    ('timeout', r'timed out|timeout|operation too slow'),
-    ('refused', r'connection refused|actively refused|winerror 10061\b|econnrefused'),
-    ('unreachable', r'network is unreachable|no route to host|host is unreachable|winerror 1005[01]\b|winerror 10065\b'),
-    ('reset', r'connection reset|reset by peer|winerror 10054\b|forcibly closed|remote end hung up|early eof|'
+            r'failed to lookup address|name resolution|no such host|(?:winerror|os error) 11001\b'),
+    ('timeout', r'timed out|timeout|operation too slow|(?:winerror|os error) 10060\b'),
+    ('refused', r'connection refused|actively refused|(?:winerror|os error) 10061\b|econnrefused'),
+    ('unreachable', r'network is unreachable|no route to host|host is unreachable|(?:winerror|os error) (?:1005[01]|10065)\b'),
+    ('reset', r'connection (?:was )?reset|reset by peer|(?:winerror|os error) 10054\b|forcibly closed|remote end hung up|early eof|'
               r'unexpected eof|rpc failed|ssl_error_syscall|connection (?:was )?(?:closed|aborted)'),
     ('tls', r'certificate|ssl|tls|schannel|secure channel|handshake|sec_e_|crypt_e_'),
     ('connect', r"failed to connect|couldn't connect|could not connect|unable to connect|connect error|\(connect\)"),
     ('access-denied', r'access is denied|permission denied|operation not permitted|winerror 5\b|winerror 225\b|virus'),
     ('http', r'(?:returned error|status(?: code)?|http status [a-z ]+error)\D{0,4}\(?[1-5]\d\d\b'),
 )
+# What Windows answers about this computer's own files, by its number: the words beside it are in the system language
+# (uv: "... (os error 5)"), and the path on the same line can hold a word of the table above (ssl, proxy). Windows only:
+# elsewhere 5 is a disk that failed, 32 a closed pipe and 112 a host that is down.
+_WINDOWS_FILE_CLASSES = {5: 'access-denied', 32: 'file-in-use', 112: 'disk-full', 225: 'access-denied'}
+_WINDOWS_ERROR = re.compile(r'\b(?:os error|winerror) (\d+)\b', re.I)
 _CURL_CLASSES = dict([*((code, 'tls') for code in (35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91)),
                       *((code, 'reset') for code in (16, 18, 52, 55, 56, 92, 95)),
                       (5, 'proxy'), (97, 'proxy'), (6, 'dns'), (7, 'connect'), (28, 'timeout'), (22, 'http'),
@@ -838,6 +844,7 @@ _CURL_CLASSES = dict([*((code, 'tls') for code in (35, 51, 53, 54, 58, 59, 60, 6
 # download_here's own reasons for stopping a transfer.
 _REASON_CLASSES = {'no-progress': 'no-progress', 'slow-transfer': 'slow', 'faster-source': 'faster-source',
                    'integrity-mismatch': 'integrity', 'response-size-exceeded': 'size',
+                   'web-page': 'web-page', 'incomplete-answer': 'size',
                    'source-does-not-support-range': 'no-resume', 'redirect-refused': 'redirect'}
 
 
@@ -864,6 +871,13 @@ def exit_code(error):
     return int(found[1]) if found else None
 
 
+def _windows_errors(text):
+    """The numbers in _WINDOWS_FILE_CLASSES that Windows gave in text, in order; none on another system."""
+    if not is_windows():
+        return []
+    return [code for code in map(int, _WINDOWS_ERROR.findall(text)) if code in _WINDOWS_FILE_CLASSES]
+
+
 def failure_reason(error):
     """(class, one short redacted line) for a failed source attempt."""
     text = error if isinstance(error, str) else (getattr(error, 'stderr', None) or getattr(error, 'stdout', None) or str(error))
@@ -875,6 +889,9 @@ def failure_reason(error):
     # A word that held a credential or a variable's value goes as a whole.
     lines = [_redacted_words(line) for line in lines]
     for line in reversed(lines):
+        codes = _windows_errors(line)
+        if codes:
+            return _WINDOWS_FILE_CLASSES[codes[-1]], line[:160]
         for name, pattern in FAILURE_CLASSES:
             if re.search(pattern, line, re.I):
                 return name, line[:160]
@@ -1014,6 +1031,8 @@ def _download_integrity_failure(detail):
 def slow_download_failure(detail):
     """Mirror fallback is broader than permission to retry a whole slow pass."""
     return (connection_failure(detail) and not _download_integrity_failure(detail)
+            # A full disk or a file taken for a virus stays so; one refused or in use (5, 32) is often let go after a while.
+            and not {112, 225}.intersection(_windows_errors(detail))
             and not re.search(r'\b(?:401|403|404|410)\b', detail)
             and not any(word in detail.lower() for word in
                         ('certificate verify failed', 'certificate_verify_failed',
@@ -1037,7 +1056,20 @@ def package_environment(network, family, name, environ=None, *, route=None, retr
     env.update(UV_DEFAULT_INDEX=endpoint, UV_INDEX_URL=endpoint, PIP_INDEX_URL=endpoint, UV_NO_CONFIG='1')
     for key in ('UV_INDEX', 'UV_EXTRA_INDEX_URL', 'PIP_EXTRA_INDEX_URL'):
         env.pop(key, None)
+    if family.startswith('torch-') and name == 'nju' and not windows():
+        # This mirror announces separate metadata files for the NVIDIA packages and does not have all of them (404); uv
+        # believes the announcement and stops. So what PyPI has comes from there: uv asks UV_INDEX first and, with this
+        # strategy, still finds the PyTorch builds here, for the constraints name them with their +cuXXX label, which no
+        # package on PyPI has. Windows installs none of the NVIDIA packages.
+        env.update(UV_INDEX=pypi_index(network, environ), UV_INDEX_STRATEGY='unsafe-best-match')
     return env
+
+
+def pypi_index(network, environ=None):
+    """The PyPI index that answers best on this network. An own one the environment no longer names is passed over."""
+    env = os.environ if environ is None else environ
+    names = [name for name in ordered(network, 'pypi') if name in SOURCES['pypi'] or name == 'user' and configured_source('pypi', env)]
+    return source_url('pypi', names[0] if names else 'official', env)
 
 
 # Keep in sync with the certificate words in slow_download_failure, fv_certificate_failure
@@ -1244,6 +1276,9 @@ RETRY_DELAYS = (2, 5)
 # within seconds. Round 0 is unchanged.
 PATIENT_WAITS = (5, 15, 30)
 PATIENT_CONNECT_SECONDS = (None, 15, 30, 60)
+# The rounds count how often a download got nowhere. On a line that breaks again and again but brings this much more of the
+# file, they start anew: gigabytes over such a line take more breaks than there are rounds.
+ROUND_PROGRESS_BYTES = 64 * 2**20
 
 
 def retry_wait(network, attempt, *, delays=None, **details):
@@ -1255,6 +1290,21 @@ def retry_wait(network, attempt, *, delays=None, **details):
         if network.get('resource_check'):
             network['resource_check']()
         time.sleep(min(.2, max(0, deadline-time.monotonic())))
+
+
+# How a web page starts: what a network's sign-in or block page, or a provider's own notice, sends in place of the file.
+# Comments and an XML declaration may come first.
+_WEB_PAGE = re.compile(rb'(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*>\s*)?(?:<!--(?:(?!-->).)*-->\s*)*'
+                       rb'<(?:!doctype\s+html|html|head|body|meta|script)\b', re.I | re.S)
+
+
+def web_page(path):
+    """Whether what a source sent is a web page. No file that is downloaded here is one."""
+    try:
+        with path.open('rb') as stream:
+            return bool(_WEB_PAGE.match(stream.read(4096)))
+    except OSError:
+        return False
 
 
 class ResumePaused(RuntimeError):
@@ -1484,6 +1534,15 @@ def room_for_download(folder, scratch, size):
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(scratch))
 
 
+def _no_room(partial, size):
+    """Whether the disk is full, after curl could not write (23): curl gives no cause, and no other source helps then."""
+    try:
+        left = (size or 0) - (partial.stat().st_size if partial.exists() else 0)
+        return disk_space.free_bytes(partial.parent) < max(left, 16 * 2**20)
+    except OSError:
+        return False
+
+
 def download_here(candidates, path, expected, progress=None, *, network=None, env=None, size=None,
              algorithm='sha256', git_blob=False, headers_for=None, stall_seconds=None, category='download',
              low_speed_limit=1024, max_seconds=None, cycles=2, slow_seconds=None, keep_partial=False,
@@ -1519,7 +1578,13 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         http = str(status).isdigit() and status != '000'
         attempts[source, route] = reason + (' (HTTP %s)' % status if http else '')
         code = int(reason[5:]) if re.fullmatch(r'curl-\d+', reason) else None
-        error_class = (_REASON_CLASSES.get(reason) or ('http' if http and code == 22 else _CURL_CLASSES.get(code))
+        if code == 35 and failure_reason(message)[0] == 'reset':
+            code_class = 'reset'        # cut off during the handshake: nothing was said against the certificate
+        elif code == 23 and _no_room(partial, size):
+            code_class, message = 'disk-full', os.strerror(errno.ENOSPC)
+        else:
+            code_class = _CURL_CLASSES.get(code)
+        error_class = (_REASON_CLASSES.get(reason) or ('http' if http and code == 22 else code_class)
                        or (failure_reason(message)[0] if message else 'exit'))
         failures.pop((source, route), None)
         failures[source, route] = proxy_row(_source_row(source, route, _host(address), error_class,
@@ -1548,10 +1613,11 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         if progress:
             progress(high_water, size or 0, last_rate)
 
-    observed = {}
+    observed, rejected = {}, []
 
     def reject(candidate, reason):
         nonlocal high_water
+        rejected.append(reason)
         if updating:
             candidate.unlink(missing_ok=True)
             high_water = 0  # the bytes are gone: the bar starts again instead of waiting at the end
@@ -1685,7 +1751,11 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     measured_rates = {}
     left_slow = set()
     unresolved = set()
-    for cycle in range(cycles):
+    # Sources whose answer ended early without an error and is part of the prefix that is there now. Mostly the connection
+    # ended; a source with another, shorter file looks the same until the whole file is checked.
+    early = set()
+    cycle, reached = 0, partial.stat().st_size if partial.exists() else 0
+    while cycle < cycles:
         # Per round: a source refused the retained prefix / another was only slow,
         # stalled or interrupted (those may still finish from the same bytes).
         if patient and cycle:
@@ -1734,6 +1804,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 if size and offset > size:
                     reject(partial, 'oversized')
                     offset = 0
+                if not offset:
+                    early.clear()
                 remembered = False
                 def remember_source():
                     nonlocal remembered
@@ -1891,6 +1963,17 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     # The faster source is tried next, with the retained prefix.
                     position = next(i for i, row in enumerate(candidates) if row[:3] == faster)
                     candidates.insert(candidate_index + 1, candidates.pop(position))
+                ended = None
+                if size is not None and not updating and faster is None and current_size != size:
+                    if not offset and web_page(partial):
+                        # Not a part of the file. Kept, the next source would go on from it and the whole file fail its check.
+                        partial.unlink()
+                        ended, current_size, oversized = 'web-page', 0, None
+                    elif process.returncode == 0 and current_size < size and (offset or current_size >= MIN_TRANSFER_LIMIT):
+                        # A connection that ended early without curl being told how much was to come. curl writes an answer
+                        # to a resumed request only where it goes on from the prefix, so everything here is the file's.
+                        ended = 'incomplete-answer'
+                        early.add(name)
                 if model and current_size > offset:
                     remember_source()
                 if oversized is not None or (updating and process.returncode == 63):
@@ -1907,7 +1990,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     break
                 if updating and (size is None or current_size <= size):
                     update_progress(current_size, max(0, current_size-reported_done))
-                if process.returncode == 0:
+                if process.returncode == 0 and not ended:
                     if matches(partial, name):
                         publish(partial)
                         if network.get('download_settings_path'):
@@ -1919,6 +2002,11 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         event(network, category=category, source=name, route=route, file=path.name, action='verified', method='curl', bytes=path.stat().st_size)
                         return
                     reject(partial, 'hash-rejected')
+                    if early - {name}:
+                        # The beginning came from another source and may be another file's, so nothing is held against this
+                        # one yet: it is asked once more, for the whole file (`early` is empty by then).
+                        tries += 1
+                        continue
                     if updating:
                         integrity_failed = True
                         # A corrupt retained prefix must not poison the good
@@ -1970,7 +2058,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 interrupted = process.returncode not in (0, 22, 33, 63) and current_size > offset
                 # 43 without a prefix is what curl reports when its own wait for the network failed (easy_transfer in its
                 # lib/easy.c), whatever the cause: it says nothing against the request.
-                transient = (stalled or interrupted or process.returncode in (5, 6, 7, 18, 28, 35, 43, 52, 55, 56, 92, 95)
+                transient = (stalled or interrupted or ended == 'incomplete-answer'
+                             or process.returncode in (5, 6, 7, 18, 28, 35, 43, 52, 55, 56, 92, 95)
                              or status in ('429', '500', '502', '503', '504'))
                 if skip_unresolved and process.returncode == 6 and not interrupted:
                     unresolved.add((name, route))
@@ -1983,7 +2072,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     continue
                 if updating and stalled:
                     failed_sources.add(name)
-                reason = 'no-progress' if stalled else 'slow-transfer' if slow else 'faster-source' if faster else 'curl-' + str(process.returncode)
+                reason = ended or ('no-progress' if stalled else 'slow-transfer' if slow else 'faster-source' if faster else 'curl-' + str(process.returncode))
                 note_failure(name, route, reason, status, url, curl_message)
                 alternatives = route_order(network, category, name, env)
                 if alternatives.index(route) + 1 < len(alternatives):
@@ -2009,11 +2098,17 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 event(network, category=category, source=name, file=path.name, action='restart-approved',
                       retained_bytes=partial.stat().st_size, reason='resume-unavailable')
                 retain_partial(partial, 'restart-approved', network=network, category=category, source=name)
+        cycle += 1
+        have = partial.stat().st_size if partial.exists() else 0
+        if patient and not rejected and have >= reached + ROUND_PROGRESS_BYTES:
+            cycle, reached = 1, have
     message = 'Every download source failed for %s. Check your network or choose another connection mode in Downloads. Partial files retained' % path.name
     error = DownloadError(message + sources_text(failures.values()))
     error.attempts = [dict(source=source, route=route, reason=reason) for (source, route), reason in attempts.items()]
     error.package_attempts = list(failures.values())
     error.integrity = integrity_failed
+    if any(row.get('error_class') == 'disk-full' for row in failures.values()):
+        error.__cause__ = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))      # what disk_space.ran_out reads
     raise error
 
 

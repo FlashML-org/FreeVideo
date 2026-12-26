@@ -530,9 +530,10 @@ def register():
             if error.index is not None:
                 answer['index'] = error.index
             return web.json_response(answer, status=400)
-        except OSError:
+        except OSError as error:
             logging.exception('[FreeVideo] Joining videos failed')
-            return web.json_response(dict(error='The videos could not be joined', code='failed'), status=500)
+            from .known_reasons import file_answer
+            return web.json_response(dict(error='The videos could not be joined', code='failed', **file_answer(error)), status=500)
         finally:
             if job is not None:
                 with table:

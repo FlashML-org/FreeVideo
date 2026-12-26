@@ -152,7 +152,8 @@ def encoded_references(conditions, task, anchor):
 def continuation_pictures(media):
     """The pictures a continued part takes: every image reference, as a part that starts fresh; no other media."""
     references = media.get('references') or []
-    pictures = [row for row in references if row.get('kind') == 'image']
+    # A frame given beside references is a picture at a place of its own by now (media_request.keyframes_as_guides).
+    pictures = [row for row in references if row.get('kind') == 'image' and not row.get('guide')]
     if len(pictures) != len(references):
         raise ValueError(UNSUPPORTED_MEDIA)
     return pictures
@@ -399,6 +400,8 @@ def identity(manifest):
     dependencies = json.loads(Path(__file__).with_name('dependencies.json').read_text(encoding='utf-8'))
     weights = dict(groups=sorted((row['group'], row['sha256']) for row in manifest['groups']),
         online_lora={key: spec['modules'] for key, spec in manifest.get('online_lora', {}).get('blocks', {}).items()})
+    if manifest.get('weight_delta'):    # weight_delta.beside: the same prepared weights with an acceleration LoRA are others
+        weights['weight_delta'] = manifest['weight_delta']
     weights = hashlib.sha256(json.dumps(weights, sort_keys=True).encode('utf-8')).hexdigest()
     return dict(version=VERSION, weights=weights, precision=manifest.get('precision'),
                 vdn=dependencies['vdn']['commit'], diffusers=dependencies['diffusers']['patched_tree'],

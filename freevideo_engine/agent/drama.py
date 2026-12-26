@@ -21,7 +21,6 @@ import re
 import time
 
 from . import spec as specs
-from .. import music_request
 from ..chain_plan import CONTINUE_SECONDS, BLOCK_SECONDS, MAX_SECONDS
 from ..reference_words import told as described  # told() below is a whole shot in words
 
@@ -62,6 +61,9 @@ class Screenplay(ValueError):
 
 CAPTIONED = 3  # the score of a take with unwanted captions
 CARD = re.compile(r'c[0-9a-f]{12}')  # characters.<key>.card names a cast library card
+# Words of ordinary English sentences: as the short name of a person, every one of them in a shot would be read as that
+# person ("a tray" as "Chen Yu tray"), and the person would be in shots that never name it.
+NO_SHORT_NAME = frozenset('a an the i he she it they we you his her its their and or of on in at to is as by'.split())
 # How a shot carries its cast cards. Change these after the reference tests; nothing else needs to.
 # Each person is two pictures: one sheet of every view (made by the cast library when the card has none), then
 # the face close-up. A continuing shot carries the same pictures.
@@ -82,10 +84,11 @@ def recording(shot):
     return next(((j, ref) for j, ref in enumerate(refs if isinstance(refs, list) else []) if as_is(ref)), None)
 
 
-def check(play, single_seconds=BLOCK_SECONDS):
+def check(play, single_seconds=BLOCK_SECONDS, *, new=False):
     """Validate every independent field, mutating only missing shot ids.
 
-    single_seconds: the longest shot this machine generates at once, which bounds a shot that carries pictures."""
+    single_seconds: the longest shot this machine generates at once, which bounds a shot that carries pictures.
+    new: written now, not one that is kept and may have been accepted under earlier rules."""
     problems = []
 
     def problem(path, message):
@@ -113,6 +116,8 @@ def check(play, single_seconds=BLOCK_SECONDS):
             problem(path, 'character names must be non-empty strings')
         elif '\x00' in key:
             problem(path, 'character names cannot contain NUL')
+        elif new and key.lower() in NO_SHORT_NAME:
+            problem(path, 'is an ordinary English word: use another short name for this person, here and in the shots, such as "lin"')
         if not isinstance(person, dict):
             problem(path, 'must be an object')
             continue
@@ -546,21 +551,23 @@ def prompt(play, shot):
         parts += [say(line) for line in shot.get('lines', [])]
         body = ' '.join(p for p in parts if p)
     if not play.get('captions'):
-        # Quoted words are text the shot shows (a sign, a menu); then only captions are ruled out.
+        # No sentence here forbids subtitles: of the same films, those told "No subtitles, no on-screen text." had more.
         scene = ' '.join(shot.get(k) or '' for k in ('framing', 'action', 'camera')) + ' ' + (play.get('style') or '')
         scene += ' ' + ' '.join(c.get(k) or '' for c in (cuts or []) for k in ('framing', 'action', 'camera'))
-        body += ' ' + music_request.captions_ruled_out(bool(SHOWN_TEXT.search(scene)))
         if PAPER.search(scene) and not SHOWN_TEXT.search(scene):
             # A model writes the spoken line on any note it is asked to show close; a blank or unreadable face avoids it.
             body += ' Any note, paper or sign in frame has a blank face with only faint folds, seen from the side or out of focus.'
-    elif music_request.NO_CAPTIONS_RULE and heard:
-        # Asked for: said in the prompt, so that the rule every prompt goes through does not rule them out.
-        body += ' The spoken lines are shown as subtitles.'
     sound = shot.get('sound') or 'Natural ambience of the scene.'
     # Only a shot's own music is written; a score for the whole film is imported and laid on the sound track.
     music = shot.get('music') or 'N/A'
     return ('integrated_multimodal_description: ' + body +
             '\n\noverall_soundscape: ' + sound + '\n\nnon_diegetic_music: ' + music)
+
+
+def one_line(description):
+    """A card's description for the definitions: they are one line, which ends where the first line does, and what is
+    typed in several would cut them short for whoever reads them (web/cast_mention.js oneLine)."""
+    return re.sub(r'[ \t]*[\r\n][ \t\r\n]*', ' ', description.strip().rstrip('.'))
 
 
 def subject_definitions(subjects):
@@ -572,7 +579,7 @@ def subject_definitions(subjects):
     parts = []
     for number, subject in enumerate(subjects, 1):
         text = '<Subject %d> is %s' % (number, subject['name'])
-        description = (subject.get('description') or '').strip().rstrip('.')
+        description = one_line(subject.get('description') or '')
         text += (': %s.' % description) if description else '.'
         tags = []
         if subject.get('pictures'):
@@ -615,6 +622,14 @@ def person_pictures(card):
     return [sheet] + [view for view in views[:1] if view.get('file') != sheet.get('file')]
 
 
+def is_sound(reference):
+    """Whether a shot's own reference is a sound, or a video taken for its voice."""
+    from .cast_mention import AUDIO
+    if isinstance(reference, dict) and reference.get('voice_only') is True:
+        return True
+    return AUDIO.search(str(reference.get('file') or '') if isinstance(reference, dict) else str(reference)) is not None
+
+
 def cast_references(play, shot, cards, *, continues=False):
     """Which cast cards a shot carries, as references and a prompt prefix.
 
@@ -625,12 +640,17 @@ def cast_references(play, shot, cards, *, continues=False):
     names its own first frame, which carries only the written descriptions, or an empty list of references), 'missing' (a card was deleted),
     'partial' (not everyone fit) or 'cards'. 'omitted' lists people left out
     entirely; 'voice_omitted' lists people whose pictures are carried but whose
-    voice did not fit. A shot that continues the previous one carries the same
-    pictures as any shot and no voice clip (its voices carry on from the previous shot). Neither does a shot that uses
-    a recording as it is: the voice heard is the recording's."""
+    voice did not fit, or who speak in a continuing shot that does not send it.
+    Of a shot with lines only the people who speak them send their clip.
+    'voice_shared' lists the people with a voice clip who speak in this shot, in any of its
+    cuts, when they are two or more: the model follows a clip reliably only when one of them
+    speaks in the whole generated video. A shot that continues the previous one carries the same
+    pictures as any shot, and the voice clip of the one person with a recording who
+    speaks in it; with several, or none, its voices carry on from the previous shot.
+    A shot that uses a recording as it is sends no voice clip: the voice heard is the recording's."""
     characters = play.get('characters', {})
     keys = [k for k in cast(play, shot) if isinstance(characters[k].get('card'), str)]
-    result = dict(cast_reference=None, people=[], omitted=[], voice_omitted=[], missing=[], references=[],
+    result = dict(cast_reference=None, people=[], omitted=[], voice_omitted=[], voice_shared=[], missing=[], references=[],
                   prefix=None, subjects=[], cards={}, pictures_each=None, clip_seconds=[], own_pictures=0)
     if not keys:
         return result
@@ -655,12 +675,16 @@ def cast_references(play, shot, cards, *, continues=False):
             result['subjects'] = subjects
         result['cast_reference'] = 'missing' if result['missing'] else 'own'
         return result
-    offset = len(own or [])  # the shot's own pictures come first; the cards follow them
-    recorded = recording(shot) is not None
-    silent = continues or recorded
+    offset = len(own or [])  # the shot's own references come first; the cards follow them
+    shown, heard = sum(map(specs.still_picture, own or [])), sum(map(is_sound, own or []))  # counted apart, as the model numbers them
+    from ..continued_voice import quotes_speech
+    quoted = any(quotes_speech(part['action']) for part in _parts(shot) if isinstance(part.get('action'), str))
+    as_recorded = recording(shot) is not None  # its voice is the one heard: no card adds another
     spoken = {}
     for line in (line for part in _parts(shot) for line in part.get('lines', [])):
         spoken[line['who']] = spoken.get(line['who'], 0) + 1
+    recorded = [key for key in keys if spoken.get(key) and (cards.get(characters[key]['card']) or {}).get('voice') is not None]
+    result['voice_shared'] = recorded if len(recorded) > 1 and not as_recorded else []
     # People with more lines come first when not everyone fits; ties keep the order of appearance.
     chosen, pictures, voices = [], 0, 0  # tags count per kind: the recording is no <Picture N>
     for key in sorted(keys, key=lambda k: -spoken.get(k, 0)):
@@ -670,19 +694,31 @@ def cast_references(play, shot, cards, *, continues=False):
             result['missing'].append(key)
             continue
         images = person_pictures(card)
-        if silent and not images:
-            result['omitted'].append(key)  # nothing to show, and this shot takes no voice
+        if (continues or as_recorded) and not images:
+            result['omitted'].append(key)  # nothing to show, and no voice of its own goes with it at this point
             continue
-        voice = not silent and card.get('voice') is not None and voices < MAX_VOICES
+        # In a shot with lines, the recording of someone who only listens stays out: two recordings in one video mix up its voices.
+        # When the action itself quotes speech, who speaks is not known.
+        clip = not as_recorded and card.get('voice') is not None and (key in spoken or not spoken or quoted and not continues)
+        voice = not continues and clip and voices < MAX_VOICES
         if offset + pictures + len(images) + voices + voice > MAX_REFERENCES:
             result['omitted'].append(key)
             continue
-        if card.get('voice') is not None and not voice and not silent:
-            result['voice_omitted'].append(key)  # shown, without the voice that did not fit
+        # Only a speaker's voice is missed: someone who just appears is not heard.
+        if clip and not voice and (not continues or key in spoken):
+            result['voice_omitted'].append(key)  # shown, without the voice
         pictures, voices = pictures + len(images), voices + voice
         chosen.append((key, card, images, voice))
+    defined = {key for key, _, images, _ in chosen if images} | {
+        key for key in result['omitted'] if ((cards.get(characters[key]['card']) or {}).get('description') or '').strip()}
+    if (continues and len(recorded) == 1 and offset + pictures < MAX_REFERENCES
+            # Not beside a sound of the shot's own, nor when the lines may not be all, or someone the prompt does not define speaks.
+            and not (heard or quoted or shot.get('prompt') or set(spoken) - defined)):
+        # One recording at most (continued_voice.one_voice), added last: it never costs anyone their pictures.
+        chosen = [(key, card, images, key == recorded[0]) for key, card, images, _ in chosen]
+        result['voice_omitted'] = [key for key in result['voice_omitted'] if key != recorded[0]]
     chosen.sort(key=lambda row: keys.index(row[0]))
-    subjects, clips, picture = [], [], offset - recorded
+    subjects, clips, picture = [], [], shown
     for key, card, images, voice in chosen:
         result['cards'][card['id']] = card['revision']
         result['references'].extend(dict(item) for item in images)
@@ -693,7 +729,7 @@ def cast_references(play, shot, cards, *, continues=False):
         subject = dict(name=person.get('name') or key,
                        description=described(card.get('description'), kind=card.get('kind', 'character'), shown=bool(images), heard=voice),
                        pictures=(picture + 1, picture + len(images)) if images else None,
-                       audio=len(clips) if voice else None)
+                       audio=heard + len(clips) if voice else None)
         picture += len(images)
         if images or voice:
             subjects.append(subject)
@@ -897,7 +933,7 @@ def run(client, play, *, log=print):
         for (i, job), answer in zip(refs, answers):
             value = (answer.get('json') or {}).get('score')
             scores[job] = value if isinstance(value, (int, float)) else None
-            # H3 sometimes draws spoken lines as captions even when told not to; a new seed usually avoids it.
+            # H3 sometimes draws spoken lines as captions; a new seed usually avoids it.
             if not play.get('captions') and (answer.get('json') or {}).get('captions') is True and scores[job]:
                 scores[job] = min(scores[job], CAPTIONED)
                 answer['json'].setdefault('issues', []).insert(0, 'captions drawn on the picture')
@@ -984,7 +1020,7 @@ def best(shots, takes, scores, parents):
 def main(client, path, *, dry_run=False):
     play = EXAMPLE if path == 'example' else json.loads(open(path, encoding='utf-8').read())
     if dry_run:
-        return dict(prompts={shot['id']: prompt(play, shot) for shot in check(play)['shots']
+        return dict(prompts={shot['id']: prompt(play, shot) for shot in check(play, new=True)['shots']
                              if not (shot.get('idea') and not shot.get('action'))}, batch={'jobs': batch(play)})
     import sys
     return run(client, play, log=lambda text: print(text, file=sys.stderr, flush=True))

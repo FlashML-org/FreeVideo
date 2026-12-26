@@ -17,7 +17,9 @@ import time
 import uuid
 
 from . import backends, pack
+from .. import known_reasons, slept
 from ..disk_space import ran_out
+from ..failure_details import error_name
 from ..keep_awake import awake_for
 from ..prompt_vlm.service import Worker
 
@@ -36,6 +38,14 @@ CODES = {'invalid_request', 'unsupported_media', 'busy', 'model_missing', 'conse
          'reference_text_required', 'reference_short', 'no_audio'}
 KNOWN = {'disk_space', 'download_failed', 'not_published', 'unsupported', 'timeout', 'worker_exit', 'worker_cleanup_failed',
          'out_of_memory', 'model_missing', 'invalid_request', 'reference_text_required', 'reference_short'}
+
+
+def _ended(code):
+    """The worker ended without a word: its exit code is all there is to name."""
+    error = RuntimeError('worker_exit')
+    if code:
+        error.exception = 'exit code %d' % code
+    return error
 
 
 def reference_of(value, *, required):
@@ -366,12 +376,13 @@ class Service:
         except BlockingIOError:
             self.progress(dict(phase='failed', error='busy'))
         except (pack.PackError, subtitle_pack.PackError) as error:
-            self.progress(dict(phase='failed', error=error.reason))
+            self.progress(dict(phase='failed', error=error.reason, exception=known_reasons.exception_name(error)))
         except Exception as error:
             reason = str(error)
             if reason not in KNOWN:
                 logging.warning('[FreeVideo] Dubbing job %s failed: %s', action, type(error).__name__, exc_info=True)
-            self.progress(dict(phase='failed', exception=type(error).__name__,
+            # A worker that failed names its own error; else the one that ended the job, with the system's number.
+            self.progress(dict(phase='failed', exception=getattr(error, 'exception', None) or error_name(error),
                                error=reason if reason in KNOWN else 'disk_space' if isinstance(error, OSError) and ran_out(error)
                                else 'download_failed' if action == 'install'
                                else 'dub_failed'))
@@ -497,13 +508,13 @@ class Service:
         observed = {}
         try:
             writer.start()
-            deadline = time.monotonic() + min(RUN_LIMIT, RUN_SECONDS + LINE_SECONDS * len(job['lines']))
+            clock, limit = slept.Awake(), min(RUN_LIMIT, RUN_SECONDS + LINE_SECONDS * len(job['lines']))
             while child.poll() is None:
                 read_rows()
                 self.check()
                 if write_errors:
                     raise write_errors[0]
-                if time.monotonic() > deadline:
+                if clock() > limit:
                     raise TimeoutError('timeout')
                 try:
                     for process in psutil.Process(child.pid).children(recursive=True):
@@ -515,13 +526,15 @@ class Service:
             read_rows()
             self.check()
             if session.reader.is_alive() or not result:
-                raise RuntimeError('worker_exit')
+                raise _ended(child.returncode)
             if result.get('phase') == 'failed':
-                raise RuntimeError(result.get('code') if result.get('code') in KNOWN else 'dub_failed')
+                failed = RuntimeError(result.get('code') if result.get('code') in KNOWN else 'dub_failed')
+                failed.exception = result.get('error')
+                raise failed
             if result.get('phase') == 'cancelled':
                 raise InterruptedError('cancelled')
             if child.returncode:
-                raise RuntimeError('worker_exit')
+                raise _ended(child.returncode)
             self.progress(dict(phase='complete', lines=lines, backend=result.get('backend'),
                                sample_rate=result.get('sample_rate'),
                                reference_seconds=result.get('reference_seconds'),

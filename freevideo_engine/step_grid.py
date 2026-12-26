@@ -20,6 +20,8 @@ from functools import lru_cache
 
 # Unshifted points of a schedule that is not the uniform grid (fast_tier.RAW_GRID).
 _RAW_GRID = ContextVar('freevideo_raw_grid', default=None)
+# The seed of a request whose steps draw new noise (renoising).
+_RENOISE = ContextVar('freevideo_renoise', default=None)
 
 
 @contextmanager
@@ -30,6 +32,73 @@ def using(points):
         yield
     finally:
         _RAW_GRID.reset(token)
+
+
+@contextmanager
+def renoising(seed):
+    """Each step goes to the finished picture the model sees and puts new noise on it, in place of one step along the
+    model's direction: how a LoRA distilled on such steps (DMD, LCM) has to be sampled. None: the ordinary steps."""
+    token = _RENOISE.set(seed)
+    try:
+        yield
+    finally:
+        _RENOISE.reset(token)
+
+
+def points(value, steps=None):
+    """The unshifted noise levels a LoRA was distilled at, from 1 down to 0, one more than there are steps. None: evenly spaced."""
+    if value is None:
+        return None
+    if (not isinstance(value, (list, tuple)) or len(value) < 2 or any(type(n) not in (int, float) for n in value)
+            or value[0] != 1 or value[-1] != 0 or any(not a > b for a, b in zip(value, value[1:]))):
+        raise ValueError('The noise levels of the steps go down from 1 to 0')
+    if steps is not None and len(value) != steps + 1:
+        raise ValueError('The noise levels do not match the step count')
+    return tuple(map(float, value))
+
+
+def check_options(shifts, renoise, step_cache, fast_mode, step_points=None, steps=None):
+    """Raise for sampling settings that do not go together, before anything is loaded."""
+    points(step_points, steps)
+    if shifts:
+        from .base_model import HYBRID, shifts as usable
+        usable(HYBRID, shifts)
+    if fast_mode and (shifts or renoise or step_points):
+        raise ValueError('The fastest mode samples on its own points')
+    if renoise and step_cache is not None:
+        raise ValueError('A step cache takes over what one step leaves to the next; steps that draw new noise leave nothing')
+
+
+def _with(result, sample):
+    if isinstance(result, tuple):
+        return (sample, *result[1:])
+    result.prev_sample = sample
+    return result
+
+
+def refined(scheduler, model_output, timestep, sample):
+    """One step of the second pass, whose schedule is not made here: the upstream step, or one with new noise."""
+    result = scheduler.step(model_output, timestep, sample, return_dict=False)
+    seed = _RENOISE.get()
+    if seed is not None and not isinstance(scheduler, _scheduler_class()):      # that one has done it already
+        result = _with(result, _renoised(scheduler, model_output, timestep, sample, seed))
+    return result
+
+
+def _renoised(scheduler, model_output, timestep, sample, seed):
+    """The next sample. `scheduler` has moved on: its step index is that of the noise level to reach."""
+    import torch
+    index = scheduler.step_index
+    level = scheduler.sigmas[index].to(device=sample.device, dtype=torch.float32)
+    held = 1 - timestep.to(device=sample.device, dtype=torch.float32)
+    clean = sample.float() + held * model_output.float()
+    if index == len(scheduler.sigmas) - 1:
+        return clean.to(sample.dtype)
+    # By the seed, the step and the kind of rows (their last size), not by a running generator: a request that goes on
+    # after a stop draws what it would have drawn.
+    generator = torch.Generator(sample.device).manual_seed((int(seed) * 1000003 + index * 131 + sample.shape[-1]) % 2 ** 63)
+    noise = torch.randn(sample.shape, generator=generator, device=sample.device, dtype=torch.float32)
+    return (level * noise + (1 - level) * clean).to(sample.dtype)
 
 
 def uniform(steps):
@@ -85,6 +154,9 @@ def _scheduler_class():
             from .frame_preview import observe
             observe(model_output, timestep, sample)
             result = super().step(model_output, timestep, sample, return_dict=return_dict)
+            seed = _RENOISE.get()
+            if seed is not None:
+                result = _with(result, _renoised(self, model_output, timestep, sample, seed))
             if self.observer is not None:
                 self.observer(self, sample, result[0] if isinstance(result, tuple) else result.prev_sample)
             return result

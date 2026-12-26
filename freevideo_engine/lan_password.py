@@ -16,6 +16,7 @@ from .long_paths import io_path
 
 MIN_LENGTH = 6
 N, R, P = 2 ** 15, 8, 1
+ASSISTANT_FILE = 'lan-assistant.json'      # lan_assistant
 PASSWORD_FILE = 'lan-password.json'
 DEVICES_FILE = 'lan-devices.json'
 
@@ -44,6 +45,11 @@ def save_private(target, value, tries=shared_file.TRIES):
         shared_file.replace(temporary, target, tries=tries)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def forget_assistant(engine):
+    """Another password, or none: whether devices may use the assistant is asked again, also when an earlier password comes back."""
+    path(engine).with_name(ASSISTANT_FILE).unlink(missing_ok=True)
 
 
 def clear_devices(engine):
@@ -87,9 +93,11 @@ def set_password(engine, text):
     # Device records also carry this password generation, so concurrent logins
     # using the old record cannot revive devices during an atomic replacement.
     clear_devices(engine)
+    forget_assistant(engine)
     save_private(path(engine), dict(version=1, salt=salt.hex(), n=N, r=R, p=P, hash=digest.hex()))
 
 
 def remove(engine):
     clear_devices(engine)
+    forget_assistant(engine)
     path(engine).unlink(missing_ok=True)

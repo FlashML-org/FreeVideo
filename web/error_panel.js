@@ -70,7 +70,7 @@ const PLAIN_ERRORS = [
     {key: 'continuation-frames', message: 'Frame count must be 5 + 17n and at least 39 (39, 56, 73, 90, ...).',
         aliases: ['Frames must be 0 to use Duration, or 5 + 17n and at least 39 (for example, 39, 56, 141 or 243). The total includes 22 overlap frames when continuing.'],
         title: ['Choose a supported frame count', '请选择支持的帧数'],
-        summary: ['Use 39, 56, 73, 90, or another value reached by adding 17. This includes the 22 repeated frames when continuing a video.', '请把“帧数”设为 0，按时长生成。']},
+        summary: ['Set \"Total frames\" to 0 to follow the duration.', '请把“帧数”设为 0，按时长生成。']},
     {key: 'continuation-file', message: 'Choose an existing MP4 video using its absolute path.',
         aliases: ['Continue from must be an MP4 path without ".." or a drive-relative path.'],
         title: ['Choose the previous video', '请选择上一段视频'],
@@ -215,7 +215,60 @@ const EMAIL = /(?<![\p{L}\p{N}_.+%-])(?!git@)[\p{L}\p{N}_.+%-]+@(?!\d+x\.)[\p{L}
 // comes back (pathRemoved), so the sentence after a file stays.
 const PATH_REST = String.raw`[^\r\n"'<>|]+`;
 const FILE_URL = new RegExp(String.raw`(^|[^A-Za-z0-9_\/])file:(?:\/\/[^\/\s<>"']*)?(?:\/+|(?=[A-Za-z]:[\\/]))(${PATH_REST})?`, 'gi');
-const LOCAL_PATH = new RegExp(String.raw`(^|[^A-Za-z0-9_:/<]|:(?=[A-Za-z]:[\\/]|\\\\|\/[A-Za-z_]))(\.\/(?:setup\.sh|test\.sh|freevideo)(?![\w\/\\-]|\.\w)|\.{1,2}\/(?:${PATH_REST})?|(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|\/(?![\/\s]))${PATH_REST})`, 'gm');
+// A sentence the service writes about one field of a request starts with the field's place ("/media/references must be
+// only pictures ..."), which is no file. Every part of it is one of these names or a number, so no word but these can be
+// left, and one of the ways such a sentence goes on follows: a mounted folder ("/media/<user>") is still a path.
+// The same names are long_paths.FIELD_NAMES (tests/test_report_field_names.py).
+const FIELD_NAMES = `
+    abandon action active activity adapters add_trigger_words adjust after agent align allow_empty_prompt anchor api
+    approve args aspect at attach attachment attachments audio axis b base_revision base_steps beats before blend
+    block_seconds blocking blur bottom by bytes c1 c2 camera cancel canvas canvases capabilities caption captions card
+    cards cascade cast changes characters chat client client_id clip clip_id clip_ids clips code color columns confirm
+    confirmations connect content context contiguous continue continue_from continuity contrast copyOf count crop cues
+    current cursor cuts cx cy data_base64 degrees delete depth description detail digest direction director disconnect
+    do document documents drama early_steps edge edit editor editor_project enabled end end_sample episode error
+    estimate_s estimate_seconds events exposure extend face facing fallback feather feet file file_names files fill
+    first first_frame_reference flag flipX flipY font force_regenerate format frame frames framing freevideo
+    freevideo_enhance from from_job gap gpu guide h hardness height hello highlights hue id image images imports inbox
+    index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key kind l
+    label lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines link
+    links list locate locked loras margin mask mask_of max_tokens media megapixels message metadata mid middle missing
+    mode model music name near new next nh noise note notes now nw offset op opacity operations ops order origin
+    original_name original_text other outline output part part_prompts parts password patch path people pieces
+    pixel_op place plan playhead port position poster prefix preset presets preview production project prompt prop
+    proposal pts q quality query question questions queue quiet r radius range rate ratio reason recipe recognition
+    rect ref reference references refine_from refine_steps refs region release release_gpu_after rename replace reset
+    reshoot_seconds restore resume revises revision revisions right rotate rotation run sampling saturation save say
+    scale scene scene_image schema scope screenplay script seconds seed segment segments selection separate_first
+    session sessions set setting settings shadow shadows shape sharpen sheet shelves shot shots showcase since single
+    size snapshot sound source source_size sources speaker src stage start start_sample state status step_cache stop
+    strength stroke stroke_width subject summary system t take takes takes_per_shot target target_seconds task
+    temperature text text_height thumbnail thumbs tier tint title to tolerance tool top total_seconds track transition
+    transition_seconds try ttl_s turn two_pass type types u until upscale_factor upscale_to upto url use v v1 version
+    via vibrance video vignette visible voice voice_only w wait weight what which whitebox who why width words work
+    works ws x y zoom`;
+const FIELD_NAME = FIELD_NAMES.trim().split(/\s+/).join('|');
+const REQUEST_FIELD = String.raw`\/(?:${FIELD_NAME})(?:\/(?:\d{1,4}|${FIELD_NAME}))* (?:must (?:be|contain|name|use)|needs an?|has unsupported) `;
+// What the system says of a file that failed, at the end of the line that names it (long_paths.FILE_REASONS): the words
+// go with the path, as a folder may be named anything; which of these it was stays, as a fixed word of ours.
+const FILE_REASONS = [
+    ['no_permission', String.raw`Permission denied|Access is denied|Operation not permitted`],
+    ['not_found', String.raw`No such file or directory|cannot find the (?:file|path)(?: specified)?|does not exist`],
+    ['disk_full', String.raw`No space left on device|not enough (?:disk )?space(?: on the disk)?`],
+    ['read_only', String.raw`Read-only file system|is write[- ]protected`],
+    ['in_use', String.raw`being used by another process|Text file busy|Device or resource busy`],
+    ['name_too_long', String.raw`File ?name too long|filename or extension is too long`],
+    ['not_writable', String.raw`(?:is )?not writable`],
+    ['read_failed', String.raw`Input/output error|I/O device error`],
+];
+const FILE_REASON_AT_END = new RegExp(String.raw`(?:^|[\s:(])(?:${FILE_REASONS.map(row => `(${row[1]})`).join('|')})[.)]*\s*$`, 'i');
+// The words are for the report: the card on the screen says what to do in a person's words, without them.
+const FILE_REASON_WORD = new RegExp(`(<PATH REMOVED>) \\((?:${FILE_REASONS.map(row => row[0]).join('|')})\\)`, 'g');
+const fileReason = (removed) => {
+    const found = FILE_REASON_AT_END.exec(removed.slice(-120));
+    return found ? ` (${FILE_REASONS[found.slice(1).findIndex(Boolean)][0]})` : '';
+};
+const LOCAL_PATH = new RegExp(String.raw`(^|[^A-Za-z0-9_:/<]|:(?=[A-Za-z]:[\\/]|\\\\|\/[A-Za-z_]))(\.\/(?:setup\.sh|test\.sh|freevideo)(?![\w\/\\-]|\.\w)|\.{1,2}\/(?:${PATH_REST})?|(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|(?!${REQUEST_FIELD})\/(?![\/\s]))${PATH_REST})`, 'gm');
 // feedback.FILE_TYPES: the file types a report names. After one of them, in one case (.mp4, .MP4), the words that
 // follow come back ("x.mp4: denied", "x.txt (it was moved).", "[C:\\x.log] ok"). Any other ".word" is part of a
 // folder name ("jonq.smith files", "my.trip to x", "Mr.Smithsonian Vacation"), and the path goes whole.
@@ -264,7 +317,7 @@ const pathRemoved = (path, posix) => {
     if (line) return '<PATH REMOVED>' + last.slice(line.index + line[0].length);
     const name = endsAtUserFolder(path) ? null : last.match(AFTER_FILE_NAME);
     const words = name ? last.slice(name.index + name[0].length) : '';
-    return '<PATH REMOVED>' + ((posix ? WORDS_AFTER_FILE_POSIX : WORDS_AFTER_FILE).test(words) ? words : '');
+    return '<PATH REMOVED>' + ((posix ? WORDS_AFTER_FILE_POSIX : WORDS_AFTER_FILE).test(words) ? words : fileReason(path));
 };
 // A picture, clip or sound a person named (long_paths.media_names_removed): in the report its kind and the reason stay,
 // the name does not. The files FreeVideo writes itself keep theirs.
@@ -521,6 +574,7 @@ function reportRedactor(detail, context) {
         // A path right after a colon ("Error:C:\\Users\\...", "error:/home/...") counts, not a URL's "://".
         if (!keepLoras) text = removeMediaReferences(text);
         text = removePaths(text);
+        if (keepLoras) text = text.replace(FILE_REASON_WORD, '$1');
         if (!keepLoras) text = removeMediaNames(text);
         text = text.replace(/data:[^\s"'<>]+/gi, '<DATA REMOVED>');
         return text;
@@ -740,20 +794,39 @@ export function failureAdvice(value, t, known = knownError(value)) {
             // The planner's own words say which memory refused it.
             if (/could not admit this request: RAM\s*(?:\n|$)/.test(text))
                 return row('resources', ['Not enough memory', '内存不足'],
-                    ['Generation did not start because there is not enough available RAM or GPU memory.', '可用内存或显存不足，本次生成未开始。'],
+                    ['Generation did not start because there is not enough available memory.', '可用内存不足，本次生成未开始。'],
                     [...PLAN_FITS, { sizes }]);
             return row('resources', ['Not enough GPU memory', '显存不足'],
                 ['Generation needs more GPU memory than is currently available.', '生成所需显存超过当前可用量。'],
                 [...PLAN_FITS, { sizes }]);
         }
+        // An amount of Reserved VRAM someone set, which alone keeps the request out (policy.ResourceError): freeing memory cannot help.
+        const kept = /could not admit this request: GPU\n[\s\S]*Reserved VRAM is set to ([\d.]+) GiB; with the automatic reserve/.exec(text);
+        if (kept)
+            return row('reserve-limit', ['Not enough GPU memory', '显存不足'],
+                ['Reserved VRAM is set to {reserve}\u00a0GB, and what is left is not enough to start.',
+                 '“预留显存”设为 {reserve}\u00a0GB，剩下的显存不够开始生成。', { reserve: Number(kept[1]) }],
+                ['In Settings › Advanced, turn on Automatic optimization under Reserved VRAM and save, then retry.',
+                 '在“设置 › 高级”的“预留显存”中打开“自动优化”并保存，再重试。']);
         // Nothing smaller fits: what to free, from the planner's own numbers. A smaller size would not help here.
         // A figure that only holds once Reserved VRAM is automatic is not said: other programs are not the cause.
         const short = /Free VRAM needed: about ([\d.]+) GiB; free now: ([\d.]+) GiB of ([\d.]+) GiB(?!\. Set Reserved VRAM)/.exec(text);
         if (short)
             return row('resources', ['Not enough GPU memory', '显存不足'],
                 ['This GPU has {free}\u00a0GB of {total}\u00a0GB memory free. A generation needs about {needed}\u00a0GB to start.',
-                 '这块显卡共 {total}\u00a0GB 显存，当前空闲 {free}\u00a0GB，开始生成需要约 {needed}\u00a0GB。', { needed: short[1], free: short[2], total: short[3] }],
+                 '这张显卡共 {total}\u00a0GB 显存，当前空闲 {free}\u00a0GB，开始生成需要约 {needed}\u00a0GB。', { needed: short[1], free: short[2], total: short[3] }],
                 ['Other programs are using the GPU memory.', '显存正被其他程序占用。']);
+        if (/could not admit this request: RAM\s*(?:\n|$)/.test(text))
+            return row('resources', ['Not enough memory', '内存不足'],
+                ['Generation did not start because there is not enough available memory.', '可用内存不足，本次生成未开始。'],
+                ['Lower the resolution or duration, then retry.', '可调低分辨率或缩短时长后重试。']);
+        // It needs more than the card has in all (policy.describe_free_vram): freeing memory cannot help.
+        const over = /This request needs a GPU with about ([\d.]+) GiB of free VRAM; this one has ([\d.]+) GiB in all/.exec(text);
+        if (over)
+            return row('card-limit', ['Not enough GPU memory', '显存不足'],
+                ['These settings need about {needed}\u00a0GB of free GPU memory; this GPU has {total}\u00a0GB in all.',
+                 '这组设置需要约 {needed}\u00a0GB 空闲显存，这张显卡共 {total}\u00a0GB。', { needed: over[1], total: over[2] }],
+                ['Choose a lower resolution or a shorter duration and retry.', '请降低分辨率或缩短时长后重试。']);
         return row('resources', ['The request exceeds available memory', '当前任务的可用内存不足'],
             ['Generation did not start because there is not enough available RAM or GPU memory.', '可用内存或显存不足，本次生成未开始。'],
             ['Lower the resolution or duration, then retry.', '可调低分辨率或缩短时长后重试。']);
@@ -827,7 +900,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (/MODEL_FILES_MISSING:/.test(text) && !DISK_FULL.test(text))
         return row('model-files-incomplete', ['Model files could not be completed', '模型文件未能补齐'],
             ['FreeVideo tried to download the missing model files again but did not finish.', 'FreeVideo 已自动重新下载缺失的模型文件，但没有完成。'],
-            ['Check the network connection, then click "Retry".', '请检查网络连接后点“重试”。']);
+            ['Check the network connection, then try again.', '请检查网络连接后重试。']);
     if (/ENCODER_MODEL_MISSING:|MODEL_MANIFEST_MISSING:|Model in folder ['"]text_encoders['"] with filename ['"][^\r\n]+?['"] not found\./i.test(text)
             || /manifest\.json/i.test(text) && /No such file|FileNotFoundError|\[Errno 2\]/i.test(text))
         return row('model-files', ['The model is not fully installed', '模型未安装完整'],
@@ -864,11 +937,11 @@ export function failureAdvice(value, t, known = knownError(value)) {
         const next = {
             outside: ['Choose a video from Creations.', '请从作品库里选择视频。'],
             missing: ['It may have been moved or deleted. Choose another video from Creations.', '它可能已被移动或删除，请从作品库里另选一个视频。'],
-            no_request: ['Choose the largest “Upscale to” option in the menu, or upscale each clip before merging.', '请在菜单里选“放大到”最大的那一项，或先放大各个片段再合并。'],
+            no_request: ['Choose the row with the largest size under Upscale, or upscale each clip before merging.', '请在放大的几项里选尺寸最大的一项，或先放大各个片段再合并。'],
             unfinished: ['Choose a finished video from Creations.', '请从作品库里选择已完成的视频。'],
             preview: ['Generate the full video first, then upscale it.', '请先生成完整视频，再放大。'],
             streams: ['Choose a video generated by FreeVideo.', '请选择 FreeVideo 生成的视频。'],
-            size_step: ['Choose the largest “Upscale to” option in the menu.', '请在菜单里选“放大到”最大的那一项。'],
+            size_step: ['Choose the row with the largest size under Upscale.', '请在放大的几项里选尺寸最大的一项。'],
             size_4k: ['', '']}[refused];
         return row('upscale-refused', ['This video cannot be upscaled', '这个视频不能放大'], why, next);
     }
@@ -896,7 +969,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (DISK_FULL.test(text))
         return row('disk', ['Disk space is insufficient', '磁盘空间不足'],
             ['FreeVideo could not write a required file.', 'FreeVideo 无法写入所需文件。'],
-            ['Free space on the installation/output drive and retry. Keep model downloads and retained outputs if you want to resume or inspect them.', '清理安装目录或输出目录所在磁盘的空间后重试；保留模型下载和输出文件，便于续传或排查。']);
+            ['Free some space on the drives that hold FreeVideo and your creations, then try again.', '请在 FreeVideo 所在的磁盘和保存作品的磁盘上清理出空间，然后重试。']);
     // freevideo_engine/network.py PackageResolutionError: the versions do not fit this computer, not the download.
     if (/Required packages cannot be installed on this computer/.test(text)) {
         const names = /Required packages cannot be installed on this computer: ([^\r\n]+?)\.(?:\r?\n|$)/.exec(text);
@@ -906,7 +979,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
              '更换下载源或连接方式后结果相同。把报告发给我们，我们会针对你的设备专门优化。']);
     }
     if (/Model download paused|unexpected-transfer-size|ConnectionError|ConnectTimeout|ReadTimeout|Every download source failed|All Git sources failed|All package sources failed|curl-28/i.test(text))
-        return row('download', ['Download needs attention', '下载未完成'],
+        return row('download', ['Download did not finish', '下载未完成'],
             ['A transfer failed or its received data did not match the expected file.', '传输中断，或收到的数据与预期文件不一致。'],
             ['Choose another download source in Settings and retry; download progress is kept.', '可在设置中切换下载源后重试，下载进度会保留。']);
     // Windows application control refused a file (the code is added by app_control.py in any system language).
@@ -947,10 +1020,10 @@ export function failureAdvice(value, t, known = knownError(value)) {
             ['Send us the report and we\'ll tune FreeVideo for your device.', '把报告发给我们，我们会针对你的设备专门优化。']);
     if (exit) {
         return row('process-exit', ['Generation stopped unexpectedly', '生成意外中断'],
-            killed ? ['The generation was ended by another program.', '生成已被其他程序结束。']
+            killed ? ['The system or another program ended the generation.', '生成被系统或其他程序结束。']
                    : ['FreeVideo closed unexpectedly while generating.', '生成过程中 FreeVideo 意外关闭。'],
-            killed ? ['Close cleaner or memory-limiting programs and generate again. Send us the report and we\'ll tune FreeVideo for your device.',
-                      '请关闭清理类或限制内存的软件后重新生成。把报告发给我们，我们会针对你的设备专门优化。']
+            killed ? ['Generate again. Send us the report and we\'ll tune FreeVideo for your device.',
+                      '请重新生成。把报告发给我们，我们会针对你的设备专门优化。']
                    : ['Generate again. Send us the report and we\'ll tune FreeVideo for your device.',
                       '请重新生成。把报告发给我们，我们会针对你的设备专门优化。']);
     }

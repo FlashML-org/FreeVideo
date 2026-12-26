@@ -565,16 +565,16 @@ export async function openSetup(options) {
         try { localStorage.setItem('freevideo.studio.compact', compactSwitch.checked ? '1' : '0'); } catch { /* this page only */ }
         window.dispatchEvent(new CustomEvent('fv-studio-compact', {detail: compactSwitch.checked}));
     };
-    const compactRow = row({iconName: 'film', title: t('Compact layout', '简洁模式'), sub: t('Only the prompt, preview and Create in the creation panel', '创作面板只显示描述、预览和生成'), end: [compactSwitch]});
+    const compactRow = row({iconName: 'film', title: t('Compact layout', '简洁模式'), sub: t('Only the prompt, preview and Generate in the creation panel', '创作面板只显示描述、预览和生成'), end: [compactSwitch]});
     // The top bar's status capsule follows the same key (freevideo.monitor.shown): on only when set to "1"; never set
     // reads as off. Writing goes through setMonitorShown, whose event repaints the capsule in the same frame.
     const statusShown = () => { try { return localStorage.getItem('freevideo.monitor.shown') === '1'; } catch { return false; } };
     const statusSwitch = switchify(el('input')); statusSwitch.type = 'checkbox'; statusSwitch.checked = statusShown();
-    statusSwitch.setAttribute('aria-label', t('Show this computer in the status', '在运行状态中显示本机数据'));
+    statusSwitch.setAttribute('aria-label', t('Show this computer in the top bar', '在顶栏显示本机数据'));
     statusSwitch.onchange = () => setMonitorShown(statusSwitch.checked);
     tip(statusSwitch, t('Show this computer', '显示本机数据'), t('Graphics memory and temperature in the top bar', '在顶栏显示显存和温度'));
     later(onMonitorShown(() => { statusSwitch.checked = statusShown(); }));
-    const statusRow = row({iconName: 'gpu', title: t('Show this computer in the status', '在运行状态中显示本机数据'), sub: t('Graphics memory and temperature in the top bar', '在顶栏显示显存和温度'), end: [statusSwitch]});
+    const statusRow = row({iconName: 'gpu', title: t('Show this computer in the top bar', '在顶栏显示本机数据'), sub: t('Graphics memory and temperature in the top bar', '在顶栏显示显存和温度'), end: [statusSwitch]});
     const langSelect = el('select');
     for (const [id, name] of [['zh', '中文'], ['en', 'English']]) { const o = el('option', '', name); o.value = id; langSelect.append(o); }
     langSelect.value = cn ? 'zh' : 'en';
@@ -1249,8 +1249,7 @@ export async function openSetup(options) {
                 }
             } else if (s.state === 'failed') {
                 r.sub.className = 'is-warn'; r.sub.textContent = s.reason
-                    ? t('{model} download failed: {reason}. Try again; if it still fails, report the problem.', '{model} 下载失败：{reason}。请重试；仍然失败时，请提交问题。',
-                        { model: item.model.short, reason: s.reason.replace(/[.。]$/, '') })
+                    ? t('{model} download failed: {reason}', '{model} 下载失败：{reason}', { model: item.model.short, reason: s.reason })
                     : t('{model} download failed. Try again; if it still fails, report the problem.', '{model} 下载失败。请重试；仍然失败时，请提交问题。', { model: item.model.short });
                 act.hidden = false; act.className = 'st-btn is-fill'; act.replaceChildren(icon('retry', 'fv-i s'), el('span', 'st-btn-t', t('Retry', '重试')));
                 act.onclick = () => imageAction(id, 'install');

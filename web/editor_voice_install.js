@@ -29,7 +29,8 @@ export const progressText = (value, t) => value == null ? t('Downloading the dub
 export function failureText(code, bytes, t) {
     switch (code) {
         case 'disk_space': return {report: true, text: t('There is not enough disk space. The dubbing model needs about {size}.', '磁盘空间不足，配音模型需要约 {size}。', { size: sizeText(bytes) })};
-        case 'download_failed': case 'network': return {report: true, text: t('The dubbing model could not be downloaded. Check the connection and try again.', '配音模型下载失败，请检查网络后重试。')};
+        case 'download_failed': case 'network': case 'offline': return {report: true, text: t('The dubbing model could not be downloaded. Check the connection and try again.', '配音模型下载失败，请检查网络后重试。')};
+        case 'write_failed': case 'disk_failed': case 'disk_away': return {report: true, text: t('The download did not finish. Try again to resume.', '下载未完成。请重试，会从中断处继续。')};
         default: return {report: true, text: t('The dubbing model could not be installed. Try again; if it keeps failing, report the problem.', '配音模型未能安装。请重试；仍然失败时，请提交问题。')};
     }
 }

@@ -8,7 +8,7 @@ import re
 import sys
 
 from .hardware import installed_backends
-from .paths import data_root
+from .paths import INSTALL_UNREADABLE, data_root, model_code_listed, model_code_readable
 from .triton_compat import temp_root
 
 PACKAGES = ('torch', 'triton', 'triton-windows', 'diffusers', 'sageattention', 'flash-attn', 'flash-attn-4')
@@ -73,7 +73,8 @@ def app_start(environ=None):
 # OSError of a library loaded by its path (ctypes, PyTorch), and the model code's own folders missing (paths.add_vdn).
 _LAST_ERROR = re.compile(r'^(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception|Interrupt)\b.*$', re.MULTILINE)
 _IMPORT_ERROR = re.compile(r'(?:ModuleNotFoundError|ImportError)\b|OSError: .*(?:Error loading "|WinError 126\b|'
-                           r'cannot open shared object file)|RuntimeError: (?:VDN|Patched Diffusers) dependency is missing')
+                           r'cannot open shared object file)|RuntimeError: (?:(?:VDN|Patched Diffusers) dependency is missing|'
+                           + INSTALL_UNREADABLE + ')')
 
 
 def import_failed(row):
@@ -82,16 +83,22 @@ def import_failed(row):
     return bool(errors) and _IMPORT_ERROR.match(errors[-1]) is not None
 
 
+def _folder_refused(row):
+    """A check that ended because a folder of the installation could not be read (paths.INSTALL_UNREADABLE)."""
+    return row.get('status') != 'complete' and INSTALL_UNREADABLE in '%s\n%s' % (row.get('error'), row.get('stderr_tail'))
+
+
 def needs_recheck(receipt, environ=None):
     """Retry failed checks once after changing the installation or temporary view, and once per start of the app
-    when they failed only because something could not be imported (the files may be there now) or were undecided."""
+    when they failed only because something could not be imported (the files may be there now) or were undecided;
+    in the same start too when a folder kept them out that can be read now (the person allowed the repair)."""
     rows = receipt['kernel_probes']
     if readiness(rows)['ready']:
         return False
     if receipt.get('view_root') != view_root(environ) or receipt.get('temp_root') != temp_root(environ):
         return True
     return (readiness([dict(row, status='complete') if import_failed(row) or undecided(row) else row for row in rows])['ready']
-            and receipt.get('app_start') != app_start(environ))
+            and (receipt.get('app_start') != app_start(environ) or any(map(_folder_refused, rows)) and model_code_readable()))
 
 
 def readiness(rows):
@@ -296,10 +303,12 @@ def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence
             if evidence is not None:
                 evidence.update(kernel_receipt='unmatched' if saved is not None else 'missing', withheld=withheld)
             return offered
+        model_code_listed()     # a folder that is refused is said, with its repair, and no check is spent on it
         from .doctor import doctor
         receipt = doctor(probe=True, hardware=hardware, backends=discovered, lease=lease)
     checked = readiness([dict(row, status='complete') if stands(row, receipt) else row for row in receipt['kernel_probes']])
     if not checked['ready']:
+        model_code_listed()     # what kept them out, when it still does
         raise RuntimeError('GPU kernel checks did not find a working linear and attention path. '
                            'Run freevideo doctor --probe; details: ' + str(receipt_path()))
     if evidence is not None:

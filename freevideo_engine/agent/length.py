@@ -5,6 +5,7 @@ import time
 
 from ..long_paths import io_path
 from ..monitoring import save
+from .reference_layout import layout
 
 # A size asked for the first time is worked out in the background in about 0.1 s. The plan that asks first
 # waits for it, so it answers what the submit after it will do.
@@ -87,7 +88,9 @@ def single_frame_limit(spec, *, port=None, table=None):
         wait, deadline = WAIT_SECONDS, getattr(port, 'split_deadline', None)
         if deadline is not None and limit_decides_parts(spec):
             wait = max(wait, deadline - started)
-        table = capability_table(port, spec, wait=wait) if port is not None else {}
+        # With what the references are: a long reference video leaves room for a shorter video than a picture does.
+        task, references = (layout(port, spec) if port is not None else None) or (None, None)
+        table = capability_table(port, spec, wait=wait, task=task, references=references) if port is not None else {}
         note = getattr(port, 'unknown', None)
         if note is not None and table.get('status') != 'ready' and limit_decides_parts(spec):
             note(time.monotonic() - started, table.get('status') == 'computing')

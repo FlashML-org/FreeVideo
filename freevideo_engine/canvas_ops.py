@@ -976,13 +976,13 @@ class CanvasOps:
         setting = (found['document'].get('settings') or {}).get('autonomy')
         changes = any(isinstance(item, dict) and item.get('ops') for item in items)
         runs = [item['run'] for item in items if isinstance(item, dict) and isinstance(item.get('run'), dict)]
-        estimate = None
+        estimate, untimed = None, False
         if runs:
             estimate = 0.0
             for run in runs:
                 try:
                     planned = self.plan(canvas, run.get('cards'), run.get('scope', 'card'))
-                    total = planned.get('total_s')
+                    total, untimed = planned.get('total_s'), untimed or planned.get('untimed') is True
                     blocked = any(row.get('problems') for row in planned.get('rows', ()))
                     estimate += float('inf') if blocked or not isinstance(total, (int, float)) else total
                 except (CanvasError, ValueError, TypeError):
@@ -995,7 +995,8 @@ class CanvasOps:
                       left_s=round(max(0.0, level['budget_s'] - spent), 1) if level['budget_s'] else None)
         decision = canvas_proposals.decide(setting, changes=changes, run_estimate_s=estimate, spent_s=spent)
         known = estimate if estimate not in (None, float('inf')) else None
-        proposal = self.submit_proposal(canvas, base_revision, key, items, by=by, summary=summary, estimate_s=known)
+        proposal = self.submit_proposal(canvas, base_revision, key, items, by=by, summary=summary,
+                                        estimate_s=None if untimed else known)        # a time nobody measured is not shown
         if decision != 'apply':
             return dict(decision='propose', proposal=proposal, budget=budget)
         accepted = self.accept_proposal(canvas, proposal['id'], None, key + '.auto', by=by)

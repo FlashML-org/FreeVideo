@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from . import host
+from . import host, request_paths
 
 KINDS = ('output', 'input')
 # ComfyUI's annotated file name ("a.png [input]"): the folder named in it wins over `type`, as in ComfyUI and as the
@@ -129,6 +129,10 @@ async def save_upload(request):
                         if size > UPLOAD_MOST:
                             raise web.HTTPRequestEntityTooLarge(max_size=UPLOAD_MOST, actual_size=size, headers=NO_STORE)
                         file.write(chunk)
+                with open(parked, 'rb') as file:
+                    listed = request_paths.playlist(file.read(16))
+                if listed:
+                    raise web.HTTPUnsupportedMediaType(text='a list of files is not a picture', headers=NO_STORE)
                 upload = part.filename
             elif part.name in ('type', 'subfolder', 'overwrite') and part.name not in fields:
                 fields[part.name] = (await part.read(decode=True))[:4096].decode('utf-8', 'replace')

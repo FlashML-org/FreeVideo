@@ -1,6 +1,6 @@
 // Immutable document commands shared by the editor and DOM-free hosts.
 // Names and text metrics belong to the caller; rendering stays in the engine.
-import {BLENDS, uid, emptyAdjust, orientedSize, orientMatrix, canvasRect, paintLayer, rasterKinds,
+import {BLENDS, uid, emptyAdjust, orientedSize, orientMatrix, canvasRect, paintLayer, placeOf, rasterKinds,
     resizeDocument, scaleSelection, documentBounds} from './image_editor_engine.js';
 
 export class ImageEditError extends Error {
@@ -41,6 +41,7 @@ function travel({history, future, doc = history[history.length - 1], selection =
     let next = nextHistory[nextHistory.length - 1];
     if (!next.layers.some(l => l.id === next.active)) next = {...next, active: next.layers.at(-1)?.id || null};
     const sx = next.width / doc.width, sy = next.height / doc.height;
+    selection = keepSelection(selection, doc, next);
     return {history: nextHistory, future: nextFuture, doc: next,
         selection: sx === 1 && sy === 1 ? selection : scaleSelection(selection, sx, sy), scale: {sx, sy}};
 }
@@ -92,11 +93,35 @@ export function addImageLayer(doc, {src, nw, nh, name}) {
 export function duplicateLayer(doc, id, name) {
     return insertLayer(doc, {...layerOf(doc, id), id: uid('l'), locked: false, name});
 }
+// Whatever was made from a layer that goes, a copy of it or a part of a selection found on it, keeps its own copy of that
+// layer (source): its picture and the steps up to the one it was made at. on: the layer the entry is drawn into; a part
+// found on that same layer is read from it.
+function keepEntry(entry, gone, on) {
+    const next = {...entry};
+    if (entry.selection) next.selection = keepParts(entry.selection, gone, entry.layer ?? on);
+    if (entry.source) next.source = keepLayer(entry.source, gone);
+    else if (entry.layer === gone.id && on !== gone.id) next.source = keepLayer({id: gone.id, kind: gone.kind, src: gone.src ?? null,
+        nw: gone.nw, nh: gone.nh, ...placeOf(gone), ops: gone.ops.slice(0, entry.upto), copyOf: gone.copyOf ?? null}, gone);
+    return next;
+}
+const keepParts = (selection, gone, on) => ({...selection, parts: selection.parts.map(part => part.layer ? keepEntry(part, gone, on) : part)});
+function keepLayer(layer, gone) {
+    const next = {...layer}, keep = entry => keepEntry(entry, gone, layer.id);
+    if (layer.ops) next.ops = layer.ops.map(keep);
+    if (layer.mask) next.mask = {...layer.mask, ops: layer.mask.ops.map(keep)};
+    if (layer.copyOf) next.copyOf = keep(layer.copyOf);
+    return next;
+}
+// The selection being made, after a step: what it found on layers that are gone since stays selected.
+export function keepSelection(selection, before, after) {
+    if (!selection?.parts.some(part => part.layer)) return selection;
+    return before.layers.filter(l => !after.layers.some(k => k.id === l.id)).reduce((kept, gone) => keepParts(kept, gone), selection);
+}
 export function deleteLayer(doc, id) {
     const layer = layerOf(doc, id);
     if (layer.locked) fail('locked', 'Layer is locked');
     if (doc.layers.length === 1) fail('range', 'Cannot delete the last layer');
-    const index = doc.layers.findIndex(l => l.id === id), layers = doc.layers.filter(l => l.id !== id);
+    const index = doc.layers.findIndex(l => l.id === id), layers = doc.layers.filter(l => l.id !== id).map(l => keepLayer(l, layer));
     return {...doc, layers, active: layers[Math.max(0, index - 1)].id};
 }
 export function moveLayer(doc, id, delta) {
@@ -124,11 +149,21 @@ export function setLayer(doc, id, patch) {
     }
     return replace(doc, id, patch);
 }
+// An edit within a selection, kept with where its layer is, and where the layers its parts were found on are. A part
+// found at a step that was undone since reads the steps there are.
+function within(doc, layer, edit) {
+    if (!edit.selection) return edit;
+    const selection = edit.selection.parts.some(part => part.layer) ? {...edit.selection, parts: edit.selection.parts.map(part => {
+        const src = part.source ? null : doc.layers.find(l => l.id === part.layer);
+        return src ? {...part, upto: Math.min(part.upto ?? src.ops.length, src.ops.length), place: placeOf(src)} : part;
+    })} : edit.selection;
+    return {...edit, selection, place: placeOf(layer)};
+}
 export function toggleMask(doc, id, selection) {
     // Any layer can drop a mask it has; only image and paint layers get a new one.
     if (layerOf(doc, id).mask) return {doc: replace(doc, id, {mask: null}), maskTarget: false, selectionUsed: false};
-    pixelLayer(doc, id);
-    return {doc: replace(doc, id, {mask: {ops: selection ? [{id: uid('o'), type: 'fromSelection', selection}] : []}}),
+    const layer = pixelLayer(doc, id);
+    return {doc: replace(doc, id, {mask: {ops: selection ? [within(doc, layer, {id: uid('o'), type: 'fromSelection', selection})] : []}}),
         maskTarget: true, selectionUsed: !!selection};
 }
 
@@ -228,7 +263,7 @@ export function addPart(selection, part, mode) {
 export function selectAll() { return {parts: [{shape: 'all', mode: 'replace'}], feather: 0, invert: false}; }
 export function invertSelection(selection) { return selection ? {...selection, invert: !selection.invert} : {...selectAll(), invert: true}; }
 export function pushOp(doc, layerId, op) {
-    const layer = pixelLayer(doc, layerId), entry = {id: uid('o'), ...op};
+    const layer = pixelLayer(doc, layerId), entry = within(doc, layer, {id: uid('o'), ...op});
     const mask = layer.mask && (op.tool === 'hide' || op.tool === 'reveal');
     if (layer.locked && !mask) fail('locked', 'Layer is locked');
     return replace(doc, layerId, mask ? {mask: {ops: [...layer.mask.ops, entry]}} : {ops: [...layer.ops, entry]});
@@ -241,7 +276,7 @@ export function maskStroke(doc, id, op) {
     if (layer.locked) fail('locked', 'Layer is locked');
     if (op?.type !== 'stroke') fail('unsupported', 'A stroke is required');
     const mask = layer.mask || {ops: []};
-    return replace(doc, id, {mask: {ops: [...mask.ops, {id: uid('o'), ...op, tool: 'hide'}]}});
+    return replace(doc, id, {mask: {ops: [...mask.ops, within(doc, layer, {id: uid('o'), ...op, tool: 'hide'})]}});
 }
 export function clearSelection(doc, id, selection) {
     pixelLayer(doc, id); requireSelection(selection);
@@ -250,12 +285,12 @@ export function clearSelection(doc, id, selection) {
 export function copyToLayer(doc, id, selection, name) {
     const layer = pixelLayer(doc, id);
     const copy = {...layer, id: uid('l'), locked: false, src: null, name, ops: [], mask: null,
-        copyOf: {layer: layer.id, upto: layer.ops.length, selection}, adjust: {...layer.adjust}};
+        copyOf: within(doc, layer, {layer: layer.id, upto: layer.ops.length, selection}), adjust: {...layer.adjust}};
     return insertLayer(doc, copy);
 }
 export function maskFromSelection(doc, id, selection) {
-    pixelLayer(doc, id); requireSelection(selection);
-    return replace(doc, id, {mask: {ops: [{id: uid('o'), type: 'fromSelection', selection}]}});
+    const layer = pixelLayer(doc, id); requireSelection(selection);
+    return replace(doc, id, {mask: {ops: [within(doc, layer, {id: uid('o'), type: 'fromSelection', selection})]}});
 }
 
 function measured(text, measure) {

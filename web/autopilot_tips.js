@@ -80,7 +80,7 @@ export const WHY = Object.freeze({
     empty: ['Write a sentence or add an image first', '先写一句话或加一张图片'],
     uploading: ['Wait for the images to finish uploading', '等图片上传完'],
     sending: ['This message is being sent', '这条消息正在发送'],
-    sceneOnly: ['A ready scene takes words only', '现成场景只接受文字'],
+    sceneOnly: ['Ready-made scenes take text only. To use a video as a reference, add it in Create and check "Depth only (white model)".', '现成场景只接受文字。要参考视频，请到创作面板添加，并勾选“仅参考深度（白模）”。'],
     creating: ['A new chat is being made', '正在新建对话'],
     stopping: ['It is stopping', '正在停止'],
 });

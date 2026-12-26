@@ -187,7 +187,7 @@ class Images:
             copy = layer.get('copyOf')
             if copy:
                 # A copy draws the first upto steps of another layer; that one must not be a copy of it.
-                source, chain = by.get(copy['layer']), {layer['id']}
+                source, chain = copy.get('source') or by.get(copy['layer']), {layer['id']}
                 if source is None:
                     raise _invalid('/layers/%d/copyOf/layer' % index, 'the id of another layer', copy['layer'])
                 if copy.get('upto', 0) > len(source.get('ops') or []):
@@ -196,13 +196,19 @@ class Images:
                     if source['id'] in chain:
                         raise _invalid('/layers/%d/copyOf' % index, 'copies that do not copy themselves')
                     chain.add(source['id'])
-                    source = by.get(source['copyOf']['layer'])
+                    source = source['copyOf'].get('source') or by.get(source['copyOf']['layer'])
                 continue
             src = layer.get('src')
             if layer['kind'] == 'image' and src not in sources:
                 path = self.port.input_path(src) if isinstance(src, str) else None
                 if path is None or not path.is_file():
                     raise _invalid('/layers/%d/src' % index, 'an input file returned by media upload', src)
+        for source in edit.kept_sources(document):
+            src = source.get('src')
+            if src is not None and src not in sources:
+                path = self.port.input_path(src)
+                if path is None or not path.is_file():
+                    raise _invalid('/layers', 'layers made from input files that are there', src)
 
     def _freeze(self, identity, item):
         """The source picture as an input file of this session, and its digest."""

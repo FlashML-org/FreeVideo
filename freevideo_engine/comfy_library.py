@@ -17,7 +17,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import file_memo, request_paths
+from . import file_memo, request_paths, shared_file
 from .agent import enabled as agent_enabled
 from .comfy_assets import output_summary
 from .runtime_alias import is_junction, checked_real_path, AliasUnavailable
@@ -1326,8 +1326,8 @@ def zip_stream(output_directory, input_directory, plan, left, *, workflow=False,
 # What a FreeVideo request writes into its own run folder, including what the page showed (page_state), the logs of an
 # attempt gone on from (stopped_run) or repaired (comfy_bridge), the prompt-enhancement record, the work's recipe
 # (recipe.py), the staging copy monitoring.save keeps when Windows would not let it replace a JSON record and the hidden
-# videos (".<what>-<32 hex digits>.mp4") a share, download, export or join leaves when it is cut off. A creation whose folder
-# holds anything else, or any link, is not deleted at all.
+# videos (".<what>-<32 hex digits>.mp4") a share, download, export or join leaves when it is cut off, a replaced video's with its
+# note (chain_join.settle). A creation whose folder holds anything else, or any link, is not deleted at all.
 _OWNED_FILE = re.compile(r'(?:video\.[A-Za-z0-9._-]+|video-10bit\.mp4'
                          r'|video-10bit(?:\.rgb16)?\.partial\.(?:mp4|npy)|agent-generation-poll\.json(?:\.[0-9a-f]{32}\.tmp)?'
                          r'|prompt\.txt|workflow\.json|' + re.escape(PAGE_FILE) + r'|comfy-request\.json|generate(?:\.before-repair)?\.log'
@@ -1335,7 +1335,8 @@ _OWNED_FILE = re.compile(r'(?:video\.[A-Za-z0-9._-]+|video-10bit\.mp4'
                          r'|continuation-source\.safetensors|recipe(?:\.local)?\.json'
                          r'|frame-preview\.jpg(?:\.tmp)?|media\.json|prompt-rewrite\.json|input-conditioning\.pt|(?:first|last)\.png'
                          r'|reference-\d{2}\.(?:png|mp4|wav)'
-                         r'|\.(?:share|editor-export(?:-24)?|download|assemble|join(?:-(?:tail|conform|result|backup))?)-[0-9a-f]{32}\.mp4)(?:\.[a-z0-9_]{8}\.tmp)?')
+                         r'|\.(?:share|editor-export(?:-24)?|download|assemble|join(?:-(?:tail|conform|result|backup))?)-[0-9a-f]{32}\.mp4'
+                         r'|\.join-backup-[0-9a-f]{32}\.json)(?:\.[a-z0-9_]{8}\.tmp)?')
 _OWNED_FOLDER = 'video.artifacts'
 # What a file manager writes into a folder it shows: how the folder looks in Finder and Explorer, and small previews.
 _SYSTEM_FILES = {'desktop.ini', 'thumbs.db', 'ehthumbs.db'}   # Windows, where a name's case says nothing
@@ -1547,8 +1548,13 @@ def _remove(folder):
 # Decoded frames and audio the engine writes to build and check the MP4.
 # Nothing reads them once a creation is saved: Creations, sharing and the
 # workflow read the MP4, and an upscale reads the preview's first pass. The
-# sampling result and conditioning go too (_WORKING), a preview's stay.
-_DECODED = ('rgb.npy', 'audio.npy', 'audio.wav')
+# sampling result and conditioning go too (_WORKING), a preview's stay. A
+# request that stopped goes on from its steps or its sampling result and decodes
+# anew, so it never reads them either. rgb-new.npy is the trimmed copy decoding
+# writes before it takes the name rgb.npy; only a run ended by force leaves it.
+# rgb.partial.npy has the size of the whole video from its first frame on, and
+# stays when decoding is cancelled or fails (decode_stream.render_rgb).
+_DECODED = ('rgb.npy', 'rgb-new.npy', 'rgb.partial.npy', 'audio.npy', 'audio.wav')
 # The normalized frames of reference videos and pictures: only the encoder reads
 # them, once, to build the conditioning. About 1.3 GB per reference video.
 _REFERENCE_FRAMES = 'media'
@@ -1855,8 +1861,9 @@ def _preview_at(root, folder):
 
 
 def trim_working(output_directory):
-    """Free the working files of all but the previews and the stopped requests used last. Only those files: the videos, the
-    records, the inputs and the failure reports stay, and so does everything of a request that runs or waits."""
+    """Free the working files of all but the previews and the stopped requests used last, and every stopped request's decoded
+    frames and sound: one cut off by force had no chance to. Only those files: the videos, the records, the inputs and the
+    failure reports stay, and so does everything of a request that runs or waits."""
     totals = dict(freed_bytes=0, left=0)
     try:
         output_directory = Path(checked_real_path(output_directory)).resolve()
@@ -1870,23 +1877,24 @@ def trim_working(output_directory):
         elif (found := _preview_at(root, folder)) is not None:
             previews.append((found[0], folder, found[1]))
 
-    def release(folder, unchanged, names=_WORKING):
+    def release(folder, unchanged, names):
         with _RELEASING:
             if not unchanged():         # gone on from since it was looked at
                 return
-            result = release_decoded(folder, _DECODED + names + _STEPS)
+            result = release_decoded(folder, _DECODED + names)
         totals['freed_bytes'] += result['freed_bytes']
         totals['left'] += len(result['left'])
     # Those that ended before anything was sampled are counted apart: a few in a row never push out one worth going on from.
     for sampled in (True, False):
-        for stood, folder in sorted((row for row in stopped if row[0][1] is sampled), reverse=True)[STOPPED_KEPT:]:
-            release(folder, lambda: folder not in waiting and _stopped_at(root, folder) == stood)
+        for index, (stood, folder) in enumerate(sorted((row for row in stopped if row[0][1] is sampled), reverse=True)):
+            release(folder, lambda: folder not in waiting and _stopped_at(root, folder) == stood,
+                    _WORKING + _STEPS if index >= STOPPED_KEPT else ())
     held = 0
     for index, (used, folder, size) in enumerate(sorted(previews, reverse=True)):
         held += size
         # The newest one always stays, however large: it is what the person is looking at.
         if index and (index >= PREVIEWS_KEPT or held > PREVIEW_BYTES_KEPT):
-            release(folder, lambda: folder not in _waiting_previews(output_directory) and _preview_at(root, folder) == (used, size), _PREVIEW)
+            release(folder, lambda: folder not in _waiting_previews(output_directory) and _preview_at(root, folder) == (used, size), _PREVIEW + _STEPS)
     return totals
 
 
@@ -1902,9 +1910,11 @@ def trim_soon(output_directory):
     threading.Thread(target=trim, name='freevideo-trim-working', daemon=True).start()
 
 
-# What an interrupted share or editor export leaves beside a creation: its working copy,
+# What an interrupted share, export, assembly or join leaves beside a creation: its working copy,
 # written under a random name and renamed only when finished.
-_INTERRUPTED = re.compile(r'\.(?:share|editor-export|download)-[0-9a-f]{32}\.mp4')
+_INTERRUPTED = re.compile(r'\.(?:share|editor-export(?:-24)?|download|assemble|join(?:-(?:tail|conform|result))?)-[0-9a-f]{32}\.mp4')
+# The note of a longer continuous video put in place of its earlier one: there only while that is not finished.
+_REPLACEMENT = re.compile(r'\.join-backup-[0-9a-f]{32}\.json')
 
 
 def clean_interrupted(output_directory, *, older=3600., now=None):
@@ -1912,6 +1922,8 @@ def clean_interrupted(output_directory, *, older=3600., now=None):
 
     Only files not written to for ``older`` seconds, so one being written now stays. A folder
     that holds nothing else afterwards (an export that never finished) goes with it.
+    A saved video whose replacement was cut off is made whole on the way (chain_join.settle),
+    here because this looks through every folder at a start anyway.
     Returns the bytes freed.
     """
     try:
@@ -1921,11 +1933,18 @@ def clean_interrupted(output_directory, *, older=3600., now=None):
     root = Path(output_directory).resolve() / 'FreeVideo'
     now = time.time() if now is None else now
     freed = 0
-    for path in sorted(root.glob('*/*/.*.mp4')):
+    for path in sorted(root.glob('*/*/.*')):
         try:
             folder = path.parent
-            if (not _INTERRUPTED.fullmatch(path.name) or not _ID.fullmatch(folder.relative_to(root).as_posix())
+            replacement = _REPLACEMENT.fullmatch(path.name)
+            if (not (replacement or _INTERRUPTED.fullmatch(path.name)) or not _ID.fullmatch(folder.relative_to(root).as_posix())
                     or not _plain(folder.parent) or not _plain(folder) or not _plain(path)):
+                continue
+            if replacement:
+                from . import chain_join
+                # In this order: whoever waits for a join holds up no deletion meanwhile.
+                with chain_join.REPLACING, _PENDING, _RELEASING:
+                    chain_join.settle(path)
                 continue
             info = path.stat()
             if now - info.st_mtime < older:
@@ -2152,6 +2171,10 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None, *, 
         real = path.resolve()  # what a running request names, to tell whether it still reads this video
     except OSError:
         raise DeleteRefused('not-freevideo') from None
+    # The queue below holds only the part being made now: a long video needs the parts before it until it is joined.
+    from .comfy_chain import needed
+    if needed(identity):
+        raise DeleteRefused('continuation-in-use')
     # Not while the startup release is deleting files in this folder. _PENDING comes first,
     # as in undo_deleted, so the move and its in-flight mark cannot interleave with a purge.
     with _PENDING, _RELEASING, (queue.mutex if queue is not None else nullcontext()):
@@ -2690,12 +2713,15 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
     finish_deleted(output_directory)
     cache, moved, skipped = {}, [], []
     from .monitoring import save
-    from .comfy_chain import segment_identities
+    from .comfy_chain import segment_identities, shared_segments
     # A long video's hidden part videos leave with it, in the same undo batch; one that is not ours to delete
-    # (in use, not FreeVideo's) is skipped as any other.
+    # (in use, not FreeVideo's) is skipped as any other. One that another long video is made of too stays for that one.
     parts = segment_identities(identities)
+    if parts:
+        shared = shared_segments(identities, output_directory)
+        parts = [part for part in parts if part not in shared]
     # Which creation each part belongs to, so Recently deleted can restore and remove them together.
-    owners = {part: owner for owner in identities for part in segment_identities([owner])} if keep and parts else {}
+    owners = {part: owner for owner in identities for part in segment_identities([owner]) if part in parts} if keep and parts else {}
     identities = list(dict.fromkeys([*identities, *parts]))
     token = batch or '%d-%s' % (time.time_ns(), os.urandom(3).hex())
     folder_name = _KEPT if keep else _TRASH
@@ -2941,7 +2967,7 @@ def _finish_batch(root, trash, path, value):
 
 
 class UndoBusy(ValueError):
-    """The batch is still being deleted; asking again once that is done works."""
+    """The batch is still being deleted, or its record is held by another program; asking again works."""
 
 
 def undo_deleted(output_directory, token):
@@ -2958,12 +2984,15 @@ def undo_deleted(output_directory, token):
         manifest = _record(root, token)
         trash = manifest.parent
         try:
-            value = json.loads(manifest.read_text(encoding='utf-8'))
+            value = json.loads(shared_file.read_text(manifest))
             if value.get('restore') or time.time() >= float(value['due']):
                 raise ValueError('expired')
             items = [item for item in value['items'] if isinstance(item, dict)]
-        except (OSError, KeyError, TypeError, AttributeError):
+        except (FileNotFoundError, KeyError, TypeError, AttributeError):
             raise ValueError('expired') from None
+        except OSError:
+            # Another program holds the record: said to be over, the page would forget the batch and it would go for good.
+            raise UndoBusy('busy') from None
         rows = [item for item in items if isinstance(item.get('id'), str) and _ID.fullmatch(item['id'])
                 and isinstance(item.get('name'), str) and _TRASH_NAME.fullmatch(item['name'])]
         # From here the record only puts things back, so whatever fails or stops half way is never removed.
@@ -3198,8 +3227,10 @@ def undo_state(output_directory, tokens):
                 if value.get('restore') or left <= 0:
                     raise ValueError
                 states[token] = dict(state='ready', seconds=left, count=len(value['items']))
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
                 states[token] = dict(state='gone')
+            except OSError:
+                states[token] = dict(state='busy')      # held by another program: the page asks again
     return states
 
 
@@ -3309,6 +3340,12 @@ def register():
         return queue is not None and any(queue.get_current_queue())
 
     def release():
+        from .beside_install import put_back
+        from .comfy_bridge import installation_root
+        try:
+            put_back(installation_root())       # an earlier version that ran in between does not know them
+        except Exception:
+            logging.warning('FreeVideo could not look up the models installed beside the usual one.', exc_info=True)
         try:
             result = release_earlier(folder_paths.get_output_directory())
             if result and result['freed_bytes']:
@@ -3360,7 +3397,7 @@ def register():
             from .two_pass import SCALES, plan, sampling_canvas
             canvas = sampling_canvas(canvas)[0]
             task = request.query.get('task', 't2va')
-            _, machine = installation()
+            root, machine = installation()
             device = machine.get('device_identity') if machine.get('device_backend') == 'mps' else machine.get('gpu_uuid')
             rows = await asyncio.to_thread(local_records, folder_paths.get_output_directory(), device)
             adapters = request.query.get('adapters') == '1'
@@ -3370,18 +3407,31 @@ def register():
             # in: the first-block cache is counted at full time, since the
             # planner may not keep it on this card.
             share = {'fbcache': 1.}
+            # A set in use that names a model: its own count of steps, timed by the runs with its LoRA alone.
+            from .accel_use import model_in_use
+            own = await asyncio.to_thread(model_in_use, root)
 
-            def one(steps, cache, enabled, factor):
-                sampled = plan(canvas, enabled, task, base_steps=steps, scale=factor)
+            def one(steps, cache, enabled, factor, made_for=None, lora=None):
+                sampled = plan(canvas, enabled, task, base_steps=steps, scale=factor, made_for=made_for)
                 return estimate(rows, canvas, base_steps=steps, two_pass=sampled['enabled'], task=task,
                                 adapters=adapters, step_cache=cache, cache_share=share.get(cache),
-                                upscale_factor=sampled.get('scale', 2))
-            result = {name: {(str(steps) + (':' + cache if cache else '') + ('x%g' % factor if factor != 2 else '')):
+                                upscale_factor=sampled.get('scale', 2), made_for=made_for, lora=lora)
+
+            def key(steps, cache, factor):
+                return str(steps) + (':' + cache if cache else '') + ('x%g' % factor if factor != 2 else '')
+            result = {name: {key(steps, cache, factor):
                              one(steps, cache, enabled, factor)
                              for steps, cache, factor in ([(8, None, factor) for factor in SCALES] if enabled else
                                                           ((8, None, 2), (12, None, 2), (16, None, 2), (20, None, 2),
                                                            (20, 'easycache-av', 2), (20, 'fbcache', 2)))}
                       for name, enabled in (('single', False), ('two_pass', True))}
+            if own and own['lora']:
+                steps, two = own['request']['base_steps'], own['request']['two_pass']
+                cache = own['request']['step_cache']
+                cache = None if cache == 'none' else cache
+                result['two_pass' if two else 'single'].update({
+                    key(steps, cache, factor): one(steps, cache, two, factor, own['made_for'], own['lora'])
+                    for factor in (SCALES if two else (2,))})
             return web.json_response(result, headers={'Cache-Control': 'no-store'})
         except (OSError, ValueError, TypeError, KeyError):
             # Estimation is advisory; installation and generation remain usable.
@@ -3408,6 +3458,10 @@ def register():
             if refs:
                 # The generation path's own classification decides the tables (audio track in a video).
                 value.update(references=refs, media_base=folder_paths.get_input_directory())
+            from .accel_use import model_in_use
+            own = await asyncio.to_thread(model_in_use, root, value)
+            if own:
+                value.update(model=own['request']['model'], model_lora=own['request']['model_lora'])
             names = await asyncio.to_thread(folder_paths.get_filename_list, 'loras') if value['loras'] else None
             result = await asyncio.to_thread(inspect, root, machine, value, lora_names=names)
             return web.json_response(result, headers={'Cache-Control': 'no-store'})

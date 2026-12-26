@@ -682,6 +682,8 @@ class Engine:
                                     total=progress_total if progress_total is not None else active_steps + progress_offset)
         if start:
             print(json.dumps(dict(event='step_resume', completed_steps=start, total=active_steps)), flush=True)
+            if vars(self).get('fast') is not None:
+                self.fast.features.continued(start)     # its last step is still the pass's last
         prefix = None
         class StepTimes(list):
             def append(owner, duration):
@@ -828,7 +830,8 @@ class Engine:
 
     def generate(self, conditioning, seed, *, width, height, frames, two_pass=True, refine_steps=3,
                  upscaler_checkpoint=None, first_pass_saved=None, reuse_weights=False,
-                 refinement_resident_bytes=None, phase_changed=None, staged=False, scale=2, continuation=None):
+                 refinement_resident_bytes=None, phase_changed=None, staged=False, scale=2, continuation=None,
+                 made_for=None):
         """Optional cross-pass weight lifetime, isolated to this one request.
 
         Product admission remains separate. Retention obeys each sample's live
@@ -846,6 +849,7 @@ class Engine:
                        refine_steps=refine_steps, upscaler_checkpoint=upscaler_checkpoint,
                        first_pass_saved=first_pass_saved, phase_changed=phase_changed,
                        refinement_resident_bytes=refinement_resident_bytes, staged=staged, scale=scale,
+                       made_for=made_for,
                        **(dict(continuation=continuation) if continuation is not None else {}))
         if getattr(self, '_reuse_sampling_weights', False) or getattr(self, '_shared_residency', None) is not None:
             raise RuntimeError('Native sampling weight lifetimes cannot overlap')
@@ -864,7 +868,8 @@ class Engine:
 
     def _generate(self, conditioning, seed, *, width, height, frames, two_pass=True, refine_steps=3,
                   upscaler_checkpoint=None, first_pass_saved=None,
-                  refinement_resident_bytes=None, phase_changed=None, staged=False, scale=2, continuation=None):
+                  refinement_resident_bytes=None, phase_changed=None, staged=False, scale=2, continuation=None,
+                  made_for=None):
         """Use the shared canvas/schedule, including the original audio clock.
 
         Single-pass behavior remains explicit; memory pressure never disables
@@ -878,7 +883,8 @@ class Engine:
         if self.canvas is not None and any(canvas[k] != self.canvas[k] for k in ('width', 'height', 'frames')):
             raise ValueError('Native generation differs from its loaded target canvas')
         sampling = plan(canvas, enabled=two_pass, task=self.task,
-                        base_steps=self.steps, refine_steps=refine_steps, staged=staged, scale=scale)
+                        base_steps=self.steps, refine_steps=refine_steps, staged=staged, scale=scale,
+                        made_for=made_for)
         if phase_changed is not None:
             phase_changed('first-pass')
         from .continuation import load

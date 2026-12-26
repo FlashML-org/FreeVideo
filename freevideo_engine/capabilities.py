@@ -15,8 +15,10 @@ from .geometry import geometry
 from .hardware import GiB, Hardware
 from .media_encoding import reference_frames, reference_size
 from .media_request import TASKS
-from .policy import BLOCK_BYTES, ResourceBudgetError, choose
+from .policy import (BLOCK_BYTES, TABLE_ROOM, ResourceBudgetError, adaln_extra_bytes, choose, fast_host_bytes,
+                     residual_host_headroom, unified_memory)
 from .stage_estimate import STAGES, _params, gpu_key, predict_prior
+from .system import weight_cache_headroom
 from .two_pass import first_pass_policy, plan as sampling_plan
 from . import tiers as quality_tiers
 
@@ -46,6 +48,8 @@ def _fast_mode_listing(machine):
         if machine['ram'] < MAC_FAST_RAM_FLOOR:
             return dict(listed=False, unlisted_reason='memory')
         return dict(listed=True, unlisted_reason=None)
+    if machine.get('other_weights'):        # the adapter belongs to the first INT8 model (chosen_model.is_own)
+        return dict(listed=False, unlisted_reason='engine')
     # Setup's vendor first, then the torch build (a ROCm build passes the capability check but saves no CUDA version);
     # a record without either is told by the card's name. Older NVIDIA drivers name a card without the vendor
     # ("GeForce RTX 3090"), so the name rules out AMD's words rather than asking for NVIDIA's.
@@ -331,11 +335,12 @@ def _machine(machine, in_use=None):
                 cuda_missing='cuda_version' in observed and not observed['cuda_version'],
                 model_switch=None if mac or precision == 'int8' else _model_switch(machine.get('model_switch')),
                 # The first Fast request still prepares the adapter (comfy_capabilities reads it; fast_tier.setup_owed).
-                fast_setup_owed=machine.get('fast_setup_owed') is True)
+                fast_setup_owed=machine.get('fast_setup_owed') is True,
+                other_weights=machine.get('other_weights') is True)
 
 
 def _request(width, height, frames, steps, two_pass, task='t2va', refine=3,
-             references=None, reference_rows=None, upscale=2, fast_mode=None):
+             references=None, reference_rows=None, upscale=2, fast_mode=None, made_for=None):
     """Scalar request shared by admission and offline, recorded-row reviews."""
     from .two_pass import render_canvas
     canvas = dict(render_canvas(geometry(width, height, frames=frames))[0], task=task, steps=steps)
@@ -351,7 +356,7 @@ def _request(width, height, frames, steps, two_pass, task='t2va', refine=3,
         canvas.update(reference_video_tokens=rows['video'], reference_audio_tokens=rows['audio'])
         if duration is not None:
             canvas['reference_seconds'] = duration
-    sampling = sampling_plan(canvas, two_pass, task, base_steps=steps, refine_steps=refine, scale=upscale)
+    sampling = sampling_plan(canvas, two_pass, task, base_steps=steps, refine_steps=refine, scale=upscale, made_for=made_for)
     # A small canvas runs in one pass even with two-pass on; follow the plan.
     request = dict(canvas, base_steps=steps, refine_steps=sampling['refine_steps'],
                    two_pass=sampling['enabled'], flow='full',
@@ -388,15 +393,33 @@ def too_little_gpu_memory(hardware, system=None):
     return True
 
 
+def _file_cache_holds(hardware, ram_budget, engine, canvas):
+    """Whether RAM keeps the blocks the GPU does not hold, where the plan locks none of them on purpose.
+
+    Where the GPU's memory is a part of system memory, a locked copy is never planned (policy.unified_memory), so the locked
+    bytes say nothing about RAM there: the blocks are read through the file cache, and the drive is read again at each step
+    only when they do not fit in it. Linux counts both sides as one pool, whose free part the GPU's own share still has to
+    come out of; there the answer stays no.
+    """
+    if hardware.system != 'Windows' or not unified_memory(hardware):
+        return False
+    working = weight_cache_headroom(system=hardware.system, streamed=True, cpu_outputs=engine['attention_cpu_outputs'],
+                                    canvas=canvas)
+    # What the planner counts beside the weights as well.
+    working += residual_host_headroom(canvas) if engine['residual_offload'] else 0
+    working += fast_host_bytes(canvas) + max(0, adaln_extra_bytes(canvas) - TABLE_ROOM)
+    return (50 - engine['resident_blocks']) * BLOCK_BYTES + working <= ram_budget
+
+
 def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=3,
-           references=None, reference_rows=None, step_cache=None, upscale=2, fast_mode=None):
+           references=None, reference_rows=None, step_cache=None, upscale=2, fast_mode=None, made_for=None):
     """Admission of one request; `step_cache` asks the planner for a first-pass cache.
 
     The request carries the cache the planner keeps (on Mac only the audio-video EasyCache), so its
     estimate and history follow what the engine will actually run.
     """
     canvas, sampling, request = _request(width, height, frames, steps, two_pass, task, refine,
-                                         references, reference_rows, upscale, fast_mode)
+                                         references, reference_rows, upscale, fast_mode, made_for)
     rows = dict(video=canvas.get('reference_video_tokens', 0), audio=canvas.get('reference_audio_tokens', 0))
     try:
         if machine['mac']:
@@ -431,12 +454,16 @@ def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=
             request['step_cache'] = final.engine['step_cache']
         first = first_pass_policy(final.legacy_profile(), canvas, sampling)
         engines = [first['profile']['engine'] if first else final.engine, final.engine]
-        request.update(pass1_resident_blocks=engines[0]['resident_blocks'],
-                       pass2_resident_blocks=final.engine['resident_blocks'],
+        # A block given for the second transfer slot is still counted for the estimate (Policy.estimate_resident_blocks).
+        estimated = [(first['profile']['policy'] if first else final.to_dict()).get('estimate_resident_blocks'),
+                     final.estimate_resident_blocks]
+        request.update(pass1_resident_blocks=engines[0]['resident_blocks'] if estimated[0] is None else estimated[0],
+                       pass2_resident_blocks=final.engine['resident_blocks'] if estimated[1] is None else estimated[1],
                        decoder_resident_blocks=final.decoder['resident_blocks'],
                        decoder_offload=final.decoder['offload'])
         disk_risk = any(e['stream_weights'] and e['pin_host_gb'] * 1e9 + 1e6
-                        < (50 - e['resident_blocks']) * BLOCK_BYTES for e in engines)
+                        < (50 - e['resident_blocks']) * BLOCK_BYTES
+                        and not _file_cache_holds(hardware, final.ram_budget_bytes, e, canvas) for e in engines)
         transfers = any(e['residual_offload'] or e['attention_cpu_outputs'] for e in engines)
         # The third value names what made a slow plan slow: host RAM (weights stream from disk) or GPU memory.
         return request, int(disk_risk or transfers), 'memory' if disk_risk else 'gpu_memory' if transfers else None
@@ -480,6 +507,8 @@ def _calibration(machine, hardware, records, params, version):
             try:
                 if row.get('flow', 'full') != 'full' or not positive(row.get('request_seconds')) or row['request_seconds'] > 1e6:
                     continue
+                if row.get('fast'):
+                    continue  # The prior below is a usual video's: beside it the fastest mode looks like a faster computer.
                 shape = row['shape']
                 canvas = geometry(**{k: shape[k] for k in ('width', 'height', 'frames')})
                 if canvas['frames'] != shape['frames'] or type(row['two_pass']) is not bool:
@@ -491,7 +520,7 @@ def _calibration(machine, hardware, records, params, version):
                                        row['base_steps'], row['two_pass'], row['task'],
                                        row['refine_steps'] if row['two_pass'] else 3,
                                        reference_rows=refs, step_cache=row.get('step_cache'),
-                                       upscale=row.get('upscale_factor', 2))
+                                       upscale=row.get('upscale_factor', 2), made_for=row.get('made_for'))
                 if request is None:
                     continue
                 request['lora_count'] = int(bool(row.get('adapters')))
@@ -519,7 +548,7 @@ def _whole_records(records, request, adapters):
             and r.get('flow', 'full') == 'full' and r.get('task') == request['task']
             and r.get('adapters', False) == adapters and r.get('two_pass') == request['two_pass']
             and r.get('base_steps') == request['base_steps'] and r.get('refine_steps') == request['refine_steps']
-            and r.get('step_cache') == request.get('step_cache')
+            and r.get('step_cache') == request.get('step_cache') and r.get('lora') == request.get('lora')
             and r.get('upscale_factor', 2) == request.get('upscale_factor', 2)
             and ((request['task'] == 't2va' and r.get('reference_rows') is None)
                  or (valid_reference_rows(r.get('reference_rows')) and r['reference_rows'] == rows))]
@@ -537,29 +566,50 @@ def _idle_from_records(machine, records, version):
     return True
 
 
+def _own_seconds(request, records, adapters, prior, version):
+    """One planned request's time by this machine's own runs of exactly it; None without one."""
+    weights = {k: prior['stages'][k]['seconds'] for k in STAGES}
+    matches = _whole_records(records, request, adapters)
+    return stage_forecast(matches, request, TYPICAL_FLAGS, weights, version=version).get('seconds') if matches else None
+
+
+def made_here(machine, records, *, width, height, frames, steps, two_pass, step_cache=None, upscale=2, version=None, fast_mode=None):
+    """Whether request_seconds goes by this machine's own runs of exactly this request, not by the model."""
+    machine = _machine(machine)
+    if machine is None:
+        return False
+    records = _recent(records)
+    _idle_from_records(machine, records, version)
+    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, step_cache=step_cache, upscale=upscale, fast_mode=fast_mode)
+    if request is None:
+        return False
+    request['lora_count'] = 0
+    prior = predict_prior(_forecast_hardware(machine), request, TYPICAL_FLAGS, _params(None))
+    return _own_seconds(request, records, False, prior, version) is not None
+
+
 def _request_estimate(hardware, request, records, adapters, params, ratio, version):
     """One planned request's time: this machine's own runs of exactly it, else the model times its calibration."""
     request['lora_count'] = int(adapters)
     prior = predict_prior(hardware, request, TYPICAL_FLAGS, params)
-    weights = {k: prior['stages'][k]['seconds'] for k in STAGES}
-    matches = _whole_records(records, request, adapters)
-    local = (stage_forecast(matches, request, TYPICAL_FLAGS, weights, version=version)
-             if matches else {})
-    return local.get('seconds', prior['total']['seconds'] * ratio)
+    own = _own_seconds(request, records, adapters, prior, version)
+    return prior['total']['seconds'] * ratio if own is None else own
 
 
 def request_seconds(machine, records, *, width, height, frames, steps, two_pass, adapters=False,
-                    step_cache=None, upscale=2, version=None, fast_mode=None):
+                    step_cache=None, upscale=2, version=None, fast_mode=None, made_for=None, lora=None, refine_steps=3):
     """The grid's time for one text-to-video request (the figure on Generate's key), or None where it has none."""
     machine = _machine(machine)
     if machine is None:
         return None
     records = _recent(records)
     _idle_from_records(machine, records, version)
-    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, step_cache=step_cache, upscale=upscale,
-                             fast_mode=fast_mode)
+    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, refine=refine_steps, step_cache=step_cache,
+                             upscale=upscale, fast_mode=fast_mode, made_for=made_for)
     if request is None:
         return None
+    if lora:
+        request['lora'] = lora
     params, hardware = _params(None), _forecast_hardware(machine)
     calibration = _calibration(machine, hardware, records, params, version)
     return _request_estimate(hardware, request, records, adapters, params,

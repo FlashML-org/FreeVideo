@@ -127,7 +127,7 @@ export function createImageLoras({t, fetchApi, el = domEl, getPrompt = () => '',
             strength.onchange = () => {
                 if (!strengthNote.settle()) {
                     if (strength.value !== '') return;
-                    const kept = row.strength ?? 1; strength.value = String(kept); strengthNote.say(t('Back to {kept}', '已恢复为 {kept}', { kept })); return;
+                    const kept = row.strength ?? 1; strength.value = String(kept); strengthNote.say(t('Set back to {kept}', '已恢复为 {kept}', { kept })); return;
                 }
                 row.strength = Number(strength.value); changed();
             };

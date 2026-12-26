@@ -92,7 +92,7 @@ def _request(row):
 
 def took(row):
     """Seconds a finished job really ran, or None when that says nothing about the next one (it did not succeed,
-    or its result came from the cache)."""
+    or its result came from the cache). The time the computer slept meanwhile is not in them."""
     if row.get('status') != 'succeeded':
         return None
     started, finished = _number(row.get('started_at')), _number(row.get('finished_at'))
@@ -101,7 +101,8 @@ def took(row):
     result = row.get('result')
     if isinstance(result, dict) and result.get('reused'):
         return None
-    return finished - started
+    ran = finished - started - (_number(row.get('slept_seconds')) or 0)
+    return ran if ran > 0 else None
 
 
 def _eta(row):

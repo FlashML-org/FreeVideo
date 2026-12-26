@@ -99,4 +99,5 @@ def _split(jobs, row, service, source, out, phase, poll):
         except InterruptedError:
             raise JobError('cancelled', 'Cancelled') from None
         except service.StemsError as error:
-            raise JobError(error.code, 'The sound was not split (%s)' % (error.reason or error.code), kind='stems') from None
+            raise JobError(error.code, 'The sound was not split (%s)' % (error.reason or error.code), kind='stems',
+                           exception=error.exception, cause=error.reason if error.code == 'stems_download_failed' else None) from None

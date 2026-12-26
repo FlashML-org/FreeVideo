@@ -16,7 +16,7 @@ import logging
 import re
 import time
 
-from . import lan_password
+from . import lan_password, shared_file
 
 ALLOWED_FILE, ASKING_FILE = 'lan-addresses.json', 'lan-asking.json'
 ALLOWED_MOST, ASKING_MOST = 8, 4
@@ -45,14 +45,19 @@ def file(engine, name):
     return lan_password.path(engine).with_name(name)
 
 
-def load(engine, name):
-    """{address: time} of each part of a file; an unreadable one allows nothing and asks nothing."""
-    try:
+def load(engine, name, strict=False):
+    """{address: time} of each part of a file; an unreadable one allows nothing and asks nothing. With ``strict``, for a
+    file that is written back, one that is there and cannot be read is an error."""
+    def text():
         with file(engine, name).open(encoding='utf-8') as stream:
-            value = json.loads(stream.read(16384))
+            return stream.read(16384)
+    try:
+        value = json.loads(shared_file.patiently(text) if strict else text())
         return {part: {address: float(at) for address, at in rows.items() if parse(address) == address and type(at) in (int, float)}
                 for part, rows in value.items() if isinstance(rows, dict)}
-    except (OSError, ValueError, AttributeError, RecursionError):
+    except (OSError, ValueError, AttributeError, RecursionError) as error:
+        if strict and isinstance(error, OSError) and not isinstance(error, FileNotFoundError):
+            raise
         return {}
 
 
@@ -82,7 +87,7 @@ class Full(ValueError):
 def decide(engine, action, address, now=None):
     """allow | remove | ignore | unignore one address; the caller holds the settings' lock (launcher_settings.Store.exclusive)."""
     now = time.time() if now is None else now
-    said = load(engine, ALLOWED_FILE)
+    said = load(engine, ALLOWED_FILE, strict=True)
     those, ignored, removed = said.get('allowed', {}), kept(said.get('ignored'), now), kept(said.get('removed'), now)
     if action == 'allow':
         if address not in those and len(those) >= ALLOWED_MOST:

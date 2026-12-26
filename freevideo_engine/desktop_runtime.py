@@ -83,12 +83,21 @@ def source_files(root):
     return sorted(files)
 
 
+# What the launcher's modules read outside freevideo_engine: the words of each language (i18n), the limits on the parts
+# of a long video (chain_plan), and the versions an installation's packages are held to (environments.constraints_file):
+# without those package_updates finds nothing to update.
+OUTSIDE = ('web/locales/*.json', 'web/chain_rules.js', 'constraints/*.txt')
+
+
 def package_data_files(root):
-    """Resources also read by the frozen GUI itself, outside engine-source. The model code package is setup's only."""
+    """Resources also read by the frozen GUI itself, outside engine-source. The model code package is setup's only.
+
+    Its modules find a file by their own place, so one they read from another folder (OUTSIDE) is packaged there too."""
     pictures = root / 'freevideo_engine/assets'      # what the launcher's own pages show
-    return sorted(p for p in (root / 'freevideo_engine').rglob('*')
+    outside = [p for pattern in OUTSIDE for p in root.glob(pattern) if p.is_file()]
+    return sorted(outside + [p for p in (root / 'freevideo_engine').rglob('*')
                   if p.is_file() and p.name != 'model_code.tar.gz.json' and (p.suffix in ('.json', '.ps1', '.svg', '.png', '.ico', '.qml')
-                     or p.suffix == '.webp' and p.is_relative_to(pictures) or p.name == 'build-version.txt' or (p.suffix == '.txt' and 'licenses' in p.parts)))
+                     or p.suffix == '.webp' and p.is_relative_to(pictures) or p.name == 'build-version.txt' or (p.suffix == '.txt' and 'licenses' in p.parts))])
 
 
 def compare_source(bundled, installed):
@@ -179,6 +188,10 @@ def check_launcher_payload(source, destination):
     # A missing manifest must fail even if the frozen package contains no data.
     for name in ('dependencies.json', 'bootstrap_versions.json', 'model_files.json', 'prepared_models.json', 'test_prompts.json'):
         json.loads((package / name).read_text(encoding='utf-8'))
+    packaged = {path.relative_to(package.parent) for path in files}
+    lacking = sorted(path.relative_to(source).as_posix() for path in package_data_files(source) if path.relative_to(source) not in packaged)
+    if lacking:
+        raise ValueError('The package lacks files its launcher reads: ' + ', '.join(lacking))
     for path in files:
         relative = path.relative_to(package.parent)
         if path.read_bytes() != (source / relative).read_bytes():

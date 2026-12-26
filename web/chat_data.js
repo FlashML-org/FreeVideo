@@ -23,7 +23,7 @@ export function chatMerge(state, data) {
     return {session: data.session ?? null, items, jobs: {...state.jobs, ...(data.jobs || {})}, failures: data.failures || {}, finished: data.finished || {}, confirms: {...state.confirms, ...(data.confirms || {})}, read,
         last: Math.max(state.last, Number(data.last_seq) || 0, ...items.keys()), agent: data.agent || {},
         current: data.current || null, active: Number(data.active) || 0,
-        abandoned: data.abandoned === true, stage: typeof data.stage === 'string' ? data.stage : null};
+        ...(typeof data.speaks === 'string' ? {speaks: data.speaks} : {}), abandoned: data.abandoned === true, stage: typeof data.stage === 'string' ? data.stage : null};
 }
 // The entries in order. A user's sentence counts as taken once the agent has read it or has said or done anything after it.
 export function chatEntries(state) {

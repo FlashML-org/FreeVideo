@@ -181,10 +181,13 @@ class Folders:
         return sorted(set(found))
 
     def get_full_path(self, name, filename):
+        """The file of this name in one of the folders. Only the name must stay inside: a link or junction in the folder
+        (models kept on another drive) is followed, as get_filename_list and ComfyUI follow it."""
         for folder in self.get_folder_paths(name):
-            path = os.path.realpath(os.path.join(folder, filename))
-            if os.path.commonpath([path, os.path.realpath(folder)]) == os.path.realpath(folder) and os.path.isfile(path):
-                return path
+            folder = os.path.abspath(folder)
+            path = os.path.abspath(os.path.join(folder, filename))
+            if path.startswith(os.path.join(folder, '')) and os.path.isfile(path):
+                return os.path.realpath(path)
         return None
 
     def get_full_path_or_raise(self, name, filename):

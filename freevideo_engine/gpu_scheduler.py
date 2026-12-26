@@ -155,7 +155,7 @@ class Scheduler:
             busy = {device.uuid for _, device in self._running.values()} | self._guests | self._lent
             chains = {task.chain_id for task, _ in self._running.values() if task.chain_id is not None}
             free = [device for device in self._devices if device.uuid not in busy and device.uuid not in self._down]
-            dispatched = []
+            dispatched, measured = [], {}
             for task in list(self._pending.values()):
                 if not free:
                     break
@@ -175,7 +175,7 @@ class Scheduler:
                 if task.envelope is None:
                     if self._running or self._guests:
                         break
-                elif not self._ledger.try_reserve(task.id, task.envelope):
+                elif not self._ledger.try_reserve(task.id, task.envelope, device.uuid, measured):
                     if self._running or self._guests or binding is not None:
                         continue
                     # Alone on an idle host the loose whole-task envelope may exceed
@@ -194,11 +194,11 @@ class Scheduler:
                     break
             return dispatched
 
-    def finished(self, task_id, ok: bool, retry: bool = False) -> None:
+    def finished(self, task_id, ok: bool, retry: bool = False, alone: bool = False) -> None:
         """Confirm the attempt has stopped before releasing its resources.
 
         A failed retry joins the queue tail, rechecks admission, and stays on
-        its original UUID. Cancel wins over success/retry. Executors must
+        its original UUID; `alone`: with nothing beside it this time. Cancel wins over success/retry. Executors must
         reject stale attempt callbacks before calling this task-id-only API.
         """
         with self._lock:
@@ -212,7 +212,7 @@ class Scheduler:
             cancelled = task_id in self._cancelled
             self._cancelled.discard(task_id)
             if retry and not ok and not cancelled:
-                self._pending[task_id] = task
+                self._pending[task_id] = replace(task, envelope=None) if alone else task
                 if self._bindings.get(task_id) in self._down | self._lent:
                     del self._bindings[task_id]
             else:

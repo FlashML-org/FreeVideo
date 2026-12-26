@@ -1026,6 +1026,13 @@ def _point(low=None, high=None):
     return array(value, 2, 2)
 
 
+# Where a layer was when an edit was made within a selection: the part it changed goes with the layer from there.
+# Written by the commands; agent/edit.py checks its numbers.
+LAYER_PLACE = {'type': 'object', 'description': 'Set by the commands: where the layer was.'}
+# What a copy or a part of a selection was made from, kept in it once that layer was deleted. Checked there too.
+LAYER_SOURCE = {'type': 'object', 'description': 'Set by the commands: the deleted layer this was made from.'}
+
+
 def image_selection():
     rect = dict(x=number(-10**7, 10**7), y=number(-10**7, 10**7), w=number(0, 10**7), h=number(0, 10**7))
     mode = enum(('replace', 'add', 'subtract', 'intersect'), default='replace')
@@ -1036,14 +1043,14 @@ def image_selection():
              obj(dict(shape={'const': 'poly'}, mode=mode, feather=number(0, 2000), pts=array(_point(), 3, 8192)), ('shape', 'pts'), description='Polygon of [x, y] document pixels.'),
              obj(dict(shape={'const': 'wand'}, mode=mode, layer=LAYER_ID, u=number(0, 1), v=number(0, 1),
                       tolerance=number(0, 255, default=0), contiguous={'type': 'boolean', 'default': True},
-                      upto=number(0, 4096, integer=True), feather=number(0, 2000)),
+                      upto=number(0, 4096, integer=True), feather=number(0, 2000), place=LAYER_PLACE, source=LAYER_SOURCE),
                  ('shape', 'u', 'v'), description='Similar colours from a point of a layer, as fractions of the layer.')]
     return obj(dict(parts=array({'oneOf': parts, 'x-discriminator': 'shape'}, 0, 64),
                     feather=number(0, 2000, default=0), invert={'type': 'boolean', 'default': False}), ('parts',))
 
 
 def image_pixel_op(*, mask=False):
-    common_fields = dict(id=string(128), selection=nullable(image_selection()), opacity=number(0, 1, default=1))
+    common_fields = dict(id=string(128), selection=nullable(image_selection()), place=LAYER_PLACE, opacity=number(0, 1, default=1))
     unit = _point(-1, 2)
     tools = ('hide', 'reveal') if mask else ('paint', 'erase', 'clone', 'heal', 'blur', 'hide', 'reveal')
     stroke = dict(tool=enum(tools), pts=array(unit, 1, 8192, description='[u, v] as fractions of the layer.'),
@@ -1083,7 +1090,7 @@ def image_layer():
         blend=enum(BLEND_MODES), src=nullable(FILE), ops=array(image_pixel_op(), 0, 4096),
         mask=nullable(obj(dict(ops=array(image_pixel_op(mask=True), 0, 4096)), ('ops',))),
         adjust=obj({k: number(low, high) for k, (low, high) in ADJUST_RANGES.items()}),
-        copyOf=nullable(obj(dict(layer=LAYER_ID, upto=number(0, 4096, integer=True), selection=nullable(image_selection())), ('layer',))),
+        copyOf=nullable(obj(dict(layer=LAYER_ID, upto=number(0, 4096, integer=True), selection=nullable(image_selection()), place=LAYER_PLACE, source=LAYER_SOURCE), ('layer',))),
         text=image_text(), shape=image_shape()),
         ('id', 'kind', 'cx', 'cy', 'w', 'h', 'nw', 'nh'))
 

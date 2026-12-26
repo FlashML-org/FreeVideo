@@ -192,6 +192,7 @@ def _walk(folder, suffixes, *, skip=()):
 # The creation draft the standalone page keeps in the engine's user store (app/src/studio/keep): the same draft as
 # prompt-draft.json, under the same two rules (it holds nothing; what is gone leaves it).
 STUDIO_DRAFT_KEY = 'freevideo.app.studio_draft'
+IMAGE_DRAFT_KEY = 'freevideo.imageView.draft'
 
 
 def _holds(path):
@@ -211,29 +212,63 @@ def _is_draft(path):
     return Path(path).as_posix().endswith('/freevideo/prompt-draft.json')
 
 
-def _scrub_store_draft(there, folder=None):
-    """The same for the draft the standalone page keeps in the user store: written back through the store with the rev
+def _studio_rows(draft, there):
+    rows = draft.get('assets')
+    if not isinstance(rows, list):
+        return 0
+    draft['assets'] = [row for row in rows if there(row)]
+    return len(rows) - len(draft['assets'])
+
+
+def _image_rows(draft, there):
+    """The image page's own (app/src/image/draft.ts): an entry a tab, its reference pictures by `file` (an upload) or `work` (one of the
+    creations, in the input folder too), an edited one with the picture it was. One still being sent has no name yet and stays.
+    A row whose picture is gone stays as an empty one: the prompt names its pictures by their place ("@Image2"), and the page numbers
+    them anew when it finds one missing."""
+    def gone(row):
+        name = row.get('work') or row.get('file')
+        return isinstance(name, str) and not there(dict(file=name))
+
+    removed = 0
+    for tab in draft['tabs'] if isinstance(draft.get('tabs'), list) else []:
+        rows = tab.get('references') if isinstance(tab, dict) else None
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if gone(row):
+                row.clear()
+                removed += 1
+            elif isinstance(row.get('original'), dict) and gone(row['original']):
+                # The edits are drawn on that picture: without it there is only the edited one.
+                row.pop('original'), row.pop('edit', None)
+                removed += 1
+    return removed
+
+
+STORE_DRAFTS = ((STUDIO_DRAFT_KEY, _studio_rows), (IMAGE_DRAFT_KEY, _image_rows))
+
+
+def _scrub_store_draft(key, tidy, there, folder=None):
+    """The same for a draft the standalone page keeps in the user store: written back through the store with the rev
     it was read at, so a save the page made in between wins (this then starts again from it). Returns rows removed."""
     from . import user_store
     for attempt in range(DRAFT_TRIES):
         try:
-            kept = user_store.get(STUDIO_DRAFT_KEY, folder=folder)
+            kept = user_store.get(key, folder=folder)
         except user_store.StoreError:
             return 0
         try:
             draft = json.loads(kept['value'])
-        except ValueError:
+        except (TypeError, ValueError):
             return 0
-        rows = draft.get('assets') if isinstance(draft, dict) else None
-        if not isinstance(rows, list):
+        removed = tidy(draft, there) if isinstance(draft, dict) else 0
+        if not removed:
             return 0
-        kept_rows = [row for row in rows if there(row)]
-        if len(kept_rows) == len(rows):
-            return 0
-        draft['assets'] = kept_rows
         try:
-            user_store.put(STUDIO_DRAFT_KEY, json.dumps(draft, ensure_ascii=False), kept['rev'], folder=folder)
-            return len(rows) - len(kept_rows)
+            user_store.put(key, json.dumps(draft, ensure_ascii=False), kept['rev'], folder=folder)
+            return removed
         except user_store.StoreError as error:
             if error.code != 'stale_revision':
                 return 0
@@ -261,10 +296,11 @@ def scrub_draft(user_root=None, input_root=None, store_folder=None):
             target = os.path.realpath(os.path.join(base, *re.split(r'[\\/]', name))) if name else base
             return target != base and target.startswith(base + os.sep) and os.path.exists(target)
 
-        try:
-            removed += _scrub_store_draft(there, store_folder)
-        except Exception:
-            logging.warning('[FreeVideo] Could not tidy the creation draft in the user store.', exc_info=True)
+        for key, tidy in STORE_DRAFTS:
+            try:
+                removed += _scrub_store_draft(key, tidy, there, store_folder)
+            except Exception:
+                logging.warning('[FreeVideo] Could not tidy the creation draft in the user store.', exc_info=True)
         if user_root is None or not _plain_dir(user_root):
             return removed
         for path in _walk(Path(user_root), ('.json',)):

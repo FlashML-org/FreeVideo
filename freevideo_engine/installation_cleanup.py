@@ -3,6 +3,7 @@
 Never walks model folders, environments, outputs or imported offline packages.
 uv owns its cache format and locking; removal of that cache goes through uv.
 """
+import errno
 import json
 import logging
 import os
@@ -202,7 +203,7 @@ def clean(plan):
     root = resolved(selected)
     cache_path = root_path(selected, cache_path)[1] if cache else None
     wheels = [(row, root_path(selected, path)[1]) for row, path in wheels]
-    released = skipped = 0
+    released = skipped = in_use = 0
     # Other launchers and CLI installers also hold these leases. Do not race
     # package installation, generation or a resumed download from another UI.
     with runtime_lock(root / 'setup.lock', inherit=False), \
@@ -230,9 +231,13 @@ def clean(plan):
                     continue
                 path.unlink()
                 released += row['bytes']
-            except OSError:
+            except OSError as error:
                 skipped += 1
-    return dict(released_bytes=released, skipped=skipped)
+                # Windows answers 5 for a file that is mapped by a running program, 32 or 33 for one that is open.
+                in_use += (getattr(error, 'winerror', None) in (5, 32, 33)
+                           or error.errno in (errno.EBUSY, getattr(errno, 'ETXTBSY', errno.EBUSY)))
+    # `in_use` only when every file that stayed is one: a changed file is to be checked again.
+    return dict(released_bytes=released, skipped=skipped, **(dict(in_use=in_use) if in_use and in_use == skipped else {}))
 
 
 class Cleaner:

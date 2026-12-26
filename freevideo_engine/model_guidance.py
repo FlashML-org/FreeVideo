@@ -32,9 +32,13 @@ DOWNLOAD_COPY = {
     'check': ('Check again', '重新检查'),
     'unavailable': ('The download list is not ready yet. Choose "Check again".', '下载清单尚未生成，请点“重新检查”。'),
     'total': ('To download: {count} files ({size})', '需要下载：{count} 个文件（{size}）'),
+    'total_one': ('To download: 1 file ({size})', '需要下载：1 个文件（{size}）'),
     'total_remaining': ('Still to download: {count} files ({size})', '还需下载：{count} 个文件（{size}）'),
+    'total_remaining_one': ('Still to download: 1 file ({size})', '还需下载：1 个文件（{size}）'),
+    'group_one': ('1 file · {size}', '1 个文件 · {size}'),
     'group': ('{count} files · {size}', '{count} 个文件 · {size}'),
     'reused': ('Checked and ready to use: {count} files ({size})', '已校验、可直接使用：{count} 个文件（{size}）'),
+    'reused_one': ('Checked and ready to use: 1 file ({size})', '已校验、可直接使用：1 个文件（{size}）'),
     'exported': ('Download list exported to {folder}', '下载清单已导出到 {folder}'),
     'open_folder': ('Open folder', '打开文件夹'),
     'close': ('Close', '关闭'),
@@ -157,16 +161,17 @@ def download_view(plan, zh=False, *, decimal_sizes=False, families=LIST_FAMILIES
     copy.update({key: tr(en, cn, language) for key, (en, cn) in (extra_copy or {}).items()})
     rows = plan.get('download_files', [])
     groups = []
+    counted = lambda key, count: copy[key + '_one' if count == 1 else key]
     for group in families:
         files = [dict(row, name=row['file'], size=size(row['bytes'])) for row in rows if row['group'] == group]
         amount = sum(row['bytes'] for row in files)
         groups.append(dict(id=group, title=copy[group], files=files, count=len(files), bytes=amount,
-                           summary=copy['group'].format(count=len(files), size=size(amount))))
+                           summary=counted('group', len(files)).format(count=len(files), size=size(amount))))
     reused = (plan.get('local_models') or {}).get('matches', {})
     return dict(available='download_files' in plan, groups=groups, copy=copy,
                 total_bytes=sum(row['bytes'] for row in rows), count=len(rows),
-                total=copy['total_remaining' if reused else 'total'].format(size=size(sum(row['bytes'] for row in rows)), count=len(rows)),
-                reused=copy['reused'].format(count=len(reused), size=size(sum(r['bytes'] for r in reused.values()))) if reused else '')
+                total=counted('total_remaining' if reused else 'total', len(rows)).format(size=size(sum(row['bytes'] for row in rows)), count=len(rows)),
+                reused=counted('reused', len(reused)).format(count=len(reused), size=size(sum(r['bytes'] for r in reused.values()))) if reused else '')
 
 
 def export_download_list(plan, folder, source='auto'):

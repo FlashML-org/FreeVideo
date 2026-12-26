@@ -67,6 +67,11 @@ class UtilizationSample(ctypes.Structure):
                 ('memory', ctypes.c_uint), ('encoder', ctypes.c_uint), ('decoder', ctypes.c_uint)]
 
 
+class MemoryV2(ctypes.Structure):
+    _fields_ = [('version', ctypes.c_uint), ('total', ctypes.c_ulonglong), ('reserved', ctypes.c_ulonglong),
+                ('free', ctypes.c_ulonglong), ('used', ctypes.c_ulonglong)]
+
+
 class Gpu:
     """NVML readings of the whole device, including other programs."""
     def __init__(self, device):
@@ -84,6 +89,15 @@ class Gpu:
         if self.lib.nvmlDeviceGetMemoryInfo(self.handle, ctypes.byref(value)):
             return None
         return value.used, value.total
+
+    def reserved(self):
+        """Bytes the driver keeps for itself, which the total counts and programs cannot have; None when this driver
+        does not say."""
+        function = getattr(self.lib, 'nvmlDeviceGetMemoryInfo_v2', None)
+        if function is None:
+            return None
+        value = MemoryV2(version=ctypes.sizeof(MemoryV2) | 2 << 24)
+        return None if function(self.handle, ctypes.byref(value)) else value.reserved
 
     def processes(self):
         """{pid: bytes or None} of compute and graphics processes; None when NVML cannot list them."""

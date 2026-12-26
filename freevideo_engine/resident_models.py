@@ -29,7 +29,7 @@ ENGINE_CHUNK_SWITCHES = ('head_chunk', 'ff_chunk', 'projection_chunk')
 # Pass options that also change the arithmetic of the refined text a kept engine remembers.
 ENGINE_ARITHMETIC_OPTIONS = ('head_chunk', 'projection_chunk', 'attention')
 # Set anew on a kept engine for each request (Engine.set_sampling).
-ENGINE_SAMPLING_OPTIONS = ('steps', 'step_cache', 'shifts', 'task', 'adaln_task')
+ENGINE_SAMPLING_OPTIONS = ('steps', 'step_cache', 'shifts', 'task', 'adaln_task', 'renoise', 'step_points')
 # What a video's size, length and references say about it (geometry.geometry, and the rows its references take).
 CANVAS_NAMES = ('width', 'height', 'requested_frames', 'requested_seconds', 'frames', 'seconds', 'latent_frames',
                 'video_tokens', 'reference_video_tokens', 'reference_audio_tokens', 'reference_text_tokens')
@@ -430,14 +430,18 @@ class ModelBank:
         is judged by the live headroom alone: a plan that pinned its weights up
         to that estimate leaves no room under it for any stage, and releasing
         the whole pinned engine to make that room costs a full reload. An
-        explicit budget (a capacity test) stays strict.
+        explicit budget (a capacity test) stays strict. It gives its bytes back
+        before the next step pins or reads anything, so half a GiB beside them
+        is enough: a plan that reads blocks from the drive leaves about one.
         """
         from .ram import ProcessMemory
         from .system import inference_memory_sample, inference_headroom
         import os
         sample = ProcessMemory().sample(os.getpid())
         used = inference_memory_sample(sample)
-        return (used is not None and inference_headroom(sample) >= need + 2*GiB and
+        self.host_headroom = inference_headroom(sample)
+        beside = GiB // 2 if bounded and self.ram_budget_is_estimate else 2*GiB
+        return (used is not None and self.host_headroom >= need + beside and
                 (self.ram_budget is None or (bounded and self.ram_budget_is_estimate) or
                  used + need <= self.ram_budget))
 
@@ -660,7 +664,8 @@ class ModelBank:
         return key(dict(engine=self.engine_key(request), canvas={name: canvas.get(name) for name in CANVAS_NAMES},
                         task=options.get('task') or 't2va', cache=manifest_identity(Path(request['cache'])/'manifest.json'),
                         plan={name: options.get(name) for name in (*ENGINE_PASS_OPTIONS, 'attention', 'resident_blocks')},
-                        **({'sparse': options['sparse_attention']} if options.get('sparse_attention') else {})))
+                        **({'sparse': options['sparse_attention']} if options.get('sparse_attention') else {}),
+                        **({'weights': options['weight_delta']['sha256']} if options.get('weight_delta') else {})))
 
     def engine_key(self, request):
         """What a kept engine must share with a request to serve it (engine_parts), as opposed to engine_peak_key()."""
@@ -693,6 +698,8 @@ class ModelBank:
             options.pop('sparse_attention', None)
         if not options.get('sparse_attention'):
             options.pop('sparse_attention', None)
+        # What an acceleration LoRA adds to the weights is taken off and put on (Engine.set_weight_delta).
+        options.pop('weight_delta', None)
         options.pop('resident_blocks', None)
         geometry = request.get('geometry')
         if options.get('fast_tier') is None:
@@ -746,6 +753,22 @@ class ModelBank:
         self.decisions.append(dict(action='rebind', role='engine', seconds=time.perf_counter() - started, **done))
         return True
 
+    def set_weight_delta(self, engine, options):
+        """Give a kept engine this request's acceleration LoRA. False: it could not take it and is gone."""
+        held, wanted = getattr(engine, 'config', {}).get('weight_delta'), options.get('weight_delta')
+        from .weight_delta import same
+        if same(held, wanted):
+            return True
+        started = time.perf_counter()
+        try:
+            done = engine.set_weight_delta(wanted)
+        except Exception as error:
+            self.decisions.append(dict(action='set_weight_delta', role='engine', error=type(error).__name__))
+            self.drop('engine', 'The kept video model could not take the new acceleration LoRA')
+            return False
+        self.decisions.append(dict(action='set_weight_delta', role='engine', seconds=time.perf_counter() - started, **done))
+        return True
+
     def set_canvas(self, engine, canvas):
         """Give a kept engine this request's size, length and references. False: it could not take them and is gone."""
         held = getattr(engine, 'canvas', None)
@@ -766,20 +789,23 @@ class ModelBank:
         """Give a kept engine this request's step count, step cache, time shifts and task. False: it could not take them and is
         gone."""
         held, steps, cache = getattr(engine, 'config', {}), options.get('steps', 8), options.get('step_cache')
-        shifts = options.get('shifts')
+        shifts, renoise, levels = (options.get(name) for name in ('shifts', 'renoise', 'step_points'))
         task = options.get('task') or 't2va'  # What the engine takes when the request names none.
         tasks = (task, options.get('adaln_task') or task)
         had = (getattr(engine, 'task', task), getattr(engine, 'adaln_task', tasks[1]))
         if (held.get('steps', steps) == steps and held.get('step_cache') == cache and held.get('shifts') == shifts
-                and had == tasks):
+                and had == tasks and held.get('renoise') == renoise and held.get('step_points') == levels):
             return True
         row = dict(action='set_sampling', role='engine', steps=[held.get('steps'), steps],
                    step_cache=[held.get('step_cache'), cache],
                    **({} if held.get('shifts') == shifts else dict(shifts=[held.get('shifts'), shifts])),
-                   **({} if had == tasks else dict(task=[had[1], tasks[1]])))
+                   **({} if had == tasks else dict(task=[had[1], tasks[1]])),
+                   **({} if held.get('renoise') == renoise else dict(renoise=renoise)),
+                   **({} if held.get('step_points') == levels else dict(step_points=levels)))
         started = time.perf_counter()
         try:
-            engine.set_sampling(steps, cache, **({} if shifts is None else dict(shifts=shifts)),
+            engine.set_sampling(steps, cache, **({} if shifts is None else dict(shifts=shifts)), **(dict(renoise=renoise) if renoise else {}),
+                                **({} if levels is None else dict(step_points=levels)),
                                 **({} if had == tasks else dict(task=task, adaln_task=options.get('adaln_task'))))
         except Exception as error:
             # Short of memory, a damaged table, or a step count without a stored table: load as for a first video.
@@ -869,7 +895,8 @@ class ModelBank:
             moved = found.unpark(wanted) if fewer else found.unpark()
             self.decisions.append(dict(action='unpark', role='engine', moved_bytes=moved,
                                        seconds=time.perf_counter() - started))
-        if found is not None and not (self.rebind(found, request['cache'], options)
+        if found is not None and not (self.set_weight_delta(found, options)
+                                      and self.rebind(found, request['cache'], options)
                                       and self.set_sampling(found, options)):
             found, hit = None, False
         if preloaded is not None:

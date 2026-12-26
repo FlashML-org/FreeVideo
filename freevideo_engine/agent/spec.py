@@ -161,9 +161,9 @@ def audio_use(value, path):
             raise AudioUseError('audio_use_invalid')
         options = fields(dict(kind='audio', **{k: value[k] for k in ('use', 'range') if k in value}))
     except AudioUseError as error:
-        fail(path + ('/range' if error.code == 'audio_original_range' else '/use'), error.message_en)
+        fail(path + ('/range' if error.code == 'audio_original_range' else '/use'), error.message_en, error.code)
     except ValueError:
-        fail(path + '/use', 'use and range only go with an audio file')
+        fail(path + '/use', 'use and range only go with an audio file', 'audio_use_invalid')
     for key in ('use', 'range'):
         value.pop(key, None)
     value.update(options)
@@ -231,11 +231,25 @@ def sampling(value):
         # One pass always samples 20 steps unless the caller gives its own count.
         base = 20
     two, base, refine = custom.get('two_pass', two), custom.get('base_steps', base), custom.get('refine_steps', refine)
-    note = None
+    note = model_set = None
     if two:
         from ..two_pass import one_pass_note
         # Only the 8-step first pass goes two-pass; any other count is one pass, said once in the answer.
         note = one_pass_note(base)
+        if note:
+            # Unless the set in use has a LoRA made for that count (accel_use).
+            from .. import accel_use, comfy_bridge
+            try:
+                root = comfy_bridge.installation_root()
+                model_set = accel_use.model_in_use(root, dict(base_steps=base, refine_steps=refine))
+                left = model_set is None and accel_use.steps_of_a_set(root, base)
+            except (OSError, ValueError):
+                model_set, left = None, False
+            if model_set:
+                note = None
+            elif left:
+                # Left from a set that is not in use any more: made as recommended, as it is when it is queued.
+                note, base, refine = None, accel_use.RECOMMENDED['base_steps'], accel_use.RECOMMENDED['refine_steps']
         two = two and note is None
     # A level's step cache and upscale factor stay only with that level's own plan; custom sampling
     # runs every step and upscales 2x.
@@ -251,7 +265,7 @@ def sampling(value):
         quality = tiers.name_for(base, two, refine, cache, mac, factor) or 'custom'
     return dict(quality=quality, two_pass=two, base_steps=base, refine_steps=refine,
                 **({'step_cache': cache} if cache else {}), **({'upscale_factor': factor} if factor != 2 else {}),
-                **({'sampling_note': note} if note else {}))
+                **({'sampling_note': note} if note else {}), **({'model_set': model_set['at']} if model_set else {}))
 
 
 def generation_media(value):
@@ -297,6 +311,22 @@ def ignored_settings(spec):
         notes.append('first_frame_reference is ignored when an audio reference is used as it is: the first frame of '
                      'the video is not locked to a picture.')
     return notes
+
+
+def reference_videos(spec):
+    """The videos the request refers to for their picture (not for a frame, a voice or a soundtrack)."""
+    from ..comfy_assets import media_kind
+
+    def video(item):
+        if item.get('voice_only') or item.get('use') == 'original' or item.get('frame') is not None:
+            return False
+        if 'library' in item or 'from_job' in item:
+            return True
+        try:
+            return media_kind(item.get('file') or item.get('path') or '') == 'video'
+        except ValueError:
+            return False
+    return [item for item in (spec.get('media') or {}).get('references') or [] if video(item)]
 
 
 def plan_options(spec):
@@ -523,6 +553,9 @@ def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
         # A preview of a level whose factor is not 2 samples at 2x and so carries no factor: the graph names the level
         # it was asked at (generation.REQUESTED_LEVEL_KEY), so the work is recorded at that level. Only a name.
         inputs['freevideo_level'] = spec['quality']
+    if spec.get('model_set'):
+        # Steps for the model of that set: made as recommended if it is not the one in use when this is queued.
+        inputs.update(freevideo_level='acceleration', freevideo_set=spec['model_set'])
     if spec.get('fast_mode'):
         inputs['fast_mode'] = spec['fast_mode']
     if spec.get('allow_empty_prompt'):

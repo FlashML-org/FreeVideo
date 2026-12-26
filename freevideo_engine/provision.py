@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, CancelledError
 from .bootstrap import PACKAGE, model_target, installation_model_files
 from .locking import runtime_lock
 from . import kept_records
+from .long_paths import plain
 from .monitoring import save, load_ledger
 from .install_tuning import hf_receipt, unchanged_before
 from . import network
@@ -35,7 +36,8 @@ def verified(path, row, stamps, *, mode='auto', hf_directory=None, producer_rece
     if not path.is_file() or path.stat().st_size != row['bytes']:
         return False
     identity = file_identity(path, row)
-    prior = stamps.get(str(path), {})
+    key = plain(str(path))      # as it is saved
+    prior = stamps.get(key, {})
     reliable = 'change_time_ns' not in identity or identity['change_time_ns'] is not None
     if mode == 'auto' and reliable:
         # Recently closed Windows files can share a filesystem clock tick.
@@ -50,7 +52,7 @@ def verified(path, row, stamps, *, mode='auto', hf_directory=None, producer_rece
         if not prior and producer_receipt and unchanged_before(path, producer_receipt):
             method = 'local_conversion_hash_manifest_unchanged_file'
         if method:
-            stamps[str(path)] = dict(identity, method=method)
+            stamps[key] = dict(identity, method=method)
             return True
     kwargs = dict(discard_cache=True)
     if progress is not None:
@@ -58,7 +60,7 @@ def verified(path, row, stamps, *, mode='auto', hf_directory=None, producer_rece
     matches = (network.hash_file(path, **kwargs) == row['sha256'] if row.get('sha256') else
                network.hash_file(path, 'sha1', git_blob=True, **kwargs) == row['git_blob'])
     if matches:
-        stamps[str(path)] = dict(identity, method='full_content_hash')
+        stamps[key] = dict(identity, method='full_content_hash')
     return matches
 
 
@@ -136,10 +138,16 @@ def _models(plan, retained):
     files = installation_model_files(prepared, plan.get('reuse_cache'), plan.get('sampling_caches'), vae_files.ALL)
     # An installation that has the decoder's FP32 shards converts them here to FP16 instead of downloading (vae_files).
     all_files = list(files)
+    mode = plan.get('verification', 'auto')
+    from .model_folder import without_held
+    # One that is damaged is no reason to stop: the whole file comes instead, and is the one that is read.
+    files = without_held(files, prepared, lambda path, size, sha256: verified(
+        path, dict(bytes=size, sha256=sha256), stamps, mode=mode, progress=byte_progress('verify_progress', path)))
+    if len(files) != len(all_files):
+        save(ledger, stamps, durable=True)      # verify_cache does not read them again
     from .storage import release_owned
     release = lambda path: release_owned(root, model_dir, path)    # an FP32 shard goes only where this installation owns it
     files, _ = vae_files.upgrade_here(files, model_dir, lambda: disk_space.free_bytes(model_dir), remove=release)
-    mode = plan.get('verification', 'auto')
     from .local_models import key as local_key, import_file
     lock = threading.RLock()
 
@@ -597,13 +605,18 @@ def verify_cache(plan, cache):
     stamps = load_ledger(ledger)
     assets = list(validate_catalog(manifest, count))
     total = len(groups) + len(assets)
+    from .model_folder import held, shared
+    known = shared(cache)
+    read = load_ledger(Path(plan['root']) / 'verified-models.json') if known else {}
+    before = dict(read)
     step('Model files verifying', 0, total)
     for index, row in enumerate(groups, 1):
         if row['file'] != row['group'] + '.safetensors':
             raise ValueError('Unexpected FP8 group path; original files retained')
-        if not verified(cache / row['file'], row, stamps, mode=plan.get('verification', 'auto'),
-                        producer_receipt=cache / 'manifest.json',
-                        progress=byte_progress('verify_progress', cache / row['file'])):
+        two = held(cache, row['file'], known)       # read from two others, or this file
+        if not all(verified(path, dict(row, bytes=size, sha256=sha256), read if two else stamps, mode=plan.get('verification', 'auto'),
+                            producer_receipt=None if two else cache / 'manifest.json', progress=byte_progress('verify_progress', path))
+                   for path, size, sha256 in two or [(cache / row['file'], row['bytes'], row['sha256'])]):
             raise ValueError('Existing FP8 cache failed integrity check: ' + row['file'] + '. Rerun setup with --rebuild-cache; failed files are retained.')
         step('Model files verifying', index, total)
     for index, (row, identity) in enumerate(assets, len(groups) + 1):
@@ -614,6 +627,8 @@ def verify_cache(plan, cache):
         check_table(path, row, identity, verify_hash=False)
         step('Model files verifying', index, total)
     save(ledger, stamps, durable=True)
+    if read != before:
+        save(Path(plan['root']) / 'verified-models.json', read, durable=True)
     return manifest
 
 
@@ -638,6 +653,8 @@ def prepare(plan, out):
             raise ValueError('Reuse cache must contain FP8 or int8 storage.')
         if not cache_compatible(cache, **cache_format):
             raise ValueError('FP8 scale format differs from this GPU. Omit --cache to prepare the correct one.')
+        from .shared_weights import say_used
+        say_used(root, cache)
     else:
         if plan.get('device_backend') == 'mps':
             raise ValueError('Mac setup requires verified prepared weights; select the prepared model source')
@@ -699,7 +716,8 @@ def prefetch(plan, out):
         if encoder_repair:
             readiness(True)
     directory = Path(prepared['directory'])
-    rows = prepared_files(prepared)
+    from .model_folder import without_held
+    rows = without_held(prepared_files(prepared), prepared)
     present = [row for row in rows if (directory / row['file']).is_file()
                and (directory / row['file']).stat().st_size == row['bytes']]
     result = dict(schema_version=1, scale_granularity=prepared['scale_granularity'], revision=prepared['revision'],

@@ -145,7 +145,10 @@ export function createEditorState(record, {limit = 200} = {}) {
             if (typeof value?.zoom === 'number' && Number.isFinite(value.zoom) && value.zoom > 0) session.setZoom(value.zoom);
         },
         adopt({id, revision, nameSuffix}) {
-            const stamp = record => parse({...record, id, revision, ...(nameSuffix ? {name: copyName(record.name, nameSuffix)} : {})});
+            // Only the stamp changes: the clips stay the same objects. Reading 200 kept records of a film of 200 parts through
+            // again stopped the page for half a second after every save.
+            const stamp = record => Object.freeze({...record, id, revision, ...(nameSuffix ? {name: copyName(record.name, nameSuffix)} : {})});
+            parse(stamp(current)); // Refuse a stamp no edit can have.
             const update = entry => entry.record ? {...entry, record: stamp(entry.record)} : entry;
             const next = stamp(current), nextUndo = undo.map(update), nextRedo = redo.map(update);
             current = next; undo = nextUndo; redo = nextRedo; emit('record'); return current;

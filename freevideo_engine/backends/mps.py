@@ -202,7 +202,8 @@ class MPSBackend(DeviceBackend):
         module.forward = types.MethodType(forward, module)
         module._freevideo_mps_ff_chunk = chunk
 
-    def make_offloader(self, layers, **options):
+    def make_offloader(self, layers, split=False, **options):
+        # Unified memory has no slot that weights are copied into, so there is nothing to split.
         from .mps_weights import LayerResidency
         return LayerResidency(layers, backend=self, **options)
 

@@ -187,6 +187,8 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 4070&nbsp;Ti&nbsp;SUPER | 16&nbsp;GB | 64&nbsp;GB | 1344×768 | 16.5&nbsp;s | Light | 0.4.36 | 366&nbsp;s¹²,¹³ | 0.5.4 | 320–345&nbsp;s |
 | 4060&nbsp;Laptop | 8&nbsp;GB | 64&nbsp;GB | 768×1344 | 10.1&nbsp;s | Medium | 0.7.6 | 1038&nbsp;s | 0.7.6 | Already&nbsp;optimal |
 | 3060&nbsp;Ti | 8&nbsp;GB | 32&nbsp;GB | 800×864 | 9.4&nbsp;s | Fast | 0.7.7 | 534&nbsp;s²³ | 0.7.8 | 470&nbsp;s&nbsp;(−64&nbsp;s) |
+| 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light⁵ | 0.7.1 | 607&nbsp;s²⁴ | 0.7.1 | Already&nbsp;optimal |
+| 5060&nbsp;Ti | 16&nbsp;GB | 64&nbsp;GB | 1344×768 | 7.3&nbsp;s | Light | 0.7.9 | 405&nbsp;s | 0.7.9 | Already&nbsp;optimal |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
@@ -214,3 +216,4 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 - ²¹ Virtual memory-limited: in the second pass about 40 s of each 124 s step was spent waiting for model weights to be read from the drive, as Windows was low on memory and FreeVideo read fewer weights in advance. When the model was loaded, Windows had about 11.3 GB of commit memory available against 17.9 GB of free RAM, not enough to lock the planned 4.4 GB of weights in memory. FreeVideo 0.6.19 still plans this request the same way; more Windows virtual memory lets FreeVideo lock those weights.
 - ²² An interrupted second pass: the run was interrupted during the second pass and ran again steps it had already completed. The figure shown assumes the same interruption occurs again and the second pass still waits for model reads as it did in this run; from 0.5.4 the second pass resumes after its last completed step and reads the model ahead while it computes, so without those waits the actual time is shorter than the estimate.
 - ²³ GPU shared: other programs were using about 26% of the graphics card on average during the two steps. The estimate assumes the same load, and that the LoRA files have already been prepared once by 0.7.8.
+- ²⁴ GPU shared: other programs were using about 15% of the graphics card while the video was being computed, so the run took somewhat longer than it does with the card free.

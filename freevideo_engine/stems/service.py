@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 
+from .. import known_reasons
 from ..music.service import Preempted, _Active, _result, _yield_gpu, environment
 
 # An 8 GB card reports about 7.996 GiB, so the bar sits just under 8.
@@ -21,9 +22,9 @@ WEIGHTS = 'stems/bandit_plus_cocktail.pt'
 
 
 class StemsError(Exception):
-    def __init__(self, code, reason=None):
+    def __init__(self, code, reason=None, exception=None):
         super().__init__(code)
-        self.code, self.reason = code, reason
+        self.code, self.reason, self.exception = code, reason, exception     # exception: the worker's own error, by name
 
 
 ACTIVE = _Active()
@@ -90,7 +91,7 @@ def install(model_root, engine_root, progress, cancelled):
     try:
         image_pack.install(model_root, moved, check, engine_root=engine_root, group='stems')
     except image_pack.PackError as error:
-        raise StemsError('stems_download_failed', error.reason) from None
+        raise StemsError('stems_download_failed', error.reason, known_reasons.exception_name(error)) from error
 
 
 def separate(source, out_dir, *, server=None, cancelled=lambda: False, phase=lambda name, fraction=None: None):
@@ -177,5 +178,6 @@ def _run(source, out_dir, server, cancelled, root, machine):
                                 value.get('error') or 'no result', errors.read().decode('utf-8', 'replace'))
                 code = value.get('error')
                 raise StemsError('out_of_memory' if code == 'out_of_memory' else code if code == 'no_audio'
-                                 else 'stems_failed', code if isinstance(code, str) else 'timeout' if timed_out else 'worker_exit')
+                                 else 'stems_failed', code if isinstance(code, str) else 'timeout' if timed_out else 'worker_exit',
+                                 value.get('exception') or (None if timed_out or not process.returncode or code else 'exit code %d' % process.returncode))
             return value

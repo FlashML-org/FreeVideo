@@ -47,7 +47,7 @@ fv_slow_download_failure() {
 }
 
 # freevideo-python-probe: begin
-# fv_select_python PROBE NAMED CANDIDATE...: sets fv_selected_python to the first candidate that is a Python 3.9 or later
+# fv_select_python PROBE NAMED CANDIDATE...: sets fv_selected_python to the first candidate that is a 64-bit Python 3.9 or later
 # loading every module the setup program imports at start (PROBE is python_probe.py, which names the one that fails).
 # NAMED is a Python the user chose, or empty: it is the only candidate then, and is never passed over. Returns 0 when one
 # was chosen, 1 when none was, 2 when the named one cannot be used; fv_python_problem then holds the reason. Needs nothing else.
@@ -88,7 +88,7 @@ fv_find_python() {
         "$FREEVIDEO_BOOTSTRAP_ROOT/python/cpython-$FV_PYTHON_VERSION-linux-$FV_ARCH-gnu/bin/python3.12" \
         python3 python3.12 python || rc=$?
     if (( rc == 2 )); then
-        fv_fail "FREEVIDEO_PYTHON must point to a working Python 3.9+ executable. $fv_python_problem"
+        fv_fail "FREEVIDEO_PYTHON must point to a working 64-bit Python 3.9+ executable. $fv_python_problem"
         return 2
     fi
     (( rc == 0 )) || return 1

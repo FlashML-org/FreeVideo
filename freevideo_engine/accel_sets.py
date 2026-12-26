@@ -134,6 +134,16 @@ class Sets:
             value.pop('wanted', None)
         self.change(change)
 
+    def arrived(self, wanted):
+        """Everything the `wanted` that was read needs is here: it is used from now on, unless something else was chosen since."""
+        def change(value):
+            if value.get('wanted') != wanted:
+                return False
+            value['using'] = dict(stack=_stack(wanted['stack']), at=secrets.token_hex(4))
+            del value['wanted']
+            return True
+        return self.change(change)
+
     def hinted(self):
         """The one hint of the page was read, and does not come again."""
         self.change(lambda value: value.update(hinted=True))

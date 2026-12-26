@@ -585,7 +585,7 @@ export function installTaskFloat() {
         more.setAttribute('aria-label', t('{count} jobs', '{count} 项任务', { count: list.length }));
         // While the list is open it speaks for itself (names and states): the count button gives no tip over it.
         if (open) for (const key of ['fvTipName', 'fvTipUse', 'fvTipKey']) delete more.dataset[key];
-        else tip(more, t('Jobs', '任务列表'), t('Show every job in progress', '展开全部进行中的任务'));
+        else tip(more, t('Run status', '运行状态'), t('Show every job in progress', '展开全部进行中的任务'));
         const stoppable = ACTIVE.has(row.status) && row.cancellable !== false && row.status !== 'cancelling';
         close.hidden = ACTIVE.has(row.status) && !stoppable;
         close.innerHTML = stoppable ? ICON.stop : ICON.x;

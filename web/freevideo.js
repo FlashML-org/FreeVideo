@@ -567,7 +567,7 @@ function mediaPanel(node, mount = null) {
                     label.append(box, el("span", words)); setTip(label, {name: words, use: title});
                     return label;
                 };
-                card.append(only("depth", "lines", text("Depth only", "仅参考深度"), text("Uses a depth version of this video as the reference.", "转成深度视频后再作参考。")),
+                card.append(only("depth", "lines", text("Depth only (white model)", "仅参考深度（白模）"), text("Uses a colorless white model of this video to guide the new video's camera and positions. Describe the motion in the prompt.", "转成没有颜色的白模后作参考，用来引导新视频的镜头和位置。动作请写进提示词。")),
                     only("lines", "depth", text("Composition only", "仅参考构图"), text("Uses a line drawing of this video, so the new video follows its layout, not its motion or colors.", "转成线稿后作参考：新视频沿用它的构图，不沿用动作和颜色。")));
             }
             if (kind === "video") {

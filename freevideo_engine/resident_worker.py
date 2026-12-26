@@ -166,6 +166,10 @@ def main():
                 import torch
                 torch.set_grad_enabled(False)
                 stage('torch_import')
+                # Here and not only in generate(): with the model already placed a video samples a second after
+                # it starts, and its first step then waited for most of this.
+                from .compiler_keys import prefetch_compiler_keys
+                prefetch_compiler_keys()
                 if diagnostics is not None:
                     diagnostics.stage('worker_cuda_setup')
                 # An explicit benchmark cap belongs to its request. A cached

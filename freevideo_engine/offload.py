@@ -10,6 +10,7 @@ import time
 import weakref
 
 import torch
+from .residual import _locked_block_may_be_small, locked_plane
 
 
 def cpu_weights(layer):
@@ -131,13 +132,14 @@ def pin_limit(needed=None, **pin_options):
 
 @torch.no_grad()
 def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_reserve_bytes=None,
-                      commit_reserve_bytes=0, progress=None, limits=None):
+                      commit_reserve_bytes=0, progress=None, limits=None, source=None):
     """Pack immutable CPU parameters into persistent pinned planes, one per dtype.
 
     This optional mode trades pageable/mapped storage for locked host residency.
     Rebinding preserves parameter values and permits direct asynchronous H2D.
     The first group the live capacity leaves out, but the budget would take,
     puts the name of the limit into an empty `limits` list (see live_pin_limits).
+    `source`, with the index of each layer in it, reads the files straight into the planes: (weights, {id(layer): index}).
     """
     if type(commit_reserve_bytes) is not int or commit_reserve_bytes < 0:
         raise ValueError('Commit reserve must be a nonnegative byte count')
@@ -155,8 +157,9 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
                 owner = layer.get_submodule(parent) if parent else layer
                 parameter = parameter.detach()
                 setattr(owner, leaf, parameter)
-            by_dtype.setdefault(parameter.dtype, []).append(parameter)
-        layer_groups.append(list(by_dtype.items()))
+            by_dtype.setdefault(parameter.dtype, []).append((name, parameter))
+        index = source[1].get(id(layer)) if source is not None else None
+        layer_groups.append([(dtype, [p for _, p in named], (index, [n for n, _ in named])) for dtype, named in by_dtype.items()])
 
     cap = live_pin_capacity(headroom_bytes=headroom_bytes, nonlocal_reserve_bytes=nonlocal_reserve_bytes,
                             commit_reserve_bytes=commit_reserve_bytes)
@@ -165,7 +168,7 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
 
     groups, sizes, reserved = [], [], 0
     for entries in layer_groups:
-        current_sizes = [sum(p.numel() * p.element_size() for p in parameters) for _, parameters in entries]
+        current_sizes = [sum(p.numel() * p.element_size() for p in parameters) for _, parameters, _ in entries]
         current_reserve = _pin_reservation(current_sizes)
         if reserved + current_reserve > max_bytes:
             if limits == [] and (budget is None or reserved + current_reserve <= budget):
@@ -190,10 +193,13 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
             available_cgroup = int(limit) - int((cgroup / 'memory.current').read_text(encoding='utf-8')) + clean_file
             if available_cgroup < reserved + 2 * 2**30:
                 raise MemoryError('Pinned weights exceed cgroup working-set allowance; select a smaller pinned budget')
-    pinned = 0
-    for index, (dtype, parameters) in enumerate(groups):
+    pinned, stays = 0, None
+    if any(streamed is not None for _, _, (streamed, _) in groups):
+        from .streamed_weights import NextLoad
+        stays = NextLoad(required, beside=required)         # the locked copy, and the files it is read from
+    for index, (dtype, parameters, (streamed, names)) in enumerate(groups):
         try:
-            plane = torch.empty(sum(p.numel() for p in parameters), dtype=dtype, pin_memory=True)
+            plane = locked_plane(sum(p.numel() for p in parameters), dtype, 'cuda' if torch.cuda.is_initialized() else 'cpu')
         except (RuntimeError, MemoryError) as error:
             # Pinning is an optimization, so a host allocator that stops short
             # must cost transfers, not the request. Locked host memory has a
@@ -206,16 +212,31 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
                               'groups_planned': len(groups),
                               'reason': str(error).splitlines()[0][:200]}), flush=True)
             return pinned
+        offset, rows = 0, []
+        for name, parameter in zip(names, parameters):
+            rows.append((None, name, dtype, offset, parameter.numel(), tuple(parameter.shape)))
+            offset += parameter.numel()
+        began = time.monotonic()
+        read = streamed is not None and source[0].stage_into(streamed, rows, {dtype: plane}, keep=stays.keep)
+        if read:
+            stays.read(plane.numel() * plane.element_size(), time.monotonic() - began)
         offset = 0
         for parameter in parameters:
             view = plane[offset:offset + parameter.numel()].view(parameter.shape)
-            view.copy_(parameter)
+            if not read:
+                view.copy_(parameter)
             offset += parameter.numel()
             parameter.data = view
         pinned += sum(p.numel() * p.element_size() for p in parameters)
         if progress is not None:
             progress(pinned, required)
     return pinned
+
+
+# What a transformer block reads only after its attention: with one slot, the next block's attention weights take the
+# place of this block's while its feed-forward runs, and its feed-forward weights arrive while its attention does.
+SECOND_HALF = ('norm2.', 'ff.')
+CHANGE_ROOM = 4 << 20       # the locked memory a half's changes pass through grows by this
 
 
 @dataclass
@@ -294,6 +315,10 @@ def _host_prefetch_fits(extra_bytes):
         commit = memory.get('commit_available_bytes')
         if commit is not None:
             available = min(available, commit)
+        from .hardware import cgroup_memory
+        limited = cgroup_memory().get('reclaimable_available_bytes')      # a container's own limit
+        if limited is not None:
+            available = min(available, limited)
         return available >= HOST_PREFETCH_HEADROOM + extra_bytes
     except (OSError, ValueError, TypeError, KeyError):
         return False
@@ -437,7 +462,7 @@ class LayerOffloader:
     """
 
     def __init__(self, layers, device='cuda', prefetch=True, manage_hooks=True, weight_source=None,
-                 host_prefetch=None):
+                 host_prefetch=None, split=False):
         if torch.is_grad_enabled():
             raise RuntimeError('LayerOffloader requires gradients disabled')
         self.layers = list(layers)
@@ -469,6 +494,17 @@ class LayerOffloader:
             self.cpu.append(weights)
             self.layout.append(layout)
             del parameters
+        # `split`: these are transformer blocks that read nothing of SECOND_HALF until their attention has returned.
+        # FREEVIDEO_SPLIT_SLOT=off copies each of them whole, once the one before it has finished.
+        self.split = bool(split and os.environ.get('FREEVIDEO_SPLIT_SLOT', '').strip().lower() not in ('off', '0', 'false')
+                          and manage_hooks and not prefetch and len(self.layers) > 1
+                          and all(hasattr(layer, name) for layer in self.layers for name in ('attn', 'ff')))
+        self.ahead = {}
+        self.second_half = None
+        self.split_layers = 0
+        self.change_staging, self.change_done, self.change_staging_refused = [None, None], [None, None], False
+        if self.split:
+            sizes = self._split_layout()
         self.pinned_layers = [all(value.is_pinned() for value in weights.values()) for weights in self.cpu]
         if weight_source is not None:
             # Keep module objects and their metadata, but no full-checkpoint
@@ -496,7 +532,7 @@ class LayerOffloader:
             if self.pinned_sources:
                 return None
             try:
-                return torch.empty(count, dtype=dtype, pin_memory=True)
+                return locked_plane(count, dtype, self.device)
             except (RuntimeError, MemoryError):
                 self.pinned_staging = False
                 return torch.empty(count, dtype=dtype)
@@ -540,7 +576,12 @@ class LayerOffloader:
         # upload it only at the next normal boundary through the SAME GPU slot.
         # Keep the existing full prefetch path when two device slots are funded.
         from .system import windows
-        requested = windows() if host_prefetch is None else host_prefetch
+        # Blocks that lie in host memory without locked pages take the same way: copied by the inference thread they held the
+        # card up for 0.1 s each, 12 to 18 s of a first pass with 14 of them. Not on Windows, which has no such plan.
+        from .streamed_weights import _reads_beside_compute
+        mapped = weight_source is None and not windows() and host_prefetch is None and _reads_beside_compute()
+        requested = (windows() or mapped or getattr(weight_source, 'beside_compute', False) is True if host_prefetch is None
+                     else host_prefetch)
         self.host_prefetch = False
         # Memory pressure no longer switches read-ahead off (see the shared
         # reason below); reports keep this field for earlier versions.
@@ -562,7 +603,7 @@ class LayerOffloader:
         self.host_extra_returning = False
         self.host_counters = threading.Lock()
         if (requested and not prefetch and sum(not p for p in self.pinned_layers) > 1
-                and getattr(weight_source, 'direct_read', False)
+                and (mapped or getattr(weight_source, 'direct_read', False))
                 and getattr(weight_source, 'intermediate_dtype', None) is None
                 and self.pinned_staging):
             # Without room for a second block of locked pages, read ahead into
@@ -582,7 +623,7 @@ class LayerOffloader:
                 host = {}
                 try:
                     for dtype, count in sizes.items():
-                        host[dtype] = torch.empty(count, dtype=dtype, pin_memory=True)
+                        host[dtype] = locked_plane(count, dtype, self.device)
                 except (RuntimeError, MemoryError):
                     host.clear()
                     self.host_prefetch_shared_reason = 'host_allocation_refused'
@@ -604,15 +645,151 @@ class LayerOffloader:
                 else 'converted_weights' if getattr(weight_source, 'intermediate_dtype', None) is not None
                 else 'staging_refused')
         for index, layer in enumerate(self.layers if manage_hooks else []):
+            if self.split:
+                self.hooks.append(layer.attn.register_forward_hook(
+                    lambda module, args, result, index=index: self._between_halves(index)))
             self.hooks.append(layer.register_forward_pre_hook(
                 lambda module, args, index=index: self._before(index)))
             self.hooks.append(layer.register_forward_hook(
-                lambda module, args, result, index=index: self._after(index), always_call=True))
+                lambda module, args, result, index=index: self._after(index, result), always_call=True))
 
     @property
     def at_boundary(self):
         """No layer pass is open, so the next pass can start; False after a failure inside one."""
-        return not (self.expected or self.pending or self.host_pending)
+        return not (self.expected or self.pending or self.host_pending or self.ahead)
+
+    def _split_layout(self):
+        """Give each half of a block its own range of the slot, the same one in every layer; the planes' sizes."""
+        halves = ({}, {})
+        for layout in self.layout:
+            counts = ({}, {})
+            for _, name, dtype, _, count, _ in layout:
+                half = counts[name.startswith(SECOND_HALF)]
+                half[dtype] = half.get(dtype, 0) + count
+            for most, half in zip(halves, counts):
+                for dtype, count in half.items():
+                    most[dtype] = max(most.get(dtype, 0), count)
+        first, second = halves
+        for index, layout in enumerate(self.layout):
+            offsets = ({}, dict(first))
+            placed = []
+            for parameter, name, dtype, _, count, shape in layout:
+                half = offsets[name.startswith(SECOND_HALF)]
+                offset = half.get(dtype, 0)
+                placed.append((parameter, name, dtype, offset, count, shape))
+                half[dtype] = offset + count
+            self.layout[index] = placed
+        return {dtype: first.get(dtype, 0) + second.get(dtype, 0) for dtype in {**first, **second}}
+
+    def _next_in_slot(self, start):
+        """The next layer that goes through the slot, if its halves can be sent there one by one; None otherwise.
+
+        Only locked host memory: any other layer needs this thread, or another, to fill a staging block first.
+        """
+        index = next((i for i in range(start, len(self.layers)) if i not in self.cached), None)
+        if index is None or not self.pinned_layers[index] or index in self.cache_candidates:
+            return None
+        changes = self._held_changes(index)
+        return index if changes is not None and self._stage_changes(changes) else None
+
+    def _held_changes(self, index):
+        """What is added to this layer on the card, in its order; None while a part of it still has to be read from a file."""
+        layer = self.layers[index]
+        own, change = getattr(layer, '_freevideo_own', None), getattr(layer, '_freevideo_change', None)
+        if own is not None and not (own.kept and own.ready is not None):
+            return None         # _stage reads it, and keeps it where host memory has room
+        return [found for found in (own and own.ready, change) if found is not None]
+
+    def _stage_changes(self, changes):
+        """Room in locked memory for both halves of these changes; False where the system refuses it.
+
+        They lie in ordinary memory, and the driver copies from there only while the calling thread waits for the copies
+        queued before: it would stand still until the block has been computed, and no other block would be queued.
+        """
+        wanted = {}
+        for second in (False, True):
+            room = sum(change.half(SECOND_HALF, second).room() for change in changes)
+            if room > (0 if self.change_staging[second] is None else self.change_staging[second].numel()):
+                wanted[second] = -(-room // CHANGE_ROOM) * CHANGE_ROOM
+        if wanted and self.change_staging_refused:
+            return False
+        # Every block that is too small goes first: the allocator would hand it out again for the larger one (residual.py).
+        let_go = False
+        for second in wanted:
+            self._change_copied(second)
+            let_go = let_go or self.change_staging[second] is not None
+            self.change_staging[second] = None
+        try:
+            for second, size in wanted.items():
+                if _locked_block_may_be_small(size, torch.device(self.device), let_go=let_go):
+                    raise RuntimeError('The allocator kept a smaller block')
+                let_go = False
+                self.change_staging[second] = torch.empty(size, dtype=torch.uint8, pin_memory=True)
+        except (RuntimeError, MemoryError):
+            self.change_staging_refused = True
+            return False
+        return True
+
+    def _change_copied(self, second):
+        """Wait until the card has read what this half's staging block holds."""
+        if self.change_done[second] is not None:
+            self.change_done[second].synchronize()
+            self.change_done[second] = None
+
+    def _send_half(self, index, second, free):
+        """Queue one half of a layer behind `free`, the last read of that range; its copy's event."""
+        slot, size, started, staged = self.slots[0], 0, time.monotonic(), []
+        flat = {name: slot.device[dtype][offset:offset + count] for _, name, dtype, offset, count, _ in self.layout[index]
+                if name.startswith(SECOND_HALF) == second}
+        changes = [change.half(SECOND_HALF, second) for change in self._held_changes(index)]
+        if any(change.room() for change in changes):
+            self._change_copied(second)
+            at = 0
+            for change in changes:
+                change.check(flat)
+                staged.append(change.staged(self.change_staging[second][at:]))
+                at += change.room()
+        host_seconds = time.monotonic() - started
+        with torch.cuda.device(self.device):
+            begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            with torch.cuda.stream(self.copy_stream):
+                if free is not None:
+                    self.copy_stream.wait_event(free)
+                begin.record()
+                for name, target in flat.items():
+                    target.copy_(self.cpu[index][name].reshape(-1), non_blocking=True)
+                    size += target.nbytes
+                for change in staged:
+                    change.put(flat)
+                end.record()
+        slot.copy_done = end
+        if staged:
+            self.change_done[second] = end
+        self.transfers.append((index, host_seconds, begin, end, size))
+        return end
+
+    def _between_halves(self, index):
+        """A layer's attention is queued: its second half must have arrived, and the first half's range is free."""
+        stream = torch.cuda.current_stream(self.device)
+        if self.second_half is not None:
+            stream.wait_event(self.second_half)
+            self.second_half = None
+        if index in self.cached:
+            return
+        following = self._next_in_slot(index + 1)
+        if following is not None:
+            self.ahead[following] = [self._send_half(following, False, stream.record_event()), None]
+
+    def _send_rest(self, index):
+        """The slot's last reader is queued: send what the next layer in the slot still lacks."""
+        following = self._next_in_slot(index + 1)
+        if following is None:
+            return
+        free = self.slots[0].compute_done
+        halves = self.ahead.setdefault(following, [None, None])
+        for second in (False, True):
+            if halves[second] is None:
+                halves[second] = self._send_half(following, second, free)
 
     def end_pass_early(self):
         """Finish a successful partial traversal after its last forward hook.
@@ -641,6 +818,8 @@ class LayerOffloader:
             self.read_ahead.end_pass_early()
         self.pending.clear()
         self.host_pending.clear()
+        self.ahead.clear()
+        self.second_half = None
         self.host_cursor = 0
         self.expected = 0
 
@@ -653,7 +832,7 @@ class LayerOffloader:
         With no later reuse, retain only already-filled caches: filling a new
         plane on the final forward just spends memory before discarding it.
         """
-        if self.expected or self.pending or self.host_pending or self.closed:
+        if self.expected or self.pending or self.host_pending or self.ahead or self.closed:
             raise RuntimeError('Pass cache admission requires an idle step boundary')
         remaining = self.cache_budget_bytes = max(0, int(max_bytes))
         candidates = set()
@@ -698,7 +877,7 @@ class LayerOffloader:
         parameters keep the planes after close, as pinned layers do, so the next pass and the next request start
         with the layer pinned. A layer already pinned, held as a RAM view or without a file source is left as it is.
         """
-        if self.expected or self.pending or self.host_pending or self.closed:
+        if self.expected or self.pending or self.host_pending or self.ahead or self.closed:
             raise RuntimeError('Adopting a layer requires an idle step boundary')
         if (self.pinned_layers[index] or self.weight_source is None
                 or index in (getattr(self.weight_source, 'host_views', None) or {})):
@@ -750,6 +929,9 @@ class LayerOffloader:
             self._after(index)
 
     def _fill_host(self, index, slot):
+        own = getattr(self.layers[index], '_freevideo_own', None)
+        if own is not None:
+            own.prepare()       # what a shared base lacks: read here, beside the compute
         # CPU writes must wait for the previous H2D read of this host plane.
         # They need not wait for GPU computation using the separate device plane.
         with torch.cuda.device(self.device):
@@ -761,16 +943,17 @@ class LayerOffloader:
             started = time.monotonic()
             if self.read_ahead is not None:
                 self.read_ahead.before(index)
-            direct = self.weight_source.stage_into(index, self.layout[index], slot.host)
+            source = self.weight_source
+            direct = source is not None and source.stage_into(index, self.layout[index], slot.host)
             counts = {}
             if not direct:
-                self.reader_layers += 1
-                with self.weight_source.layer(index, self.layout[index]) as weights:
+                self.reader_layers += int(source is not None)
+                with source.layer(index, self.layout[index]) if source is not None else nullcontext(self.cpu[index]) as weights:
                     for _, name, dtype, offset, count, _ in self.layout[index]:
                         slot.host[dtype][offset:offset + count].copy_(weights[name].reshape(-1))
             read = 0
             for _, _, dtype, offset, count, _ in self.layout[index]:
-                counts[dtype] = offset + count
+                counts[dtype] = max(counts.get(dtype, 0), offset + count)
                 if direct:
                     read += count * slot.host[dtype].element_size()
             # The two read-ahead threads and the inference thread all fill.
@@ -815,7 +998,7 @@ class LayerOffloader:
                 self.host_file_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='freevideo-host-read')
             executor = self.host_file_executor
         self.host_pending[index] = _HostRead(slot, executor.submit(self._fill_host, index, slot),
-                                             index not in self._host_views(), lane)
+                                             self.weight_source is not None and index not in self._host_views(), lane)
         self.host_prefetch_reads += 1
 
     def _queue_host(self, start):
@@ -920,7 +1103,7 @@ class LayerOffloader:
             elif direct:
                 self.direct_read_layers += 1
                 for _, _, dtype, offset, count, _ in self.layout[index]:
-                    counts[dtype] = offset + count
+                    counts[dtype] = max(counts.get(dtype, 0), offset + count)
                     self.direct_read_bytes += count * slot.host[dtype].element_size()
             else:
                 if self.weight_source is not None and not pinned:
@@ -931,7 +1114,7 @@ class LayerOffloader:
                     for _, name, dtype, offset, count, _ in self.layout[index]:
                         if not pinned:
                             slot.host[dtype][offset:offset + count].copy_(weights[name].reshape(-1))
-                        counts[dtype] = offset + count
+                        counts[dtype] = max(counts.get(dtype, 0), offset + count)
             if self.read_ahead is not None and not staged:
                 self.read_ahead.consumed(index)
             if not staged:
@@ -963,6 +1146,12 @@ class LayerOffloader:
                 else:
                     for dtype, count in counts.items():
                         destination.device[dtype][:count].copy_(host_slot.host[dtype][:count], non_blocking=True)
+                # What only this model has beside a base (shared_reading), then an acceleration LoRA (weight_delta): host
+                # memory and files keep the bytes without either.
+                own = getattr(self.layers[index], '_freevideo_own', None)
+                for change in filter(None, (own and own.change(keep=True), getattr(self.layers[index], '_freevideo_change', None))):
+                    change.put({name: destination.device[dtype][offset:offset + count]
+                                for _, name, dtype, offset, count, _ in self.layout[index]})
                 end.record()
             slot.copy_done = end
             host_slot.copy_done = end
@@ -974,7 +1163,15 @@ class LayerOffloader:
     def _before(self, index):
         if index != self.expected:
             raise RuntimeError(f'Expected layer {self.expected}, got {index}; concurrent/reordered execution is unsupported')
-        if index in self.pending:
+        if index in self.ahead:
+            done, self.second_half = self.ahead.pop(index)
+            if self.second_half is None:
+                raise RuntimeError(f'Only the first half of layer {index} was sent')
+            slot = self.slots[0]
+            self.split_layers += 1
+            if self.read_ahead is not None:
+                self.read_ahead.consumed(index)     # the last layer's turn is what starts the reads of the next step
+        elif index in self.pending:
             wait_started = time.monotonic()
             slot, done = self.pending.pop(index).result()
             self.prefetch_wait_seconds += time.monotonic() - wait_started
@@ -987,7 +1184,7 @@ class LayerOffloader:
             self.pending[index + 1] = self.executor.submit(self._stage, index + 1)
         self._queue_host(index + 1)
 
-    def _after(self, index):
+    def _after(self, index, result=True):
         slot = self.cached.get(index, self.slots[index % len(self.slots)])
         done = torch.cuda.Event()
         done.record(torch.cuda.current_stream(self.device))
@@ -995,6 +1192,11 @@ class LayerOffloader:
         for parameter, name, *_ in self.layout[index]:
             parameter.data = self.cpu[index][name]
         self.expected = (index + 1) % len(self.layers)
+        if self.split:
+            waiting, self.second_half = self.second_half, None
+            if waiting is not None and result is not None:   # None: the block itself failed, which is the error to report
+                raise RuntimeError(f'Layer {index} ran without its attention; its second half was never waited for')
+            self._send_rest(index)
 
     def drive_reads(self):
         """Layers this pass has read from the weight files so far; None if unknown.
@@ -1027,7 +1229,9 @@ class LayerOffloader:
 
     def stats(self):
         self.copy_stream.synchronize()
-        return {'prefetch': self.prefetch, 'slots': len(self.slots),
+        owned = [layer._freevideo_own for layer in self.layers if getattr(layer, '_freevideo_own', None) is not None]
+        return {'prefetch': self.prefetch, 'slots': len(self.slots), 'split_slot_layers': self.split_layers,
+                'change_staging_bytes': sum(block.numel() for block in self.change_staging if block is not None),
                 'streamed_checkpoint_layers': self.weight_source is not None,
                 'streamed_layer_count': sum(not pinned for pinned in self.pinned_layers) if self.weight_source is not None else 0,
                 'pinned_model_sources': self.pinned_sources,
@@ -1064,8 +1268,11 @@ class LayerOffloader:
                 # Direct reads kept in the file cache between steps and those passing through.
                 'cache_kept_layer_count': len(getattr(self.weight_source, 'cache_kept', None) or {}),
                 'cache_kept_bytes': getattr(self.weight_source, 'cache_kept_bytes', 0),
+                **({'read_choice': choice.report()} if (choice := getattr(self.weight_source, 'read_choice', None)) is not None else {}),
                 **{'direct_' + name: value - self.direct_reads_start.get(name, 0)
                    for name, value in (getattr(self.weight_source, 'read_stats', None) or {}).items()},
+                # What a shared base lacks: layers that hold it in host memory between steps, and layers that need it.
+                **({'shared_base_kept_layers': sum(own.kept for own in owned), 'shared_base_layers': len(owned)} if owned else {}),
                 'host_prefetch': self.host_prefetch,
                 'host_prefetch_reads': self.host_prefetch_reads,
                 'host_prefetch_wait_seconds': self.host_prefetch_wait_seconds,
@@ -1104,9 +1311,11 @@ class LayerOffloader:
             for parameter, name, *_ in entries:
                 parameter.data = self.cpu[index][name]
         self.pending.clear()
+        self.ahead.clear()
         self.cached.clear()
         self.cache_candidates.clear()
         self.slots.clear()
+        self.change_staging = [None, None]
         release = getattr(self.weight_source, 'release_converted', None)
         if release is not None:
             release()

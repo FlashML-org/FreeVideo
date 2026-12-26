@@ -766,6 +766,8 @@ def next_placement(profile, failure, phase, canvas=None, *, previous_ram_retries
                     if resident == 50:
                         blocks += 2
                     change('engine', 'resident_blocks', max(0, resident - blocks))
+                    if resident < blocks:       # not that many to give: the second transfer slot goes with them
+                        change('engine', 'prefetch', False)
                 else:
                     change('engine', 'resident_blocks', 0)
                     change('engine', 'prefetch', False)

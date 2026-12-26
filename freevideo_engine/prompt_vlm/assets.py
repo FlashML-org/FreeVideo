@@ -1,4 +1,5 @@
 """Explicit, resumable installation through FreeVideo's download routing."""
+import contextlib
 import json
 from pathlib import Path
 import shutil
@@ -163,8 +164,14 @@ def remote(spec, row):
             mirror['repo'], mirror['revision'], row['file']))])
 
 
+def files(root, rows=None):
+    """The model's files for finding them on this computer (model_reuse), each with where it goes."""
+    spec = catalog()
+    return [dict(row, repo=spec['repo'], target=str(directory(root) / row['file'])) for row in rows or spec['files']]
+
+
 def install(root, progress, check):
-    from .. import network, provision
+    from .. import model_reuse, network, provision
     from ..adaln_assets import _download_plan
     from ..monitoring import save
     if ready(root):
@@ -177,6 +184,24 @@ def install(root, progress, check):
     except (OSError, ValueError):
         ledger = {}
     missing = [row for row in spec['files'] if not provision.verified(folder / row['file'], row, ledger)]
+    for row in missing:
+        if (folder / row['file']).exists():
+            # A file cut short or put there by hand that is not the one asked for: the download refuses to write over it.
+            # It may be the user's own, so it is kept under another name.
+            network.retain_partial(folder / row['file'], 'set-aside')
+    if missing:
+        # What is already on this computer, in this model's folder or one named in Settings, is not downloaded.
+        brought = model_reuse.bring_in(files(root, missing), check, beside=folder.parent)
+        ledger.update({str(folder / name): provision.file_identity(folder / name, row)
+                       for row in missing for name in [row['file']] if name in brought})
+        if brought:
+            save(ledger_path, ledger)
+            for name in brought:            # what an earlier download of it left is of no more use
+                network.forget_failed(folder / name)
+                for suffix in ('.partial', '.partial.source.json'):
+                    with contextlib.suppress(OSError):
+                        (folder / (name + suffix)).unlink()
+            missing = [row for row in missing if row['file'] not in brought]
     total = sum(row['bytes'] for row in missing)
     retained = 0
     for row in missing:
@@ -206,7 +231,7 @@ def install(root, progress, check):
             progress(dict(phase='download', done=done + current, total=total))
         network.download(network.model_urls(plan, remote(spec, row)), path, row['sha256'], moved,
                          network=plan, size=row['bytes'], category=FAMILY, keep_partial=True, stall_seconds=30,
-                             slow_seconds=15, low_speed_limit=64 * 1024)
+                         slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True)
         ledger[str(path)] = provision.file_identity(path, row)
         save(ledger_path, ledger)
         done += row['bytes']

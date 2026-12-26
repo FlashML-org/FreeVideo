@@ -32,12 +32,14 @@ export function musicBarStatus(job, t, clock = Date.now) {
 }
 
 // Reasons the sentence already explains and the user can act on; any other failure carries the report button.
-const KNOWN_FAILURES = new Set(['music_download_failed', 'disk_space', 'out_of_memory', 'unsupported', 'missing', 'cancelled']);
+const KNOWN_FAILURES = new Set(['music_download_failed', 'paused', 'offline', 'write_failed', 'disk_failed', 'disk_away', 'disk_space', 'out_of_memory', 'unsupported', 'missing', 'cancelled']);
 
 // A failed piece's sentence on the bar's failure line.
 export function musicFailureText(reason, t) {
+    const stopped = t('The download did not finish. Try again to resume.', '下载未完成。请重试，会从中断处继续。');
     return {
-        music_download_failed: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
+        paused: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
+        music_download_failed: stopped, offline: stopped, write_failed: stopped, disk_failed: stopped, disk_away: stopped,
         disk_space: t('The disk is full. Free some space, then generate again.', '磁盘空间不足，请清理出空间后再生成。'),
         out_of_memory: t('Not enough memory to generate the music. Generate again.', '生成配乐时内存不足。请重新生成。'),
         unsupported: t('Music cannot be generated on this computer yet.', '这台电脑暂不能生成配乐。'),
@@ -84,7 +86,7 @@ export function createEditorMusic({state, store, t, completeSources = async () =
         } else settle(record => music.musicProgress(record, id, jobId, job.state));
         onStatus();
     }
-    const starting = new Set(); let pressing = false;
+    const starting = new Set(), unwanted = new Set(); let pressing = false;   // unwanted: cancelled while still being asked for
     function stopWatching(jobId) { watching.get(jobId)?.(); watching.delete(jobId); }
     function watch(id, jobId) {
         if (watching.has(jobId)) return;
@@ -104,8 +106,10 @@ export function createEditorMusic({state, store, t, completeSources = async () =
         settle(record => music.assignMusicJob(record, id, job.id));
         statuses.set(job.id, {...job, seen_at: clock()});
         watch(id, job.id); onStatus();
+        if (unwanted.delete(id)) await stop(id, job.id);
         return {text: words};
     }
+    const stop = async (id, job) => deliver(id, job, await store.cancelMusic(job).then(value => value?.job || value));
     const api = {
         target, preset, choose, refreshInfo,
         get info() { return info; },
@@ -174,12 +178,14 @@ export function createEditorMusic({state, store, t, completeSources = async () =
                 }, {selectionAfter: null});
                 starting.add(id);
             } finally { pressing = false; }
-            try { return await begin(id, words, download); } finally { starting.delete(id); }
+            try { return await begin(id, words, download); } finally { starting.delete(id); unwanted.delete(id); }
         },
         async cancel(selection = state.selection) {
             const found = target(selection);
-            if (!found?.clip?.job || !api.running(selection)) return false;
-            deliver(found.clip.id, found.clip.job, await store.cancelMusic(found.clip.job).then(value => value?.job || value));
+            if (!found?.clip || !api.running(selection)) return false;
+            if (starting.has(found.clip.id)) { unwanted.add(found.clip.id); return true; }   // begin() stops it once it has an id
+            if (!found.clip.job) return false;
+            await stop(found.clip.id, found.clip.job);
             return true;
         },
         // Pieces still waiting for their job when the edit opens again.

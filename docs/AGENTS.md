@@ -206,7 +206,7 @@ released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` re
 | `quality` | `light` | `light` = two passes of 8 + 3 steps, the first at half size (fastest); `medium` = two passes of 8 + 3 steps with a larger first pass, for more detail; `high` = one pass of 16 steps with a step cache; `max` = one pass of 20 steps with a step cache; `fast` = the fastest level, two steps with an additional small model, where `GET /` lists `fast_mode` (no preview, continuation, `sampling` or video in parts; each refusal names its `reason`). The same on a Mac. |
 | `sampling` | | `{two_pass, base_steps, refine_steps}` overrides `quality`. Two passes run only with `base_steps` 8; any other count runs in one pass of that many steps, and the job result carries a `notice` saying so. |
 | `media.first`, `media.last` | | Keyframes (images). First only = image to video; last only = last frame; both = first and last frames. |
-| `media.middle` | | Up to 3 pictures the video passes through between its first and last frame, each `{file, at}` with `at` in seconds. Needs both `first` and `last`; references may be given too (not on a Mac). A continued video does not use them. |
+| `media.middle` | | Up to 3 pictures the video passes through between its first and last frame, each `{file, at}` with `at` in seconds. Needs both `first` and `last`; references may be given too (not on a Mac). A continued video does not use them, and a video made in parts takes neither these nor `last`: `reason: parts_frames`. |
 | `media.references` | | Up to 32 ordered images, video clips or audio (experimental). May be combined with first, last and middle frames, except on a Mac. A video clip may add `depth: true` (only its depth guides the first three steps), `lines: true` (only its outlines), `sound: false` (its sound is not used), or `guide: true` (followed frame for frame, as in Replace person; with `keep_source_audio: true` the new video keeps its sound). A picture may add `cast: {id}` with `setting: true` or `prop: true` for the card it shows. A generation uses as much of a reference clip or audio as it makes, at most 15 s (the model's budget): `start` (seconds) picks where that stretch begins; if less is left after it, the stretch moves earlier to end with the file. The job result lists what was used. |
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`, names from ComfyUI's `loras` folders (listed in `GET /`; trigger words saved for a LoRA are in `lora_trigger_words` and are added to the prompt unless `add_trigger_words` is false). Strength −100 to 100. |
 | `allow_empty_prompt` | false | `true` with `"prompt": ""` generates without a description. |
@@ -560,15 +560,18 @@ there is no face). A sheet is a picture labelled `sheet`; a card that has none a
 two other pictures gets one put together from them, as the new-character dialog makes its own: one row
 of four on a light grey ground, the face close-up first in a cell 1.4 times as wide, then the front, side and back views, no text,
 3478×1398 (a three-quarter view or another picture fills a cell only when one of those four is missing); a card with fewer pictures, or one whose sheet cannot be made, carries only its face (else the front view). `cast_pictures_each` is the most pictures one person carries in the shot. A shot that continues the
-previous one carries the same pictures, without voice clips (the voices carry on). Otherwise
-the voice goes with the pictures (three voices per shot). Its prompt starts with `subject_definitions` naming `<Subject N>`,
+previous one carries the same pictures, and the voice clip of the one person with a recording who
+speaks in it (with several, or none, the voices carry on). Otherwise the voices of the people who speak
+go with the pictures (three voices per shot; of everyone in it when the shot has no lines). Its prompt starts with `subject_definitions` naming `<Subject N>`,
 its `<Picture …>` and `<Audio …>`. When not everyone fits, the people with the most
 lines come first. `POST P/drama/plan` shows each shot's `cast`, `references` and
 `cast_reference`: `cards`; `partial` (`cast_omitted` did not fit at all, or
 `cast_voice_omitted` came with their pictures but without their voice); `missing` (a
 deleted card, `cast_missing`, shot from text); `inherited` (a continuing shot keeps
 the previous shot's look, without references); `own` (the shot names its own
-`first` or `references`). The board shows the same per shot and each take's `cast`
+`first` or `references`). `cast_voice_shared` names the people who speak in the same shot and all have a
+recording (two or more, in whichever of its cuts): recordings are followed reliably only when one of them speaks
+in a video, so split such a shot. The board shows the same per shot and each take's `cast`
 as `{card: revision}`. A card that is not in the library is a plan problem.
 
 ## Editing projects
@@ -815,9 +818,9 @@ and `freevideo_session_post` (message or plan). CLI:
   `non_diegetic_music` (reference mode has six), each as `name: text`, separated by blank lines.
 - `[Shot 1]` opens with style and composition; later cuts are `[Shot 2] At 00:03.500, the camera cuts to …`.
 - Dialogue: `The woman (S1) says: <d>[Chinese] 还来得及吗？</d>`. Never put spoken words in
-  plain quotes: quoted text is drawn on screen. H3 may still caption speech; end the
-  description with "No subtitles, no on-screen text." to avoid it, or with "No subtitles or
-  captions." when the shot shows a sign or a screen.
+  plain quotes: quoted text is drawn on screen. H3 sometimes captions speech; a
+  sentence such as "No subtitles" made that more likely in tests with Chinese lines, so
+  leave it out, look at the finished shot and retake it with another seed.
 - Text alone does not keep a face identical across cuts. Start a new scene from an image
   of the character (an edited frame of an earlier shot, or a reference picture).
 

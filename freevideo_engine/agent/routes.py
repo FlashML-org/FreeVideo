@@ -376,7 +376,8 @@ def plan(port, value, jobs=None):
     # half-size first pass; a small size is rendered larger; the factor is the one the job's graph carries.
     sampled, _ = sampling_canvas(canvas, staged=spec['preview'])
     passes = sampling_plan(sampled, spec['two_pass'], spec['task'], base_steps=spec['base_steps'],
-                           refine_steps=spec['refine_steps'], staged=spec['preview'], scale=specs.upscale_factor(spec))
+                           refine_steps=spec['refine_steps'], staged=spec['preview'], scale=specs.upscale_factor(spec),
+                           made_for=spec['base_steps'] if spec.get('model_set') else None)
     result['geometry'] = {k: canvas[k] for k in ('width', 'height', 'frames', 'seconds', 'fps', 'latent_frames')}
     result['sampling'] = dict(two_pass=passes['enabled'], total_steps=passes['total_steps'],
                               first_pass=passes.get('first'), second_pass=passes.get('second') if passes['enabled'] else None)
@@ -393,6 +394,14 @@ def plan(port, value, jobs=None):
     from .length import single_frame_limit
     result['chain_plan'] = chain_plan(spec['seconds'], max_frames=single_frame_limit(spec),
                                      continued=bool(spec.get('continue_from')), **specs.plan_options(spec))
+    from ..media_encoding import REFERENCE_FRAMES
+    # One run uses no more of a reference video than this; in a video made in parts the later parts take pictures only.
+    if spec.get('continue_from') or not specs.reference_videos(spec):
+        pass
+    elif len(result['chain_plan']['blocks']) > 1:
+        result['warnings'].append('Only the first part follows the reference video')
+    elif REFERENCE_FRAMES / 24 < spec['seconds']:
+        result['warnings'].append('Only the first %g s follows the reference video' % (REFERENCE_FRAMES / 24))
     from .forecast import generation_estimate
     result['estimate'], result['capabilities_revision'] = generation_estimate(port, spec, result['chain_plan'])
     return result
@@ -1098,7 +1107,7 @@ def register():
     @routes.get('/freevideo/lan')
     @routes.post('/freevideo/lan')
     async def lan_settings(request):
-        from .. import lan_page
+        from .. import lan_assistant, lan_page
         from ..comfy_bridge import installation_root
         identity = errors.REQUEST_ID.set('r-' + uuid.uuid4().hex)
         try:
@@ -1109,9 +1118,10 @@ def register():
                     raise JobError('page_session_required', 'Page session required')
                 value = await read_body(request, contract.MAX_BODY_BYTES)
                 return reply(await asyncio.to_thread(lan_page.apply, root, value, run))
+            lan_assistant.looked(root)
             return reply(await asyncio.to_thread(lan_page.read, root, run))
         except lan_page.InvalidRequest as error:
-            field = error.field if error.field in ('enabled', 'password', '') + lan_page.ADDRESS_FIELDS else '<unknown>'
+            field = error.field if error.field in ('enabled', 'password', 'assistant', '') + lan_page.ADDRESS_FIELDS else '<unknown>'
             row = contract.diagnostic('/' + field, error.allowed, error.got)
             if field == 'password' and not isinstance(error.got, str):
                 row = contract.diagnostic('/password', error.allowed, None)
@@ -1378,6 +1388,21 @@ def register():
         if store.current_for(chat['client']) != before:
             store.wake(chat['client'])
 
+    def from_device(request):
+        """Another device's request, where somebody at this computer can be asked: not a server started for its devices."""
+        return proxy_identity.HEADER in request.headers and not request.app.get(proxy_identity.RUN_KEY)
+
+    def allowed_to_speak(request):
+        """Another device tells the assistant something only once the person at this computer has allowed it (lan_assistant).
+        Called where the words are written, never before a wait: an assistant may connect in between."""
+        from .. import lan_assistant
+        from ..comfy_bridge import installation_root
+        if not from_device(request):
+            return
+        said = lan_assistant.heard(installation_root())
+        if said != 'allow':
+            raise JobError('device_not_allowed', 'Not allowed on this computer', details=[dict(reason=lan_assistant.told(installation_root(), said))])
+
     @routes.get('/freevideo/agent/chat')
     @guarded
     async def chat_read(request):
@@ -1452,7 +1477,13 @@ def register():
             if current and current['id'] not in value['jobs']:
                 value['jobs'][current['id']] = chat_card(current, known)
             return value
-        return reply(await asyncio.to_thread(read))
+        value = await asyncio.to_thread(read)
+        if from_device(request):
+            # The words of a device that waits for the answer here go by themselves once it is there.
+            from .. import lan_assistant
+            from ..comfy_bridge import installation_root
+            value['speaks'] = lan_assistant.told(installation_root(), await asyncio.to_thread(lan_assistant.state, installation_root()))
+        return reply(value)
 
     @routes.get('/freevideo/agent/chat/now')
     @guarded
@@ -1593,7 +1624,8 @@ def register():
         def write():
             store, client = work_sessions(), chat['client']
             if store is None or client is None:
-                return None
+                return None     # nobody to speak to: that is what is said, and the person here is not asked
+            allowed_to_speak(request)
             before = store.current_for(client)
             sid = chat_session(store, value.get('session'))
             fold = chat_fold(store, sid) if sid else None
@@ -1676,6 +1708,7 @@ def register():
     async def chat_confirm(request):
         value = await body(request)
         def write():
+            allowed_to_speak(request)
             store = work_sessions()
             before = chat_session(store)
             sid = chat_session(store, value.get('session'))
@@ -1730,6 +1763,7 @@ def register():
             store, client = work_sessions(), chat['client']
             if store is None or client is None:
                 return None
+            allowed_to_speak(request)
             before = store.current_for(client)
             # A conversation the user has not spoken in yet is the new one already.
             if before is not None and not store.spoken(before):

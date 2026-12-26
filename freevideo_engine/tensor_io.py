@@ -91,10 +91,7 @@ class ParallelReads:
                        for offset in range(0, end - start, _PIECE)]
             results[name] = raw.view(getattr(torch, dtype)).reshape(shape)
         if self.threads > 1 and len(pieces) > 1:
-            if self.pool is None:
-                from concurrent.futures import ThreadPoolExecutor
-                self.pool = ThreadPoolExecutor(self.threads, thread_name_prefix='freevideo-read')
-            list(self.pool.map(self._read, pieces))
+            list(self._workers().map(self._read, pieces))
         else:
             for piece in pieces:
                 self._read(piece)
@@ -102,6 +99,52 @@ class ParallelReads:
 
     def tensor(self, name):
         return self.tensors([name])[name]
+
+    def _place(self, piece):
+        """One piece of a tensor's bytes, through this thread's own buffer, into `target`."""
+        import torch
+        position, target = piece
+        buffer = getattr(self.local, 'buffer', None)
+        if buffer is None:
+            buffer = self.local.buffer = torch.empty(_PIECE, dtype=torch.uint8)
+        part = buffer[:len(target)]
+        self._read((position, memoryview(part.numpy())))
+        with torch.inference_mode():   # a model loaded in inference mode can only be written in it, and the mode is per thread
+            target.copy_(part)   # done when it returns, so the buffer is free for the next piece
+
+    def fill(self, targets):
+        """Read whole tensors into `targets` ({name: tensor of the entry's dtype and shape}), on any device.
+
+        Each thread uses one small buffer again and again. A tensor's worth of new memory for every tensor cost most
+        of a load: the decoder's 4.85 GB took 4.4 to 6.4 s that way and 1.2 to 1.5 s through these buffers.
+        """
+        import torch
+        pieces = []
+        for name, target in targets.items():
+            dtype, shape, start, end = self.entries[name]
+            if target.dtype != getattr(torch, dtype) or tuple(target.shape) != shape or not target.is_contiguous():
+                raise ValueError('Target does not match the safetensors entry ' + name)
+            if end > start:
+                raw = target.detach().reshape(-1).view(torch.uint8)
+                pieces += [(self.base + start + offset, raw[offset:offset + _PIECE]) for offset in range(0, end - start, _PIECE)]
+        if self.threads > 1 and len(pieces) > 1:
+            pending = [self._workers().submit(self._place, piece) for piece in pieces]
+            try:
+                for future in pending:
+                    future.result()
+            except BaseException:
+                for future in pending:
+                    future.cancel()
+                raise
+        else:
+            for piece in pieces:
+                self._place(piece)
+
+    def _workers(self):
+        if self.pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self.pool = ThreadPoolExecutor(self.threads, thread_name_prefix='freevideo-read')
+        return self.pool
 
     def close(self):
         if self.pool is not None:
@@ -134,6 +177,15 @@ class _Tensors:
         if name not in self._reads.entries:
             return self._handle.get_tensor(name)
         return self._reads.tensor(name)
+
+    def stored_dtype(self, name):
+        """The torch dtype a tensor is stored in, or None when only safetensors itself reads it."""
+        import torch
+        entry = self._reads.entries.get(name)
+        return None if entry is None else getattr(torch, entry[0])
+
+    def fill(self, targets):
+        self._reads.fill(targets)
 
     def __getattr__(self, name):
         return getattr(self._handle, name)

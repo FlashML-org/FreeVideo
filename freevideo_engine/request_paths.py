@@ -42,3 +42,9 @@ def own_input(name):
     """Whether `name`, below the input folder, is in one of FreeVideo's own folders there."""
     parts = [part for part in str(name).replace('\\', '/').split('/') if part not in ('', '.')]
     return len(parts) > 1 and '..' not in parts and parts[0] in INPUT_FOLDERS
+
+
+def playlist(head):
+    """Whether a media file that begins with these bytes holds no picture or sound itself, only the names of other files
+    to play: what it names was never chosen by the person."""
+    return head.startswith((b'#EXTM3U', b'ffconcat'))

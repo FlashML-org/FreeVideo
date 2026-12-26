@@ -1,11 +1,11 @@
 import * as model from './editor_model.js';
 import {registerMenuItem} from './editor_menu.js';
-import {agentGet, agentPost, retryAgentPost} from './agent_session.js';
+import {acceptAgentJob, cancelAgentJob, readAgentJob, retryAgentPost} from './agent_session.js';
 import {sourceKey} from './editor_store.js';
 import {showSoundBubble, markSoundBubbleSeen, isBubbleRemover} from './sound_bubble.js';
 import {tip} from './editor_tips.js';
 import {randomUUID} from './random_id.js';
-import {refusalHint, refusalDetail, localhostAddress} from './agent_connect.js';
+import {refusalHint, refusalDetail} from './agent_connect.js';
 
 const ROOT = '/freevideo/agent/v1';
 const ACTIVE = ['waiting', 'queued', 'running', 'cancelling'];
@@ -19,7 +19,6 @@ const FAILURES = {
     clip_locked: ['This clip is locked.', '这个片段已锁定。'],
     audio_full: ['The tracks for the separated sound are not free here.', '这里没有空闲的分轨位置。'],
 };
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const generatedSource = text => {
     const match = /^generated:(.+)$/.exec(String(text || ''));
     if (!match) throw new model.EditError('source');
@@ -40,10 +39,11 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
     const unsent = (value, fallback = 'stems_failed') => {
         const code = value?.code;
         if (code === 'local_only' || code === 'origin_forbidden') {
-            const hint = code === 'local_only' ? refusalHint(code, t, 'IP address', localhostAddress())
-                : refusalHint(code, t, undefined, undefined, refusalDetail(value));
+            const words = code === 'local_only' ? t('Use it on the computer that runs FreeVideo.', '请在运行 FreeVideo 的电脑上使用。')
+                : t('Tracks cannot be separated on this page. {hint}', '这个页面无法分离音轨。{hint}',
+                    { hint: refusalHint(code, t, undefined, undefined, refusalDetail(value)) });
             // The next step is the point of the sentence: shown whole, never cut to two lines.
-            notify(t('Tracks cannot be separated on this page. {hint}', '这个页面无法分离音轨。{hint}', { hint }), null, null, null, {whole: true});
+            notify(words, null, null, null, {whole: true});
         } else if (code === 'not_ready') notify(t('Separating tracks is not ready. Restart FreeVideo, then retry.', '分离音轨尚未就绪，请重启 FreeVideo 后重试。'), null, null, null, {whole: true});
         else say(value, fallback);
     };
@@ -143,7 +143,7 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
         if (running) { notify(t('A sound is already being separated.', '正在分离另一段声音。')); return false; }
         const tool = running = {cancelled: false, job: null}; markSoundBubbleSeen(); sync();
         try {
-            if (!await ready()) return false;
+            if (!await ready() || tool.cancelled) return false;
             const project = state.record.id, ref = randomUUID();
             const body = {revision: state.record.revision, clip_id: clipId, lay: false, ref};
             paint('start', phaseWords());
@@ -152,17 +152,15 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
             if (!response) { unsent(thrown); return false; }
             const answer = await response.json().catch(() => null);
             if (!response.ok || !answer?.job?.id && !answer?.jobs?.[0]?.id) { say(unread(response, answer), 'stems_failed'); return false; }
-            tool.job = (answer.job || answer.jobs[0]).id;
+            acceptAgentJob(api, tool, (answer.job || answer.jobs[0]).id);
             let job = answer.job || answer.jobs[0];
             while (!disposed && ACTIVE.includes(job.status)) {
                 paint(tool.job, tool.cancelled ? t('Stopping…', '正在停止…') : job.status === 'queued' || job.status === 'waiting' ? t('Queued', '排队中') : phaseWords(job.progress));
-                const reply = await agentGet(api, `${ROOT}/jobs/${encodeURIComponent(tool.job)}?wait=25`);
-                if (!reply.ok) { await wait(1000); continue; }
-                job = await reply.json();
+                job = await readAgentJob(api, tool.job, {stopped: () => disposed});
             }
-            if (disposed || state.record.id !== project) return false;
+            if (disposed || state.record.id !== project || tool.cancelled) return false;   // stopped by the person: nothing is placed
             if (job.status !== 'succeeded') {
-                if (job.status !== 'cancelled' && !tool.cancelled) say(job.error, 'stems_failed');
+                if (job.status !== 'cancelled') say(job.error, 'stems_failed');
                 return false;
             }
             const sources = Object.fromEntries(model.STEM_TRACKS.map(name => [name, generatedSource(job.result?.sources?.[name])]));
@@ -183,7 +181,7 @@ export function createStemsIntegration({state, api, queue, store, t, error, noti
     async function cancel() {
         const tool = running; if (!tool) return false;
         tool.cancelled = true;
-        if (tool.job) await agentPost(api, `${ROOT}/jobs/${encodeURIComponent(tool.job)}/cancel`, {}).catch(() => {});
+        await cancelAgentJob(api, tool);
         return true;
     }
     async function exportStems(clipId) {

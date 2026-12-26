@@ -136,19 +136,31 @@ class _PdhQuery:
 _pdh = None
 
 
-def _page_file_setting():
-    """(system_managed, max_bytes) from the PagingFiles setting every user can read; (None, None) when unknown."""
+def _paging_files():
+    """The PagingFiles setting every user can read, one text for each file; None when unknown."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
                             r'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management') as key:
             entries, _ = winreg.QueryValueEx(key, 'PagingFiles')
     except (OSError, ImportError):
+        return None
+    return [entries] if isinstance(entries, str) else list(entries or ())
+
+
+def managed_page_file_drives():
+    """The drives whose page file Windows sizes itself ('D:'), as the setting names them; '?:' is the system's choice."""
+    rows = [entry.split() for entry in _paging_files() or ()]
+    return [parts[0][:2].upper() for parts in rows if parts and (len(parts) == 1 or parts[0].startswith('?') or parts[1:3] == ['0', '0'])]
+
+
+def _page_file_setting():
+    """(system_managed, max_bytes) from that setting; (None, None) when unknown."""
+    entries = _paging_files()
+    if entries is None:
         return None, None
-    if isinstance(entries, str):
-        entries = [entries]
     managed, largest = False, 0
-    for entry in entries or ():
+    for entry in entries:
         parts = entry.split()
         if not parts:
             continue

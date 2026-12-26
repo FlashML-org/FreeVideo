@@ -360,7 +360,7 @@ class TableCache:
 
 
 @torch.no_grad()
-def schedule_timesteps(steps, video_shift=12., audio_shift=3., device='cuda', task='t2va', upstream_grid=False):
+def schedule_timesteps(steps, video_shift=12., audio_shift=3., device='cuda', task='t2va', upstream_grid=False, points=None):
     from .media_request import TASKS
     if task not in TASKS:
         raise ValueError('Unsupported AdaLN task')
@@ -369,8 +369,10 @@ def schedule_timesteps(steps, video_shift=12., audio_shift=3., device='cuda', ta
     else:
         from .step_grid import scheduler
     video, audio = scheduler(shift=video_shift), scheduler(shift=audio_shift)
-    video.set_timesteps(steps, device=device)
-    audio.set_timesteps(steps, device=device)
+    from .step_grid import using
+    with using(points) if points is not None else contextlib.nullcontext():      # else those a caller has set stay
+        video.set_timesteps(steps, device=device)
+        audio.set_timesteps(steps, device=device)
     return modality_timesteps(video.timesteps, audio.timesteps, task)
 
 
@@ -389,8 +391,8 @@ def modality_timesteps(video, audio, task):
 
 
 @torch.no_grad()
-def schedule_embeddings(model, steps, video_shift=12., audio_shift=3., device='cuda', task='t2va'):
-    timesteps = schedule_timesteps(steps, video_shift, audio_shift, device, task)
+def schedule_embeddings(model, steps, video_shift=12., audio_shift=3., device='cuda', task='t2va', points=None):
+    timesteps = schedule_timesteps(steps, video_shift, audio_shift, device, task, points=points)
     embeddings = []
     for times in timesteps:
         projected = model.time_proj(times).to(model.time_embedder.linear_1.weight.dtype)

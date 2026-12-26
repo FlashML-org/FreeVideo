@@ -32,6 +32,8 @@ const ROUTE_NOTES = {
     light_row: ['Fast did not finish for the last two videos. Using Light for this one', '前两条极速档未完成，这条改用轻量档生成'],
     light_row_used: ['Fast did not finish for the last two videos, so Light was used.', '前两条极速档未完成，这条已改用轻量档。'],
     // The same for the set chosen on the launcher's acceleration page.
+    set_gone: ['The files of the chosen acceleration are gone, so this one was made without it.', '所选加速的文件不在了，这条没有使用它。'],
+    set_gone_used: ['The files of the chosen acceleration are gone, so this one was made without it.', '所选加速的文件不在了，这条没有使用它。'],
     set_instead: ['The chosen acceleration did not work. Generating again with "Light"', '所选的加速没有成功，正在改用“轻量”重新生成'],
     set_used: ['The chosen acceleration did not work, so this video was finished with "Light".', '所选的加速没有成功，这条视频已改用“轻量”完成。'],
     set_dropped: ['The chosen acceleration did not work twice in a row, so the quality is back to "Light".', '所选的加速连续两次没有成功，已换回“轻量”。'],
@@ -351,7 +353,7 @@ function trimStatus(rows, t) {
         : t('The reference audio is longer than the output, so only its first {seconds}\u00a0s is used.', '参考音频比生成的视频长，只使用了前 {seconds}\u00a0秒。', values);
     return many
         ? t('The reference media are longer than the output, so only the first {seconds}\u00a0s of each is used.', '参考素材比生成的视频长，只使用了每段的前 {seconds}\u00a0秒。', values)
-        : t('The reference media are longer than the output, so only its first {seconds}\u00a0s is used.', '参考素材比生成的视频长，只使用了前 {seconds}\u00a0秒。', values);
+        : t('The reference file is longer than the output, so only its first {seconds}\u00a0s is used.', '参考素材比生成的视频长，只使用了前 {seconds}\u00a0秒。', values);
 }
 
 // A reference clip longer than the video being generated is cut to the same
@@ -599,7 +601,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
     let recovery = '', lowMemory = false, routeNote = '', compatibility = null, samplingPlan = {}, secondPass = false, references = false, splitFailed = null, splitNote = null;
     let hasHeartbeat = false;
     // Mac: the unified-memory notice of this request, and whether its first pass has ended.
-    let memoryTight = null, firstPassOver = false;
+    let memoryTight = null;
     let state = {}, overall = {}, started = 0, sampledAt = 0, overallAt = 0, timer = null, elapsedShown = 0;
     // Where the bridge's remaining time comes from: 'similar' (no record of these
     // settings here yet), 'local' (this computer's record) or 'measured' (this run).
@@ -1069,12 +1071,8 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             memory: t('This video\'s size and length do not fit in GPU memory, so some data is kept in RAM. It will take longer than usual, but it will finish.',
                 '可用显存不足以容纳这次的尺寸和时长，部分数据改放在内存中，生成会比平时慢，但能完成。'),
             // Mac, level 3 with low-memory mode (never both). The measured numbers go to the
-            // report only. Closing applications during the first pass can still give the
-            // second pass room, so that advice shows only until then.
-            'unified-memory': memoryTight?.phase === 'refinement' && !firstPassOver
-                ? t('Memory is low; closing memory-heavy applications will speed this up.',
-                    '可用内存较少，关闭占用内存较多的程序可以更快。')
-                : t('Less memory is available, so this generation will take longer.',
+            // report only.
+            'unified-memory': t('Less memory is available, so this generation will take longer.',
                     '可用内存较少，这次生成会较慢。'),
             compatibility: compatibility ? t('Compatibility settings are enabled, so generation will take longer.',
                 '已开启兼容性设置，生成会较慢。') : '',
@@ -1232,7 +1230,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             live.textContent = ''; status.textContent = ''; resetRemaining(); lastActivity = null; resetMini();
             stopCount(); countShown = null;
             recovery = ''; lowMemory = false; routeNote = ''; compatibility = null; references = false; trims.clear(); splitFailed = null; splitNote = null;
-            memoryTight = null; firstPassOver = false;
+            memoryTight = null;
             samplingPlan = {}; secondPass = false; hasHeartbeat = false;
             detail = null; localShare = null; workShares.clear(); decodeMinutes = null; decodeMinutesAt = -Infinity;
             announcementRecord = null;
@@ -1286,13 +1284,6 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         if (typeof message.references === 'boolean') references = message.references;
         if (message.reference_trimmed || REFERENCE_WORK.has(message.label)) references = true;
         if (message.memory_tight && typeof message.memory_tight === 'object') memoryTight = message.memory_tight;
-        // A reopened page only receives the latest progress message for this node.
-        const firstPassSteps = memoryTight?.first_pass_steps;
-        if (memoryTight?.first_pass_ended === true
-            || ['latent_upscale', 'first_pass_reused'].includes(message.stage) || message.retry?.reuse_first_pass === true
-            || (message.phase === 'sampling' && Number.isFinite(message.done) && Number.isFinite(firstPassSteps)
-                && firstPassSteps > 0 && message.done >= firstPassSteps)
-            || ['decode', 'complete'].includes(message.phase)) firstPassOver = true;
         if (message.reference_trimmed && valid(message.reference_trimmed.used_seconds)) {
             const row = message.reference_trimmed; trims.set(`${row.kind}:${row.number}`, row);
         }
@@ -1375,7 +1366,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         clearFrames();
         element.hidden = true; status.hidden = true; recovery = ''; placeholder = false; elapsedLead = 0; trims.clear(); lowMemory = false; routeNote = ''; compatibility = null; references = false; hasHeartbeat = false; splitFailed = null; splitNote = null;
         compatibilityNote.hidden = true; compatibilityNote.textContent = '';
-        memoryTight = null; firstPassOver = false;
+        memoryTight = null;
         elapsedShown = 0;
         if (timer !== null) clearInterval(timer); timer = null; state = {}; overall = {}; shownFraction = null;
         stopCount(); countShown = null;

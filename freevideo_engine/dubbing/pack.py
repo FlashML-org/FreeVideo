@@ -324,7 +324,7 @@ def wheels_folder(root=None):
 def install(root=None, progress=None, check=None):
     """Download and verify the missing runtime wheels and model files, then unpack the runtime.
     Resumable; a file is kept only after its hash matched."""
-    from .. import network, provision
+    from .. import known_reasons, network, provision
     from ..adaln_assets import _download_plan
     from ..monitoring import save
     claim(root, wait=True, check=check)
@@ -372,13 +372,18 @@ def install(root=None, progress=None, check=None):
         nonlocal done
         check()
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            network.retain_partial(path, 'set-aside')   # cut short, or the user's: the download refuses to write over it
 
         def moved(current, size, speed, **kwargs):
             progress(dict(phase='download', done=done + current, total=total))
-        network.download(network.model_urls(plan, remote_row), path, row['sha256'], moved,
-                         network=plan, size=row['bytes'], category=FAMILY, keep_partial=True,
-                         stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True,
-                         replace_wrong=True)
+        try:
+            network.download(network.model_urls(plan, remote_row), path, row['sha256'], moved,
+                             network=plan, size=row['bytes'], category=FAMILY, keep_partial=True,
+                             stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True,
+                             replace_wrong=True)
+        except network.DownloadError as error:
+            raise known_reasons.written(error, path, row['bytes'])
         stamps[str(path)] = provision.file_identity(path, row)
         save(ledger_file, stamps)
         done += row['bytes']
@@ -394,9 +399,6 @@ def install(root=None, progress=None, check=None):
         raise
     except InterruptedError:
         raise
-    except ValueError as error:
-        raise PackError('disk_space' if str(error) == 'disk_space' else 'download_failed') from error
-    except OSError as error:
-        raise PackError('disk_space' if getattr(error, 'errno', None) == 28 else 'download_failed') from error
     except Exception as error:
-        raise PackError('download_failed') from error
+        # What is known of it is said (no network, a folder that cannot be written), as the picture model's download does.
+        raise PackError(known_reasons.download_reason(error)) from error

@@ -102,20 +102,23 @@ def model_files(cache, *, resident_blocks=None, cancelled=None):
         manifest = json.loads((cache / 'manifest.json').read_text(encoding='utf-8'))
         from . import model_folder
         cache = model_folder.find(cache, manifest)
-        root, blocks = [], []
+        root, blocks, known = [], [], model_folder.shared(cache)
         for group in manifest['groups']:
             if stopped():
                 return []
             path = cache / group['file']
             found = re.fullmatch(r'blocks/(\d+)\.safetensors', path.relative_to(cache).as_posix())
-            if found and path.is_file():
-                blocks.append((int(found.group(1)), path))
-            elif group.get('group') == 'root' and path.is_file():
-                root.append(path)
+            if not found and group.get('group') != 'root':
+                continue
+            paths = [each for each in model_folder.sources(cache, group['file'], known) if each.is_file()]
+            if found and paths:
+                blocks.append((int(found.group(1)), paths))
+            elif paths:
+                root += paths
         blocks.sort(key=lambda row: row[0])
         if resident_blocks is not None:
             blocks = blocks[:max(0, int(resident_blocks))]
-        return [str(path) for path in root] + [str(path) for _, path in blocks]
+        return [str(path) for path in root] + [str(path) for _, paths in blocks for path in paths]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
 

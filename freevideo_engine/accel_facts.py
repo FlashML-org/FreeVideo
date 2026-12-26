@@ -1,7 +1,7 @@
 """What the acceleration page has to know of an installation, read by the installation's own Python: the launcher's has none of
 the engine's packages, so it cannot say which attention is installed. Read only; the graphics card is at most asked what it is.
 
-Started by processes.module_command, it answers one JSON object a line: {machine}, then {estimate}.
+Started by processes.module_command, it answers one JSON object a line: {machine}, then {estimate}; only those named, when any are.
 What could not be read is null, with the exception's type beside it and nothing else of it.
 """
 import json
@@ -39,7 +39,7 @@ def estimate_facts():
     return dict(machine=machine, records=records)
 
 
-def main(out=None):
+def main(out=None, wanted=()):
     out = out or sys.stdout
     # Anything a library prints goes to the other stream: a line here is an answer.
     sys.stdout = sys.stderr
@@ -51,9 +51,10 @@ def main(out=None):
             row = {name: None, 'error': type(error).__name__}
         out.write(json.dumps(row, ensure_ascii=True) + '\n')
         out.flush()
-    say('machine', machine_facts)
-    say('estimate', estimate_facts)
+    for name, ask in (('machine', machine_facts), ('estimate', estimate_facts)):
+        if not wanted or name in wanted:
+            say(name, ask)
 
 
 if __name__ == '__main__':
-    main()
+    main(wanted=sys.argv[1:])

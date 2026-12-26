@@ -246,9 +246,11 @@ ApplicationWindow {
             return {text: t("{version} did not finish downloading. Check the network, then try again.", "{version} 没有下载完，请检查网络后重试。", names)}
         if (move.reason === "security")
             return {text: t("The system or security software blocked {version}. Allow FreeVideo there, then try again.", "{version} 被系统或安全软件拦住了。请先在安全软件中允许 FreeVideo，再重试。", names)}
+        // The file's own cause, worded by the session (_version_switch_view).
+        if (move.reason === "in-use" || move.reason === "denied") return {text: move.text}
         // The report names the reason only as a short word: a longer one can hold a folder of this computer.
         const word = /^[A-Za-z_-]{1,40}$/.test(move.reason || "") ? move.reason : "other"
-        return {report: move.tries > 1 ? (move.version || "") + ": " + word : "", text: names.current ? t("Could not go back. This is still {current}.", "没有退回成功，现在仍是 {current}。", names)
+        return {report: move.tries > 1 ? (move.version || "") + ": " + word : "", text: move.text ? move.text : names.current ? t("Could not go back. This is still {current}.", "没有退回成功，现在仍是 {current}。", names)
                                                             : t("Could not go back.", "没有退回成功。")}
     }
     function t(en, zh, values) {
@@ -359,7 +361,7 @@ ApplicationWindow {
         var d = disk
         if (!d) return ""
         var named = {name: d.name, free: d.free, need: d.need}
-        if (d.problem === "fat32") return t("\"{name}\" can't store files over 4 GB. Choose another disk.", "“{name}” 不能存放 4 GB 以上的文件，请换一块硬盘。", named)
+        if (d.problem === "fat32") return t("This disk is formatted as FAT32, which cannot hold model files larger than 4 GB. Choose another disk.", "这块磁盘的格式是 FAT32，放不下 4 GB 以上的模型文件。请换一块磁盘。")
         if (d.problem === "exfat") return t("\"{name}\" can't hold FreeVideo. Choose another disk.", "“{name}” 不能安装 FreeVideo，请换一块硬盘。", named)
         if (d.problem === "disconnected") return t("\"{name}\" is not connected. Connect it to continue.", "“{name}”没有连接，请接上这块硬盘。", named)
         if (d.problem === "read-only") return t("\"{name}\" is read-only. Choose another disk.", "“{name}” 不能写入，请换一块硬盘。", named)
@@ -382,6 +384,8 @@ ApplicationWindow {
     readonly property bool notAFault: s.failure.kind === "setup-busy" || s.failure.kind === "update-busy" || s.failure.kind === "busy" || s.failure.kind === "version-incomplete"
     // A stopped installation is no fault either, but it keeps "Export report" and its button resumes.
     readonly property bool setupStopped: s.failure.kind === "setup-stopped" || s.failure.kind === "setup-stopped-session"
+    // The first installation went away and nobody stopped it: as calm as a stop, and the report is asked for.
+    readonly property bool setupInterrupted: s.failure.kind === "setup-interrupted"
     // No NVIDIA card, or one below the supported generation: a report cannot change it, so no "Report a problem" (the
     // export stays). Driver problems keep it.
     readonly property bool unsupportedGpu: s.failure.kind === "gpu-vendor" || s.failure.kind === "gpu-architecture"
@@ -568,9 +572,11 @@ ApplicationWindow {
         if (phase === "downloading") return t("FreeVideo restarts when the download finishes. Models and settings are kept.", "下载完成后自动重启，模型和设置都会保留。")
         if (phase === "waiting" && s.update.waits_for === "download") return downloadStopText()
         if (phase === "waiting") return s.update.held ? heldUpdateText()
-                                                       : t("Running videos are not interrupted. FreeVideo restarts on its own afterwards.", "不会中断正在生成的视频，完成后自动重启更新。")
+                                                       : t("Nothing in progress is interrupted. FreeVideo restarts on its own afterwards.", "正在生成的作品不会中断，完成后自动重启更新。")
         if (phase === "restarting" || phase === "engine") return t("FreeVideo restarts once; open pages refresh automatically.", "FreeVideo 会重启一次，已打开的页面会自动刷新。")
         if (phase === "checking") return ""
+        if (s.update.status === "error" && s.update.after_failure && s.update.after_failure_reason)
+            return t("The new version could not be downloaded either. {reason} Click \"Retry launch\" to try again.", "新版本也未能下载。{reason}请点“重试启动”再试。", {reason: s.update.after_failure_reason})
         if (s.update.status === "error" && s.update.after_failure) return t("The new version could not be downloaded either. Check the network, then click \"Retry launch\".", "新版本也未能下载，请检查网络后点“重试启动”。")
         if (s.update.status === "error" && s.update.error) return s.update.error
         if (s.update.candidate && s.update.manual) return t("Current version {version}. Download it and replace this version; models and settings are kept.",
@@ -612,6 +618,7 @@ ApplicationWindow {
         if (s.retry_kind === "check") return t("Check again", "重新检查")
         // The stop note names this button.
         if (s.retry_kind === "install" && setupStopped) return t("Check & resume", "检查并继续")
+        if (s.retry_kind === "install" && setupInterrupted) return t("Continue install", "继续安装")
         // A step that failed is run again from that step; the finished steps are kept.
         if (s.retry_kind === "install" && !!s.failure.step) return t("Retry failed step", "重试失败步骤")
         // The failure text names the button that rechecks, so the button carries the same name.
@@ -930,7 +937,7 @@ ApplicationWindow {
                     objectName: "failureCard"; visible: !!s.error && !low; Layout.fillWidth: true
                     implicitHeight: failureBody.implicitHeight + 36; radius: theme.radiusMd
                     // A stopped installation is no error: the neutral card, not the red one.
-                    color: setupStopped ? theme.surface : theme.dangerSubtle; border.color: setupStopped ? theme.border : theme.dangerLine
+                    color: setupStopped || setupInterrupted ? theme.surface : theme.dangerSubtle; border.color: setupStopped || setupInterrupted ? theme.border : theme.dangerLine
                     // A new problem settles in above the page, like other state cards.
                     transform: Translate { id: failureShift }
                     onVisibleChanged: if (visible) failureIn.restart()
@@ -941,7 +948,7 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         id: failureBody; x: 18; y: 18; width: parent.width - 36; spacing: 10
-                        FText { objectName: "failureTitle"; text: s.switch_failed ? t("FreeVideo did not switch to {new}. {old} is still in use.", "没有切换到 {new}，现在仍是 {old}。", s.switch_failed) : s.failure.kind === "version-incomplete" ? versionIncompleteTitle() : (holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成")); color: setupStopped ? theme.text : theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        FText { objectName: "failureTitle"; text: s.switch_failed ? t("FreeVideo did not switch to {new}. {old} is still in use.", "没有切换到 {new}，现在仍是 {old}。", s.switch_failed) : s.failure.kind === "version-incomplete" ? versionIncompleteTitle() : (holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成")); color: setupStopped || setupInterrupted ? theme.text : theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         // One paragraph per line, 8 px apart, so what happened, what to do and what it costs read apart.
                         ColumnLayout {
                             objectName: "failureParagraphs"; visible: failureText.trim().length > 0; Layout.fillWidth: true; spacing: 8
@@ -970,6 +977,10 @@ ApplicationWindow {
                         // the advice, above the buttons.
                         FButton { objectName: "offlinePackagesLink"; visible: s.failure.kind === "bundled-git-start" && !!s.offline.runtime_supported; link: true; flat: true; flushLeft: true; Layout.maximumWidth: parent.width
                                   text: t("Or use the offline packages, no Git needed ↗", "也可以改用离线安装包，不需要 Git ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo" + (win.uiLanguage.indexOf("zh") === 0 ? "/blob/main/README.zh-CN.md" : "") + "#windows") }
+                        // Nothing could be downloaded: the packages brought from another place install without a connection.
+                        FButton { objectName: "offlineWay"; visible: !!s.offline_way && s.retry_kind === "install" && (s.failure.kind === "download" || s.failure.kind === "setup-tool-download"); enabled: !s.busy
+                                  link: true; flat: true; flushLeft: true; Layout.maximumWidth: parent.width
+                                  text: t("Or install from an offline package", "也可以用离线包安装"); onClicked: backend.action("offline-packages", false) }
                         // Every failure that offers a report says what the report is for, in the words the web pages use.
                         FText { objectName: "failureReportInvite"; visible: !firstSwitchFailure && !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; Layout.fillWidth: true
                                 color: theme.muted; font.pixelSize: theme.micro
@@ -1141,7 +1152,7 @@ ApplicationWindow {
                                 FToolTip { objectName: "installationPathTooltip"; text: parent.text; delay: 500; visible: parent.hovered && parent.text.length > 0 && !win.dialogShown } }
                             FButton { objectName: "installationBrowse"; text: t("Browse…", "浏览…"); enabled: s.can_manage; implicitHeight: theme.height + 4; onClicked: backend.browse("destination") }
                         }
-                        FText { objectName: "installationPathError"; visible: s.field_error.key === "destination"; text: visible ? s.field_error.message : ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                        FText { objectName: "installationPathError"; visible: s.field_error.key === "destination" || !!s.location_problem && s.location_problem !== diskLine(); text: !visible ? "" : s.field_error.key === "destination" ? s.field_error.message : s.location_problem; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                         RowLayout {
                             objectName: "installDisk"; visible: !!disk && (!!disk.short || !!disk.problem); Layout.fillWidth: true; spacing: 8
                             FIcon { kind: "disk"; ink: disk && (disk.problem || disk.short) ? theme.danger : theme.muted; Layout.preferredWidth: 16; Layout.preferredHeight: 16; Layout.alignment: Qt.AlignVCenter }
@@ -1745,10 +1756,10 @@ ApplicationWindow {
                             visible: !!s.form.comfy || !!s.form.engine
                             Layout.fillWidth: true; columns: 2; columnSpacing: 0; rowSpacing: 10
                             // A row appears only when it has a value. Labels hold the icon's column, paths start under the status title.
-                            FText { visible: !!s.form.comfy; text: t("Creations and media", "作品和素材"); color: theme.muted; font.pixelSize: theme.micro + 1; Layout.preferredWidth: 84 }
-                            FText { visible: !!s.form.comfy; text: s.form.comfy; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1 }
+                            FText { objectName: "homeComfyLabel"; visible: !!s.form.comfy; text: t("Creations and media", "作品和素材"); color: theme.muted; font.pixelSize: theme.micro + 1; Layout.preferredWidth: 84 }
+                            FText { objectName: "homeComfy"; visible: !!s.form.comfy; text: s.form.comfy; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1 }
                             FText { visible: !!s.form.engine; text: "FreeVideo"; color: theme.muted; font.pixelSize: theme.micro + 1; Layout.preferredWidth: 84 }
-                            FText { visible: !!s.form.engine; text: s.form.engine; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1 }
+                            FText { objectName: "homeEngine"; visible: !!s.form.engine; text: s.form.engine; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1 }
                         }
                         FText { objectName: "oldVersions"; visible: !!s.old_versions; text: "✓  " + s.old_versions; color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
                         FText { objectName: "copiedModels"; visible: !!s.copied_models; text: s.copied_models || ""; color: theme.muted; font.pixelSize: theme.micro; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -1803,17 +1814,17 @@ ApplicationWindow {
                                 FButton { objectName: "imagePackRepair"; visible: s.image_pack.repairable && s.image_pack.downloaded_bytes > 0 && !s.image_pack.busy; text: t("Repair", "修复"); enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("repair")
                                     HoverHandler { id: imagePackRepairHover }
                                     FToolTip { objectName: "imagePackRepairTip"; delay: 300; x: parent.width - width; y: parent.height + 4; visible: parent.unavailable && (imagePackRepairHover.hovered || s.image_pack.engine_clicked && parent.activeFocus) && !win.dialogShown
-                                               text: t("FreeVideo is using the image model, so its files cannot be repaired or removed now. Close FreeVideo and try again.", "FreeVideo 正在使用图像模型，暂时不能修复或删除。关闭 FreeVideo 后再试。") }
+                                               text: t("FreeVideo is using the image model, so its files cannot be repaired or removed now. Choose \"Stop FreeVideo\" on the Launch page first.", "FreeVideo 正在使用图像模型，暂时不能修复或删除。请先在“启动”页点“停止 FreeVideo”。") }
                                 }
                                 FButton { objectName: "imagePackCheck"; visible: s.image_pack.ready && !s.image_pack.busy; text: t("Check files", "检查文件"); flat: true; enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("verify")
                                     HoverHandler { id: imagePackCheckHover }
                                     FToolTip { objectName: "imagePackCheckTip"; delay: 300; x: parent.width - width; y: parent.height + 4; visible: parent.unavailable && (imagePackCheckHover.hovered || s.image_pack.engine_clicked && parent.activeFocus) && !win.dialogShown
-                                               text: t("FreeVideo is using the image model, so its files cannot be checked or removed now. Close FreeVideo and try again.", "FreeVideo 正在使用图像模型，暂时不能检查文件或删除。关闭 FreeVideo 后再试。") }
+                                               text: t("FreeVideo is using the image model, so its files cannot be checked or removed now. Choose \"Stop FreeVideo\" on the Launch page first.", "FreeVideo 正在使用图像模型，暂时不能检查文件或删除。请先在“启动”页点“停止 FreeVideo”。") }
                                 }
                                 FButton { objectName: "imagePackRemove"; visible: s.image_pack.removable_bytes > 0 && !s.image_pack.busy; text: t("Remove", "删除"); flat: true; enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("remove")
                                     HoverHandler { id: imagePackRemoveHover }
                                     FToolTip { objectName: "imagePackRemoveTip"; delay: 300; x: parent.width - width; y: parent.height + 4; visible: parent.unavailable && (imagePackRemoveHover.hovered || s.image_pack.engine_clicked && parent.activeFocus) && !win.dialogShown
-                                               text: t("FreeVideo is using the image model, so its files cannot be checked or removed now. Close FreeVideo and try again.", "FreeVideo 正在使用图像模型，暂时不能检查文件或删除。关闭 FreeVideo 后再试。") }
+                                               text: t("FreeVideo is using the image model, so its files cannot be checked or removed now. Choose \"Stop FreeVideo\" on the Launch page first.", "FreeVideo 正在使用图像模型，暂时不能检查文件或删除。请先在“启动”页点“停止 FreeVideo”。") }
                                 }
                             }
                         }
@@ -1916,7 +1927,7 @@ ApplicationWindow {
                 FButton {
                     objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard && !low; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
                     text: s.setup_pending ? s.setup_wait_text : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
-                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !(s.page === "launcher" && s.needs_consent && !accepted)
+                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
                     onClicked: { if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
                 }
@@ -1959,7 +1970,7 @@ ApplicationWindow {
                         (backButton.visible ? backButton.width + 8 : 0) + (pauseButton.visible ? pauseButton.width + 8 : 0) +
                         (launchInstalled.visible ? launchInstalled.width + 8 : 0))))
                     text: s.setup_pending ? keepTogether(s.setup_wait_text) : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
-                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !(s.page === "launcher" && s.needs_consent && !accepted)
+                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem && !(s.page === "launcher" && s.needs_consent && !accepted)
                              && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
                     onClicked: { if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
                 }
@@ -2106,10 +2117,10 @@ ApplicationWindow {
                 FButton { visible: rg.confirming; singleLine: true; leftPadding: 8; rightPadding: 8; Layout.preferredHeight: 32; implicitWidth: Math.max(72, contentItem.implicitWidth + 16)
                           text: t("Keep downloading", "继续下载"); onClicked: win.modelConfirm = "" }
                 FButton { visible: (rg.m.state === "downloading") && !rg.confirming; objectName: "modelCancel-" + rg.key; singleLine: true; font.weight: Font.Normal
-                          leftPadding: 8; rightPadding: 8; Layout.preferredWidth: 72; Layout.preferredHeight: 32
+                          leftPadding: 8; rightPadding: 8; Layout.preferredWidth: Math.max(72, contentItem.implicitWidth + 16); Layout.preferredHeight: 32
                           text: t("Cancel", "取消"); onClicked: win.modelConfirm = "cancel:" + rg.key }
                 FButton { visible: (rg.m.state === "missing" || rg.m.state === "paused"); objectName: "modelInstall-" + rg.key
-                          outline: true; singleLine: true; leftPadding: 8; rightPadding: 8; Layout.preferredWidth: 72; Layout.preferredHeight: 32
+                          outline: true; singleLine: true; leftPadding: 8; rightPadding: 8; Layout.preferredWidth: Math.max(72, contentItem.implicitWidth + 16); Layout.preferredHeight: 32
                           text: rg.m.state === "paused" ? t("Resume", "继续") : t("Install", "安装")
                           // The video model of an installation set up with the environment alone: its size comes from the plan.
                           enabled: rg.m.can_act !== false && (rg.m.bytes > 0 || rg.key === "video") || rg.m.state === "paused"
@@ -2267,7 +2278,7 @@ ApplicationWindow {
                                       : modelPage.m.state === "paused" ? t("Paused", "已暂停") : modelPage.m.state === "removing" ? t("Removing", "正在删除") : t("Not installed", "未安装") } }
                 }
                 FButton { objectName: "modelCancelTop"; visible: !!modelPage.m && modelPage.m.state === "downloading"; singleLine: true; leftPadding: 8; rightPadding: 8; font.weight: Font.Normal
-                          Layout.preferredWidth: 72; Layout.preferredHeight: 32; text: t("Cancel", "取消")
+                          Layout.preferredWidth: Math.max(72, contentItem.implicitWidth + 16); Layout.preferredHeight: 32; text: t("Cancel", "取消")
                           onClicked: win.modelConfirm = "cancel:" + win.modelOpen }
             }
             FGroup {
@@ -2437,7 +2448,7 @@ ApplicationWindow {
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
                                     FText { id: speedTitle; text: t("Connection speed", "连接速度"); Layout.fillWidth: true }
-                                    FText { id: speedNote; text: s.probe.status === "running" ? t("Testing sources: {done}/{total}", "正在测速：{done}/{total}", {done: s.probe.progress?.done || 0, total: s.probe.progress?.total || "…"}) : t("Compare sources on this computer.", "比较本机下载源速度。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                    FText { id: speedNote; text: s.probe.status === "running" ? t("Testing sources: {done}/{total}", "正在测速：{done}/{total}", {done: s.probe.progress?.done || 0, total: s.probe.progress?.total || "…"}) : t("Compare how fast each download source is.", "比较本机下载源速度。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                                 }
                                 FButton { id: speedTestButton; objectName: "speedTestButton"; text: s.probe.status === "running" ? t("Testing…", "测速中…") : t("Test speed", "测速"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.probe.status !== "running"; onClicked: backend.speedTest() }
                             }
@@ -2526,7 +2537,7 @@ ApplicationWindow {
                                     // Held back by something running, said here until that has ended.
                                     readonly property string refused: !s.version_refused || s.version_refused.direction !== modelData || versionSwitching ? ""
                                         : s.version_refused.reason === "video" ? t("A video is generating. Try again when it finishes.", "视频正在生成，完成后再试。")
-                                        : t("The background task is busy. You can do this when it finishes.", "后台正在忙，完成后可以操作")
+                                        : t("A background task is running. You can do this when it finishes.", "后台正在忙，完成后可以操作")
                                     readonly property bool confirming: confirmingWay === modelData
                                     // FreeVideo is open now and the older version opens it again by itself.
                                     readonly property bool starts: !!s.update.rollback && s.update.rollback[modelData + "_starts"] === true
@@ -2545,9 +2556,11 @@ ApplicationWindow {
                                             FText { text: wayBack.first ? t("Previous version · {version}", "上一个版本 · {version}", {version: wayBack.version}) : t("Earlier version", "更早的版本") + " · " + wayBack.version; Layout.fillWidth: true }
                                             FText {
                                                 objectName: wayBack.first ? "previousVersionNote" : "earlierVersionNote"
-                                                text: wayBack.move && wayBack.move.phase === "downloading" ? t("Downloading {version} again…", "正在重新下载 {version}…", {version: wayBack.move.version}) + (percent(wayBack.move) ? " " + percent(wayBack.move) : "")
+                                                text: wayBack.move && wayBack.move.phase === "downloading" && !wayBack.move.preparing ? (percent(wayBack.move) ? t("Downloading {version} · {percent}", "正在下载 {version} · {percent}", {version: wayBack.move.version, percent: percent(wayBack.move)}) : t("Downloading {version}", "正在下载 {version}", {version: wayBack.move.version}))
+                                                    : wayBack.move && wayBack.move.preparing && wayBack.move.done > 0 ? (wayBack.move.starts ? t("Going back to {version} · {percent}. FreeVideo restarts on its own when this is done.", "正在退回到 {version} · {percent}，完成后 FreeVideo 会自动重启。", {version: wayBack.move.version, percent: percent(wayBack.move)})
+                                                        : t("Going back to {version} · {percent}. Then click Start FreeVideo.", "正在退回到 {version} · {percent}，完成后点击“启动 FreeVideo”。", {version: wayBack.move.version, percent: percent(wayBack.move)}))
                                                     : wayBack.move ? (wayBack.move.starts ? t("Going back to {version}. FreeVideo restarts on its own when this is done.", "正在退回到 {version}，完成后 FreeVideo 会自动重启。", {version: wayBack.move.version})
-                                                        : t("Going back to {version}. When this is done, click Start FreeVideo in the launcher.", "正在退回到 {version}，完成后请在启动器中点击“启动 FreeVideo”。", {version: wayBack.move.version}))
+                                                        : t("Going back to {version}. When this is done, click Launch FreeVideo in the launcher.", "正在退回到 {version}，完成后请在启动器中点击“启动 FreeVideo”。", {version: wayBack.move.version}))
                                                     : wayBack.refused && !wayBack.confirming ? wayBack.refused
                                                     : wayBack.failure ? wayBack.failure.text
                                                     : wayBack.confirming ? (wayBack.starts ? t("Models and videos are kept. FreeVideo restarts on its own afterwards.", "模型和视频都会保留。退回后 FreeVideo 会自动重启。")
@@ -2567,9 +2580,19 @@ ApplicationWindow {
                                             onClicked: backend.reportProblem(plainText(wayBack.failure.text) + "\n" + wayBack.failure.report, plainText(title))
                                         }
                                         FButton {
+                                            // Until the switch itself begins: this version stays as it is.
+                                            objectName: wayBack.first ? "previousVersionCancel" : "earlierVersionCancel"
+                                            implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1
+                                            visible: !!wayBack.move && wayBack.move.phase === "downloading"
+                                            text: t("Cancel", "取消")
+                                            onClicked: backend.action("cancel-version", false)
+                                        }
+                                        FButton {
                                             objectName: wayBack.first ? "previousVersionButton" : "earlierVersionButton"
                                             implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1
-                                            text: wayBack.move ? t("Going back…", "正在退回…") : wayBack.checking ? t("Checking…", "正在检查…")
+                                            // While it can still be cancelled there is that one key; how far it is stands in the words.
+                                            visible: !wayBack.move || wayBack.move.phase !== "downloading"
+                                            text: wayBack.move ? t("Switching…", "正在切换…") : wayBack.checking ? t("Checking…", "正在检查…")
                                                 : wayBack.failure ? t("Retry", "重试")
                                                 : wayBack.confirming ? t("Confirm", "确认退回") : t("Go back", "回到此版本")
                                             enabled: !s.busy && !versionSwitching && !s.version_checking
@@ -2607,7 +2630,8 @@ ApplicationWindow {
                                         text: s.cleanup.status === "scanning" ? t("Checking…", "正在检查…") :
                                             s.cleanup.status === "cleaning" ? t("Cleaning…", "正在清理…") :
                                             s.cleanup.status === "ready" ? (s.cleanup.bytes > 0 ? t("About {size} can be freed. Models, environments and videos are kept.", "约 {size} 可清理，保留模型、运行环境和视频。", {size: bytes(s.cleanup.bytes)}) : t("Nothing to clean", "暂无可清理的下载缓存")) :
-                                            s.cleanup.status === "complete" ? (s.cleanup.skipped ? t("Freed {size}. Some files changed; check again.", "已释放 {size}。部分文件已变化，请重新检查。", {size: bytes(s.cleanup.released_bytes || 0)})
+                                            s.cleanup.status === "complete" ? (s.cleanup.in_use ? t("Freed {size}. Some files are in use and were kept.", "已释放 {size}。部分文件正在使用，已保留。", {size: bytes(s.cleanup.released_bytes || 0)}) :
+                                                                  s.cleanup.skipped ? t("Freed {size}. Some files changed; check again.", "已释放 {size}。部分文件已变化，请重新检查。", {size: bytes(s.cleanup.released_bytes || 0)})
                                                                   : t("Freed {size}.", "已释放 {size}。", {size: bytes(s.cleanup.released_bytes || 0)})) :
                                             s.cleanup.status === "busy" ? t("Another task is using these files. Try again when it finishes.", "其他任务正在使用这些文件，完成后可重试。") :
                                             s.cleanup.status === "error" ? (s.cleanup.message || t("Cleanup could not finish. Check again to retry.", "清理未完成，可重新检查后再试。")) :
@@ -2786,7 +2810,7 @@ ApplicationWindow {
                             }
                             FSlider { objectName: "compatibilitySlider"; Layout.fillWidth: true; from: 0; to: 3; stepSize: 1; value: s.compatibility.level || 0; enabled: s.compatibility.available && !s.busy; snapMode: Slider.SnapAlways; onMoved: backend.compatibilityLevel(Math.round(value)) }
                             FText { objectName: "compatibilityNote"; text: s.compatibility.available ? t("Applies to the next generation; higher levels are slower and may slightly change the picture.", "从下次生成起生效，档位越高越慢，画面可能略有变化。") : s.compatibility.checked ? t("This computer's GPU could not be identified, so the level cannot be changed for now.", "未能识别这台电脑的显卡，暂时不能调整兼容档位。")
-                                  : t("Available after hardware setup.", "完成硬件检查后可调整。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                  : t("Available after the hardware check.", "完成硬件检查后可调整。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             FDivider {}
                             FSwitch { objectName: "compatibilityAutomatic"; Layout.fillWidth: true; text: t("Raise the level automatically after an unexpected interruption", "异常中断后自动提高兼容档位"); checked: !!s.compatibility.automatic; enabled: s.compatibility.available && !s.busy; onToggled: backend.compatibility(s.compatibility.level, checked) }
                         }
@@ -3096,7 +3120,7 @@ ApplicationWindow {
     }
 
     FPopup {
-        id: updateDialog; visible: updateDialogWanted && !archivesDialog.visible
+        id: updateDialog; visible: updateDialogWanted && !archivesDialog.visible && !s.update.moved
         objectName: "updateDialog"
         width: Math.min(540,win.width-40); closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         // State changes also close it (an update started from the banner or a
@@ -3484,10 +3508,18 @@ ApplicationWindow {
     FDialog {
         objectName: "closePendingDialog"; visible: closePending
         title: t("Pause and close?", "暂停并退出？")
-        text: t("The current task will stop. Downloaded files and your setup are retained for next time.", "会停止当前任务，已下载文件和安装进度会保留，下次可以继续。")
+        text: t("The current task will stop. Downloaded files and installation progress are kept, so you can continue next time.", "会停止当前任务，已下载文件和安装进度会保留，下次可以继续。")
         acceptText: t("Pause and close", "暂停并退出"); rejectText: t("Keep working", "继续处理"); destructive: true
         onAccepted: { closePending = false; exitAfterQuestions() }
         onRejected: closePending = false
+    }
+    FDialog {
+        objectName: "appMovedDialog"; visible: !!s.update.moved
+        title: t("Update", "更新")
+        text: t("FreeVideo has been moved. Quit and open it again, then update.", "FreeVideo 已移到其他位置。请退出后重新打开，再更新。")
+        acceptText: t("Quit", "退出"); rejectText: t("Cancel", "取消")
+        onAccepted: { backend.action("app_moved_seen", false); askExit() }
+        onRejected: backend.action("app_moved_seen", false)
     }
     FDialog {
         objectName: "stopEngineDialog"; visible: !!stopAsk

@@ -144,10 +144,20 @@ def main():
                           help='Approximate reuse between sampling steps (disabled by default)')
     generate.add_argument('--shifts', type=float, nargs=2, metavar=('VIDEO', 'AUDIO'),
                           help='Time shifts a LoRA for fewer steps was trained at (default: those of the model)')
+    generate.add_argument('--renoise', choices=('first', 'both'),
+                          help='Each step of the first pass, or of both, puts new noise on the finished picture, as a LoRA distilled that way needs (DMD, LCM)')
+    generate.add_argument('--step-points', type=lambda text: tuple(map(float, text.split(','))), metavar='1,...,0',
+                          help='Unshifted noise levels of the first pass a LoRA was distilled at, one more than there are steps (default: evenly spaced)')
+    generate.add_argument('--made-for-steps', type=int, choices=range(1, 33), metavar='1..32',
+                          help='First-pass steps an acceleration LoRA was made for: with that count two passes run (default: 8)')
     generate.add_argument('--model-lora', type=Path, metavar='FILE',
                           help='Acceleration LoRA of the model itself, put on before the LoRAs of --media')
     generate.add_argument('--sparse-attention', type=Path, metavar='FILE',
                           help='JSON settings of a block-sparse attention: its selector file and what it keeps (default: none)')
+    generate.add_argument('--weight-delta', nargs=2, metavar=('FILE', 'SHA256'),
+                          help='What an acceleration LoRA changes in the prepared INT8 weights (weight_delta): the model as with it merged')
+    generate.add_argument('--sampling-tables', metavar='SHA256',
+                          help='Other sampling tables to run that change with, such as those of a mix of two sets of weights')
     generate.add_argument('--fast-mode', choices=('fast2',),
                           help='Fastest mode: two steps with an additional adapter, pixels without the video VAE')
     generate.add_argument('--base-steps', type=int, choices=(*range(1, 33), 50), metavar='1..32',
@@ -223,8 +233,14 @@ def main():
         raise ValueError('Time shifts are not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.model_lora is not None:
         raise ValueError('An acceleration LoRA of the model is not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.renoise:
+        raise ValueError('Steps with new noise are not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.step_points:
+        raise ValueError('Noise levels of its own are not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.sparse_attention is not None:
         raise ValueError('Sparse attention is not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.weight_delta is not None:
+        raise ValueError('An acceleration LoRA as a weight change is not available on Mac yet')
     if sys.platform == 'darwin' and args.command in ('plan', 'generate', 'encode', 'doctor'):
         from .macos_generate import dispatch
         return dispatch(args)

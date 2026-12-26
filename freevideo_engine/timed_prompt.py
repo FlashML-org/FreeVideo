@@ -13,7 +13,10 @@ from .i18n import keyword_list, keyword_words
 # The same space set as ECMAScript's \s and trim(), written out so Python and JavaScript read a line alike.
 SP = '\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
 SPACES = '\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
-TIME = re.compile(r'^[ \t　]*([0-9]{1,3}):([0-5][0-9])(?:\.([0-9]{1,3}))?(?![0-9.:])[ \t　]*(.*)$')
+TIME = re.compile(r'^[ \t　]*([0-9]{1,3}):([0-5][0-9])(?:\.([0-9]{1,3}))?'
+                  # A line may say until when (0:02-0:05, 0:02 - 0:05:): it begins at the first.
+                  r'(?:[ \t　]*[-\u2013\u2014~\uff5e\u301c\u5230\u81f3][ \t　]*[0-9]{1,3}:[0-5][0-9](?:\.[0-9]{1,3})?(?![0-9])[:：]?)?'
+                  r'(?![0-9.:])[ \t　]*(.*)$')
 LOOSE = re.compile(r'^[ \t　]*[0-9]{1,3}:[0-9]{1,2}(?![0-9:])')
 SPEECH = re.compile(r'^@?([^:：' + SP + r'][^:：]{0,11}?)[ \t　]*[:：][ \t　]*([^' + SP + r'].*)$')
 NAME_BREAK = re.compile(r'[,.;!?，。；！？]')

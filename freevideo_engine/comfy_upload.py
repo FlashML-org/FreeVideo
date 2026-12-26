@@ -173,7 +173,7 @@ def register():
 
     @server.routes.get('/freevideo/lora/check')
     async def lora_check(request):
-        from .comfy_assets import resolve_loras
+        from .comfy_assets import listed_lora, resolve_loras
         from .lora_check import check_installed_file, file_identity
         try:
             name = request.query.get('name')
@@ -182,7 +182,7 @@ def register():
                 result = await asyncio.to_thread(check_named_file, name, folders=folder_paths)
             else:
                 listed = folder_paths.get_filename_list('loras')
-                if isinstance(name, str) and name.lower().endswith('.safetensors') and name not in listed:
+                if isinstance(name, str) and name.lower().endswith('.safetensors') and listed_lora(name, listed) is None:
                     # A row whose file is gone (deleted, renamed, or a workflow from another machine).
                     return web.json_response({'usable': False, 'reason': 'missing'}, headers={'Cache-Control': 'no-store'})
                 path = resolve_loras(json.dumps([dict(name=name)]), listed,

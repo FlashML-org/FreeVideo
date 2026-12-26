@@ -43,7 +43,9 @@ from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
 
 from .. import comfy_environment, processes
+from ..chosen_model import OWN
 from ..long_paths import io_path
+from ..pool_resources import usual_steps
 from .engine_executor import EngineExecutor, EngineHost
 
 _LOG = logging.getLogger(__name__)
@@ -63,8 +65,8 @@ NUMBERS = ('text', 'width', 'height', 'seconds', 'seed', 'two_pass', 'base_steps
            'voice_reference', 'hide_tail', 'allow_empty_prompt', 'upscale_from')
 # Inputs PromptEnvelope does not estimate: a run that sets one gets no estimate (it runs alone, as in 0.6). The other
 # inputs the page service adds (shown_estimate, not_rewritten, requested_level, chain) do not change what a run holds.
-UNESTIMATED_DEFAULTS = dict(first=None, last=None, references=None, loras=None, conditioning=None, media=None,
-                            upscale_to='', fast_mode='none')
+UNESTIMATED_DEFAULTS = dict(first=None, last=None, references=None, loras=None, conditioning=None,
+                            upscale_to='', fast_mode='none', region_edit='')
 
 
 def wanted():
@@ -72,12 +74,35 @@ def wanted():
     return os.environ.get(POOL_CONTROL) == '1' and not os.environ.get('FREEVIDEO_EXECUTOR_DEVICE')
 
 
+# PromptEnvelope goes by the kind of a file alone, which it reads from the name.
+KINDS = dict(image='a.png', video='a.mp4', audio='a.wav')
+
+
+def media_rows(media):
+    """The frames, pictures, clips and sounds a run was given (comfy_assets.resolve_assets) as the rows PromptEnvelope counts;
+    None when there is anything else in it, such as LoRAs."""
+    if not isinstance(media, dict) or set(media) - {'first', 'last', 'middle', 'references'}:
+        return None
+    kinds = ['image' for role in ('first', 'last') if media.get(role)] + ['image' for _ in media.get('middle') or ()]
+    kinds += [row.get('kind') for row in media.get('references') or ()]
+    return None if any(kind not in KINDS for kind in kinds) else [dict(file=KINDS[kind]) for kind in kinds]
+
+
 def envelope_graph(inputs):
-    """The run as the one-node graph PromptEnvelope reads, or None when it sets something that is not estimated."""
+    """The run as the graph PromptEnvelope reads, or None when it sets something that is not estimated."""
     for key, default in UNESTIMATED_DEFAULTS.items():
         if inputs.get(key, default) not in (default, None, '', [], {}):
             return None
-    return {'1': dict(class_type='FreeVideoGenerate', inputs={key: inputs[key] for key in NUMBERS if key in inputs})}
+    if (inputs.get('model') not in (None, '', OWN) or inputs.get('model_lora')) and (inputs.get('media') or not usual_steps(inputs)):
+        return None                # the estimate is of the installation's own weights
+    graph = {'1': dict(class_type='FreeVideoGenerate', inputs={key: inputs[key] for key in NUMBERS if key in inputs})}
+    if inputs.get('media'):
+        rows = media_rows(inputs['media'])
+        if rows is None:
+            return None
+        graph['2'] = dict(class_type='FreeVideoMedia', inputs=dict(assets=json.dumps(rows)))
+        graph['1']['inputs']['media'] = ['2', 0]
+    return graph
 
 
 def auxiliary_busy(server):
@@ -289,21 +314,42 @@ class PooledEngineExecutor(EngineExecutor):
                 removed = False
                 card = self.cards.get(record.get('card'))
                 confirmed = record.get('pool') == 'running'
-                worker_run = record.get('worker_run')
         if removed:
             self._tell(record, 'ended')
             self._wake()
             return 'cancelled'
         if card is not None and confirmed:
-            threading.Thread(target=self._send_cancel, args=(card, worker_run), daemon=True).start()
+            threading.Thread(target=self._send_cancel, args=(record, card), daemon=True).start()
         # An unconfirmed run is cancelled once its worker says it has it (_reconcile).
         return 'cancelling'
 
-    def _send_cancel(self, card, run_id):
+    def _send_cancel(self, record, card):
+        """Tell the run's worker to stop it. One that did not hear it is told again on a later pass (_repeat_cancels)."""
+        with self.lock:
+            run_id = record.get('worker_run')
+            if run_id is None or record.get('cancel_told') == run_id or record.get('cancel_sending') == run_id:
+                return
+            record['cancel_sending'] = run_id
+        told = False
         try:
             card.request('/cancel', dict(run_id=run_id))
+            told = True
         except (OSError, ValueError):
             _LOG.debug('[FreeVideo] Cancel not delivered to GPU %s', card.device.index, exc_info=True)
+        finally:
+            with self.lock:
+                record['cancel_sending'] = None
+                if told:
+                    record['cancel_told'] = run_id
+
+    def _repeat_cancels(self):
+        with self.lock:
+            left = [(record, self.cards.get(record.get('card'))) for record in (self.records[key] for key in self.running)
+                    if record.get('pool') == 'running' and record['cancel'].is_set() and record.get('cancel_sending') is None
+                    and record.get('cancel_told') != record.get('worker_run')]
+        for record, card in left:
+            if card is not None and not card.exited():
+                threading.Thread(target=self._send_cancel, args=(record, card), daemon=True).start()
 
     def move_first(self, run_id):
         with self.lock:
@@ -316,6 +362,21 @@ class PooledEngineExecutor(EngineExecutor):
             return True
 
     # The executor as a whole -----------------------------------------------------------------------------
+    def accepting(self, taken=()):
+        """Whether one more video would find a card: fewer are at hand than there are cards that make videos now. At hand:
+        this line's, and `taken`, the chain or run ids of videos that have no run here at the moment. Whether its memory
+        fits beside the others is the scheduler's to say. With every worker gone it is taken, to end with that reason."""
+        with self.lock:
+            if self.closed:
+                return False
+            here = {self.records[key]['job_key'] for key in (*self.running, *self.waiting)}
+            return not set(self.cards) - self.unavailable or len(here | set(taken)) < self.cards_on()
+
+    def cards_on(self):
+        """How many graphics cards make videos now: not one left to other programs, borrowed or without its worker."""
+        with self.lock:
+            return len(set(self.cards) - self.unavailable - self._aside() - self.scheduler.guests())
+
     def busy(self):
         with self.lock:
             return bool(self.running) or bool(self.waiting)
@@ -573,6 +634,7 @@ class PooledEngineExecutor(EngineExecutor):
             self._reconcile(run_id)
         self._reap_exited()
         self._fail_unplaceable()
+        self._repeat_cancels()
         self._tell_queued()
         self._empty_lent()
         with self.lock:
@@ -608,6 +670,8 @@ class PooledEngineExecutor(EngineExecutor):
                 attempt = record.get('attempt', 0) + 1
                 record.update(state='running', started_at=self.clock(), card=device.uuid, pool='submitting',
                               seen=0, attempt=attempt, worker_run='%s.%d' % (task.id, attempt))
+                for key in self.running if len(self.running) > 1 else ():
+                    self.records[key]['beside'] = True
                 self._hold(task.id, device.uuid)
                 self.used.setdefault(record['job_key'], set()).add(device.uuid)
                 self.used.move_to_end(record['job_key'])
@@ -658,8 +722,19 @@ class PooledEngineExecutor(EngineExecutor):
 
     def _submit(self, record, card):
         # The chain part as the engine reads it is asked for when it starts, as EngineExecutor._execute asks.
-        chain = self._chain(record)
-        queued = EngineHost(self, record).queued()
+        attempt = record['worker_run']
+        if record.get('alone'):     # nothing runs beside it; what the other cards still hold goes back too
+            for other in list(self.cards.values()):
+                if other is not card and not other.exited():
+                    self._release_card(other, 'memory')
+        try:
+            chain = self._chain(record)
+            queued = EngineHost(self, record).queued()
+        except Exception as error:   # nothing was sent: it ends here with its reason, and the card takes the next
+            _LOG.exception('[FreeVideo] A run could not be prepared for GPU %s', card.device.index)
+            # Not under the lock: ending a run tells listeners, which take the prompt queue's lock (queued_rewrite).
+            self._finished(record, dict(state='failed', text=str(error).strip() or type(error).__name__), attempt=attempt)
+            return
         with self.lock:
             record['_chain'], record['queued'] = chain, queued
         value = dict(run_id=record['worker_run'], node=record['node'], inputs=record['inputs'], chain=chain,
@@ -679,7 +754,7 @@ class PooledEngineExecutor(EngineExecutor):
                 self.wake.notify_all()
                 return
         if cancelled:
-            self._send_cancel(card, record['worker_run'])
+            self._send_cancel(record, card)
         self._follow(record, card)
 
     def _reconcile(self, run_id):
@@ -698,7 +773,7 @@ class PooledEngineExecutor(EngineExecutor):
             with self.lock:
                 record['pool'] = 'running'
             if record['cancel'].is_set():
-                self._send_cancel(card, record['worker_run'])
+                self._send_cancel(record, card)
             threading.Thread(target=self._follow, args=(record, card), daemon=True).start()
         elif state == 'forgotten':
             # It never started there: it waits again (on that card, as a retry does), or ends if it was cancelled.
@@ -724,13 +799,15 @@ class PooledEngineExecutor(EngineExecutor):
         self._release(record['id'])
         super()._end(record, state, **kwargs)
 
-    def _back_to_waiting(self, record):
-        """Under the lock: the run was not started (or its card is gone); it waits again in its turn."""
+    def _back_to_waiting(self, record, alone=False):
+        """Under the lock: the run was not started (or its card is gone, or memory did not reach for it beside another);
+        it waits again in its turn."""
         self._release(record['id'])
         if record['id'] in self.running:
             self.running.remove(record['id'])
-        record.update(state='pending', pool=None, card=None, seen=0, progress=None, worker_run=None)
-        self.scheduler.finished(record['id'], False, retry=True)
+        record.update(state='pending', pool=None, card=None, seen=0, progress=None, worker_run=None,
+                      report=None)      # what that try left is not the next one's
+        self.scheduler.finished(record['id'], False, retry=True, alone=alone)
         self.waiting.append(record['id'])
         ordered = sorted(self.waiting, key=lambda key: self.records[key].get('number', 0))
         self.waiting = deque(ordered)
@@ -795,10 +872,18 @@ class PooledEngineExecutor(EngineExecutor):
         self._finished(record, event)
         return True
 
-    def _finished(self, record, event):
+    def _finished(self, record, event, *, attempt=None):
         state = event.get('state')
+        reason = None
+        if state == 'failed' and not record['cancel'].is_set():
+            reason = self._failure(record, RuntimeError(event.get('text') or 'The generation did not finish'))
+            if self._once_more_alone(record, reason, attempt):
+                self._tell(record, 'requeued')
+                self._wake()
+                return
         with self.lock:
-            if record['state'] != 'running':
+            # attempt: the run a thread was started for; a later one of the same record has its own thread.
+            if record['state'] != 'running' or (attempt is not None and record['worker_run'] != attempt):
                 return
             if record['id'] in self.running:
                 self.running.remove(record['id'])
@@ -812,11 +897,31 @@ class PooledEngineExecutor(EngineExecutor):
             with self.lock:
                 self._end(record, 'cancelled', error=dict(code='cancelled', message='Cancelled'))
         else:
-            reason = self._failure(record, RuntimeError(event.get('text') or 'The generation did not finish'))
             with self.lock:
-                self._end(record, 'failed', error=reason)
+                self._end(record, 'failed', error=reason or self._failure(
+                    record, RuntimeError(event.get('text') or 'The generation did not finish')))
         self._tell(record, 'ended')
         self._wake()
+
+    def _once_more_alone(self, record, reason, attempt):
+        """A run the computer's memory did not reach for beside another card's waits again, once, for a turn with nothing
+        beside it: the estimate that let it start was too low, and the other run goes on as it is."""
+        short = reason.get('system_memory') or reason.get('paging_stop')
+        if not short and record.get('report') is not None:
+            try:
+                left = json.loads(Path(record['report']).with_suffix('.engine.json').read_text('utf-8'))
+                short = (left.get('failure') or {}).get('kind') == 'ram_pressure'
+            except (OSError, ValueError, AttributeError):
+                pass
+        with self.lock:
+            if not short or not record.get('beside') or record.get('alone') or record.get('chain_reported') \
+                    or record['cancel'].is_set() or record['state'] != 'running' \
+                    or (attempt is not None and record['worker_run'] != attempt):
+                return False
+            record['alone'] = True
+            _LOG.warning('[FreeVideo] Memory did not reach for run %s beside another; it runs again by itself', record['id'])
+            self._back_to_waiting(record, alone=True)
+        return True
 
     # Cards that stop -------------------------------------------------------------------------------------
     def _mark_unavailable(self, card):
@@ -941,12 +1046,13 @@ def start(server, folders, *, notify=None, cards_factory=Cards, sleep=time.sleep
         return None
     from ..admission import AdmissionLedger
     from ..gpu_scheduler import Scheduler
-    from ..pool_resources import PromptEnvelope, probe_host_memory
+    from ..pool_resources import PromptEnvelope, WorkerMemory, probe_host_memory
     ready_devices = [card.device for card in ready]
     if envelope_root is None:
         from ..comfy_bridge import installation_root
         envelope_root = installation_root()
-    executor = PooledEngineExecutor(None, folders, scheduler=Scheduler(ready_devices, AdmissionLedger(probe_host_memory)),
+    held = WorkerMemory(lambda: {card.device.uuid: card.process.pid for card in ready if not card.exited()})
+    executor = PooledEngineExecutor(None, folders, scheduler=Scheduler(ready_devices, AdmissionLedger(probe_host_memory, held)),
                                     cards=ready, server=server, notify=notify,
                                     envelope=PromptEnvelope(envelope_root, ready_devices), root=envelope_root,
                                     helpers=_installed_card(envelope_root))

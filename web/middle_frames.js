@@ -65,6 +65,14 @@ export const labels = {
 // The sentence for the notice line when the middle frames cannot be used as they are; '' when they can.
 // `rows` are the enabled media rows of the panel, `linked` the number of first/last/reference sockets connected.
 // A line that is not a fault: a long video is made in parts and only its first part takes the middle frames.
+// The same for whatever length is made in parts: neither the middle frames nor the last one go to the later parts
+// (comfy_chain.py ComfyHost.continued), so the last frame ends the first part.
+export function firstPartInfo(rows, t) {
+    const last = rows.some(row => row.role === 'last'), middle = rows.some(row => row.role === 'middle');
+    return last && middle ? t('The middle and last frames apply to the first part only.', '中间帧和尾帧只用于第一段。')
+        : last ? t('The last frame applies to the first part only, not the end of the video.', '尾帧只用于第一段，不在整条视频的末尾。')
+        : middle ? labels.firstPartOnly(t) : '';
+}
 export const middleInfo = (rows, seconds, t) => seconds >= SINGLE_SECONDS && rows.some(row => row.role === 'middle') ? labels.firstPartOnly(t) : '';
 export function middleNotice(rows, {first, last, references, seconds}, t) {
     const middle = rows.filter(row => row.role === 'middle');

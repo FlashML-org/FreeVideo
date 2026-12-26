@@ -271,6 +271,12 @@ def files(root=None, spec=None):
     return found
 
 
+def wanted(root, spec=None, these=None):
+    """The pack's files for finding them on this computer (model_reuse), each with where it goes."""
+    spec = spec or catalog()
+    return [dict(row, repo=row.get('repo', spec['repo']), target=str(_target(root, row))) for row in these or rows(spec)]
+
+
 def _intact(path, row, check):
     from .depth_reference import digest
     try:
@@ -285,7 +291,7 @@ def _partial(path):
 
 def install(root, progress=None, check=None, *, engine_root=None, spec=None):
     """Fetch what is missing into root; a file that is not the pinned one is kept under another name."""
-    from . import network
+    from . import model_reuse, network
     from .image_gen.image_pack import PackError as TransferError, _download_plan, _transfer
     from .failure_details import image_pack_error_code
     from .locking import runtime_lock
@@ -315,6 +321,15 @@ def install(root, progress=None, check=None, *, engine_root=None, spec=None):
                     network.retain_partial(path, 'rejected')
                 prune_failed(root, spec, row, 1)  # at most the newest failed copy stays while it is not in place
                 todo.append(row)
+            if todo:
+                # What is already on this computer, in this pack's folder or one named in Settings, is not downloaded.
+                brought = model_reuse.bring_in(wanted(root, spec, todo), check, beside=root / spec['folder'])
+                for row in todo:
+                    if row['file'] in brought:
+                        _receive(root, spec, ledger, row)
+                        prune_failed(root, spec, row, 0)
+                        _partial(_target(root, row)).unlink(missing_ok=True)
+                todo = [row for row in todo if row['file'] not in brought]
             if not todo:
                 return 'present'
             if any(row.get('revision', spec['revision']) is None for row in todo):

@@ -188,6 +188,12 @@ def popen(command, *, pass_fds=(), supervise=False, **kwargs):
     return subprocess.Popen(command, pass_fds=pass_fds, **kwargs)
 
 
+def end(process):
+    """End one from popen at once, without waiting for it. On a Mac that is the watcher it was started under: killed, it
+    would leave the worker running with its output open, asked to end it takes the worker with it."""
+    (process.terminate if sys.platform == 'darwin' else process.kill)()
+
+
 def gone(process):
     """The worker process no longer exists, checked directly rather than by a signal."""
     try:

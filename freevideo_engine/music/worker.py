@@ -115,7 +115,8 @@ def main(argv=None):
             error = "write_failed"
         else:
             error = "inference_failed"
-        result = dict(ok=False, error=error, detail=str(exc)[:2000], mode=locals().get("mode"))
+        from ..failure_details import error_name
+        result = dict(ok=False, error=error, exception=error_name(exc), detail=str(exc)[:2000], mode=locals().get("mode"))
         code = 1
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return code

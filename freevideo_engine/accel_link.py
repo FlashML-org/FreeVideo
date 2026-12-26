@@ -5,17 +5,37 @@ nothing is downloaded by looking. Codes and names only: the page says them in wo
 A LoRA that makes a video in fewer steps is one more way of sampling, with the steps its name says.
 """
 import copy
+from pathlib import Path
 import re
 
 from .schemes import read
 
-# Whether a video can be made with an added LoRA in place of the acceleration that is part of the installed weights. Until it can,
-# the page is given no Links and shows no field for one (accel_page.Page).
-USABLE = False
 SLOT = 'sampler'
 USUAL = 8               # steps taken when neither the file nor its repository says any
 STEPS = re.compile(r'(?<![\dA-Za-z.])(\d{1,3})[-_ ]?steps?(?![A-Za-z])', re.I)
 SUFFIX = '.safetensors'
+
+
+def base(data):
+    """The piece of a model whose acceleration is a file of its own, so that an added LoRA can take its place; None while there
+    is none that can be installed. In the other models the acceleration is part of the weights."""
+    able = [piece for piece in data['pieces'].values() if 'model' in piece['slots'] and 'package' in piece and piece.get('state') != 'planned']
+    return min(able, key=lambda piece: piece['code'], default=None)
+
+
+def _model(data):
+    """(the model an added piece goes with, that model's own way of sampling)."""
+    model = base(data) or min((piece for piece in data['pieces'].values() if 'model' in piece['slots']
+                               and data['specs'][piece['value']['spec']]['kind'].startswith('video')), key=lambda piece: piece['code'])
+    return model, next(data['pieces'][i] for i in data['specs'][model['value']['spec']]['original'] if SLOT in data['pieces'][i]['slots'])
+
+
+def int8_layers():
+    """{layer: shape} an added LoRA is put on: those of the INT8 weights of a model with the attention as published. Asked before
+    that model is installed, and whatever other one is."""
+    from .lora_check import LAYOUT
+    return {name.replace('.attn.orig.', '.attn.'): shape for name, shape in LAYOUT.items()
+            if re.search(r'^context_embedder$|\.attn\.(orig\.)?to_(q|k|v|out\.0)$|\.ff\.net\.(0\.proj|2)$', name)}
 
 
 def steps_of(file, repo=''):
@@ -39,16 +59,20 @@ def name_of(file, repo):
     return 'LoRA'
 
 
-def rows(found):
+def rows(found, data=None):
     """The page's rows of a look: the files that could be read, the one chosen first and then those that can be used."""
-    out = []
+    out, only = [], _model(data)[1]['params']['steps'] if data and base(data) else None
     for row in found['files']:
         if row.get('reason') == 'many':
             continue                    # more files than are read in one look
         can, why = bool(row.get('usable')), row.get('reason')
         if can and row.get('target') == 'image':
             can, why = False, 'image'
+        elif can and only and row.get('partial'):
+            can, why = False, 'layers'      # the INT8 weights would leave a part of its training out and say nothing
         steps = steps_of(row['file'], found['repo'])
+        if can and only and steps is not None and not only['min'] <= steps <= only['max']:
+            can, why = False, 'steps'       # this model has no table of times for them
         out.append(dict(id=read.USER + str(row.get('sha256'))[:12], file=row['file'], name=name_of(row['file'], found['repo']), kind=row['kind'], bytes=row['bytes'], can=can,
                         why=None if can else why or 'unknown', steps=steps or USUAL, told=steps is not None))
     return sorted(out, key=lambda row: (row['file'] != found['chosen'], not row['can']))
@@ -58,16 +82,16 @@ def piece(data, found, file):
     """The piece a file of a look becomes. ValueError when it cannot be one."""
     from .accel_sets import named
     row = next(row for row in found['files'] if row['file'] == file)
-    shown = next(row for row in rows(found) if row['file'] == file)
+    shown = next(row for row in rows(found, data) if row['file'] == file)
     if not shown['can']:
         raise ValueError(shown['why'])
     # It works like the model's own way of sampling, with other steps.
-    own = next(data['pieces'][i] for spec in data['specs'].values() if spec['kind'].startswith('video')
-               for i in spec['original'] if SLOT in data['pieces'][i]['slots'])
+    _, own = _model(data)
     params = copy.deepcopy(own['params'])
     params['steps']['default'] = min(params['steps']['max'], max(params['steps']['min'], shown['steps']))
-    source = {name: found[name] for name in ('host', 'repo', 'revision')}
-    source.update({name: row[name] for name in ('file', 'bytes', 'sha256')}, license={name: found['license'].get(name) for name in ('name', 'url', 'base')})
+    source = {name: row[name] for name in ('file', 'bytes', 'sha256')}
+    if found['host']:               # a file of this computer (accel_file) has no address and no licence to show
+        source.update({name: found[name] for name in ('host', 'repo', 'revision')}, license={name: found['license'].get(name) for name in ('name', 'url', 'base')})
     made = dict(id=read.USER + row['sha256'][:12], version=1, slots=[SLOT], layer=own['layer'], bind='weights', picture='changes',
                 saves=['steps'], show=dict(name=named(shown['name']), line=dict(words='scheme.added')), fits=copy.deepcopy(own['fits']), params=params,
                 rules=[copy.deepcopy(rule) for rule in own['rules'] if 'weights' not in rule], source=source, target='video')
@@ -77,13 +101,19 @@ def piece(data, found, file):
     return made
 
 
-def readable(data, kept):
-    """The added pieces a file on the disk names, without those that are not whole."""
+def local(made):
+    """Whether an added piece was a file of this computer: it is in the LoRA folder from the start, so nothing is fetched for it."""
+    return 'source' in made and set(made['source']) == read.LOCAL_SOURCE[0]
+
+
+def readable(data, kept, has=lambda row: True):
+    """The added pieces a file on the disk names, without those that are not whole, and without a file of this computer that is
+    not in the LoRA folder now (`has(row)`): put back there, it is on the list again."""
     out = {}
     for row in kept if isinstance(kept, list) else []:
         made, problems = row.get('piece') if isinstance(row, dict) else None, []
         try:
-            if read.check_piece(made, 'added', problems) and not problems and made['id'].startswith(read.USER) and made['slots'] == [SLOT]:
+            if read.check_piece(made, 'added', problems) and not problems and made['id'].startswith(read.USER) and made['slots'] == [SLOT] and (not local(made) or has(row)):
                 out[made['id']] = made
         except (AttributeError, KeyError, TypeError):
             continue
@@ -95,6 +125,46 @@ def row_id(made):
     return 'lora-' + made['source']['sha256'][:12]
 
 
+def loras(root):
+    """The LoRA folder of an installation."""
+    from .comfy_library import lora_folder
+    from .swap_lora import installation_folders
+    folders = installation_folders(root)
+    if folders is None:
+        raise FileNotFoundError('loras')
+    return lora_folder(folders)
+
+
+def path_of(kept, loras):
+    """Where the file of a local piece is: in the folder it was put into, and where that has none, in the LoRA folder of now."""
+    from .long_paths import io_path
+    folder = kept.get('folder')
+    if isinstance(folder, str) and folder:
+        path = Path(folder) / kept['file']
+        if io_path(path).is_file():
+            return path
+    return Path(loras()) / kept['file']
+
+
+def on_this_computer(root):
+    """{row_id: (path, sha256)} of the added pieces that were a file of this computer, for what makes the videos (chosen_model).
+    Whether the file is still there, and still that one, is asked by it."""
+    from .accel_use import added
+    out = {}
+    try:
+        rows = added(root)
+    except OSError:
+        return out
+    for kept in rows:
+        for made in readable(None, [kept]).values():
+            if local(made) and isinstance(kept.get('file'), str):
+                try:
+                    out[row_id(made)] = path_of(kept, lambda: loras(root)), made['source']['sha256']
+                except OSError:             # its disk is not there: it cannot be used now
+                    continue
+    return out
+
+
 class Links:
     """An installation's: looking at a link, and putting an added file into the download queue."""
 
@@ -103,7 +173,37 @@ class Links:
 
     def look(self, address):
         from . import lora_repo
-        return lora_repo.look(address, token=lora_repo.saved_token(), mirror=lora_repo.uses_mirror(self.folder))
+        return lora_repo.look(address, token=lora_repo.saved_token(), mirror=lora_repo.uses_mirror(self.folder), targets=int8_layers())
+
+    def look_file(self, path):
+        from . import accel_file
+        return accel_file.look(path, int8_layers())
+
+    def sweep(self):
+        """What a launcher that ended in the middle of an add left in the LoRA folder."""
+        from . import lora_add
+        try:
+            lora_add.sweep(self.loras())
+        except OSError:
+            pass
+
+    def place(self, found, adding):
+        """{file, folder}: its name in the LoRA folder, and which that was. `adding`: an accel_file.Adding, to give it up."""
+        from . import accel_file
+        from .lora_add import AddError
+        try:
+            folder = self.loras()
+        except OSError:
+            raise AddError('no_folder') from None
+        return dict(file=accel_file.place(found, folder, adding), folder=str(folder))
+
+    def has(self, kept):
+        """Whether the file of a local piece is where it was put."""
+        from .long_paths import io_path
+        try:
+            return io_path(path_of(kept, self.loras)).stat().st_size == kept['piece']['source']['bytes']
+        except (KeyError, OSError, TypeError):
+            return False
 
     def start(self, kept):
         """The row of its download, made when the piece is to be used and not before."""

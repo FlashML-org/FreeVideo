@@ -261,7 +261,8 @@ export const memoryFailure = (code, info) => code === 'no_memory'
 
 export function imageGenError(code, info, t) {
     const lost = lostEngineText(code, info?.cause, t);
-    if (lost) return lost.join(t(' ', ''));
+    if (lost) return [lost[0], memoryFailure(code, info) && info?.clean
+        ? t('Click "Clean up" first, then click "Retry". If it happens again, use a smaller size.', '请先点“一键清理”，再点“重试”。仍然出现时，请缩小尺寸。') : lost[1]].join(t(' ', ''));
     const reasons = {
         invalid_loras: ['The LoRA selection is invalid. Choose the files again.', 'LoRA 设置有误，请重新选择文件。'],
         invalid_lora_strength: ['LoRA strength must be between -100 and 100.', 'LoRA 强度必须在 -100 到 100 之间。'],
@@ -312,11 +313,13 @@ export function imageGenError(code, info, t) {
     if (code === 'no_memory') {
         // Where it ran out decides what helps: the reference pictures are read at a fixed size,
         // so a smaller canvas does not change that stage.
+        // With the Clean up key next to the card (info.clean), the action names it first.
         const stage = info?.stage, size = info?.fitted;
         if (stage === 'encode')
-            return say('Not enough GPU memory to load the reference images. Use fewer reference images, then try again.',
-                '显存不足，无法载入参考图。请减少参考图后重试。');
-        // With the Clean up key next to the card (info.clean), the action names it first.
+            return info?.clean ? say('Not enough GPU memory to load the reference images. Click "Clean up" first, then click "Retry". If it happens again, use fewer reference images.',
+                '显存不足，无法载入参考图。请先点“一键清理”，再点“重试”。仍然出现时，请减少参考图。')
+                : say('Not enough GPU memory to load the reference images. Use fewer reference images, then try again.',
+                    '显存不足，无法载入参考图。请减少参考图后重试。');
         if (stage === 'load' || stage === 'text')
             return info?.clean ? say('Not enough GPU memory to load the model. Click "Clean up" first, then click "Retry".',
                 '显存不足，无法加载模型。请先点“一键清理”，再点“重试”。')
@@ -334,13 +337,17 @@ export function imageGenError(code, info, t) {
         if (!info?.unified && Number.isFinite(need?.need_bytes) && Number.isFinite(need?.free_bytes) && need.free_bytes >= 0 && need.need_bytes > need.free_bytes) {
             const GIB = 2 ** 30, values = {need: (Math.ceil(need.need_bytes / GIB * 10) / 10).toFixed(1), free: (Math.floor(need.free_bytes / GIB * 10) / 10).toFixed(1)};
             return need.references > 0
-                ? say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Use fewer reference images, then try again.',
+                ? info?.clean ? say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Click "Clean up" first, then click "Retry". If it happens again, use fewer reference images.',
+                    '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请先点“一键清理”，再点“重试”。仍然出现时，请减少参考图。', values)
+                : say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Use fewer reference images, then try again.',
                     '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请减少参考图后重试。', values)
                 : info?.clean ? say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Click "Clean up" first, then click "Retry".',
                     '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请先点“一键清理”，再点“重试”。', values)
                 : say('Not enough GPU memory: this image needs about {need} GB, and {free} GB is free. Try again.',
                     '显存不足：生成这张图需要约 {need} GB，当前可用 {free} GB。请重试。', values);
         }
+        if (!info?.unified && need?.references > 0 && stage === 'denoise')
+            return say('Not enough memory. Use fewer reference images and try again.', '显存不足。请减少参考图后重试。');
         if (info?.clean)
             return say('Not enough GPU memory to generate this image. Click "Clean up" first, then click "Retry".',
                 '显存不足，无法生成这张图。请先点“一键清理”，再点“重试”。');

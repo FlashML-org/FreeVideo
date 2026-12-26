@@ -38,7 +38,7 @@ NAMES = {'report.json', 'report.csv', 'inventory.json', 'case.json', 'status.jso
          'prompt-rewrite.json',
          'plan.json', 'machine.before.json', 'comparison.json', 'profile.json',
          'result.json', 'gpu.csv', 'ram.jsonl', 'network.jsonl', 'optimization.json', 'storage.json', 'kernel-capabilities.json'}
-SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json'))
+SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json', 'lan-assistant.json'))
 # user:password@ in a web address. Looked for only where an @ follows: with none, a long run of colons took
 # the square of its length.
 SIGN_IN = re.compile(r'(?i)(https?://)(?=[^\s/@]*@)[^\s/@]+:[^\s/@]+@')

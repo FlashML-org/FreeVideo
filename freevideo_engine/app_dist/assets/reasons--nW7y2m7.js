@@ -1,1 +1,0 @@
-export{r as problemText}from"./reasons-CFCTtcTi.js";

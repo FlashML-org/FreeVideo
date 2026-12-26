@@ -6,12 +6,13 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import re
 import ssl
 import time
 from urllib import error, request
 
 from .chain_runner import ChainBusy, ChainPartTooShort, ChainRunner, ChainTooLong, RedoRequestChanged
-from . import chain_plan, chain_store
+from . import chain_plan, chain_store, slept
 from .prompt_vlm.rules import PROMPT_CHARS
 from .chain_errors import host_unavailable_body, route_body, storage_code
 
@@ -67,18 +68,41 @@ class ComfyHost:
         from .comfy_assets import voices
         return len(voices(inputs.get('assets'))) + (inputs.get('reference_audio') is not None) == 1
 
-    def continued(self, prompt, node, voice=False):
-        """A continued part's media panel keeps only the pictures it uses (prompt is this submission's copy), and
-        with voice the one reference sound (chain_runner.voice_part)."""
-        inputs = ComfyHost._media(prompt, node)
+    @staticmethod
+    def _gone(row):
+        """Whether a panel row's file is no longer in the input folder."""
+        from . import host
+        try:
+            return not (Path(host.folders().get_input_directory()) / row['file']).is_file()
+        except ImportError:
+            return False  # no page service: nowhere to look
+
+    def continued(self, prompt, node, voice=False, whole=None):
+        """A continued part's media panel keeps only the pictures it uses (prompt is this submission's copy), the
+        recording of the one character who speaks in it (continued_voice.one_voice, `whole` too), and else with voice the
+        one reference sound (chain_runner.voice_part). The prompt names no recording that is not sent."""
+        from .comfy_assets import references_in_use
+        from .continued_voice import one_voice, unvoiced
+        inputs, own, given = ComfyHost._media(prompt, node), prompt[node]['inputs'], None
+        text = own.get('text')
+        if isinstance(text, str):
+            # Only a part that is asked for a voice can take one (inputs below).
+            text, given = (one_voice(text, references_in_use((inputs or {}).get('assets')), whole)
+                           if own.get('voice_reference') is True else (unvoiced(text), None))
+            if given is not None and ComfyHost._gone(given):
+                text, given = unvoiced(text), None
+        # With several people the one sound may be somebody's who does not speak here.
+        voice = (inputs is not None and given is None and voice and ComfyHost._one_voice(inputs)
+                 and len(set(re.findall(r'<Subject (\d+)> is ', whole or str(text)))) < 2)
+        if isinstance(text, str) and not voice:
+            own['text'] = text
         if inputs is None:
             return
-        voice = voice and ComfyHost._one_voice(inputs)
         for name in ('first', 'last', *(() if voice else ('reference_audio',))):
             inputs.pop(name, None)
         if isinstance(inputs.get('assets'), str):
             from .comfy_assets import continued_assets
-            inputs['assets'] = continued_assets(inputs['assets'], voice=voice)
+            inputs['assets'] = continued_assets(inputs['assets'], voice=voice, given=given)
 
     def voice_waits(self, prompt, node):
         """A first part without a spoken line leaves the one reference sound to the parts that speak."""
@@ -254,24 +278,24 @@ class ComfyHost:
         # A rewrite or a single video the user started a moment ago finishes first; busy is said only after
         # ten minutes of waiting. Up to ten minutes waiting plus fifteen splitting hold the runner thread; there
         # is one active chain, so nothing else waits behind it.
-        waiting = time.monotonic() + 600
+        waited = slept.Awake()
         while True:
             try:
                 job = service.start('split', value)['job']
             except ValueError as failure:
-                if str(failure) != 'busy' or time.monotonic() > waiting or cancelled():
+                if str(failure) != 'busy' or waited() > 600 or cancelled():
                     too_long = str(failure) == 'invalid_prompt' and len(value.get('text') or '') > PROMPT_CHARS
                     return None, 'too_long' if too_long else {'model_missing': 'model_missing', 'busy': 'busy',
                                                               'context_length': 'too_long'}.get(str(failure), 'failed')
                 time.sleep(2)
                 continue
             parts, reason = self._split_job(service, job, cancelled)
-            if reason != 'busy' or time.monotonic() > waiting or cancelled():
+            if reason != 'busy' or waited() > 600 or cancelled():
                 return parts, reason
             time.sleep(2)
 
     def _split_job(self, service, job, cancelled):
-        deadline = time.monotonic() + 900
+        clock = slept.Awake()
         while True:
             try:
                 row = service.status(job)
@@ -285,7 +309,7 @@ class ComfyHost:
                 return None, ('memory' if error in ('ram_space', 'disk_space') else 'busy' if error == 'busy'
                               else 'unusable' if error == 'split_failed' else 'too_long' if error == 'context_length'
                               else 'failed')
-            if cancelled() or time.monotonic() > deadline:
+            if cancelled() or clock() > 900:
                 service.cancel(job)
                 stopping = time.monotonic() + 30
                 try:
@@ -404,13 +428,17 @@ def block_finished(chain, node_id, output, report_id, continuation=None):
         pass
 
 
+def _exists_in(root):
+    root = Path(root).resolve()
+    def exists(output):
+        path = (root / output).resolve()
+        return path.is_relative_to(root) and path.is_file()
+    return exists
+
+
 def hidden_outputs(root):
     try:
-        root = Path(root).resolve()
-        def exists(output):
-            path = (root / output).resolve()
-            return path.is_relative_to(root) and path.is_file()
-        return RUNNER.hidden(exists) if RUNNER is not None else set()
+        return RUNNER.hidden(_exists_in(root)) if RUNNER is not None else set()
     except Exception:
         return set()
 
@@ -445,6 +473,21 @@ def segment_identities(identities):
                       if name.startswith('FreeVideo/') and name.endswith('/video.mp4'))
     except Exception:
         return []
+
+
+def shared_segments(identities, root):
+    """The run folders of the part videos another long video is made of too, or one being made needs, when these
+    creations are deleted: they stay (`root`: the output folder)."""
+    if RUNNER is None:
+        return set()
+    outputs = {'FreeVideo/%s/video.mp4' % identity for identity in identities}
+    return {name[len('FreeVideo/'):-len('/video.mp4')] for name in RUNNER.parts_kept(outputs, _exists_in(root))
+            if name.startswith('FreeVideo/') and name.endswith('/video.mp4')}
+
+
+def needed(identity):
+    """Whether a long video being made, or waiting to be, still needs this creation."""
+    return RUNNER is not None and RUNNER.needs('FreeVideo/%s/video.mp4' % identity)
 
 
 def discard_chains(runs):
