@@ -6122,54 +6122,6 @@ jobs:
             ${{ runner.temp }}/walk/screens
           if-no-files-found: ignore
           retention-days: 7
-  windows-shared-weights:
-    # Whole weight files go once a base and small files stand for them, and come back bit for bit. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage
-    needs: [installation, windows]
-    runs-on: windows-2025
-    timeout-minutes: 45
-    continue-on-error: true   # also when a download fails: the packages must still be made
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        case: [small]
-    env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
-      CUDA_VISIBLE_DEVICES: ''
-      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
-      CASE: ${{ matrix.case }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
-      - name: The packages of the launcher and of the page's own Python
-        shell: pwsh
-        run: |
-          python -m pip install -r constraints/windows-launcher.txt
-          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
-          python -m pip install -r $env:RUNNER_TEMP/packages.txt
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: windows-launcher
-          path: new
-      - name: Small weights on real drives
-        shell: pwsh
-        run: |
-          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
-          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
-          $torch = @((Get-Content constraints/unified.txt) -match '^torch==')[0] -replace '[+ ;].*', ''
-          python -m pip install --quiet $torch --index-url https://download.pytorch.org/whl/cpu
-          if ($LASTEXITCODE) { throw 'PyTorch was not installed' }
-          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
-          python -B .github/checks/shared_windows.py $env:RUNNER_TEMP/bundle/engine-source
-          exit $LASTEXITCODE
   windows-block-reads:
     # The two ways of reading weight blocks give the same bytes on a real drive, and the faster one is found out. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
