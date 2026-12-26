@@ -94,14 +94,10 @@ def _upright(image):
         return image
 
 
-def load_references(stack, paths, *, edited_first=False):
-    """The reference pictures as the model reads them: upright, RGB, transparency on white. With edited_first (a mask
-    is drawn on the first one) that picture keeps its stored pixels, which the mask and the requested size are in."""
-    references = []
-    for index, path in enumerate(paths):
-        image = stack.enter_context(open_picture(path))
-        references.append(_flatten(image if edited_first and index == 0 else _upright(image)))
-    return references
+def load_references(stack, paths):
+    """The reference pictures as the model reads them: upright, RGB, transparency on white. A mask is drawn on the first
+    one as the page shows it, and the size asked for and checked is its size as shown (service.py): upright too."""
+    return [_flatten(_upright(stack.enter_context(open_picture(path)))) for path in paths]
 
 
 def next_request(inbox, wait, crowding=None):
@@ -397,7 +393,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     if hasattr(runner, 'last_plan'):
                         runner.last_plan = None
                     context.timing.enter('start')
-                    references = load_references(stack, value.get('images', []), edited_first=bool(value.get('mask')))
+                    references = load_references(stack, value.get('images', []))
                     region = {}
                     if value.get('mask'):
                         region['edit_mask'] = stack.enter_context(open_picture(value['mask']))
