@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import threading
 import time
+from types import SimpleNamespace
 
 from . import shared_file, video_threads
 
@@ -38,14 +39,29 @@ def can_write_video():
     return all(callable(getattr(export, name, None)) for name in ('_import_av', '_prepare_audio_stream', '_write_audio'))
 
 
-def write_video(chunks, fps, output_path, audio, audio_sample_rate):
+def write_video(chunks, fps, output_path, audio, audio_sample_rate, wait=lambda: None):
     """encode_video's file, byte for byte, from uint8 frames that are still being made: `chunks` gives them in order, and
-    audio() the sound, asked for after the last one. A file that is not finished is closed and left to the caller."""
+    audio() the sound, None while it is not known; after wait() it is. A file that is not finished is closed and left to the
+    caller.
+
+    The sound is encoded beside the picture as soon as it is known, which may be before the last frame or after the picture's
+    own end. Its packets are kept and written where they always were, after the picture's."""
+    from . import frames_beside
     export = importlib.import_module('diffusers.utils.export_utils')
     av = export._import_av()
     chunks = iter(chunks)
     first = next(chunks)
     container = av.open(output_path, mode='w')
+    written, encoding, packets = False, None, []
+
+    def encode_sound(last=False):
+        """Begun once the file has its header: writing that opens both encoders. After the last frame it waits for the sound."""
+        nonlocal encoding
+        if encoding is None and written and not frames_beside.switched_off() and (last or audio() is not None):
+            def encode():
+                wait()
+                export._write_audio(SimpleNamespace(mux=packets.append), sound, audio(), audio_sample_rate, av)
+            encoding = Later(encode, 'freevideo-encode-sound')
     try:
         stream = video_threads.pin(container.add_stream('libx264', rate=int(fps)))
         stream.height, stream.width = first.shape[1:3]
@@ -55,10 +71,21 @@ def write_video(chunks, fps, output_path, audio, audio_sample_rate):
             for picture in chunk.numpy():
                 for packet in stream.encode(av.VideoFrame.from_ndarray(picture, format='rgb24')):
                     container.mux(packet)
+                    written = True
+            encode_sound()
+        encode_sound(last=True)
         for packet in stream.encode():
             container.mux(packet)
-        export._write_audio(container, sound, audio(), audio_sample_rate, av)
+        if encoding is None:
+            wait()
+            export._write_audio(container, sound, audio(), audio_sample_rate, av)
+        else:
+            encoding.result()
+            for some in packets:
+                container.mux(some)
     finally:
+        if encoding is not None:
+            encoding.wait()             # it uses an encoder of the file that is closed here
         container.close()
 
 
@@ -80,7 +107,7 @@ class Writer:
     def __init__(self, path, fps, rate, held=None):
         self.path, self.fps, self.rate, self.held = Path(path), fps, rate, held
         self.waiting, self.audio, self.error, self.thread = collections.deque(), None, None, None
-        self.complete = self.stopped = False
+        self.ended = self.complete = self.stopped = False
         self.changed = threading.Condition()
 
     def put(self, frames):
@@ -98,10 +125,26 @@ class Writer:
             self.waiting.append(frames)
             self.changed.notify_all()
 
+    def sound(self, audio):
+        """The sound where it is known before the last frame: the one finish() gets."""
+        with self.changed:
+            self.audio = audio
+            self.changed.notify_all()
+
+    def end(self):
+        """Every frame was given. The encoder still holds the last second or two of the picture: it writes them while the sound
+        is decoded, and not after it. What goes wrong there is raised by finish(), as before."""
+        from . import frames_beside
+        if frames_beside.switched_off():
+            return
+        with self.changed:
+            self.ended = True
+            self.changed.notify_all()
+
     def finish(self, audio):
         """The sound, once every frame was given. Returns when the file is complete; what stopped the thread is raised here."""
         with self.changed:
-            self.audio, self.complete = audio, True
+            self.audio, self.ended, self.complete = audio, True, True
             self.changed.notify_all()
         self.thread.join()
         if self.error is not None:
@@ -124,7 +167,7 @@ class Writer:
     def _pictures(self):
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: self.stopped or self.waiting or self.complete)
+                self.changed.wait_for(lambda: self.stopped or self.waiting or self.ended)
                 if self.stopped:
                     raise _Stopped()
                 if not self.waiting:
@@ -133,9 +176,15 @@ class Writer:
                 self.changed.notify_all()
             yield frames
 
+    def _wait_for_sound(self):
+        with self.changed:
+            self.changed.wait_for(lambda: self.stopped or self.complete or self.audio is not None)
+            if self.stopped:
+                raise _Stopped()
+
     def _run(self):
         try:
-            write_video(self._pictures(), self.fps, str(self.path), lambda: self.audio, self.rate)
+            write_video(self._pictures(), self.fps, str(self.path), lambda: self.audio, self.rate, self._wait_for_sound)
         except _Stopped:
             pass
         except BaseException as error:          # noqa: BLE001 - raised by finish(), where the file was written before
@@ -152,7 +201,7 @@ class _Stopped(Exception):
 class Later:
     """One piece of work done beside the rest; result() waits for it and raises what stopped it. seconds: how long it took."""
 
-    def __init__(self, work):
+    def __init__(self, work, name='freevideo-save-frames'):
         self.error, self.seconds = None, 0.
 
         def run():
@@ -162,7 +211,7 @@ class Later:
             except BaseException as error:      # noqa: BLE001
                 self.error = error
             self.seconds = time.perf_counter() - began
-        self.thread = threading.Thread(target=run, name='freevideo-save-frames', daemon=True)
+        self.thread = threading.Thread(target=run, name=name, daemon=True)
         self.thread.start()
 
     def over(self):

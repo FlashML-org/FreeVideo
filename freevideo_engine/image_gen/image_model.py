@@ -21,6 +21,8 @@ FILE = 'image-model.json'
 H3_AREAS = {'standard': 2048, 'high': 4096}
 # Sampling steps of one H3 Image picture (h3_dit.SIGMAS has one point more than this).
 H3_STEPS = 6
+# The sampling steps each model takes: fixed by the model, not asked for. A report names them (MOSS: moss_pipeline.STEPS).
+STEPS = {QWEN: 8, H3: H3_STEPS, MOSS: 50}
 # MOSS-Image: side of the square whose area each tier asks for (1 MP, 4 MP).
 MOSS_AREAS = {'standard': 1024, 'high': 2048}
 # Qwen-Image takes no tier by name: 1 MP.
@@ -123,9 +125,37 @@ def within_most(model, width, height):
                key=lambda size: (abs(size[0] / size[1] - width / height), -size[0] * size[1]))
 
 
+def smaller_h3(width, height, pixels):
+    """The same shape for H3 Image in at most ``pixels``, never under the 4 MP it starts at; None when that is not smaller,
+    or the size is one of its 4 MP ones already (their sides are whole steps, so a few are a little over).
+    A side that would go under 256 stays at 256 and the other one gives way."""
+    least = H3_AREAS['standard'] ** 2
+    target = max(pixels, least)
+    if width * height <= max(target, least * 1.04):
+        return None
+    if target == least and min(width, height) * math.sqrt(least / (width * height)) >= LEAST_SIDE:
+        size = tuple(round(side * math.sqrt(least / (width * height)) / STEP) * STEP for side in (width, height))
+    else:
+        scale = math.sqrt(target / (width * height))
+        size = tuple(int(side * scale) // STEP * STEP for side in (width, height))
+        if min(size) < LEAST_SIDE:
+            long = int(target // LEAST_SIDE) // STEP * STEP
+            size = (long, LEAST_SIDE) if width > height else (LEAST_SIDE, long)
+    size = at_least_four_megapixels(H3, *size)
+    return size if size[0] * size[1] < width * height else None
+
+
 def at_least_four_megapixels(model, width, height):
-    """H3 Image is asked for the same shape at 4 MP when the request is smaller; the picture is not scaled back."""
-    if model != H3 or width * height >= H3_AREAS['standard'] ** 2:
-        return width, height
-    scale = math.sqrt(H3_AREAS['standard'] ** 2 / (width * height))
-    return tuple(max(32, round(value * scale / 32) * 32) for value in (width, height))
+    """H3 Image is asked for the same shape at 4 MP when the request is smaller; the picture is not scaled back.
+
+    Whole steps can leave it just under 4 MP (1280 x 704: 2752 x 1504), and the engine raises that once more
+    (h3_dit.canvas_size). So it is raised here until it stays: the size named is the one drawn, and the finished
+    picture is not refused for having another."""
+    least = H3_AREAS['standard'] ** 2
+    while model == H3 and width * height < least:
+        scale = math.sqrt(least / (width * height))
+        drawn = tuple(max(32, round(value * scale / 32) * 32) for value in (width, height))
+        if drawn == (width, height):
+            break
+        width, height = drawn
+    return width, height

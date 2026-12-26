@@ -674,7 +674,7 @@ def register(host_factory=None):
                 if missing:
                     return response(host_unavailable_body('after' if 'after' in missing else 'other'), 409)
             chain = await asyncio.to_thread(runner.create, value, True)
-            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task)
+            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task, request)
             return response({'chain': chain})
         except (ValueError, OSError) as failure:
             return refused(failure)
@@ -737,8 +737,10 @@ def register(host_factory=None):
     async def text(request):
         try:
             value = await body(request)
-            return response({'chain': runner.set_text(request.match_info['id'], request.match_info['block'],
-                                                      value.get('text') if isinstance(value, dict) else None)})
+            chain = runner.set_text(request.match_info['id'], request.match_info['block'],
+                                    value.get('text') if isinstance(value, dict) else None)
+            await asyncio.to_thread(page_chain.words_changed, server, chain['id'], request)
+            return response({'chain': chain})
         except STORED as failure:
             return refused(failure)
 
@@ -756,7 +758,7 @@ def register(host_factory=None):
                     return response(host_unavailable_body('after'), 409)
             chain = await asyncio.to_thread(runner.redo, identity, block, value.get('text'),
                                             value.get('client_id'), value.get('request_id'), True)
-            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task)
+            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task, request)
             return response({'chain': chain})
         except STORED as failure:
             return refused(failure)
@@ -770,7 +772,7 @@ def register(host_factory=None):
             except ValueError as failure:
                 return refused(failure)  # A malformed request, not a chain in the wrong state.
             chain = runner.resume(request.match_info['id'], value.get('client_id'), page=True)
-            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task)
+            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task, request)
             return response({'chain': chain})
         except STORED as failure:
             # A chain that cannot be resumed was answered 409, as a conflict with its state; it still is.

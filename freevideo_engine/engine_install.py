@@ -2,7 +2,8 @@
 
 `start(engine, python)` begins `setup --only engine` as a detached process of its own (closing the launcher that started it does
 not stop it, `stop(engine)` does; one started again from the page goes on too on Windows, and ends with the page service on
-Linux and a Mac, whose supervisor ends all below it) and `read(engine)` is what the page shows: {state: absent|installing|ready|failed, step, done, total, reason}
+Linux and a Mac, whose supervisor ends all below it) and `read(engine)` is what the page shows: {state: absent|installing|ready|failed, step, done, total, reason},
+and `offline` while its downloads wait for the network,
 in <engine>/launcher/engine-install.json. Only this module and the process it starts write that file.
 """
 import json
@@ -326,7 +327,8 @@ def read(engine):
         except (OSError, ValueError, TypeError):
             pass
     return dict(state=value['state'], step=str(value.get('step') or ''), done=int(value.get('done') or 0),
-                total=int(value.get('total') or 0), reason=value.get('reason'))
+                total=int(value.get('total') or 0), reason=value.get('reason'),
+                **dict(offline=True) if took_part and value['state'] == 'installing' and value.get('offline') is True else {})
 
 
 def _installer(engine):

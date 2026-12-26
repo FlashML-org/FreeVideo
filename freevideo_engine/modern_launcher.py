@@ -1247,6 +1247,9 @@ def main(session=None):
     if not (frozen and (sys.platform == 'darwin' and sys.argv[1:2] == ['--macos-process-host']
                         or sys.platform.startswith('linux') and sys.argv[1:2] == ['--freevideo-module'])):
         protect()
+    if frozen and os.name == 'nt':
+        from .unpacked_files import keep
+        keep()
     if (getattr(sys, 'frozen', False) and sys.platform == 'darwin'
             and sys.argv[1:2] == ['--macos-process-host']):
         from .macos_process_host import main as supervise

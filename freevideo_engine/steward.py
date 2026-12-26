@@ -73,14 +73,14 @@ class Steward:
         return host.server(load=False)
 
     # Steps that are this work's own, so it must not stop them when it gives the card over to itself.
-    OWN = dict(video=('video_busy',), image=('image_worker',), vlm=('video_busy',))
+    OWN = dict(video=('video_busy', 'resident'), image=('image_worker',), vlm=('video_busy',))
 
     def give_card(self, kind, *, server=None):
         """After ``kind`` work ran out of memory: let go of everything on the card that is not its own (the idle
-        compile, warm-ups, idle encoder, the picture worker, the host's models, a resident video worker's cache) so
+        compile, warm-ups, idle encoder, the picture worker, the resident video worker with every model it holds) so
         that it runs again alone. Raises BlockingIOError while another video holds the card."""
         done = set(self.OWN.get(kind, ()))
-        for step in STEPS['audio'] + ('video_warm',):
+        for step in STEPS['audio'] + ('video_warm', 'resident'):
             if step in done:
                 continue
             done.add(step)
@@ -218,6 +218,12 @@ class Steward:
     def _prewarm(server, video):
         from .resident_process import OWNER
         OWNER.stop_prewarm()
+
+    @staticmethod
+    def _resident(server, video):
+        # Stopping a warm-up leaves what it placed (the text encoder, the video model) in the resident worker.
+        from .resident_process import OWNER
+        OWNER.release_idle('memory')
 
     @staticmethod
     def _idle_encoder(server, video):

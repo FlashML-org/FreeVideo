@@ -519,6 +519,18 @@ def nonlocal_exhausted(failure):
             and not gpu.get('allocator_ooms'))
 
 
+def ran_out_beside_decoding(failure, metrics):
+    """Sampling ran out of card memory while the decoders that were loaded beside it (decode_ahead) lay there too."""
+    metrics = metrics if isinstance(metrics, dict) else {}
+    ahead = metrics.get('decode_ahead')
+    if failure['kind'] != 'gpu_oom' or metrics.get('phase') != 'sample' or not isinstance(ahead, dict) or nonlocal_exhausted(failure):
+        return False
+    parts = [part for part in (ahead.get('sound'), ahead.get('decoder')) if isinstance(part, dict)]
+    if any(part.get('state') == 'dropped' and part.get('reason') == 'gpu_memory' for part in parts):
+        return False        # given back before: sampling ran out without them
+    return any(part.get('state') not in (None, 'skipped') for part in parts)
+
+
 # Compute partitions a sampling OOM may shrink once placement is exhausted.
 # Smaller slices change floating-point reduction order, never the requested
 # video: geometry, frames, steps, seed, precision and attention backend stay.
@@ -918,11 +930,12 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     rescue, failure_kind, first_oom = False, None, None
     portable = bool(current.get('portable'))   # the route that builds nothing here: one try of its own
     recompiled = False   # kernels compiled again in a clean folder: one try of its own
+    alone = False   # sampling without the decoders beside it: one try of its own
     sampled_again = beside = False   # numbers that went wrong: one try of its own, `beside` the portable route's
     index = -1
     while True:
         index += 1
-        if index > max_retries + rescue + recompiled + beside + (portable and not profile.get('portable')):
+        if index > max_retries + rescue + recompiled + alone + beside + (portable and not profile.get('portable')):
             break
         if prepare is not None:
             prepare(current)
@@ -972,7 +985,18 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                                                                 report.get('artifacts')))
             if first_oom is None and failure['kind'] in ('gpu_oom', 'ram_pressure'):
                 first_oom = failure['kind']
-            last = index >= max_retries + rescue + recompiled
+            if automatic and max_retries and not alone and ran_out_beside_decoding(failure, metrics):
+                # Its own try, before the resource ladder: what lay beside the model is several GB, and moving the model
+                # off the card instead would make the rest of this video much slower for nothing.
+                alone = row['beside_decoding'] = True
+                row['recovery_note'] = 'Sampling ran out of card memory beside the decoder; the same placement without it.'
+                row['retained'] = archive(index, row)
+                evidence = dict(reason=row['recovery_note'], numerical_class='unchanged', changes={}, without_decode_ahead=True)
+                persist()
+                if on_retry is not None:
+                    on_retry(index, row, current, evidence)
+                continue
+            last = index >= max_retries + rescue + recompiled + alone
             if (last and automatic and max_retries and not rescue and failure['kind'] in ('gpu_oom', 'ram_pressure')
                     and failure['retryable'] and not resume):
                 # The ladder is used up: one more try with the card to this request alone and the floor settings.
@@ -1042,7 +1066,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 raise
             previous_ram_retries = sum(r.get('failure', {}).get('kind') == 'ram_pressure'
                                        for r in report['resource_attempts'][:-1])
-            previous_gpu_retries = sum(r.get('failure', {}).get('kind') == 'gpu_oom'
+            previous_gpu_retries = sum(r.get('failure', {}).get('kind') == 'gpu_oom' and not r.get('beside_decoding')
                                        for r in report['resource_attempts'][:-1])
             from .decode_resume import completed_sampling
             if decode_resume:

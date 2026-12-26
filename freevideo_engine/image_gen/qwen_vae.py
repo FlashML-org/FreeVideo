@@ -982,6 +982,18 @@ def _unpatchify(x, patch_size):
     return x
 
 
+def _blended(a, b, extent, spare, dim):
+    """``b`` with its first ``extent`` pixels along ``dim`` blended from the end of the tile ``a`` before it, but for the
+    outer ``spare`` of either: the decoder pads a tile where the picture goes on, and what it draws beside that padding
+    showed as a thin line however little it weighed."""
+    spare = min(spare, (extent - 1) // 2)
+    weight = ((torch.arange(extent, device=b.device, dtype=torch.float32) - spare) / (extent - 2 * spare)).clamp(0, 1)
+    weight = weight.view([-1] + [1] * (-dim - 1))
+    head, tail = b.narrow(dim, 0, extent), a.narrow(dim, a.shape[dim] - extent, extent)
+    head.copy_(tail.float() * (1 - weight) + head.float() * weight)
+    return b
+
+
 class QwenImageVAE(nn.Module):
     r"""
     Qwen-Image 2.1 single-frame VAE with reference-compatible encode/decode and overlap tiling.
@@ -1195,6 +1207,7 @@ class QwenImageVAE(nn.Module):
         self.tile_sample_stride_width = 192
         # Called as (tiles done, tiles in all) while a tiled decode runs; set by the caller.
         self.tile_progress = None
+        self.tile_spare = 0
 
         # Precompute and cache conv counts for encoder and decoder for clear_cache speedup
         self._cached_conv_counts = {
@@ -1360,10 +1373,11 @@ class QwenImageVAE(nn.Module):
 
     # Copied from diffusers.models.autoencoders.autoencoder_kl_wan.AutoencoderKLWan.decode
     def decode(self, z: torch.Tensor, return_dict: bool = True, *, tile: bool | None = None,
-               tile_size: int | None = None, tile_stride: int | None = None,
+               tile_size: int | None = None, tile_stride: int | None = None, tile_spare: int = 0,
                progress=None) -> DecoderOutput | torch.Tensor:
         r"""
-        Decode a batch of images; ``progress(done, total)`` is called after each tile of a tiled decode.
+        Decode a batch of images; ``progress(done, total)`` is called after each tile of a tiled decode. ``tile_spare``
+        pixels at a tile's edge inside the picture are not used at all (``_blended``).
 
         Args:
             z (`torch.Tensor`): Input batch of latent vectors.
@@ -1379,6 +1393,7 @@ class QwenImageVAE(nn.Module):
         previous_tiles = (self.tile_sample_min_height, self.tile_sample_min_width,
                           self.tile_sample_stride_height, self.tile_sample_stride_width)
         self.tile_progress = progress
+        self.tile_spare = int(tile_spare)
         if tile is not None:
             self.use_tiling = tile
         if tile_size is not None:
@@ -1394,6 +1409,7 @@ class QwenImageVAE(nn.Module):
                 decoded = self._decode(z).sample
         finally:
             self.tile_progress = None
+            self.tile_spare = 0
             self.use_tiling = previous_tiling
             (self.tile_sample_min_height, self.tile_sample_min_width,
              self.tile_sample_stride_height, self.tile_sample_stride_width) = previous_tiles
@@ -1405,6 +1421,8 @@ class QwenImageVAE(nn.Module):
     # Copied from diffusers.models.autoencoders.autoencoder_kl_wan.AutoencoderKLWan.blend_v
     def blend_v(self, a: torch.Tensor, b: torch.Tensor, blend_extent: int) -> torch.Tensor:
         blend_extent = min(a.shape[-2], b.shape[-2], blend_extent)
+        if self.tile_spare:
+            return _blended(a, b, blend_extent, self.tile_spare, -2)
         for y in range(blend_extent):
             b[:, :, :, y, :] = a[:, :, :, -blend_extent + y, :] * (1 - y / blend_extent) + b[:, :, :, y, :] * (
                 y / blend_extent
@@ -1414,6 +1432,8 @@ class QwenImageVAE(nn.Module):
     # Copied from diffusers.models.autoencoders.autoencoder_kl_wan.AutoencoderKLWan.blend_h
     def blend_h(self, a: torch.Tensor, b: torch.Tensor, blend_extent: int) -> torch.Tensor:
         blend_extent = min(a.shape[-1], b.shape[-1], blend_extent)
+        if self.tile_spare:
+            return _blended(a, b, blend_extent, self.tile_spare, -1)
         for x in range(blend_extent):
             b[:, :, :, :, x] = a[:, :, :, :, -blend_extent + x] * (1 - x / blend_extent) + b[:, :, :, :, x] * (
                 x / blend_extent

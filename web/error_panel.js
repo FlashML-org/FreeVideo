@@ -220,24 +220,24 @@ const FILE_URL = new RegExp(String.raw`(^|[^A-Za-z0-9_\/])file:(?:\/\/[^\/\s<>"'
 // left, and one of the ways such a sentence goes on follows: a mounted folder ("/media/<user>") is still a path.
 // The same names are long_paths.FIELD_NAMES (tests/test_report_field_names.py).
 const FIELD_NAMES = `
-    abandon action active activity adapters add_trigger_words adjust after agent align allow_empty_prompt anchor api
-    approve args aspect at attach attachment attachments audio axis b base_revision base_steps beats before blend
-    block_seconds blocking blur bottom by bytes c1 c2 camera cancel canvas canvases capabilities caption captions card
-    cards cascade cast changes characters chat client client_id clip clip_id clip_ids clips code color columns confirm
-    confirmations connect content context contiguous continue continue_from continuity contrast copyOf count crop cues
-    current cursor cuts cx cy data_base64 degrees delete depth description detail digest direction director disconnect
-    do document documents drama early_steps edge edit editor editor_project enabled end end_sample episode error
-    estimate_s estimate_seconds events exposure extend face facing fallback feather feet file file_names files fill
-    first first_frame_reference flag flipX flipY font force_regenerate format frame frames framing freevideo
+    abandon action active activity adapters add_trigger_words adjust after agent align allow allow_empty_prompt anchor
+    api approve args asked aspect at attach attachment attachments audio axis b base_revision base_steps beats before
+    blend block_seconds blocking blur bottom by bytes c1 c2 camera cancel canvas canvases capabilities caption captions
+    card cards cascade cast changes characters chat client client_id clip clip_id clip_ids clips code color columns
+    confirm confirmations connect content context contiguous continue continue_from continuity contrast copyOf count
+    crop cues current cursor cuts cx cy data_base64 degrees delete depth description detail digest direction director
+    disconnect do document documents drama early_steps edge edit editor editor_project enabled end end_sample episode
+    error estimate_s estimate_seconds events exposure extend face facing fallback feather feet file file_names files
+    fill first first_frame_reference flag flipX flipY font force_regenerate format frame frames framing freevideo
     freevideo_enhance from from_job gap gpu guide h hardness height hello highlights hue id image images imports inbox
-    index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key kind l
-    label lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines link
-    links list locate locked loras margin mask mask_of max_tokens media megapixels message metadata mid middle missing
-    mode model music name near new next nh noise note notes now nw offset op opacity operations ops order origin
-    original_name original_text other outline output part part_prompts parts password patch path people pieces
-    pixel_op place plan playhead port position poster prefix preset presets preview production project prompt prop
-    proposal pts q quality query question questions queue quiet r radius range rate ratio reason recipe recognition
-    rect ref reference references refine_from refine_steps refs region release release_gpu_after rename replace reset
+    index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key kind l label
+    lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines link links
+    list locate locked loras margin mask mask_of max_tokens media megapixels message metadata mid middle missing mode
+    model music name near new next nh noise note notes now nw offset op opacity operations ops order origin
+    original_name original_text other outline output part part_prompts parts password patch path people pieces pixel_op
+    place plan playhead port position poster prefix preset presets preview production project projects prompt prop
+    proposal pts q quality query question questions queue quiet r radius range rate ratio reason recipe recognition rect
+    ref reference references refine_from refine_steps refs region release release_gpu_after rename replace reset
     reshoot_seconds restore resume revises revision revisions right rotate rotation run sampling saturation save say
     scale scene scene_image schema scope screenplay script seconds seed segment segments selection separate_first
     session sessions set setting settings shadow shadows shape sharpen sheet shelves shot shots showcase since single
@@ -248,7 +248,9 @@ const FIELD_NAMES = `
     via vibrance video vignette visible voice voice_only w wait weight what which whitebox who why width words work
     works ws x y zoom`;
 const FIELD_NAME = FIELD_NAMES.trim().split(/\s+/).join('|');
-const REQUEST_FIELD = String.raw`\/(?:${FIELD_NAME})(?:\/(?:\d{1,4}|${FIELD_NAME}))* (?:must (?:be|contain|name|use)|needs an?|has unsupported) `;
+const FIELD_PLACE = String.raw`\/(?:${FIELD_NAME})(?:\/(?:\d{1,4}|${FIELD_NAME}))*`;
+// An error's own text names the field twice: "/seed: /seed must be ...".
+const REQUEST_FIELD = String.raw`${FIELD_PLACE}(?:: ${FIELD_PLACE})? (?:must (?:be|contain|name|use)|needs (?:an?|action,)|has unsupported) `;
 // What the system says of a file that failed, at the end of the line that names it (long_paths.FILE_REASONS): the words
 // go with the path, as a folder may be named anything; which of these it was stays, as a fixed word of ours.
 const FILE_REASONS = [

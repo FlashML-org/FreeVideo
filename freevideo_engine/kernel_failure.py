@@ -33,3 +33,15 @@ def compile_failed(error):
             frame = frame.tb_next
         error = error.__cause__ or error.__context__
     return False
+
+
+def clean_next_time(error, reason):
+    """Later processes compile into a clean folder; on a computer that refuses modules built on it that would not help,
+    and they build nothing."""
+    from .local_build import record, refusal
+    if refusal(error):
+        record(error)
+    else:
+        from .paths import data_root
+        from .triton_compat import renew
+        renew(data_root(), reason)

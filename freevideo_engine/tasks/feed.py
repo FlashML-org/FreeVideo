@@ -29,6 +29,7 @@ import threading
 import time
 import uuid
 
+from ..run_still import TOLD
 from . import comfy_waiting, estimate as estimates, model
 from .service import canvas_of, card_of, comfy_prompt, stopping
 
@@ -276,7 +277,11 @@ class Feed:
                          remaining_seconds=remaining,
                          # Its time left as a range (no time left from the engine, no runs of its own): low, high.
                          remaining_range=[round(estimate_range[0], 1), round(estimate_range[1], 1)]
-                         if estimate_range and not engine else None)
+                         if estimate_range and not engine else None,
+                         # Its step, when the engine last said something, since when nothing of it has moved, and why it
+                         # started over by itself (run_still): what a card says of a run whose percent stands still.
+                         **({'step': progress['step']} if isinstance(progress.get('step'), dict) else {}),
+                         **{key: progress[key] for key in TOLD if progress.get(key) is not None})
         return entry
 
     def _visible(self, row, owner):

@@ -2,6 +2,7 @@
 // shows one. A click opens the GitHub feedback form with the error sentence already in it; the report
 // and typed text never travel (the message goes through the same redaction as the failure card's report).
 import {createErrorReport} from './error_panel.js';
+import {withoutQuoted} from './failure_issue.js';
 import {focusReportTip, reportIssue, showReportTip} from './report_issue.js';
 import { translatorFor, plainText } from './i18n.js';
 
@@ -16,7 +17,8 @@ const ISSUE_FORM = 'https://github.com/FlashML-org/FreeVideo/issues/new';
 export function issueDraft({where, message, kind = null, facts = null}, t = translatorFor(null, false)) {
     const place = Array.isArray(where) ? where : [String(where || 'FreeVideo'), String(where || 'FreeVideo')];
     // A report carries plain text: the marks that hold names on one line on screen stay on the screen.
-    const clean = createErrorReport({exception_message: plainText(message || '')}).message;
+    // The names it says are not for a public page either.
+    const clean = withoutQuoted(createErrorReport({exception_message: plainText(message || '')}).message);
     const lines = clean.split(/\r?\n/).filter(line => line.trim());
     // A traceback ends with the line that names the error; any other message starts with it.
     const first = (/^Traceback/.test(lines[0] || '') ? lines[lines.length - 1] : lines[0]) || '';

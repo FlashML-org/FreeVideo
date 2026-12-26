@@ -3,7 +3,8 @@
 The model is a band-split recurrent network (Bandit, cocktail-party version) that works on 44.1 kHz mono
 signals. A track is cut into overlapping 6 s chunks (3 s hop, Hann window), a few chunks go through the
 model at a time, and the windowed outputs are added back, so the peak GPU memory does not depend on the
-length of the track and every output has exactly the length of the input.
+length of the track and every output has exactly the length of the input. When the card has no room for a
+few chunks at a time, fewer go together (within_memory).
 """
 from fractions import Fraction
 import logging
@@ -56,6 +57,45 @@ def model_function(model, device):
             _, output = model({'audio': {'mixture': chunks.to(device)}})
         return {name: output['audio'][name].float().cpu() for name, _ in STEMS}
     return run
+
+
+def card_full(error):
+    """Whether the card had no room: the allocator's own failure, or that of a CUDA call outside it (a kernel, a Fourier plan)."""
+    import torch
+    text = str(error).lower()
+    return isinstance(error, torch.OutOfMemoryError) or isinstance(error, RuntimeError) and (
+        'out of memory' in text or 'cufft_alloc_failed' in text)
+
+
+def within_memory(run, aside=None):
+    """`run` (as model_function gives it) for a card with little room: when a call runs out of memory, the same chunks
+    go again in halves, down to one at a time, and the smaller number is kept for the rest of the track. When not even
+    one fits, `aside()` gives the function that goes on from there (on the processor); without it the failure is raised.
+
+    A call that fits is made exactly as before. The function's `most` is the number that went together last (None:
+    never cut; 0: the processor)."""
+    import torch
+
+    def go(chunks):
+        done, at = [], 0
+        while at < len(chunks):
+            part = chunks[at:at + (go.most or len(chunks))]
+            try:
+                done.append(go.run(part))
+            except Exception as error:
+                if not card_full(error) or go.most == 0 or len(part) == 1 and aside is None:
+                    raise
+                go.most = len(part) // 2
+            else:
+                at += len(part)
+                continue
+            # Outside the except block: the failure's traceback holds the tensors of the call that failed.
+            if go.most == 0:
+                go.run = aside()
+            torch.cuda.empty_cache()
+        return done[0] if len(done) == 1 else {name: torch.cat([row[name] for row in done]) for name in done[0]}
+    go.run, go.most = run, None
+    return go
 
 
 def lift_for_model(audio):
@@ -166,20 +206,41 @@ def write_mp4(path, audio, bit_rate=192_000):
         partial.unlink(missing_ok=True)
 
 
-def separate_file(source, out_dir, weights, *, device='cuda', progress=lambda fraction: None):
+def card_ready(limit_bytes=None):
+    """Hold this process to the card's own memory: Windows would answer a full card with system memory, many times
+    slower, instead of the failure that makes the parts smaller. `limit_bytes` is the limit the user set, if any."""
+    import torch
+    from .. import gpu_budget
+    free, total = torch.cuda.mem_get_info()
+    gpu_budget.configure(torch, free, min(limit_bytes, total) if limit_bytes else None, reserve_bytes=256 * 2 ** 20)
+
+
+def separate_file(source, out_dir, weights, *, device='cuda', limit_bytes=None, processor=False,
+                  progress=lambda fraction: None):
     """Write <out_dir>/dialogue, music and ambience as .wav (export) and .mp4 (timeline), plus the original mix as
-    mix.wav; returns {track: wav path} and the log numbers."""
+    mix.wav; returns {track: wav path} and the log numbers. `processor`: what the card has no room for is done by the
+    processor instead (the last try, after the card was given over to this work)."""
     import time
     import torch
     began = time.monotonic()
     audio, seconds = read_audio(source)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    model = load_model(weights, device)
+    model = None
     if device == 'cuda':
-        torch.cuda.reset_peak_memory_stats()
+        try:
+            card_ready(limit_bytes)
+            model = load_model(weights, device)
+            torch.cuda.reset_peak_memory_stats()
+        except Exception as error:
+            if not card_full(error) or not processor:
+                raise
+    placed = model is not None
+    function = within_memory(model_function(model, device),
+                             (lambda: model_function(model.to('cpu'), 'cpu')) if processor else None) if placed else \
+        model_function(load_model(weights, 'cpu'), 'cpu')
     lift = lift_for_model(audio)
-    stems = separate_array(model_function(model, device), torch.from_numpy(audio * np.float32(lift)), progress=progress)
+    stems = separate_array(function, torch.from_numpy(audio * np.float32(lift)), progress=progress)
     if lift != 1.:
         stems = {name: track / lift for name, track in stems.items()}
     peak = torch.cuda.max_memory_allocated() / 2 ** 30 if device == 'cuda' else None
@@ -191,8 +252,10 @@ def separate_file(source, out_dir, weights, *, device='cuda', progress=lambda fr
         write_mp4(paths[track].with_suffix('.mp4'), stems[name].numpy())
     numbers = {'seconds': round(seconds, 3), 'elapsed': round(time.monotonic() - began, 2),
                'peak_gib': None if peak is None else round(peak, 2)}
-    logging.info('[FreeVideo] Separated %.1f s of sound in %.1f s, GPU peak %s GiB', seconds, numbers['elapsed'],
-                 numbers['peak_gib'])
+    if not placed or function.most is not None:     # how many chunks went together at the end; 0: the processor
+        numbers['together'] = function.most if placed else 0
+    logging.info('[FreeVideo] Separated %.1f s of sound in %.1f s, GPU peak %s GiB%s', seconds, numbers['elapsed'],
+                 numbers['peak_gib'], ', %d at a time' % numbers['together'] if 'together' in numbers else '')
     return paths, numbers
 
 

@@ -53,6 +53,11 @@ def trusted(request):
     return bool(secret and offered) and hmac.compare_digest(secret.encode(), offered.encode())
 
 
+def other_device(request):
+    """Another device's request, where somebody at this computer can be asked: not a server started for its devices."""
+    return HEADER in request.headers and not request.app.get(RUN_KEY)
+
+
 def csrf(secret, device):
     """A browser proof bound to one authenticated device and this proxy hop."""
     return hmac.new(secret.encode(), ('lan-csrf:' + device).encode(), 'sha256').hexdigest()

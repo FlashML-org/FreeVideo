@@ -615,7 +615,8 @@ class Cast:
         return dict(media=kept, start=start, end=round(end, 3), clip=dict(file=clip))
 
     # Operations ---------------------------------------------------------------------------------------
-    def create(self, value, *, by='builtin', ref=None, made_for=None, local=True, client=None):
+    def create(self, value, *, by='builtin', ref=None, made_for=None, local=True, client=None, device=False):
+        """device: another device's page writes it (told)."""
         shape = schema.cast_schema('create', local=local)
         schema.validate(shape, value)
         ref = ref if ref is not None else value.get('ref')
@@ -642,7 +643,7 @@ class Cast:
                         images=images, voice=voice, loras=loras, revision=1, created_at=stamp, updated_at=stamp, by=by,
                         origin=by, made_for=made_for, used_by=[],
                         edited_by_user={k: by == 'user' and supplied[k] for k in EDITABLE},
-                        candidates=[], generating=None, generate_error=None, generated=None, _user_images=0)
+                        candidates=[], generating=None, generate_error=None, generated=None, _user_images=0, **({'_device': True} if device else {}))
             record = dict(card=card, receipts=[])
             result = view(card)
             self._remember(record, ref, digest, result, client)
@@ -657,6 +658,11 @@ class Cast:
             if sheet is not None:
                 card['_sheet'] = sheet
         return view(self._shown(card))
+
+    def of_devices(self, identities):
+        """Whether any of these cards says what another device's page wrote."""
+        with self.changed:
+            return any(self.records[i]['card'].get('_device') is True for i in identities if i in self.records)
 
     def pictures(self, identities):
         """{card id: {'full': full_view, 'face': face_view}} for those of `identities` the library holds, read under its
@@ -680,7 +686,7 @@ class Cast:
                 unreadable = len(quarantined | {path for path in self._unreadable if path.exists()})
             return dict(cards=[row_view(self._shown(c)) for c in rows[:limit]], total=len(rows), unreadable=unreadable)
 
-    def update(self, identity, value, *, by='builtin', ref=None, revision=None, local=False, client=None):
+    def update(self, identity, value, *, by='builtin', ref=None, revision=None, local=False, client=None, device=False):
         shape = schema.cast_schema('update', local=local)
         shape['properties']['images']['items']['properties']['label'] = schema.enum(LABELS)
         checked = deepcopy(value)
@@ -735,7 +741,11 @@ class Cast:
                     if by == 'user':
                         card['_user_images'] = card.get('_user_images', 0) + 1
                 card.update(resolved, revision=card['revision'] + 1, updated_at=self._now(), by=by)
+                if device:
+                    card['_device'] = True
                 if by == 'user':
+                    if not device:
+                        card.pop('_device', None)       # the person here has seen what it says; an assistant's change leaves it
                     for key in resolved:
                         if key in card['edited_by_user']:
                             card['edited_by_user'][key] = True

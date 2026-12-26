@@ -1,6 +1,10 @@
 // Page-only control authorization. The Agent bearer token never enters the page.
 const sessions = new WeakMap();
-export async function agentHeaders(api) {
+/** Another device has no page session: its page's first script (access_proxy.py) puts the device's proof on every change,
+ *  and each route says itself whether it answers other devices. The assistant's own (/v1) never do: there the refusal stands. */
+const withoutSession = path => path.startsWith('/freevideo/agent/') && !path.startsWith('/freevideo/agent/v1');
+
+export async function agentHeaders(api, path = '') {
     let pending = sessions.get(api);
     if (!pending) {
         pending = api.fetchApi('/freevideo/agent/session', {cache: 'no-store', credentials: 'same-origin'})
@@ -8,8 +12,10 @@ export async function agentHeaders(api) {
                 if (!response.ok) {
                     // The refusal keeps the engine's code (local_only, origin_forbidden, not_ready) so a control can say why.
                     const error = (await response.json().catch(() => null))?.error;
-                    throw Object.assign(new Error('Agent page session unavailable'), {status: response.status,
+                    const refused = Object.assign(new Error('Agent page session unavailable'), {status: response.status,
                         ...(typeof error?.code === 'string' ? {code: error.code} : {}), ...(Array.isArray(error?.details) ? {details: error.details} : {})});
+                    if (response.status === 403 && refused.code === 'local_only') return refused;       // stays so for this page
+                    throw refused;
                 }
                 const value = await response.json();
                 return {'X-FreeVideo-CSRF': value.csrf};
@@ -17,13 +23,16 @@ export async function agentHeaders(api) {
         sessions.set(api, pending);
         pending.catch(() => sessions.delete(api));
     }
-    return pending;
+    const given = await pending;
+    if (!(given instanceof Error)) return given;
+    if (withoutSession(path)) return {};
+    throw given;
 }
 
 // Status reads use the same page session, acquired only when the card opens.
 export async function agentGet(api, path, options = {}) {
     for (let attempt = 0; ; attempt++) {
-        const headers = await agentHeaders(api);
+        const headers = await agentHeaders(api, path);
         options.signal?.throwIfAborted();
         const response = await api.fetchApi(path, {...options, cache: 'no-store', credentials: 'same-origin', headers});
         if (response.status !== 401 || attempt) return response;
@@ -48,7 +57,7 @@ export async function agentPost(api, path, body) {
 export async function agentSend(api, method, path, body, headers = {}) {
     for (let attempt = 0; ; attempt++) {
         const response = await api.fetchApi(path, {method, credentials: 'same-origin',
-            headers: {'Content-Type': 'application/json', ...headers, ...await agentHeaders(api)},
+            headers: {'Content-Type': 'application/json', ...headers, ...await agentHeaders(api, path)},
             ...(body === undefined ? {} : {body: JSON.stringify(body)})});
         if (attempt || !await forgotten(response)) return response;
         sessions.delete(api);
@@ -61,7 +70,7 @@ export async function agentSend(api, method, path, body, headers = {}) {
 export async function agentUpload(api, path, body, signal) {
     for (let attempt = 0; ; attempt++) {
         const response = await api.fetchApi(path, {method: 'POST', credentials: 'same-origin', signal, body,
-            headers: {'Content-Type': 'application/octet-stream', ...await agentHeaders(api)}});
+            headers: {'Content-Type': 'application/octet-stream', ...await agentHeaders(api, path)}});
         if (attempt || !await forgotten(response)) return response;
         sessions.delete(api);
     }

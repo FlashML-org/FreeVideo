@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from fractions import Fraction
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -454,10 +455,9 @@ def _infer(source, stage, video, weights, device, emit, check):
     if device == 'cuda':
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA is unavailable for depth reference; select the CPU backend to use FP32')
-        free, total = torch.cuda.mem_get_info()
-        reserve = max(512 * 2**20, total // 10)
-        if free < reserve + 512 * 2**20:
-            raise MemoryError('Not enough free GPU memory for depth reference and the GPU reserve')
+        # Tried with what the card has: only a real failure sends it to the processor (_convert).
+        from .stems.separate import card_ready
+        card_ready()
     torch.set_num_threads(min(8, os.cpu_count() or 1))
     shape = (video['frames'], video['height'], video['width'])
     from .disk_space import free_bytes
@@ -522,6 +522,10 @@ def _infer(source, stage, video, weights, device, emit, check):
         small_path.unlink(missing_ok=True)
 
 
+class _CardRanOut(Exception):
+    """The card really had no room for the depth model, after every other model of ours was let go."""
+
+
 def _convert(request, emit, check):
     source, root, work = Path(request['source']), Path(request['root']), Path(request['work'])
     mode = request.get('mode', 'depth')
@@ -535,13 +539,21 @@ def _convert(request, emit, check):
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
     if device not in ('cpu', 'cuda'):
         raise ValueError('Depth reference device must be cpu, cuda or auto')
+    try:
+        return _convert_depth(source, root, work, Path(request['cache']), device, emit, check)
+    except _CardRanOut as ran_out:
+        logging.info('[FreeVideo] Depth reference: %s; made on the processor instead', ran_out)
+    # From the first frame on the processor, kept as that: the two differ in the last digits.
+    return _convert_depth(source, root, work, Path(request['cache']), 'cpu', emit, check)
+
+
+def _convert_depth(source, root, work, cache, device, emit, check):
     emit(phase='depth_reference', detail='Checking depth reference cache')
     initial_hash, initial_size = digest(source, check), source.stat().st_size
     video = inspect_video(source, check)
     config = identity(source, video, device, check)
     if config['source_sha256'] != initial_hash or config['source_size'] != initial_size:
         raise ValueError('Source video changed during depth inspection')
-    cache = Path(request['cache'])
     key = cache_key(config)
     target = cache / key
     with _lock(cache / '.locks' / (key + '.lock'), check):
@@ -555,10 +567,23 @@ def _convert(request, emit, check):
         while not (work / 'device-ready').is_file():
             check()
             time.sleep(.05)
-        stage = work / 'result'
+        stage = work / ('result-' + device)
         stage.mkdir()
         with _lock(Path(os.environ.get('FREEVIDEO_LOCK_PATH', root / 'engine.lock')), check, inherit=True):
-            metrics = _infer(source, stage, video, weights, device, emit, check)
+            try:
+                metrics = _infer(source, stage, video, weights, device, emit, check)
+            except Exception as error:
+                from .stems.separate import card_full
+                if device != 'cuda' or not card_full(error):
+                    raise
+                # Without the cause: its traceback holds the model and its tensors on the card.
+                ran_out = _CardRanOut(str(error)[:300])
+            else:
+                ran_out = None
+            if ran_out:
+                import torch
+                torch.cuda.empty_cache()
+                raise ran_out
         observed = _validate(stage / 'depth.mp4', video, check)
         if digest(source, check) != config['source_sha256'] or source.stat().st_size != config['source_size']:
             raise ValueError('Source video changed during depth conversion')

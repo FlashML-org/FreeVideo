@@ -30,10 +30,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
 from . import schema, errors, assets, restart
-from .. import canvas_words, editor_live, shared_file, slept
+from .. import canvas_origin, canvas_words, editor_live, shared_file, slept
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..system import windows
 from ..picture_open import open_picture
+from ..run_still import TOLD
 
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
 OTHER_GPU = ('audio', 'encode', 'setup', 'other')  # dubbing registers as audio; music and separation yield
@@ -815,6 +816,9 @@ class Jobs:
         self.parent_allowed = None
         # Optional: called as session_open(sid) while work for a conversation is committed; raises if it is gone.
         self.session_open = None
+        # routes.py: whether what an assistant starts in a conversation may be another device's wish, and whether devices
+        # may still use the assistant. When not, what it started for one starts no more (device_held).
+        self.for_device, self.device_may_speak, self._devices = lambda session: False, lambda: True, (None, True)
         from .projects import Projects
         # The page keeps its projects under ComfyUI's output folder; loading may already poll project jobs.
         self.projects = Projects(port.output_root)
@@ -1115,8 +1119,8 @@ class Jobs:
             if code == 'invalid_json' and row['kind'] in ('vlm', 'enhance'):
                 code = 'vlm_invalid_json'
             failure_reasons = errors.reasons(dict(error, code=code))
-            # The phase it stopped in, and the name of what stopped it: build() knows neither.
-            facts = {key: value for key, value in (('phase', error.get('phase')), ('cause', error.get('cause')), ('exception', error.get('exception')
+            # The phase it stopped in, the name of what stopped it and the line of ours that gave up: build() knows none of them.
+            facts = {key: value for key, value in (('phase', error.get('phase')), ('cause', error.get('cause')), ('raised_at', error.get('raised_at')), ('exception', error.get('exception')
                      or (errors.exception_name(error.get('message')) if row['kind'] != 'image' else ''))) if value}
             if code != error.get('code') or not error.get('request_id') or row['kind'] == 'image':
                 # build() writes the code's general sentence: what the program said stays with the job, as it does
@@ -1472,6 +1476,10 @@ class Jobs:
                         row['acceleration'] = deepcopy(acceleration)
                     if errors.SESSION.get():
                         row['session'] = errors.SESSION.get()
+                        if self.for_device(row['session']):
+                            row['for_device'] = True
+                    elif canvas_origin.DEVICE.get():
+                        row['from_device'] = True
                     if priority is not None:
                         row['priority'] = priority
                     if parent is not None:
@@ -1530,6 +1538,16 @@ class Jobs:
             self.jobs[row['id']] = row
             return row
 
+    def words_changed(self, chain_id):
+        """The words of a part of the video `chain_id` were changed: by another device, its row says so from now on."""
+        if not canvas_origin.DEVICE.get():
+            return
+        with self.lock:
+            row = next((row for row in self.jobs.values() if row.get('chain_id') == chain_id), None)
+            if row is not None and not row.get('from_device'):
+                row['from_device'] = True
+                self.save(row)
+
     def adopt_chain(self, chain_id, spec, goes_on=True):
         """Record a video a page makes in parts (the chain routes) as a job, one row for one chain.
 
@@ -1544,7 +1562,8 @@ class Jobs:
                 row = dict(id=specs.new_id(), kind='generate', status='queued', spec=dict(spec, depends_on=[]),
                            client='task:page', take=None, created_at=stamp, updated_at=stamp, started_at=None,
                            queued_at=stamp, finished_at=None, depends_on=[], request_id=errors.request_id(),
-                           chain_id=chain_id, chain_submission='linked', page_chain=True)
+                           chain_id=chain_id, chain_submission='linked', page_chain=True,
+                           **(dict(from_device=True) if canvas_origin.DEVICE.get() else {}))
                 self.save_batch([row])
                 self.jobs[row['id']] = row
                 self.changed(row)
@@ -2139,6 +2158,8 @@ class Jobs:
                       created_at=iso(row['created_at']), started_at=iso(row.get('started_at')),
                       finished_at=iso(row.get('finished_at')), depends_on=row.get('depends_on', []))
         result['poll_after_ms'] = 500 if row['status'] in ACTIVE else None
+        if row.get('from_device'):      # its words were written at the page of another device
+            result['from'] = 'device'
         if row.get('parent'):
             result['parent'] = deepcopy(row['parent'])
         if row.get('chain_id'):
@@ -2242,7 +2263,7 @@ class Jobs:
                         value['block']['frames'] = frames
                 if value['phase'] == 'sampling' and message.get('done') is not None:
                     value['step'] = dict(done=message['done'], total=message.get('total'), **({'unit': message['unit']} if message.get('unit') else {}))
-                for key in ('label', 'detail', 'fraction', 'elapsed_seconds', 'remaining_seconds'):
+                for key in ('label', 'detail', 'fraction', 'elapsed_seconds', 'remaining_seconds', *TOLD):
                     if message.get(key) is not None and (key != 'remaining_seconds' or message[key] > 0):
                         value[key] = message[key]
                 return value
@@ -2264,7 +2285,7 @@ class Jobs:
                          label=message.get('label'), detail=message.get('detail'))
             if value['phase'] == 'sampling' and message.get('done') is not None:
                 value['step'] = dict(done=message['done'], total=message.get('total'), **({'unit': message['unit']} if message.get('unit') else {}))
-            for key in ('fraction', 'elapsed_seconds', 'remaining_seconds', 'estimated'):
+            for key in ('fraction', 'elapsed_seconds', 'remaining_seconds', 'estimated', *TOLD):
                 if overall.get(key) is not None:
                     value[key] = overall[key]
             # route_note: why an upscale used the quick route, a code the page puts into words.
@@ -2427,6 +2448,14 @@ class Jobs:
         if token is not None:
             self.activity.end(token)
 
+    def device_held(self, record):
+        """Whether this job or film was started for another device that may not use the assistant any more."""
+        if record.get('for_device') is not True:
+            return False
+        if self._devices[0] != self.ticks:      # read once for each round, and only while there is such work
+            self._devices = self.ticks, self.device_may_speak()
+        return not self._devices[1]
+
     def _tick(self):
         """Advance every unfinished job once, oldest first; safe to call often.
 
@@ -2459,6 +2488,11 @@ class Jobs:
                         vlm_ahead |= kind in GPU_KINDS and row.get('_phase') != 'downloading'
                     continue
                 if self.parent_refused(row):
+                    continue
+                if self.productions.held_child(row):
+                    continue   # its film is about to be paused (productions.tick)
+                if self.device_held(row):
+                    self.cancel(row['id'], by='user')
                     continue
                 if self.ready(row) != 'ready':
                     continue
@@ -3170,16 +3204,17 @@ class Jobs:
         module) is kept for the page to find the cause in; any other exception may quote what a person wrote, so only
         its name is."""
         from ..disk_space import ran_out
-        from ..failure_details import error_name
+        from ..failure_details import error_name, own_line
         text = '%s: %s' % (type(error).__name__, str(error)[:2000])
         refused = isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
-        name = error_name(error)
+        name, line = error_name(error), own_line(error)
+        at = dict(raised_at=line) if line else {}
         if errors.storage_failed(error, self.own_folders()):
-            return dict(code='storage_unavailable', exception=name, **(dict(message=text) if ran_out(error) else {}))
+            return dict(code='storage_unavailable', exception=name, **at, **(dict(message=text) if ran_out(error) else {}))
         # The page reads any refused file as the output folder's; this one is not known to be, so only its name is kept.
         if refused or not isinstance(error, (OSError, ImportError)):
-            return dict(code='internal_error', exception=name, **({} if refused else dict(message=name)))
-        return dict(code='internal_error', exception=name, message=text)
+            return dict(code='internal_error', exception=name, **at, **({} if refused else dict(message=name)))
+        return dict(code='internal_error', exception=name, **at, message=text)
 
     def program_text(self, row, message, *texts):
         """What the program said about a failure, as a job may keep and show it: no local path, no prompt (`texts`:
@@ -3277,7 +3312,7 @@ class Jobs:
         cause = self.program_text(row, message, ((block or {}).get('inputs') or {}).get('text'))
         if cause and cause != errors.ERRORS[code][2]:
             failure['message'] = cause
-        failure.update({key: value for key, value in (('phase', phase), ('exception', errors.exception_name(message))) if value})
+        failure.update({key: value for key, value in (('phase', phase), ('exception', errors.exception_name(message)), ('raised_at', reason.get('raised_at'))) if value})
         if isinstance(report_id, str) and re.fullmatch(r'[a-f0-9]{32}', report_id):
             failure['report_id'] = report_id
         return failure
@@ -3419,9 +3454,11 @@ class Jobs:
             result = dict(assets.view(relative, 'input'), width=width, height=height)
             result['thumbnail'] = result['url']
             # Made smaller than asked (past the model's area, or the GPU memory): the result names both sizes.
-            asked = (state.get('fitted') or {}).get('requested')
+            fitted = state.get('fitted') or {}
+            asked = fitted.get('requested')
             if asked and (asked['width'], asked['height']) != (width, height):
-                result['requested'] = dict(width=asked['width'], height=asked['height'])
+                result['requested'] = dict(width=asked['width'], height=asked['height'],
+                                           reason='model' if fitted.get('reason') == 'model' else 'memory')
             seed = state.get('seed', row['spec'].get('seed'))
             if seed is not None:
                 result['seed'] = seed

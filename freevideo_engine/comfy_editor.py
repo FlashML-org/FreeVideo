@@ -529,7 +529,7 @@ def _write(path, record, *, limit=None):
 
 
 def save(output_directory, record, create=None, operation=None):
-    from . import editor_live
+    from . import canvas_origin, editor_live
     from .comfy_library import _RELEASING
     record = validate(record)
     if create is not None and (not isinstance(create, str) or not re.fullmatch(r'[0-9a-f]{32}', create)):
@@ -586,7 +586,9 @@ def save(output_directory, record, create=None, operation=None):
             retained['_save'] = dict(operation=operation, digest=digest)
         if editor_live.TURN.get() is not None:
             retained['_turn'] = editor_live.TURN.get()
+        origin = lambda kept: canvas_origin.edit(None if fresh else stored, record, own=not editor_live.PERSON.get(), kept=kept)
         try:
+            origin(False)
             if fresh:
                 _write(staging / 'project.json', retained, limit=PROJECT_BYTES)
                 if create is not None:
@@ -603,6 +605,7 @@ def save(output_directory, record, create=None, operation=None):
         finally:
             if fresh and staging.exists():
                 shutil.rmtree(staging)
+        origin(True)
     editor_live.LIVE.saved(None if fresh else stored, record)
     return record
 
@@ -2063,7 +2066,7 @@ async def _body(request):
 
 def register():
     from aiohttp import web
-    from . import editor_live, host
+    from . import canvas_origin, editor_live, host
     folder_paths = host.folders()
     server = host.server()
     if server is None or getattr(server, '_freevideo_editor', False):
@@ -2138,7 +2141,8 @@ def register():
         body = await _body(request)
         person = editor_live.PERSON.set(True)
         try:
-            result = await asyncio.to_thread(save, root(), body.get('project'), body.get('create'), body.get('operation'))
+            with canvas_origin.asked_by(request):
+                result = await asyncio.to_thread(save, root(), body.get('project'), body.get('create'), body.get('operation'))
         except MissingProject:
             raise
         except OSError as error:
@@ -2213,6 +2217,8 @@ def register():
     @endpoint('post', '/freevideo/editor/import')
     async def upload(request):
         value = await receive(request, root())
+        with canvas_origin.asked_by(request):
+            await asyncio.to_thread(canvas_origin.named, value['name'])
         manager.submit(value['id'])
         return web.json_response({'import': value}, headers=_HEADERS)
 

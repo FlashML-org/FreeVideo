@@ -11,6 +11,7 @@ cannot be answered differently a moment later) and every redirect goes through t
 cannot send the download to this machine or to the user's network. When the user has a proxy the proxy makes the
 connection (the checks above are then made on the answers of this computer's own resolver).
 """
+import contextvars
 import errno
 import http.client
 import ipaddress
@@ -28,6 +29,7 @@ import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
+from . import canvas_origin
 from .keep_awake import awake_for
 from .known_reasons import exception_name
 
@@ -586,7 +588,8 @@ class Adder:
                 return dict(self.value)
             self.stop, self.url = threading.Event(), url.strip()
             self.value = dict(state='running', done=0, total=0, name=None, started=time.time())
-            self.thread = threading.Thread(target=awake_for('download', self._run), args=(url.strip(), self.stop), name='freevideo-lora-add', daemon=True)
+            # In this context: whether another device asked for it goes with it (canvas_origin.named).
+            self.thread = threading.Thread(target=contextvars.copy_context().run, args=(awake_for('download', self._run), url.strip(), self.stop), name='freevideo-lora-add', daemon=True)
             self.thread.start()
             return dict(self.value)
 
@@ -619,6 +622,7 @@ class Adder:
                 _drop(staging)
                 raise
             _drop(staging)
+            canvas_origin.named(given)
             self._set(state='done', file=given)
         except InterruptedError:
             self._set(state='cancelled')
@@ -691,7 +695,8 @@ def add_routes(routes, adder, folder):
                 raise AddError('failed')
             if body['action'] == 'cancel':
                 return reply(adder.cancel())
-            return reply(adder.start(body.get('url')))
+            with canvas_origin.asked_by(request):
+                return reply(adder.start(body.get('url')))
         except AddError as error:
             return reply({'state': 'failed', 'reason': error.reason}, 409 if error.reason == 'busy' else 400)
         except (ValueError, TypeError):
@@ -703,7 +708,10 @@ def add_routes(routes, adder, folder):
             raise web.HTTPForbidden(text='Add LoRA files from the FreeVideo page')
         try:
             where = await asyncio.to_thread(folder)
-            return reply(await receive(await request.multipart(), where, checker=adder.checker))
+            value = await receive(await request.multipart(), where, checker=adder.checker)
+            with canvas_origin.asked_by(request):
+                await asyncio.to_thread(canvas_origin.named, value['file'])
+            return reply(value)
         except AddError as error:
             return reply({'reason': error.reason, 'verdict': error.verdict}, 400)
         except (OSError, ValueError):

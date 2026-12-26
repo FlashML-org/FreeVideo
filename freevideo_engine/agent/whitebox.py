@@ -61,7 +61,7 @@ class Whitebox:
     def __init__(self, directory, output_root, clock=time.time):
         self.directory, self.root, self.clock = Path(directory), Path(output_root), clock
         self.lock = threading.RLock()
-        self.seen = None
+        self.seen = {}      # {owner's address, None for this computer: when a page there last asked for work}
         self.records = {}
         try:
             for path in sorted(self.directory.glob('wb*.json')):
@@ -104,7 +104,7 @@ class Whitebox:
     def view(self, record):
         self._expire(record)
         result = {k: record[k] for k in ('id', 'status', 'summary', 'created_at')}
-        result['page_open'] = self.page_open()
+        result['page_open'] = self.page_open(record)
         if record['status'] in ('waiting', 'rendering'):
             result['notice'] = ('The open FreeVideo page renders the scene by itself; no user action is needed. '
                                 'Read it again until it is ready or failed.')
@@ -117,19 +117,44 @@ class Whitebox:
             result['error'] = record['error']
         return result
 
-    def page_open(self):
-        return self.seen is not None and self.clock() - self.seen <= PAGE_FRESH
+    def page_open(self, record=None):
+        """Whether a page is open that would render this scene: one on this computer, or one of the device it belongs to."""
+        places = {None, ((record or {}).get('owner') or {}).get('address')}
+        return any(at is not None and self.clock() - at <= PAGE_FRESH for at in map(self.seen.get, places))
+
+    def open_anywhere(self):
+        return any(self.clock() - at <= PAGE_FRESH for at in list(self.seen.values()))
+
+    @staticmethod
+    def _of(record, owner):
+        """This computer (owner None) renders any scene; another device only those started from it, and knows of no other."""
+        return owner is None or (record.get('owner') or {}).get('address') == owner['address']
+
+    def _mine(self, identity, owner):
+        record = self._get(identity)
+        if not self._of(record, owner):
+            raise JobError('not_found', 'No such white-model scene')
+        return record
 
     # Agent ---------------------------------------------------------------------------------------------
-    def create(self, code, summary, session=None, notice=None):
+    def create(self, code, summary, session=None, notice=None, *, owner=None, most=None):
+        """owner: the other device it is made for, {device, address}, None for this computer. most: how many of that device's
+        may be in the making (half as many from one address: devices let in by the same link are one)."""
         if not isinstance(code, str) or not code.strip() or len(code.encode('utf-8')) > MAX_CODE:
             raise JobError('invalid_request', 'Scene code must be nonempty text of at most %d bytes' % MAX_CODE)
         if 'build' not in code:
             raise JobError('invalid_request', 'Scene code must define build(THREE)')
         with self.lock:
+            if owner is not None and most is not None:
+                for record in list(self.records.values()):
+                    self._expire(record)
+                making = [record['owner'] for record in self.records.values() if record.get('owner') and record['status'] in ('waiting', 'rendering')]
+                if (sum(row['device'] == owner['device'] for row in making) >= most
+                        or sum(row['address'] == owner['address'] for row in making) >= most // 2):
+                    raise JobError('device_waits', 'Too many scenes of this device are being made')
             record = dict(id='wb' + secrets.token_hex(5), status='waiting', code=code, summary=str(summary or '')[:500],
                           session=session, created_at=self.clock(), claimed_at=None, attempts=0, work=None,
-                          seconds=None, error=None, notice=notice)
+                          seconds=None, error=None, notice=notice, **({'owner': owner} if owner else {}))
             self.records[record['id']] = record
             self._save(record)
             return self.view(record)
@@ -157,36 +182,38 @@ class Whitebox:
             self._save(record)
             return dict(notice, session=record['session'], work=record['work'], seconds=record['seconds'])
 
-    def read(self, identity):
+    def read(self, identity, owner=None):
         with self.lock:
-            return self.view(self._get(identity))
+            return self.view(self._mine(identity, owner))
 
     # Page ----------------------------------------------------------------------------------------------
-    def claim(self):
+    def claim(self, owner=None):
         """The oldest waiting scene with its code, or None; asking at all tells the Agent a page is open."""
         with self.lock:
-            self.seen = self.clock()
+            now = self.clock()
+            self.seen = {place: at for place, at in self.seen.items() if now - at <= PAGE_FRESH}
+            self.seen[owner and owner['address']] = now
             for record in sorted(self.records.values(), key=lambda r: r['created_at']):
                 self._expire(record)
-                if record['status'] == 'waiting':
+                if record['status'] == 'waiting' and self._of(record, owner):
                     record.update(status='rendering', claimed_at=self.clock(), attempts=record['attempts'] + 1)
                     self._save(record)
                     return dict(id=record['id'], code=record['code'], summary=record['summary'])
             return None
 
-    def fail(self, identity, message):
+    def fail(self, identity, message, owner=None):
         with self.lock:
-            record = self._get(identity)
+            record = self._mine(identity, owner)
             if record['status'] in ('ready', 'failed'):
                 return self.view(record)
             record.update(status='failed', error=str(message or 'The scene failed to render')[:500])
             self._save(record)
             return self.view(record)
 
-    def finish(self, identity, upload):
+    def finish(self, identity, upload, owner=None):
         """Store the page's rendered mp4 as a library work and mark the scene ready."""
         with self.lock:
-            record = self._get(identity)
+            record = self._mine(identity, owner)
             if record['status'] == 'ready':
                 return self.view(record)
             if record['status'] != 'rendering':

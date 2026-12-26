@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from . import schema as contract
-from .spec import QUALITY, SpecError, fail, sampling
+from .spec import FAST_MODE, QUALITY, SpecError, fail, sampling
 from ..default_prompt import DEFAULT_PROMPT
 from ..workflow_repairs import repair_inputs
 
@@ -36,7 +36,7 @@ IMAGE_WIDGETS = ('image',)
 PRIMITIVES = {'PrimitiveNode', 'PrimitiveString', 'PrimitiveStringMultiline', 'PrimitiveInt', 'PrimitiveFloat',
               'PrimitiveBoolean'}
 # Changes whenever what a request or its notes hold for the same graph changes; every result carries it.
-FROM_COMFY_VERSION = 3
+FROM_COMFY_VERSION = 4
 OPEN_IN_COMFY = ('This file was made with a custom workflow, so FreeVideo cannot restore its settings.',
                  '这个文件是用自定义工作流生成的，FreeVideo 无法还原它的设置。')
 
@@ -400,13 +400,18 @@ def from_comfy(source, *, resolve=None):
     cache = literal.get('step_cache') if literal.get('step_cache') not in (None, '', 'none') else None
     factor = float(literal['upscale_factor']) if literal.get('upscale_factor') not in (None, '', '2') else 2
     factor = int(factor) if factor == int(factor) else factor
-    level = _quality(two_pass, base, refine, cache, factor)
+    fast = literal.get('fast_mode') == FAST_MODE
+    # The fastest level runs its own steps, whatever the graph's step widgets say (fast_tier.bridge_steps).
+    level = contract.FAST if fast else _quality(two_pass, base, refine, cache, factor)
+    if fast:
+        request.pop('preview', None)   # one pass: it has no preview, and a request with both is refused
     if level:
         request['quality'] = level
     else:
-        request['sampling'] = dict(two_pass=two_pass, base_steps=base, refine_steps=refine)
-        if cache or factor != 2:
-            notes.append(dict(step_cache=cache, upscale_factor=factor))
+        # The step cache and the upscale factor of no level's plan go back beside the steps, under the names a request
+        # has for them (a value the node does not know was put right above, repair_inputs).
+        request['sampling'] = dict(two_pass=two_pass, base_steps=base, refine_steps=refine, **({'step_cache': cache} if cache else {}),
+                                   **({'upscale_factor': factor} if factor != 2 and two_pass else {}))
     if media:
         request['media'] = media
     if loras:
@@ -417,11 +422,9 @@ def from_comfy(source, *, resolve=None):
             notes.append({name: literal[name]})
     if literal.get('frames'):
         notes.append(dict(frames=literal['frames']))
-    # Settings a generate request has no field for: an upscale of a finished video, and the Fastest mode.
+    # A setting a generate request has no field for: an upscale of a finished video.
     if isinstance(literal.get('upscale_from'), str) and literal['upscale_from']:
         notes.append(dict(upscale_from=literal['upscale_from'], upscale_to=literal.get('upscale_to') or ''))
-    if literal.get('fast_mode') not in (None, '', 'none'):
-        notes.append(dict(fast_mode=literal['fast_mode']))
     properties = _properties(source)
     media_node = str(inputs['media'][0]) if _link(inputs.get('media')) else None
     page = _page_notes(properties.get(generators[0], {}), properties.get(media_node, {}) if media_node else {}, request['prompt'])

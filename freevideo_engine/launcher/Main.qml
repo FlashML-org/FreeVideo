@@ -1461,9 +1461,15 @@ ApplicationWindow {
                         // One percentage on the card and no step counts. The time row holds at most two times:
                         // the elapsed time and, while something downloads, one estimate of what is left.
                         RowLayout {
-                            Layout.alignment: Qt.AlignRight; spacing: 20; visible: !!s.elapsed
-                            FText { objectName: "elapsedText"; text: t("Elapsed {time}", "已用时 {time}", {time: s.elapsed}); font.pixelSize: theme.micro; color: theme.muted }
-                            FText { objectName: "remainingText"; visible: !!remainingText; text: remainingText; font.pixelSize: theme.micro; color: theme.muted }
+                            Layout.fillWidth: true; spacing: 20; visible: !!s.elapsed
+                            // A first installation that waits for the network says so here, beside the time: the card keeps its height.
+                            FText {
+                                objectName: "offlineText"; text: s.offline_text || ""; opacity: text ? 1 : 0
+                                Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; font.pixelSize: theme.micro; color: theme.muted; wrapMode: Text.Wrap
+                                Accessible.role: text ? Accessible.AlertMessage : Accessible.StaticText; Accessible.name: text
+                            }
+                            FText { objectName: "elapsedText"; Layout.alignment: Qt.AlignTop; text: t("Elapsed {time}", "已用时 {time}", {time: s.elapsed}); font.pixelSize: theme.micro; color: theme.muted }
+                            FText { objectName: "remainingText"; Layout.alignment: Qt.AlignTop; visible: !!remainingText; text: remainingText; font.pixelSize: theme.micro; color: theme.muted }
                         }
                         Rectangle { visible: !!stepText; Layout.fillWidth: true; Layout.topMargin: 4; Layout.bottomMargin: 4; height: 1; color: theme.border }
                         // The step's numbers are in this one line; the bar under it shows the same progress without numbers.
@@ -2429,8 +2435,9 @@ ApplicationWindow {
                 // The list never scrolls sideways; its hidden bar would take the clicks along the bottom edge.
                 ColumnLayout {
                     width: settingsScroll.availableWidth - settingsScroll.ScrollBar.vertical.width; spacing: 24
-                    FText { objectName: "settingsActionNotice"; visible: !!s.action_notice && !s.version_refused && s.action_notice !== s.busy_reason; text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true }
-                    FText { objectName: "settingsBusyReason"; visible: (!s.can_manage || !s.can_cleanup) && (!s.action_notice || s.action_notice === s.busy_reason); text: s.busy_reason; color: theme.muted; Layout.fillWidth: true }
+                    // Not while an update is only looked for: its own key says that, and a line here would move the page.
+                    FText { objectName: "settingsActionNotice"; visible: !!s.action_notice && s.action_notice !== s.update.check_text && !s.version_refused && s.action_notice !== s.busy_reason; text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true }
+                    FText { objectName: "settingsBusyReason"; visible: s.busy_reason !== s.update.check_text && (!s.can_manage || !s.can_cleanup) && (!s.action_notice || s.action_notice === s.busy_reason); text: s.busy_reason; color: theme.muted; Layout.fillWidth: true }
                     ColumnLayout {
                         Layout.fillWidth: true; visible: settingsTab === "downloads"; spacing: 24
                         FGroup {
@@ -3149,7 +3156,8 @@ ApplicationWindow {
             // depends on the bar.
             id: updateContents; width: updateScroll.availableWidth - updateScroll.ScrollBar.vertical.width
             spacing: 14
-            FText { objectName: "updateActionNotice"; visible: !!s.action_notice; text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true }
+            // While it looks and no version is known yet, the line under the title says so: once is enough.
+            FText { objectName: "updateActionNotice"; visible: !!s.action_notice && !(s.action_notice_key === "checking_update" && s.update.status === "checking" && !s.update.candidate && !s.update.engine); text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true }
             RowLayout {
                 objectName: "updatePageAddress"; visible: s.action_notice_key === "update_page_failed" && !!(s.update && s.update.release_page); Layout.fillWidth: true; spacing: 8
                 FText { text: (s.update && s.update.release_page) || ""; color: theme.text; elide: Text.ElideMiddle; Layout.fillWidth: true }

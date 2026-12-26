@@ -28,8 +28,10 @@ LATENTS_STD = (1.2223774194717407, 1.2767263650894165, 1.6831774711608887, 1.754
 
 
 @torch.no_grad()
-def upscale(video, checkpoint, width, height, *, memory_saving=False):
-    """Preserve normalized latent/time axes and return a float32 spatial lift."""
+def upscale(video, checkpoint, width, height, *, memory_saving=False, prepared=None):
+    """Preserve normalized latent/time axes and return a float32 spatial lift.
+
+    `prepared`: this checkpoint's tensors by name, already in host memory (upscaler_ahead); emptied as they are used."""
     if (not isinstance(video, torch.Tensor) or video.ndim != 5 or tuple(video.shape[:2]) != (1,24)
             or not video.is_floating_point() or not bool(torch.isfinite(video).all())):
         raise ValueError('Latent upscaling requires finite batch-one, 24-channel video latents')
@@ -67,8 +69,11 @@ def upscale(video, checkpoint, width, height, *, memory_saving=False):
         # create a new copy-on-write mapping/Commit charge for optional weights.
         # Move each tensor to the device as it is read: host RAM then holds one
         # tensor (at most 13.5 MiB) instead of the whole 0.66 GiB checkpoint.
-        with _open_safetensors(checkpoint, framework='pt', device='cpu') as handle:
-            state = {name: handle.get_tensor(name).to(video.device) for name in handle.keys()}
+        if prepared:
+            state = {name: prepared.pop(name).to(video.device) for name in list(prepared)}
+        else:
+            with _open_safetensors(checkpoint, framework='pt', device='cpu') as handle:
+                state = {name: handle.get_tensor(name).to(video.device) for name in handle.keys()}
         model.load_state_dict({key.removeprefix('upscaler.'):value for key,value in state.items()},
                               strict=True,assign=True)
         del state

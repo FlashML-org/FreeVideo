@@ -14,7 +14,7 @@ from .monitoring import OtherPrograms, last_samples, power_limited, shared_gpu, 
 from . import interrupted_runs
 from .speedups import used
 from .diagnostics import Redactor, is_link, read_bounded
-from .diagnostic_resources import kernel_receipt
+from .diagnostic_resources import decode_ahead, kernel_receipt
 from .monitoring import save
 
 AGENT_VIDEO_STALL_SECONDS = 180
@@ -274,6 +274,7 @@ def summarize(report, engine, encoding):
             'state', 'read_bytes', 'total_bytes', 'allowance_bytes', 'target_bytes',
             'elapsed_seconds', 'gpu_allocation_bytes', 'private_buffer_bytes',
             'sampling') if key in decoder_read_ahead} or None,
+        **({'decode_ahead': decode_ahead(engine['decode_ahead'])} if engine.get('decode_ahead') else {}),
         device_memory=mapping(engine.get('device_memory')) or None,
         seconds_per_completed_nfe=(sum(steps)/len(steps) if steps else None),
         conditioning_cache_hit=cache_hit, preencoded=preencoded, conditioning_from_preview=from_preview,
@@ -426,10 +427,11 @@ def multi_gpu_fallback(value):
     return dict(reason=value['reason'], **counts)
 
 
-def write(output, report=None, bridge=None, *, _retry=None, live=False, restarted=False):
+def write(output, report=None, bridge=None, *, _retry=None, live=False, restarted=False, timeline=None):
     """Bounded JSON/log reads only. Failure to write must not fail generation.
 
     restarted: a live report of a run that an earlier ComfyUI process started; nothing is still running it.
+    timeline: this run's progress as the page's process held it, for a report written when it may hold the next one's.
     """
     output = Path(output)
     notes = []
@@ -705,7 +707,7 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         preview_tokens = mapping(mapping(payload.get('preview_request')).get('encoding')).get('token_summary')
         from .comfy_progress import progress_timeline
         from .progress_timeline import validate as validate_timeline
-        timeline = validate_timeline(progress_timeline(output))
+        timeline = validate_timeline(progress_timeline(output) if timeline is None else timeline)
         if timeline is not None:
             payload['progress_timeline'] = timeline
             summary['progress_timeline'] = dict(events=len(timeline['events']), dropped=timeline['dropped'])
@@ -774,6 +776,15 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 cleaned['schemes'] = public_schemes(request['schemes'])
         except Exception:
             pass
+        try:
+            # The error of a request the GPU checks stopped names the failed ones at most: the report has them all.
+            from .failure_details import KERNEL_CHECKS_FAILED, kernel_check_report
+            if KERNEL_CHECKS_FAILED in json.dumps([cleaned.get(key) for key in ('bridge', 'request', 'encoding', 'log_tails')]):
+                checks = kernel_check_report(redactor.text)
+                if checks:
+                    cleaned['kernel_checks'] = checks
+        except Exception:
+            pass
         from .diagnostic_summary import summary_report
         cleaned['analysis'] = summary_report(cleaned)
         try:
@@ -793,6 +804,12 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if bridge.get('model_files_checked') in ('whole', 'damaged', 'not_checked'):
             # Whether the model's files were whole after a calculation that went wrong (comfy_bridge.read_model_files).
             cleaned['model_files_checked'] = bridge['model_files_checked']
+        stood = mapping(bridge.get('stood_still'))
+        if stood:
+            # Nothing of the run moved for this long at this stage (run_still): kept when it goes on or is ended after all.
+            cleaned['stood_still'] = {key: stood[key] for key in ('step', 'silent_seconds', 'still_seconds') if type(stood.get(key)) is int}
+            if isinstance(stood.get('phase'), str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', stood['phase']):
+                cleaned['stood_still']['phase'] = stood['phase']
         fallback = multi_gpu_fallback(bridge.get('multi_gpu_fallback'))
         if fallback is not None:
             # The launcher started this ComfyUI for the multi-GPU queue, which could not start: why, as fixed words and counts.

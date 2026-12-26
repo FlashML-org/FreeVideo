@@ -74,8 +74,10 @@ def recognise(path):
 
 def _still(path, shape):
     """A given frame image as a small gray array of the analysis size, or None when it cannot be read."""
+    from PIL import ImageOps
     try:
-        with open_picture(media._file(path)) as image:
+        with open_picture(media._file(path)) as stored:
+            image = ImageOps.exif_transpose(stored)     # a phone's photo, as the video was made from it: turned as it is shown
             # A different shape is cropped or padded by the generator, so the two do not compare pixel for pixel.
             if abs(image.width / image.height - shape[1] / shape[0]) > ASPECT_TOLERANCE:
                 return None

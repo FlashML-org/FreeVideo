@@ -220,7 +220,7 @@ def plan(document, items, views, roots):
         if view.get('state') != 'done':
             skipped.append(dict(mark, reason='not_ready'))
             continue
-        path = served_file(view.get('video') or view.get('image'), roots)
+        path = served_file(view.get('video') or view.get('image') or view.get('audio'), roots)
         if path is None:
             skipped.append(dict(mark, reason='no_file'))
             continue

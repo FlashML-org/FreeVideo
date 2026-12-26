@@ -106,6 +106,8 @@ class TerminalUI:
         self.resource = ''
         self.location = ''
         self.started = time.monotonic()
+        self._heard = self._lost = None      # when a download last grew; when they first all said that they found no connection
+        self.offline = False                 # whether they all wait for the network
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread = None
@@ -161,15 +163,42 @@ class TerminalUI:
             return
         try:
             from .monitoring import save
-            save(Path(target), dict(step=label, done=done, total=total, at=time.time()))
+            save(Path(target), dict(step=label, done=done, total=total, at=time.time(), **dict(offline=True) if self.offline else {}))
         except (OSError, ValueError):
             pass
 
-    def begin(self, key, label=None, *, detail='', total=None):
+    # Without a byte for this long the network is taken for lost, or for the shorter time once every download has said so itself.
+    # The longer one needs a download that did receive: one source that never answers is no lost network, the next one may.
+    SILENT_SECONDS, LOST_SECONDS = 10., 2.
+
+    def watch_network(self, row, grew, now):
+        """Say in the phase file when every download waits for the network, and when one goes on. The page and the launcher of a
+        first install know of this process only by that file."""
+        # What it already has may be checked before it asks for more: until then it does not wait. The last byte is told after the check.
+        row['fetching'] = row['fetching'] or row['fetches'] and row['activity'] in ('download', 'resume')
+        waits = [each for each in self.tasks.values() if each['state'] == 'running' and each['fetching']
+                 and not (each['total'] and (each['done'] or 0) >= each['total'] - 1)]
+        if grew or not waits or self._heard is None:
+            self._heard, self._lost = now if waits else None, None
+            offline = False
+        else:
+            said = all(each['activity'] == 'resume' for each in waits)
+            if said and self._lost is None:
+                self._lost = now
+            silent = any(each['received'] for each in waits)
+            offline = (self.offline or said and now - self._lost >= self.LOST_SECONDS
+                       or silent and now - self._heard >= self.SILENT_SECONDS)
+        if offline != self.offline:
+            self.offline = offline
+            self.phase_file(self.stage, self.done, self.total)
+
+    def begin(self, key, label=None, *, detail='', total=None, fetches=False):
+        """`fetches`: a download of our own that waits for the network to come back (a package command is also silent when it builds)."""
         with self._lock:
             self.tasks[key] = dict(label=clean(label or key), detail=clean(detail), total=total, done=0,
                                    state='running', started=time.monotonic(), heartbeat=time.monotonic(),
                                    estimate=ProgressEstimate(), scope=None, unit=None, activity='', name='', event_tick=0.,
+                                   fetches=fetches, fetching=False, received=False,
                                    display_observed_at=time.monotonic())
             self.event('task', key=str(key), label=self.tasks[key]['label'], detail=clean(detail), done=0, total=total,
                        elapsed_seconds=0, remaining_seconds=None)
@@ -182,6 +211,7 @@ class TerminalUI:
             row = self.tasks.get(key)
             if row is None:
                 return
+            before = row['done'] or 0
             # A new scope (for example decoding after sampling) must not
             # inherit the previous step's estimated fraction.
             if scope is not None and scope != row.get('scope'):
@@ -201,6 +231,9 @@ class TerminalUI:
                     row[field] = value
             now = time.monotonic()
             row['display_observed_at'] = now
+            row['received'] = row['received'] or bool(rate)         # not by its count: that may be what an earlier start left
+            # A file begun anew keeps its count until it is past it: its speed says that something arrives.
+            self.watch_network(row, row['activity'] == 'download' and ((row['done'] or 0) > before or bool(row.get('rate'))), now)
             if done is not None or total is not None:
                 row['estimate'].update(row['done'], row['total'], scope=row['scope'], rate=rate, now=now)
             if resource is not None:
@@ -228,6 +261,7 @@ class TerminalUI:
                 row['done'] = row['total']
             if detail is not None:
                 row['detail'] = clean(detail)
+            self.watch_network(row, False, time.monotonic())
             self.event('task_end', key=str(key), label=row['label'], detail=row['detail'], done=row['done'], total=row['total'],
                        state=row['state'], activity='', name='',
                        elapsed_seconds=row['seconds'], remaining_seconds=0 if success else None)

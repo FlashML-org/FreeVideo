@@ -23,15 +23,19 @@ export function chatMerge(state, data) {
     return {session: data.session ?? null, items, jobs: {...state.jobs, ...(data.jobs || {})}, failures: data.failures || {}, finished: data.finished || {}, confirms: {...state.confirms, ...(data.confirms || {})}, read,
         last: Math.max(state.last, Number(data.last_seq) || 0, ...items.keys()), agent: data.agent || {},
         current: data.current || null, active: Number(data.active) || 0,
-        ...(typeof data.speaks === 'string' ? {speaks: data.speaks} : {}), abandoned: data.abandoned === true, stage: typeof data.stage === 'string' ? data.stage : null};
+        ...(typeof data.speaks === 'string' ? {speaks: data.speaks} : {}), ...(data.withdrawn ? {withdrawn: data.withdrawn} : {}), abandoned: data.abandoned === true, stage: typeof data.stage === 'string' ? data.stage : null};
 }
+// What another device said and no assistant has taken, once devices may not speak any more: it is not handed over, now or later.
+export const notDelivered = (state, t) => state.withdrawn?.allowed ? t('Not delivered', '未送达')
+    : t('Not delivered: other devices can no longer use the AI assistant', '未送达：其他设备已不能使用 AI 助手');
 // The entries in order. A user's sentence counts as taken once the agent has read it or has said or done anything after it.
 export function chatEntries(state) {
     const list = [...state.items.values()].sort((a, b) => a.seq - b.seq);
+    const gone = new Set(state.withdrawn?.seqs);
     let answered = 0;
     for (const item of list) if (item.type !== 'message' || item.role !== 'user') answered = item.seq;
     return list.map(item => item.type === 'message' && item.role === 'user'
-        ? {...item, taken: item.read === true || item.seq <= state.read || item.seq < answered} : item);
+        ? {...item, taken: item.read === true || item.seq <= state.read || item.seq < answered || gone.has(item.seq), ...(gone.has(item.seq) ? {withdrawn: true} : {})} : item);
 }
 // Whether a sentence can be sent now: an agent is connected (it has called within ten minutes). One that is not waiting
 // right now (a turn-based agent between its turns) reads it in the next answer it gets; the page says so (unread).

@@ -362,6 +362,20 @@ def restore_work(work, *, output_root, input_root=None):
         return _malformed(error, 'library')
 
 
+def _preview_level(request, state):
+    """The level a kept preview was made at, or None to leave the request as it was read. A preview's graph has no upscale
+    factor (it has no second pass), so levels alike but for the factor read as the first of them (spec_comfy._quality); the
+    run's own record names the level, taken only when the rest of its plan is what the graph says."""
+    chosen = state.get('choice')
+    level, read = chosen.get('level') if isinstance(chosen, dict) else None, request.get('quality')
+    plans = spec_comfy.QUALITY
+    if not (state.get('preview') is True and request.get('preview') and isinstance(level, str) and level != read
+            and level in plans and read in plans):
+        return None
+    steps = [(plans[name], spec_comfy.sampling({'quality': name}).get('step_cache')) for name in (level, read)]
+    return level if steps[0] == steps[1] else None
+
+
 def _restore_work(work, *, output_root, input_root=None):
     """The answer for a work of the library ('YYYY-MM-DD/<id>'): the video's own keys first (they hold the exact
     prompt), else the canvas workflow kept beside it. What kind of run it was is noted."""
@@ -392,6 +406,8 @@ def _restore_work(work, *, output_root, input_root=None):
             run['upscale'] = True
         if isinstance(state.get('status'), str) and state['status'] != 'complete':
             run['status'] = state['status']
+        if answer['state'] == 'ready' and (level := _preview_level(answer['request'], state)):
+            answer['request'] = dict(answer['request'], quality=level)
     if (folder / 'media.json').is_file() and inside(folder, 'media.json') is not None:
         run['media_kept'] = True
     if run and answer['state'] == 'ready':

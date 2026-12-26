@@ -199,6 +199,9 @@ class Engine:
         self.refined_text_memo = {}
         self.refined_text_memo_capacity = refined_text_memo_capacity(self.canvas)
         started = time.perf_counter()
+        from .weight_delta import WeightDelta, on_card
+        # Read beside everything below: a layer that comes to the card waits for its own part only.
+        change = WeightDelta(weight_delta['path'], ahead=True) if weight_delta is not None else None
         manifest = json.loads((self.cache / 'manifest.json').read_text(encoding='utf-8'))
         self.model_folder = model_folder.find(self.cache, manifest)     # a LoRA folder holds only the adapter's factors
         online_lora = manifest.get('online_lora', {})
@@ -344,10 +347,9 @@ class Engine:
         if result.unexpected_keys or any(not key.startswith('transformer_blocks.') for key in result.missing_keys):
             raise ValueError('Unexpected root weight keys')
         del root_weights
-        from .weight_delta import WeightDelta, on_card
         weight_places.bind(model)
-        if weight_delta is not None:
-            WeightDelta(weight_delta['path']).bind(model)
+        if change is not None:
+            change.bind(model)
         on_card(model.norm_out)
         for block in () if offload_refiner else model.token_refiner.refiner_blocks:
             shared_reading.on_card(block)
@@ -367,6 +369,8 @@ class Engine:
             # second large CPU allocation until LayerOffloader is constructed.
             # Apply the same metadata-only representation used for transformer
             # blocks immediately after binding the root state.
+            if change is not None:
+                change.read()       # what may be locked is worked out from the memory that is left
             for index, block in enumerate(model.token_refiner.refiner_blocks):
                 prepare_streamed(block, index)
         model.rope.to(self.device_backend.device)
@@ -405,6 +409,8 @@ class Engine:
             for prepared, index in enumerate(block_order, 1):
                 if should_stop is not None and should_stop():
                     raise engine_preload.LoadCancelled('The video model load was stopped for a request that needs the card')
+                if change is not None and index >= resident_blocks:
+                    change.read()       # as above
                 block = model.transformer_blocks[index]
                 prefix = f'transformer_blocks.{index}.'
                 adaln_started = time.perf_counter()
@@ -483,6 +489,9 @@ class Engine:
                 block_progress.complete(adaln_cache=adaln_cache, adaln_reused_blocks=table_cache_hits,
                     resident_uploaded_blocks=min(prepared, resident_blocks),
                     phase='Load cached blocks and upload resident weights', seconds=time.perf_counter() - started)
+        if change is not None:
+            change.read()
+            del change
         if adaln_cache:
             del embeddings
         if self.cursor is not None:
@@ -506,6 +515,9 @@ class Engine:
             install_delta_guard()
         set_inference_mode(model, inference_kernels)
         self.attention.install(model)
+        if precision == 'int8' and inference_kernels:
+            from .dit_joined import install as install_joined_steps
+            install_joined_steps(model)
         sparse.select(self.attention, model, sparse_attention)
         if head_chunk:
             if self.attention is None or not inference_kernels:
@@ -710,7 +722,7 @@ class Engine:
         table_task = modulation_task(task, adaln_task)
         if (steps != self.config.get('steps') or asked != self.shifts or grid != self.raw_grid or table_task != self.adaln_task) and self.cursor is not None:
             manifest = json.loads((self.cache / 'manifest.json').read_text(encoding='utf-8'))
-            cursor = ScheduleCursor(schedule_timesteps(steps, task=table_task, points=grid, **asked))
+            cursor = ScheduleCursor(schedule_timesteps(steps, task=table_task, points=grid, **asked), self.cursor.rows)
             from .weight_delta import tables_manifest
             table_cache = TableCache(self.model_folder, manifest['source_id'], steps, task=table_task,
                                      manifest=tables_manifest(manifest, self.config.get('weight_delta')),
@@ -1399,7 +1411,9 @@ class Engine:
         pin_attention_priority()
         prompt = prompt.unsqueeze(0) if prompt.ndim == 2 else prompt
         text = self.transformer.context_embedder(prompt.to(input_dtype(self.transformer.context_embedder)))
-        with self.device_backend.make_offloader(refiner, prefetch=False,
+        # Two layers, once: a second locked buffer to read ahead into (0.39 GB) took longer to get than the reading did.
+        single = {} if self.stream_refiner_count or torch.device(self.device_backend.device).type != 'cuda' else dict(host_prefetch=False)
+        with self.device_backend.make_offloader(refiner, prefetch=False, **single,
                             weight_source=self.stream_weight_source if self.stream_refiner_count else None) as loader:
             text = self.transformer.token_refiner(text)
             stats = loader.stats()
@@ -1469,8 +1483,8 @@ class Engine:
             # .data keeps every reference to this tensor object valid, as
             # Module.to does for parameters.
             tensor.data = tensor.data.to('cpu')
-        for block in getattr(vars(self).get('cursor'), 'blocks', ()):
-            block.now = None  # The step last computed; the next one brings its own.
+        if vars(self).get('cursor') is not None:
+            self.cursor.release()
         self.parked = found
         gc.collect()
         self.device_backend.empty_cache()
@@ -1511,6 +1525,9 @@ class Engine:
         self.parked = None
         if self.schedule_hook is not None:
             self.schedule_hook.remove()
+        if vars(self).get('cursor') is not None:
+            self.cursor.release()
+        self.refine_tables = None
         self.transformer = None
         self.refined_text_memo.clear()
         self.offload_layers = []

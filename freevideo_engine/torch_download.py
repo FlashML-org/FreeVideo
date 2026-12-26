@@ -1,4 +1,5 @@
-"""Verified, resumable Windows GPU wheels before the package installation step."""
+"""Verified, resumable Windows GPU wheels before the package installation step. large_packages.py fetches the large Linux
+packages with the same `fetch`."""
 import importlib.metadata
 import json
 import os
@@ -67,8 +68,9 @@ def record(root, row):
         pass
 
 
-def fetch(row, root, family, networking, env, ui, check, receipt=None):
-    path = Path(root) / 'downloads' / 'torch-wheels' / row['filename']
+def fetch(row, root, family, networking, env, ui, check, receipt=None, *, folder='torch-wheels', low_speed_limit=256 * 1024,
+          cycles=4):
+    path = Path(root) / 'downloads' / folder / row['filename']
     started = time.monotonic()
     local = io_path(path).is_file()
     entry = dict(package=row['package'], version=row.get('version'), local=local, source='local' if local else None,
@@ -85,15 +87,15 @@ def fetch(row, root, family, networking, env, ui, check, receipt=None):
     key = 'download-' + row['filename']
     name = 'Runtime components'
     source = ''
-    ui.begin(key, 'Download PyTorch + CUDA', detail=row['filename'])
+    ui.begin(key, 'Download PyTorch + CUDA', detail=row['filename'], fetches=True)
     success = False
 
     def feedback(event):
         nonlocal source
         if event.get('source'):
             entry['source'] = event['source']
-        source = {'official': 'PyTorch', 'nju': 'Nanjing University mirror', 'sjtu': 'SJTU mirror',
-                  'aliyun': 'Aliyun mirror', 'nvidia': 'NVIDIA'}.get(event.get('source'), '')
+        source = {'official': 'PyPI' if family == 'pypi' else 'PyTorch', 'tuna': 'Tsinghua mirror',
+                  'nju': 'Nanjing University mirror', 'sjtu': 'SJTU mirror', 'aliyun': 'Aliyun mirror', 'nvidia': 'NVIDIA'}.get(event.get('source'), '')
         if event['action'] == 'retry':
             # A patient round is about to start: the same notice the Python and package retries show.
             ui.update(key, activity='resume', name=name, detail=network.PATIENT_DOWNLOAD_NOTICE)
@@ -114,8 +116,8 @@ def fetch(row, root, family, networking, env, ui, check, receipt=None):
     def download():
         network.download(candidates, path, row['sha256'], progress,
             network=dict(networking, event_callback=feedback, resource_check=check), env=env,
-            size=row['bytes'], category=family, low_speed_limit=256 * 1024,
-            slow_seconds=30, stall_seconds=30, keep_partial=True, cycles=4, patient=True)
+            size=row['bytes'], category=family, low_speed_limit=low_speed_limit,
+            slow_seconds=30, stall_seconds=30, keep_partial=True, cycles=cycles, patient=True, wait_out=True)
 
     try:
         check()

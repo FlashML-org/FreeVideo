@@ -24,7 +24,12 @@ def count_invalid(pixels, frame_dim, first_frame):
     invalid = ~torch.isfinite(pixels)
     # On the CPU from here: MPS has no float64.
     per_frame = invalid.sum(dim=[d for d in range(pixels.ndim) if d != frame_dim]).cpu()
-    share = per_frame.double() / (pixels.numel() // pixels.shape[frame_dim])
+    return judge(per_frame, pixels.numel() // pixels.shape[frame_dim], first_frame)
+
+
+def judge(per_frame, values, first_frame):
+    """The sum of the invalid values of each frame (host memory); raises InvalidPixels as count_invalid does. `values`: of one frame."""
+    share = per_frame.double() / values
     broken = (share > FRAME_SHARE).nonzero()
     if len(broken):
         index = int(broken[0])

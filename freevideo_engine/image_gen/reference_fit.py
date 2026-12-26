@@ -1,4 +1,4 @@
-"""How large H3 Image's references are made, and whether they fit the card.
+"""How large H3 Image's references are made, and about how much of the card they need.
 
 Free of torch and PIL: the page's process reads it too.
 """
@@ -16,15 +16,27 @@ ALL_EDGES = (2048, 1536, 1024)
 # look the same.
 EDGES = ALL_EDGES
 PICTURE_CONTEXT = int(0.75 * 2**30)
-# Left out beside H3 Image's resident encoder worker, in the count and in the engine's own refusal. The worker is a
-# process of its own with a CUDA context on the same card (measured 0.96 GiB), and beside it sampling needs more than the
-# streamed floor. With 7.6 GiB of a card free: a floor of 5.4 made its picture (4 references), 5.86 and 6.9 ran out.
-# One and a half gigabytes let a floor of 5.25 through on an 8 GB card.
+# Counted beside H3 Image's resident encoder worker when it is decided whether that worker stays for a picture with
+# references; never a reason to refuse one. The worker is a process of its own with a CUDA context on the same card (measured
+# 0.96 GiB), and beside it sampling needs more than the streamed floor. With 7.6 GiB of a card free: a floor of 5.4 made its
+# picture (4 references), 5.86 and 6.9 ran out. One and a half gigabytes let a floor of 5.25 stay beside it on an 8 GB card.
 BESIDE_ENCODER = int(1.5 * 2**30)
-# What the streamed-only floor must leave free, beyond this process's CUDA context, for the request to be tried at
-# all. Under an 8 GiB cap 16 photos (floor 7.99 GiB) ran out in the first step with 0.84 GiB held in pieces; with the
-# context taken off the cap (7.25 GiB usable) 10 photos (floor 6.93 GiB, 0.32 GiB to spare) finished.
-REFUSE_ALLOWANCE = 0.25 * 2**30
+# What encoding a picture's words in that worker needs free on the card when the request starts: the encoder's own
+# minimum, the CUDA context the worker keeps there, and what the picture process needs beside them.
+ENCODER_MIN_FREE = 5 * 2**30
+RESIDENT_CONTEXT = int(0.8 * 2**30)
+PICTURE_SHARE = int(2.2 * 2**30)
+RESIDENT_ENCODE_MIN_FREE = ENCODER_MIN_FREE + RESIDENT_CONTEXT + PICTURE_SHARE
+# What the streamed-only floor should leave free, beyond this process's CUDA context, for a size of the references to be
+# chosen before the words are encoded. Under an 8 GiB cap 16 photos (floor 7.99 GiB) ran out in the first step with 0.84 GiB
+# held in pieces; with the context taken off the cap (7.25 GiB usable) 10 photos (floor 6.93 GiB) finished.
+FIT_ALLOWANCE = 0.25 * 2**30
+
+
+def holds_resident_encoder(total):
+    """Whether a card of ``total`` bytes can ever have that much free, the worker's own context being on it: an 8 GB card
+    never has. None (unreadable) counts as a card that can."""
+    return total is None or total - RESIDENT_CONTEXT >= RESIDENT_ENCODE_MIN_FREE
 
 
 def canvas_size(height, width, min_area=2048 * 2048, multiple=32):
@@ -71,25 +83,3 @@ def floor_bytes(rows, width, height):
     from .image_policy import ImageShape, stage_peaks
     canvas_h, canvas_w = canvas_size(height, width)
     return stage_peaks(ImageShape(), 0, 0, width=canvas_w, height=canvas_h, sequence_rows=rows)['denoise']
-
-
-def pick_edge(sizes, width, height, usable):
-    """The first edge of ``EDGES`` at which the pictures fit in ``usable`` bytes, else None.
-
-    ``sizes`` are (width, height) of the pictures as read upright; with none, ``EDGES[0]``.
-    """
-    if not sizes:
-        return EDGES[0]
-    for edge in EDGES:
-        rows = sequence_rows([(vae_size(*size, edge), vision_size(*size)) for size in sizes])
-        if floor_bytes(rows, width, height) + REFUSE_ALLOWANCE <= usable:
-            return edge
-    return None
-
-
-def most(sizes, width, height, usable):
-    """How many of the pictures, from the first, fit together (0 when even one does not)."""
-    for count in range(len(sizes), 0, -1):
-        if pick_edge(sizes[:count], width, height, usable) is not None:
-            return count
-    return 0

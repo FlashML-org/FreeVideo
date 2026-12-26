@@ -122,6 +122,7 @@ def main():
     args = parser.parse_args()
     bank = None
     allocator = None
+    waiting = []    # what the last request left to do once its answer is out
 
     def snapshot():
         return worker_snapshot(bank, allocator)
@@ -149,6 +150,7 @@ def main():
                                       'seconds': time.perf_counter() - started, 'epoch': time.time()}), flush=True)
             metrics = None
             diagnostics = None
+            held = None
             try:
                 if module.endswith('.encode_worker'):
                     from .encoder_diagnostics import EncoderTrace
@@ -201,12 +203,14 @@ def main():
                             bank.settle(float(request['engine_options'].get('pin_host_gb') or 0)*1e9)
                         except Exception:
                             pass  # Best-effort trimming cannot fail a finished video.
+                        waiting.append(bank.tidy)
+                        held = bank.snapshot()
                         if request.get('metrics'):
                             try:
                                 from .monitoring import save
                                 path = Path(request['metrics'])
                                 metrics = json.loads(path.read_text(encoding='utf-8'))
-                                metrics.update(resident_models=bank.snapshot(), resident_admission=list(bank.decisions))
+                                metrics.update(resident_models=held, resident_admission=list(bank.decisions))
                                 save(path, metrics)
                             except (OSError, ValueError, TypeError):
                                 pass
@@ -215,7 +219,7 @@ def main():
                         bank.configure(request['gpu_budget_gb']*1e9, request.get('ram_budget_bytes'))
                         encode(types.SimpleNamespace(comfy_root=None, check_library=False), request,
                                resident=bank, diagnostics=diagnostics)
-                print(json.dumps(dict(event='resident_models', **bank.snapshot())), flush=True)
+                print(json.dumps(dict(event='resident_models', **(bank.snapshot() if held is None else held))), flush=True)
                 return 0
             except BaseException as error:
                 if diagnostics is not None:
@@ -308,6 +312,15 @@ def main():
                 log.flush()
                 os._exit(75)
             return 1
+
+    def after():
+        while waiting:
+            try:
+                waiting.pop()()
+            except Exception:
+                pass  # The video is finished and delivered.
+    run.after = after
+
     def trim(message):
         """Give back every cached model except the roles named after --keep; the process and what it keeps stay."""
         command = message['argv']

@@ -2163,6 +2163,8 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None, *, 
     root = Path(output_directory).resolve() / 'FreeVideo'
     folder, linked = _work_entry(root, identity)
     path = folder / 'video.mp4'
+    from .report_later import wait
+    wait(path, 5.)      # a report being written would come back into the folder after it is gone
     # Only the link goes when the creation is one (its run folder, or its video.mp4): what it points to, and the
     # records kept for that content, stay.
     video_linked = not linked and _is_link(path)

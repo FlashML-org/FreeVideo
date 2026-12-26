@@ -1,4 +1,4 @@
-"""Decode with original tiles and FP32 normalization; optional Linear compute cache."""
+"""Decode with original tiles and FP32 normalization; optional Linear compute cache or INT8 decoder matrices."""
 import functools
 import gc
 import json
@@ -30,7 +30,8 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                    stream_output=False, stream_weights=False, resident_blocks=0, model_cache=None,
                    linear_compute_cache=False, continuation=None, audio_lead_in_callback=None, output_size=None,
                    hide_tail_frames=0, ram_budget_bytes=None, original_audio=None, output_10bit=None, wide_numbers=False,
-                   compile_decoder=True):
+                   compile_decoder=True, decoder_int8=True, decoded_sound=None):
+    # decoded_sound: dict(audio, rate, decoder_was_resident), the sound of audio_latents as decode_ahead has decoded it.
     from .continuation import validate_hide_tail
     validate_hide_tail(hide_tail_frames)
     from .decode_paging import DecodePaging
@@ -68,13 +69,31 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         raise ValueError('Pinned VAE weights require layer offloading')
     if stream_weights and (not offload or pin_weights or preload):
         raise ValueError('Streamed VAE weights require offloading without host preload or whole-model pinning')
-    if model_cache is not None and not offload:
-        from .resident_models import key, file_identity
-        vae_key = key([file_identity(path) for path in sorted((Path(base)/'vae').iterdir()) if path.is_file()])
-        if linear_compute_cache:
-            vae_key = key([vae_key, 'decoder-fp16-linear-v1'])
+    keep_decoder = model_cache is not None and not offload
+    from . import vae_int8
+    int8, int8_metrics = vae_int8.asked() if decoder_int8 else None, {}
+    if int8:
+        reason = vae_int8.unusable(linear_compute_cache=linear_compute_cache, wide_numbers=wide_numbers,
+                                   ten_bit=wide_path is not None, compile_decoder=compile_decoder)
+        if reason is not None:
+            int8, int8_metrics = None, dict(vae_int8=False, vae_int8_not_used=reason)
+        elif getattr(model_cache, 'decoder_for_int8', None) is False:
+            int8, int8_metrics = None, dict(vae_int8=False, vae_int8_not_used='kept_models')
+    if not int8 and getattr(model_cache, 'decoder_for_int8', None) is True:
+        # Room was made for the smaller decoder, and this decode, or this second try, is one it cannot do.
+        resident_blocks = min(resident_blocks, model_cache.room_without_int8().get('resident_blocks', resident_blocks))
+    if int8:
+        # Half the size: it lies on the card whole, whatever part of the FP16 decoder the plan keeps there.
+        offload = stream_weights = pin_weights = preload = False
+        resident_blocks = 0
+    if keep_decoder or int8 and model_cache is not None:
+        # Where the plan streams the decoder it is not kept for the next video, but it may have been loaded beside sampling.
+        from .decode_ahead import decoder_key
+        vae_key = decoder_key(base, linear_compute_cache=linear_compute_cache, int8=int8)
         vae = model_cache.take('video_vae', vae_key)
     vae_cache_hit = vae is not None
+    if vae is None and int8:
+        vae, compute_cache_metrics = vae_int8.load(base, device='cuda', kept=model_cache)
     if vae is None:
         # Decode runs after sampling has consumed most of the RAM budget.
         # from_pretrained would hold the whole 9.7 GiB VAE on the CPU (Windows:
@@ -140,13 +159,15 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         pinned_bytes = 0
         vae.decoder.to('cuda')
         offloader = None
-        tile_decoder = None
+        tile_decoder = vae_int8.Int8Tiles(vae.decoder, form=int8, kept=model_cache) if int8 else None
+        if tile_decoder is not None:
+            tile_decoder.install(vae)
         # Release unused encoder views of the checkpoint shards. Otherwise
         # they keep CPU mappings alive after all decoder weights move to GPU.
         vae.encoder = None
         vae.quant_conv = None
         gc.collect()
-        if model_cache is not None:
+        if keep_decoder:
             model_cache.put('video_vae', vae_key, vae)
     preload_seconds = 0.
     if offload and preload:
@@ -160,7 +181,10 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                     pass
         del buffer
         preload_seconds = time.perf_counter() - read_started
-    compiled_blocks = compile_blocks(vae.decoder) if compile_decoder else False
+    if int8:
+        compiled_blocks = tile_decoder.work.compiled
+    else:
+        compiled_blocks = compile_blocks(vae.decoder) if compile_decoder else False
     mean = torch.tensor(vae.config.latents_mean, device='cuda').view(1, -1, 1, 1, 1)
     std = torch.tensor(vae.config.latents_std, device='cuda').view(1, -1, 1, 1, 1)
     torch.cuda.synchronize()
@@ -178,6 +202,8 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
     # The usual video is encoded while it is decoded. One whose frames are cut, scaled or kept in 16 bits is written afterwards.
     writer = begin(base, temporary, FPS, wide_path is not None, hide_tail_frames, continuation is not None,
                    original_audio is not None, output_size is not None, held=64 if stream_output else None)
+    if writer is not None and decoded_sound is not None and decoded_sound['rate'] == writer.rate:
+        writer.sound(decoded_sound['audio'])        # encoded beside the picture
     try:
         # Autocast follows the original renderer. The opt-in Linear cache stores
         # its existing FP16 compute values once; all other weights stay FP32.
@@ -186,7 +212,10 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             def decoded(done, total, elapsed):
                 print(json.dumps(dict(event='decode_progress', done=done, total=total,
                                       elapsed_seconds=elapsed)), flush=True)
-                chunks.append(chunk_reader.read(done, elapsed))
+                row = chunk_reader.read(done, elapsed)
+                if getattr(tile_decoder, 'together', None) is not None:
+                    row['tiles_together'] = tile_decoder.together
+                chunks.append(row)
             if stream_output:
                 from .decode_stream import render_rgb
                 directory = Path(artifacts_dir) if artifacts_dir else Path(out_path).with_suffix('.artifacts')
@@ -196,7 +225,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                     **({'finished': writer.put} if writer is not None else {}))
             elif writer is not None:
                 from .decode_stream import render_frames
-                frames, streamed_timings['decoded_nonfinite_values'] = render_frames(
+                frames, streamed_timings = render_frames(
                     vae, latents * std + mean, PIXEL_MEAN, PIXEL_STD, writer.put, progress=decoded)
             else:
                 from .decode_stream import count_decoded_clips
@@ -206,8 +235,12 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                 finally:
                     uncount()
                 video = video.cpu()
+        if writer is not None:
+            writer.end()            # the encoder finishes the picture while the sound is decoded
         if offloader is not None:
             offload_stats = offloader.stats()
+        if int8:
+            int8_metrics = tile_decoder.report()
     except BaseException as error:
         if writer is not None:
             writer.stop()
@@ -217,6 +250,9 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         if isinstance(error, InvalidPixels):
             error.report = dict(vae_compiled_blocks=compiled_blocks, wide_numbers=wide_numbers,
                                 invalid_share=error.share, decode_chunks=chunks[-CHUNK_RECORDS // 2:])
+        failed = vae_int8.failure(error) if int8 else None
+        if failed is not None and failed is not error:
+            raise failed from error
         raise
     finally:
         chunk_reader.close()
@@ -229,6 +265,8 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         del vae, offloader, tile_decoder, mean, std
         if offload:
             del offloaded_blocks
+        if int8 and not keep_decoder and model_cache is not None:
+            model_cache.drop('video_vae', 'The plan keeps no video decoder on the card')     # one loaded beside sampling
         gc.collect()
         torch.cuda.empty_cache()
         video_decode_seconds = streamed_timings.get('video_decode_seconds', time.perf_counter() - decode_started)
@@ -303,24 +341,24 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             audio_start = time.perf_counter()
             phase('audio_load_decode')
             audio_vae = None
-            if model_cache is not None:
-                from .resident_models import key, file_identity
-                audio_key = key([file_identity(path) for path in sorted((Path(base)/'audio_vae').iterdir()) if path.is_file()])
-                audio_vae = model_cache.take('audio_vae', audio_key)
-                model_cache.make_room('audio_vae', 1*2**30, model=audio_vae, ram_need=256*2**20)
-            audio_cache_hit = audio_vae is not None
-            if audio_vae is None:
-                from .vae_weights import load_audio_vae
-                audio_vae, _ = load_audio_vae(base)
-            if model_cache is not None:
-                model_cache.put('audio_vae', audio_key, audio_vae)
-            audio_vae.eval().requires_grad_(False)
-            audio_mean = torch.tensor(audio_vae.config.latents_mean, device='cuda').view(1, -1, 1)
-            audio_std = torch.tensor(audio_vae.config.latents_std, device='cuda').view(1, -1, 1)
-            print(json.dumps({'event': 'decode_phase', 'phase': 'Decoding audio'}), flush=True)
-            audio = audio_vae.decode(audio_latents * audio_std + audio_mean, return_dict=False)[0]
-            audio = audio.float().permute(1, 0, 2)[0].cpu()
-            rate = audio_vae.config.sampling_rate
+            if decoded_sound is not None:
+                audio, rate, audio_cache_hit = (decoded_sound[name] for name in ('audio', 'rate', 'decoder_was_resident'))
+            else:
+                from .decode_ahead import decode_sound, sound_key
+                if model_cache is not None:
+                    audio_key = sound_key(base)
+                    audio_vae = model_cache.take('audio_vae', audio_key)
+                    model_cache.make_room('audio_vae', 1*2**30, model=audio_vae, ram_need=256*2**20)
+                audio_cache_hit = audio_vae is not None
+                if audio_vae is None:
+                    from .vae_weights import load_audio_vae
+                    audio_vae, _ = load_audio_vae(base)
+                if model_cache is not None:
+                    model_cache.put('audio_vae', audio_key, audio_vae)
+                audio_vae.eval().requires_grad_(False)
+                print(json.dumps({'event': 'decode_phase', 'phase': 'Decoding audio'}), flush=True)
+                audio = decode_sound(audio_vae, audio_latents, 'cuda')
+                rate = audio_vae.config.sampling_rate
             if continuation is not None:
                 if audio_lead_in_callback is not None:
                     from .continuation import capture_audio_lead_in
@@ -332,9 +370,10 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             audio_level = {'audio_rms': float(audio.square().mean().sqrt()) if audio.numel() else 0.,
                            'audio_peak': float(audio.abs().max()) if audio.numel() else 0.,
                            'audio_samples': int(audio.shape[-1])}
-            del audio_vae, audio_mean, audio_std
-            gc.collect()
-            torch.cuda.empty_cache()
+            del audio_vae
+            if decoded_sound is None:
+                gc.collect()
+                torch.cuda.empty_cache()
             audio_seconds = time.perf_counter() - audio_start
             if artifacts_dir:
                 import wave
@@ -393,6 +432,10 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
         frame_count = len(frames)
         if wide is not None:
             tenbit = _write_10bit(wide, output_10bit, output_size, audio, rate, FPS, phase)
+    except InvalidPixels as error:
+        if int8:
+            raise vae_int8.failure(error) from error
+        raise
     finally:
         if writer is not None:
             writer.stop()                       # a finished file was renamed
@@ -421,16 +464,38 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             'video_written_while_decoding': writer is not None,
             'encoder_wait_seconds': streamed_timings.get('encoder_wait_seconds'),
             'frames_saved_beside_seconds': streamed_timings.get('frames_saved_beside_seconds'),
+            'frames_moved_beside': streamed_timings.get('frames_moved_beside', False),
             'streamed_video_output': stream_output, 'streamed_vae_weights': stream_weights,
             'vae_resident_blocks': resident_blocks,
             'decoded_nonfinite_values': invalid_values,
-            'vae_compiled_blocks': compiled_blocks,
+            'vae_compiled_blocks': compiled_blocks, **int8_metrics,
             'video_postprocess_seconds': streamed_timings.get('video_postprocess_seconds'),
             'vae_pinned_weight_bytes': pinned_bytes,
             'decode_save_seconds': time.perf_counter() - started,
             'decode_paging': paging.rows,
             'decode_chunks': chunks if len(chunks) <= CHUNK_RECORDS else chunks[:CHUNK_RECORDS // 2] + chunks[-(CHUNK_RECORDS // 2):],
             'vae_offload': offload_stats, 'frames': frame_count, 'output': str(destination)}
+
+
+def decode_without_int8_when_it_fails(decode):
+    """A failure of the INT8 decoder (vae_int8) does not lose the sampled video: the FP16 decoder decodes it from the start."""
+    @functools.wraps(decode)
+    def run(latents, audio_latents, out_path, **options):
+        from . import vae_int8
+        try:
+            return decode(latents, audio_latents, out_path, **options)
+        except vae_int8.Failed as error:
+            reason, text = error.reason, str(error)[:300]
+            vae_int8.remember('separate', reason, error.__cause__ or error)
+        # Outside the handler: the failed decode's frames, and the weights they hold, are released before loading.
+        print(json.dumps(dict(event='decode_without_int8', reason=reason, error=text)), flush=True)
+        if options.get('model_cache') is not None:
+            options['model_cache'].drop('video_vae', 'Decoding without the INT8 decoder')
+        gc.collect()
+        torch.cuda.empty_cache()
+        result = decode(latents, audio_latents, out_path, **dict(options, decoder_int8=False))
+        return dict(result, vae_int8=False, vae_int8_not_used=reason)
+    return run
 
 
 def decode_again_when_invalid(decode):
@@ -468,13 +533,8 @@ def decode_again_when_invalid(decode):
     def kernel_failure(error):
         """The sampled video is kept: decoding goes on without compiling, and later processes compile into a clean folder."""
         reason = f'{type(error).__name__}: {error}'.split('\n\nSet TORCH')[0][:300]
-        from .local_build import record, refusal
-        if refusal(error):
-            record(error)   # a computer that refuses modules built on it (#1373): a clean folder would not help
-        else:
-            from .paths import data_root
-            from .triton_compat import renew
-            renew(data_root(), reason)
+        from .kernel_failure import clean_next_time
+        clean_next_time(error, reason)
         print(json.dumps(dict(event='decode_without_compiling', reason=reason)), flush=True)
         return reason
 
@@ -514,7 +574,7 @@ def decode_again_when_invalid(decode):
     return run
 
 
-decode_to_file = decode_again_when_invalid(decode_to_file)
+decode_to_file = decode_again_when_invalid(decode_without_int8_when_it_fails(decode_to_file))
 
 
 CHUNK_RECORDS = 64
@@ -524,8 +584,15 @@ class _ChunkReader:
     """One decoded chunk for the report: frames done, seconds since the decode began, and the device's memory, clock,
     power and clock-limit reasons at that moment, so a decode that slows part way can be told apart (memory running
     short, or the clock held down). NVML is opened once, as the GPU monitor does; a reading the driver does not offer is
-    left out, and none of this may stop the decode."""
+    left out, and none of this may stop the decode. On Windows also what this process has on the card and what the system
+    grants it, and what all programs hold: the driver's free memory does not show that part of it was moved to the host."""
     def __init__(self):
+        self.windows = None
+        try:
+            from .windows_gpu_memory import AdapterMemory
+            self.windows = AdapterMemory()
+        except Exception:
+            pass
         try:
             from .monitoring import nvml_device
             self.lib, self.handle, _ = nvml_device()
@@ -542,8 +609,22 @@ class _ChunkReader:
                 row[name] = int(read())
             except Exception:
                 pass
+        if self.windows is not None:
+            try:
+                local = self.windows.sample()['local']
+                row.update(local_usage_bytes=int(local['usage_bytes']), local_budget_bytes=int(local['budget_bytes']))
+            except Exception:
+                pass
         if self.lib is None:
             return row
+        if self.windows is not None:
+            from .monitoring import Memory
+            memory = Memory()
+            try:
+                if self.lib.nvmlDeviceGetMemoryInfo(self.handle, ctypes.byref(memory)) == 0:
+                    row['device_used_bytes'] = int(memory.used)
+            except Exception:
+                pass
         for name, call, extra in (('sm_clock_mhz', 'nvmlDeviceGetClockInfo', (1,)), ('power_mw', 'nvmlDeviceGetPowerUsage', ()),
                                   ('clock_reasons', 'nvmlDeviceGetCurrentClocksEventReasons', ())):
             value = ctypes.c_ulonglong() if name == 'clock_reasons' else ctypes.c_uint()
@@ -555,6 +636,12 @@ class _ChunkReader:
         return row
 
     def close(self):
+        windows, self.windows = self.windows, None
+        if windows is not None:
+            try:
+                windows.close()
+            except Exception:
+                pass
         lib, self.lib = self.lib, None
         if lib is not None:
             try:

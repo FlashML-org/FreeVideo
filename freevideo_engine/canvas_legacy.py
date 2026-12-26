@@ -87,7 +87,8 @@ def card_settings(request):
     sampling = request.get('sampling')
     if request.get('quality'):
         settings['quality'] = request['quality']
-        two_pass = spec_comfy.QUALITY[request['quality']][0]
+        # The fastest level is one pass and no step plan of QUALITY (agent/schema FAST).
+        two_pass = request['quality'] != spec_comfy.contract.FAST and spec_comfy.QUALITY[request['quality']][0]
     else:
         settings['sampling'] = dict(sampling)
         two_pass = bool(sampling.get('two_pass'))

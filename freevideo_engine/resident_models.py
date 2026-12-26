@@ -17,9 +17,12 @@ GiB = 1 << 30
 # plus a split block of one clip tile, on a 960x544 decode that failed with 4% room left.
 DECODE_SLACK_BYTES = 256 << 20
 DECODE_SLACK_FRACTION = 0.1
+# Card memory of the FP16 decoder at 1344x768 beside its resident blocks: 4.94 GB at the most with 27 of them.
+STREAMED_DECODE_BYTES = 1_320_000_000
 # Where a preview's sampling peak is kept, apart from its complete request's.
 PREVIEW_STAGE = 'engine_preview'
 HABIT_WINDOW = 4
+PSS_REUSE_SECONDS = 5.      # see ModelBank.ram_fits
 # Options of one pass's tiling and pipelining. A kept engine is reused across their values and
 # every request applies its own (pass_configuration.COMPUTE_KEYS holds the same names and more:
 # the host-memory ones stay in the reuse key).
@@ -260,7 +263,31 @@ def release_encoder(encoder, manager=None):
     return True
 
 
+def sampling_workspace(options, canvas):
+    """(bytes, source, rows): what sampling this size takes on the card beside the video model's weights, before a measurement."""
+    from .policy import activation_bytes, windows_gpu_output_workspace
+    from .system import windows
+    rows = canvas.get('video_tokens', 72576) + canvas.get('reference_video_tokens', 0) + canvas.get('reference_audio_tokens', 0)
+    if canvas.get('early_reference') is not None:
+        from .two_pass import placement_tokens
+        rows = placement_tokens(canvas)
+    head = max(4, options.get('head_chunk', 8) or 16)
+    workspace = max(5*GiB, 10*GiB*rows/107856, activation_bytes(head, rows))
+    source = 'policy_token_head_workspace'
+    if windows() and not options.get('attention_cpu_outputs', False):
+        # The Windows envelope includes allocator slack and the FF stash.
+        # Smaller compatibility chunks do not remove that stash; wider
+        # groups still pay their measured incremental activation cost.
+        workspace = max(workspace, windows_gpu_output_workspace(rows,
+            prefetch=options.get('prefetch', False)) +
+            max(0, activation_bytes(head, rows) - activation_bytes(8, rows)))
+        source = 'windows_gpu_output_workspace'
+    return workspace, source, rows
+
+
 class ModelBank:
+    process_memory = None       # the ram.ProcessMemory ram_fits asks
+
     def __init__(self):
         self.entries = {}
         self.peaks = {}
@@ -329,6 +356,7 @@ class ModelBank:
         entry = self.entries.pop(role, None)
         if entry is None:
             return
+        gc.unfreeze()   # what tidy() set aside: this model is among it
         model = entry['model']
         before = torch.cuda.memory_allocated()
         encoder_discarded = False
@@ -386,6 +414,7 @@ class ModelBank:
             return declined('Host memory does not cover the parked weights beside the next stage')
         started = time.perf_counter()
         before = torch.cuda.memory_allocated()
+        gc.unfreeze()
         moved = model.park()
         if moved is None:
             return declined('Weights share storage; a per-tensor copy would duplicate it')
@@ -409,6 +438,7 @@ class ModelBank:
         self.converted_store.clear()
         for role in list(self.entries):
             self.drop(role, reason)
+        gc.unfreeze()
         gc.collect()
         if torch.cuda.is_initialized():
             torch.cuda.empty_cache()
@@ -437,13 +467,22 @@ class ModelBank:
         from .ram import ProcessMemory
         from .system import inference_memory_sample, inference_headroom
         import os
-        sample = ProcessMemory().sample(os.getpid())
-        used = inference_memory_sample(sample)
-        self.host_headroom = inference_headroom(sample)
         beside = GiB // 2 if bounded and self.ram_budget_is_estimate else 2*GiB
-        return (used is not None and self.host_headroom >= need + beside and
-                (self.ram_budget is None or (bounded and self.ram_budget_is_estimate) or
-                 used + need <= self.ram_budget))
+        # A dozen of these are asked in one video, and with the models mapped each walk over the mappings takes a tenth of
+        # a second. What is available is always read now; what this process holds may be the last walk plus its growth,
+        # which is no less than the truth: enough for a yes. A no is only said after a walk of its own.
+        if type(self.process_memory) is not ProcessMemory:
+            self.process_memory = ProcessMemory(pss_reuse_seconds=PSS_REUSE_SECONDS)
+        for memory in (self.process_memory, None):
+            sample = (memory or ProcessMemory()).sample(os.getpid())
+            used = inference_memory_sample(sample)
+            self.host_headroom = inference_headroom(sample)
+            fits = (used is not None and self.host_headroom >= need + beside and
+                    (self.ram_budget is None or (bounded and self.ram_budget_is_estimate) or
+                     used + need <= self.ram_budget))
+            if fits or not sample.get('pss_estimated') or self.host_headroom < need + beside:
+                break
+        return fits
 
     def settle(self, pinned=0):
         """Keep as many independent components as the next cold start permits.
@@ -474,12 +513,22 @@ class ModelBank:
                 self.drop(role, 'Retained weights leave no host room for the next request')
                 if role == 'engine':
                     need = 8*GiB + int(pinned)
+
+    def tidy(self):
+        """Give the system back what settling and the finished video no longer use. It decides nothing and nothing of the
+        video waits for it, so the worker does it after its answer (resident_process.serve).
+
+        What is alive now, half a million objects of the loaded models and programs, stays alive until a model goes. A video
+        collects several times to give card memory back between its stages, and each pass over all of them took a tenth of a
+        second and more: they are set aside here and looked through again at the next call, or when a model goes."""
+        gc.unfreeze()
         gc.collect()
         try:
             import ctypes
             ctypes.CDLL('libc.so.6').malloc_trim(0)
         except (OSError, AttributeError):
             pass
+        gc.freeze()
 
     def succeeded(self, request):
         """Observe video successes only, locally; encoding/preloads are not jobs.
@@ -745,6 +794,7 @@ class ModelBank:
         try:
             if other and bool(options.get('ff_chunk', True)) != bool(config.get('ff_chunk', True)):
                 raise ValueError('Feed-forward tiling is chosen when the model is loaded')
+            gc.unfreeze()   # what the engine lets go of was there when tidy() ran
             done = engine.rebind(cache, blocks)
         except Exception as error:
             self.decisions.append(dict(action='rebind', role='engine', error=type(error).__name__))
@@ -761,6 +811,7 @@ class ModelBank:
             return True
         started = time.perf_counter()
         try:
+            gc.unfreeze()
             done = engine.set_weight_delta(wanted)
         except Exception as error:
             self.decisions.append(dict(action='set_weight_delta', role='engine', error=type(error).__name__))
@@ -842,27 +893,12 @@ class ModelBank:
             self.drop('engine', 'Host weight cache allowance decreased')
             found = None
         hit = found is not None
-        rows = canvas.get('video_tokens', 72576) + canvas.get('reference_video_tokens', 0) + canvas.get('reference_audio_tokens', 0)
-        if canvas.get('early_reference') is not None:
-            from .two_pass import placement_tokens
-            rows = placement_tokens(canvas)
-        from .policy import BLOCK_BYTES, activation_bytes, windows_gpu_output_workspace
-        from .system import windows
+        from .policy import BLOCK_BYTES
         # Use the same measured token/head envelopes as placement. The old
         # 10 GiB * tokens / 107856 estimate admitted a 13.19 GiB idle encoder
         # beside a 5090 request whose sampling actually reserved 18.71 GiB.
         # This only evicts idle models; it never lowers the requested compute.
-        head = max(4, options.get('head_chunk', 8) or 16)
-        workspace = max(5*GiB, 10*GiB*rows/107856, activation_bytes(head, rows))
-        source = 'policy_token_head_workspace'
-        if windows() and not options.get('attention_cpu_outputs', False):
-            # The Windows envelope includes allocator slack and the FF stash.
-            # Smaller compatibility chunks do not remove that stash; wider
-            # groups still pay their measured incremental activation cost.
-            workspace = max(workspace, windows_gpu_output_workspace(rows,
-                prefetch=options.get('prefetch', False)) +
-                max(0, activation_bytes(head, rows) - activation_bytes(8, rows)))
-            source = 'windows_gpu_output_workspace'
+        workspace, source, rows = sampling_workspace(options, canvas)
         estimate = int(options.get('resident_blocks', 0)*BLOCK_BYTES + workspace)
         # A preview samples the first pass alone, under the key of the request
         # it previews. Its peak is evidence for another preview only: an
@@ -949,7 +985,15 @@ class ModelBank:
         self.decisions[-1]['evidence'] = dict(source=source, cold_estimate_bytes=int(fallback_peak),
                                             requested_peak_bytes=int(peak))
 
-    def decoder_room(self, options, canvas):
+    def decoder_room(self, options, canvas, *, int8_bytes=None):
+        """Card memory for the decode that comes next; returns the options, with fewer resident blocks where a kept model stays for it.
+
+        `int8_bytes`: what the decode takes with the INT8 decoder (vae_int8.bytes_wanted), which lies on the card whole: giving up
+        resident blocks makes no room for it. `decoder_for_int8` tells the decode what the room is for: True, the INT8 decoder;
+        False, the FP16 one, because only it fits beside the video model kept for the next request; None, not said."""
+        self.decoder_for_int8, self.decode_asked = None, (options, canvas)
+        if int8_bytes and options.get('vae') != 'skipped':
+            return self.room_for_int8(options, canvas, int8_bytes)
         if options.get('vae') == 'skipped':
             # The fastest mode draws its pixels with the adapter's head and never reads the video VAE: room for
             # the head's planned peak only. A resident VAE stays like any other kept model, evicted only when the
@@ -960,8 +1004,11 @@ class ModelBank:
             from .policy import PIXEL_HEAD_WEIGHT_BYTES
             frames = (canvas.get('frames', 0) * canvas.get('width', 0) * canvas.get('height', 0) * 3
                       if all(type(canvas.get(name)) is int for name in ('frames', 'width', 'height')) else 0)
+            # A head larger than the budget lays its two arrays of tokens in host memory (dwd_head.LAYOUTS): four BF16 tokens
+            # of 2048 for each latent one, twice.
+            aside = 2 * 4 * 2048 * 2 * canvas.get('video_tokens', 0) if options['pixel_head_bytes'] > self.gpu_budget else 0
             self.make_room('pixel_head', min(self.gpu_budget, options['pixel_head_bytes']),
-                           ram_need=max(2*GiB, PIXEL_HEAD_WEIGHT_BYTES + frames))
+                           ram_need=max(2*GiB, PIXEL_HEAD_WEIGHT_BYTES + frames + aside))
             return options
         if options.get('offload'):
             # The streamed decoder installs offload hooks on a different model;
@@ -985,6 +1032,40 @@ class ModelBank:
                 options, need = self.fit_observed_decoder(options, observed)
         self.make_room('video_vae', min(self.gpu_budget, need),
                        model=self.entries.get('video_vae', {}).get('model'), ram_need=2*GiB)
+        return options
+
+    def room_without_int8(self):
+        """The room of the last decoder_room again, for the FP16 decoder."""
+        return self.decoder_room(*self.decode_asked)
+
+    def room_for_int8(self, options, canvas, wanted):
+        """decoder_room for a decode that can use the INT8 decoder."""
+        from .vae_int8 import converted
+        whole = not options.get('offload')
+        entry = self.entries.get('video_vae')
+        if not whole and entry is not None and not converted(entry['model']):
+            self.drop('video_vae', 'The requested streamed decoder cannot reuse the full-GPU VAE')
+        wanted += max(DECODE_SLACK_BYTES, int(wanted * DECODE_SLACK_FRACTION))
+        cached = self.entries.get('video_vae', {}).get('model')
+        others = sum(gpu_bytes(entry['model']) for role, entry in self.entries.items() if role not in ('engine', 'video_vae'))
+        room = self.available() + others
+        if not whole and room < wanted and self.engine_on_gpu() and self.engine_kept_after_request():
+            # Only without the engine, which the next request would have to load again. The FP16 decoder with fewer blocks on the
+            # card may fit beside it, and is then the faster way for the two together.
+            from .policy import decoder_block_bytes
+            from .vae_int8 import tiles_of
+            planned = options.get('resident_blocks', 0)
+            block = decoder_block_bytes(linear_compute_cache=bool(options.get('linear_compute_cache')))
+            peak = self.peaks.get(('decode', key(dict(options=options, canvas=canvas))))
+            if peak is None:
+                peak = int(STREAMED_DECODE_BYTES * max(1, tiles_of(canvas) / 28)) + planned * block
+            if peak - planned * block + max(DECODE_SLACK_BYTES, int(peak * DECODE_SLACK_FRACTION)) <= room:
+                self.decoder_for_int8 = False
+                options, need = self.fit_observed_decoder(options, peak)
+                self.make_room('video_vae', min(self.gpu_budget, need), ram_need=2*GiB)
+                return options
+        self.decoder_for_int8 = True
+        self.make_room('video_vae', min(self.gpu_budget, wanted), model=cached, ram_need=2*GiB)
         return options
 
     def engine_kept_after_request(self):

@@ -508,6 +508,10 @@ def run_error(port, text, run):
             # An amount of Reserved VRAM someone set, which alone keeps the request out (policy.ResourceError).
             if details.get('gpu_budget_with_automatic_reserve_bytes') and details.get('insufficient') == ['gpu'] and details.get('gpu_reserve_bytes'):
                 error['vram_reserve'] = round(details['gpu_reserve_bytes'] / 2**30, 2)
+        from ..failure_details import own_line_of_run
+        line = own_line_of_run(report, engine)
+        if line:
+            error['raised_at'] = line
         failure = engine.get('failure') or {}
         if failure.get('kind') in ('gpu_oom', 'ram_pressure'):
             error.update(code='out_of_memory', retryable=True)

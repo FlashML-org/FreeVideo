@@ -1279,6 +1279,17 @@ PATIENT_CONNECT_SECONDS = (None, 15, 30, 60)
 # The rounds count how often a download got nowhere. On a line that breaks again and again but brings this much more of the
 # file, they start anew: gigabytes over such a line take more breaks than there are rounds.
 ROUND_PROGRESS_BYTES = 64 * 2**20
+# A first installation says that it goes on by itself once the network is back, so it waits this long for it: a router that
+# starts anew or another network takes minutes. Not for ever: a way that was closed for these files alone looks the same from
+# here, and the package command after us may have another. Before anything arrived at all there is no such wait.
+OUTAGE_SECONDS, TOGETHER_SECONDS = 30 * 60, 5
+NO_CONNECTION = frozenset(('dns', 'connect', 'timeout', 'reset', 'proxy', 'no-progress'))
+_arrived = [None]           # when a byte last came in, by any download of this process
+
+
+def outage_goes_on():
+    """Whether a first installation still waits for the network it had."""
+    return bool(os.environ.get('FREEVIDEO_PHASE_FILE')) and _arrived[0] is not None and time.monotonic() - _arrived[0] < OUTAGE_SECONDS
 
 
 def retry_wait(network, attempt, *, delays=None, **details):
@@ -1547,7 +1558,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
              algorithm='sha256', git_blob=False, headers_for=None, stall_seconds=None, category='download',
              low_speed_limit=1024, max_seconds=None, cycles=2, slow_seconds=None, keep_partial=False,
              validate_url=None, verify=None, fallbacks=None, patient=False, skip_unresolved=False,
-             replace_wrong=False):
+             replace_wrong=False, wait_out=False):
     """Resume ranked sources; defaults retain rejected bytes.
 
     replace_wrong is for FreeVideo's own download folders: a finished file there that fails its check is set aside
@@ -1557,6 +1568,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
 
     patient adds waiting and longer connect times to the rounds after the
     first, but only while the previous round failed for connection reasons.
+    wait_out: rounds in which no source had a connection do not count while outage_goes_on().
     skip_unresolved leaves a source and route whose host name did not resolve
     for the rest of this call, and that failure earns no patient round.
 
@@ -1755,6 +1767,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     # ended; a source with another, shorter file looks the same until the whole file is checked.
     early = set()
     cycle, reached = 0, partial.stat().st_size if partial.exists() else 0
+    unreached_since, held = None, reached        # when this file first found no connection since it last grew to `held`
     while cycle < cycles:
         # Per round: a source refused the retained prefix / another was only slow,
         # stalled or interrupted (those may still finish from the same bytes).
@@ -1865,6 +1878,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         done = partial.stat().st_size if partial.exists() else 0
                         if done > previous_done:
                             previous_done, last_body = done, time.monotonic()
+                            _arrived[0] = last_body
                             remember_source()
                         now = time.monotonic()
                         if now-last_body > stall_limit:
@@ -1942,6 +1956,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         url = urljoin(url, destination)
                         continue
                 current_size = partial.stat().st_size if partial.exists() else 0
+                if current_size > max(offset, previous_done):       # after the last look
+                    _arrived[0] = time.monotonic()
                 spent[name, route] = spent.get((name, route), 0.) + time.monotonic() - started
                 if (process.returncode == 35 and (name, route) not in revocation_best_effort
                         and REVOCATION_UNKNOWN.search(stderr.decode('utf-8', errors='replace'))
@@ -1993,7 +2009,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 if process.returncode == 0 and not ended:
                     if matches(partial, name):
                         publish(partial)
-                        if network.get('download_settings_path'):
+                        # One of several side by side had only its share of the connection: not a speed to remember.
+                        if network.get('download_settings_path') and not network.get('side_by_side'):
                             from .download_settings import record_speed
                             record_speed(Path(network['download_settings_path']).parent,
                                          max(0, current_size - offset), time.monotonic() - started)
@@ -2102,6 +2119,14 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         have = partial.stat().st_size if partial.exists() else 0
         if patient and not rejected and have >= reached + ROUND_PROGRESS_BYTES:
             cycle, reached = 1, have
+        if have > held:
+            unreached_since, held = None, have
+        elif wait_out and failures and outage_goes_on() and all(row.get('error_class') in NO_CONNECTION for row in failures.values()):
+            unreached_since = unreached_since or time.monotonic()
+            # Another file that goes on arriving shows that the network is there and only this file's servers are not. Those
+            # of one break do not all stop in the same second. Two rounds are left for when the network is back.
+            if _arrived[0] < unreached_since + TOGETHER_SECONDS:
+                cycle = min(cycle, max(1, cycles - 2))
     message = 'Every download source failed for %s. Check your network or choose another connection mode in Downloads. Partial files retained' % path.name
     error = DownloadError(message + sources_text(failures.values()))
     error.attempts = [dict(source=source, route=route, reason=reason) for (source, route), reason in attempts.items()]

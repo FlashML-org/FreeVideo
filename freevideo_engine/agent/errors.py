@@ -67,6 +67,8 @@ ERRORS = {
     'internal_error': (500, True, 'An internal error prevented this operation from completing.', 'Read the job list and report request_id if the error persists.'),
     'local_only': (403, False, 'This endpoint does not allow requests from this peer address.', 'Run the client on the FreeVideo computer and connect using its loopback address.'),
     'device_not_allowed': (403, False, 'The person at the computer that runs FreeVideo has not allowed other devices to use the assistant.', 'Ask them to allow it on that computer, then send it again.'),
+    'file_not_allowed': (403, False, 'The person at the computer that runs FreeVideo has to allow this file first; nothing of it was kept.', 'details.reason ask: tell the user to choose "Allow" on that computer, then wait for the user as you always do (GET /inbox?wait=50, MCP: freevideo_wait): the wait ends once they have answered (files_answered), or when no answer came; send the same file again then, not before. closed: the same, but they have to open FreeVideo there first. full: other files wait for an answer; send this one again once one of them has it. refuse: do not send it again; go on without it and say so.'),
+    'device_waits': (429, True, 'Too much this device asked for still waits.', 'Try again once the assistant has taken what was sent before.'),
     'origin_forbidden': (403, False, 'Origin must match this FreeVideo instance; a different origin was received.', 'Open the page served by this FreeVideo instance, or use a local command-line client without Origin.'),
     'continuation_unavailable': (409, False, 'This backend cannot continue video blocks.', 'Use POST /plan for a supported single block (unknown limit: seconds<=15), or enable continuation and resume.'),
     'not_resumable': (409, False, 'Only failed, interrupted or cancelled generation jobs can resume.', 'Read the job; wait for active jobs or submit a new job for a different request.'),
@@ -319,8 +321,9 @@ def safe_details(value):
                     or k == 'confirm' and isinstance(v, str) and re.fullmatch(r'cf[0-9a-f]{10}', v)
                     # Why an address was refused (access.check): one of three fixed words, never request text.
                     or k == 'reason' and v in ('port', 'origin', 'name')
-                    # Whether another device waits for the answer here, with or without a page to ask on, or was told no (lan_assistant).
-                    or k == 'reason' and v in ('ask', 'closed', 'refuse')
+                    # Whether another device, or an assistant with a file, waits for the answer here, with or without a page to
+                    # ask on, was told no, or too many wait (lan_assistant, asked_files).
+                    or k == 'reason' and v in ('ask', 'closed', 'refuse', 'full')
                     # Whether a size that fits is at the asked length or the longest at the asked size.
                     or k == 'kind' and v in ('shorter', 'smaller')
                     else safe_details(v)) for k, v in value.items() if k == 'kind' and v in ('shorter', 'smaller') or k in {
@@ -476,6 +479,9 @@ FAILURE_REASONS = {
                          '这次操作来自其他网址，已被拒绝'),
     'device_not_allowed': ('Other devices are not allowed to use the AI assistant on this computer',
                            '这台电脑没有允许其他设备使用 AI 助手'),
+    'file_not_allowed': ('This file needs to be allowed first', '使用这个文件要先得到允许'),
+    'device_waits': ('What this device sent earlier is still waiting for the AI assistant',
+                     '这台设备之前发送的内容还在等 AI 助手处理'),
     'local_only': ('This action is available only on the computer running FreeVideo',
                    '这项操作只能在运行 FreeVideo 的电脑上进行'),
     'page_required': ('This action needs the FreeVideo page open in a browser',
@@ -747,6 +753,8 @@ FAILURE_NEXT = {
                        '更换尺寸或时长后再试'),
     'device_not_allowed': ('Choose "Allow" on the computer that runs FreeVideo, then send it again',
                            '在运行 FreeVideo 的电脑上点“允许”后再发送'),
+    'file_not_allowed': ('Choose "Allow" on the computer that runs FreeVideo', '请在运行 FreeVideo 的电脑上点“允许”'),
+    'device_waits': ('Send this once it is done', '处理完再发送'),
     'local_only': ('Do this on the computer that runs FreeVideo',
                    '在运行 FreeVideo 的电脑上操作'),
     'page_required': ('Open the FreeVideo page in the browser, then do this there',
@@ -882,6 +890,20 @@ def _names_an_input(error):
     return bool(error.get('input_name')) or any(isinstance(row, dict) and row.get('input_name') for row in rows or ())
 
 
+# A file of this computer that may not be used now, by why (asked_files.Asked.ask): what is wrong and what to do.
+FILE_NOT_ALLOWED = {
+    'closed': (('This file needs to be allowed first', '使用这个文件要先得到允许'),
+               ('Open FreeVideo on the computer that runs it, then choose "Allow"', '请在运行 FreeVideo 的电脑上打开 FreeVideo，再点“允许”')),
+    'refuse': (('This file was not allowed', '这个文件没有得到允许'),
+               ('Do it another way, or try again in 10 minutes', '可以换一种做法，或 10 分钟后再试')),
+}
+
+
+def _why_file(error):
+    row = next((row for row in error.get('details') or [] if isinstance(row, dict)), {}) if error.get('code') == 'file_not_allowed' else {}
+    return FILE_NOT_ALLOWED.get(row.get('reason'))
+
+
 def reasons(error, kind=None):
     from ..other_usage import fact, join
     result = dict(error_zh=failure_reason(error), error_en=failure_reason_en(error))
@@ -900,6 +922,8 @@ def reasons(error, kind=None):
         result.update(plain)
     if step:
         result.update(next_zh=FAILURE_NEXT_ZH[code], next_en=FAILURE_NEXT_EN[code])
+        if (why := _why_file(error)) is not None:
+            (result['error_en'], result['error_zh']), (result['next_en'], result['next_zh']) = why
     return result
 
 

@@ -37,7 +37,9 @@ def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, ar
     phase('video_decode', HEAD_LABEL)
     gc.collect()
     dwd_head.empty_cache(device)  # what sampling left cached is not the head's to count
-    frames, head = dwd_head.render(features, grid, adapter, torch.device(device), model_cache=model_cache)
+    def progress(done, total, elapsed):
+        print(json.dumps(dict(event='decode_progress', done=done, total=total, elapsed_seconds=elapsed)), flush=True)
+    frames, head = dwd_head.render(features, grid, adapter, torch.device(device), model_cache=model_cache, progress=progress)
     del features
     gc.collect()
     dwd_head.empty_cache(device)

@@ -38,6 +38,7 @@ PHONE_PAGE = (
     '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="same-origin"><title>FreeVideo</title><link rel="stylesheet" href="./theme.css"><link rel="stylesheet" href="./phone.css"></head><body class="fv-phone"><div id="phone"></div><script type="module" src="./phone.js"></script></body></html>')
 
 COOKIE = 'freevideo_access'
+WELCOME_SECONDS, WELCOME_UNREAD = 3, 5      # an open line is checked again this often; so many times it may not be readable
 PROOF_COOKIE = 'freevideo_proof'
 DAYS = 30
 LOGIN_PATH = '/m/login'
@@ -259,7 +260,7 @@ def forwarded(request):
     headers = []
     for name, value in request.headers.items():
         lower = name.lower()
-        if lower in HOP_BY_HOP or lower == 'authorization' or lower.startswith('x-freevideo-proxy-'):
+        if lower in HOP_BY_HOP or lower in ('authorization', 'x-freevideo-agent') or lower.startswith('x-freevideo-proxy-'):
             continue
         if lower == 'cookie':
             value = '; '.join(part for part in value.split(';') if part.strip() and
@@ -414,6 +415,31 @@ def create(upstream, token, engine=None):
         except client_exceptions.ClientConnectorError:
             return web.json_response(dict(error='FreeVideo is not answering yet.'), status=502)
 
+    def still_welcome(request):
+        """Whether what let this request in still would; None when that cannot be read now."""
+        auth.reload()
+        if not auth.enabled:
+            return matches(supplied(request), token)
+        header = request.headers.get('Authorization', '')
+        if header[:7].lower() == 'bearer ' and matches(header[7:].strip(), token):
+            return True
+        if not auth.record:
+            return None
+        try:
+            return auth.authenticate(request.cookies.get(DEVICE_COOKIE), time.time(), strict=True) is not None
+        except OSError:
+            return None
+
+    async def until_unwelcome(request):
+        """A line stays open for as long as the page: it ends soon after its password was changed or its device removed."""
+        unread = 0
+        while unread < WELCOME_UNREAD:
+            await asyncio.sleep(WELCOME_SECONDS)
+            welcome = still_welcome(request)
+            if welcome is False:
+                return
+            unread = unread + 1 if welcome is None else 0
+
     async def websocket(request):
         browser = browser_headers(web.WebSocketResponse(max_msg_size=0), request)
         await browser.prepare(request)
@@ -430,7 +456,8 @@ def create(upstream, token, engine=None):
                             await target.send_bytes(message.data)
                         else:
                             break
-                tasks = [asyncio.ensure_future(pump(browser, comfy)), asyncio.ensure_future(pump(comfy, browser))]
+                tasks = [asyncio.ensure_future(pump(browser, comfy)), asyncio.ensure_future(pump(comfy, browser)),
+                         asyncio.ensure_future(until_unwelcome(request))]
                 _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for task in pending:
                     task.cancel()

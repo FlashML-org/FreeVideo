@@ -596,10 +596,11 @@ class Doing:
 
 
 # Routes -------------------------------------------------------------------------------------------------------
-def register(routes, *, prefix, guarded, reply, body, query, server, turn=lambda request: None, elsewhere=lambda request: False, pictures=lambda: True):
+def register(routes, *, prefix, guarded, reply, body, query, server, turn=lambda request: None, elsewhere=lambda request: False, pictures=lambda: True,
+             heard=lambda request: None):
     """Add the canvas routes to the Agent API. `guarded` is routes.py's wrapper (token, contract, session record);
     `body` and `query` read the checked request; `turn` names the user's sentence the caller works on, which one step
-    takes back whole (canvas_store.TURN)."""
+    takes back whole (canvas_store.TURN); `heard` is told that the caller is given what another device wrote."""
     from .. import canvas_ops, canvas_store
     from ..canvas_store import CanvasError
 
@@ -787,12 +788,19 @@ def register(routes, *, prefix, guarded, reply, body, query, server, turn=lambda
                                                                         summary=value.get('summary')))
         raise KeyError(operation)
 
+    def tells(request, answer):
+        """Before the answer goes: whether another device wrote any of what it says."""
+        canvases = getattr(server, '_freevideo_canvas', None)       # none: refused for that, and nothing was read
+        if canvases is not None and canvases.store.from_devices(answer):
+            heard(request)
+
     def handler(operation):
         async def handle(request):
             # asyncio.to_thread carries it into the store. Put back afterwards: a connection's next request runs in the same task.
             working = canvas_store.TURN.set(await asyncio.to_thread(turn, request))
             try:
                 answer = await call(request, operation)
+                await asyncio.to_thread(tells, request, answer)
             except CanvasError as error:
                 refused = problem(error)
             except CanvasProblem as error:
@@ -807,7 +815,9 @@ def register(routes, *, prefix, guarded, reply, body, query, server, turn=lambda
                 return reply(answer, 201 if operation in CREATED else 200)
             finally:
                 canvas_store.TURN.reset(working)
-            return reply({'error': refused.view()}, refused.status)
+            refused_with = refused.view()
+            await asyncio.to_thread(tells, request, refused_with)
+            return reply({'error': refused_with}, refused.status)
         return guarded(handle)
 
     @routes.get(prefix + '/canvases/{id}/how')

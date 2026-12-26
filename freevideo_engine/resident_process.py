@@ -1072,7 +1072,8 @@ OWNER = SessionOwner()
 
 
 def serve(endpoint, runner, snapshot, trim=None):
-    """Shared transport with a CPU-injectable runner for lifecycle tests."""
+    """Shared transport with a CPU-injectable runner for lifecycle tests. `runner.after`, if it has one, is what a request
+    leaves to do: the controller has its answer and does not wait, the next request does."""
     from multiprocessing.connection import Listener
     import psutil
     record = json.loads(Path(endpoint).read_text(encoding='utf-8'))
@@ -1153,6 +1154,9 @@ def serve(endpoint, runner, snapshot, trim=None):
                     send(connection, {'returncode': code})
                     if request['command'] == 'release':
                         return
+                after = getattr(runner, 'after', None)
+                if after is not None:
+                    after()
     finally:
         done.set()
 

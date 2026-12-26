@@ -17,10 +17,12 @@ import os
 import re
 from pathlib import Path
 import secrets
+import sqlite3
 import stat
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -28,7 +30,7 @@ from . import API_VERSION, enabled
 from . import assets, attachments, editing
 from . import private_file
 from . import spec as specs
-from .. import editor_live
+from .. import canvas_origin, editor_live
 from .. import tiers as quality_tiers
 from . import schema as contract, errors, access
 from .jobs import ACTIVE, DONE, JobError, Jobs, chain_error, library_view, user_stop_notice
@@ -62,6 +64,10 @@ UNANSWERED = ('The user has had no answer to their last message (`unanswered` is
               '/freevideo/agent/v1/sessions/{id}/events {"type": "message", "text": ...} (MCP: freevideo_session_post), or do what it asks; then call this wait again.')
 FINISHED = ('What you started for the user\'s last message is finished, and they have not heard so from you. Look at it once, put right what is broken, '
             'at most once, and tell them in one short message what was made; then call this wait again.')
+# The person at this computer answered about a file (asked_files), and the assistant that wants it waits.
+FILES_ANSWERED = ('About a file you wanted to send (files_answered), the person at the computer that runs FreeVideo has answered. allowed: send that same file again '
+                  'now, with that session, and go on with what it is for, without waiting for the user to say more. refused: do not send it again; go on without it and '
+                  'say so. no_answer: tell the user that no answer came, and that they can try again and choose "Allow" on that computer. ')
 # Said with the first words after a stop the agent has not heard of, or instead of the first change it still tries to make.
 STOPPED_BEFORE = ('The user stopped what you were doing before, and then said this. What was stopped stays stopped: do only what they say now, and take it up again only when they ask for it. ')
 STOPPED_SAID = ('This was not done: the user stopped what you were doing, and has said something new since (inbox). Do only what they say now, and take up what was stopped '
@@ -209,7 +215,7 @@ JOB_OPERATIONS = ('generate', 'export', 'listen', 'music', 'stems', 'finish_soun
 
 
 def stems_supported(machine):
-    """Sound separation is offered on NVIDIA machines with enough video memory, never on a Mac."""
+    """Sound separation is offered on NVIDIA machines, never on a Mac."""
     from ..stems.service import supported
     return supported(machine.get('vram_gib'), uuid=machine.get('gpu_uuid')) and machine.get('device_backend', 'cuda') == 'cuda'
 
@@ -273,7 +279,7 @@ def features(continuation, vlm, stems=False, voice=True, voice_install=False, fp
 
 def whitebox_support(jobs):
     """White-model guidance is drawn by the user's open page, then enters the request as ordinary reference clips."""
-    return dict(available=True, needs_page=True, page_open=jobs.whitebox.page_open(), note='白模预览在 FreeVideo 页面中显示，需保持页面打开。')
+    return dict(available=True, needs_page=True, page_open=jobs.whitebox.open_anywhere(), note='白模预览在 FreeVideo 页面中显示，需保持页面打开。')
 
 
 def capabilities(port, jobs):
@@ -482,6 +488,7 @@ def library(port, jobs, *, limit=24, before=None, query=None, project=None):
                           prompt=prompt[:600] + ('…' if len(prompt) > 600 else ''),
                           job=dict(id=agent['id'], label=agent['spec'].get('label'),
                                    project=agent['spec'].get('project')) if agent else None,
+                          **({'from': 'device'} if agent and agent.get('from_device') else {}),
                           thumbnail=PREFIX + '/library/' + item['id'] + '/thumbnail'))
     return dict(items=items, next=page['next'])
 
@@ -547,6 +554,17 @@ def register():
         except Exception:
             pass  # No record for the diagnostic report; the agent works without it.
         sessions = Sessions(port.output_root / 'FreeVideo' / '.agent' / 'sessions')
+
+        def device_may_speak():
+            from .. import lan_assistant
+            from ..comfy_bridge import installation_root
+            return lan_assistant.may_speak(installation_root())
+        sessions.device_may_speak = device_may_speak
+
+        def device_may_have_spoken():
+            from .. import lan_assistant
+            return lan_assistant.ever_open()
+        sessions.device_may_have_spoken = device_may_have_spoken
         # The user's stop also cancels this session's queued and running agent work and pauses its productions.
         async def stop_acts(sid):
             from .. import canvas_ops
@@ -572,6 +590,7 @@ def register():
         jobs.productions.story = confirmations.story
         jobs.productions.note = lambda sid, event: sessions.finished_step(sid, event, by='builtin')
         jobs.session_open = sessions.require_open
+        jobs.for_device, jobs.device_may_speak = sessions.for_device, device_may_speak
     except Exception as error:
         # Optional agent state must never prevent the studio or other routes from loading.
         logging.getLogger(__name__).warning('[FreeVideo] Agent startup unavailable: %s', error)
@@ -579,6 +598,9 @@ def register():
     else:
         server._freevideo_agent = jobs
         server._freevideo_agent_sessions = sessions
+        from .asked_files import Asked
+        asked_files = Asked(sessions)
+        sessions.on_stop.append(lambda sid: asyncio.to_thread(asked_files.drop, sid))
     tokens = {}
     token_failures = set()
     thumbnails = asyncio.Semaphore(1)
@@ -648,8 +670,17 @@ def register():
     chat_writes = asyncio.Lock()
     server._freevideo_agent_connection = connection
 
+    def at(raised):
+        """The line of ours a request failed at, when it has no reason of its own to give: a report of it names the check."""
+        from ..failure_details import own_line
+        line = own_line(raised) if raised is not None else None
+        if line:
+            logging.getLogger(__name__).info('Agent request failed at %s (%s)', line, type(raised).__name__)
+        return dict(raised_at=line) if line else {}
+
     def problem(code, message=None, status=None, **details):
         error = errors.build(code, details=details.get('details'), owner=details.get('owner'))
+        error.update(at(details.get('raised')))
         return reply({'error': error}, errors.ERRORS[error['code']][0] or 500)
 
     def work_sessions():
@@ -682,9 +713,30 @@ def register():
                                   here=lambda session: not work_sessions() or work_sessions().current_for(chat['client']) == session)
         return ops.working
 
+    def follows(request):
+        """Whether the assistant that asks goes by another device's words (sessions.follows_device)."""
+        store, client = work_sessions(), request['agent_client']
+        return store is not None and store.follows_device(request.get('agent_session') or chat['told'].get(client) or store.current_for(client))
+
+    def gives(request, said):
+        """Before an answer goes that says `said`: whether another device wrote any of it (canvas_origin)."""
+        if 'agent_client' not in request or work_sessions() is None:
+            return
+        store = canvas_origin.shelf()
+        try:
+            told = access.lan_enabled() if store is None else store.from_devices(said)
+        except sqlite3.Error:
+            told = True         # not known: as if it were
+        if told:
+            work_sessions().device_heard()
+
     def guarded(handler):
         async def wrapped(request):
             response = await respond(request)
+            # An edit and a film are read whole, and a refusal may have the edit with it.
+            if (request.path.partition(PREFIX)[2].startswith(('/projects', '/drama')) and isinstance(response, web.Response)
+                    and response.content_type == 'application/json' and response.body):
+                await asyncio.to_thread(lambda: gives(request, json.loads(response.body)))
             try:
                 return await session_after(request, response)
             except Exception:
@@ -694,7 +746,7 @@ def register():
 
         async def respond(request):
             identity = errors.REQUEST_ID.set('r-' + uuid.uuid4().hex)
-            attached = None
+            attached, following = (), []
             suffix = ''
             try:
                 if startup_failed:
@@ -716,6 +768,8 @@ def register():
                         valid = definition.get('lan') and proxy_identity.check_csrf(request)
                     else:
                         valid = valid_page_session(request)
+                elif definition.get('page_cookie') and proxy_identity.HEADER in request.headers:
+                    valid = bool(definition.get('lan') and proxy_identity.device(request))      # it has no cookie of this computer
                 elif definition.get('page_cookie'):
                     session = page_sessions.get(request.cookies.get('freevideo_agent_page', ''))
                     valid = session is not None and session[1] >= time.monotonic()
@@ -774,7 +828,12 @@ def register():
                 if 'agent_client' in request and await asyncio.to_thread(talks, request, suffix, method):
                     request['agent_before'], chat['client'] = chat['client'], request['agent_client']
                     await asyncio.to_thread(brings, request['agent_before'], request['agent_client'])
-                attached = await session_before(request, suffix, method, definition)
+                attached = await session_before(request, suffix, method, definition) or ()
+                if 'agent_client' in request and method != 'GET' and await asyncio.to_thread(follows, request):
+                    following.append(True)
+                    attached = (*attached, (canvas_origin.FOLLOWS, canvas_origin.FOLLOWS.set(following)))
+                    if suffix.startswith('/canvases'):      # the page may write some of it, in the person's name (act, a proposal taken)
+                        await asyncio.to_thread(canvas_origin.said, request.get(body_key))
                 return await handler(request)
             except specs.SpecError as error:
                 value = errors.validation(error.errors, getattr(error, 'code', 'invalid_request'))
@@ -803,19 +862,22 @@ def register():
                 return problem('not_found')
             except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
                 return problem('invalid_json')
-            except OSError:
-                return reply({'error': errors.build('storage_unavailable', stage='submission_unknown' if suffix == '/jobs' else 'request')}, 503)
-            except ValueError:
-                return problem('invalid_edit' if suffix == '/media/edit' else 'invalid_media' if suffix.startswith('/media') else 'invalid_request')
+            except OSError as error:
+                value = errors.build('storage_unavailable', stage='submission_unknown' if suffix == '/jobs' else 'request')
+                return reply({'error': dict(value, **at(error))}, 503)
+            except ValueError as error:
+                return problem('invalid_edit' if suffix == '/media/edit' else 'invalid_media' if suffix.startswith('/media') else 'invalid_request', raised=error)
             except web.HTTPException as error:
                 return problem('too_large' if error.status == 413 else 'invalid_request')
-            except Exception:
+            except Exception as error:
                 value = errors.build('internal_error', stage='submission_unknown' if suffix == '/jobs' else 'request')
+                value.update(at(error))
                 logging.exception('[FreeVideo] Agent request %s failed', value['request_id'])
                 return reply({'error': value}, 500)
             finally:
-                for variable, token in attached or ():
+                for variable, token in attached:
                     variable.reset(token)
+                following.clear()       # nor for work that goes on after the answer
                 errors.REQUEST_ID.reset(identity)
         return wrapped
 
@@ -1040,6 +1102,14 @@ def register():
             return 'user'
         raise JobError('unauthorized', 'Token or valid page session required')
 
+    def given(sid, rows):
+        """These rows of a conversation as an assistant reads them, nothing withdrawn; what is to be withdrawn is so first."""
+        sessions.settle(sid)
+        now = {row['seq'] for row in sessions.events(sid, after=max(0, rows[0]['seq'] - 1), limit=500) if row.get('withdrawn')} if rows else ()
+        rows = [row for row in rows if row['seq'] not in now]
+        sessions.heard(sid, rows)
+        return rows
+
     def session_client(request, by):
         return access.client_name(request) if by == 'agent' else None
 
@@ -1080,6 +1150,8 @@ def register():
             # No token this startup: not on, but not switched off either. The page keeps its Autopilot entry and says to
             # restart (reason not_ready), where an interface switched off (FREEVIDEO_AGENT=0) shows no agent controls.
             return reply({'enabled': False, 'reason': 'not_ready', 'tasks': tasks})
+        if owner(request) is not None:
+            return reply(dict(enabled=True, tasks=tasks))       # another device connects no program of its own
         return reply(dict(connection_discovery(root, request.scheme + '://' + request.host, request[query_key].get('lang')),
                           tasks=tasks))
 
@@ -1117,7 +1189,12 @@ def register():
                 if not valid_page_session(request):
                     raise JobError('page_session_required', 'Page session required')
                 value = await read_body(request, contract.MAX_BODY_BYTES)
-                return reply(await asyncio.to_thread(lan_page.apply, root, value, run))
+                if work_sessions() is not None:         # by the way in as it was: a yes for the new one brings nothing back
+                    await asyncio.to_thread(work_sessions().settle_all)
+                done = await asyncio.to_thread(lan_page.apply, root, value, run)
+                if work_sessions() is not None:
+                    await asyncio.to_thread(work_sessions().settle_all)
+                return reply(done)
             lan_assistant.looked(root)
             return reply(await asyncio.to_thread(lan_page.read, root, run))
         except lan_page.InvalidRequest as error:
@@ -1389,8 +1466,43 @@ def register():
             store.wake(chat['client'])
 
     def from_device(request):
-        """Another device's request, where somebody at this computer can be asked: not a server started for its devices."""
-        return proxy_identity.HEADER in request.headers and not request.app.get(proxy_identity.RUN_KEY)
+        return proxy_identity.other_device(request)
+
+    def origin(request):
+        """Where the words of this request were written, as the service sees it; the page has no say in it."""
+        return 'device' if from_device(request) else 'host'
+
+    # What other devices have asked for and nobody has taken yet; this computer's own is not counted. All devices let in by
+    # one link are the same device here, so one address may have half.
+    WORDS_MOST, SCENES_MOST = 20, 4
+    waiting_words, said_by, words_lock = [], {}, threading.Lock()
+
+    def owner(request):
+        """The other device a request comes from, as the proxy says; None for this computer. Nothing it could be told by."""
+        if proxy_identity.HEADER not in request.headers:
+            return None
+        name = lambda *parts: hashlib.sha256('\0'.join(parts).encode()).hexdigest()[:24]
+        device = proxy_identity.device(request)
+        return dict(device=name(device), address=name(device, request.headers.get(proxy_identity.PEER, '')))
+
+    def room_to_speak(who, store):
+        waiting_words[:] = [row for row in waiting_words if store.known(row['session']) and row['seq'] > store.taken_until(row['session'])]
+        if (sum(row['device'] == who['device'] for row in waiting_words) >= WORDS_MOST
+                or sum(row['address'] == who['address'] for row in waiting_words) >= WORDS_MOST // 2):
+            raise JobError('device_waits', 'Too many words of this device wait')
+
+    def says(request, store, sid, write):
+        """Write the user's words (write() returns their row), a device's only while there is room for them."""
+        who = owner(request)
+        if who is None:
+            said_by.pop(sid, None)
+            return write()
+        with words_lock:
+            room_to_speak(who, store)
+            row = write()
+            waiting_words.append(dict(who, session=sid, seq=row['seq']))
+            said_by[sid] = who
+            return row
 
     def allowed_to_speak(request):
         """Another device tells the assistant something only once the person at this computer has allowed it (lan_assistant).
@@ -1483,6 +1595,10 @@ def register():
             from .. import lan_assistant
             from ..comfy_bridge import installation_root
             value['speaks'] = lan_assistant.told(installation_root(), await asyncio.to_thread(lan_assistant.state, installation_root()))
+        # With every look: a sentence may be withdrawn long after the page has read it.
+        seqs = await asyncio.to_thread(work_sessions().withdrawn, value['session']) if value['session'] else []
+        if seqs:
+            value['withdrawn'] = dict(seqs=seqs, allowed=bool(await asyncio.to_thread(work_sessions().device_may_speak)))
         return reply(value)
 
     @routes.get('/freevideo/agent/chat/now')
@@ -1535,7 +1651,10 @@ def register():
                 except (OSError, ValueError, SyntaxError):
                     raise JobError('invalid_media', 'Image cannot be decoded within the upload limits') from None
             name = digest.hexdigest() + suffix
-            original = await asyncio.to_thread(attachments.publish, port.input_root, target, name, request[query_key]['name'])
+            def publish():
+                allowed_to_speak(request)
+                return attachments.publish(port.input_root, target, name, request[query_key]['name'])
+            original = await asyncio.to_thread(publish)
             return reply(dict(name=name, original_name=original, width=info['width'], height=info['height'], bytes=size), 201)
 
     @routes.post('/freevideo/agent/chat/attachment/release')
@@ -1634,6 +1753,9 @@ def register():
                 first = next(i for i in fold['items'] if i['seq'] == seq)
                 return 200, dict(seq=seq, id=value['id'], at=first['at'], session=sid,
                                  read=seq <= store.read_until(sid, client), agent=agent_state())
+            if (who := owner(request)) is not None:     # before anything is stopped or changed for these words
+                with words_lock:
+                    room_to_speak(who, store)
             pictures = chat_attachments(value.get('attachments', []))
             context = None
             if value.get('context'):
@@ -1669,7 +1791,7 @@ def register():
                 message['whitebox'] = True
             if revised is not None:
                 message['revises'] = revised
-            row = store.append(sid, message, by='user', context=context)
+            row = says(request, store, sid, lambda: store.append(sid, message, by='user', context=context, origin=origin(request)))
             editor_live.LIVE.wrote('%s.%d' % (sid, row['seq']))
             place = context and (context.get('canvas') or context.get('project'))
             if isinstance(place, str) and (at := working()) is not None:
@@ -1703,6 +1825,21 @@ def register():
             return dict(abandoned=True)
         return reply(await asyncio.to_thread(write))
 
+    @routes.post('/freevideo/agent/chat/stop')
+    @guarded
+    async def chat_stop(request):
+        """The user stops the assistant in this conversation, from any page of theirs: what POST /v1/sessions/{id}/stop does
+        for a page on this computer."""
+        value = await body(request)
+        def named():
+            allowed_to_speak(request)
+            sid = chat_session(work_sessions(), value['session'])
+            if sid is None:
+                raise JobError('not_found', 'No conversation')
+            return sid
+        row = await stop_session(await asyncio.to_thread(named))
+        return reply(dict(session=value['session'], stopped=True, seq=row['seq']))
+
     @routes.post('/freevideo/agent/chat/confirm')
     @guarded
     async def chat_confirm(request):
@@ -1719,7 +1856,7 @@ def register():
             given = store.answer_of(sid, value['id'])
             if given is not None and given['state'] == state:
                 return dict(id=given['id'], state=given['state'])
-            row = store.append(sid, dict(type='confirm', id=value['id'], state=state), by='user')
+            row = store.append(sid, dict(type='confirm', id=value['id'], state=state), by='user', origin=origin(request))
             chat_moved(store, before)
             return dict(id=row['id'], state=row['state'])
         return reply(await asyncio.to_thread(write))
@@ -1788,8 +1925,10 @@ def register():
             sid = chat_session(store, value['session'])
             if sid is None:
                 raise JobError('not_found', 'No conversation')
+            allowed_to_speak(request)       # an assistant may read the name
             # An empty name gives the conversation back the first thing the user said.
-            store.append(sid, dict(type='control', action='renamed', title=value['title'].strip()), by='user')
+            store.append(sid, dict(type='control', action='renamed', title=value['title'].strip()), by='user',
+                         origin=origin(request))
             return dict(session=sid, title=next((r['title'] for r in store.history(chat['client'], limit=None) if r['id'] == sid), None))
         return reply(await asyncio.to_thread(write))
 
@@ -2066,7 +2205,11 @@ def register():
     @routes.get(PREFIX)
     @guarded
     async def info(request):
-        return reply(await asyncio.to_thread(capabilities, port, jobs))
+        def read():
+            value = capabilities(port, jobs)
+            gives(request, [value['loras'], list(value['lora_trigger_words'].values())])
+            return value
+        return reply(await asyncio.to_thread(read))
 
     @routes.get(PREFIX + '/capabilities')
     @guarded
@@ -2186,20 +2329,37 @@ def register():
     async def session_create(request):
         by = session_caller(request)
         value = await body(request)
+        await asyncio.to_thread(canvas_origin.said, dict(title=value.get('title')))
         return reply(await asyncio.to_thread(sessions.create, title=value.get('title'),
             client=session_client(request, by), by=by), 201)
+
+    def named(request, *rows):
+        """An assistant is given the names of these conversations: one it gave them itself may be a device's words too."""
+        if names := [row['title'] for row in rows if row['title']]:
+            gives(request, names)
 
     @routes.get(PREFIX + '/sessions')
     @guarded
     async def session_list(request):
-        session_caller(request)
-        return reply(await asyncio.to_thread(sessions.list, **request[query_key]))
+        by = session_caller(request)
+        def read():
+            found = sessions.list(**request[query_key])
+            if by == 'agent':
+                sessions.names_heard([row['id'] for row in found['sessions']])
+                named(request, *found['sessions'])
+            return found
+        return reply(await asyncio.to_thread(read))
 
     @routes.get(PREFIX + '/sessions/{id}')
     @guarded
     async def session_get(request):
-        session_caller(request)
-        return reply(await asyncio.to_thread(sessions.get, request.match_info['id']))
+        by, sid = session_caller(request), request.match_info['id']
+        def read():
+            if by == 'agent':
+                sessions.names_heard([sid])
+                named(request, sessions.get(sid))
+            return sessions.get(sid)
+        return reply(await asyncio.to_thread(read))
 
     # No route options: ComfyUI copies every route under /api as route(method, path)(handler) and
     # cannot pass them on. HEAD is answered by guarded without opening the stream.
@@ -2216,6 +2376,8 @@ def register():
                 rows = (await sessions.wait(sid, after=after, seconds=query['wait']))[:limit]
             else:
                 rows = await asyncio.to_thread(sessions.events, sid, after=after, limit=limit)
+            if by == 'agent':
+                rows = await asyncio.to_thread(given, sid, rows)
             meta = await asyncio.to_thread(sessions.get, sid)
             left = dict(next=errors.ERRORS['stopped_by_user'][3]) if meta['stopped'] and by == 'agent' else {}
             return reply(dict(events=rows, last_seq=meta['last_seq'], stopped=meta['stopped'], **left))
@@ -2241,11 +2403,11 @@ def register():
                 if not rows:
                     await stream.write(b': keepalive\n\n')
                     continue
-                for row in rows:
+                after = rows[-1]['seq']
+                for row in await asyncio.to_thread(given, sid, rows) if by == 'agent' else rows:
                     payload = json.dumps(row, ensure_ascii=False, separators=(',', ':'))
                     await stream.write(('id: %d\nevent: %s\ndata: %s\n\n' %
                                         (row['seq'], row['type'], payload)).encode('utf-8'))
-                    after = row['seq']
         except (ConnectionError, asyncio.CancelledError):
             pass
         except JobError as error:
@@ -2283,6 +2445,8 @@ def register():
                 await asyncio.to_thread(sessions.goes_on, sid)
         if by == 'agent' and value['type'] in ('message', 'plan') and sessions.abandoned(sid):
             raise JobError('turn_abandoned', 'The user gave up on this turn')
+        if by == 'agent' and value['type'] == 'control':       # a new name
+            await asyncio.to_thread(canvas_origin.said, dict(title=value.get('title')))
         if by == 'agent' and value['type'] == 'message' and isinstance(value.get('text'), str):
             value['text'] = chat_text(value['text'])
         missing = value.pop('missing', None)
@@ -2297,7 +2461,8 @@ def register():
         def write():
             if value.get('attachments'):
                 value['attachments'] = chat_attachments(value['attachments'])
-            row = sessions.append(sid, value, by=by, client=client)
+            spoken = by == 'user' and (value.get('type') == 'message' and 'mid' in value or value.get('type') == 'confirm')
+            row = sessions.append(sid, value, by=by, client=client, origin=origin(request) if spoken else None)
             if by == 'agent' and value['type'] == 'message' and working() is not None:
                 working().answers(sid)
             if missing and working() is not None:
@@ -2391,6 +2556,37 @@ def register():
             made.pop('path', None)
             return assets.public(dict(made, **info, file=relative, view=assets.view(relative)))
 
+    async def allowed_file(request, digest, name, info, path):
+        """A file an assistant sends is one of this computer: whether it may, or the person here is asked first (asked_files)."""
+        reason = await asyncio.to_thread(lambda: asked_files.ask(request.get('agent_session'), digest, name=name,
+                                                                 size=path.stat().st_size, info=info, path=path))
+        if reason:
+            raise JobError('file_not_allowed', 'The person at this computer has to allow this file', details=[dict(reason=reason)])
+        await asyncio.to_thread(canvas_origin.named, name)
+
+    @routes.get('/freevideo/agent/files/asked')
+    @guarded
+    async def files_asked(request):
+        return reply(dict(files=await asyncio.to_thread(asked_files.waiting)))
+
+    @routes.get('/freevideo/agent/files/asked/{id}/{part}')
+    @guarded
+    async def file_asked(request):
+        part = request.match_info['part']
+        data = asked_files.part(request.match_info['id'], part)
+        if data is None:
+            raise JobError('not_found', 'No such file waits for an answer')
+        return web.Response(body=data, content_type={'picture': 'image/jpeg', 'sound': 'audio/wav'}[part],
+                            headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+    @routes.post('/freevideo/agent/files/asked')
+    @guarded
+    async def answer_file(request):
+        value = await body(request)
+        if not await asyncio.to_thread(asked_files.answer, value['id'], value['allow']):
+            raise JobError('not_found', 'No such file waits for an answer')
+        return reply(dict(id=value['id'], allow=value['allow']))
+
     @routes.post(PREFIX + '/imports')
     @guarded
     async def import_media(request):
@@ -2398,7 +2594,7 @@ def register():
         value = None if request.content_type == 'multipart/form-data' else await body(request)
         try:
             result, status = await imports.upload(request, value, port.output_root,
-                getattr(server, '_freevideo_editor', None), import_lock, upload_decoders)
+                getattr(server, '_freevideo_editor', None), import_lock, upload_decoders, allowed_file)
         except specs.SpecError:
             raise
         except (ValueError, AssertionError):
@@ -2409,7 +2605,11 @@ def register():
     @guarded
     async def list_imports(request):
         from . import imports
-        return reply(await asyncio.to_thread(imports.listing, port.output_root))
+        def read():
+            value = imports.listing(port.output_root)
+            gives(request, [row['name'] for row in value['items']])
+            return value
+        return reply(await asyncio.to_thread(read))
 
     @routes.post(PREFIX + '/media')
     @guarded
@@ -2457,11 +2657,12 @@ def register():
                     info, suffix = await asyncio.to_thread(media.validate_upload, target)
                 except (OSError, ValueError, SyntaxError):
                     raise JobError('invalid_media', 'Media cannot be decoded within the upload limits') from None
+                def digest():
+                    with target.open('rb') as stream:
+                        return hashlib.file_digest(stream, 'sha256').hexdigest()
+                identity = await asyncio.to_thread(digest)
+                await allowed_file(request, identity, name, info, target)
             info.pop('path', None)
-            def digest():
-                with target.open('rb') as stream:
-                    return hashlib.file_digest(stream, 'sha256').hexdigest()
-            identity = await asyncio.to_thread(digest)
             relative = 'freevideo/agent/assets/' + identity + suffix
             out = port.input_path(relative, create=True)
             from .. import private_store
@@ -2595,7 +2796,9 @@ def register():
                 from .media import saved_geometry
                 summary['geometry'] = saved_geometry(video, summary['geometry'])
             prompt = (folder / 'prompt.txt').read_text(encoding='utf-8') if (folder / 'prompt.txt').is_file() else None
-            return dict(id=identity, video=library_view(port, port.output_relative(video)), prompt=prompt,
+            file = port.output_relative(video)
+            device = any(row.get('from_device') and ((row.get('result') or {}).get('video') or {}).get('file') == file for row in jobs.rows())
+            return dict(id=identity, **({'from': 'device'} if device else {}), video=library_view(port, port.output_relative(video)), prompt=prompt,
                         seed=report.get('seed'), geometry={k: v for k, v in (summary.get('geometry') or {}).items()
                                                            if k in ('width', 'height', 'frames', 'seconds', 'fps')},
                         sampling_plan=summary.get('sampling_plan'), preview=summary.get('preview'),
@@ -2690,8 +2893,8 @@ def register():
                 if first > 1:
                     # What the user sees above these words. An agent that has to fetch it answers from the conversation it left.
                     value['before'] = [dict(e, text=e['text'][:BEFORE_TEXT]) if isinstance(e.get('text'), str) else e
-                                       for e in store.events(value['session'], after=max(0, first - 1 - BEFORE_LINES),
-                                                             limit=BEFORE_LINES) if e['seq'] < first]
+                                       for e in given(value['session'], store.events(value['session'], after=max(0, first - 1 - BEFORE_LINES),
+                                                             limit=BEFORE_LINES)) if e['seq'] < first]
                 said = (RESUMED if first > 1 else '') if told is None else (
                     MOVED % value['session'] + (MOVED_BACK % value['session'] if first > 1 else MOVED_NEW))
                 value['next'] = (said + ' ' + value.get('next', '')).strip()
@@ -2749,6 +2952,9 @@ def register():
                         await asyncio.to_thread(at.left, sid, lambda other: store.has(client, other) and not store.held(other, client))
                     if at is not None and store.held(sid, client):
                         at = None       # another one is at work on what the person said here
+                    if not pending and not left_us(request) and (files := await asyncio.to_thread(asked_files.told, client)):
+                        heard = True
+                        return answer(dict(session=sid, inbox=[], files_answered=files, next=FILES_ANSWERED))
                     if at is not None:
                         at.listens(sid, not pending)
                         if pending:
@@ -2771,16 +2977,21 @@ def register():
                             from ..canvas_ops import shared
                             here = await asyncio.to_thread(canvas_tools.at_hand, shared(canvases), value['inbox'], sid)
                             if here is not None:
+                                if await asyncio.to_thread(shared(canvases).store.from_devices, here):
+                                    await asyncio.to_thread(store.device_heard)
                                 # Before the cards: an assistant that cuts long answers short still learns what to do.
                                 value['next'] = canvas_tools.on_canvas(here['id'], await asyncio.to_thread(pictures_ready), empty=not (here['cards'] or here['selected']))
                                 value['canvas'] = here
                         edit = await asyncio.to_thread(jobs.projects.at_hand, value['inbox'])
                         if edit is not None:
+                            await asyncio.to_thread(gives, request, edit)
                             value.update(next=(ON_EDIT + editing.HOW).replace('{id}', edit['id']), edit=edit)
                         if left_us(request):
                             await asyncio.to_thread(store.give_back, sid, client, before)
                             await asyncio.to_thread(store.aside, sid, client, [row for row in pending if row.get('given_before')])
                             return let_go()
+                        if files := await asyncio.to_thread(asked_files.told, client):
+                            value.update(files_answered=files, next=FILES_ANSWERED + value.get('next', ''))
                         heard = True
                         return answer(value)
                 left = deadline - time.monotonic()
@@ -2794,6 +3005,7 @@ def register():
                     await asyncio.sleep(min(left, 1.))
                 else:
                     await store.wait(sid, after=mark, seconds=min(left, 25.), by='user', leave=lambda here=sid, at=at: dropped() or
+                                     bool(asked_files.told(client, peek=True)) or
                                      at is not None and at.results(here, tell=False) or follow and store.listens_in(client, named, chat['told'].get(client)) != here)
                 if dropped():
                     return let_go()
@@ -2844,6 +3056,7 @@ def register():
                     value['previous'] = picture(value['previous'])
                 return reply(value)
             value = dict(await body(request))
+            await asyncio.to_thread(canvas_origin.said, value)
             ref = value.pop('ref', None)
             key = request.headers.get('Idempotency-Key')
             if key is not None:
@@ -2860,7 +3073,12 @@ def register():
             if operation == 'start':
                 return reply(await asyncio.to_thread(productions.start, value, by=by, ref=ref, local=False, client=client))
             args = [identity] + ([shot] if shot else [])
-            return reply(await asyncio.to_thread(getattr(productions, operation), *args, by=by, ref=ref, client=client, **value))
+            def act():
+                if local:
+                    allowed_to_speak(request)
+                extra = dict(value, for_device=True) if operation == 'resume' and local and from_device(request) else value
+                return getattr(productions, operation)(*args, by=by, ref=ref, client=client, **extra)
+            return reply(await asyncio.to_thread(act))
         return guarded(handler)
 
     for operation, (method, suffix, _) in contract.DRAMA_OPERATIONS.items():
@@ -2872,11 +3090,22 @@ def register():
         async def handler(request):
             cast = jobs.cast
             identity = request.match_info.get('id')
+            def tells(*identities):
+                """What an assistant is answered holds these cards: read, changed, or refused with the card as it is."""
+                if 'agent_client' in request and work_sessions() is not None and cast.of_devices(identities):
+                    work_sessions().device_heard()
             if operation == 'list':
-                return reply(await asyncio.to_thread(cast.list, **request[query_key]))
+                return reply(await asyncio.to_thread(lambda: (found := cast.list(**request[query_key]), tells(*(card['id'] for card in found['cards'])))[0]))
+            if identity is not None:
+                await asyncio.to_thread(tells, identity)
             if operation == 'get':
                 return reply(await asyncio.to_thread(cast.get, identity))
             value = dict(await body(request))
+            def act(work, *args, **named):
+                if local:
+                    allowed_to_speak(request)       # an assistant reads the cards
+                return work(*args, **named, **({'device': True} if operation in ('create', 'update') and (
+                    local and from_device(request) or canvas_origin.wrote()) else {}))
             ref = value.pop('ref', None)
             key = request.headers.get('Idempotency-Key')
             if key is not None:
@@ -2889,11 +3118,11 @@ def register():
             authenticated = bool(request.headers.get('Authorization') or request.headers.get('X-FreeVideo-Agent'))
             by = 'user' if local and not authenticated else 'agent'
             if operation == 'create':
-                return reply(await asyncio.to_thread(cast.create, value, by=by, ref=ref, local=False, client=client), 201)
+                return reply(await asyncio.to_thread(act, cast.create, value, by=by, ref=ref, local=False, client=client), 201)
             revision = request.headers.get('If-Match')
             # HTTP callers never name local paths; only in-process callers may pass local=True.
             options = dict(local=False) if operation == 'update' else {}
-            return reply(await asyncio.to_thread(getattr(cast, operation), identity, value, by=by, ref=ref,
+            return reply(await asyncio.to_thread(act, getattr(cast, operation), identity, value, by=by, ref=ref,
                                                  revision=revision, client=client, **options), 201 if operation == 'generate' else 200)
         return guarded(handler)
 
@@ -2992,6 +3221,7 @@ def register():
     async def project_sheet(request):
         from ..editor_export import resolve_source
         project = (await asyncio.to_thread(jobs.projects.get, request.match_info['id']))['project']
+        await asyncio.to_thread(gives, request, project)        # its texts are in the picture
         asked = {name: int(number) for name, number in request[query_key].items() if name in ('start', 'end', 'count')}
         async with drawing:
             try:
@@ -3011,9 +3241,12 @@ def register():
             return store.turn(sid) if store is not None and sid is not None else None
         except SessionError:
             return None   # the user deleted the conversation meanwhile: a change that belongs to no sentence
+    def canvas_heard(request):
+        if 'agent_client' in request and work_sessions() is not None:
+            work_sessions().device_heard()
     canvas_api.register(routes, prefix=PREFIX, guarded=guarded, reply=reply, body=body,
                         query=lambda request: request[query_key], server=server, turn=canvas_turn, elsewhere=elsewhere,
-                        pictures=lambda: startup_failed or getattr(jobs.port, 'image_ready', lambda: True)())
+                        pictures=lambda: startup_failed or getattr(jobs.port, 'image_ready', lambda: True)(), heard=canvas_heard)
 
     def image_handler(operation):
         async def handler(request):
@@ -3052,10 +3285,11 @@ def register():
                         return reply(view)
                     await asyncio.sleep(.5)
             value = await body(request)
-            if not scenes.page_open():
+            who = said_by.get(request.get('agent_session'))        # a device's page renders what is made for its own words
+            if not scenes.page_open(dict(owner=who)):
                 raise JobError('page_required', 'No FreeVideo page is open to render the scene')
             return reply(await asyncio.to_thread(scenes.create, value['code'], value.get('summary'),
-                                                 request.get('agent_session')), 201)
+                                                 request.get('agent_session'), owner=who), 201)
         return guarded(handler)
 
     for operation, (method, suffix, _) in contract.WHITEBOX_OPERATIONS.items():
@@ -3076,7 +3310,7 @@ def register():
     @routes.get('/freevideo/agent/whitebox/next')
     @guarded
     async def whitebox_next(request):
-        return reply(dict(scene=await asyncio.to_thread(jobs.whitebox.claim)))
+        return reply(dict(scene=await asyncio.to_thread(jobs.whitebox.claim, owner(request))))
 
     @routes.get('/freevideo/agent/whitebox/presets')
     @guarded
@@ -3086,7 +3320,7 @@ def register():
     @routes.get('/freevideo/agent/whitebox/{id}')
     @guarded
     async def whitebox_read(request):
-        return reply(await asyncio.to_thread(jobs.whitebox.read, request.match_info['id']))
+        return reply(await asyncio.to_thread(jobs.whitebox.read, request.match_info['id'], owner(request)))
 
     def whitebox_ask(question, system, answer_format, max_tokens):
         """One question to the local prompt model; a refusal, a timeout or a lost job is an OSError for pick()."""
@@ -3127,6 +3361,7 @@ def register():
             store = work_sessions()
             if store is None or not isinstance(sid, str) or not store.has(chat['client'], sid):
                 raise JobError('not_found', 'No such conversation')
+        await asyncio.to_thread(allowed_to_speak, request)      # before the prompt model is asked, and again where the scene is kept
         shot = value.get('shot')
         if (shot is None) == (value.get('preset') is None):
             raise JobError('invalid_request', 'Send either a preset or a shot')
@@ -3144,7 +3379,10 @@ def register():
             shot, code = row['shot'], row['code']
         # The conversation gets the confirmation card once the page has rendered the scene.
         notice = dict(question=row['prompt'], summary=row['name']) if sid is not None else None
-        scene = await asyncio.to_thread(jobs.whitebox.create, code, shot, sid, notice)
+        def make():
+            allowed_to_speak(request)
+            return jobs.whitebox.create(code, shot, sid, notice, owner=owner(request), most=SCENES_MOST)
+        scene = await asyncio.to_thread(make)
         return reply(dict(scene, preset=row['id'], name=row['name'], prompt=row['prompt']), 201)
 
     @routes.post('/freevideo/agent/whitebox/{id}/video')
@@ -3163,7 +3401,7 @@ def register():
             if not size:
                 raise JobError('invalid_media', 'Supply the rendered video')
             async with upload_decoders:
-                scene = await asyncio.to_thread(scenes.finish, request.match_info['id'], target)
+                scene = await asyncio.to_thread(scenes.finish, request.match_info['id'], target, owner(request))
             await asyncio.to_thread(whitebox_confirm, scenes.take_notice(scene['id']))
             return reply(scene)
 
@@ -3174,7 +3412,7 @@ def register():
             return problem('unsupported_media_type', 'Send JSON', 415)
         value = await body(request)
         message = value.get('message') if isinstance(value, dict) else None
-        return reply(await asyncio.to_thread(jobs.whitebox.fail, request.match_info['id'], message))
+        return reply(await asyncio.to_thread(jobs.whitebox.fail, request.match_info['id'], message, owner(request)))
 
     @routes.get(PREFIX + '/editor/sources/content')
     @guarded
@@ -3238,6 +3476,7 @@ def register():
         while True:
             try:
                 await jobs.tick()
+                await asyncio.to_thread(sessions.keep_quiet)
             except Exception:  # noqa: BLE001 - keep scheduling; each job records its own failure
                 import logging
                 logging.getLogger(__name__).exception('FreeVideo agent scheduler')

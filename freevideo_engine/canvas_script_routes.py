@@ -19,7 +19,7 @@ import secrets
 import threading
 import time
 
-from . import canvas_script as scripts
+from . import canvas_origin, canvas_script as scripts
 
 log = logging.getLogger(__name__)
 PREFIX = '/freevideo/canvas/v1'
@@ -87,8 +87,9 @@ class Breakdowns:
         return dict(value, kept=kept, replaced=replaced)
 
     # Writing ---------------------------------------------------------------------------------------------------
-    def _apply(self, canvas, card, rows, key, by, *, append=False, parts=None):
-        """Put the rows on the canvas as it is now; a change that landed in between is read and built on."""
+    def _apply(self, canvas, card, rows, key, by, *, append=False, parts=None, device=False):
+        """Put the rows on the canvas as it is now; a change that landed in between is read and built on. device: another
+        device wrote the script, so what is made from it is that device's words too, whoever asked for it."""
         library = {r['id']: r for r in self.cast_rows() if isinstance(r, dict) and r.get('id')}
         names = list(dict.fromkeys(n for row in rows for n in row.get('cast') or []))
         matches = scripts.match_names(names, list(library.values()))
@@ -98,7 +99,11 @@ class Breakdowns:
             ops = scripts.breakdown_ops(found['document'], card, rows, matches, now=self.clock(), cast_cards=library,
                                         append=append, parts=parts)
             try:
-                result = self.store.apply(canvas, found['revision'], key, ops, by=by)
+                wrote = canvas_origin.DEVICE.set(device)
+                try:
+                    result = self.store.apply(canvas, found['revision'], key, ops, by=by)
+                finally:
+                    canvas_origin.DEVICE.reset(wrote)
             except Exception as error:
                 code = getattr(error, 'code', None)
                 if code == 'stale_revision':
@@ -123,9 +128,10 @@ class Breakdowns:
         text = script.get('text') or ''
         if not text.strip():
             raise BreakdownError(FAILED_EMPTY)
+        device = self.store.from_devices(script)
         table = None if resume else scripts.parse_table(text)
         if table is not None:
-            revision, unknown = self._apply(canvas, card, table, key, by)
+            revision, unknown = self._apply(canvas, card, table, key, by, device=device)
             self._english_later(canvas, table, script)
             value = dict(state='done', rows=len(table), unknown=unknown, revision=revision, source='table')
             with self.lock:
@@ -149,7 +155,7 @@ class Breakdowns:
             if (canvas, card) in self.running:
                 return self._public(self.running[(canvas, card)])
             value = self.running[(canvas, card)] = dict(state='running', done=skip, total=total, source='model', _stop=stop)
-        threading.Thread(target=self._run, args=(canvas, card, text, key, by, stop, skip, met, resume, script), daemon=True,
+        threading.Thread(target=self._run, args=(canvas, card, text, key, by, stop, skip, met, resume, script, device), daemon=True,
                          name='breakdown-' + card).start()
         return self._public(value)
 
@@ -183,7 +189,7 @@ class Breakdowns:
     def _tell(self, canvas, card, value):
         self.publish(canvas, dict(type='breakdown', card=card, **self._public(value)))
 
-    def _run(self, canvas, card, text, key, by, stop, skip, met, resume, script=None):
+    def _run(self, canvas, card, text, key, by, stop, skip, met, resume, script=None, device=False):
         value = self.running[(canvas, card)]
         placed = None
 
@@ -202,7 +208,7 @@ class Breakdowns:
             else:
                 unfinished = done < total
                 revision, unknown = self._apply(canvas, card, rows, key, by, append=resume,
-                                                parts=(done, total) if unfinished else None)
+                                                parts=(done, total) if unfinished else None, device=device)
                 final = dict(state='cancelled' if stopped else 'done', rows=len(rows), unknown=unknown, revision=revision,
                              source='model', done=done, total=total,
                              # How the script describes the people the library does not know: the new card's description.
@@ -253,7 +259,7 @@ class Breakdowns:
         taken = {row.get('episode') for row in self.store.list(project)}
         following = scripts.next_episode(episode, taken)
         created = self.store.create(project=project, episode=following, title=None,
-                                    document=scripts.episode_document(found['document']))
+                                    document=scripts.episode_document(found['document']), copied=True)
         value = dict(id=created['id'], revision=created['revision'], project=project, episode=following)
         with self.lock:
             self._remember(self.episodes, (canvas, key), value)

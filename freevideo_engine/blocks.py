@@ -2,6 +2,8 @@
 import types
 import torch
 
+from . import dit_joined
+
 
 def _post_into_branch(residual, gate, indices, branch):
     branch.copy_(residual + gate.index_select(0, indices) * branch)
@@ -20,10 +22,13 @@ def chunked_ff(original, chunk):
     3090 capped at a 6 GiB laptop's 4.76 GiB asked for 0.57 with 0.60 free.
     """
     def forward(ff, hidden, *args, **kwargs):
+        if dit_joined.feed_forward_joins(ff, hidden):
+            return dit_joined.feed_forward(ff, hidden, chunk)
         output = hidden if getattr(ff, '_freevideo_owns_input', False) else torch.empty_like(hidden)
         for start in range(0, hidden.shape[-2], chunk):
             output[..., start:start + chunk, :] = original(hidden[..., start:start + chunk, :], *args, **kwargs)
         return output
+    forward.takes_rows = True       # the int8 rows of a plane in its place, where feed_forward_joins
     return forward
 
 
@@ -42,13 +47,21 @@ def install_bounded_blocks(model, residual_offload=False):
         if torch.is_grad_enabled():
             raise RuntimeError('Buffer reuse requires inference without autograd')
         hidden, indices = hidden_states, adaln_indices
-        shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = self.adaln_proj(temb)
-        normalized = pre(hidden, self.norm1.weight, self.norm1.eps, scale_a, shift_a, indices)
+        tables = shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = self.adaln_proj(temb)
+        joined = dit_joined.block_joins(self, hidden, tables)
+        if joined:
+            normalized = dit_joined.normalized(hidden, self.norm1, scale_a, shift_a, indices)
+        else:
+            normalized = pre(hidden, self.norm1.weight, self.norm1.eps, scale_a, shift_a, indices)
         branch = self.attn(normalized, rotary_emb, attention_mask)
         del normalized
-        hidden = post(hidden, gate_a, indices, branch)
+        if joined:
+            normalized = dit_joined.added_and_normalized(hidden, gate_a, branch, self.norm2, scale_f, shift_f, indices)
+            hidden = branch
+        else:
+            hidden = post(hidden, gate_a, indices, branch)
+            normalized = pre(hidden, self.norm2.weight, self.norm2.eps, scale_f, shift_f, indices)
         del branch
-        normalized = pre(hidden, self.norm2.weight, self.norm2.eps, scale_f, shift_f, indices)
         branch = self.ff(normalized)
         del normalized
         return post(hidden, gate_f, indices, branch)

@@ -23,7 +23,8 @@ from .. import picture_size
 from ..resident_process import placed_encoder_bytes  # noqa: F401  (kept here: this module's callers and tests use the name)
 from ..log_tail import tail as log_tail
 from .h3_weights import load_h3_dit
-from .reference_fit import (PICTURE_CONTEXT, REFERENCE_SHORT_EDGE, REFUSE_ALLOWANCE, SIDE_MULTIPLE,  # noqa: F401
+from .reference_fit import (ENCODER_MIN_FREE, PICTURE_CONTEXT, PICTURE_SHARE, RESIDENT_CONTEXT, RESIDENT_ENCODE_MIN_FREE,  # noqa: F401
+                            REFERENCE_SHORT_EDGE, FIT_ALLOWANCE, SIDE_MULTIPLE,  # noqa: F401
                             VISION_SHORT_EDGE, bound_short_edge)
 
 MAX_REFERENCES = 16
@@ -51,6 +52,7 @@ class KeptModels:
     HOST_MARGIN = 10 * 2**30
     MIN_KEEP_VRAM = 12 * 2**30
     budget = None
+    held_to_free = False    # this process's allocator limit is what was free, not the card
 
     def __init__(self):
         self.items = {}
@@ -130,14 +132,6 @@ class KeptModels:
         self.items.clear()
 
 
-# What a resident encode needs free on the card when the request starts: the encoder's own minimum, the CUDA context
-# the resident worker keeps there, and what the picture process needs beside them.
-ENCODER_MIN_FREE = 5 * 2**30
-RESIDENT_CONTEXT = int(0.8 * 2**30)
-PICTURE_SHARE = int(2.2 * 2**30)
-RESIDENT_ENCODE_MIN_FREE = ENCODER_MIN_FREE + RESIDENT_CONTEXT + PICTURE_SHARE
-
-
 def resident_encode_decision(free_now, placed=0):
     """(use the resident encoder?, reason) from the free memory the driver reports, plus ``placed``: the bytes of the
     encoder the resident worker already holds on the card (kept there after the last picture, or put there while the
@@ -210,8 +204,41 @@ def _driver_free_bytes():
         return None
 
 
+def give_back_resident(endpoint, leave=False):
+    """Have the resident worker give back every model it holds; whether it did. Its process and context stay, or go too
+    with ``leave``."""
+    from ..locking import runtime_lock
+    from ..resident_process import ENV, SessionRestarted, release_idle_cache
+    try:
+        with runtime_lock() as descriptor:
+            release_idle_cache(dict(os.environ, **{ENV: str(endpoint)}), descriptor, trim=not leave)
+        return True
+    except SessionRestarted:
+        return True  # the worker left, and with it all it held
+    except Exception as error:  # the picture is tried with what is free
+        print('The text encoder on the card was not given back: %s: %s' % (type(error).__name__, error), file=sys.stderr, flush=True)
+        return False
+
+
+def hold_to_free(floor, *, budget, free, limit, total, kept=None):
+    """What is estimated not to fit, or barely, is tried all the same, held to what is free (this process's own memory
+    included): a real shortage then says so and the picture steps down. Left alone, Windows would go on in system memory, about
+    a thousand times slower, with no error. ``budget`` is what the plan has, a kept decoder left out. Whether it is held."""
+    tight = floor + FIT_ALLOWANCE > budget
+    if tight or kept is not None and kept.held_to_free:
+        torch.cuda.set_per_process_memory_fraction(min(1.0, (min(limit, free) if tight else limit) / total))
+        if kept is not None:
+            kept.held_to_free = tight   # the next picture that fits has the whole card again
+    return tight
+
+
 class Cancelled(Exception):
     pass
+
+
+def upright_size(image):
+    """(width, height) of a PIL picture as it is read: EXIF orientations 5 to 8 turn it on its side."""
+    return image.size[::-1] if image.getexif().get(0x0112) in (5, 6, 7, 8) else image.size
 
 
 def reference_copies(references, edge=REFERENCE_SHORT_EDGE[1]):
@@ -237,7 +264,7 @@ def reference_sequence_rows(copies):
 
 
 class ReferencesTooLarge(MemoryError):
-    """The references cannot fit on this card even with every transformer block streamed."""
+    """The card had no room to read the references with the words."""
 
 
 def plan_facts(plan, stack, *, budget, total, shared_card, capped, canvas, sequence_rows):
@@ -612,7 +639,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
              encoder='qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', comfy_root=None, comfy_python=None,
              model_paths=None, vram_gib=None, ram_gib=None, resident=None, cpu_noise=False, stats=None, mapped=True,
              preview=None, enter=None, reference_cache=True, reference_cache_root=None, resident_endpoint=None, kept=None,
-             note=None):
+             note=None, reference_edge=None):
     """Return a PIL image for the prompt.
 
     ``progress_cb(stage, done, total)`` is called with stage in encode, denoise, decode;
@@ -626,6 +653,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     ``resident_endpoint`` is the video worker whose resident encoder does the text encoding. ``kept`` (a
     ``KeptModels``) holds the DiT stack and the decoder between requests. ``note(facts)`` receives the planned
     placement once, before the first step (see ``plan_facts``); it never changes the picture.
+    ``reference_edge`` is the most the references' short edge may be, after a try that ran out of memory. Nothing is refused by
+    an estimate: estimates choose what stays on the card and the references' size, and only a real shortage ends a picture.
     """
     references = list(references or [])
     if len(references) > MAX_REFERENCES:
@@ -639,20 +668,18 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
 
     check()
     report('encode', 0, 1)
-    # The resident encoder worker's context is on the same card for good (reference_fit.BESIDE_ENCODER).
-    beside = reference_fit.BESIDE_ENCODER if resident_endpoint else 0
-    for edge in reference_fit.EDGES:
-        copies = reference_copies(references, edge)
-        if not copies or denoise_floor_bytes(copies, width, height) + REFUSE_ALLOWANCE <= usable_bytes(vram_gib) - beside:
-            break
-    else:
-        # Refused before the text encoder starts: otherwise the request spends a minute or more there and runs out
-        # in the first step. Filed under the reference stage, where the page asks for fewer references.
-        if enter is not None:
-            enter('encode')
-        raise ReferencesTooLarge('the references need more memory than this card has, even with every block streamed')
-    if copies:
-        stats['reference_short_edge'] = edge
+    # The largest the references fit at beside the resident encoder's worker, whose context is on the same card; where they
+    # fit at no size, the worker leaves once the words are encoded and they are sized by what is then free.
+    edges = [edge for edge in reference_fit.EDGES if reference_edge is None or edge <= reference_edge] or reference_fit.EDGES[-1:]
+    sizes = [upright_size(image) for image in references]
+    floor = lambda edge: reference_fit.floor_bytes(reference_fit.sequence_rows(
+        [(reference_fit.vae_size(*size, edge), reference_fit.vision_size(*size)) for size in sizes]), width, height)
+    room = usable_bytes(vram_gib) - (reference_fit.BESIDE_ENCODER if resident_endpoint else 0) if references else 0
+    fits = [edge for edge in edges if not references or floor(edge) + FIT_ALLOWANCE <= room]
+    leave_encoder = bool(resident_endpoint) and not fits
+    edge = (fits or edges)[0]
+    copies = reference_copies(references, edge)
+    encoder_worker = resident_endpoint
     shared_card = bool(resident_endpoint)
     placed = 0
     if resident_endpoint:
@@ -660,14 +687,23 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         # 5 GiB: a card with less free than that plus the picture process's share encodes in a short process, as before.
         free_now = _driver_free_bytes()
         placed = placed_encoder_bytes(resident_endpoint)
+        if copies and free_now is not None and not leave_encoder:
+            # The same by what is free now: other programs have some of the card.
+            held = torch.cuda.memory_reserved() if torch.cuda.is_initialized() else -PICTURE_CONTEXT
+            leave_encoder = (floor(edge) + reference_fit.BESIDE_ENCODER - RESIDENT_CONTEXT
+                             > free_now + placed + held)
+        shared_card = not leave_encoder
         use_resident, why = resident_encode_decision(free_now, placed)
         stats['encode_resident_decision'] = why
         if not use_resident:
             stats['encode_resident'] = False
+            if placed or leave_encoder:
+                # What that worker holds would stay beside the short process and then beside the picture model.
+                stats['encoder_given_back'] = give_back_resident(encoder_worker, leave=leave_encoder)
             resident_endpoint = None
     # A card with room for both keeps the encoder: the planner places the picture the same either way.
     keep_encoder = False
-    if resident_endpoint:
+    if resident_endpoint and not leave_encoder:
         initialized = torch.cuda.is_initialized()
         held_dit = kept.items.get('dit') if kept is not None else None
         same_dit = held_dit is not None and held_dit[0] == str(dit_path)
@@ -684,7 +720,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     # or after the last picture) leaves it only through an encoding: a saved conditioning would keep it there beside
     # the picture model for the whole picture. With the encoder already on the card the encoding itself is short,
     # and the model gets the card it would have had.
-    encoder_on_card = bool(resident_endpoint) and placed > 0 and not keep_encoder
+    # (Where its worker leaves anyway, a saved one is as good.)
+    encoder_on_card = bool(resident_endpoint) and placed > 0 and not keep_encoder and not leave_encoder
     tick = time.perf_counter()
     from . import prompt_cache
     from .colour_words import spelled
@@ -709,11 +746,22 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         if enter is not None:
             enter('encode')
         raise ReferencesTooLarge('the card has no room to read these references') from error
+    if leave_encoder and resident_endpoint:
+        stats['encoder_given_back'] = give_back_resident(encoder_worker, leave=True)
     stats['encode_s'] = round(time.perf_counter() - tick, 2)
     report('encode', 1, 1)
     check()
     moments = []
     if copies:
+        # The size they fit at in what is free now that the words are done; where none does, the smallest is tried.
+        room = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved()
+        room = min(room, card_budget(vram_gib)) if vram_gib else room
+        # The estimate is a quarter GiB or more above what was measured, on every size tried.
+        smaller = edges[edges.index(edge):]
+        chosen = next((edge for edge in smaller if floor(edge) - FIT_ALLOWANCE <= room), smaller[-1])
+        if chosen != edge:
+            edge, copies = chosen, reference_copies(references, chosen)
+        stats['reference_short_edge'] = edge
         # Encoded before the DiT loads, so the card holds only the encoder and one batch of tiles.
         if enter is not None:
             enter('encode')
@@ -763,6 +811,9 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         # The allocator limit is the caller's limit; the plan above already keeps inside the smaller budget, and a
         # limit that also left out the kept decoder would count it twice.
         torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
+    if hold_to_free(denoise_floor_bytes(copies, width, height), budget=budget, free=free + reserved,
+                    limit=card_budget(vram_gib), total=total, kept=kept):
+        stats['held_to_free'] = True
     canvas_h, canvas_w = h3_dit.canvas_size(height, width)
     # A stage of its own: the picture model often loads longer than the text takes, and the page, the time estimate
     # and the diagnostic report all read these rows.

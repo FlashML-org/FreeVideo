@@ -1,4 +1,4 @@
-import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong} from './chat_data.js';
+import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong, notDelivered} from './chat_data.js';
 import {phoneText, phoneFailure, notConnected, notAllowed, allowWords, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, jobTime, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
@@ -226,10 +226,10 @@ function renderChat() {
     const pinned = main.scrollHeight - main.clientHeight - main.scrollTop < 60;
     for (const entry of chatEntries(chat)) {
         if (lastSend && entry.id === lastSend.id) { lastSend.acknowledged = true; if (input.value.trim() === lastSend.text) { input.value = ''; grow(); } lastSend = null; notice(); }
-        const job = jobs[entry.job], key = String(entry.seq), signature = JSON.stringify([entry, phoneJobKey(job), chat.confirms[entry.id]]);
+        const job = jobs[entry.job], key = String(entry.seq), gone = entry.withdrawn ? notDelivered(chat, t) : '', signature = JSON.stringify([entry, phoneJobKey(job), chat.confirms[entry.id], gone]);
         if (rows.get(key)?.signature === signature) continue;
         const row = el('li');
-        if (entry.type === 'message') { row.className = 'phone-message ' + (entry.role === 'user' ? 'user' : 'agent'); row.textContent = entry.text; }
+        if (entry.type === 'message') { row.className = 'phone-message ' + (entry.role === 'user' ? 'user' : 'agent'); row.textContent = entry.text; if (gone) { const said = el('p', row.className, entry.text); row.className = 'phone-gone'; row.replaceChildren(said, el('span', '', gone)); } }
         else if (entry.type === 'job' && job) row.append(mini(job));
         else if (entry.type === 'confirm') {
             row.className = 'phone-confirm'; row.append(el('p', '', entry.question));

@@ -10,6 +10,11 @@ VISION_START = None  # filled when the tokenizer is written
 VISION_END = None
 
 
+def _bytes(tensor):
+    import torch
+    return tensor.reshape(-1).view(torch.uint8)
+
+
 class Encoder:
     module = None      # torch.nn.Module (was clip.cond_stage_model)
     tokenizer = None   # was clip.tokenizer
@@ -89,6 +94,7 @@ class Encoder:
                     if p.data.device.type != 'cpu':
                         p.data = src
             self._device = 'cpu'
+            drive = None
         else:
             target = torch.device(device)
             self._device = str(target)
@@ -104,27 +110,15 @@ class Encoder:
                             over -= int(p.data.nbytes)
                             p.data = self._sources[id(p)][1]
             used = self.device_bytes(kind)
-            pinned = 0
+            going = []
             for unit in units:
-                params = self._params(unit)
-                if all(p.data.device.type == kind for p in params):
-                    continue
-                need = sum(int(self._sources[id(p)][1].nbytes) for p in params if p.data.device.type != kind)
-                if budget_bytes is not None and used + need > budget_bytes:
+                params = [p for p in self._params(unit) if p.data.device.type != kind]
+                need = sum(int(self._sources[id(p)][1].nbytes) for p in params)
+                if not params or budget_bytes is not None and used + need > budget_bytes:
                     continue            # keep filling with later, smaller units; stays on host
-                if check is not None:
-                    check()
-                moved = []
-                try:
-                    for p in params:
-                        if p.data.device.type != kind:
-                            p.data = self._sources[id(p)][1].to(target)
-                            moved.append(p)
-                except torch.OutOfMemoryError:
-                    for p in moved:
-                        p.data = self._sources[id(p)][1]
-                    break
+                going.append(params)
                 used += need
+            drive = self._put(going, target, check)
         pinned = 0
         if pin_bytes and kind != 'cpu':
             for unit in units:
@@ -141,7 +135,58 @@ class Encoder:
         unreusable = sum(int(self._sources[id(p)][1].nbytes) for p in self.module.parameters()
                          if not owns_readonly_tensor(self._sources[id(p)][1]))
         return dict(placed=self.device_bytes(kind) if kind != 'cpu' else 0,
-                    pinned=self.pinned_bytes(), unreusable=unreusable)
+                    pinned=self.pinned_bytes(), unreusable=unreusable, **(dict(drive=drive) if drive else {}))
+
+    def _put(self, going, target, check):
+        """The parameters of these units go to `target`, in order, as far as there is room. Returns what came around the file
+        cache, or None where every weight was copied from its view (encoder_upload)."""
+        import torch
+        ahead = self._ahead(going, target)
+        try:
+            for index, params in enumerate(going):
+                if check is not None:
+                    check()
+                try:
+                    made = None
+                    if ahead is not None:
+                        made = [torch.empty_like(self._sources[id(p)][1], device=target) for p in params]
+                        if not ahead.take(index, {key: _bytes(tensor) for key, tensor in enumerate(made)}):
+                            made = None
+                        elif not self._arrived(ahead, index, params, made):
+                            ahead.failed, made = 'other bytes', None        # this unit and the rest as before
+                    if made is None:
+                        made = [self._sources[id(p)][1].to(target) for p in params]
+                except torch.OutOfMemoryError:
+                    break
+                for p, tensor in zip(params, made):
+                    p.data = tensor
+        finally:
+            if ahead is not None:
+                ahead.close()
+        return None if ahead is None else dict(read_bytes=ahead.read_bytes, cached_bytes=ahead.cached_bytes, failed=ahead.failed)
+
+    def _ahead(self, going, target):
+        if target.type != 'cuda':
+            return None
+        from ..encoder_checkpoint import file_position
+        from ..encoder_upload import upload
+        units = []
+        for params in going:
+            sources = [self._sources[id(p)][1] for p in params]
+            units.append([(key, file_position(self.path, source), int(source.nbytes)) for key, source in enumerate(sources)]
+                         if self.path else [])
+        if not units or any(position is None for unit in units for _, position, _ in unit):
+            return None
+        return upload(self.path, units)
+
+    def _arrived(self, ahead, index, params, made):
+        """A few bytes of every read are the file's own, asked of the card."""
+        import torch
+        rows = ahead.samples(index)
+        if not rows:
+            return True
+        there = torch.cat([_bytes(made[key])[start:start + size] for key, start, size in rows]).cpu()
+        return torch.equal(there, torch.cat([_bytes(self._sources[id(params[key])][1])[start:start + size] for key, start, size in rows]))
 
     def trim(self):
         """Release staging buffers and temporary device memory; placed weights stay."""

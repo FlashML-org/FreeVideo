@@ -8,6 +8,7 @@ import re
 import sys
 
 from .hardware import installed_backends
+from .installed_packages import read_once
 from .paths import INSTALL_UNREADABLE, data_root, model_code_listed, model_code_readable
 from .triton_compat import temp_root
 
@@ -18,6 +19,7 @@ COMPUTE_FILES = ('attention.py', 'backends/__init__.py', 'backends/base.py', 'ba
                  'head_chunk.py', 'blocks.py', 'packing.py', 'dependencies.json')
 
 
+@read_once
 def package_versions():
     result = {}
     for name in PACKAGES:
@@ -239,7 +241,7 @@ def withheld_without_receipt(hardware, discovered, receipt=None, expected=None):
     and one whose last check failed on the same architecture with the same
     packages (only the card, driver or FreeVideo's own files differ). A check
     that only ran out of memory, or out of time where the kernel passed before
-    (``stands``), is no such failure. Returns {backend: reason}.
+    (``stands``), or that ended at an import before any kernel ran, is no such failure. Returns {backend: reason}.
     """
     withheld = {}
     capability = tuple(hardware.capability) if isinstance(hardware.capability, (tuple, list)) else None
@@ -250,7 +252,7 @@ def withheld_without_receipt(hardware, discovered, receipt=None, expected=None):
         if _comparable(receipt, _expected_identity(hardware) if expected is None else expected, discovered):
             for row in receipt['kernel_probes']:
                 if (isinstance(row, dict) and row.get('status') == 'error' and row.get('backend') in discovered
-                        and not stands(row, receipt) and not _ended(row, FULL)):
+                        and not stands(row, receipt) and not _ended(row, FULL) and not import_failed(row)):
                     withheld.setdefault(row['backend'], 'failed its last check on this architecture with these packages')
     except (KeyError, TypeError, AttributeError):
         pass

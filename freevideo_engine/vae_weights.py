@@ -15,6 +15,7 @@ post-quantization stay FP32. Original checkpoint bytes are untouched.
 """
 from contextlib import contextmanager
 from pathlib import Path
+import threading
 from .checkpoint_files import checkpoint_files
 
 
@@ -22,6 +23,10 @@ from .checkpoint_files import checkpoint_files
 _INITIALIZERS = ('uniform_', 'normal_', 'trunc_normal_', 'constant_', 'xavier_uniform_', 'xavier_normal_',
                  'kaiming_uniform_', 'kaiming_normal_', 'uniform', 'normal', 'xavier_uniform',
                  'xavier_normal', 'kaiming_uniform', 'kaiming_normal')
+
+
+# The patches below are the whole process's: one thread at a time puts them in and takes them out.
+_patching = threading.RLock()
 
 
 @contextmanager
@@ -32,24 +37,35 @@ def parameters_on_meta():
     initialization is spent on it. Buffers and other constructor-computed
     tensors keep their real CPU values: the decoder's RoPE frequencies are
     not stored in the checkpoint.
+
+    Only for the calling thread: a decoder may be built beside sampling
+    (decode_ahead), and what that thread registers stays where it is.
     """
+    with _patching:
+        yield from _parameters_on_meta()
+
+
+def _parameters_on_meta():
     import torch
+    owner = threading.get_ident()
     register = torch.nn.Module.register_parameter
     initializers = {name: getattr(torch.nn.init, name) for name in _INITIALIZERS if hasattr(torch.nn.init, name)}
 
     def register_on_meta(module, name, param):
         register(module, name, param)
-        if param is not None:
+        if param is not None and threading.get_ident() == owner:
             value = module._parameters[name]
             options = dict(value.__dict__, requires_grad=param.requires_grad)
             module._parameters[name] = type(value)(value.to('meta'), **options)
 
-    def skip(tensor, *args, **kwargs):
-        return tensor
+    def skipping(function):
+        def skip(tensor, *args, **kwargs):
+            return tensor if threading.get_ident() == owner else function(tensor, *args, **kwargs)
+        return skip
 
     torch.nn.Module.register_parameter = register_on_meta
-    for name in initializers:
-        setattr(torch.nn.init, name, skip)
+    for name, function in initializers.items():
+        setattr(torch.nn.init, name, skipping(function))
     try:
         yield
     finally:
@@ -84,6 +100,8 @@ def _owns_storage(tensor):
 # Freed read buffers stay in the allocator's arena; handing them back this often
 # keeps the loading peak near the live weights instead of half the bytes read.
 TRIM_INTERVAL_BYTES = 256 << 20
+# With `placed`, at most about this much of a model waits on its device before the caller may take it away.
+PLACED_BYTES = 256 << 20
 
 
 def _straight(device, mapped):
@@ -98,7 +116,7 @@ def _holds(wide, narrow):
                                       torch.float32: (torch.float64,)}.get(narrow, ())
 
 
-def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, mapped=False):
+def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, mapped=False, placed=None):
     """Read one tensor at a time, with no retained full state dictionary.
 
     Each parameter and persistent buffer of `model` comes from exactly one
@@ -116,6 +134,11 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
     long-lived mapping (clean page cache the kernel can reclaim and the RAM
     guard credits), and uploads use a short-lived mapping per shard, so their
     pages do not stay mapped.
+
+    `placed(model)` is called each time another PLACED_BYTES have arrived and
+    after each file. Parameters read so far hold their values, the others are
+    still on meta, so the caller can store finished ones in another form and
+    the whole model never lies on the device in the form it is read in.
     """
     import torch
     from safetensors import safe_open
@@ -141,7 +164,7 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
     if set(sources) != set(expected):
         raise ValueError('Missing VAE weights: ' + ', '.join(sorted(set(expected) - set(sources))))
     converted, loaded, mapped_bytes, streamed_count, streamed_bytes = 0, 0, 0, 0, 0
-    since_trim = trimmed = 0
+    since_trim = trimmed = settled = 0
     for path, stamp in files.items():
         names = [name for name in _file_order(path) if sources.get(name) == path]
         if not names:
@@ -206,9 +229,18 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
                 else:
                     owner._buffers[leaf] = target
                 del target
+                if placed is not None and loaded - settled >= PLACED_BYTES:
+                    if straight:
+                        handle.fill(straight)
+                        straight.clear()
+                    placed(model)
+                    settled = loaded
             if straight:
                 handle.fill(straight)
             del views, straight
+        if placed is not None:
+            placed(model)
+            settled = loaded
         from .ram import release_freed_heap
         release_freed_heap()
         current = path.stat()
@@ -223,11 +255,11 @@ def load_state(model, paths, *, device_for_name, skip=(), linear_dtype=None, map
                                 if cached else 'Original FP32 parameters'))
 
 
-def load_parameters(model, paths, *, device_for_name, linear_fp16=True, mapped=False):
+def load_parameters(model, paths, *, device_for_name, linear_fp16=True, mapped=False, placed=None):
     """The decoder side of the shared video VAE shards; encoder tensors are not read."""
     import torch
     return load_state(model, paths, device_for_name=device_for_name, skip=('encoder.', 'quant_conv.'),
-                      linear_dtype=torch.float16 if linear_fp16 else None, mapped=mapped)
+                      linear_dtype=torch.float16 if linear_fp16 else None, mapped=mapped, placed=placed)
 
 
 def _mapped():
@@ -236,11 +268,12 @@ def _mapped():
     return not windows()
 
 
-def load_video_decoder(base, *, resident_blocks, weight_source=None, linear_fp16=True, device='cuda'):
+def load_video_decoder(base, *, resident_blocks, weight_source=None, linear_fp16=True, device='cuda', placed=None):
     """Place the selected decoder prefix directly on CUDA without a CPU copy.
 
     Later blocks stay on the CPU, or bind to `weight_source` without reading.
     Without the Linear cache every parameter keeps from_pretrained's FP32.
+    `placed` may take finished parameters away while the rest is read (load_state).
     """
     from diffusers import AutoencoderKLMiniMaxH3
     directory = Path(base) / 'vae'
@@ -266,7 +299,7 @@ def load_video_decoder(base, *, resident_blocks, weight_source=None, linear_fp16
     # charge a mapping whole to commit, so there they are private copies, as
     # disable_mmap made them. The Linear cache converts every tensor it reads.
     metrics = load_parameters(model, checkpoint_files(directory), device_for_name=placement,
-                              linear_fp16=linear_fp16, mapped=not linear_fp16 and _mapped())
+                              linear_fp16=linear_fp16, mapped=not linear_fp16 and _mapped(), placed=placed)
     if weight_source is not None:
         from .offload import initialize_streamed_layer
         for index, layer in enumerate(list(model.decoder.transformer_blocks)[resident_blocks:]):

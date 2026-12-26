@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from .hardware import Hardware, detect
+from .hardware import Hardware, detect, expect
 from .kernel_capabilities import available_backends
 from .policy import choose
 
@@ -281,6 +281,8 @@ def main():
         source = args.bf16_source or prepare_bf16(args.base, args.checkpoint, args.cache_root)
         write_json({'cache': str(prepare_fp8(source, args.cache_root, base=args.base, checkpoint=args.checkpoint))})
     elif args.command == 'generate':
+        if args.profile is None:
+            expect()
         from .generate import run
         run(args)
     elif args.command == 'encode':

@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import LINE_LIMIT, keep, reference_fit
-from .failure import Context, classify_exception, exception_details, host_memory_shortage, safe_plan
+from .failure import Context, built_kernel_failed, classify_exception, exception_details, host_memory_shortage, safe_plan
 from .step_preview import LIMIT as PREVIEW_LIMIT
 from ..picture_open import open_picture
 
@@ -69,9 +69,37 @@ class Inbox:
             self.rows.put(None)
 
 
+def _srgb(image):
+    """The picture with its colours in sRGB, which the models read and results are shown in: a phone's Display P3 photo or a
+    CMYK one read by its numbers alone comes out dull or wrong. Without a profile, or with an sRGB one, as it is."""
+    profile = image.info.get('icc_profile')
+    if not profile:
+        return image
+    import io
+    try:
+        from PIL import ImageCms
+        source = ImageCms.getOpenProfile(io.BytesIO(profile))
+        if 'sRGB' in ImageCms.getProfileDescription(source):
+            return image
+        alpha = image.convert('RGBA').getchannel('A') if image.mode in ('RGBA', 'LA', 'PA') or 'transparency' in image.info else None
+        space = source.profile.xcolor_space.strip()
+        mode = dict(RGB='RGB', CMYK='CMYK', GRAY='L').get(space)
+        if mode is None or (mode == 'CMYK') != (image.mode == 'CMYK'):
+            return image
+        shown = ImageCms.profileToProfile(image.convert(mode), source, ImageCms.createProfile('sRGB'),
+                                          renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC, outputMode='RGB')
+        if alpha is not None:
+            shown.putalpha(alpha)
+        shown.info.pop('icc_profile', None)
+        return shown
+    except Exception:      # PyCMSError is a plain Exception
+        return image       # a profile that cannot be read: the numbers as they are
+
+
 def _flatten(image):
-    """RGB copy; transparency is shown on white, as the encoder's vision tower sees it."""
+    """RGB copy in sRGB; transparency is shown on white, as the encoder's vision tower sees it."""
     from PIL import Image
+    image = _srgb(image)
     if image.mode in ('RGBA', 'LA') or 'transparency' in image.info:
         rgba = image.convert('RGBA')
         base = Image.new('RGBA', rgba.size, (255, 255, 255, 255))
@@ -98,6 +126,23 @@ def load_references(stack, paths):
     """The reference pictures as the model reads them: upright, RGB, transparency on white. A mask is drawn on the first
     one as the page shows it, and the size asked for and checked is its size as shown (service.py): upright too."""
     return [_flatten(_upright(stack.enter_context(open_picture(path)))) for path in paths]
+
+
+@contextmanager
+def new_picture(path):
+    """A new file for the finished picture. One that could not be written whole (a full disk) does not stay: the library
+    would list what there is of it as a picture."""
+    path = Path(path)
+    target = path.open('xb')
+    try:
+        with target:
+            yield target
+    except BaseException:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:      # held by another program (Windows): why the writing failed is what is told
+            print('An unfinished picture stayed in its folder: %s' % type(error).__name__, file=sys.stderr, flush=True)
+        raise
 
 
 def next_request(inbox, wait, crowding=None):
@@ -409,7 +454,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     def note(facts):
                         send(phase='plan', plan=facts)
 
-                    def generate(seed):
+                    def make(seed):
                         return runner.generate(
                             value['prompt'], width=value['width'], height=value['height'],
                             seed=seed, reference_images=references, **region,
@@ -419,6 +464,26 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                             # Which stage a failure belongs to, without a progress row the page would show.
                             **(dict(preview=preview, stage=context.timing.enter, note=note) if model == 'minimax-h3-image'
                                else dict(stage=context.timing.enter) if model == 'moss-image-sft' else {}))
+
+                    def generate(seed):
+                        nonlocal runner
+                        from .. import local_build
+                        try:
+                            return make(seed)
+                        except Exception as error:
+                            if local_build.refused() or not built_kernel_failed(error):
+                                raise
+                            # What this computer does not let run stays known for the next picture and video; a kernel
+                            # that did not compile is left out in this process only.
+                            local_build.record(error) if local_build.refusal(error) else local_build.refuse()
+                            print('image worker: a kernel built here failed (%s); PyTorch\'s own instead' % type(error).__name__,
+                                  file=sys.stderr, flush=True)
+                        # The failure left the weights part-way through a layer: load again, and make the picture once more.
+                        runner = drop(runner)
+                        release_memory()
+                        runner = factories.get(model, factory)(pack_dir, device, progress=progress,
+                                                               **(dict(lean=True) if lean else {}))
+                        return make(seed)
 
                     if value.get('cast_view') == 'back' and len(references) == 1 and not region:
                         from .back_view import generate_back, load_detector
@@ -435,7 +500,11 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     # Exclusive creation never replaces an existing user file.
                     plan = runner.stats().get('plan')
                     seed = plan.get('seed') if isinstance(plan, dict) and type(plan.get('seed')) is int else None
-                    with Path(value['path']).open('xb') as target:
+                    if back_check is not None and type(back_check.get('selected_seed')) is int:
+                        # Of several tries the one kept, which need not be the last one made.
+                        seed = back_check['selected_seed']
+                        plan = dict(plan or {}, seed=seed)
+                    with new_picture(value['path']) as target:
                         if Path(value['path']).suffix.lower() == '.jpg':
                             # Quality 95 without chroma subsampling is visually lossless at about a quarter of the PNG size.
                             image.convert('RGB').save(target, format='JPEG', quality=95, subsampling=0,

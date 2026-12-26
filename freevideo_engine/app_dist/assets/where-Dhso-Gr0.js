@@ -1,1 +1,0 @@
-export{sa as goTo,ca as placeOf,la as placeWord}from"./opening-deFFu3L5.js";

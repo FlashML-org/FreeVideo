@@ -29,6 +29,11 @@ from .encoder_prewarm import CHUNK, GiB, available_memory
 MEMORY_CHECK_BYTES = 256 * 2**20
 
 
+def can_keep(total):
+    """Whether live RAM holds a file of this size beside the system reserve, so that the load after this one finds it there."""
+    available, complete = available_memory()
+    return complete and 0 < total <= available - 2 * GiB
+
 
 class EncoderReadAhead:
     def __init__(self, path, *, ram_budget_bytes=None, progress=None):

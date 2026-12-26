@@ -23,6 +23,62 @@ export function failureStage(report) {
     return null;
 }
 
+// The names someone gave (a character, a canvas, an edit, words of a prompt) stand in quotation marks in the sentences the
+// page and the engine say. The form is public, so what stands in them is left out of it.
+const CLOSES = {'“': '”', '„': '“”', '‘': '’', '‚': '‘’', '«': '»', '‹': '›', '「': '」', '『': '』', '《': '》', '"': '"', "'": "'"};
+// A letter or a digit beside a straight mark makes it an apostrophe or the other end; Chinese is written with no space there.
+const WORD = /[\p{L}\p{N}\p{M}_]/u, UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+const inWord = char => char !== undefined && WORD.test(char) && !UNSPACED.test(char);
+// What the redaction wrote in a name's place, a source file of a traceback, and Python's own words for a name of the code.
+const REMOVED = /^<(?:[A-Z]+ REMOVED|LoRA file|FILE|PATH|REDACTED)>$/, SOURCE = /^[^"]*\.py$|^<[a-z][\w .]*>$/;
+const CODE_BEFORE = /(?:No module named|has no attribute|unexpected keyword argument|cannot import name) $/, CODE_AFTER = /^ object (?:has no attribute|is not|does not support|cannot be)\b/;
+
+function kept(inside, mark, before, after) {
+    if (REMOVED.test(inside) || mark === '"' && /\bFile $/.test(before) && SOURCE.test(inside)) return true;
+    return mark === "'" && /^[\w.]+$/.test(inside) && (CODE_BEFORE.test(before) || CODE_AFTER.test(after));
+}
+
+/** The text with what stands in quotation marks replaced by "…". A mark that is never closed (a sentence cut short) hides the
+ *  rest of the text; a single straight one, which can be an apostrophe, the rest of its line. */
+export function withoutQuoted(value) {
+    const text = String(value ?? ''), chars = Array.from(text);
+    let out = '', last = null, loose = false;  // last: the pair left out before on this line; loose: a ' was not closed
+    for (let at = 0; at < chars.length; at++) {
+        const mark = chars[at], closes = CLOSES[mark], straight = closes === mark;
+        if (mark === '\n') last = null;
+        // The other end of a pair already closed: the name held a mark of its own, and this is where it ends.
+        if (last?.closes.includes(mark) && !inWord(chars[at + 1]) && (!straight || inWord(chars[at - 1]))) {
+            out = out.slice(0, last.end) + mark;
+            continue;
+        }
+        // After a letter a ' is an apostrophe; a " is one of a pair there too (LoRA"name"), and inches only after a number.
+        if (!closes || straight && inWord(chars[at - 1]) && (mark === "'" || /\p{N}/u.test(chars[at - 1]))) { out += mark; continue; }
+        let depth = 1, end = at + 1;
+        // After one ' without its other end the rest is not looked through again for each of them.
+        for (; end < chars.length && !(loose && mark === "'"); end++) {
+            const char = chars[end], ends = closes.includes(char) && (!straight && !'’‘'.includes(char) || !inWord(chars[end + 1]));
+            if (ends) { if (!--depth) break; } else if (char === mark && !(straight && inWord(chars[end - 1]))) depth++;
+        }
+        if (depth) {  // never closed
+            const line = mark === "'" ? chars.indexOf('\n', at) : -1;
+            loose ||= mark === "'";
+            out += mark + '…';
+            if (line < 0) return out;
+            at = line - 1;
+            continue;
+        }
+        const inside = chars.slice(at + 1, end).join('');
+        if (kept(inside, mark, out.slice(-40), chars.slice(end + 1, end + 40).join(''))) out += mark + inside + chars[end];
+        else {
+            out += mark + (inside.trim() ? '…' : inside);
+            last = {closes, end: out.length};
+            out += chars[end];
+        }
+        at = end;
+    }
+    return out;
+}
+
 const TAIL = 1500, TAIL_HEAD = 500;
 // The engine's one-line summary of a Mac run (machine, size, length, settings, retry). It travels as its
 // own field, so a long traceback cannot cut it and it does not take room from the tail.
