@@ -2662,7 +2662,7 @@ class Session:
             root = self.engine_root()
             if (io_path(root) / 'machine.json').is_file():
                 # The hardware check has run (machine.json is there): an unavailable level now means no GPU was identified.
-                self.compatibility = dict(check_installation(root, wait=.5), checked=True)
+                self.compatibility = dict(check_installation(root, in_all=.5), checked=True)
                 if self.compatibility.get('notice'):
                     from .compatibility_copy import notice_text
                     self.notice = Phrase(notice_text(self.compatibility, False), notice_text(self.compatibility, True),

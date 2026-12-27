@@ -418,6 +418,28 @@ class HistoryFileTests(Files):
         self.assertEqual(len(names), 3)
         self.assertEqual({(self.root / name).read_bytes() for name in names}, {b'0', b'1', b'2'})
 
+    def test_two_damaged_at_the_same_moment_are_both_kept_each_with_its_journal(self):
+        path = self.root / 'one.sqlite3'
+        journal, names = path.with_name(path.name + '-journal'), []
+        with patch.object(time, 'time_ns', return_value=7):
+            for number in range(2):
+                path.write_bytes(b'%d' % number)
+                journal.write_bytes(b'journal %d' % number)
+                names.append(compatibility.set_aside(path, lambda _: True))
+                self.assertFalse(path.exists() or journal.exists())
+        self.assertEqual(len(set(names)), 2, names)
+        self.assertEqual([(self.root / name).read_bytes() for name in names], [b'0', b'1'])
+        self.assertEqual([(self.root / (name + '-journal')).read_bytes() for name in names], [b'journal 0', b'journal 1'])
+
+    def test_a_file_still_in_its_place_is_never_told_as_set_aside(self):
+        path = self.root / 'one.sqlite3'
+        path.write_bytes(b'new')
+        (self.root / 'one.sqlite3.damaged-7').write_bytes(b'old')
+        for said in (OSError('in use'), None):      # refused, and told as done though nothing moved
+            with patch.object(time, 'time_ns', return_value=7), patch.object(Path, 'rename', side_effect=[said]):
+                self.assertIsNone(compatibility.set_aside(path, lambda _: True))
+            self.assertEqual((path.read_bytes(), (self.root / 'one.sqlite3.damaged-7').read_bytes()), (b'new', b'old'))
+
 
 class Recorded:
     """The files below `root` that are opened, listed or asked for while it is active, whether they are there or not."""
@@ -522,9 +544,35 @@ class BeforeTheWindowTests(Files):
             others.append(sqlite3.connect(path, isolation_level=None))
             self.addCleanup(others[-1].close)
             others[-1].execute('BEGIN EXCLUSIVE')
-        started = time.monotonic()
-        session, _ = self.open(home)
-        self.assertLess(time.monotonic() - started - usual, 2)
+        # Where the time goes, for the log of a computer nobody can look at afterwards.
+        spent, asked, connect = [], [], sqlite3.connect
+
+        def timed(owner, name):
+            real = getattr(owner, name)
+
+            def call(self, *args, **options):
+                began = time.monotonic()
+                try:
+                    return real(self, *args, **options)
+                finally:
+                    spent.append((Path(self.path).name, round(time.monotonic() - began, 3)))
+            return patch.object(owner, name, call)
+
+        def noted(*args, **options):
+            asked.append(options.get('timeout', 5))
+            return connect(*args, **options)
+        with timed(resource_history.ResourceHistory, '__init__'), timed(Store, 'status'), patch.object(sqlite3, 'connect', noted):
+            started = time.monotonic()
+            session, _ = self.open(home)
+            held = time.monotonic() - started - usual
+        began = time.monotonic()
+        with closing(connect(engine / 'compatibility.sqlite3', timeout=.5, isolation_level=None)) as db:
+            self.assertRaises(sqlite3.OperationalError, db.execute, 'BEGIN IMMEDIATE')
+        print('three databases held: %.2f s longer than the usual %.2f s; %s; asked of SQLite %s; its 0.5 s last %.2f s here'
+              % (held, usual, spent, [round(one, 3) for one in asked], time.monotonic() - began), flush=True)
+        self.assertEqual(len(spent), 3, spent)
+        self.assertLess(sum(asked), .7)         # half a second for the three together, not for each
+        self.assertLess(held, 2)
         self.assertEqual(session.compatibility['unreadable']['reason'], 'SQLITE_BUSY')
 
     def test_whatever_file_is_spoilt_the_window_opens(self):

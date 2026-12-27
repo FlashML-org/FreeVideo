@@ -14,7 +14,7 @@
       "Launcher: it opens even when it was not closed properly and a local record file cannot be opened; your settings are kept. When the disk FreeVideo is on is not connected, it says which one, and FreeVideo opens by itself once it is connected. On Windows, FreeVideo also opens when the computer has a certificate that cannot be read.",
       "Launcher: new \"Restart\". A video being generated starts over, and queued ones are kept. If downloads have to go through a proxy, enter its address in Settings, under \"Downloads\".",
       "Graphics card: with less graphics memory, a video is tried first and no longer stopped only because of an estimate; if it really does not fit, you see the sizes and lengths that do. When graphics memory is short, images are more often made at the size you chose. Images and videos can also be made when the management component of the NVIDIA driver does not start.",
-      "Installation: when GitHub cannot be reached, setup moves on to other download sources sooner; on Linux, a missing compiler is added automatically. After the FreeVideo folder has been moved, installing again keeps using the models you have. Updates and downloads also continue when the download tool on the computer does not work.",
+      "Installation: when GitHub cannot be reached, setup moves on to other download sources sooner; on Linux, a missing compiler is added automatically. After the FreeVideo folder has been moved, installing again keeps using the models you have. On Windows, the launcher can also download a new version when the computer's download tool does not work.",
       "Also: a video with a single audio channel no longer gets quieter after \"Separate tracks\" (for one separated before, delete its three separated parts and separate it again); shortcuts work as soon as the edit view is opened, without a click first; an image made smaller because graphics memory is short still shows its size after it is finished; on a phone or another device, a ready-made scene used through the AI assistant no longer stops while it is uploaded."
     ]
   },
@@ -31,7 +31,7 @@
       "启动器：没有正常关闭、本地记录文件打不开时，仍然可以打开，设置会保留。FreeVideo 所在的硬盘没有接上时，会写明是哪一块；接上后会自动打开。在 Windows 上，电脑里有读不出的证书时，FreeVideo 也可以打开。",
       "启动器：新增“重新启动”，正在生成的视频会重新开始，排队的保留。下载要经过代理时，可以在“设置”的“下载”里填写代理地址。",
       "显卡：显存较小时，会先尝试生成视频，不再只按预估停下；确实不够时，会给出放得下的尺寸和时长。显存紧张时，图片更多时候按所选尺寸生成。NVIDIA 驱动的管理组件不能启动时，也可以生成图片和视频。",
-      "安装：连接不上 GitHub 时，会更快换到其他下载来源；在 Linux 上缺少编译器时，会自动补上。移动过 FreeVideo 的文件夹后，再次安装会继续使用原来的模型。电脑上的下载工具用不了时，更新和下载也能继续。",
+      "安装：连接不上 GitHub 时，会更快换到其他下载来源；在 Linux 上缺少编译器时，会自动补上。移动过 FreeVideo 的文件夹后，再次安装会继续使用原来的模型。Windows 上的下载工具用不了时，启动器也能下载新版本。",
       "其他：只有一个声道的视频，分离音轨后音量不再变小，以前分离过的，删除分出的三段声音后重新分离，就会恢复；打开剪辑后不用先点一下，快捷键就能用；因显存不足改小的图片，生成后仍会写明实际尺寸；在手机或其他设备上让 AI 助手使用现成场景时，不会再停在上传这一步。"
     ]
   },

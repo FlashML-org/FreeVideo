@@ -346,10 +346,21 @@ function Get-Around {
     }
     return $found
 }
+function Test-OnlyScreenCache([string]$folder) {
+    # The window's own library (Qt) keeps what it worked out for drawing in the account's folder of local data, under the name of the
+    # program. It asks Windows for that folder and not the environment, so it is the real one here. Nothing else may be in there.
+    $all = @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($folder.Length).TrimStart('\') })
+    Note ('in ' + (Split-Path $folder -Leaf) + ' of the local data: ' + $all.Count + ' entries: ' + (($all | Select-Object -First 40) -join ', '))
+    $other = @($all | Where-Object { $_ -notmatch '^(FreeVideo|(FreeVideo\\)?cache(\\(qmlcache(\\[^\\]+)?|q[\w.-]*(pipelinecache|shadercache)[^\\]*(\\[^\\]+)?))?)$' })
+    if ($other.Count) { Note ('not of the drawing cache: ' + (($other | Select-Object -First 40) -join ', ')) }
+    return ($all.Count -gt 1 -and $other.Count -eq 0)
+}
 function Assert-OnlyThere($place, $before) {
     $after = Get-Around
     $new = @($after.Keys | Where-Object { -not $before.ContainsKey($_) -and -not $_.StartsWith($script:Root, [StringComparison]::OrdinalIgnoreCase) })
     $ours = @($new | Where-Object { (Split-Path $_ -Leaf) -match 'freevideo|^\.?uv$|python|^\.cache$' })
+    $cache = Join-Path $env:LOCALAPPDATA 'FreeVideo'
+    if ($ours -contains $cache -and (Test-OnlyScreenCache $cache)) { $ours = @($ours | Where-Object { $_ -ne $cache }) }
     if ($ours.Count) { Wrong ('something was put outside the chosen folder: ' + ($ours -join ', ')) }
     if ($new.Count) { Note ('new in the account meanwhile, not of FreeVideo by its name: ' + ($new -join ', ')) }
     $python = @(foreach ($folder in $place.Home, $place.Local, $place.Documents, $place.Temp, $place.Here) {

@@ -9,6 +9,7 @@ import copy
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -175,14 +176,18 @@ def set_aside(path, broken, begin=None):
     """Renames a damaged database, with its journal, so that a new one can take its place: nothing is deleted, nothing
     replaced. One process at a time, and only while broken(path) still says so: another may have put a sound file there
     since this one looked. begin(kept path) makes the new one while the others still wait. Returns the kept name, '' where
-    the file is sound by now, None where it cannot be renamed (another program has it open)."""
+    the file is sound by now, None where it is still in its place (another program has it open)."""
     from .locking import runtime_lock
     path = io_path(path)
-    journal, kept = path.with_name(path.name + '-journal'), path.with_name('%s.damaged-%d' % (path.name, time.time_ns()))
+    journal, kept = path.with_name(path.name + '-journal'), None
     try:
         with runtime_lock(path.with_name(path.name + '.lock'), inherit=False, wait_seconds=5):
             if not broken(path):
                 return ''
+            number = time.time_ns()         # the clock of Windows goes in steps of about 16 ms: a name may be taken
+            while any(os.path.lexists(path.with_name('%s.damaged-%d%s' % (path.name, number, end))) for end in ('', '-journal')):
+                number += 1
+            kept = path.with_name('%s.damaged-%d' % (path.name, number))
             # The journal first: beside a new database SQLite would delete it.
             moved = journal.exists()
             if moved:
@@ -196,7 +201,9 @@ def set_aside(path, broken, begin=None):
             if begin is not None:
                 begin(kept)
     except (OSError, ValueError, sqlite3.Error):        # BlockingIOError: another process is at it for long
-        return kept.name if kept.exists() else None
+        return kept.name if kept is not None and kept.exists() else None
+    if not kept.exists():
+        return None
     print('Damaged local database kept as %s; a new one is used.' % kept.name, file=sys.stderr)
     return kept.name
 
@@ -600,8 +607,14 @@ def installed_identity(root):
     return dict(gpu_uuid=gpu_uuid, system=platform.system())
 
 
-def check_installation(root, *, wait=10):
-    """Called at app startup, without querying or initializing a GPU. wait: as for Store; a window that opens waits less."""
+def check_installation(root, *, wait=10, in_all=None):
+    """Called at app startup, without querying or initializing a GPU. wait: as for Store, for each of the three files. in_all:
+    seconds for the three together, by the clock, for a window that opens: SQLite adds up the pauses it asks for, and on
+    Windows each of them lasts longer. Once they are over, a file still gets a short moment."""
+    ends = time.monotonic() + (in_all or 0)
+
+    def left():
+        return wait if in_all is None else max(.05, min(wait, ends - time.monotonic()))
     root = io_path(root)
     identity = installed_identity(root)
     if device_key(identity) is None:
@@ -611,7 +624,7 @@ def check_installation(root, *, wait=10):
     for path in (history, second(history)):
         if path.is_file():
             try:
-                ResourceHistory(path, wait=wait).recover_pending()
+                ResourceHistory(path, wait=left()).recover_pending()
             except ResourceHistoryError as error:       # the next video settles it (resource_history.usable)
                 print('Measurement history not read: %s' % error, file=sys.stderr)
-    return Store(root, wait=wait).status(identity, persist=True)
+    return Store(root, wait=left()).status(identity, persist=True)

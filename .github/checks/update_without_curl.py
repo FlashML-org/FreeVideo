@@ -7,7 +7,7 @@
 Only on a computer that is thrown away afterwards. It changes a setting for the whole of Windows, and stops at once anywhere but on GitHub's.
 
 Windows can be told to start another program wherever one of a given name is asked for ("Image File Execution Options"). For as long as
-the update takes, curl.exe has such an entry, so that it does not matter how many there are and where they lie:
+the update is fetched, curl.exe has such an entry, so that it does not matter how many there are and where they lie:
 
   missing  the other program does not exist: Windows answers that there is no such file
   late     it waits and says nothing, like a program that is still being looked at
@@ -17,8 +17,13 @@ Nothing newer than this package is published yet. So its own code is given the p
 installation of that one, and is left alone with automatic updates on: it asks the real addresses, finds the release before, fetches
 it, and closes for it; the real package of that release opens, and brings the installation up to date.
 
+That last step makes a curl ready of its own where Windows has none that works. The entry goes by the name and would stop that one
+too, which no broken curl does. So in missing and late it is taken out once the launcher has closed. In stops it stays until the
+window of the new version is there, and what becomes of the installation then is told and not judged.
+
   control  the update code of the release before stops at it, with no kind of its own for it
-  what must hold   the update arrives by itself and is the published file; that version opens, and the installation becomes that version;
+  what must hold   the update arrives by itself and is the published file; that version opens, and the installation becomes that version
+           (stops: its window is there while no curl can be used);
            the record names what each curl answered and no folder; a file of another content is refused; where no address has the file,
            the reason given is the download tool
 
@@ -30,11 +35,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from back_check import FROZEN, INSTALL, CannotTell, Version, free_port, sha
 import older_app
-from real_update import Desk, online, until
+from real_update import Desk, Evidence, online, until, windows_of
 
 PLACE = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\curl.exe'
 MARK = 'FreeVideoCheck'
@@ -160,6 +166,109 @@ def fetch(source, published, home, how, env):
     return said
 
 
+def window(computer, wanted):
+    """The titles of the windows the launcher itself shows, of the package with this content. A message of Windows' own is none."""
+    if os.name != 'nt':
+        return [str(found) for found in computer.shown() if found == wanted]
+    import ctypes
+    user, titles = ctypes.WinDLL('user32', use_last_error=True), []
+    user.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    if wanted not in computer.shown():
+        return titles
+    for found in windows_of({process.pid for process in computer.launchers()}):
+        kind = ctypes.create_unicode_buffer(200)
+        user.GetClassNameW(found['number'], kind, 200)
+        if kind.value.startswith('Qt'):
+            titles.append(found['title'])
+    return titles
+
+
+def plain(text):
+    """Without folders and without the name of the account: the last part of a path is enough here."""
+    text = re.sub(r'(?i)(?<![a-z])[a-z]:(?:[\\/]+[^\\/"\'<>|*?\r\n]+)*[\\/]+', '.../', text)
+    return text.replace(Path.home().name, '(account)') if len(Path.home().name) > 3 else text
+
+
+class Watch(threading.Thread):
+    """Every process of this computer's launchers: when it came, when it went and with which number."""
+
+    def __init__(self, computer):
+        super().__init__(daemon=True)
+        self.computer, self.rows, self.began, self.over = computer, {}, time.monotonic(), threading.Event()
+        self.start()
+
+    def run(self):
+        while not self.over.wait(.5):
+            try:
+                self.look()
+            except Exception as error:      # what is only told must not end the check
+                self.rows['trouble'] = dict(text=repr(error))
+
+    def look(self):
+        now, here = round(time.monotonic() - self.began, 1), set()
+        for process in self.computer.launchers():
+            here.add(process.pid)
+            if process.pid not in self.rows:
+                self.rows[process.pid] = dict(name=process.name(), parent=process.ppid(), came=now, handle=self.handle(process.pid))
+        for pid, row in list(self.rows.items()):
+            if pid not in here and 'came' in row and 'went' not in row:
+                row.update(went=now, code=self.code(row['handle']))
+                self.let_go(row)
+
+    @staticmethod
+    def handle(pid):
+        if os.name != 'nt':
+            return None
+        import ctypes
+        lib = ctypes.WinDLL('kernel32')
+        lib.OpenProcess.restype = ctypes.c_void_p
+        return lib.OpenProcess(0x1000, False, pid)      # it may be asked how it ended, also after it has
+
+    @staticmethod
+    def code(handle):
+        if not handle:
+            return None
+        import ctypes
+        lib, value = ctypes.WinDLL('kernel32'), ctypes.c_ulong()
+        lib.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        return hex(value.value) if lib.GetExitCodeProcess(handle, ctypes.byref(value)) else None
+
+    @staticmethod
+    def let_go(row):
+        if row.get('handle'):
+            import ctypes
+            ctypes.WinDLL('kernel32').CloseHandle(ctypes.c_void_p(row.pop('handle')))
+
+    def end(self):
+        """Before everything is closed: a process somebody still holds stays in the list of Windows after it has ended."""
+        self.over.set()
+        self.join(20)
+        for row in self.rows.values():
+            self.let_go(row)
+
+    def tell(self):
+        return ['%s %s of %s: came after %s s, %s' % (pid, row['name'], row['parent'], row['came'], 'went after %s s with %s' % (row['went'], row['code'])
+                                                      if 'went' in row else 'still runs') if 'came' in row else row['text'] for pid, row in self.rows.items()]
+
+
+def tell(computer, watch, work, how):
+    """What ran, what is on the screen and what the launcher wrote: nobody can look at this computer afterwards."""
+    def part(name, ask):
+        try:
+            print('NOTE %s, %s:' % (how, name), plain(str(ask())), flush=True)
+        except Exception as error:
+            print('NOTE %s, %s could not be told:' % (how, name), type(error).__name__, flush=True)
+    part('processes', lambda: '\n  '.join(['', *watch.tell()]))
+    part('ledger', lambda: json.dumps({key: value for key, value in computer.ledger().items() if key != 'entries'}))
+    for path in sorted([*computer.home.rglob('*.log'), *computer.home.rglob('*.jsonl'), *computer.place.rglob('launcher/*.log'), *computer.place.rglob('comfy-runs/**/*.log')]):
+        part(path.name, lambda: '\n  '.join(['', *path.read_text(encoding='utf-8', errors='replace').splitlines()[-30:]])[-6000:])
+    if os.name == 'nt':
+        part('windows', lambda: [found['title'] for found in windows_of({process.pid for process in computer.launchers()})])
+        folder = work / 'pictures'
+        part('picture', lambda: Evidence(computer, folder).picture(how))
+    part('installation', lambda: computer.value(older_app.SOURCE))
+
+
 def run(way, before, earlier, package, work, no_curl):
     latest = online()
     published = work / 'latest.json'
@@ -172,7 +281,7 @@ def run(way, before, earlier, package, work, no_curl):
     if not works(dict(os.environ)):
         raise CannotTell('no curl works here to begin with')
     computer = Desk(work / 'computer')
-    computer.first_source, computer.asks = str(old.bundle / 'engine-source'), None
+    computer.first_source, computer.asks, watch = str(old.bundle / 'engine-source'), None, None
     try:
         made = computer.code(old, INSTALL, old.update, computer.place, free_port())
         if made.returncode:
@@ -187,23 +296,38 @@ def run(way, before, earlier, package, work, no_curl):
             if control.get('error') != 'RuntimeError' or control.get('kind') != 'unexpected':
                 raise CannotTell('the release before does not stop at it')
             computer.env['PATH'] = env.get('PATH', '')
+            watch = Watch(computer)
             began = time.monotonic()
             done = computer.code(new, WALK, old.update)
             print(done.stdout[-1500:].strip(), done.stderr[-1500:].strip(), 'after %d s' % (time.monotonic() - began), sep='\n', flush=True)
             rows = done.stdout.strip().splitlines()
             closed = done.returncode == 0 and rows and json.loads(rows[-1])['closed_for_it']
             say(closed, 'with nobody pressing anything, the update is fetched and the launcher closes for it')
+            if not closed:
+                tell(computer, watch, work, 'not closed')
+            if way == 'stops':
+                opens = closed and until(300, lambda: window(computer, latest['asset']['sha256']))
+                say(opens, '%s opens, its window is there while no curl can be used' % latest['product_version'])
+                time.sleep(20 if opens else 0)      # time for its first step with the installation
+                if closed:
+                    tell(computer, watch, work, 'no curl yet')
+        if closed:
             came = [path for path in (computer.home / 'updates').rglob('FreeVideo*') if path.is_file() and sha(path) == latest['asset']['sha256']]
             say(bool(came), 'what it fetched is the published file')
-            opens = closed and until(300, lambda: computer.ledger().get('last') == latest['revision'])
+        if closed and way != 'stops':
+            opens = until(300, lambda: computer.ledger().get('last') == latest['revision'])
             say(opens, '%s opens' % latest['product_version'])
-        if opens:
-            say(until(180, lambda: computer.value(older_app.SOURCE) == latest['product_version']), 'the installation is %s too' % latest['product_version'])
+            moved = opens and until(180, lambda: computer.value(older_app.SOURCE) == latest['product_version'])
+            say(moved, 'the installation is %s too' % latest['product_version'])
+            if not moved:
+                tell(computer, watch, work, 'not open')
         text = log.read_text(encoding='utf-8', errors='replace') if log.is_file() else ''
         print(text[-3000:], flush=True)
         say(STATUS[way] in text and 'without curl' in text, 'the record names what each curl answered, and that the file came without')
         say(bool(text) and not re.search(r'\b[A-Za-z]:[\\/](?!/)', text) and work.name not in text and Path.home().name not in text, 'the record names no folder')
     finally:
+        if watch is not None:
+            watch.end()
         computer.close()
     with no_curl(way) as env:
         if way == 'missing':
