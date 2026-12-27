@@ -68,8 +68,12 @@ def _rss_bytes():
 def worker_snapshot(bank, allocator):
     """What the planner may credit: the bank's idle models plus this process's own memory."""
     result = bank.snapshot() if bank is not None else dict(reclaimable_gpu_bytes=0, reclaimable_ram_bytes=0, gpu_uuid=None, models=[])
-    return dict(result, allocator_config=allocator, process_rss_bytes=_rss_bytes(),
-                capabilities=['encoder-weight-preload', 'engine-preload'])
+    return dict(result, process_rss_bytes=_rss_bytes(), **worker_greeting(allocator))
+
+
+def worker_greeting(allocator):
+    """What a controller needs to know before it asks for anything; none of it is measured."""
+    return dict(allocator_config=allocator, capabilities=['encoder-weight-preload', 'engine-preload'])
 
 
 def preload(request, bank, torch):
@@ -89,7 +93,8 @@ def preload(request, bank, torch):
     factory = lambda: Engine(request['cache'], input_cache_dir=request.get('input_cache_dir'),
                              gpu_allocation_bytes=int(allocation), **stopping,
                              **dict(request['engine_options'], canvas=request.get('geometry')))
-    free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+    from .image_gen.card_room import idle_free
+    free = idle_free(torch) + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
     stopped = None
     try:
         result = place(request, bank, factory, free_bytes=free, host_fits=bank.ram_fits)
@@ -126,6 +131,7 @@ def main():
 
     def snapshot():
         return worker_snapshot(bank, allocator)
+    snapshot.greeting = lambda: worker_greeting(allocator)
 
     def run(message):
         nonlocal bank, allocator

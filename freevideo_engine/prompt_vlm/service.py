@@ -303,7 +303,8 @@ class Service:
         unknown states the larger figure.
         """
         if self.ram is None:
-            self.ram = self.ram_for(None)
+            from .worker import APPLE_RAM
+            self.ram = APPLE_RAM if machine.get('device_backend') == 'mps' else self.ram_for(None)
             if machine.get('device_backend', 'cuda') == 'cuda':
                 from .. import processes
                 from ..system import nvidia_smi
@@ -523,13 +524,23 @@ class Service:
             with runtime_lock(Path(root) / 'engine.lock', inherit=False, wait_seconds=10) as descriptor:
                 yield descriptor, machine
 
+    @staticmethod
+    def one_card():
+        """Whether a job has the whole installation (one card), not one card of several."""
+        from ..tasks.engine_executor import pool
+        return pool() is None
+
     def work(self, root, machine, action, value):
-        from ..locking import runtime_lock
+        from ..locking import after_own, runtime_lock
         from ..monitoring import save
         started = time.monotonic()
         try:
             from ..steward import STEWARD
             # An install needs only engine.lock; loading the model also needs the card.
+            if action != 'install' and self.one_card():
+                # Music, split sound or a voice under way: it ends by itself, and a rewrite that gave up beside it was
+                # told of as short of resources.
+                after_own(self.check)
             STEWARD.make_room('setup' if action == 'install' else 'vlm')
             with self.lease(root, machine, action) as (descriptor, machine):
                 self.check()
@@ -629,6 +640,8 @@ class Service:
         extra_reserve = 0
         self.release_readings = None
         exclusive = room_made = False
+        if machine.get('device_backend') == 'mps':
+            self.make_room_on_mac()
         while True:
             # A claimed idle worker has no inherited lease. Keep the parent's lease
             # through bounded cleanup, including failures before request submission.
@@ -709,12 +722,42 @@ class Service:
                 self.state.pop(key, None)
             self.state['phase'] = 'loading'
 
+    def make_room_on_mac(self):
+        """A Mac's graphics memory is its system memory: what an idle video model holds would push the prompt model down to
+        int8 rows, so that is let go first, as long as the whole model does not fit beside it."""
+        from ..tasks import engine_executor
+        from .worker import MAPPED_RAM, available_memory
+        try:
+            before = available_memory()
+            if before >= MAPPED_RAM or not self.give_card() or not engine_executor.release_idle('prompt_model_memory')['released']:
+                return
+            free, enough = self.wait_for_ram(MAPPED_RAM)
+            self.progress(dict(ram_room=dict(before_bytes=before, free_bytes=free, enough=enough)))
+        except InterruptedError:
+            raise
+        except Exception:
+            logging.warning('[FreeVideo] Could not free memory for the prompt model', exc_info=True)
+
+    def wait_for_ram(self, needed):
+        """(free bytes, whether they are `needed`) once memory just let go has come back, or stopped coming."""
+        from .worker import available_memory
+        since = gained = time.monotonic()
+        most = 0
+        while (free := available_memory()) < needed:
+            now = time.monotonic()
+            if free > most + 2**26:
+                most, gained = free, now
+            if now - since >= RAM_WAIT_SECONDS or now - gained >= RAM_QUIET_SECONDS:
+                break
+            self.check()
+            self.stop.wait(.5)
+        return free, free >= needed
+
     def make_ram(self):
         """The model found too little system memory: end what is idle, the video worker's own process included, and wait for
         that memory to come back. True when there is enough now, False when there is not; None when nothing could be let go (a
         video holds the card), and then the state holds the failure."""
         from ..tasks import engine_executor
-        from .worker import available_memory
         with self.mutex:
             failed = {key: self.state.pop(key) for key in ('error', 'exception', 'error_details') if key in self.state}
             self.state['phase'] = 'loading'      # the page goes on waiting meanwhile
@@ -726,15 +769,7 @@ class Service:
                 released = bool(engine_executor.release_idle('prompt_model_memory')['released'])      # on every card
                 if type(found) is int:      # a model read whole is measured after its imports: this process still sees that memory as free
                     needed += max(0, (stats.get('available_memory_at_start_bytes') or 0) - found)
-                most, gained = 0, since
-                while (free := available_memory()) < needed:
-                    now = time.monotonic()
-                    if free > most + 2**26:
-                        most, gained = free, now
-                    if now - since >= RAM_WAIT_SECONDS or now - gained >= RAM_QUIET_SECONDS:
-                        break
-                    self.check()
-                    self.stop.wait(.5)
+                free, _ = self.wait_for_ram(needed)
         except InterruptedError:
             raise
         except Exception:

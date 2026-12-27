@@ -47,6 +47,8 @@ KEYS = {
     # with or how often it was said; dragNotice is the mark 0.7.2 to 0.7.6 kept.
     'freevideo.canvas.drag': 1 * KB, 'freevideo.canvas.dragNotice': 1 * KB,
     'freevideo.canvas.dragHint': 1 * KB,
+    # The assistant's changes to prompts already looked at (app/src/runs/aiSeen.ts): a card's id and a number each, 200 at most.
+    'freevideo.canvas.aiSeen': 16 * KB,
     # Whether finished videos in view keep playing: 'on' or 'off'.
     'freevideo.canvas.loop': 1 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.

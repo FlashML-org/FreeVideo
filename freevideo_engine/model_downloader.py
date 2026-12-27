@@ -207,11 +207,11 @@ def running(folder):
 
 def detached_options():
     """Popen arguments that leave the caller's process tree, so the download outlives the window that asked.
-    Linux and macOS: a new session. Windows: out of the caller's job (it must allow breakaway) and with no console;
+    Linux and macOS: a new session. Windows: out of the caller's job (it must allow breakaway) and with no window;
     detached_ok() says whether that worked, and the caller says so when it did not."""
     if os.name == 'nt':
-        return dict(creationflags=0x01000000 | 0x00000008 | 0x00000200,   # BREAKAWAY_FROM_JOB | DETACHED_PROCESS | NEW_PROCESS_GROUP
-                    close_fds=True)
+        from .processes import APART
+        return dict(creationflags=APART, close_fds=True)
     return dict(start_new_session=True, close_fds=True)
 
 
@@ -267,7 +267,7 @@ def ensure_running(folder, base, *, python=None, environ=None, idle=IDLE_SECONDS
                 raise
         # The job forbids breakaway: stay inside it. The download still runs, and ends when the job does.
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=environ, cwd=str(folder),
-                         creationflags=0x00000200 | 0x08000000, close_fds=True)
+                         creationflags=processes.APART & ~processes.OUT_OF_JOB, close_fds=True)
         return 'attached'
 
 

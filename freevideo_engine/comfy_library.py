@@ -707,6 +707,18 @@ def _whole_name(output_directory, joined, first):
     sent = description(joined)
     if sent is None:
         return None
+    found = whole_words(output_directory, first, sent)
+    words = found[0] if len(found) == 1 else sent
+    if _DEFINITIONS.match(words):
+        words = _names_back(words)
+    elif _REWRITTEN.match(words):
+        words = _pictured(words)
+    return _one_line(words) or None
+
+
+def whole_words(output_directory, first, sent):
+    """The words typed for a long video, as the workflow of its first part keeps them: none, one, or several when it cannot
+    be told which. `sent`: what its chain was sent ('' when no longer kept)."""
     root = Path(output_directory).resolve() / 'FreeVideo'
     saved = _saved_json(root / first / 'workflow.json', root)
     own = _own_words(saved)
@@ -720,13 +732,7 @@ def _whole_name(output_directory, joined, first):
         elif len(boxes) != len(_generators(saved)):
             boxes = []  # a node took its words over a link, and a forgotten chain cannot tell whether that node ran
         found = {_typed_in(node, box) for node, box in boxes}
-    found = [words for words in found if words.strip() and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
-    words = found[0] if len(found) == 1 else sent
-    if _DEFINITIONS.match(words):
-        words = _names_back(words)
-    elif _REWRITTEN.match(words):
-        words = _pictured(words)
-    return _one_line(words) or None
+    return [words for words in found if words.strip() and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
 
 
 def _own_words(saved):
@@ -3379,7 +3385,7 @@ def register():
                 logging.info('FreeVideo freed %.1f GB that finished videos no longer need.', result['freed_bytes'] / 1e9)
             trim_working(folder_paths.get_output_directory())
             from .finished_records import tidy_quietly
-            tidy_quietly(folder_paths.get_output_directory(), busy=making)
+            tidy_quietly(folder_paths.get_output_directory(), busy=making, pause=3)
         except Exception:
             logging.warning('FreeVideo could not free what finished videos no longer need.', exc_info=True)
     threading.Thread(target=release, name='freevideo-release-decoded', daemon=True).start()
@@ -3523,6 +3529,12 @@ def register():
         names = await asyncio.to_thread(prompt_names, folder_paths.get_output_directory(), request.query.get('id'), text)
         if title is not None:
             names['title'] = title
+        if request.query.get('versions') == '1':        # asked for the one work whose information is read, not for a list
+            from .words_used import versions
+            try:
+                names['versions'] = await asyncio.to_thread(versions, folder_paths.get_output_directory(), request.query.get('id'))
+            except (OSError, ValueError):
+                names['versions'] = {}
         return web.json_response(dict(prompt=text, **({} if seed is None else {'seed': seed}), **({} if media is None else {'media': media}), **names),
                                  headers={'Cache-Control': 'no-store'})
 

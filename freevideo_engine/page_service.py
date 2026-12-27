@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from aiohttp import web, WSMsgType
 from aiohttp.abc import AbstractAccessLogger
 
-from . import host, open_lines, proxy_identity, route_groups, startup_work
+from . import host, open_lines, proxy_identity, route_groups, start_steps, startup_work
 from .app_entry import CREATE
 
 WEB = Path(__file__).resolve().parents[1] / 'web'
@@ -371,10 +371,15 @@ def main(argv=None):
     parser.add_argument('--listen', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8190)
     args = parser.parse_args(argv)
+    start_steps.step('loaded')
     logging.basicConfig(level=logging.INFO, format='%(message)s')
     args.listen = ','.join(listen_hosts(args.listen))
+    from . import loopback
+    loopback.ensure()
+    start_steps.step('loopback')
     page = build(args.base, models=args.models, listen=args.listen, port=args.port, engine=os.environ.get('FREEVIDEO_INSTALL_ENGINE'),
                  engine_python=os.environ.get('FREEVIDEO_INSTALL_PYTHON'), engine_source=os.environ.get('FREEVIDEO_INSTALL_SOURCE'))
+    start_steps.step('built')
     page.app.on_startup.append(startup_work.started)
     if 'torch' in sys.modules:
         logging.warning('[FreeVideo] The page service imported torch; it should not.')
@@ -382,6 +387,7 @@ def main(argv=None):
     note = service_note.service(page)
 
     def listening(text):    # said once the service listens
+        start_steps.step(start_steps.LISTENS)
         logging.info('[FreeVideo] %s', text)
         if note is not None:
             note.open()

@@ -243,7 +243,8 @@ def _error(value, status):
 
 def picture_state(state):
     """What a task shows of the picture service's own status row: the size it fell back to when the card had too little
-    memory (fitted), the newest step picture's facts, and how far it has come. None without a usable row."""
+    memory (fitted), whether it is made slowly for the same reason (slow), the newest step picture's facts, and how far it
+    has come. None without a usable row."""
     if not isinstance(state, dict):
         return None
     out = {}
@@ -252,6 +253,8 @@ def picture_state(state):
         requested = fitted.get('requested') if isinstance(fitted.get('requested'), dict) else {}
         out['fitted'] = dict(width=fitted['width'], height=fitted['height'],
                              requested=dict(width=_number(requested.get('width')), height=_number(requested.get('height'))))
+    if state.get('slow') is True:
+        out['slow'] = True
     preview = state.get('preview')
     if isinstance(preview, dict) and type(preview.get('serial')) is int:
         out['preview'] = {k: preview[k] for k in ('serial', 'step', 'total') if type(preview.get(k)) is int}
@@ -307,13 +310,15 @@ def view(row, agent_view, *, position=None, preview=None, wait=None, estimate=No
         priority=row.get('priority') if row.get('priority') in PRIORITIES else 'foreground',
         # Set aside by the person: it keeps its place in line but takes no turn until released.
         held=status == 'waiting' and row.get('held') is True if held is None else bool(held),
-        # What a waiting task waits for: video, image (the picture before it), gpu or model (the base video model's download); null when not waiting.
+        # What a waiting task waits for: video, image (the picture before it), music, stems, dubbing (sound work), gpu or model (the base video model's download); null when not waiting.
         waiting_for=(waiting_for[0] if status == 'waiting' and isinstance(waiting_for, list) and waiting_for
-                     and waiting_for[0] in ('video', 'image', 'gpu', 'model') else None),
+                     and waiting_for[0] in ('video', 'image', 'gpu', 'model', 'music', 'stems', 'dubbing') else None),
         # The base video model still on its way (agent job view 'waiting'): {model_id, kind, state, done, total, speed, eta_s}.
         model_wait=agent_view.get('waiting') if status == 'waiting' and waiting_for == ['model'] else None,
         # The size a picture was made at when the card had too little memory for the one asked: {width, height, requested}.
         fitted=picture.get('fitted'),
+        # Only on a picture made though the card is short of memory: it takes longer than usual.
+        **(dict(slow=True) if picture.get('slow') and status in ACTIVE else {}),
         progress=_progress(agent_view, position, wait, estimate, source),
         preview=(dict(preview, url='%s/%s/preview?serial=%d' % (PREFIX, identity, preview['serial']))
                  if preview and status in ACTIVE else None),

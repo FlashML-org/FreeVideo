@@ -21,7 +21,7 @@ import math
 import threading
 import time
 
-from . import canvas_store
+from . import canvas_prompts, canvas_store
 from .canvas_box import card_box, card_size
 from .canvas_store import CanvasError
 
@@ -381,7 +381,7 @@ class CanvasOps:
 
     def _card(self, card, detail):
         if detail != 'brief':
-            return card
+            return canvas_prompts.without(card)
         brief = {name: card[name] for name in BRIEF if name in card}
         brief['versions'] = len(card.get('versions') or ())
         return brief

@@ -123,10 +123,14 @@ class WindowsPopen(subprocess.Popen):
                                  creationflags=flags, **kwargs)
                 self.job.assign(self._handle)
                 if frozen:
-                    threads = resume_suspended(self.pid)
+                    threads, holds = resume_suspended(self.pid)
+                    notes = []
                     if threads > 1:
-                        self.start_note = ('The new process %d had %d threads before it ran: another program put %d in. '
-                                           'It was started.' % (self.pid, threads, threads - 1))
+                        notes.append('The new process %d had %d threads before it ran: another program put %d in. '
+                                     'It was started.' % (self.pid, threads, threads - 1))
+                    if holds:
+                        notes.append('Another program held the new process %d too (%d).' % (self.pid, holds))
+                    self.start_note = ' '.join(notes)
                 else:
                     checked(lib.SetEvent(gate))
         except BaseException:
@@ -155,6 +159,14 @@ class WindowsPopen(subprocess.Popen):
 
     def terminate(self):
         self.kill()
+
+
+# Windows, for a process that goes on after the one that starts it: a process group of its own, out of the starter's job, and
+# with a console nobody sees. Not DETACHED_PROCESS, which leaves it without any and makes Windows ignore CREATE_NO_WINDOW:
+# the python.exe of a virtual environment starts the real Python as a program of its own, and that one then gets a new
+# console window on the screen. Closing that empty window ends the work behind it.
+OUT_OF_JOB = 0x01000000                             # CREATE_BREAKAWAY_FROM_JOB
+APART = 0x00000200 | 0x08000000 | OUT_OF_JOB        # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
 
 
 def popen(command, *, pass_fds=(), supervise=False, **kwargs):

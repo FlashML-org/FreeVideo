@@ -9,6 +9,7 @@ now, one list per kind of work, in the order each service used, so every service
     STEWARD.prepare(kind, task)                 the task queue (tasks/activity.py), before a queued task starts
     STEWARD.idle()                              the task queue, when it has nothing left
     STEWARD.keeps(staying, coming, ...)         the one residency budget: whether a kept model stays beside work
+    STEWARD.room(kind, device)                  what the card holds, whose it is, and what work of a kind can take (card_room.py)
 
 Models stay resident: nothing here unloads a model that the next job does not need room for, and when the queue
 empties the models that made room are asked to come back (rewarm.py), still only into room that is free. Whether
@@ -92,6 +93,61 @@ class Steward:
                 self._video_warm(server, None)
             else:
                 getattr(self, '_' + step)(server, None)
+
+    # The reading ---------------------------------------------------------------------------------------------
+    def holders(self, server=None):
+        """The processes of ours that may hold card memory, as card_room.Holder. A service that is not there, or was never
+        opened, holds nothing; asking starts and stops nothing."""
+        from .card_room import Holder
+        found = []
+
+        def add(name, process, idle):
+            pid = getattr(process, 'pid', None)
+            if type(pid) is int and process.poll() is None:
+                found.append(Holder(name, pid, bool(idle)))
+
+        def ask(name, look):
+            try:
+                add(name, *look())
+            except Exception:  # noqa: BLE001 - a reading must not end the work it is made for
+                _LOG.debug('Could not ask what %s holds on the card', name, exc_info=True)
+
+        def video():
+            from .resident_process import OWNER
+            return OWNER.process, not OWNER.active
+
+        def image():
+            service = getattr(self.page_server(server), '_freevideo_image_gen', None)
+            return getattr(service, 'process', None), service is not None and not service.busy()
+
+        def prompt():
+            service = getattr(self.page_server(server), '_freevideo_prompt_vlm', None)
+            return getattr(service, 'process', None), False
+
+        def sound(name):
+            import sys
+            module = sys.modules.get('%s.%s.service' % (__package__, name))      # one never used is not loaded for this
+            return getattr(getattr(module, 'ACTIVE', None), 'process', None), False
+
+        def compiling():
+            from .background_compile import COMPILE
+            return COMPILE.process, True
+        for name, look in dict(video=video, image=image, prompt=prompt, music=lambda: sound('music'),
+                               stems=lambda: sound('stems'), compile=compiling).items():
+            ask(name, look)
+        return found
+
+    def room(self, kind, device=None, *, server=None):
+        """(card_room.Room, the bytes work of ``kind`` can take) of the card now; (None, None) where it cannot be read."""
+        import os
+        from . import card_room
+        found = card_room.read(device, self.holders(server), page=os.getpid())
+        return (found, found.available(kind)) if found is not None else (None, None)
+
+    def tell(self, environment, *, server=None):
+        """Lets a process about to be started with this environment read the card by the same rules (card_room.told)."""
+        from . import card_room
+        card_room.tell(environment, self.holders(server))
 
     def hand_over(self):
         """A video takes the card: warm-ups stop. Returns what a warm-up had placed, so the video uses it."""

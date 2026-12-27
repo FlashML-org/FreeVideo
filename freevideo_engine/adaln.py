@@ -69,7 +69,10 @@ class StepRows:
         elif self.copied is not None:
             self.copied.synchronize()       # the former step's rows have left the host buffer
         rows = self.host[:count].view(shape)
-        torch.stack(tensors, out=rows)
+        # One thread: a stack goes through its tensors one after the other, and a team of threads waits for its last one at
+        # each. While other programs use the processor those waits took a second a step for 3 ms of work (50 blocks).
+        with serial_ops():
+            torch.stack(tensors, out=rows)
         # Written in the stream that computes the blocks, after everything of the former step in it.
         placed = self.card[:count].view(shape).copy_(rows, non_blocking=True)
         self.copied = self.mark(device)

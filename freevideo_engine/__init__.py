@@ -12,6 +12,8 @@ except ModuleNotFoundError as _error:
     if _error.name != __name__ + '.long_paths':
         raise
 else:
+    from .windows_answers import install as _answer_platform
+    _answer_platform()          # before anything asks Windows about itself
     _build_version = _io_path(_build_version)
     from .long_paths import start_process as _start_process
     _start_process()

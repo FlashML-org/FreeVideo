@@ -279,7 +279,7 @@ export function imageGenError(code, info, t) {
         gpu_kernels_failed: ["The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. Send us the report and we\'ll tune FreeVideo for your device.", "\u663e\u5361\u7684\u8ba1\u7b97\u68c0\u67e5\u672a\u901a\u8fc7\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u540e\u91cd\u65b0\u542f\u52a8 FreeVideo\u3002\u628a\u62a5\u544a\u53d1\u7ed9\u6211\u4eec\uff0c\u6211\u4eec\u4f1a\u9488\u5bf9\u4f60\u7684\u8bbe\u5907\u4e13\u95e8\u4f18\u5316\u3002"],
         model_unreadable: ['The image generation model files could not be read. Repair them in the launcher and try again.',
             '无法读取图像生成模型的文件。请在启动器里修复后再试。'],
-        device_unavailable: ['The graphics card is not available right now. Try again later.', '显卡暂时无法使用，请稍后再试。'],
+        device_unavailable: ['The graphics card is not available. Restart the computer, then generate again. If it happens again, update the NVIDIA driver.', '显卡无法使用。请重启电脑后重新生成；如仍然出现，请更新 NVIDIA 显卡驱动。'],
         worker_exit: ['Image generation stopped unexpectedly. Try again.', '图像生成意外停止，请重试。'],
         worker_stuck: ['The previous FreeVideo background process has not closed, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
             '上一个 FreeVideo 后台进程还没有结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'],

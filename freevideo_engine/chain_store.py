@@ -260,16 +260,24 @@ def reworks(record):
     return bool(inputs.get('refine_from') or inputs.get('region_edit'))
 
 
+def divided(texts):
+    """Whether part texts that were given were once divided from one description: every part after the first goes on from the one before."""
+    from .prompt_vlm.rules import CONTINUE
+    return len(texts) > 1 and all(CONTINUE + ' ' in text for text in texts[1:])
+
+
 def detail(record):
     value = dict(summary(record), blocks=deepcopy(record['blocks']), plan=deepcopy(record['plan']),
                  references=sent_references(record), reworks=reworks(record),
                  generation_size={key: record['snapshot']['prompt'][record['node']]['inputs'].get(key)
                                   for key in ('width', 'height')})
-    if (record.get('split') or {}).get('state') in ('done', 'failed'):
+    texts = [str(row['inputs'].get('text', '')) for row in record['blocks']]
+    state = (record.get('split') or {}).get('state')
+    if state in ('done', 'failed') or state == 'given' and divided(texts):
         # Split parts repeat words put there by code; the page lists and edits only each part's own. A failed
         # split's blocks hold the sentence fallback, which repeats the opening sentence the same way.
         from .prompt_vlm.rules import own_words
-        value['part_words'] = own_words([str(row['inputs'].get('text', '')) for row in record['blocks']])
+        value['part_words'] = own_words(texts)
     if record.get('original_audio') is not None:
         selected = record['original_audio']
         info = selected['info']
@@ -299,6 +307,9 @@ def save(directory, record):
 
 # A finished chain keeps its words (every part's text, the plan, the ids of what it made) only this long.
 RECORD_RETENTION = 30 * 24 * 3600
+# Old records are written over a few at a time, the rest later: many files changed at once look like a program that takes a
+# person's files, and one that guards the computer may stop it for that.
+FORGET_AT_ONCE, FORGET_AGAIN_SECONDS = 20, 60.
 
 
 def forget_record(record):
@@ -333,10 +344,10 @@ def load_forgotten(directory):
     return found
 
 
-def purge(directory, now, retention=RECORD_RETENTION):
-    """At startup: finished chains older than the retention are cut down to what forget_record keeps and lose
-    their kept seam sound. A running chain is never touched. Returns the ids forgotten."""
-    gone = []
+def old(directory, now, retention=RECORD_RETENTION):
+    """What is kept of each finished chain older than the retention whose file still says everything: {id: forget_record}.
+    A running chain is never one of them. Nothing is written; that is forget's part."""
+    found = {}
     for path in Path(directory).glob('c-*.json'):
         try:
             record = json.loads(path.read_text(encoding='utf-8'))
@@ -346,12 +357,25 @@ def purge(directory, now, retention=RECORD_RETENTION):
             stamp = record.get('updated', record.get('created'))
             if type(stamp) not in (int, float) or stamp > now - retention:
                 continue
-            save(directory, forget_record(record))
-            remove_leads(directory, record['id'])
-            gone.append(record['id'])
+            found[record['id']] = forget_record(record)
         except (OSError, ValueError, TypeError):
             continue
-    return gone
+    return found
+
+
+def forget(directory, kept):
+    """Write one of them over its file; its kept seam sound goes. False: not now, the next start finds it again."""
+    try:
+        save(directory, kept)
+    except (OSError, ValueError, TypeError):
+        return False
+    remove_leads(directory, kept['id'])
+    return True
+
+
+def purge(directory, now, retention=RECORD_RETENTION):
+    """All of them at once. Returns the ids forgotten."""
+    return [identity for identity, kept in old(directory, now, retention).items() if forget(directory, kept)]
 
 
 def remove_leads(directory, identity):

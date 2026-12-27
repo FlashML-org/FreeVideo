@@ -21,7 +21,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import canvas_origin, canvas_words, request_paths
+from . import canvas_origin, canvas_sent, canvas_words, request_paths
 from .canvas_box import DEFAULT_FRAME, card_size
 from .canvas_store import ENHANCED_KEY, TURN, TURN_NAME, CanvasError
 from .media_request import MAX_MIDDLE
@@ -2142,8 +2142,20 @@ def cut_words():
 
 def one_generation(request, port=None):
     """Whether the job store makes the request in one generation (agent/spec.py saved_length): the creation panel turns
-    time lines into the timed prompt only then. `port` tells how long this machine generates at once at the request's
-    size, level and kind of media; unknown keeps the planner's own limit."""
+    time lines into the timed prompt only then."""
+    found = parts_plan(request, port)
+    return found is not None and found['single']
+
+
+def part_frames(request, port=None):
+    """The length of each part the job store makes the request in; None when it cannot be told."""
+    found = parts_plan(request, port, **(dict(continued=True) if request.get('continue_from') else {}))
+    return None if found is None else [block['frames'] for block in found['blocks']]
+
+
+def parts_plan(request, port=None, **how):
+    """How the job store divides the request (chain_plan.plan), or None. `port` tells how long this machine generates at once
+    at the request's size, level and kind of media; unknown keeps the planner's own limit."""
     from . import chain_plan
     from .agent import spec as specs
     from .agent.length import WAIT_SECONDS, capability_table, single_frame_limit
@@ -2158,9 +2170,9 @@ def one_generation(request, port=None):
         except Exception:  # settings that do not normalize are refused when the request is submitted
             limit = None
     try:
-        return chain_plan.plan(request.get('seconds', DEFAULT_SECONDS), max_frames=limit, **specs.plan_options(request))['single']
+        return chain_plan.plan(request.get('seconds', DEFAULT_SECONDS), max_frames=limit, **how, **specs.plan_options(request))
     except (chain_plan.PlanError, TypeError):
-        return False
+        return None
 
 
 def reference_file(item):
@@ -2476,6 +2488,8 @@ class Runner:
         # (canvas_inputs), for the page's "Upstream changed".
         self.record_inputs = None
         self.carry_inputs = None
+        # part_words(canvas): the parts' words changed by hand, by card (canvas_sent).
+        self.part_words = getattr(store, 'part_words', lambda canvas: {})
         self.settle_inputs = None    # settle_inputs(canvas, mark of a rewrite to come, the mark of what it gave)
 
     @property
@@ -2796,6 +2810,7 @@ class Runner:
                 dict(cards={'now': dict(id='now', type='image', ref=ref)})), ref))
         with waiting(ENGLISH_WAIT):
             requests, rows, skipped = self.compiled(canvas, asked, scope, seen, without_words=without_words, words=words) if asked else ([], [], [])
+        canvas_sent.as_changed(self.part_words(canvas), requests, rows, lambda request: part_frames(request, getattr(self.jobs, 'port', None)))
         skipped = skipped + [dict(card=card, reason='being_made') for card in making]
         forced = self.forced_enhance(document, cards, scope) if edit is None else []
         skipped = [row for row in skipped if row['card'] not in {info['card'] for info in forced}]
@@ -3462,7 +3477,7 @@ def other_material(one, two):
 
 
 SHOWN_MOST = 5000   # the linked cards one run names, far more than a canvas has
-RUN_STATUS = {'not_ready': 503, 'busy': 409, 'idempotency_conflict': 409, 'invalid_request': 400, 'invalid_repeat': 400, 'invalid_scope': 400, 'invalid_cards': 400, 'invalid_job': 400}
+RUN_STATUS = {'not_ready': 503, 'not_found': 404, 'busy': 409, 'locked': 409, 'idempotency_conflict': 409, 'invalid_request': 400, 'invalid_repeat': 400, 'invalid_scope': 400, 'invalid_cards': 400, 'invalid_job': 400}
 
 
 def register(server=None):
@@ -3683,6 +3698,8 @@ def register(server=None):
         finally:
             stop.set()
         return response
+
+    canvas_sent.routes(routes, PREFIX, guarded, reply, failed, canvas_sent.Parts(runner))
 
     @routes.post(PREFIX + '/canvases/{id}/run')
     @guarded(True)

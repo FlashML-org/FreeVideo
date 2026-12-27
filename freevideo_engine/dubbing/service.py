@@ -301,6 +301,12 @@ class Service:
             from .. import processes
             processes.stop(process, grace=5)
 
+    def others_at_work(self):
+        from ..locking import sound_on_card
+        from ..tasks.activity import ACTIVITY
+        self.release_others()
+        return sound_on_card() is not None or ACTIVITY.busy('image', 'vlm')
+
     @staticmethod
     def release_others():
         """Give the GPU back: compile, idle image worker, resident engine process, ComfyUI models."""
@@ -348,7 +354,7 @@ class Service:
 
     def work(self, root, machine, action, value):
         from .. import subtitle_pack
-        from ..locking import runtime_lock
+        from ..locking import after_own, runtime_lock
         from ..monitoring import save
         started = time.monotonic()
         try:
@@ -363,7 +369,8 @@ class Service:
                 from ..oom_guard import oom_guard
 
                 def once(floor):
-                    self.release_others()
+                    # A picture, a rewrite, music or a split under way is waited for; what is only kept ready is let go.
+                    after_own(self.check, self.others_at_work, poll=.5)
                     # Listed while it dubs: it holds the card (and engine.lock) until it ends, so other work waits. Work done
                     # while nobody asks for anything gives way within the seconds waited here, as for music.
                     with ACTIVITY.using('audio', task='dubbing', owner='dubbing'), \

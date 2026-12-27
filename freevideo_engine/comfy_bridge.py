@@ -2625,6 +2625,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 else:
                     environment[ENV] = OWNER.start(root, source, machine['python'], environment, busy=True)
                     whole_progress.configure(encoder=encoder_held(environment[ENV]))
+            from .steward import STEWARD
+            STEWARD.tell(environment)
             # A task of this server that holds the GPU-work lock and gives it back (a picture worker still stopping or
             # started again since, a prompt rewrite under way, a preload asked to stop) is waited for a bounded time,
             # with the task named, instead of failing at once.

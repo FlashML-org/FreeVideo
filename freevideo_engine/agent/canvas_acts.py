@@ -21,6 +21,7 @@ goes on and ACT_AFTER seconds more; with any other, the change is the person's o
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import threading
@@ -56,7 +57,9 @@ def table():
     """{id: action}, the list as it was shipped; an entry that is not whole is left out, so it cannot be asked for."""
     try:
         rows = json.loads(TABLE.read_text(encoding='utf-8'))['actions']
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        # Assistants find no action then: a missing file must be seen, not only its effect.
+        logging.getLogger(__name__).error('[FreeVideo] The list of page actions could not be read (%s)', type(error).__name__)
         return {}
     return {row['id']: row for row in rows if isinstance(row, dict) and isinstance(row.get('id'), str) and isinstance(row.get('name'), dict)}
 

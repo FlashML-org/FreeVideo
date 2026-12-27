@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 
-from . import canvas_origin
+from . import canvas_origin, canvas_prompts
 
 SCHEMA_VERSION = 1
 # 'join' joins the videos linked into it ('clip' links, in their order) into one new video (video_concat).
@@ -970,7 +970,7 @@ def _operations(value):
         raise _invalid('/operations', 'a list of one or more operations')
 
 
-def dry_run(document, operations, now):
+def dry_run(document, operations, now, by=None):
     """What `operations` would do to `document` without storing anything: (new document, inverse, after), each a copy.
     Raises CanvasError exactly as apply() would for the same operations on that document."""
     _operations(operations)
@@ -980,6 +980,7 @@ def dry_run(document, operations, now):
     _consistent(change)
     _start_uploads(change)
     _follow_first(change)
+    canvas_prompts.keep(change, by)
     return change.document, change.inverse(), change.after()
 
 
@@ -1438,6 +1439,9 @@ class CanvasStore:
             CREATE INDEX IF NOT EXISTS turns_by_name ON turns (canvas, turn, revision);
             -- What another device wrote (canvas_origin), whatever canvas says it.
             CREATE TABLE IF NOT EXISTS device_words (mark BLOB PRIMARY KEY) WITHOUT ROWID;
+            -- The words of the parts of a card's video that were changed by hand (canvas_sent). Not in the card: written
+            -- by FreeVideo there, they would keep the person's last change of its settings from being undone.
+            CREATE TABLE IF NOT EXISTS part_words (canvas TEXT NOT NULL, card TEXT NOT NULL, words TEXT NOT NULL, PRIMARY KEY (canvas, card));
         ''')
 
     @property
@@ -1514,7 +1518,11 @@ class CanvasStore:
             found.setdefault(identity, set()).update(token_texts(text))
         for identity, texts in found.items():
             with self.lock:
-                self._write_held(identity, texts)
+                # One that says so already is left alone: this runs at every start, for every canvas.
+                if self._read_held(identity) == texts and (self.held_dir / f'{identity}.json').is_file():
+                    self.held[identity] = texts
+                else:
+                    self._write_held(identity, texts)
 
     # Reads ------------------------------------------------------------------------------------------------
     def list(self, project=None, *, deleted=False):
@@ -1583,7 +1591,7 @@ class CanvasStore:
 
     # Every table that may hold a canvas's words, with what is in it; the assistant's are canvas_proposals' own.
     _WORDS = (('canvases', 'id', ('document',)), ('operations', 'canvas', ('operations', 'inverse', 'after')),
-              ('snapshots', 'canvas', ('document',)))
+              ('snapshots', 'canvas', ('document',)), ('part_words', 'canvas', ('words',)))
     _ASSIST = ('assist_proposals', 'assist_steps', 'assist_spent', 'assist_version_cast', 'assist_cast_kept')
 
     def _erase(self, identity):
@@ -1594,7 +1602,7 @@ class CanvasStore:
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 for table, column in (('canvases', 'id'), ('operations', 'canvas'), ('snapshots', 'canvas'),
-                                      ('spent', 'canvas'), ('canvas_meta', 'canvas'), ('turns', 'canvas'),
+                                      ('spent', 'canvas'), ('canvas_meta', 'canvas'), ('turns', 'canvas'), ('part_words', 'canvas'),
                                       *((table, 'canvas') for table in self._ASSIST if table in there)):
                     self.db.execute(f'DELETE FROM {table} WHERE {column} = ?', (identity,))
                 self.db.execute('COMMIT')
@@ -1760,6 +1768,29 @@ class CanvasStore:
         texts = canvas_origin.every(value)
         with self.lock:
             return bool(self.origins.known(texts))
+
+    def part_words(self, identity):
+        """{card: the words of its video's parts that were changed by hand} (canvas_sent.kept)."""
+        with self.lock:
+            rows = self.db.execute('SELECT card, words FROM part_words WHERE canvas = ?', (identity,)).fetchall()
+        return {card: json.loads(words) for card, words in rows}
+
+    def keep_part_words(self, identity, card, words):
+        """Keeps them for a card, and lets go of those of cards the canvas has no more."""
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                _, document = self._document(identity)
+                gone = [(identity, other) for other, in self.db.execute('SELECT card FROM part_words WHERE canvas = ?', (identity,))
+                        if other not in document['cards'] and other not in document['trash']]
+                self.db.executemany('DELETE FROM part_words WHERE canvas = ? AND card = ?', gone)
+                if card in document['cards']:
+                    self.db.execute('INSERT OR REPLACE INTO part_words VALUES (?, ?, ?)', (identity, card, _dumps(words)))
+                self.db.execute('COMMIT')
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute('ROLLBACK')
+                raise
 
     def device_wrote(self, texts):
         """Remember `texts` as another device's."""
@@ -1974,6 +2005,7 @@ class CanvasStore:
             _start_uploads(change)
             if by != 'server':                           # a production's own shots keep the frame it gave them
                 _follow_first(change, self.measure)
+                canvas_prompts.keep(change, by)
         document = change.document
         cutoff = now - TRASH_DAYS * 86400
         for area in ('trash', 'trash_versions'):

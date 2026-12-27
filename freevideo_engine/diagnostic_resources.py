@@ -464,6 +464,18 @@ def kernel_receipt(value):
     return result
 
 
+def card_room(value):
+    """The one reading of the card beside the figure a decision was made from (card_room.beside): bytes and fixed names."""
+    from .card_room import NAMES
+    value = mapping(value)
+    found = numbers(value, ('total_bytes', 'free_bytes', 'available_bytes', 'others_bytes', 'decided_bytes',
+                            'expected_bytes', 'read_ms'))
+    if found:
+        found['held'] = numbers(value.get('held'), NAMES)
+        found.update({key: value[key] for key in ('unknown', 'same') if type(value.get(key)) is bool})
+    return found
+
+
 def numbers(value, keys):
     value = mapping(value)
     return {k: value[k] for k in keys if type(value.get(k)) in (int, float)
@@ -940,6 +952,9 @@ def planning(rows):
                     numbers(page_file, ('current_bytes', 'free_bytes', 'max_bytes')),
                     **({'system_managed': page_file['system_managed']}
                        if type(page_file.get('system_managed')) is bool else {}))
+        room = card_room(row.get('card_room'))
+        if room:
+            item['card_room'] = room
         from .exit_diagnostics import OWN_MEMORY_KEYS
         own = numbers(row.get('own_memory'), OWN_MEMORY_KEYS)
         if own:

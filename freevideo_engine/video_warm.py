@@ -464,7 +464,9 @@ class VideoWarmer:
             return dict(placed, state='cancelled', **fast)
         # The worker is kept as after a video: released when idle, under pressure or for another task.
         held = preloaded_engine(video_model)
-        owner.finished(warm=True, gpu=machine.get('gpu_uuid'), **({'decisions': held} if held else {}))
+        # A video model that was there already, from the last video, is not one loaded ahead.
+        ahead = True if video_model and video_model.get('state') == 'loaded' else None
+        owner.finished(warm=True, ahead=ahead, gpu=machine.get('gpu_uuid'), **({'decisions': held} if held else {}))
         self.wait_for_file_read(halt)
         if halt.is_set():
             return dict(placed, state='cancelled', **fast)

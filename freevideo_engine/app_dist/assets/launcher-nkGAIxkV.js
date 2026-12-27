@@ -1,1 +1,0 @@
-export{ha as productVersion}from"./opening-bqVb5eRU.js";

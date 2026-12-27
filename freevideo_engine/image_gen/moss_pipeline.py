@@ -257,9 +257,17 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     if kept.key != key:
         kept.close()
         kept.key = key
-    free_gib = torch.cuda.mem_get_info()[0] / 2**30 + (torch.cuda.memory_reserved() / 2**30)
+    from . import card_room
+    room, ceiling = card_room.readings(torch)
+    free_gib = room / 2**30
     budget = min(float(vram_gib), free_gib) if vram_gib else free_gib
     placement = plan(budget, width, height)
+    if ceiling is not None:
+        # Windows. A shortage makes the next try keep fewer layers on the card. With none kept and no smaller size there is
+        # nothing to try next: a limit would only fail a picture that can be made. Set either way: another model's picture
+        # may have left its own limit in this process.
+        least = placement['keep'] == 0 and 'resident' not in (placement['dit'], placement['encoder'])
+        card_room.hold(torch, None if least else ceiling)
     stats['placement'] = placement
     check()
     progress('encode', 0, 1)

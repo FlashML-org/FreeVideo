@@ -410,6 +410,15 @@ OTHER_WRITING = re.compile(r'\bcartel(?:es)?\b|\binscriptions?\b', re.I)
 TURKISH_WRITING = re.compile(r'\btabela\w*', re.I)
 SIGN_SAYS = re.compile(r'(?:%s)\w*\s+(?:that\s+|which\s+)?(?:says|said|reads|shows|displays)$' % NOUNS, re.I)
 
+# What a person does while speaking, or whose voice it is, right before a colon: the whole sentence after it is said. With
+# anything between them it may be what the words are on: 他指着T恤：“加油！”, she smiles and unfolds the note: "Come home."
+GESTURES = re.compile(
+    r'(?:摇了?一?摇?头|点了?一?点?头|点头示意|叹了?一?口?气|耸了?一?耸?肩膀?|[挥摆招]了?一?[挥摆招]?手|皱了?起?眉头?|[微苦冷大傻偷]笑|笑了?一?笑|笑起来|[他她它]笑|笑(?=着$)|'
+    r'哭了?起?来?|哽咽|愣住|愣了一下|转过?身来?|回过?头来?|[抬低]起?下?头|[低轻大小]声|开口|旁白|画外音|独白|心想)[着了]?$|'
+    r'\b(?:(?:shakes?|shook) (?:his|her|their|its) head|(?:nod|shrug|grin|gasp)s?|nodded|shrugged|grinned|gasped|smile[sd]?|frown(?:s|ed)?|'
+    r'wave[sd]|turn(?:s|ed)? (?:around|back)|lean(?:s|ed)? (?:in|over|closer|forward)|sobs?|sobbed|chuckle[sd]?|'
+    r'narrator|voice-?over)(?: \w+ly)?$', re.I)
+
 
 def plain(words):
     """Comparable form: no tags, speaker IDs, quotes, punctuation, spacing or case."""
@@ -562,6 +571,11 @@ def spoken_quotes(scene):
                                          other_language(words) or bool(SPANISH_DICE.match(scene[match.end():])))
             if not speech and other and not near_writing:
                 speech = bool(re.search(r'[:：]\s*$', before)) or words[-1] in '.!?…'
+            if not speech and re.search(r'[:：]\s*$', before) and words[-1] in '。！？.!?…～~':
+                # No verb of speech, but what somebody does, a colon and a whole sentence: 他摇摇头：“再来一盘。”, she shrugs: "Maybe."
+                # Things have words on them after a colon too (灯箱：“营业中！”, a cake: "Happy birthday!"): those stay writing.
+                clause = re.split('[,，、;；。.!?！？…]', lead)[-1]
+                speech = bool(GESTURES.search(clause.rstrip())) and not WRITING.search(clause)
         if not speech and continued(scene, match):
             speech = True
         if speech:
@@ -688,9 +702,8 @@ def dialogue(text, scene):
     missing = missing_lines(text, scene)
     if missing:
         # Last resort after the worker's retry: never drop the user's dialogue silently.
-        ids = [int(n) for n in re.findall(r'\(S(\d+)', text)]
-        speaker = 'S%d' % (max(ids) + 1 if ids else 1)
-        said = ['The speaker (%s) says: <d>[%s] %s</d>' % (speakers.get(line, speaker), language(line, around), line) for line in missing]
+        named = by_speaker(text, scene, lines, missing, speakers)
+        said = ['%s says: <d>[%s] %s</d>' % (named[line], language(line, around), line) for line in missing]
         shown = description(text)
         rest, shown = text[len(shown):], shown.rstrip()
         # Such a draft mostly tells that someone speaks and leaves out the words: each line goes right after its own sentence,
@@ -702,6 +715,32 @@ def dialogue(text, scene):
             shown = shown[:at] + ' ' + line + shown[at:]
         text = shown + ('\n\n' + rest if rest else '')
     return text
+
+
+def by_speaker(text, scene, lines, missing, speakers):
+    """What each missing line is said by: "The speaker (S1)". Two people of the scene get two numbers and one person keeps theirs, the
+    one the text already has where it has one; a line the scene does not plainly give to somebody gets no number."""
+    ids = [int(n) for n in re.findall(r'\(S(\d+)', text)]
+    if len({plain(line) for line in lines}) == 1:
+        return {line: 'The speaker (%s)' % speakers.get(line, 'S%d' % (max(ids) + 1 if ids else 1)) for line in missing}
+    from .speakers import people
+    who, words = people(scene)
+    numbers, unclear = {}, False
+    placed = [(found.group(2), found.group(1)) for found in re.finditer(r'\(S(\d+)\)[^()<\n]{0,16}<d>(?:\[[A-Za-z]+\])?\s*([^<\n]{1,400}?)\s*</d>', text)]
+    for line, number in placed + [(line, number[1:]) for line, number in speakers.items()]:
+        person = who.get(plain(line))
+        if person is None:
+            unclear = True      # one of the numbers in use, but whose cannot be told
+        else:
+            numbers.setdefault(person, int(number))
+    several, named = len({person for person in who.values() if person is not None}) > 1, {}
+    for line in missing:
+        person = who.get(plain(line))
+        if person is not None and person not in numbers and not unclear:
+            numbers[person] = max([*ids, *numbers.values()], default=0) + 1
+        number = speakers.get(line) or (person in numbers and 'S%d' % numbers[person])
+        named[line] = ((words.get(person) if several else None) or 'The speaker') + (' (%s)' % number if number else '')
+    return named
 
 
 SENTENCE = re.compile(r'[^.!?\n]+[.!?]+(?=\s|$)')
@@ -2543,7 +2582,7 @@ SAYS = re.compile(r'\b(?:sa(?:ys?|ying)|speak(?:s|ing)?|talk(?:s|ing)?|tell(?:s|
 SCREEN = re.compile(r'\b(?:text|title|caption|subtitles?|credits|words?|screen|logo)\b|字幕|文字|标题|標題|屏幕', re.I)
 
 
-ABOUT_PARTS = re.compile(r'\s*[(（](?:no (?:new|change|further)|nothing new|unchanged|same as|continue[sd]? from|无变化|没有变化|同上|延续第)[^()（）]*[)）]', re.I)
+ABOUT_PARTS = re.compile(r'\s*[(（](?:no (?:new|change|further|action|\[L)|nothing (?:new|happens)|unchanged|same as|continue[sd]? from|无变化|没有变化|无新|无动作|没有新|同上|延续第)[^()（）]*[)）]', re.I)
 
 
 def novel(events, shared, body, lines):
@@ -2559,6 +2598,41 @@ def novel(events, shared, body, lines):
     return found
 
 
+DEEDS = re.compile(r'[,，、;；]|\b(?:and|then|before|while)\b|然后|接着|随后|之后|并且|同时|最后')
+
+
+def as_written(events, traced, described, held, shared):
+    """The events of a prompt nobody asked to enhance, without what the model made up once the story was told: its
+    sentences after the last one traced to the description (traced: the described sentence of each). Nothing goes
+    while the description has more to tell, as any of them may be that in the model's own words: a sentence that is in
+    no part and not in Shared, or a deed of the sentences the parts come from with a word no part says ("He waves,
+    nods and leaves"). One that says a word of the description nothing else in the answer says stays, as does one too
+    short to judge."""
+    def stems(text):
+        return {word[:4] for word in sentence_words(text)}
+    rows, last = [sentences(event) for event in events], max(at for at, index in enumerate(traced) if index is not None)
+    flat = [(part, piece) for part, row in enumerate(rows) for piece in row]
+    said, told = set().union(stems(shared), *(stems(piece) for _, piece in flat[:last + 1])), set().union(*map(stems, described))
+    after = {index for index in traced if index is not None}
+    heard = set(plain(shared + ''.join(piece for _, piece in flat[:last + 1])))
+    def untold(deed):
+        # Chinese words are cut by pairs of letters here, and a pair across two told words is no new one: its letters decide.
+        return bool(stems(deed) - said) and (not wide(deed) or any(letter not in heard for letter in plain(deed)))
+    if any(index not in held for index in range(max(after) + 1, len(described))):
+        return events       # a whole sentence is told in other words or not at all: which of these it is cannot be known
+    if any(untold(deed) for index in after for deed in DEEDS.split(described[index])):
+        return events       # nor which of the sentences that follow is one of these deeds, and which the model's
+    kept, cut = [[] for _ in rows], set()
+    for at, (part, piece) in enumerate(flat):
+        if at > last and len(sentence_words(piece)) >= 2 and '[L' not in piece:
+            if not stems(piece) & told - said:
+                cut.add(part)
+                continue
+            said |= stems(piece)
+        kept[part].append(piece)
+    return [('' if wide(event) else ' ').join(kept[part]) if part in cut else event for part, event in enumerate(events)]
+
+
 def validate_split(text, value, *, strict=False, notes=None):
     """Part texts built from the model's sorting; every spoken line kept once, in order.
 
@@ -2572,10 +2646,12 @@ def validate_split(text, value, *, strict=False, notes=None):
     """
     defined, source = defined_apart(value['text'])
     body, sound, lines = part_source(source)
+    enhanced = 'integrated_multimodal_description:' in source
     shared, events = split_answer(text, len(value['seconds']))
     # The model's note on its own sorting, "(no change; continues from Part 2)", is no story.
     events = [ABOUT_PARTS.sub(lambda note: note[0] if plain(note[0]) in plain(source) else '', event).strip() for event in events]
-    timed = timed_split(value, novel(events, shared, timeless(body, lines, 1000 * sum(value['seconds'])), lines))
+    timed = timed_split(value, novel(events, shared, timeless(body, lines, 1000 * sum(value['seconds'])), lines)
+                        if enhanced else {})
     if timed is not None:
         if wide(body) != wide(shared + ' '.join(events)):
             timed = timed_split(value, {})
@@ -2698,6 +2774,8 @@ def validate_split(text, value, *, strict=False, notes=None):
         notes['dropped'] = dropped
     if dropped and strict:
         raise InvalidOutput('split_dropped_tail')
+    if last is not None and not dropped and not enhanced:
+        events = as_written(events, traced, described, held, shared)
     if dropped:
         placed = set(re.findall(r'\[L\d+\]', ' '.join(events)))
         def unsaid(sentence):

@@ -35,7 +35,7 @@ from .long_paths import io_path, resolved, plain, plain_error, plain_errors
 from .app_entry import base_url, page_url
 from .bootstrap import INSTALL_WAIT
 from . import engine_binding, engine_install, installed_files, kept_records, package_updates, page_environment, processes, lan_password
-from . import uv_restore
+from . import start_steps, uv_restore
 
 PROTOCOL = 1
 TEMPLATE = 'FreeVideo-All-in-One.json'
@@ -722,6 +722,9 @@ def page_service_command(selected, hostname, port):
                                        '--listen', ','.join(listen_hosts(hostname)), '--port', str(port),
                                        python=selected['python'], source=selected.get('source'))
     command.insert(1, '-u')
+    if start_steps.written_by(selected.get('source') or Path(__file__).resolve().parents[1]):
+        code = command.index('-c') + 1
+        command[code] = start_steps.first(command[code])
     return command
 
 
@@ -1831,9 +1834,10 @@ class Controller:
             return 'left'
         return 'closed'
 
-    def _connect_pages(self, moved=False):
+    def _connect_pages(self, moved=False, again=False):
         """Open FreeVideo's own page service on the selected installation, or join the one already open on it.
-        `moved`: this start already took another port because something else answered at the first one."""
+        `moved`: this start already took another port because something else answered at the first one.
+        `again`: the process of the start before stood still and was ended; there is no third."""
         self.state = {key: value for key, value in self.state.items() if key not in ('moved_from', 'engine_exit')}
         if not self.selection or not (self.selection['ready'] or self.selection.get('page_only')):
             raise ValueError('Choose a completed installation first')
@@ -2026,6 +2030,8 @@ class Controller:
         # Not in the server's log: what stands there after the start counts as the service's own output.
         if processes.start_note(server):
             context = dict(context, start_note=processes.start_note(server))
+        if again:
+            context = dict(context, started_again=True)
         save(directory / 'launch.json', dict(command=command, pid=server.pid, root=selected['root'], url=url, **context))
         self.state = dict(self.state, task=dict(progress=dict(label='Starting FreeVideo', detail=''), log=plain(directory)))
         waiting_since = time.monotonic()
@@ -2035,6 +2041,19 @@ class Controller:
         # service that writes down when it is open has only not opened yet: another port would change nothing for it.
         wrong_since = None
         says_open = service_note.written_by(selected['source'])
+        notes_steps = start_steps.written_by(selected['source'])
+        still = start_steps.Still(directory, server) if notes_steps and not again else None
+
+        def found(check):
+            summary = dict(seconds=round(time.monotonic() - waiting_since), last=check, found=checks)
+            if not answered:
+                summary['stopped_at'] = start_steps.stopped_at(directory, server, '127.0.0.1', urlsplit(url).port or 80,
+                                                               noted=notes_steps, note=processes.start_note(server))
+                if again:
+                    summary['stopped_at'].append('Started a second time: the first process stood still')
+            save(directory / 'launch.json', dict(command=command, pid=server.pid, root=selected['root'], url=url, **context,
+                                                 start_checks=summary))
+            return summary
         extended = False
         shown = 0.
         # Start-up has no countable steps. The bar creeps through the last section and stays below the
@@ -2093,7 +2112,7 @@ class Controller:
                 logging.getLogger(__name__).warning('[FreeVideo] %s (%s); starting on the next free port.',
                                                     'The page address could not be reached' if cannot_reach(info) else
                                                     'Another program answered at the page address', check)
-                return self._connect_pages(moved=True)
+                return self._connect_pages(moved=True, again=again)
             if not wrong_answer(info, token) and matches_server(info, selected['root'], selected['engine'], selected['source']):
                 self.stage('open', done=1, label='Ready')
                 self.state = dict(self.state, status='open', url=page_url(url))
@@ -2101,6 +2120,14 @@ class Controller:
                     self.state = dict(self.state, moved_from=self.port_move)
                     self.port_move = None
                 return
+            if (still is not None and not answered and self.server is server and still.too_long(now)
+                    and not self._service_wrote(directory / 'comfy.log')):
+                found(check)
+                with self._server_lock:
+                    if self.server is server:
+                        self.stop_owned_server(grace=3)
+                logging.getLogger(__name__).warning('[FreeVideo] The new process stands still; starting once more.')
+                return self._connect_pages(moved=moved, again=True)
             if now - waiting_since >= START_WAIT_SECONDS:
                 if now - waiting_since >= START_WAIT_LIMIT_SECONDS:
                     break
@@ -2111,8 +2138,5 @@ class Controller:
             self.cancelled.wait(.5)
         if not answered:
             self.unanswered_start = dict(server=server, pid=server.pid, started=processes.started_at(server.pid))
-        summary = dict(seconds=round(time.monotonic() - waiting_since), last=check, found=checks)
-        save(directory / 'launch.json', dict(command=command, pid=server.pid, root=selected['root'], url=url, **context,
-                                             start_checks=summary))
         from .failure_details import startup_failure
-        raise RuntimeError(startup_failure(START_UNANSWERED, directory / 'comfy.log', checks=summary))
+        raise RuntimeError(startup_failure(START_UNANSWERED, directory / 'comfy.log', checks=found(check)))

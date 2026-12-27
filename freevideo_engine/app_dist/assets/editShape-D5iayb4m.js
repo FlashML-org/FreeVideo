@@ -1,0 +1,1 @@
+import{l as e}from"./imageCard-BI38NHse.js";import{H as t,V as n}from"./shared-COxF_Pvl.js";function r(t,r){let i=n(t,r);return i?e({},i):{}}var i=(e,n)=>t(e,n);export{r as editSettings,i as readShape};

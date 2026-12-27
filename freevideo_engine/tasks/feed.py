@@ -29,6 +29,7 @@ import threading
 import time
 import uuid
 
+from ..locking import SOUND_TASKS
 from ..run_still import TOLD
 from . import comfy_waiting, estimate as estimates, model
 from .service import canvas_of, card_of, comfy_prompt, stopping
@@ -252,6 +253,9 @@ class Feed:
                 # The view a video made in parts was asked for in; null when its request did not say.
                 entry['view'] = spec.get('view')
                 entry['chain'] = row.get('chain_id')
+        held_by = row.get('waiting_for') if row['status'] == 'waiting' else None
+        if held_by and held_by[0] in SOUND_TASKS:
+            entry['waits_for'] = held_by[0]
         if row['status'] == 'waiting' and row.get('waiting_for') == ['model']:
             # Held back by the base video model's download: its progress is what the stage says while it waits.
             try:

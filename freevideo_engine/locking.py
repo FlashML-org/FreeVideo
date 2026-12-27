@@ -66,6 +66,25 @@ def own_holders():
     return [task for task in OWN_TASKS if task in held]
 
 
+# Its work for the sound of a film. Asked for beside the task list, so what waits for the card has to look here.
+SOUND_TASKS = ('music', 'stems', 'dubbing')
+
+
+def sound_on_card():
+    """The sound task of this process that holds the GPU-work lock now, or None."""
+    return next((task for task in own_holders() if task in SOUND_TASKS), None)
+
+
+def after_own(check, busy=lambda: sound_on_card() is not None, poll=.25):
+    """Returns once other work of this process has left the card. It ends by itself, so it is waited for without a limit;
+    ``check`` raises when what waits was stopped."""
+    while True:
+        check()
+        if not busy():
+            return
+        time.sleep(poll)
+
+
 def wait_for_own_holders(said=lambda task: None, stopped=lambda: False, poll=.25):
     """Wait for this process's own tasks to give the GPU-work lock back, a bounded time per task.
 

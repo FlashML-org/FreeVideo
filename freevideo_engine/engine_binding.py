@@ -140,8 +140,98 @@ def _retrying(run, engine_root):
     return call
 
 
-@plain_errors
-def _bind(uv, python, source, run):
+# Seconds between the tries of what reads files that were written a moment ago. On Windows another program (security software,
+# the search index) can hold such a file for a while, and one that was deleted stays in its folder until it is let go.
+SETTLE_WAITS = (1, 2, 4, 8)
+
+
+def _settled(action):
+    """What `action` returns; one that raises is tried again after each of SETTLE_WAITS, and the last error is raised."""
+    for wait in SETTLE_WAITS:
+        try:
+            return action()
+        except Exception:   # noqa: BLE001 - whatever it is, the last try says it
+            time.sleep(wait)
+    return action()
+
+
+class RecordFault(RuntimeError):
+    """The engine loads from the right folder; only the record beside it is wrong. `held`: nothing speaks against it, the system
+    only does not let it be read now."""
+    def __init__(self, message, held=False):
+        super().__init__(message)
+        self.held = held
+
+
+def _named(folder):
+    """The last part of a folder's name for a report, never the user's own name."""
+    name = Path(folder).name
+    return 'a folder' if not name or os.path.normcase(name) == os.path.normcase(Path.home().name) else name
+
+
+def _record_fault(python, source):
+    """(what is wrong with the record that says which source the environment runs, whether it only cannot be read now);
+    ('', False) when it is `source`."""
+    environment, found = _environment_folder(python), []
+    for pattern in ('Lib/site-packages/freevideo_engine-*.dist-info/direct_url.json',
+                    'lib/python3*/site-packages/freevideo_engine-*.dist-info/direct_url.json'):
+        found.extend(environment.glob(pattern))
+    if not found:
+        return 'there is no installation record', False
+    names, unread, held = [], [], True
+    for record in found:
+        try:
+            named = editable_source(record)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            number = (getattr(error, 'winerror', None) or error.errno) if isinstance(error, OSError) else None
+            unread.append(type(error).__name__ + (' %s' % number if number else ''))
+            held = held and isinstance(error, OSError)
+            continue
+        if named is not None:       # one of another kind of installation speaks for no source
+            names.append(named)
+    if unread:
+        return ('an installation record cannot be read (%s), records: %d' % (', '.join(unread), len(found)),
+                held and all(_same_source(name, source) for name in names))
+    if len(set(names)) > 1:
+        return ('there are %d installation records, for %s' % (len(found), ', '.join(sorted(map(_named, set(names))))), False)
+    if not names:
+        return 'the installation record is of another kind', False
+    return '' if _same_source(names[0], source) else 'the installation record names ' + _named(names[0]), False
+
+
+def _verify(python, source, run):
+    """Raise unless a fresh Python of the environment loads the engine from `source` and the record names it. What failed stands
+    on a line of its own: a report hides a path up to the end of its line."""
+    def said(reason):
+        return '%s\nReason: %s\n%s' % (source, reason, _tail(result))
+    result = subprocess_output.run_python([str(python), '-I', '-B', '-c',
+                  'import freevideo_engine,sys;print(freevideo_engine.__file__)'],
+                 stdin=subprocess.DEVNULL, capture_output=True, timeout=30, runner=run)
+    lines = (result.stdout or '').strip().splitlines()
+    imported = Path(lines[-1]) if lines else None
+    if result.returncode:
+        raise RuntimeError(said('Python ended with exit code %s%s' % (result.returncode, ' after it had loaded the engine' if lines else '')))
+    if imported is None or not imported.is_absolute():
+        raise RuntimeError(said('Python did not say where it loaded the engine from'))
+    if not resolved(imported).is_relative_to(resolved(source)):
+        raise RuntimeError(said('the engine was loaded from ' + _named(imported.parent.parent)))
+    wrong, held = _record_fault(python, source)
+    if wrong:
+        raise RecordFault(said(wrong), held)
+
+
+def _runs(python, source, run):
+    """Whether the environment loads `source` and nothing but a held record keeps that from being confirmed."""
+    try:
+        _verify(python, source, run)
+        return True
+    except RecordFault as fault:
+        return fault.held
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+        return False
+
+
+def _install(uv, python, source, run):
     command = [str(uv), 'pip', 'install', '--python', str(python), '--no-deps', '--no-build-isolation',
                '--reinstall-package', 'freevideo-engine', '-e', str(source)]
     command, folder = uv_file_arguments(command)
@@ -154,20 +244,35 @@ def _bind(uv, python, source, run):
     if result.returncode:
         raise RuntimeError('Editable install failed for %s (uv exit %s):\n%s' %
                            (python, result.returncode, _tail(result)))
-    uv_tail = _tail(result)
+    return _tail(result)
+
+
+@plain_errors
+def _bind(uv, python, source, run, kept=False):
+    """`kept`: the files of the installation before are copied aside and can be put back, so what is left of it may be cleared away."""
+    uv_tail, again = _install(uv, python, source, run), ''
     try:
-        result = subprocess_output.run_python([str(python), '-I', '-B', '-c',
-                      'import freevideo_engine,sys;print(freevideo_engine.__file__)'],
-                     stdin=subprocess.DEVNULL, capture_output=True, timeout=30, runner=run)
-        lines = (result.stdout or '').strip().splitlines()
-        imported = Path(lines[-1]) if lines else None
-        if (result.returncode or imported is None or not imported.is_absolute()
-                or not resolved(imported).is_relative_to(resolved(source))
-                or not _same_source(bound_source(python), source)):
-            raise RuntimeError('isolated import or editable metadata did not match %s:\n%s' % (source, _tail(result)))
+        try:
+            _settled(lambda: _verify(python, source, run))
+        except RecordFault as first:
+            # The new version runs: its record is no reason to go back.
+            if first.held:
+                # Another program still holds it. Taking files away under it could leave neither version whole.
+                print('The new version loads; its installation record could not be read yet: ' + str(first), file=sys.stderr, flush=True)
+                return
+            # One left behind or damaged is written once more, from nothing.
+            try:
+                if kept:
+                    _settled(lambda: _clear(python))
+                uv_tail, again = _install(uv, python, source, run), ', installed twice'
+                _settled(lambda: _verify(python, source, run))
+            except RecordFault:
+                raise
+            except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as error:
+                raise RuntimeError('%s\nThen: %s' % (first, error)) from error
     except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as error:
-        raise RuntimeError('Editable verification failed for %s: %s\nuv output:\n%s' %
-                           (python, error, uv_tail)) from error
+        raise RuntimeError('Editable verification failed for %s: %s\nChecked %d times%s\nuv output:\n%s' %
+                           (python, error, len(SETTLE_WAITS) + 1, again, uv_tail)) from error
 
 
 @plain_errors
@@ -367,14 +472,18 @@ def _intact(python, old, run, backup=None):
         return False
 
 
+def _clear(python):
+    import shutil
+    for item in _binding_files(python):
+        shutil.rmtree(item) if item.is_dir() else item.unlink()
+
+
 def _put_back(python, old, backup, run):
     """Replace what the install left with the copies made before it, then check the environment again."""
-    import shutil
     if backup is None or not io_path(backup).is_dir():
         raise RuntimeError('there is no copy of the previous installation files')
     environment = _environment_folder(python)
-    for item in _binding_files(python):
-        shutil.rmtree(item) if item.is_dir() else item.unlink()
+    _clear(python)
     for item in sorted(io_path(backup).iterdir()):
         _copy(item, environment / item.relative_to(io_path(backup)))
     if not _intact(python, old, run, backup):
@@ -418,7 +527,7 @@ def _recover_binding(engine_root, run):
         if _intact(python, old, run, row.get('backup')):
             continue
         try:
-            _put_back(python, old, row.get('backup'), run)
+            _settled(lambda: _put_back(python, old, row.get('backup'), run))
         except Exception as error:
             failed.append('%s: %s' % (python, error))
     if not failed:
@@ -455,13 +564,6 @@ def _rebind(engine_root, machine, source, *, uv, run, restore, packages, out, ca
     source = Path(plain(resolved(checked_real_path(source))))
     version = source_version(source)
     environments = pending(machine, source)
-    if environments:
-        try:
-            uv = Path(plain(uv)) if uv is not None else _uv(engine_root, machine, restore)
-            if not io_path(uv).is_file():
-                raise RuntimeError('The engine\'s uv is missing: ' + str(uv))
-        except RuntimeError as error:
-            raise RuntimeError('%s\nEnvironments: %s' % (error, ', '.join(str(py) for py, _ in environments))) from error
     from . import launch_view, processes
     shown, view = str, None
     if windows():
@@ -486,6 +588,16 @@ def _rebind(engine_root, machine, source, *, uv, run, restore, packages, out, ca
         return runner(command, **kwargs)
 
     run = prepared_run
+    if machine.get('source') and _same_source(Path(machine['source']), source):
+        # Bound before; a record another program holds just now is no reason to install again, which would fail on it.
+        environments = [(python, old) for python, old in environments if old is not None or not _runs(python, source, run)]
+    if environments:
+        try:
+            uv = Path(plain(uv)) if uv is not None else _uv(engine_root, machine, restore)
+            if not io_path(uv).is_file():
+                raise RuntimeError('The engine\'s uv is missing: ' + str(uv))
+        except RuntimeError as error:
+            raise RuntimeError('%s\nEnvironments: %s' % (error, ', '.join(str(py) for py, _ in environments))) from error
     updated = dict(machine, source=str(source), engine_version=version)
     attempted = []
     backups = {}
@@ -507,7 +619,7 @@ def _rebind(engine_root, machine, source, *, uv, run, restore, packages, out, ca
     try:
         for python, old in environments:
             attempted.append((python, old))
-            _bind(uv, python, source, bind_run)
+            _bind(uv, python, source, bind_run, kept=old is not None and backups.get(str(python)) is not None)
         if updated != machine:
             save(engine_root / 'machine.json', updated, durable=True)
             kept_records.mend(engine_root)
@@ -522,7 +634,7 @@ def _rebind(engine_root, machine, source, *, uv, run, restore, packages, out, ca
             if _intact(python, old, run, backups.get(str(python))):
                 continue
             try:
-                _put_back(python, old, backups.get(str(python)), run)
+                _settled(lambda: _put_back(python, old, backups.get(str(python)), run))
             except Exception as restore_error:
                 rollback.append('Cannot restore %s: %s' % (python, restore_error))
         if not rollback:

@@ -289,35 +289,64 @@ def kv_bytes(stored, input_tokens, answer_tokens=None):
     return per_token * kv_positions(input_tokens, answer_tokens)
 
 
-# Apple GPU for the prompt model on a Mac. Unified memory: the weights are read on the CPU as before and
-# then moved to the Metal device, so the rewrite no longer runs at CPU speed (about 55 s to the first word
-# for a one-picture prompt and 14 tokens/s on an M5 Max). Any failure on the Apple GPU runs the request
-# again on the CPU (see run()), so the outcome is never worse than before, only slower by the failed try.
-APPLE_GPU_SPARE = 2**31   # left to the video model, the desktop and the allocator beyond the plan
+# Apple GPU for the prompt model on a Mac. Its memory is the computer's own, so every byte is counted once, against
+# two limits: what Metal advises for one process, and what the computer has free now. The weights are read a layer at
+# a time straight to the Metal device, without the tower when a request has no pictures; int8 rows only when bf16 does
+# not fit. Any failure on the Apple GPU runs the request again on the CPU (see run()) where the memory allows it.
+APPLE_GPU_SPARE = 2**31   # of Metal's advised limit: left to the video model, the desktop and the allocator beyond the plan
+APPLE_RAM_SPARE = 2**30   # of the free memory: left to the system and the programs that are open
+TRIED_RAM_FLOOR = 2**29  # What a run made with less than its figure leaves free while it reads the model (service.RAM_FLOOR).
+APPLE_RAM = 9 * 2**30     # what the download card states: int8 rows with pictures and the longest input, the process itself and the spare; worked out, not measured
 
 
-def apple_gpu_fits(torch, stats, weights, shapes):
-    """True when this Mac may run the prompt model on its GPU; the reason it may not goes to the report."""
+def apple_gpu(torch, stats):
+    """Metal's advised limit in bytes when this Mac may run the prompt model on its GPU, else None; the reason goes to the report."""
     if sys.platform != 'darwin':
-        return False
+        return None
     if stats.get('cpu_only') or os.environ.get('FREEVIDEO_PROMPT_VLM_DEVICE', '').strip().lower() == 'cpu':
         stats['apple_gpu_skipped'] = 'cpu_only'
-        return False
+        return None
     try:
-        if not torch.backends.mps.is_available():
-            stats['apple_gpu_skipped'] = 'unavailable'
-            return False
-        limit = int(torch.mps.recommended_max_memory())
+        if torch.backends.mps.is_available():
+            return int(torch.mps.recommended_max_memory())
     except (AttributeError, RuntimeError, TypeError, ValueError):
-        stats['apple_gpu_skipped'] = 'unavailable'
-        return False
-    answer = stats.get('answer_tokens', OUTPUT_TOKENS)
-    needed = weights + kv_bytes(shapes, reserved_tokens(stats), answer) + WORKING_VRAM + APPLE_GPU_SPARE
-    stats.update(apple_gpu_limit_bytes=limit, apple_gpu_needed_bytes=needed)
-    if needed > limit:
-        stats['apple_gpu_skipped'] = 'memory'
-        return False
-    return True
+        pass
+    stats['apple_gpu_skipped'] = 'unavailable'
+    return None
+
+
+def apple_plan(torch, stats, weights, shapes, available):
+    """How this Mac's GPU holds the model: dict(precision, needed, floor, skip_vision), or None for the CPU.
+
+    `available` was read after the imports, so the process itself is already out of it. Raises ram_space when Metal
+    could hold the model and only free memory is short, unless the CPU, which reads the whole model, has enough."""
+    from . import int8
+    limit = apple_gpu(torch, stats)
+    if limit is None:
+        return None
+    skip_vision = not stats.get('image_count')
+    if skip_vision:
+        weights -= sum(row['bytes'] for name, row in shapes.items() if name.startswith('model.visual.'))
+    # One answer is reserved. A correction asked for again needs a few hundred MB more, which the spare covers.
+    working = kv_bytes(shapes, reserved_tokens(stats), stats.get('answer_tokens', OUTPUT_TOKENS)) + WORKING_VRAM + \
+        stats.get('video_vram_bytes', 0)
+    sizes = dict(bf16=weights + working, int8=weights - int8.saved_bytes(shapes) + working)
+    stats.update(apple_gpu_limit_bytes=limit, apple_gpu_needed_bytes=sizes['bf16'] + APPLE_GPU_SPARE,
+                 apple_gpu_int8_needed_bytes=sizes['int8'] + APPLE_GPU_SPARE)
+    held = [name for name, size in sizes.items() if size + APPLE_GPU_SPARE <= limit]
+    for name in held:
+        if sizes[name] + APPLE_RAM_SPARE <= available:
+            return dict(precision=name, needed=sizes[name] + APPLE_RAM_SPARE, floor=working + APPLE_RAM_SPARE // 2, skip_vision=skip_vision)
+    stats['apple_gpu_skipped'] = 'free_memory' if held else 'memory'
+    if held and available < MAPPED_RAM and stats.get('try_ram'):
+        # Everything of ours was let go and it is still less than the figure: the smallest way is tried, and stopped only when
+        # the computer's memory really runs out.
+        stats.pop('apple_gpu_skipped')
+        return dict(precision=held[-1], needed=sizes[held[-1]] + APPLE_RAM_SPARE, floor=TRIED_RAM_FLOOR, skip_vision=skip_vision)
+    if held and available < MAPPED_RAM:
+        stats.update(ram_required_bytes=sizes[held[-1]] + APPLE_RAM_SPARE, ram_available_bytes=available)
+        raise ValueError('ram_space')
+    return None
 
 
 def retry_allowed(tokens, stats):
@@ -473,8 +502,9 @@ def load_model(folder, torch, stats, checkpoint):
                          gpu_free_needed_text_only_bytes=gpu_needed(weights, shapes, 0, tokens, answer, True),
                          gpu_free_needed_with_images_bytes=gpu_needed(weights, shapes, 0, tokens, answer, False, *video))
             raise ValueError('out_of_memory')
-    stats['ram_required_bytes'] = (RESIDENT_RAM + host_bytes + vision_bytes) if resident else MAPPED_RAM
     available = stats['available_memory_at_start_bytes' if resident else 'available_memory_before_load_bytes']
+    apple = None if torch.cuda.is_available() else apple_plan(torch, stats, weights, shapes, available)
+    stats['ram_required_bytes'] = (RESIDENT_RAM + host_bytes + vision_bytes) if resident else apple['needed'] if apple else MAPPED_RAM
     stats['ram_available_bytes'] = available
     if available < stats['ram_required_bytes'] and not stats.get('try_ram'):
         raise ValueError('ram_space')
@@ -488,6 +518,20 @@ def load_model(folder, torch, stats, checkpoint):
                                skip_vision=skip_vision)
         mapping, device = {'': card}, 'cuda:%d' % card
         stats.update(weights=resident, kv_positions=positions)
+    elif apple:
+        from .load import resident as load_resident
+        def room():
+            # Another program may have taken memory since the plan. Stop here: going on would swap, for minutes, with everything else.
+            now = available_memory()
+            if now < apple['floor']:
+                stats['ram_available_bytes'] = now
+                raise ValueError('ram_space')
+        mapping, device = {'': 'mps'}, 'mps'
+        stats.update(weights=apple['precision'], execution_device=device, vision_device='unloaded' if apple['skip_vision'] else 'gpu')
+        model = load_resident(folder, torch, device, apple['precision'], skip_vision=apple['skip_vision'], before_layer=room)
+        # Grouped-query attention with an expanded key/value cache is served by every Metal SDPA kernel.
+        core.use_expanded_kv_heads()
+        stats['attention_kv_heads'] = 'expanded'
     else:
         import psutil
         from transformers import Qwen3VLForConditionalGeneration
@@ -495,12 +539,6 @@ def load_model(folder, torch, stats, checkpoint):
             device_map='cpu', local_files_only=True, trust_remote_code=False, attn_implementation='sdpa').eval()
         core.prepare(model)
         mapping, device = {'': 'cpu'}, 'cpu'
-        if not torch.cuda.is_available() and apple_gpu_fits(torch, stats, weights, shapes):
-            model = model.to('mps')
-            mapping, device = {'': 'mps'}, 'mps'
-            # Grouped-query attention with an expanded key/value cache is served by every Metal SDPA kernel.
-            core.use_expanded_kv_heads()
-            stats['attention_kv_heads'] = 'expanded'
         if weight_budget > 2 * 2**30:
             from accelerate import dispatch_model, infer_auto_device_map
             mapping = infer_auto_device_map(model, max_memory={card: weight_budget,
@@ -573,7 +611,8 @@ def run(folder, value, *, stats=None):
         # a request that is too large or has no usable input fails the same way on the CPU.
         if stats.get('execution_device') != 'mps' or str(error) in ('ram_space', 'image_size', 'context_length'):
             raise
-        failed = type(error).__name__
+        failed, first = type(error).__name__, error.with_traceback(None)
+        first.__context__ = first.__cause__ = None      # they hold the failed attempt's frames, and those its model
     # Outside the except block, so the failed attempt's model and cache are released before the CPU run.
     import gc
     gc.collect()
@@ -587,7 +626,13 @@ def run(folder, value, *, stats=None):
                                            'extra_vram_reserve_bytes', 'try_ram') if name in stats}
     stats.clear()
     stats.update(keep, cpu_only=True, execution_fallback='apple_gpu', execution_fallback_exception=failed)
-    return run_mode(folder, value, stats)
+    try:
+        return run_mode(folder, value, stats)
+    except ValueError as error:
+        if str(error) != 'ram_space':
+            raise
+    # The CPU holds the whole model and had no room for it. What went wrong is what the Apple GPU said, not this.
+    raise first
 
 
 def run_mode(folder, value, stats):

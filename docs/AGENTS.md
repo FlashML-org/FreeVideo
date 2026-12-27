@@ -113,6 +113,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8188/freevideo/agent/v1/jobs/j0123456789ab?wait=25"
 ```
 
+The API answers programs on the computer that runs FreeVideo. Through local network access it returns `403 local_only`; from another computer, reach it through an SSH tunnel: `ssh -N -L 8188:127.0.0.1:8188 you@computer`, then use `http://127.0.0.1:8188` there.
+
 Both answers carry the job under `job` (reading one job also keeps its fields at the top level). Ask again with the same ID until `job.status` is `succeeded`, `failed`, `cancelled` or `interrupted`.
 
 ### Python

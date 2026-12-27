@@ -31,7 +31,7 @@ from .. import shared_file
 from ..download_settings import observed_speed
 from ..exit_diagnostics import clean_reading
 from ..monitoring import save
-from .failure import (Context, classify_exception, HOST_MESSAGE, host_memory_shortage, ERRORS, FailureError, MESSAGE_ZH, MESSAGES, NO_REPORT, STAGES, UNIFIED_MESSAGES,
+from .failure import (Context, classify_exception, HOST_MESSAGE, host_memory_shortage, ERRORS, FailureError, KINDS, MESSAGE_ZH, MESSAGES, NO_REPORT, STAGES, UNIFIED_MESSAGES,
                       classify_exception)
 from ..picture_open import open_picture, shown_size
 
@@ -48,6 +48,11 @@ def write_refused(error):
 
 BODY_LIMIT = 1024 * 1024
 CANCEL_GRACE = 5.
+# A step longer than that ends by itself: up to this long is waited for it, less than loading the model again takes.
+CANCEL_STEP_WAIT = 20.
+# A worker loading its model hears no stop. The picture ends at once and the load goes on for the next one, unless the
+# worker says nothing for this long.
+LOAD_SILENT = 180.
 MAX_IMAGES = 4
 # Reference pictures H3 Image takes, each one labelled "Picture N" in upload order.
 H3_MAX_IMAGES = 16
@@ -108,6 +113,11 @@ RECORDS_FILE = 'image-records.json'
 # The run's report of each picture, beside the pictures: <picture's name>.<report id>.json, gone with its picture.
 REPORTS_FOLDER = '.reports'
 REPORT_NAME = re.compile(r'(.+)\.([0-9a-f]{32})\.json')
+# A failed one has no picture to stay with: <report id>.json in this folder of the installation's logs, the newest ones, for a month.
+# Not beside the pictures: that folder may be what cannot be written.
+FAILED_FOLDER = 'image-failure-reports'
+FAILED_NAME = re.compile(r'[0-9a-f]{32}\.(?:json|part)')
+FAILED_KEPT, FAILED_SECONDS = 50, 30 * 24 * 3600
 # The longest prompt a picture's record keeps, as long as a video's prompt.txt can be (prompt_vlm.rules.PROMPT_CHARS).
 RECORD_PROMPT_CHARS = 12000
 # How old a staging copy of the records must be to count as left by a write that failed (drop_staging).
@@ -129,9 +139,25 @@ HIGH_SIZE_MIN_TOTAL = 6 * 1024 ** 3
 # Held back from a card's total where the driver does not say what it keeps (an 8 GB card: about 250 MiB).
 UNREAD_RESERVE = int(0.4 * 2**30)
 INFERENCE_TIMEOUT = 600.
+# A Qwen picture's decode reports every tile, a few seconds each. Silent this long, the card's memory is being moved back
+# and forth and the picture would not end: it is made once more with the card to itself (run_inference), and given up
+# when that decode stands still too.
+DECODE_STALL = 180.
+# The same for the try held to no limit of ours (card_room.lift): slow, and left alone while anything of it moves.
+SLOW_DECODE_STALL = 600.
+# A Qwen picture of up to so many pixels is made at the size asked for before a smaller one is tried: being smaller frees
+# little (its words need the same, its decode nearly). A larger one goes to this size in one step.
+KEPT_SIZE = 1536 * 1536
+# A picture made only by that last try: the next one like it begins there, for so long and while no more than so much more of
+# the card is free. After that it is tried from the first again.
+ROOM_AGAIN, WORKED_FOR = 2**30, 600.
 H3_INFERENCE_TIMEOUT = 1800.
 MOSS_INFERENCE_TIMEOUT = 1800.
 QUEUE_POLL = .1
+# A picture that found the card held by something else is back at the head of the line, and the card is looked at this often.
+CARD_POLL = 1.
+# Held by no task of this program (another FreeVideo, a process left behind), it ends with the reason after so many looks.
+CARD_LOOKS = 60
 # A picture batch is named by the page (an id, the picture's place in it, the size of the batch).
 BATCH_ID = re.compile(r'[A-Za-z0-9_-]{8,64}')
 # The first pictures of a batch that fail for one reason stop the rest: the reason is not going to change.
@@ -214,6 +240,10 @@ class Worker:
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.error_reader = threading.Thread(target=self.read_errors, daemon=True)
         self.tail = ''
+        # The pictures stopped while the model was loading that the worker has not answered yet: the file each would make.
+        # ``heard_at``: when the worker last spoke; ``loads``: the model it is loading for them.
+        self.owed, self.clock = [], slept.Awake()
+        self.heard_at, self.loads = self.clock(), None
         self.reader.start()
         self.error_reader.start()
 
@@ -230,6 +260,23 @@ class Worker:
                     self.rows.put(row)
         finally:
             self.rows.put(None)
+
+    def settle(self, row):
+        """Hears one row while an answer is owed; True when it was the answer to a stopped picture."""
+        if row.get('phase') != 'card':
+            self.heard_at = self.clock()
+        if row.get('phase') not in ('result', 'error') or not self.owed:
+            return False
+        try:
+            # Stopped too late to stop: nobody asked for this picture any more.
+            Path(self.owed.pop(0)).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return True
+
+    def silent(self):
+        """Whether a worker that owes an answer has said nothing for too long."""
+        return bool(self.owed) and self.clock() - self.heard_at > LOAD_SILENT
 
     def read_errors(self):
         # Only the last words are kept, for the report of a worker that ended abnormally.
@@ -475,6 +522,8 @@ class Service:
         self.thread = None
         self.process = None
         self.worker = None
+        # Who held the lease the last refused picture wanted, as the log was told.
+        self.lease_told = None
         self.key = None
         self.state = {}
         self.preview = None  # {'serial', 'jpeg'}: the running job's newest step picture
@@ -487,6 +536,7 @@ class Service:
         self.request_jobs = OrderedDict()
         self.closed = False
         self.yielding = False
+        self.worked = {}    # what was asked for: how it was made after tries that ran short (as_it_worked)
         # Yielding only because nothing is made (stop_for_generation(only_idle=True)): no video is coming.
         self.yielding_idle = False
         self.reports = OrderedDict()
@@ -508,11 +558,15 @@ class Service:
         # A full warm-up asked for and not reported done: the worker may be loading the model under its lease.
         self.loading_full = False
         self.loading_asked = 0.
+        # A picture worker that was told to end and had not when its session closed: the next one waits for it.
+        self.leaving = None
         self.worker_restarts = 0
         # The last memory_budget reading of each calling thread, for the report.
         self.budget_reading = threading.local()
         self.worker_started = False
         self.pending = []
+        # The request under way as the page sent it: it goes back into the line when the card is held (back_in_line).
+        self.asked = None
         self.line_peak = 0
         self.habit_root = None
         self.queue_thread = None
@@ -1200,6 +1254,59 @@ class Service:
             pass
         return None
 
+    def failed_folder(self):
+        return Path(self.installation()[0]) / 'logs' / FAILED_FOLDER
+
+    def keep_failed_report(self, report_id, report):
+        """The same report the page downloads, there after FreeVideo starts again and after more pictures than memory holds the
+        reports of. Whatever goes wrong here costs only itself: what the person is told of the failure is made already."""
+        try:
+            folder = self.failed_folder()
+            folder.mkdir(parents=True, exist_ok=True)
+            partial = folder / (report_id + '.part')
+            partial.write_text(json.dumps(report), encoding='utf-8')
+            shared_file.replace(partial, folder / (report_id + '.json'), tries=3)     # the line may be waiting: a moment, not seconds
+            self.drop_failed_reports(keep=report_id)
+        except Exception:  # noqa: BLE001 - see above
+            logging.warning('[FreeVideo] Could not keep the report of a failed picture.', exc_info=True)
+
+    def read_failed_report(self, report_id):
+        try:
+            value = json.loads(shared_file.read_text(self.failed_folder() / (report_id + '.json'), tries=1))
+        except Exception:  # noqa: BLE001 - not there, damaged, or no installation to look in: it is not kept
+            return None
+        return value if isinstance(value, dict) else None
+
+    def drop_failed_reports(self, *, keep=None, gone=()):
+        """Remove the ones past FAILED_KEPT or FAILED_SECONDS, and the ones that name a picture of ``gone``. ``keep``: the id
+        just written, which a clock set back would make the oldest."""
+        rows, now = [], time.time()
+        try:
+            folder = self.failed_folder()
+            names = [name for name in os.listdir(folder) if FAILED_NAME.fullmatch(name)]
+        except Exception:  # noqa: BLE001 - none kept yet
+            return
+        for name in names:
+            path = folder / name
+            try:
+                if name[:32] != keep:
+                    rows.append((path.stat().st_mtime, path))
+            except OSError:
+                pass
+        rows.sort(key=lambda row: row[0], reverse=True)
+        for index, (written, path) in enumerate(rows):
+            try:
+                drop = index >= FAILED_KEPT - (keep is not None) or now - written > FAILED_SECONDS
+                if not drop and path.suffix == '.part':
+                    drop = now - written > STAGING_LEFT       # a write that never ended
+                if not drop and gone:
+                    text = path.read_text(encoding='utf-8')
+                    drop = any(json.dumps(leaf)[1:-1] in text for leaf in gone)
+                if drop:
+                    path.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass  # still open on Windows: the next failure or look at the works removes it
+
     @classmethod
     def drop_reports(cls, output, gone):
         """Remove the reports of the pictures ``gone`` says are no longer there."""
@@ -1293,6 +1400,7 @@ class Service:
         with self.trash_mutex:
             waiting = self.trashed_names(output)
             self.drop_reports(output, lambda name: name not in listed and name not in waiting and not (output / name).exists())
+        self.drop_failed_reports()
         made, records, reports = self.made_by(output), self.records(output), self.kept_reports(output)
 
         def item(name):
@@ -1409,6 +1517,7 @@ class Service:
             self.drop_staging(output, RECORDS_FILE + '.')
             self.drop_reports(output, gone.__contains__)
             self.drop_staging(output / REPORTS_FOLDER, '')
+            self.drop_failed_reports(gone=gone)
             with self.trash_mutex:
                 for trash in self.trash_folders():
                     self.drop_staging(trash, '.pending-')
@@ -2145,9 +2254,10 @@ class Service:
             raise ValueError('invalid_loras')
         return result
 
-    def start(self, action, value):
+    def start(self, action, value, page=False):
+        """``page``: a page waits for this picture by itself; the task list asks again for the ones it sends."""
         try:
-            return self.admit(action, value)
+            return self.admit(action, value, page)
         except BaseException:
             # A request turned away at the door leaves no job to clean up after it.
             images = value.get('images') if isinstance(value, dict) else None
@@ -2155,7 +2265,7 @@ class Service:
                 self.remove_uploads([*images[:REPORT_LIMIT], value.get('mask')])
             raise
 
-    def admit(self, action, value):
+    def admit(self, action, value, page=False):
         if action not in ('generate', 'compose'):
             raise ValueError('invalid_request')
         request = value.get('request') if isinstance(value, dict) else None
@@ -2199,20 +2309,13 @@ class Service:
             for old in ended[:max(0, len(self.uploads) - REPORT_LIMIT)]:
                 self.drop_uploads(old)
             if waiting:
-                self.pending.append(dict(key=key, action=action, value=raw, context=context,
+                self.pending.append(dict(key=key, action=action, value=raw, context=context, page=page,
                                          state=dict(phase='queued', queued_behind='video' if video else 'image',
                                                     queue_position=len(self.pending) + 1, **(dict(held=True) if held else {}))))
                 self.line_peak = max(self.line_peak, len(self.pending))
-                if self.queue_thread is None or not self.queue_thread.is_alive():
-                    self.queue_thread = threading.Thread(target=self.wait_queued,
-                                                        name='freevideo-image-queue', daemon=True)
-                    try:
-                        self.queue_thread.start()
-                    except Exception as error:   # the system gives no new thread just now: nothing would start it later
-                        self.queue_thread = None
-                        self.discard_queued(self.failed('worker_exit', context, error=error), self.pending[-1])
+                self.watch_line(self.pending[-1])
             else:
-                self.begin(key, root, machine, prepared, context)
+                self.begin(key, root, machine, prepared, context, dict(key=key, action=action, value=raw, context=context, page=page))
             if request is not None:
                 self.request_jobs[request] = key
                 while len(self.request_jobs) > REQUESTS_KEPT:
@@ -2314,6 +2417,9 @@ class Service:
             if foreground_busy():
                 return skipped('busy')
             alive = self.thread is not None and self.thread.is_alive()
+            if alive and self.worker is not None and self.worker.owed:
+                # Still loading for a stopped picture: it would drop this row.
+                return dict(warm='loading', level=level) if self.worker.loads == model else skipped('busy')
             from ..idle_release import let_go
             if (value.get('mode') == 'conservative' or let_go()) and not (alive and self.loaded_model == model):
                 return skipped('not_loaded')
@@ -2383,6 +2489,8 @@ class Service:
                 # The end of the pipe stays for whoever reads next.
                 session.rows.put(None)
                 return
+            if session.owed and session.settle(row):
+                continue
             if isinstance(row, dict) and row.get('phase') == 'warmed':
                 self.warm_facts = row
                 if row.get('level') == 'full':
@@ -2516,7 +2624,18 @@ class Service:
         for waiting in [w for w in self.pending if self.batch_of.get(w['key'], (None,))[0] == name]:
             self.discard_queued(dict(phase='cancelled', halted=code), waiting)
 
-    def begin(self, key, root, machine, value, context):
+    def watch_line(self, row):
+        """Has the line read (mutex held); ``row``, new in it, ends when the system gives no thread for that."""
+        if self.queue_thread is not None and self.queue_thread.is_alive():
+            return
+        self.queue_thread = threading.Thread(target=self.wait_queued, name='freevideo-image-queue', daemon=True)
+        try:
+            self.queue_thread.start()
+        except Exception as error:   # none just now: nothing would start it later
+            self.queue_thread = None
+            self.discard_queued(self.failed('worker_exit', row['context'], error=error), row)
+
+    def begin(self, key, root, machine, value, context, asked=None):
         if self.key is not None:
             self.remember(self.key, self.state)
         self.key = key
@@ -2527,6 +2646,7 @@ class Service:
         if 'fitted' in value:
             self.state['fitted'] = deepcopy(value['fitted'])
         self.context = context
+        self.asked = asked
         self._busy = True
         self.show_idle()
         if self.thread is None or not self.thread.is_alive():
@@ -2619,7 +2739,9 @@ class Service:
                 if not video and pending is not None:
                     stopping = (self.thread is not None and self.thread.is_alive()
                                 and self.session_stop.is_set())
-                    if not self.busy() and not stopping:
+                    if pending.get('lock') and self.thread is not None and self.thread.is_alive() and not stopping:
+                        pending.pop('lock')     # this service's own worker holds the card by now: it makes the picture
+                    if not self.busy() and not stopping and not pending.get('lock'):
                         try:
                             root, machine, value = self.prepare(pending['action'], pending['value'],
                                                                 pending['context'])
@@ -2636,10 +2758,51 @@ class Service:
                             self.pending.remove(pending)
                             for place, other in enumerate(self.pending, 1):
                                 other['state']['queue_position'] = place
-                            self.begin(pending['key'], root, machine, value, pending['context'])
+                            self.begin(pending['key'], root, machine, value, pending['context'], pending)
                         continue
                 self.queue_wake.clear()
+            held = pending is not None and not video and pending.get('lock')
+            if held:
+                self.look_at_card(pending)
             self.queue_wake.wait(QUEUE_POLL)
+
+    def look_at_card(self, row):
+        """Lets a picture that found the card held try again once it is free, or once it was held too long by a program that
+        is not this one: it then ends with the reason. A task of this program ends by itself and is waited for."""
+        from ..locking import own_holders, runtime_lock, sound_on_card
+        if time.monotonic() < row['look_at']:
+            return
+        row['look_at'] = time.monotonic() + CARD_POLL
+        try:
+            with runtime_lock(row['lock'], inherit=False):
+                pass
+        except BlockingIOError:
+            row['looks'] = 0 if own_holders() else row.get('looks', 0) + 1
+            row['state']['queued_behind'] = sound_on_card() or 'image'
+            if row['looks'] < CARD_LOOKS:
+                return
+        except Exception:  # noqa: BLE001 - starting it says what is wrong
+            pass
+        row.pop('lock', None)
+
+    def back_in_line(self, root):
+        """Whether the picture under way, which found the card held before anything of it was made, waits at the head of
+        the line again (mutex held). It used to fail, and with the first two of a batch the rest of it was not made."""
+        from ..locking import sound_on_card
+        row, self.asked = self.asked, None
+        if (row is None or not row.get('page') or self.stop.is_set() or self.closed
+                or max(row.get('looks', 0), row.get('tries', 0)) >= CARD_LOOKS):
+            return False
+        row.update(lock=Path(root) / 'engine.lock', look_at=time.monotonic() + CARD_POLL, tries=row.get('tries', 0) + 1,
+                   state=dict(phase='queued', queued_behind=sound_on_card() or 'image', queue_position=1))
+        self.pending.insert(0, row)
+        self.line_peak = max(self.line_peak, len(self.pending))
+        for place, other in enumerate(self.pending, 1):
+            other['state']['queue_position'] = place
+        self.key = self.preview = self.context = None
+        self.state, self._busy = {}, False
+        self.watch_line(row)
+        return True
 
     def memory_budget(self, machine):
         """Bound the driver query, without importing Torch or starting a worker."""
@@ -2691,8 +2854,26 @@ class Service:
             return None
         # What the plan was made from, for the report: a refusal at 0 s otherwise says
         # only that the budget was small, not how much of the card was in use.
+        if budget is not None:
+            seen['card_room'] = self.note_card_room(machine.get('gpu_uuid'), budget)
         self.budget_reading.value = dict(seen) if budget is not None else None
         return budget
+
+    def note_card_room(self, device, budget):
+        """The one reading for every kind of work (card_room.py) beside the figure a picture was planned from: a dictionary
+        that is filled when the card has answered. It is asked after that figure, on a thread of its own: it decides
+        nothing, and a slow driver or a long list of processes must not cost the picture its plan."""
+        found = {}
+
+        def note():
+            try:
+                from ..card_room import beside
+                from ..steward import STEWARD
+                found.update(beside(STEWARD.room('image', device)[0], 'image', budget, whole=True))
+            except Exception:  # noqa: BLE001
+                logging.debug('[FreeVideo] Could not read the card for the picture', exc_info=True)
+        threading.Thread(target=note, name='freevideo-card-room', daemon=True).start()
+        return found
 
     def preflight(self, machine, value, *, fit=True, reading=None):
         self.budget_reading.value = None
@@ -2747,8 +2928,8 @@ class Service:
             plan['need_bytes'] = min(plan['need_bytes'], least.need_bytes)
         return plan
 
-    def failed(self, code, context, *, row=None, error=None, video_busy=None):
-        """One safe failure status, used by admission, worker, HTTP and Agent callers."""
+    def failed(self, code, context, *, row=None, error=None, video_busy=None, keep=True):
+        """One safe failure status, used by admission, worker, HTTP and Agent callers. ``keep``: its report is written down too."""
         code = code if isinstance(code, str) and code in ERRORS else 'generation_failed'
         if code == 'cancelled':
             return dict(phase='cancelled')
@@ -2797,6 +2978,8 @@ class Service:
                 self.reports.move_to_end(report_id)
                 while len(self.reports) > REPORT_LIMIT:
                     self.reports.popitem(last=False)
+            if keep:
+                self.keep_failed_report(report_id, report)
             result['report_id'] = report_id
         self.record_failure(result, context, error, video_busy)
         return result
@@ -2827,7 +3010,8 @@ class Service:
                 or any(char not in '0123456789abcdef' for char in report_id)):
             return None
         with self.mutex:
-            report = self.reports.get(report_id) or self.read_picture_report(report_id) or image_download.read_report(self.lease_root, report_id)
+            report = (self.reports.get(report_id) or self.read_picture_report(report_id) or self.read_failed_report(report_id)
+                      or image_download.read_report(self.lease_root, report_id))
             context = self.context
             if report is None and context is not None and getattr(context, 'report_id', None) == report_id and self._busy:
                 report = self.progress_report(context)
@@ -3017,6 +3201,11 @@ class Service:
             self.segment_done.wait()
             if thread is not None and thread is not threading.current_thread():
                 thread.join()
+            # What comes next is planned by what the card and the host have free then.
+            from ..resident_process import RETURN_WAIT
+            deadline = time.monotonic() + RETURN_WAIT
+            while self.still_leaving() and time.monotonic() < deadline:
+                time.sleep(.05)
         finally:
             with self.mutex:
                 self.yielding = self.yielding_idle = False
@@ -3039,7 +3228,7 @@ class Service:
         return (self.per_request and server_mode.coresident() and not self._busy and not self.placing
                 and not self.segmenting and self.segment_worker is None and not self.line_waits()
                 and self.thread is not None and self.thread.is_alive() and not self.session_stop.is_set()
-                and self.worker is not None and self.requests.empty()
+                and self.worker is not None and not self.worker.owed and self.requests.empty()
                 and not self.loading_full)
 
     def video_fits(self, video):
@@ -3177,6 +3366,82 @@ class Service:
         process.crash_file = crash_file
         return process
 
+    @staticmethod
+    def worker_tree(process):
+        """(pid, start time) of a worker's processes. On Windows it runs under a small host process, whose end says nothing
+        about its own; on Linux and a Mac the one started ends last."""
+        import psutil
+        try:
+            first = psutil.Process(process.pid)
+            tree = [first, *first.children(recursive=True)]
+        except (psutil.Error, OSError):
+            return []
+        found = []
+        for each in tree:
+            try:
+                found.append((each.pid, each.create_time()))
+            except (psutil.Error, OSError):
+                pass
+        return found
+
+    def end_worker(self, session, grace):
+        """Stop a picture worker. One that is told to end and takes longer to go (Windows, with a large part of the card's
+        memory held) is remembered: the next worker is started only once it has gone (wait_gone)."""
+        from .. import processes, resident_process
+        session.tree = self.worker_tree(session.process)
+        try:
+            processes.stop(session.process, grace=grace)
+        except subprocess.TimeoutExpired:
+            pass
+        if session.process.poll() is None or any(resident_process.alive(*row) for row in session.tree):
+            self.leaving = session
+
+    def still_leaving(self):
+        """Whether the worker that was told to end is still there."""
+        from .. import resident_process
+        session = self.leaving
+        if session is None:
+            return False
+        if session.process.poll() is None or any(resident_process.alive(*row) for row in session.tree):
+            return True
+        for row in session.tree:
+            resident_process._given_back(*row)
+        self.leaving = None
+        session.close()
+        return False
+
+    def wait_gone(self):
+        """Wait until the worker that was told to end has gone. Beside it a new one would find the card and the host's
+        memory taken. False when the picture was stopped meanwhile."""
+        from .. import resident_process
+        deadline = time.monotonic() + resident_process.EXIT_WAIT
+        while self.still_leaving():
+            if self.stop.is_set() or self.session_stop.is_set():
+                return False
+            if time.monotonic() > deadline:
+                raise resident_process.WorkerStillRunning('The previous picture process did not close')
+            time.sleep(.05)
+        return True
+
+    def lease_kept(self, error):
+        """Who holds the lease a picture was refused, when it is no video: the names of this program's own tasks, else
+        ['other']. None when a video does (or that cannot be read). The log says which process it is."""
+        from .. import locking
+        details = getattr(error, 'busy_lock', None)
+        if details is None:
+            return None
+        try:
+            if self.video_busy():
+                return None
+            held = locking.own_holders() or ['other']
+            if held != self.lease_told:    # a waiting picture asks again and again
+                self.lease_told = held
+                logging.warning('[FreeVideo] A picture waits for %s, held by %s; %s', details.get('lock'), ', '.join(held),
+                                '; '.join(locking.busy_lock_details(error).get('holders') or ['no process found']))
+            return held
+        except Exception:  # noqa: BLE001 - the picture waits as before
+            return None
+
     def work(self, root, machine):
         from ..locking import runtime_lock
         from .. import processes, resident_process
@@ -3186,9 +3451,11 @@ class Service:
         # The most host memory the worker tree took while it waited between jobs, for bringing it back (rewarm).
         host_seen, host_read_at = 0, 0.
         failure = 'worker_exit'
-        failure_error = None
+        failure_error = kept_by = None
         try:
             self.close_segment_worker()
+            if not self.wait_gone():
+                return
             from ..steward import STEWARD
             # Stops the idle compile and the warm-ups; refuses while a video runs.
             STEWARD.make_room('image', video_busy=self.video_busy, busy='busy_video')
@@ -3196,7 +3463,7 @@ class Service:
             lock_path = Path(root) / 'engine.lock'
             with (contextlib.nullcontext(None) if per_request else runtime_lock(lock_path, inherit=False)) as descriptor:
                 with self.mutex:
-                    self.per_request, self.lease_root = per_request, root
+                    self.per_request, self.lease_root, self.lease_told = per_request, root, None
                 try:
                     if self.session_stop.is_set():
                         return
@@ -3234,6 +3501,8 @@ class Service:
                         raise BlockingIOError('busy_video')
                     def respawn():
                         nonlocal session
+                        if self.leaving is session and not self.wait_gone():
+                            raise RuntimeError('worker_exit')
                         session.process.wait()
                         session.close()
                         session = Worker(self.spawn(root, machine, env, descriptor))
@@ -3277,7 +3546,7 @@ class Service:
                                 host_seen = max(host_seen, resident_process.worker_memory(
                                     session.process.pid).get('worker_rss_bytes') or 0)
                             with self.mutex:
-                                if session.process.poll() is not None and self.requests.empty():
+                                if (session.process.poll() is not None or session.silent()) and self.requests.empty():
                                     self.session_stop.set()
                                     break
                             continue
@@ -3336,8 +3605,8 @@ class Service:
                         try:
                             attempt(value)
                         except RuntimeError as error:
-                            # The system ended the worker (or it ran out of memory) while it denoised or decoded:
-                            # once more in a fresh worker, with the card to the picture alone (ended_late).
+                            # The system ended the worker (or it ran out of memory) while it denoised or decoded, or its
+                            # decode stood still: once more in a fresh worker, with the card to the picture alone (ended_late).
                             if not getattr(error, 'ended_late', False) or not self.room_after_end(value):
                                 raise
                             respawn()
@@ -3367,9 +3636,10 @@ class Service:
                                 session.process.wait(timeout=grace or .2)
                         except (OSError, subprocess.TimeoutExpired):
                             pass
-                        processes.stop(session.process, grace=5 if grace else .5)
-                        session.process.wait()
-                        session.close()
+                        self.end_worker(session, 5 if grace else .5)
+                        if self.leaving is not session:
+                            session.process.wait()
+                            session.close()
                     # Every end of the picture worker is recorded with its reason, for the running status: 'crowded'
                     # when it left because another program needed the card or host memory, 'idle' after an idle
                     # time (no model held, or where it does not keep one with no time limit).
@@ -3386,6 +3656,7 @@ class Service:
         except BlockingIOError as error:
             failure = 'busy_video'
             failure_error = error
+            kept_by = self.lease_kept(error)
         except resident_process.WorkerStillRunning as error:
             failure = 'worker_stuck'
             failure_error = error
@@ -3396,7 +3667,7 @@ class Service:
             failure = 'no_memory'
             failure_error = error
         except Exception as error:
-            failure = 'worker_exit'
+            failure = 'timeout' if getattr(error, 'stalled', False) else 'worker_exit'
             failure_error = error
         finally:
             with self.mutex:
@@ -3407,7 +3678,10 @@ class Service:
                 self.loading_full = False
                 self.session_stop.set()
                 if self._busy:
-                    self.end_unmade(failure, failure_error)
+                    if not (failure == 'busy_video' and self.state.get('phase') == 'starting' and self.back_in_line(root)):
+                        self.end_unmade(failure, failure_error)
+                        if kept_by is not None and self.state.get('phase') == 'failed':
+                            self.state['lease_held_by'] = kept_by
                 elif failure_error is not None:
                     # Without a job (a warm-up for the page) nothing shows on the page; the run log keeps why.
                     logging.warning('[FreeVideo] Picture worker stopped without a job (%s): %s', failure, failure_error)
@@ -3484,6 +3758,7 @@ class Service:
         earlier = str(error)
         if earlier.startswith('worker_exit (') and str(second).startswith('worker_exit'):
             combined = RuntimeError('%s; first try: %s' % (second, earlier[len('worker_exit '):]))
+            combined.stalled = getattr(second, 'stalled', False)
             reading = getattr(second, 'exit_reading', None)
             if isinstance(reading, dict):
                 combined.exit_reading = dict(reading, earlier_exit_code=getattr(error, 'exit_code', None))
@@ -3516,8 +3791,11 @@ class Service:
             size = image_model.smaller_h3(width, height, width * height * .6)
             return size is not None and self.step_down(value, *size, context)
         long, short = max(width, height), min(width, height)
-        # A worker that had to load the model again costs seconds per try; take bigger steps then.
-        side = long - max(32, long // (8 if row.get('reloaded') else 16) // 32 * 32)
+        if not self.keeps_size(value) and self.our_limit(value, row):
+            side = int(long * math.sqrt(KEPT_SIZE / (width * height))) // 32 * 32
+        else:
+            # A worker that had to load the model again costs seconds per try; take bigger steps then.
+            side = long - max(32, long // (8 if row.get('reloaded') else 16) // 32 * 32)
 
         least = 512 if short >= 512 else 256
 
@@ -3532,6 +3810,65 @@ class Service:
                 return False
         other = fitted(side)
         return self.step_down(value, *((side, other) if width >= height else (other, side)), context)
+
+    @staticmethod
+    def nothing_smaller(value):
+        """Whether ``shrink`` has no step for this request: MOSS makes one size, H3 none under the 4 MP it starts at."""
+        if value.get('model') == image_model.MOSS:
+            return True
+        width, height = value['width'], value['height']
+        return (value.get('model') == image_model.H3 and not value.get('images')
+                and image_model.smaller_h3(width, height, width * height * .6) is None)
+
+    @staticmethod
+    def keeps_size(value):
+        """Whether this picture is tried past our limit before it is made smaller (KEPT_SIZE)."""
+        return (value.get('model') or image_model.QWEN) == image_model.QWEN and value['width'] * value['height'] <= KEPT_SIZE * 1.04    # sides are whole steps
+
+    @staticmethod
+    def our_limit(value, row):
+        """Whether it was our own limit that this try ran into."""
+        return (row.get('code') == 'no_memory' and row.get('memory') != 'host' and type(row.get('limit_bytes')) is int
+                and not value.get('without_limit'))
+
+    def past_the_limit(self, value, row):
+        """The same picture held to no limit of ours, once: at the size asked for, or where nothing smaller is left. What is
+        free on the card only says how fast a picture is made; where Windows can put the little that is over in the
+        computer's memory, the picture is slow but made. False when it was not our limit, or this was that try."""
+        if not self.our_limit(value, row) or self.stop.is_set() or self.session_stop.is_set():
+            return False
+        value['without_limit'] = True
+        with self.mutex:
+            self.state.update(phase='progress', stage='start', fraction=0, slow=True)
+        return True
+
+    @staticmethod
+    def asked_for(value):
+        return (value.get('model') or image_model.QWEN, value['width'], value['height'], len(value.get('images') or ()),
+                bool(value.get('mask')), bool(value.get('loras')))
+
+    def card_free(self, context):
+        from ..resident_process import gpu_memory
+        memory = gpu_memory((getattr(context, 'machine', None) or {}).get('gpu_uuid'))
+        return memory[1] - memory[0] if memory else None
+
+    def as_it_worked(self, asked, value, free, context):
+        """A picture like one that only the last try made begins with that try, for a while and until there is clearly more
+        room on the card. A smaller size alone is not kept: the shortage may have passed."""
+        worked = self.worked.get(asked)
+        if worked is None:
+            return
+        if (time.monotonic() - worked['at'] > WORKED_FOR
+                or free is not None and worked['free'] is not None and free > worked['free'] + ROOM_AGAIN):
+            del self.worked[asked]
+            return
+        if worked['reference_edge'] is not None and isinstance(value.get('h3'), dict):
+            value['h3']['reference_edge'] = worked['reference_edge']
+        if worked['size'] != (value['width'], value['height']):
+            self.step_down(value, *worked['size'], context)
+        value['without_limit'] = True
+        with self.mutex:
+            self.state['slow'] = True
 
     def step_down(self, value, to_width, to_height, context):
         """The next try's size, and what the page says about it; True."""
@@ -3621,10 +3958,17 @@ class Service:
         error.stderr_kinds = kinds
         return error
 
+    def card_taken(self):
+        """Where the worker takes the card for each picture: a sound under way is seen before the worker waits for it."""
+        from ..locking import sound_on_card
+        if self.per_request and sound_on_card() is not None:
+            raise BlockingIOError('busy_video')
+
     def infer(self, session, value):
         # The readings taken while the worker runs are what a report needs when the system ends it.
         context = self.context
         sampler = None
+        self.card_taken()
         if context is not None:
             try:
                 sampler = context.memory_sampler or MemorySampler(context)
@@ -3700,33 +4044,71 @@ class Service:
         if isinstance(value.get('h3'), dict):
             # The picture session may have started the resident worker after this request was prepared.
             value['h3']['resident_endpoint'] = self.resident_endpoint()
+        if context.asked is None:
+            context.asked = self.asked_for(value), self.card_free(context)
+            self.as_it_worked(context.asked[0], value, context.asked[1], context)
         loading = True
+        # The worker has reported a step of this picture, or its decode.
+        begun = False
         # The worker has reported denoising or decoding this picture.
         late = False
         limit = {image_model.H3: H3_INFERENCE_TIMEOUT, image_model.MOSS: MOSS_INFERENCE_TIMEOUT}.get(value.get('model'), INFERENCE_TIMEOUT)
+        model = value.get('model') or image_model.QWEN
+        if session.owed and (session.loads != model or session.silent()):
+            # It loads another model, or stands still: a fresh worker makes this one (attempt).
+            self.end_worker(session, .5)
+            session.owed.clear()
+            raise WorkerEarlyExit('worker_exit (it was loading for a stopped picture)')
+        # The worker takes one picture at a time: what it says until it answered the stopped ones is this one's load.
+        waits = bool(session.owed)
         try:
-            session.send(action='generate', **value)
+            if not waits:
+                session.send(action='generate', **value)
         except OSError:
             raise self.worker_gone(session, heard, self.stop.is_set())
-        cancelled_at = None
+        cancelled_at, grace = None, CANCEL_GRACE
+        step_at = last = longest = None    # the last denoising report, and how long the step before it and the slowest so far took
         exclusive_done = False
         plan = getattr(context, 'plan', None)
         watch = MemoryWatch() if self.unified_total(getattr(context, 'machine', None) or {}) is not None \
             and isinstance(plan, dict) and plan.get('feasible') is False else None
         clock = slept.Awake()
         deadline = clock() + limit
+        # Until when the decode may say nothing; None in every other stage and on a Mac.
+        silent_until = None
+        watched = sys.platform != 'darwin' and (value.get('model') or image_model.QWEN) == image_model.QWEN
         while True:
+            # An Apple GPU short of memory is watched while a picture loads (MemoryWatch): not without one.
+            if self.stop.is_set() and cancelled_at is None and (waits or not begun and watch is None):
+                # Nothing of the picture is drawn yet: its words or its model are being read, in an order of each model's own.
+                # Ending the worker would throw the load away, and one asked for next would begin it again: stopped again
+                # and again, none would ever be made.
+                if not waits:
+                    session.send(action='cancel')
+                    session.owed.append(value['path'])
+                    session.loads = model
+                with self.mutex:
+                    self.end_unmade('cancelled')
+                    self.show_idle()
+                    self.queue_wake.set()
+                return
             if self.stop.is_set() and cancelled_at is None:
                 session.send(action='cancel')
-                cancelled_at = time.monotonic()
-            if cancelled_at is not None and time.monotonic() - cancelled_at > CANCEL_GRACE:
+                cancelled_at, grace = clock(), CANCEL_GRACE
+                if step_at is not None and self.state.get('stage') == 'denoise':
+                    # Models look at a stop between two steps only. On a small card one step takes twice as long as
+                    # the next, and the first, which nothing was timed before, longer than most.
+                    if longest is None:
+                        grace = CANCEL_GRACE * 3
+                    elif step_at + last * 1.2 + 1. - cancelled_at <= CANCEL_STEP_WAIT:
+                        grace = min(CANCEL_STEP_WAIT, max(CANCEL_GRACE, step_at + longest * 2 + 1. - cancelled_at))
+            if cancelled_at is not None and clock() - cancelled_at > grace:
                 raise TimeoutError('cancelled')
             if self.session_stop.is_set():
                 return
             if watch is not None and cancelled_at is None and watch.short():
-                from .. import processes
                 stage = self.state.get('stage')
-                processes.stop(session.process, grace=1)
+                self.end_worker(session, 1)
                 error = MemoryRanOut('The picture was stopped: the computer is out of memory')
                 # Once more, in a fresh worker (room_after_end), and only once: at the least size the picture can be made.
                 error.ended_late = not value.get('lean')
@@ -3737,6 +4119,15 @@ class Service:
                 row = session.rows.get(timeout=.05)
             except queue.Empty:
                 # Judged once all that the worker has said is read.
+                if waits and session.silent():
+                    self.end_worker(session, .5)
+                    session.owed.clear()
+                    raise WorkerEarlyExit('worker_exit (its load stood still)')
+                if silent_until is not None and cancelled_at is None and clock() > silent_until:
+                    self.end_worker(session, .5)
+                    error = RuntimeError('worker_exit (decode stalled)')
+                    error.stalled = error.ended_late = True
+                    raise error
                 if clock() > deadline:
                     raise TimeoutError('timeout')
                 continue
@@ -3746,13 +4137,31 @@ class Service:
                 if late and not value.get('lean') and not self.stop.is_set() and self.ended_from_outside(error):
                     error.ended_late = True
                 raise error
+            if row.get('phase') == 'card':
+                # Read beside the work: it says nothing of whether the work goes on.
+                context.note_card(row)
+                continue
+            session.heard_at = session.clock()
+            if waits and session.settle(row):
+                if not session.owed:
+                    waits = False
+                    try:
+                        session.send(action='generate', **value)
+                    except OSError:
+                        raise self.worker_gone(session, heard, self.stop.is_set())
+                    deadline = clock() + limit
+                continue
+            if waits and (row.get('phase') != 'progress' or row.get('stage') in LATE_STAGES):
+                # Of the stopped picture only the load is this one's too: a step it began before it heard the stop is not.
+                continue
             phase = row.get('phase')
             # The end of a warm-up sent before this picture is no answer to it: a worker that leaves at its idle limit
             # right after one never read the picture, which then goes to a fresh worker.
-            heard = heard or phase != 'warmed'
+            heard = heard or not waits and phase != 'warmed'
             if phase == 'progress':
                 stage, fraction = row.get('stage'), row.get('fraction')
                 loading = loading and stage in ('start', 'load', 'text_load')
+                begun = begun or stage in ('denoise', 'decode')
                 late = late or stage in LATE_STAGES
                 if stage == 'text_load':
                     # The text encoder is loading, inside the text stage: the page says the model is loading, while
@@ -3766,6 +4175,16 @@ class Service:
                         and math.isfinite(fraction) and 0 <= fraction <= 1):
                     # The limit is for a worker that stops reporting, not for a slow first load.
                     deadline = clock() + limit
+                    silent_until = clock() + (SLOW_DECODE_STALL if value.get('without_limit') else DECODE_STALL) if watched and stage == 'decode' else None
+
+                    if stage == 'denoise':
+                        now = clock()
+                        if step_at is not None:
+                            last = now - step_at
+                            longest = max(longest or 0., last)
+                        step_at = now
+                    else:
+                        step_at = last = longest = None
                     with self.mutex:
                         if self.state.get('stage') == stage and type(self.state.get('fraction')) in (int, float):
                             fraction = max(fraction, self.state['fraction'])
@@ -3785,21 +4204,28 @@ class Service:
             elif phase == 'plan':
                 context.note_plan(row.get('plan'))
             elif phase in ('result', 'error'):
+                if phase == 'error' and row.get('code') == 'no_memory':
+                    context.note_shortage(value, row)
+                # Where there is no smaller size to try, the try with the card to itself is the last one too.
+                last = (phase == 'error' and not exclusive_done and self.nothing_smaller(value)
+                        and self.past_the_limit(value, row))
                 if self.stop.is_set() or row.get('code') == 'cancelled':
                     result = dict(phase='cancelled')
                 elif phase == 'error' and row.get('code') == 'no_memory' and not exclusive_done \
                         and self.alone_again(session, value):
                     # The same picture once more with the card to itself, before it is made smaller.
                     exclusive_done = True
-                    deadline = clock() + limit
+                    deadline, silent_until = clock() + limit, None
                     continue
-                elif phase == 'error' and self.shrink(value, row, context):
-                    # The memory estimate was optimistic for this machine: same worker, next size down.
+                elif phase == 'error' and (last or self.keeps_size(value) and self.past_the_limit(value, row)
+                                           or self.shrink(value, row, context) or self.past_the_limit(value, row)):
+                    # The same worker once more: past our limit, or the next size down.
                     session.send(action='generate', **value)
-                    deadline = clock() + limit
+                    deadline, silent_until = clock() + limit, None
                     continue
                 elif phase == 'error':
                     code = row.get('code')
+                    self.worked.pop(context.asked[0], None)
                     result = self.failed(code, context, row=row)
                 else:
                     path = Path(value['path'])
@@ -3815,6 +4241,11 @@ class Service:
                     if exclusive_done:
                         from ..oom_guard import record
                         record('image', 'picture', 'no_memory')
+                    if value.get('without_limit') and context.shortages:
+                        h3 = value['h3'] if isinstance(value.get('h3'), dict) else {}
+                        self.worked[context.asked[0]] = dict(
+                            size=(value['width'], value['height']), reference_edge=h3.get('reference_edge'),
+                            free=context.asked[1], at=time.monotonic())
                     self.keep_forecast(context)
                     self.note_model(path, value.get('model') or image_model.QWEN)
                     # How long this computer took to make it, kept with the picture: its card says it wherever it is put.
@@ -4140,7 +4571,7 @@ def register():
                 picture = [value['file']] if value.get('file') is not None else []
                 result = await asyncio.to_thread(service.history_open, *picture)
             else:
-                result = await asyncio.to_thread(service.start, name, value)
+                result = await asyncio.to_thread(service.start, name, value, page=True)
             return web.json_response(result)
         except FailureError as error:
             return web.json_response(error.status, status=400)
@@ -4163,8 +4594,10 @@ def register():
                 else:
                     reason = classify_exception(error)
                 try:
-                    context = Context(request.match_info.get('action', ''), value if isinstance(value, dict) else {})
-                    result = service.failed(reason, context, error=error)
+                    # The page asks for the works and the state again and again: only a picture's failure is written down.
+                    action = request.match_info.get('action', '')
+                    context = Context(action, value if isinstance(value, dict) else {})
+                    result = service.failed(reason, context, error=error, keep=action in KINDS)
                     result.setdefault('error', reason)
                     result = dict(messages(result['error']), **result)
                 except Exception:
@@ -4177,8 +4610,9 @@ def register():
             # why it failed instead of failing to read a plain-text 500.
             logging.getLogger(__name__).exception('image action failed')
             try:
-                context = Context(request.match_info.get('action', ''), value if isinstance(value, dict) else {})
-                result = service.failed(classify_exception(error), context, error=error)
+                action = request.match_info.get('action', '')
+                context = Context(action, value if isinstance(value, dict) else {})
+                result = service.failed(classify_exception(error), context, error=error, keep=action in KINDS)
             except Exception:
                 result = dict(phase='failed', error='generation_failed', report_id=None, stage='start')
             result.setdefault('error', 'generation_failed')

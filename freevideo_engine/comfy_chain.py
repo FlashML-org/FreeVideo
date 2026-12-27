@@ -11,10 +11,10 @@ import ssl
 import time
 from urllib import error, request
 
-from .chain_runner import ChainBusy, ChainPartTooShort, ChainRunner, ChainTooLong, RedoRequestChanged
+from .chain_runner import ChainRunner
 from . import chain_plan, chain_store, slept
 from .prompt_vlm.rules import PROMPT_CHARS
-from .chain_errors import host_unavailable_body, route_body, storage_code
+from .chain_errors import host_unavailable_body, refusal
 
 RUNNER = None
 CONTINUE_INPUTS = {'after': 'continue_from', 'before': 'continue_to'}
@@ -454,6 +454,16 @@ def first_part(identity):
     return None
 
 
+def part_videos(identity):
+    """The run folders of the parts a joined video was put together from, in order; [] for any other video."""
+    try:
+        names = RUNNER.parts_of('FreeVideo/%s/video.mp4' % identity) if RUNNER is not None else []
+        return [name[len('FreeVideo/'):-len('/video.mp4')] for name in names
+                if name.startswith('FreeVideo/') and name.endswith('/video.mp4')]
+    except Exception:
+        return []
+
+
 def description(identity):
     """The one description a joined video was divided from ('' when no longer kept), or None."""
     try:
@@ -605,32 +615,7 @@ def register(host_factory=None):
             return response({'error': str(failure), 'code': 'invalid'}, 400)
 
     def refused(failure, invalid_status=400):
-        """Every refusal of a chain route as JSON: a code, an English and a Chinese sentence, and the original text
-        only in `detail` (technical details and reports). Codes the engine already gives are kept as they are."""
-        if isinstance(failure, KeyError):
-            return response(route_body('unknown_chain', 'Unknown chain or part: %s' % failure), 404)
-        if isinstance(failure, OSError):
-            code = storage_code(failure)
-            logging.warning('[FreeVideo] Long video storage failed (%s): %s', code, failure)
-            return response(route_body(code, '%s: %s' % (type(failure).__name__, failure)), 507 if code == 'disk_full' else 500)
-        if isinstance(failure, ChainBusy):
-            return response(route_body('busy', str(failure)), 409)
-        if isinstance(failure, RedoRequestChanged):  # Not 409: the part list reads that as another video generating.
-            return response(route_body('redo_request_changed', str(failure)), 400)
-        if isinstance(failure, ChainTooLong):
-            return response({'error': str(failure), 'error_zh': failure.message_zh, 'code': failure.code,
-                             'parts': failure.parts, 'max_parts': failure.limit}, 400)
-        if isinstance(failure, ChainPartTooShort):
-            return response({'error': str(failure), 'error_zh': failure.message_zh, 'code': failure.code,
-                             'min_seconds': failure.limit}, 400)
-        if isinstance(failure, chain_plan.PlanError):
-            return response({**failure.details, 'error': str(failure), 'code': failure.code}, 400)
-        if hasattr(failure, 'as_dict'):
-            value = failure.as_dict()
-            if isinstance(value.get('message_zh'), str):
-                value.setdefault('error_zh', value['message_zh'])
-            return response({'error': str(failure), **value}, 400)
-        return response(route_body('invalid', str(failure)), invalid_status)
+        return response(*refusal(failure, invalid_status))
 
     STORED = (KeyError, ValueError, OSError)
 

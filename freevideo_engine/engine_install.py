@@ -489,9 +489,8 @@ def _start(engine, python, source, extra):
     _save_end(engine, ends)
     flags = {}
     if os.name == 'nt':
-        # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW, and BREAKAWAY_FROM_JOB: the page service is held in a job by the
-        # launcher, and an install it starts again would end with it.
-        flags['creationflags'] = 0x00000008 | 0x00000200 | 0x08000000 | 0x01000000
+        # Out of the job: the page service is held in one by the launcher, and an install it starts again would end with it.
+        flags['creationflags'] = processes.APART
     else:
         flags['start_new_session'] = True
     try:
@@ -516,7 +515,7 @@ def _start(engine, python, source, extra):
                 if os.name != 'nt':
                     raise
                 # A job that lets nothing out: the install runs inside it.
-                flags['creationflags'] &= ~0x01000000
+                flags['creationflags'] &= ~processes.OUT_OF_JOB
                 child = subprocess.Popen(command, **options, **flags)
                 _save_end(engine, dict(ends, held=True))
     except BaseException:

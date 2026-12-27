@@ -20,7 +20,7 @@ from . import chain_store as store
 STUCK_SECONDS = 120.     # one chain's own work failing on every look for so long, and so often, ends it with the reason
 STUCK_LOOKS = 10
 JOIN_STILL_SECONDS = 600.   # joining that gives no sign (it asks at every frame) for so long is given up; the parts stay
-JOIN_LEFT_SECONDS = 20.     # and for so long after it was cancelled
+JOIN_LEFT_SECONDS = 20.     # and for so long once it was cancelled or the program ends
 REPORT_ID = re.compile(r'[a-f0-9]{32}')
 # The run folder a part's engine run named (comfy_bridge's progress), kept so the part can go on from it.
 RUN_FOLDER = re.compile(r'FreeVideo/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}/video\.mp4')
@@ -185,10 +185,13 @@ class ChainRunner:
         self.closed = threading.Event()
         # The listed records stay bounded; which receipt made a saved video is indexed on first use, over every receipt on disk.
         self.work_receipts = None
-        store.purge(store_dir, wall())
-        self.records = {row['id']: row for row in store.load_all(store_dir)}
+        # The old ones count as forgotten from here on, all of them; their files are written over a few at a time (forget_more).
+        self.old_left = store.old(store_dir, wall())
+        self.records = {row['id']: row for row in store.load_all(store_dir) if row['id'] not in self.old_left}
         chain_leads.prune(store_dir, self.records)
-        self.forgotten = store.load_forgotten(store_dir)
+        self.forgotten = {**store.load_forgotten(store_dir),
+                          **{identity: dict(output=row['output'], segments=row['segments']) for identity, row in self.old_left.items()}}
+        self.forget_more()
         self.starts, self.success, self.cancel_sent, self.progress_values = {}, {}, set(), {}
         # Prompts whose block finished and whose seam record is still being checked, and those whose
         # block is made again once, because the engine did not leave the record.
@@ -254,8 +257,8 @@ class ChainRunner:
         return self.work_receipts
 
     def _index_receipt(self, record, latest=False):
-        if self.work_receipts is None:
-            return  # the first lookup reads every receipt, this one included
+        if self.work_receipts is None or record['id'] in self.forgotten:
+            return  # the first lookup reads every receipt, this one included; one that is forgotten is not looked at
         output = record.get('output')
         if output:
             target = self.work_receipts.__setitem__ if latest else self.work_receipts.setdefault
@@ -736,7 +739,7 @@ class ChainRunner:
         """Restore one referenced receipt through the store's normal validation."""
         with self.lock:
             if chain_id not in self.records:
-                rows = store.load_all(self.store_dir, identity=chain_id)
+                rows = store.load_all(self.store_dir, identity=chain_id) if chain_id not in self.forgotten else ()
                 if not rows:
                     raise KeyError(chain_id)
                 record = rows[0]
@@ -823,6 +826,17 @@ class ChainRunner:
                 if row['output'] == output and row['segments'] and row['segments'][0] != output:
                     return row['segments'][0]
         return None
+
+    def parts_of(self, output):
+        """The videos the given joined video was put together from, in order."""
+        with self.lock:
+            for record in self.records.values():
+                if record['join'] and record['output'] == output and record['output_state'] == 'done':
+                    return [row['output'] for row in record['blocks'][:record['output_blocks']] if row['output'] not in (None, output)]
+            for row in self.forgotten.values():
+                if row['output'] == output:
+                    return [name for name in row['segments'] if name != output]
+        return []
 
     def description_of(self, output):
         """The one description the given joined video was divided from, as it was sent: '' once its chain is forgotten,
@@ -1461,9 +1475,10 @@ class ChainRunner:
                     record['split']['note'] = 'too_long'
             self._save(record)
 
-    def _watch_join(self, identity, work, sign, left, cancelled):
+    def _watch_join(self, identity, work, sign, left, stopping):
         """Joining on a thread of its own: a read or write that never comes back (a drive that went away) would else hold every
-        chain, and cancelling it too. Left alone, it stops by itself at its next sign and writes nothing more."""
+        chain, and cancelling it too. Left alone, it stops by itself at its next sign and writes nothing more. Joining
+        that goes on is waited for when the video is cancelled too: what is made is kept as one video either way."""
         result, ended = {}, threading.Event()
         def run():
             try:
@@ -1479,9 +1494,9 @@ class ChainRunner:
                 seen, quiet = sign[0], slept.Awake()
                 with self.lock:     # what a page sees of it: joining goes on (run_still says it of an engine)
                     self.progress_values.setdefault(identity, {})['said_at'] = self.wall()
-            if asked is None and cancelled():
+            if asked is None and (stopping() or self.closed.is_set()):
                 asked = slept.Awake()
-            if asked is not None and asked() > JOIN_LEFT_SECONDS or quiet() > JOIN_STILL_SECONDS:
+            if asked is not None and min(asked(), quiet()) > JOIN_LEFT_SECONDS or quiet() > JOIN_STILL_SECONDS:
                 left.set()
                 logging.warning('[FreeVideo] Chain joining gave no sign and is no longer waited for: %s', identity)
                 raise JoinLeft('Joining gave no sign of going on')
@@ -1491,17 +1506,16 @@ class ChainRunner:
 
     def _join(self, identity, snapshot):
         final_state = snapshot.get('join_final_state', 'done')
-        def cancelled():
+        def stopping():     # cancelled meanwhile: this joining is its last work, not begun again from the start
             with self.lock:
-                return self.closed.is_set() or (final_state != 'cancelled'
-                                               and self.records[identity]['state'] == 'cancelling')
+                return final_state != 'cancelled' and self.records[identity]['state'] == 'cancelling'
         index_by_output = {row['output']: row['index'] for row in snapshot['blocks'] if row['output']}
         with self.lock:
             self.joins[identity] = dict(part=0, count=len(store.leading_blocks(snapshot)))
         sign, left = [None], threading.Event()   # a new one at every sign of the work; set when it is no longer waited for
         def watched():
             sign[0] = object()
-            return left.is_set() or cancelled()
+            return left.is_set() or self.closed.is_set()
         def join_progress(part, count):
             sign[0] = object()
             with self.lock:
@@ -1517,7 +1531,7 @@ class ChainRunner:
         texts = [row['inputs']['text'] for row in snapshot['blocks']]
         texts += [row['inputs'].get('text') for row in snapshot['snapshot']['prompt'].values()
                   if isinstance(row, dict) and isinstance(row.get('inputs'), dict)]
-        failure, failure_fields, stood = None, None, False
+        failure, failure_fields = None, None
         promised = kept = 0
         reasons, join_result = [], {}
         try:
@@ -1530,12 +1544,12 @@ class ChainRunner:
             if kept < promised:
                 logging.warning('[FreeVideo] Chain seams joined without sound smoothing: %s%s', identity,
                                 self._kept_reasons(reasons))
-            output = self._watch_join(identity, lambda: self.host.join(snapshot, watched), sign, left, cancelled)
+            output = self._watch_join(identity, lambda: self.host.join(snapshot, watched), sign, left, stopping)
             if not isinstance(output, str) or not output:
                 raise ValueError('Joining did not return a video path')
         except Exception as error:
             message = str(error)
-            failure, failure_fields, stood = message[:300], join_failure(error), isinstance(error, JoinLeft)
+            failure, failure_fields = message[:300], join_failure(error)
             if 'workflow' in message.lower() or any(isinstance(value, str) and value and any(
                     part in message for part in (value, repr(value)[1:-1], json.dumps(value)[1:-1])) for value in texts):
                 failure = 'Joining failed'
@@ -1544,11 +1558,10 @@ class ChainRunner:
             record = self.records[identity]
             if self.closed.is_set():
                 return
-            elif cancelled() and not stood:
-                record['state'] = self._finish_blocks(record, 'cancelled')
-            elif failure is not None:
-                # What stood still is not joined once more for the cancelled video: it would stand again.
-                record.update(state='cancelled' if cancelled() else final_state, output_state='failed', output_error=failure, **failure_fields)
+            if stopping():
+                final_state = 'cancelled'
+            if failure is not None:
+                record.update(state=final_state, output_state='failed', output_error=failure, **failure_fields)
                 logging.warning('[FreeVideo] Chain joining failed: %s', identity)
             else:
                 # Only the blocks the joined video is made of count, as `_work_lineage` counts them for a record without these fields.
@@ -1676,11 +1689,23 @@ class ChainRunner:
                         after=deepcopy(block['after']), before=deepcopy(block['before']), overall=deepcopy(value),
                         **({'view': view} if view else {}))
 
+    def forget_more(self):
+        """Cut down the files of the next few old chains."""
+        with self.lock:
+            for identity in list(self.old_left)[:store.FORGET_AT_ONCE]:
+                kept = self.old_left.pop(identity)
+                if identity in self.forgotten:      # else deleted meanwhile, and its file with it
+                    store.forget(self.store_dir, kept)
+
     def _work(self):
+        again = time.monotonic() + store.FORGET_AGAIN_SECONDS
         while not self.closed.is_set():
             self.wake.clear()
             try:
                 self.step()
+                if self.old_left and time.monotonic() >= again:
+                    again = time.monotonic() + store.FORGET_AGAIN_SECONDS
+                    self.forget_more()
             except Exception:
                 logging.exception('[FreeVideo] Chain scheduler pass failed')
             self.wake.wait(self.poll)

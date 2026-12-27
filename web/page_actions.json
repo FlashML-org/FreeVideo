@@ -1,0 +1,10 @@
+{
+  "actions": [
+    {"id": "clipboard.duplicate", "name": {"en": "Duplicate", "zh": "创建副本"},
+     "said": {"en": ["duplicate", "copy this card", "another one like this"], "zh": ["创建副本", "复制", "来一份一样的"]},
+     "takes": {"cards": "cards"}, "gives": "cards", "ai": "do", "undo": true, "page": false},
+    {"id": "audio.record", "name": {"en": "Record", "zh": "录音"},
+     "said": {"en": ["record my voice", "use my voice", "record"], "zh": ["录音", "用我的声音", "我来念"]},
+     "takes": {"card": "empty audio card"}, "gives": "seconds", "ai": "ask", "undo": true, "page": true, "seconds_most": 30}
+  ]
+}

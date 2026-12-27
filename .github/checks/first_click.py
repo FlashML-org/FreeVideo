@@ -1,0 +1,259 @@
+"""How long a double click on FreeVideo.exe takes to bring up its window, and whether one ever brings up nothing. (Windows)
+
+    python first_click.py <turn> <work folder> <last release's folder> <new version's folder>
+
+A folder holds what a release publishes for Windows: the launcher and its update-windows.json. The installation is a stand-in
+without an engine; every launcher opened is the real package, started as a double click starts it. Nobody can restart this computer
+in between, so each turn is a computer of its own that was started for it: the first opening is the first one ever on it. The file
+was written and read shortly before, which a person's file after a restart was not: a person's computer may take longer.
+
+On each computer both versions are opened, an odd turn the new one first, an even turn the last release:
+  first        the first double click
+  again        after it was ended
+  twice        a second double click three seconds after the first: one window in the end
+  closed       closed by its own X, and double-clicked again 0.3, 1 and 2 seconds later
+  updated      (the last release's computer) the new version came as a whole package: the desktop icon, which still names the old file
+Every line says the seconds from the click to the window, and whether that window was in front.
+
+The last line is VERDICT: PASS, NOTHING OPENED (after some click no window of the new version came within OPENS seconds, or not one
+window was there in the end) or CANNOT TELL (something of the check itself did not work). Only the new version decides, what it does after the
+last release's file was updated to it included. When the last release alone opened nothing, that is said and is no red: it is out already.
+How long it took decides nothing either: the numbers are for reading."""
+import ctypes
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+import back_check
+import real_update
+
+OPENS = 150
+CannotTell = back_check.CannotTell
+
+
+def windows_now():
+    """FreeVideo's own windows a person can see: {number: process}. A message box is none, it is told apart in boxes()."""
+    return {number: pid for number, pid, kind, _ in seen() if kind.startswith('Qt')}
+
+
+def boxes():
+    return [title for _, _, kind, title in seen() if not kind.startswith('Qt')]
+
+
+def seen():
+    import psutil
+    from ctypes import wintypes
+    user, found = ctypes.WinDLL('user32', use_last_error=True), []
+    called = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def each(window, _):
+        if not user.IsWindowVisible(window):
+            return True
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        try:            # asked each time: a number is given to another program once its own has ended
+            name = psutil.Process(owner.value).name().lower()
+        except (psutil.Error, OSError):
+            return True
+        if name.startswith('freevideo'):
+            kind, title = ctypes.create_unicode_buffer(200), ctypes.create_unicode_buffer(200)
+            user.GetClassNameW(window, kind, 200)
+            user.GetWindowTextW(window, title, 200)
+            found.append((window, owner.value, kind.value, title.value))
+        return True
+    user.EnumWindows.argtypes = [called, wintypes.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.GetClassNameW.argtypes = user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.EnumWindows(called(each), 0)
+    return found
+
+
+def in_front():
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.GetForegroundWindow.restype = ctypes.c_void_p
+    return user.GetForegroundWindow()
+
+
+def press_x(number):
+    from ctypes import wintypes
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    if not user.PostMessageW(number, 0x10, 0, 0):       # WM_CLOSE
+        raise CannotTell('its window did not take the X')
+
+
+class Walk:
+    def __init__(self, evidence, name):
+        self.evidence, self.name, self.rows = evidence, name, []
+
+    def came(self, how, began, before=()):
+        """Wait for a window of a process that is not in `before`; one row of the table. A window of `before` that is still there
+        after half a minute was not closed after all: the click brought that one back."""
+        end = time.monotonic() + OPENS
+        while time.monotonic() < end:
+            now = windows_now()
+            new = {number: pid for number, pid in now.items() if pid not in before}
+            if not new and now and time.monotonic() - began >= 30:
+                print('NOTE the window from before the click is still there', flush=True)
+                new = now
+            if new:
+                took = time.monotonic() - began
+                time.sleep(1)
+                front = in_front() in new
+                return self.row(how, took, front)
+            time.sleep(.1)
+        self.evidence.note('%s %s, no window' % (self.name, how), picture=True)
+        return self.row(how, None, False)
+
+    def row(self, how, took, front):
+        self.rows.append(dict(version=self.name, how=how, seconds=None if took is None else round(took, 1), front=front))
+        print('%s %-22s %s' % (self.name, how, 'NO WINDOW in %d s; message boxes: %s' % (OPENS, boxes()) if took is None
+                               else 'window after %5.1f s, %s' % (took, 'in front' if front else 'NOT in front')), flush=True)
+        return took is not None
+
+    def one_stays(self, how, seconds=20):
+        """One window in the end: what else was started has ended or stays behind it without one."""
+        end = time.monotonic() + 100
+        since, had = time.monotonic(), None
+        while time.monotonic() < end:
+            now = windows_now()
+            if now != had or len(now) != 1:
+                since, had = time.monotonic(), now
+            elif time.monotonic() - since >= seconds:
+                return True
+            time.sleep(.5)
+        self.evidence.note('%s %s, in the end' % (self.name, how), picture=True)
+        self.rows.append(dict(version=self.name, how=how + ', in the end', seconds=None, front=False))
+        print('%s %-22s IN THE END %d windows, not one' % (self.name, how, len(had or {})), flush=True)
+        return False
+
+
+def nothing_runs(computer):
+    computer.close()
+    if windows_now():
+        raise CannotTell('a window of before is still there')
+
+
+def side(version, work, update=None):
+    """One version on a computer of its own; the rows. `update`: the version that comes afterwards as a whole package."""
+    work.mkdir()
+    computer = back_check.Computer(work)
+    here = work / 'Downloads'
+    here.mkdir()
+    version.runs = Path(shutil.copy2(version.launcher, here / back_check.LAUNCHER))
+    made = computer.code(version, back_check.INSTALL, version.update, computer.place, back_check.free_port())
+    if made.returncode:
+        raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
+    icons = json.loads(made.stdout.splitlines()[-1])
+    walk = Walk(real_update.Evidence(computer, work / 'evidence'), version.name)
+    click = computer.icon(str(version.runs))        # as Explorer opens a file that is double-clicked
+
+    def opens(how, start=click, before=()):
+        began = time.monotonic()
+        start()
+        return walk.came(how, began, before)
+
+    def by_hand():
+        opens('first')
+        nothing_runs(computer)
+        opens('again')
+        nothing_runs(computer)
+
+        began = time.monotonic()
+        click()
+        time.sleep(3)
+        click()
+        if walk.came('twice', began):
+            walk.one_stays('twice')
+        for wait in (.3, 1, 2):
+            nothing_runs(computer)
+            click()
+            end = time.monotonic() + OPENS
+            while not windows_now() and time.monotonic() < end:
+                time.sleep(.2)
+            if not windows_now():
+                walk.row('before the X', None, False)
+                continue
+            time.sleep(5)       # it settles
+            (number, pid), = list(windows_now().items())[:1]
+            press_x(number)
+            time.sleep(wait)
+            how = 'X, %.1f s, click' % wait
+            if opens(how, before={pid}):
+                walk.one_stays(how, 8)
+    try:
+        try:
+            by_hand()
+        except Exception as error:
+            if update is None:
+                raise
+            # The last release is out already: what cannot be told of it decides nothing. Its update to the new version still does.
+            print('%s: the rest was not measured (the last release: it decides nothing here): %s' % (version.name, error), flush=True)
+        nothing_runs(computer)
+        if update is not None:
+            back_check.take(computer, version, update)
+            walk.name = '%s to %s' % (version.name, update.name)
+            for how in ('updated, icon', 'updated, icon again'):
+                before = computer.noted_at()
+                if opens(how, computer.icon(icons[0])):
+                    revision = computer.settled(before)
+                    if revision != update.revision:
+                        raise CannotTell('the icon opened %s, not the new version: the time says nothing' % revision)
+                nothing_runs(computer)
+        return walk.rows
+    finally:
+        computer.close()
+
+
+def protection():
+    """What the computer says of its own virus protection; it is off or looks away on many of these computers."""
+    program = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    ask = ("$s = Get-MpComputerStatus; $p = Get-MpPreference; "
+           "\"real-time protection: $($s.RealTimeProtectionEnabled); left out: $(@($p.ExclusionPath) -join ', ')\"")
+    env = {key: value for key, value in os.environ.items() if key.upper() != 'PSMODULEPATH'}
+    try:
+        done = subprocess.run([str(program), '-NoProfile', '-NonInteractive', '-Command', ask], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=60)
+        return done.stdout.decode('utf-8', 'replace').strip() or 'not known: ' + done.stderr.decode('utf-8', 'replace').strip()[-200:]
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 'not known: %r' % error
+
+
+def main():
+    turn, work, last, new = int(sys.argv[1]), *(Path(value).resolve() for value in sys.argv[2:5])
+    if os.name != 'nt':
+        raise SystemExit('Windows only')
+    if work.exists():
+        raise SystemExit('the work folder must be new')
+    work.mkdir(parents=True)
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.GetTickCount64.restype = ctypes.c_uint64
+    print('turn %d; this computer runs for %d minutes; %s' % (turn, kernel.GetTickCount64() // 60000, protection()), flush=True)
+    rows, verdict = [], 'CANNOT TELL'
+    try:
+        last, new = back_check.Version(last, work), back_check.Version(new, work)
+        sides = [lambda: side(new, work / 'new'), lambda: side(last, work / 'last', new)]
+        for each in sides if turn % 2 else reversed(sides):
+            rows += each()
+        silent = [row for row in rows if row['seconds'] is None]
+        for row in silent:
+            print('nothing opened: %s, %s%s' % (row['version'], row['how'], ' (the last release: it decides nothing here)' if row['version'] == last.name else ''), flush=True)
+        verdict = 'NOTHING OPENED' if any(row['version'] != last.name for row in silent) else 'PASS'
+    except CannotTell as error:
+        print('STOPPED', error, flush=True)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    (work / 'rows.json').write_text(json.dumps(dict(turn=turn, rows=rows, verdict=verdict), indent=1), encoding='utf-8')
+    print('ROWS ' + json.dumps(rows), flush=True)
+    print('VERDICT: ' + verdict, flush=True)
+    return 0 if verdict == 'PASS' else 1 if verdict == 'NOTHING OPENED' else 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
