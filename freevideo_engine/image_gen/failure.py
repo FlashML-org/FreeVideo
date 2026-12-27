@@ -10,6 +10,7 @@ import traceback
 
 from .. import __version__
 from ..disk_space import ran_out
+from . import card_room
 from .image_model import H3, QWEN
 
 MODEL_IDS = (H3, QWEN)
@@ -46,8 +47,8 @@ MESSAGES = {
                          '所选的图像模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'),
     'model_unreadable': ('The image generation model files could not be read. Repair them in the launcher and try again.',
                         '无法读取图像生成模型的文件。请在启动器里修复后再试。'),
-    'device_unavailable': ('The graphics card is not available right now. Try again later.',
-                          '显卡暂时无法使用，请稍后再试。'),
+    'device_unavailable': ('The graphics card is not available. Restart the computer, then generate again. If it happens again, update the NVIDIA driver.',
+                          '显卡无法使用。请重启电脑后重新生成；如仍然出现，请更新 NVIDIA 显卡驱动。'),
     'gpu_kernels_failed': ("The graphics card's computation check did not pass. Update the graphics card driver, then restart "
                            'FreeVideo. If the check still does not pass, download the report and report the problem.',
                            '显卡的计算检查未通过。请更新显卡驱动后重新启动 FreeVideo；如仍未通过，请下载报告并提交问题。'),
@@ -285,6 +286,9 @@ class StageTimes:
 _H3_PLAN_INTS = ('resident_layers', 'kept_layers', 'vae_tile_size', 'planned_peak_bytes', 'budget_bytes', 'card_total_bytes',
                  'card_free_bytes', 'sequence_rows', 'pinned_layers', 'pinned_bytes')
 _H3_PLAN_FLAGS = ('vae_tiling', 'feasible', 'shared_card', 'capped')
+# The last steps of a picture whose seconds its report gives.
+SHORTAGES_KEPT = 16
+STEPS_KEPT = 32
 _GPU_READING = ('total_bytes', 'used_bytes', 'budget_bytes', 'owned_credit_bytes', 'native_credit_bytes')
 
 
@@ -309,6 +313,13 @@ class Context:
         self.encoder_load_seconds = None
         # Readings taken every few seconds while the worker runs (service.MemorySampler): numbers and fixed words only.
         self.memory_sampler = None
+        # Windows: this process's share of the card while the picture was made (card_room.Watch), and how long each of
+        # the last steps took: a picture that stands still leaves them too.
+        self.card = {}
+        self.step_at, self.step_seconds = None, []
+        # Every try of this picture that ran out of memory, and what it was held to.
+        self.shortages = []
+        self.asked = None   # what was asked for, and what was free on the card then (the service's as_it_worked)
         self.update_request(value)
 
     def note_start(self):
@@ -340,6 +351,29 @@ class Context:
     def note_progress(self, stage, fraction):
         if stage in STAGES and _number(fraction):
             self.progress = dict(stage=stage, fraction=round(float(fraction), 3))
+            now = self.timing.clock()
+            if stage == 'denoise':
+                if self.step_at is not None:
+                    self.step_seconds = (self.step_seconds + [round(max(0., now - self.step_at), 2)])[-STEPS_KEPT:]
+                self.step_at = now
+            else:
+                self.step_at = None
+
+    def note_card(self, value):
+        self.card.update({key: value[key] for key in card_room.FIELDS if type(value.get(key)) is int and value[key] >= 0})
+
+    def note_shortage(self, value, row):
+        """A try that ran out of memory: numbers and fixed words only."""
+        fact = {key: value[key] for key in ('width', 'height') if type(value.get(key)) is int}
+        fact['stage'] = row.get('stage') if row.get('stage') in STAGES else self.timing.stage
+        edge = value['h3'].get('reference_edge') if isinstance(value.get('h3'), dict) else None
+        if type(edge) is int:
+            fact['reference_edge'] = edge
+        fact.update({key: row[key] for key in ('limit_bytes', 'free_bytes') if type(row.get(key)) is int and row[key] >= 0})
+        if row.get('memory') == 'host':
+            fact['memory'] = 'host'
+        fact['without_limit'] = value.get('without_limit') is True
+        self.shortages = (self.shortages + [fact])[-SHORTAGES_KEPT:]
 
     def update_request(self, value):
         if not isinstance(value, dict):
@@ -451,9 +485,17 @@ class Context:
         if type(self.gpu_reading.get('owned_unreported')) is bool and gpu:
             gpu['owned_unreported'] = self.gpu_reading['owned_unreported']
         if gpu:
-            service['gpu_at_request_start'] = gpu
+            from ..diagnostic_resources import card_room
+            room = card_room(self.gpu_reading.get('card_room'))
+            service['gpu_at_request_start'] = dict(gpu, card_room=room) if room else gpu
         if self.h3_plan:
             service['h3_plan'] = dict(self.h3_plan)
+        if self.card:
+            service['card'] = dict(self.card)
+        if self.shortages:
+            service['shortages'] = [dict(fact) for fact in self.shortages]
+        if self.step_seconds:
+            service['step_seconds'] = list(self.step_seconds)
         if self.progress:
             service['progress_at_exit'] = dict(self.progress)
         # A load still going on is counted up to now: a request that failed in it, or a report made while it runs.

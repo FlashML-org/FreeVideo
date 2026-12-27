@@ -2,6 +2,8 @@
 import importlib
 import logging
 
+from . import start_steps
+
 # (module, required). Each module's register(). A required group that fails stops startup; the others log under their
 # name in OPTIONAL and go on.
 GROUPS = (
@@ -66,6 +68,7 @@ def register(package):
     """Register every group on the current host; returns the optional groups that failed."""
     failed = []
     for name, required in GROUPS:
+        start_steps.step(start_steps.GROUP + name.replace('.', '_'))     # a start that stands still tells in which
         try:
             importlib.import_module(f'{package}.{name}').register()
         except Exception as error:

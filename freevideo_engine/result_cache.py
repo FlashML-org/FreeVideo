@@ -259,7 +259,8 @@ def request_key(prompt, seed, canvas, sampling_plan, extra, machine, resources, 
         if inspection:
             inspection.phases['inputs'] = time.monotonic() - input_started
             inspection.check()
-        ignored = {'FREEVIDEO_RESIDENT_SESSION', 'FREEVIDEO_RUNTIME_LOCK_FD', 'FREEVIDEO_RUNTIME_LOCK_HANDLE'}
+        # How this run is started, not what it makes. Some of it is added on the way, and the key is taken again at the end.
+        ignored = {'FREEVIDEO_RESIDENT_SESSION', 'FREEVIDEO_RUNTIME_LOCK_FD', 'FREEVIDEO_RUNTIME_LOCK_HANDLE', 'FREEVIDEO_CARD_HOLDERS'}
         prefixes = ('FREEVIDEO_', 'CUDA_', 'NVIDIA_', 'PYTORCH_', 'TORCH_', 'TRITON_')
         if native:
             prefixes += ('MLX_', 'MTL_', 'METAL_')

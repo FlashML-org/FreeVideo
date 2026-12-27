@@ -23,6 +23,8 @@ YIELD_BYTES = 1 << 30
 # With no reserve free on the card (keeps_idle), a smaller take by another program already ends the wait: on a full
 # card the other program would otherwise have to make do with what is left.
 TIGHT_YIELD_BYTES = 256 << 20
+# A model a warm-up loaded, with no picture made yet, also goes on Windows once the whole card has less than this free.
+AHEAD_CARD_FREE = 256 << 20
 # The wait of a worker that keeps its model until something needs the room (no time limit).
 STAY_SECONDS = 365 * 24 * 3600.
 # The last words of a worker that left because another program needed the card or host memory.
@@ -142,6 +144,24 @@ def _nvml_card(device):
     return _NVML[key]
 
 
+def whole_card_free(device):
+    """Free bytes of the whole card from the driver, or None. CUDA's own figure on Windows (card_free_bytes) is this
+    process's share, which does not move when another program takes memory."""
+    card = _nvml_card(device)
+    if card is None:
+        return None
+    try:
+        import ctypes
+        from ..monitoring import Memory
+        lib, handle = card
+        memory = Memory()
+        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(memory)) or not memory.total or memory.used > memory.total:
+            return None
+        return int(memory.total - memory.used)
+    except Exception:
+        return None
+
+
 def card_other_use(device):
     """{process id: card bytes} of the programs on the card that are not ours (compute and graphics), or None when
     the driver does not report memory per process (some Windows drivers) or NVML is missing."""
@@ -207,11 +227,12 @@ class Crowding:
 
     The worker's own memory does not change while it waits, so a drop in free memory is theirs; and where the driver
     reports memory per program, the growth of each other program is added up as well, so one program giving memory
-    back does not hide another taking it."""
+    back does not hide another taking it. Less than ``least`` free on the card also ends the wait."""
 
     def __init__(self, read, limit=YIELD_BYTES, host=None, host_limit=HOST_YIELD_BYTES, host_least=HOST_LEAST_BYTES,
-                 host_after=0., clock=time.monotonic, others=None):
+                 host_after=0., clock=time.monotonic, others=None, least=0):
         self.read = read
+        self.least = least
         self.others = others
         self.others_start = others() if others is not None else None
         self.limit = limit
@@ -234,6 +255,8 @@ class Crowding:
         # a reading that failed for a while).
         now = self.read()
         if self.start is not None and now is not None and self.start - now >= self.limit:
+            return True
+        if now is not None and now < self.least:
             return True
         if self.host is None or self.clock() < self.host_from:
             return False

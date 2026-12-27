@@ -24,12 +24,14 @@ def kernel32():
         'Thread32Next': (BOOL, [HANDLE, C.c_void_p]),
         'OpenThread': (HANDLE, [DWORD, BOOL, DWORD]),
         'ResumeThread': (DWORD, [HANDLE]),
+        'SuspendThread': (DWORD, [HANDLE]),
         'GetThreadTimes': (BOOL, [HANDLE, C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p]),
         'GetProcessIoCounters': (BOOL, [HANDLE, C.c_void_p]),
         'GetProcessTimes': (BOOL, [HANDLE, C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p]),
         'GlobalMemoryStatusEx': (BOOL, [C.c_void_p]),
         'CreateJobObjectW': (HANDLE, [C.c_void_p, C.c_wchar_p]),
         'SetInformationJobObject': (BOOL, [HANDLE, C.c_int, C.c_void_p, DWORD]),
+        'QueryInformationJobObject': (BOOL, [HANDLE, C.c_int, C.c_void_p, DWORD, C.c_void_p]),
         'AssignProcessToJobObject': (BOOL, [HANDLE, HANDLE]),
         'TerminateJobObject': (BOOL, [HANDLE, DWORD]),
         'CreateEventW': (HANDLE, [C.c_void_p, BOOL, BOOL, C.c_wchar_p]),
@@ -259,8 +261,29 @@ def thread_created(tid):
         lib.CloseHandle(thread)
 
 
+def _resume(lib, thread):
+    """Take one hold off a thread; how many it had. It runs once none is left."""
+    before = lib.ResumeThread(thread)
+    if before == 0xFFFFFFFF:
+        raise C.WinError(C.get_last_error())
+    return before
+
+
+def _held(lib, thread):
+    """Whether anything still holds a thread. Windows tells it only to one that holds it too, for that moment."""
+    before = lib.SuspendThread(thread)
+    if before == 0xFFFFFFFF:
+        return False    # it has ended
+    _resume(lib, thread)
+    return before > 0
+
+
 def resume_suspended(pid):
-    """Resume the initial thread of a process created with CREATE_SUSPENDED; how many threads the process had.
+    """Resume the initial thread of a process created with CREATE_SUSPENDED; (how many threads the process had, how many
+    holds of other programs the thread had besides ours).
+
+    Only our own hold is taken off. What another program holds, security software that looks into new processes for one,
+    is its decision and stays held until it lets go; the count is for the report of a start that never answered.
 
     Such a process has run nothing yet, so more than one thread means that another program (an overlay, security
     software) put its own in. Those are its business and stay as they are; ours is the one Windows made with the
@@ -276,11 +299,23 @@ def resume_suspended(pid):
             first = threads[min(made)[1]]
     thread = checked(lib.OpenThread(0x0002, False, first))  # THREAD_SUSPEND_RESUME
     try:
-        if lib.ResumeThread(thread) == 0xFFFFFFFF:
-            raise C.WinError(C.get_last_error())
+        others = max(0, _resume(lib, thread) - 1)
     finally:
         lib.CloseHandle(thread)
-    return len(threads)
+    return len(threads), others
+
+
+def held_threads(pid):
+    """(threads of process `pid`, how many of them something holds): a held thread does not run, whatever it was doing."""
+    lib, threads, held = kernel32(), thread_ids(pid), 0
+    for tid in threads:
+        thread = lib.OpenThread(0x0002, False, tid)
+        if thread:
+            try:
+                held += _held(lib, thread)
+            finally:
+                lib.CloseHandle(thread)
+    return len(threads), held
 
 
 class ProcessCounters(C.Structure):
@@ -615,6 +650,15 @@ class JobLimits(C.Structure):
                 ('job_memory', SIZE_T), ('peak_process_memory', SIZE_T), ('peak_job_memory', SIZE_T)]
 
 
+class JobAccounting(C.Structure):
+    _fields_ = [(n, C.c_int64) for n in ('user', 'kernel', 'period_user', 'period_kernel')] + [
+        (n, DWORD) for n in ('faults', 'total', 'active', 'terminated')] + [('io', IoCounters)]
+
+
+class JobProcesses(C.Structure):
+    _fields_ = [('assigned', DWORD), ('count', DWORD), ('ids', SIZE_T * 64)]
+
+
 class Job:
     """Uninherited owner handle: controller death kills its entire worker tree."""
     def __init__(self):
@@ -635,6 +679,33 @@ class Job:
     def kill(self):
         if self.handle:
             checked(kernel32().TerminateJobObject(self.handle, 1))
+
+    def counts(self):
+        """JobAccounting of everything in the job, what has ended included; None when closed."""
+        if not self.handle:
+            return None
+        counts = JobAccounting()
+        checked(kernel32().QueryInformationJobObject(self.handle, 8, C.byref(counts), C.sizeof(counts), None))
+        return counts
+
+    def pids(self):
+        """The processes in the job now (the first 64)."""
+        if not self.handle:
+            return []
+        listed = JobProcesses()
+        kernel32().QueryInformationJobObject(self.handle, 3, C.byref(listed), C.sizeof(listed), None)   # fails with more: the first ones are there
+        return list(listed.ids[:min(listed.count, len(listed.ids))])
+
+    def used(self):
+        """(seconds of processor time, processes now)."""
+        counts = self.counts()
+        return counts and ((counts.user + counts.kernel) / 1e7, counts.active)
+
+    def progress(self):
+        """(seconds of processor time, page faults, (reads, processes ever started)): none of it moves while everything in
+        the job stands still. A library is mapped, not read: Windows fetches it by page faults, which are no reads."""
+        counts = self.counts()
+        return counts and ((counts.user + counts.kernel) / 1e7, counts.faults, (counts.io.reads, counts.total))
 
     def close(self):
         if self.handle:

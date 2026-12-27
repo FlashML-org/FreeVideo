@@ -134,8 +134,9 @@ def _gpu_busy(server):
     if server is None:
         return False
     # The host's queue, the picture service and the prompt model, as the GPU activity register knows them.
+    from .locking import sound_on_card
     from .tasks.activity import ACTIVITY
-    return ACTIVITY.busy('video', 'image', 'vlm')
+    return ACTIVITY.busy('video', 'image', 'vlm') or sound_on_card() is not None
 
 
 def run_job(request, *, root, out, phase, cancelled, server=None, service=None, busy=None, poll=POLL_SECONDS):

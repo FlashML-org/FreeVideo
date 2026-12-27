@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 
-from . import h3_dit, reference_fit
+from . import card_room, card_steps, h3_dit, reference_fit
 from .. import picture_size
 from ..resident_process import placed_encoder_bytes  # noqa: F401  (kept here: this module's callers and tests use the name)
 from ..log_tail import tail as log_tail
@@ -224,9 +224,10 @@ def hold_to_free(floor, *, budget, free, limit, total, kept=None):
     """What is estimated not to fit, or barely, is tried all the same, held to what is free (this process's own memory
     included): a real shortage then says so and the picture steps down. Left alone, Windows would go on in system memory, about
     a thousand times slower, with no error. ``budget`` is what the plan has, a kept decoder left out. Whether it is held."""
-    tight = floor + FIT_ALLOWANCE > budget
+    tight = floor + FIT_ALLOWANCE > budget and not card_room.lifted()
     if tight or kept is not None and kept.held_to_free:
         torch.cuda.set_per_process_memory_fraction(min(1.0, (min(limit, free) if tight else limit) / total))
+        card_room.held(min(limit, free) if tight else None)
         if kept is not None:
             kept.held_to_free = tight   # the next picture that fits has the whole card again
     return tight
@@ -577,8 +578,7 @@ def prepare(dit_path, vae_path, *, kept, resident_endpoint=None, should_stop=lam
         # Already kept: only blocks that were moved to the host for room go back to the card, from their locked
         # host copy; nothing is read from the file again.
         model, stack = held[1]
-        free, _ = torch.cuda.mem_get_info()
-        budget = max(0, min(card_budget(None), int(free + torch.cuda.memory_reserved())) - encoder_room)
+        budget = max(0, min(card_budget(None), card_room.room(torch)) - encoder_room)
         plan = plan_image(gpu_budget_bytes=budget, host_available_bytes=None, width=canvas_w, height=canvas_h,
                           shape=picture_shape(model, stack), sequence_rows=0)
         before = getattr(stack, 'resident', 0)
@@ -593,8 +593,7 @@ def prepare(dit_path, vae_path, *, kept, resident_endpoint=None, should_stop=lam
     else:
         if host_free is not None and host_free < host_floor():
             return 'host_memory'
-        free, _ = torch.cuda.mem_get_info()
-        budget = max(0, min(card_budget(None), int(free + torch.cuda.memory_reserved())) - encoder_room)
+        budget = max(0, min(card_budget(None), card_room.room(torch)) - encoder_room)
         model, stack = load_dit(dit_path, device, host_free)
         try:
             plan = plan_image(gpu_budget_bytes=budget, host_available_bytes=host_free, width=canvas_w, height=canvas_h,
@@ -689,7 +688,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         placed = placed_encoder_bytes(resident_endpoint)
         if copies and free_now is not None and not leave_encoder:
             # The same by what is free now: other programs have some of the card.
-            held = torch.cuda.memory_reserved() if torch.cuda.is_initialized() else -PICTURE_CONTEXT
+            held = card_room.own(torch) if torch.cuda.is_initialized() else -PICTURE_CONTEXT
             leave_encoder = (floor(edge) + reference_fit.BESIDE_ENCODER - RESIDENT_CONTEXT
                              > free_now + placed + held)
         shared_card = not leave_encoder
@@ -712,7 +711,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         keep_encoder, why = keep_encoder_decision(
             free_now=free_now, placed=placed, shape=shape,
             budget_cap=vram_gib * 2**30 - PICTURE_CONTEXT if vram_gib else float('inf'),
-            reserved=torch.cuda.memory_reserved() if initialized else 0, vae_held=vae_held,
+            reserved=card_room.own(torch) if initialized else 0, vae_held=vae_held,
             host_free=None if same_dit else host_free_bytes(), width=width, height=height,
             sequence_rows=reference_sequence_rows(copies), context=0 if initialized else PICTURE_CONTEXT)
         stats['encoder_keep'] = why
@@ -754,7 +753,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     moments = []
     if copies:
         # The size they fit at in what is free now that the words are done; where none does, the smallest is tried.
-        room = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved()
+        room, ceiling = card_room.readings(torch)
+        room = card_room.size_room(room, ceiling)
         room = min(room, card_budget(vram_gib)) if vram_gib else room
         # The estimate is a quarter GiB or more above what was measured, on every size tried.
         smaller = edges[edges.index(edge):]
@@ -770,6 +770,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         if vram_gib:
             total = torch.cuda.get_device_properties(0).total_memory
             torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
+        elif ceiling is not None:
+            card_room.hold(torch, ceiling)   # not what the last picture was held to
         torch.cuda.reset_peak_memory_stats()
         # The encoder's peak (about 3 GiB) was never planned beside the blocks and decoder kept from the last picture.
         moments = reference_moments(copies, vae_path, torch.device('cuda'), cache=reference_cache,
@@ -794,7 +796,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     # CUDA context may already hold part of it, and the planner fills whatever it is given with resident blocks.
     free, _ = torch.cuda.mem_get_info()
     reserved = torch.cuda.memory_reserved()
-    budget = min(card_budget(vram_gib), int(free + reserved))
+    room, ceiling = card_room.readings(torch)
+    budget = min(card_budget(vram_gib), room)
     # A decoder kept from the previous picture is not part of the next denoise plan.
     vae_held = 0
     if kept is not None and 'vae' in kept.items:
@@ -807,11 +810,14 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     stats['budget_gib'] = round(budget / 2**30, 2)
     if kept is not None:
         kept.budget = budget
+    if ceiling is not None:
+        # Windows: held once the blocks are placed, below. What the last picture was held to is no measure for this one.
+        card_room.hold(torch, None)
     if vram_gib:
         # The allocator limit is the caller's limit; the plan above already keeps inside the smaller budget, and a
         # limit that also left out the kept decoder would count it twice.
         torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
-    if hold_to_free(denoise_floor_bytes(copies, width, height), budget=budget, free=free + reserved,
+    if hold_to_free(denoise_floor_bytes(copies, width, height), budget=budget, free=room,
                     limit=card_budget(vram_gib), total=total, kept=kept):
         stats['held_to_free'] = True
     canvas_h, canvas_w = h3_dit.canvas_size(height, width)
@@ -842,6 +848,9 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     plan = plan_image(gpu_budget_bytes=budget, host_available_bytes=host_free, width=canvas_w, height=canvas_h,
                       shape=shape, sequence_rows=reference_sequence_rows(copies))
     stack.set_resident(plan.dit_resident_layers if resident is None else resident)
+    if ceiling is not None:
+        # Past this Windows goes on in system memory, many times slower, and says nothing.
+        card_room.hold(torch, min(card_budget(vram_gib), ceiling))
     stats.update(load_s=round(time.perf_counter() - tick, 2), canvas=[canvas_h, canvas_w],
                  resident=plan.dit_resident_layers if resident is None else resident,
                  planned_peak_gib=round(plan.peak_allocated_bytes / 2**30, 2), host_mode=plan.host_mode)
@@ -856,8 +865,12 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     from .h3_vae import reference_latents
     ref_latents = [reference_latents(m.to(device), generator, 'cpu' if cpu_noise else None) for m in moments]
 
+    giving = card_steps.begin(torch, stack, None if ceiling is None else min(card_budget(vram_gib), ceiling))
+
     def step(i, n):
         check()
+        if giving is not None:
+            giving.step()
         report('denoise', i, n)
 
     tick = time.perf_counter()
@@ -867,11 +880,14 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
                                 preview_callback=preview, references=ref_latents)
         torch.cuda.synchronize()
         stats['sample_s'] = round(time.perf_counter() - tick, 2)
-        stats['denoise_peak_gib'] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+        peak = max(torch.cuda.max_memory_allocated(), giving.peak if giving is not None else 0)
+        stats['denoise_peak_gib'] = round(peak / 2**30, 2)
     finally:
+        if giving is not None:
+            giving.close()
         if kept is not None and resident is None and plan.dit_kept_layers is not None and stack.offloader.at_boundary:
             # The decode stage was planned with this many blocks on the card.
-            stack.set_resident(plan.dit_kept_layers)
+            stack.set_resident(plan.dit_kept_layers if giving is None else giving.most(plan.dit_kept_layers))
         if (kept is not None and stack.offloader.at_boundary
                 and kept.keep('dit', str(dit_path), (model, stack), stack)):
             stats['dit_kept_after'] = True

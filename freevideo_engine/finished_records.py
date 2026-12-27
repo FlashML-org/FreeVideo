@@ -180,9 +180,10 @@ def pack(folder):
     return before - after
 
 
-def tidy(output_directory, now=None, busy=lambda: False, most=None):
+def tidy(output_directory, now=None, busy=lambda: False, most=None, pause=0, wait=time.sleep):
     """Go through the library: all finished videos but the newest are kept small, and the reports of the KEPT newest only.
-    Stops while a video is made (`busy`) or after `most` of them: the next time goes on."""
+    Stops while a video is made (`busy`) or after `most` of them: the next time goes on. `pause`: seconds after each folder it
+    changed. Compressing and deleting in hundreds of folders without a stop looks like a program that takes a person's files."""
     from .comfy_library import _ID, _plain, _RELEASING, _report
     from .runtime_alias import AliasUnavailable, checked_real_path
     freed, now = 0, time.time() if now is None else now
@@ -205,7 +206,7 @@ def tidy(output_directory, now=None, busy=lambda: False, most=None):
         order.setdefault(folder, len(order))
         if busy() or most is not None and packed >= most:
             break
-        folder = Path(folder)
+        folder, changed = Path(folder), False
         try:
             with _RELEASING:
                 state = json.loads((folder / 'comfy-request.json').read_text(encoding='utf-8'))
@@ -214,15 +215,17 @@ def tidy(output_directory, now=None, busy=lambda: False, most=None):
                 if name == PACKED and order[folder.as_posix()] >= KEPT:
                     for each in (PACKED, MONITOR_PACKED):
                         if os.path.lexists(folder / each) and _regular(folder / each):
-                            size = (folder / each).stat().st_size
+                            size, changed = (folder / each).stat().st_size, True
                             (folder / each).unlink()
                             freed += size
                 elif name == REPORT and order[folder.as_posix()] and now - written > REST_SECONDS:
                     _report(folder / 'video.mp4')
-                    packed += 1
+                    packed, changed = packed + 1, True
                     freed += pack(folder)
         except (OSError, ValueError, AttributeError, TypeError):
-            continue
+            pass
+        if pause and changed:
+            wait(pause)
     return freed
 
 

@@ -10,10 +10,11 @@ import sys
 import threading
 import time
 
-from . import LINE_LIMIT, keep, reference_fit
+from . import LINE_LIMIT, card_room, card_steps, keep, reference_fit
 from .failure import Context, built_kernel_failed, classify_exception, exception_details, host_memory_shortage, safe_plan
 from .step_preview import LIMIT as PREVIEW_LIMIT
 from ..picture_open import open_picture
+from ..system import windows
 
 
 class Inbox:
@@ -207,12 +208,18 @@ def warm_up(runner, value, should_stop, send):
     send(**facts)
 
 
-def hold(runner, idle_seconds=keep.IDLE_SECONDS):
-    """Start the long idle wait: hand back the allocator's cached memory, then watch the card."""
+def hold(runner, idle_seconds=keep.IDLE_SECONDS, ahead=False):
+    """Start the long idle wait: hand back the allocator's cached memory, then watch the card. ``ahead``: a warm-up loaded the
+    model and no picture was made with it. On Windows it then goes by what the whole card has free: other programs do not
+    show in this process's share, and on a full card Windows moves their memory out instead of letting it grow."""
     torch = sys.modules.get('torch')
     if torch is not None:
         torch.cuda.empty_cache()
-    return keep.Crowding(lambda: keep.card_free_bytes(runner.device), limit=keep.limit(runner.device),
+    read, limit, least = lambda: keep.card_free_bytes(runner.device), keep.limit(runner.device), 0
+    free = keep.whole_card_free(runner.device) if ahead and windows() else None
+    if free is not None:
+        read, limit, least = lambda: keep.whole_card_free(runner.device), max(1, min(limit, free // 2)), keep.AHEAD_CARD_FREE
+    return keep.Crowding(read, limit=limit, least=least,
                          others=lambda: keep.card_other_use(runner.device), host=keep.host_available_bytes,
                          host_least=getattr(runner, 'host_least_bytes', keep.HOST_LEAST_BYTES), host_after=idle_seconds)
 
@@ -291,7 +298,7 @@ def server_hold(runner, root):
                          host_least=getattr(runner, 'host_least_bytes', keep.HOST_LEAST_BYTES))
 
 
-def idle_wait(runner, requested, idle_seconds, *, at_least=0.):
+def idle_wait(runner, requested, idle_seconds, *, at_least=0., ahead=False):
     """(seconds, crowding) for the next wait: the long wait a kept model may have (``keep.wait_seconds``), at least
     ``at_least`` while the page is warming, and a watch that ends any wait longer than the idle time once another
     program needs the card or host memory. A warm-up never shortens the wait a picture left. In server mode the
@@ -315,7 +322,7 @@ def idle_wait(runner, requested, idle_seconds, *, at_least=0.):
     if wait <= idle_seconds:
         return idle_seconds, None
     try:
-        return wait, hold(runner, idle_seconds)
+        return wait, hold(runner, idle_seconds, ahead)
     except Exception as error:
         # A hold that cannot start is the normal short wait.
         print('image worker hold failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
@@ -340,6 +347,13 @@ def load_moss_runner(pack_dir, device, *, progress=None):
     return MossRunner(pack_dir, device=device, progress=progress)
 
 
+def placement(runner):
+    """What the picture under way was planned with, for card_room.Watch (H3 Image says its own, see note)."""
+    plan = getattr(runner, 'last_plan', None)
+    return dict(room_bytes=getattr(plan, 'budget_bytes', None), resident_layers=getattr(plan, 'dit_resident_layers', None),
+                given_layers=card_steps.given)
+
+
 def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None, factory=None, h3_factory=None,
           moss_factory=None, server_root=None, lock_path=None):
     global SERVER_ROOT, LOCK_PATH
@@ -353,6 +367,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
     runner_model = None
     # Whether the runner was loaded for a second try (``lean``, see load_runner); only the default factory has it.
     runner_lean = False
+    made = False    # whether a picture was asked of the runner, not only a warm-up
     factories = {'minimax-h3-image': h3_factory, 'moss-image-sft': moss_factory}
     output_mutex = threading.Lock()
 
@@ -380,7 +395,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                 break
             if value.get('action') == 'unwarm':
                 # The page was left: the wait a picture would have left, from now on.
-                wait, crowding = idle_wait(runner, value.get('keep_seconds'), idle_seconds)
+                wait, crowding = idle_wait(runner, value.get('keep_seconds'), idle_seconds, ahead=not made)
                 continue
             if value.get('action') == 'warm':
                 model = value.get('model') or 'qwen-image-2.1-turbo'
@@ -400,7 +415,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                                 if not inbox.rows.empty():
                                     send(phase='progress', stage=stage, fraction=fraction)
                             runner = factories.get(model, factory)(pack_dir, device, progress=load_progress)
-                            runner_model, runner_lean = model, False
+                            runner_model, runner_lean, made = model, False, False
                         warm_up(runner, value, should_stop, send)
                     except Exception as error:
                         print('image worker warm-up failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
@@ -408,11 +423,14 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                             runner = drop(runner)
                             release_memory()
                 wait, crowding = idle_wait(runner, value.get('keep_seconds'), idle_seconds,
-                                           at_least=max(keep.WARM_SECONDS, until - time.monotonic()))
+                                           at_least=max(keep.WARM_SECONDS, until - time.monotonic()), ahead=not made)
                 continue
             started = time.monotonic()
             context = Context('generate', value)
             result = None
+            card_steps.given, made = 0, True
+            card_room.lift(value.get('without_limit'))
+            card = card_room.Watch(send, lambda: placement(runner))
             try:
                 from . import region_edit
                 with ExitStack() as stack, redirect_stdout(sys.stderr):
@@ -421,6 +439,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     stack.enter_context(lease())
                     def progress(stage, fraction):
                         context.timing.enter(stage)
+                        card.begin()
                         send(phase='progress', stage=stage, fraction=fraction)
 
                     model = value.get('model') or 'qwen-image-2.1-turbo'
@@ -547,13 +566,18 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                 result = dict(phase='error', code=code, stage=context.timing.stage, reloaded=reload,
                               seconds=context.timing.seconds(), stages=context.timing.snapshot(), plan=plan,
                               error=exception_details(error, context.redactor, code))
-                if code == 'no_memory' and host_memory_shortage(error):
-                    result['memory'] = 'host'
+                if code == 'no_memory':
+                    if host_memory_shortage(error):
+                        result['memory'] = 'host'
+                    else:
+                        result.update(card_room.shortage())
+                        card_room.ran_short()
                 try:
                     result.update(attention_report(runner, context.redactor))
                 except Exception:
                     pass
             finally:
+                card.end()
                 if result is not None and result.get('reloaded'):
                     # A failure inside a layer pass leaves the weights streamer part-way through it and the
                     # next request would be refused; the model is loaded again for that one.
@@ -576,7 +600,8 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                         runner.idle(lambda: not inbox.rows.empty() or inbox.closed.is_set() or inbox.cancel.is_set())
                 except Exception as error:
                     print('image worker prepare failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
-            if result is not None and result.get('phase') == 'result' and runner is not None:
+            # A stopped picture leaves the model as good as a finished one: the next picture finds it loaded.
+            if result is not None and (result.get('phase') == 'result' or result.get('code') == 'cancelled') and runner is not None:
                 wait, crowding = idle_wait(runner, value.get('keep_seconds'), idle_seconds)
     finally:
         inbox.closed.set()

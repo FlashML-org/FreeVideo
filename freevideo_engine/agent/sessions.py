@@ -116,6 +116,7 @@ class Sessions:
         self._taken = {}        # (conversation, reader): messages up to here went to one it shares them with
         self._stop_refused = {}                  # When an agent's changes were refused for it, and which.
         self._stops, self._stops_heard = {}, {}  # The user's last stop since FreeVideo started, and which agent was told of it.
+        self._others_seq = {}  # Last event somebody else wrote: an answer, a step, a question.
         self._user_seq = {}  # Last event the user wrote; unread() skips the file when nothing is newer.
         self._turn = {}  # [last message the user wrote, the one they gave up on]: a turn is given up until they speak again.
         self._stage = {}  # What the agent last said it was doing: (key, when). Not kept across restarts.
@@ -273,7 +274,7 @@ class Sessions:
                 self._load_file(path, sid)
             except (OSError, ValueError, UnicodeDecodeError, SessionError, AttributeError) as error:
                 # One unreadable file must not stop the agent from starting.
-                for table in (self._meta, self._ids, self._clients, self._acted, self._said, self._initial_seq, self._user_seq):
+                for table in (self._meta, self._ids, self._clients, self._acted, self._said, self._initial_seq, self._user_seq, self._others_seq):
                     table.pop(sid, None)
                 self._chosen.discard(sid)
                 self._partial.discard(sid)
@@ -336,6 +337,8 @@ class Sessions:
             return
         meta.update(last_seq=event['seq'], updated_at=event['at'])
         turn = self._turn.setdefault(sid, [0, 0])
+        if event['by'] != 'user':
+            self._others_seq[sid] = event['seq']
         if event['by'] == 'user' and event['type'] == 'message':
             turn[0] = event['seq']
         elif event['type'] == 'control' and event['action'] == 'abandoned':
@@ -432,7 +435,7 @@ class Sessions:
             self._contexts.pop(sid, None)
             self._closing.discard(sid)
             waiters = self._waiters.pop(sid, ())
-            for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._turn, self._stage, self._acted, self._said, self._titles, self._stops):
+            for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._others_seq, self._turn, self._stage, self._acted, self._said, self._titles, self._stops):
                 kept.pop(sid, None)
             self._chosen.discard(sid)
             self._device_named.discard(sid)
@@ -1123,6 +1126,13 @@ class Sessions:
             self._get(sid)
             said = self._turn.get(sid, (0, 0))[0]
             return f'{sid}.{said}' if said else None
+
+    def unanswered(self, sid) -> int | None:
+        """The seq of the user's last message there while nothing has come after it: no answer, no step, no stop."""
+        with self.lock:
+            meta = self._get(sid)
+            said, gave_up = self._turn.get(sid, (0, 0))
+            return said if said and gave_up != said and not meta.get('stopped') and self._others_seq.get(sid, 0) < said else None
 
     def abandoned(self, sid) -> bool:
         """The user gave up on the turn they last spoke in, and has not spoken since."""

@@ -258,8 +258,9 @@ def held_whole():
 
 
 def at_the_end(*held):
-    """A progress that lets another process hold a file when all is made, before the first one is put in its place."""
-    return lambda done, total: done == total and HELD.append(other(HOLD, *held))
+    """A progress that lets another process hold a file when all is made, before the first one is put in its place: once, for
+    the same is said again with each file that is put there."""
+    return lambda done, total: done == total and not HELD and HELD.append(other(HOLD, *held))
 
 
 def held_back(name, place, seconds):

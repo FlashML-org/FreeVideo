@@ -32,8 +32,10 @@ from . import spec as specs
 from . import schema, errors, assets, restart
 from .. import canvas_origin, canvas_words, editor_live, shared_file, slept
 from .length import limit_decides_parts, record_assumed, single_frame_limit
+from ..chain_store import FORGET_AGAIN_SECONDS, FORGET_AT_ONCE
 from ..system import windows
 from ..picture_open import open_picture
+from ..locking import SOUND_TASKS
 from ..run_still import TOLD
 
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
@@ -50,6 +52,9 @@ IMAGE_WAIT_ERRORS = ('busy', 'busy_video')
 IMAGE_WAIT_NOTICES = {
     'video': 'A video is being generated; this picture starts when it finishes. Tell the user that once, then wait.',
     'image': 'Another picture is being generated; this picture starts when it finishes. Tell the user that once, then wait.',
+    'music': 'Music is being made; this picture starts when it is finished. Tell the user that once, then wait.',
+    'stems': 'A sound is being split; this picture starts when it is finished. Tell the user that once, then wait.',
+    'dubbing': 'A voice is being made; this picture starts when it is finished. Tell the user that once, then wait.',
     'gpu': 'The GPU is in use; this picture starts when it is free. Tell the user that once, then wait.',
 }
 
@@ -765,6 +770,7 @@ class Jobs:
     takeovers = 0
     on_change = None
     paused = False
+    _purge_again = None     # when to go on with the old records a start left (purge_records)
     holds = False
 
     def __init__(self, port, directory, *, clock=now, activity=None, executors=(), executor=None):
@@ -897,7 +903,7 @@ class Jobs:
                         unreadable_batches.add(path)
             if bad:
                 logging.getLogger(__name__).warning('Skipped an unreadable batch file')
-        records = list(initial.values())
+        records, own, beside = list(initial.values()), {}, set()      # own: the row its own file holds; beside: ids with a .pending
         for path in sorted(self.directory.glob('j*.json')):
             if not specs.JOB_ID.fullmatch(path.stem):
                 continue
@@ -906,6 +912,7 @@ class Jobs:
                 if not readable(row) or row['id'] != path.stem:
                     raise ValueError
                 records.append(row)
+                own[row['id']] = row
             except FileNotFoundError:
                 continue
             except (OSError, ValueError) as error:
@@ -915,6 +922,7 @@ class Jobs:
                 logging.getLogger(__name__).warning('Skipped an unreadable job file')
         if self._receipts is not None:
             for path in sorted(self.directory.glob('j*.pending')):
+                beside.add(path.name.partition('.')[0])
                 try:
                     row = json.loads(shared_file.read_text(path))
                     if readable(row) and path.name.startswith(str(row.get('id')) + '.'):
@@ -938,9 +946,21 @@ class Jobs:
                 if previous is None or revision >= previous.get('_receipt_revision', 0):
                     latest[row['id']] = row
             records = list(latest.values())
+        # What each task's own file says. Only a task that is another one after all of this is written: writing them all, each
+        # to a new file put over the old one, looks like a program that takes a person's files, and one that guards the
+        # computer may stop it for that. {id: (row, its text)}
+        filed = {}
+
+        def as_filed(row):
+            if own.get(row['id']) is row and row['id'] not in beside:
+                filed[row['id']] = row, self.receipt(row)
         for row in records:
             # What is left of a held task is older than its file: a finished one would run again and be written over.
             if readable(row) and row['id'] not in self.unopened:
+                if row['kind'] == 'generate' and not row['spec'].get('refine_from'):
+                    # Before device-aware Agent planning, every accepted job used the unknown limit. The same at every start.
+                    row['spec'].setdefault('single_max_frames', None)
+                as_filed(row)
                 if row.get('status') == 'running' and row['kind'] in ('assemble', 'export', 'listen', 'voice_lines', 'image_edit') + GPU_KINDS:
                     # The work ran in the process that stopped. Its request is whole, so it goes back in line
                     # in its place; restart says when it ends instead.
@@ -954,20 +974,22 @@ class Jobs:
                     note = self.legacy_one_pass_note(row['spec'])
                     if note:
                         row['spec']['sampling_note'] = note
-                if row['kind'] == 'generate' and not row['spec'].get('refine_from'):
-                    # Before device-aware Agent planning, every accepted job used the unknown limit.
-                    row['spec'].setdefault('single_max_frames', None)
                 self.jobs[row['id']] = row
         self.unreadable = len(unreadable_batches) + len(unreadable_ids - self.jobs.keys())
-        self.purge_records()
+        for identity in self.purge_records(most=FORGET_AT_ONCE):
+            as_filed(self.jobs[identity])       # that wrote it
         # Videos made, or waiting in their executor, when the process stopped: below they are read back, and the
         # ones this restart interrupted continue by themselves afterwards.
         # A page's video in parts is continued by the person, from the page or the task list.
         stopped = {row['id']: row.get('started_at') for row in self.jobs.values()
                    if row['kind'] == 'generate' and row['status'] in ('queued', 'running') and not row.get('page_chain')}
         for row in self.jobs.values():
+            unchanged = (row['status'] in DONE and not row.get('resume_pending')
+                         and row['id'] in filed and self.receipt(row) == filed[row['id']][1])
             try:
                 self.switch_local(row)
+                if unchanged:
+                    as_filed(row)       # a finished one moves in the same way at every start
             except Exception as error:
                 self.poll_failure(row, error)
         for row in self.jobs.values():
@@ -1033,7 +1055,11 @@ class Jobs:
             if row.get('_restored'):
                 row.pop('_restored')
                 try:
-                    self.save(row)
+                    text = self.receipt(row)
+                    if row['id'] in filed and filed[row['id']] == (row, text):
+                        self.keep(text)
+                    else:
+                        self.save(row)
                 except OSError as error:
                     self.log_poll_failure(row, error)
         # A run that ended while this process was stopping may not have been given back to its executor
@@ -1053,6 +1079,18 @@ class Jobs:
             except Exception:  # noqa: BLE001 - a listener never fails the change it hears of
                 logging.getLogger(__name__).warning('A queue change listener failed', exc_info=True)
 
+    @staticmethod
+    def receipt(row):
+        return json.dumps({k: v for k, v in row.items() if not k.startswith('_')}, indent=1)
+
+    @staticmethod
+    def keep(text):
+        """save() for a task whose file already says this: nothing is written, the files it names are still in use."""
+        from .. import private_store
+        from ..private_refs import uses
+        with private_store.LOCK:
+            private_store.claim(uses(text))
+
     def save(self, row):
         from .. import private_store
         from ..private_refs import uses
@@ -1065,7 +1103,7 @@ class Jobs:
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self.directory / (row['id'] + '.json')
         temporary = path.with_name(path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
-        text = json.dumps({k: v for k, v in row.items() if not k.startswith('_')}, indent=1)
+        text = self.receipt(row)
         with temporary.open('w', encoding='utf-8') as stream:
             stream.write(text)
             stream.flush()
@@ -1232,15 +1270,16 @@ class Jobs:
             except (OSError, ValueError, TypeError):
                 logging.getLogger(__name__).warning('Could not update a batch file for a deletion')
 
-    def purge_records(self, retention=RECORD_RETENTION):
-        """Finished tasks older than the retention are cut down to forget_record's whitelist; running and waiting
-        ones, and ones a film still names, are never touched. Returns the ids changed."""
+    def purge_records(self, retention=RECORD_RETENTION, most=None):
+        """Finished tasks older than the retention are cut down to forget_record's whitelist, `most` of them; running and
+        waiting ones, and ones a film still names, are never touched. Returns the ids changed."""
         now = self.clock()
         stale = [identity for identity, row in self.jobs.items()
                  if row['status'] in DONE and not row.get('resume_pending') and not row.get('work_deleted')
                  and type(row.get('finished_at', row.get('updated_at'))) in (int, float)
                  and row.get('finished_at', row.get('updated_at')) <= now - retention]
-        return self.forget_rows(stale)
+        self._purge_again = time.monotonic() + FORGET_AGAIN_SECONDS if most is not None and len(stale) > most else None
+        return self.forget_rows(stale[:most])
 
     def forget_rows(self, identities):
         """Cut the given finished tasks down to forget_record's whitelist, in memory, in their files and in their
@@ -2357,6 +2396,8 @@ class Jobs:
         def advance():
             self.retry_pending()
             with self.lock:
+                if self._purge_again is not None and time.monotonic() >= self._purge_again:
+                    self.purge_records(most=FORGET_AT_ONCE)
                 rows.extend(self._tick())
                 self.productions.tick()
             return self.cast.pending()
@@ -2519,13 +2560,17 @@ class Jobs:
                     chain_busy = self.runner_busy()
                     video_busy = generation_ahead or chain_busy or self.activity.busy('video', exclude_owner=self)
                     image_busy = self.activity.busy('image', exclude_owner=self)
-                    busy = video_busy or vlm_ahead or image_busy or self.activity.busy('vlm', *OTHER_GPU, exclude_owner=self)
+                    # Music or a split asked for in the editor is no task of this list. It gives way to a video; a picture or
+                    # a rewrite that started beside it found the card held and failed.
+                    sound = None if video_busy or image_busy else self.sound_beside()
+                    busy = (video_busy or vlm_ahead or image_busy or sound is not None
+                            or self.activity.busy('vlm', *OTHER_GPU, exclude_owner=self))
                     vlm_ahead = True
                     if busy:
                         if kind == 'image':
                             code = 'busy_video' if video_busy else 'busy'
                             if not self.wait_image(row, code,
-                                    waiting_for='video' if video_busy else 'image' if image_busy else 'gpu'):
+                                    waiting_for='video' if video_busy else 'image' if image_busy else sound or 'gpu'):
                                 self.finish(row, 'failed', error=dict(code=code))
                         continue
                 row['_dispatching'] = True
@@ -2536,6 +2581,13 @@ class Jobs:
                     generation_ahead |= row['kind'] == 'generate' and self.executor_for(row).local_gpu
                     vlm_ahead |= row['kind'] in GPU_KINDS
         return dispatches
+
+    def sound_beside(self):
+        """The sound work outside this list that has the card, as a waiting picture names it (IMAGE_WAIT_NOTICES), or None."""
+        for holder in self.activity.holders():
+            if holder['kind'] == 'audio' and holder['owner'] != self:
+                return holder['task'] if holder['task'] in SOUND_TASKS else 'gpu'
+        return None
 
     def parent_refused(self, row):
         """Ask the owning executor once whether this job may still run; if not, record it as cancelled."""
@@ -2810,7 +2862,7 @@ class Jobs:
             if row.get('resume_pending'):
                 self.start_chain(row, resume=True)
                 return
-            node = 'fv' + row['id'][1:]
+            node, asked = 'fv' + row['id'][1:], None     # a second pass or an upscale is asked for without words
             if spec.get('refine_from'):
                 ref = spec['refine_from']
                 video = self.job_video(ref['from_job']) if 'from_job' in ref else self.port.library_video(ref['library'])
@@ -2818,6 +2870,7 @@ class Jobs:
                          if 'upscale_to' in spec else executor.second_pass(node, self.port.output_relative(video)))
             else:
                 prompt = spec['prompt']
+                asked = prompt.get('fallback') if isinstance(prompt, dict) else prompt
                 if isinstance(prompt, dict):
                     prompt = self.rewritten(row, prompt['from_job'], prompt.get('fallback'))
                 target = (spec['width'], spec['height'])
@@ -2835,6 +2888,8 @@ class Jobs:
                 raise JobError('cancelled', 'Cancelled before it started')
             extra = {'extra_pnginfo': {'freevideo_agent': dict(job=row['id'], label=spec.get('label'),
                      project=spec.get('project'), client=row.get('client'), api_version=1,
+                     # The words before a rewrite or a division: what the video was really made with is shown beside them.
+                     **({'asked': asked} if isinstance(asked, str) and asked.strip() else {}),
                      # The caller's own bookkeeping goes with the work (the page keeps its full panel rows there).
                      **({'metadata': spec['metadata']} if spec.get('metadata') is not None else {}))}}
             if spec.get('refine_from'):
@@ -3469,7 +3524,10 @@ class Jobs:
             failure = state.get('error')
             code = failure.get('code') if isinstance(failure, dict) else failure
             code = code or 'generation_failed'
-            if not self.wait_image(row, code):
+            # No video holds the card: what does is not called one.
+            held = state.get('lease_held_by')
+            sound = next((task for task in held if task in SOUND_TASKS), None) if isinstance(held, (list, tuple)) else None
+            if not self.wait_image(row, code, waiting_for=sound or 'gpu' if held else None):
                 self.finish(row, 'failed', error=dict(code=code, report_id=state.get('report_id'), memory=state.get('memory'),
                                                      stage=state.get('stage'), other_usage=state.get('other_usage')))
 
@@ -3624,7 +3682,7 @@ class Jobs:
 VLM_ERRORS = {
     'busy': 'The GPU was busy; the job can be submitted again',
     'model_missing': 'The prompt VLM is not installed; install it from FreeVideo Settings or POST /freevideo/agent/v1/vlm/install',
-    'ram_space': 'Not enough free system memory to load the local VLM (about 4 GiB when it fits on the graphics card, about 11 GiB otherwise)',
+    'ram_space': 'Not enough free system memory to load the local VLM (about 4 GiB when it fits on the graphics card, about 9 GiB on a Mac, about 11 GiB otherwise)',
     'context_length': 'The question or images are too long for the local VLM',
     'invalid_output': 'The VLM answer did not follow the required format',
     'vlm_invalid_json': 'The VLM did not return valid JSON',

@@ -1743,6 +1743,64 @@ def installed_beside(root):
     return {'models': here(models) if isinstance(was, str) and was and Path(was) != Path(root) else models}
 
 
+def standing(machine):
+    """What an installation runs from, by name, size and time: its environments' packages, the model code and the files its
+    record names. None when some of it is not there, so it could not be opened."""
+    from .long_paths import io_path
+    from .runtime_libraries import site_packages
+    found = {}
+
+    def note(path):
+        info = io_path(path).stat()
+        found[str(path)] = (info.st_size, info.st_mtime_ns)
+    try:
+        for python in sorted({str(machine[key]) for key in ('python', 'comfy_python') if machine.get(key)}):
+            note(python)
+            site = site_packages(Path(python).parent.parent)
+            records = [entry for entry in io_path(site).iterdir() if entry.name.endswith(('.dist-info', '.pth'))]
+            if not records:
+                return None
+            for entry in records:
+                note(entry)
+                if entry.name.endswith('.dist-info') and (entry / 'RECORD').is_file():
+                    note(entry / 'RECORD')
+        code = io_path(machine['vdn_root'])
+        for path in code.rglob('*.py'):
+            note(path)
+        for key in ('source', 'vdn_root', 'model_paths', 'base', 'checkpoint', 'cache'):
+            if machine.get(key):
+                found[key] = io_path(machine[key]).exists()
+                if not found[key]:
+                    return None
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    return found or None
+
+
+def whole(python):
+    """Whether every file the packages of an environment list is there, in the size they list. An install that stopped while it
+    took a package away leaves its list as it was. What cannot be read counts as not whole."""
+    import csv
+    from .long_paths import io_path
+    from .runtime_libraries import site_packages
+    environment = Path(python).parent.parent
+    try:
+        site = site_packages(environment)
+        below, inside = (os.path.normpath(str(folder)) + os.sep for folder in (environment, site))
+        for record in io_path(site).glob('*.dist-info/RECORD'):
+            with open(record, encoding='utf-8', newline='') as stream:
+                for row in csv.reader(stream):
+                    path = os.path.normpath(os.path.join(str(site), row[0])) if row else ''
+                    if len(row) < 3 or not row[2].isdigit() or not path.startswith(below):
+                        continue        # a compiled file, or one the system keeps elsewhere
+                    size = os.path.getsize(io_path(path))
+                    if path.startswith(inside) and size != int(row[2]):     # a command's size depends on the folder's name
+                        return False
+        return True
+    except (OSError, ValueError, TypeError, csv.Error):
+        return False
+
+
 class Installer:
     def __init__(self, value, ui=None):
         self.locks = ExitStack()
@@ -1776,6 +1834,8 @@ class Installer:
             shutil.copyfile(previous, self.run_dir / 'machine.before.json')
             saved = read_state(previous)
         self.saved = saved
+        # What the installation runs from, before any step: a setup that fails without having changed it leaves it in use.
+        self.standing_before = standing(saved) if saved.get('ready') is True else None
         # Changed PyTorch files (runtime_libraries) stop torch from importing,
         # so no GPU check can pass until the torch step below reinstalls them.
         self.damaged_before = []
@@ -1857,6 +1917,21 @@ class Installer:
             vram_gib=value.get('vram_gib', saved.get('vram_gib')),
             ram_gib=value.get('ram_gib', saved.get('ram_gib'))), durable=True)
         kept_records.mend(self.root)
+
+    def keep_former(self):
+        """After a failure: an installation that worked and was not changed by the steps before it opens again as it did.
+        True when it does."""
+        try:
+            if self.standing_before is None or standing(self.saved) != self.standing_before:
+                return False
+            if not all(whole(python) for python in {str(self.saved[key]) for key in ('python', 'comfy_python') if self.saved.get(key)}):
+                return False
+            save(self.root / 'machine.json', self.saved, durable=True)
+            kept_records.mend(self.root)
+            return True
+        except Exception as error:  # noqa: BLE001 - the failure itself is what the person is told
+            self.state['former_not_kept'] = '%s: %s' % (type(error).__name__, error)
+            return False
 
     def device_environment(self, env):
         from .triton_compat import environment
@@ -3515,6 +3590,7 @@ def run_main(argv, shown, waited=None):
         installer.state['status'] = 'complete'
     except BaseException as error:
         installer.state.update(status='failed', error='%s: %s' % (type(error).__name__, error))
+        installer.state['former_kept'] = installer.keep_former()
         if console_event() is not None:
             installer.state['console_event'] = console_event()
         prepare_end(ui, False)

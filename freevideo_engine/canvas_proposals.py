@@ -26,7 +26,7 @@ import sqlite3
 import threading
 import time
 
-from . import canvas_store
+from . import canvas_prompts, canvas_store
 from .canvas_store import CanvasError
 
 EXPIRE_SECONDS = 24 * 3600
@@ -107,7 +107,7 @@ def _referenced_cards(operations):
     return cards
 
 
-def dry_run(document, items, now):
+def dry_run(document, items, now, by=None):
     """Apply each item's operations in order to a copy of `document`.
 
     Returns, per item, what it replaced (`before`), what it leaves (`after`) and which earlier items it needs.
@@ -118,7 +118,7 @@ def dry_run(document, items, now):
             results.append(dict(before=[], after=[], needs=[]))
             continue
         try:
-            document, before, after = canvas_store.dry_run(document, item['ops'], now)
+            document, before, after = canvas_store.dry_run(document, item['ops'], now, by)
         except CanvasError as error:
             # The store names /operations/<n>; the caller sent them as this item's ops.
             if error.path and error.path.startswith('/operations'):
@@ -393,7 +393,7 @@ class Proposals:
             if parent is not None:
                 self._row(canvas, parent)
             now = self.clock()
-            for item, tried in zip(items, dry_run(found['document'], items, now)):
+            for item, tried in zip(items, dry_run(found['document'], items, now, by)):
                 item.update(tried)
             identity = 'p' + secrets.token_hex(6)
             self.db.execute('INSERT INTO assist_proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -491,7 +491,8 @@ class Proposals:
                     conflicts.append(dict(n=n, reason='needs', items=missing))
                     continue
                 if item['ops']:
-                    outcome = self._apply_item(canvas, item, f'{identity}.{key}', by, published, row[5])
+                    with canvas_prompts.words_of(row[4]):       # accepted by the person, written by who suggested it
+                        outcome = self._apply_item(canvas, item, f'{identity}.{key}', by, published, row[5])
                     if outcome.get('conflict'):
                         item.update(state='conflict', conflict=outcome['conflict'])
                         conflicts.append(dict(n=n, **outcome['conflict']))

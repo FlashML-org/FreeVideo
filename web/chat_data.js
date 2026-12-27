@@ -23,7 +23,7 @@ export function chatMerge(state, data) {
     return {session: data.session ?? null, items, jobs: {...state.jobs, ...(data.jobs || {})}, failures: data.failures || {}, finished: data.finished || {}, confirms: {...state.confirms, ...(data.confirms || {})}, read,
         last: Math.max(state.last, Number(data.last_seq) || 0, ...items.keys()), agent: data.agent || {},
         current: data.current || null, active: Number(data.active) || 0,
-        ...(typeof data.speaks === 'string' ? {speaks: data.speaks} : {}), ...(data.withdrawn ? {withdrawn: data.withdrawn} : {}), abandoned: data.abandoned === true, stage: typeof data.stage === 'string' ? data.stage : null};
+        ...(typeof data.speaks === 'string' ? {speaks: data.speaks} : {}), ...(data.withdrawn ? {withdrawn: data.withdrawn} : {}), ...(data.silent === true ? {silent: true} : {}), abandoned: data.abandoned === true, stage: typeof data.stage === 'string' ? data.stage : null};
 }
 // What another device said and no assistant has taken, once devices may not speak any more: it is not handed over, now or later.
 export const notDelivered = (state, t) => state.withdrawn?.allowed ? t('Not delivered', '未送达')

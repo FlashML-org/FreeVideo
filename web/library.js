@@ -1080,7 +1080,7 @@ export function openLibrary(t, options = {}) {
     const refusal = (reason, kept = []) => reason === 'foreign-files'
         ? t('Not deleted: the folder also holds files FreeVideo did not write: ', '未删除：文件夹里还有不是 FreeVideo 生成的文件：') + kept.join(', ')
         : reason === 'editor-in-use' ? t('Not deleted: these edits use it: ', '未删除：这些剪辑正在使用它：') + kept.join(', ')
-        : reason === 'editor-unavailable' ? t('Not deleted: saved edits could not be checked. Try again in a moment.', '未删除：暂时无法检查已保存的剪辑，请稍后再试。')
+        : reason === 'editor-unavailable' ? t('Not deleted: an edit that may be using it could not be read.', '未删除：有一个剪辑无法读取，可能正在使用它。')
         : reason === 'continuation-in-use' ? t('Not deleted: a video continuing from it is running or queued. Try again after it finishes.', '未删除：接在这条视频后面的生成正在运行或排队，请等它完成后再试。')
         : reason === 'in-use' ? t('Not deleted: its second pass is running, or the video is still open. Try again in a moment.', '未删除：正在用它进行二采，或视频仍被占用，请稍后再试。')
         // Through a linked day folder: where it is saved, when that is another day of the library (the server names it).

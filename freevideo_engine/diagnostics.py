@@ -28,6 +28,7 @@ from . import log_tail
 from . import network
 from . import __version__
 from .bootstrap import DEFAULT_ROOT
+from .installed_entry import INSTALLED_ONLY
 from .system import windows, venv_python, system_memory, nvidia_smi, bootstrap_root
 
 
@@ -83,6 +84,11 @@ LORA_ROW_KEYS = frozenset(('name', 'file', 'path', 'lora'))
 LORA_SUFFIX = r'\.(?:safetensors|ckpt|pt)\b'
 _PART = r'[^\\/\n"\'<>|:*?]+'   # one component of a path, spaces included
 LORA_IN_FOLDER = re.compile(r'(?i)(?<![A-Za-z0-9])(loras[\\/]+)(?:' + _PART + r'[\\/]+)*?' + _PART + '?(' + LORA_SUFFIX + ')')
+
+# Loads the page service without starting it. One that hangs says where it stands and ends, before the time a command has.
+PAGE_SERVICE_LOADS = (INSTALLED_ONLY + "import faulthandler,time;faulthandler.dump_traceback_later(10,exit=True);began=time.monotonic();"
+                      "sys.path.insert(0,sys.argv[1]);import freevideo_engine.page_service;"
+                      "print('The page service loaded in %.1f s'%(time.monotonic()-began))")
 
 
 def plain_lora_file(text):
@@ -638,6 +644,27 @@ def generations_record(root, comfy=None):
     return (json.dumps(dict(generations=rows), ensure_ascii=False, indent=1, sort_keys=True) + '\n').encode('utf-8')
 
 
+def last_starts(folder, most=5):
+    """What the launcher noted of its last starts of the page service, newest first: what another program did to the new
+    process, what the checks found and how far it got. Not the command, the address or a folder."""
+    try:
+        # connected-* there are the logs of a ComfyUI the launcher did not start (comfy_console).
+        runs = sorted((path for path in folder.iterdir() if path.name[:1].isdigit() and path.is_dir()), key=lambda path: path.name, reverse=True)[:most]
+    except OSError:
+        return []
+    found = []
+    for run in runs:
+        try:
+            noted = json.loads((run / 'launch.json').read_text(encoding='utf-8'))
+            wrote = (run / 'comfy.log').stat().st_size if (run / 'comfy.log').is_file() else None
+        except (OSError, ValueError):
+            continue
+        if isinstance(noted, dict):
+            found.append(dict({name: noted[name] for name in ('start_note', 'started_again', 'start_checks') if name in noted},
+                              started=run.name.split('-')[0], log_bytes=wrote))
+    return found
+
+
 def collect(root, config, run, output, *, complete=False, extra_files=(), notes='', progress=None, generations=None):
     """root None: no installation folder has been chosen. The report then holds only what belongs to the launcher and this
     computer (its logs, the error shown, the graphics and system summary); nothing is read from any installation folder."""
@@ -757,10 +784,17 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         pythons = {str(p) for key in ('python', 'comfy_python') if (p := machine.get(key))}
         pythons.update(str(p) for name in ('unified', 'engine', 'encoder')
                        if installed and (p := venv_python(root / 'envs' / name)).is_file())
-        from .installed_entry import INSTALLED_ONLY
         code = INSTALLED_ONLY + 'import importlib.metadata as m,json; print(json.dumps({"python":sys.version,"packages":{d.metadata["Name"]:d.version for d in m.distributions()}}))'
         for index, python in enumerate(sorted(pythons)):
             commands.append(('packages-' + str(index), [plain(python), '-B', '-c', code]))
+        if installed and (page := venv_python(root / 'envs' / 'page')).is_file():
+            # The page service runs in an environment of its own: what is in it, and whether the service loads there. It is the
+            # installation's: the packaged launcher that writes this report has no source files beside it.
+            served = machine.get('source')
+            if not isinstance(served, str) or not io_path(Path(served) / 'freevideo_engine' / 'page_service.py').is_file():
+                served = source
+            commands += [('page-packages', [plain(page), '-B', '-c', code]),
+                         ('page-service', [plain(page), '-B', '-c', PAGE_SERVICE_LOADS, plain(served)])]
         for name, command in commands:
             try:
                 result = execution_paths.run(command, capture_output=True, text=True, timeout=15, encoding='utf-8', errors='replace',
@@ -842,6 +876,10 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
         # What replacing the pinned packages of an existing installation said (package_updates.LOG).
         if installed and (root / 'launcher' / 'package-update.log').is_file():
             add_path('launcher/package-update.log', root / 'launcher' / 'package-update.log')
+        if installed:
+            starts = last_starts(root / 'launcher' / 'comfy-runs')
+            if starts:
+                add('launcher/starts.json', json.dumps(starts, indent=2).encode('utf-8'))
         # What trying again for the SageAttention that setup left out came to (sage_repair).
         for name in ('launcher/sage-repair.json', 'launcher/sage-repair.log'):
             if installed and (root / name).is_file():

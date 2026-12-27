@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import threading
 import time
 import uuid
 
@@ -190,6 +191,28 @@ def process_state(owner):
         return 'unknown'
 
 
+_READ_THROUGH, _READ_THROUGH_LOCK = {}, threading.Lock()
+
+
+def _read_through(path, *, chunk=4 * 2**20, most=256 * 2**20):
+    """Reads the file once a process from its start, for the check that follows: that one asks for every page by itself, and
+    where a model has just pushed the file out of memory each was a wait for the drive (0.6 s for 19 MB, far more on a hard
+    disk). The file stays open except on Windows: closing it would give up the locks that this process's own transactions
+    hold on it (POSIX locks belong to the process, not to the open file)."""
+    key = os.path.abspath(path)
+    with _READ_THROUGH_LOCK:        # two threads at the first opening: the file of one would be closed, and the locks with it
+        if key in _READ_THROUGH:
+            return
+        try:
+            file = _READ_THROUGH[key] = open(path, 'rb', buffering=0)
+            while most > 0 and (read := len(file.read(chunk))):
+                most -= read
+            if windows():
+                file.close()
+        except OSError:
+            pass    # The check reads it, and says what is wrong.
+
+
 class ResourceHistory:
     def __init__(self, path):
         self.path = Path(path)
@@ -198,6 +221,8 @@ class ResourceHistory:
             existed = self.path.exists()
             if existed and self.path.is_file() and self.path.stat().st_size == 0:
                 raise ResourceHistoryError('Existing resource history is empty; retain it for diagnosis rather than discarding measurements')
+            if existed:
+                _read_through(self.path)
             with self._transaction() as db:
                 if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                     raise ResourceHistoryError('Resource history failed its integrity check')

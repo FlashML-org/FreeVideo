@@ -36,13 +36,13 @@ def stored(folder):
     return rows
 
 
-def resident(folder, torch, device, precision, keep=None, vision_on_host=False, skip_vision=False):
+def resident(folder, torch, device, precision, keep=None, vision_on_host=False, skip_vision=False, before_layer=None):
     """Returns the model on `device`, with int8 projections if precision == 'int8'.
 
     With `keep`, layers from that index on hold their int8 rows in host memory
     and are streamed to the GPU as they run. With vision_on_host, the vision
     tower stays in host memory and runs on the CPU. With skip_vision (a request
-    without pictures), the tower is not read at all."""
+    without pictures), the tower is not read at all. before_layer() is called before each layer is read and may stop the load."""
     from accelerate import init_empty_weights
     from torch import nn
     from transformers import AutoConfig, GenerationConfig, Qwen3VLForConditionalGeneration
@@ -65,6 +65,9 @@ def resident(folder, torch, device, precision, keep=None, vision_on_host=False, 
     if missing:
         raise ValueError('Prompt model weights are incomplete')
     readers = {}
+    # What merging and quantizing leave in the allocator's cache. On a Mac it is the computer's own memory: given back after each layer.
+    apple = str(device).startswith('mps')
+    empty_cache = torch.mps.empty_cache if apple else torch.cuda.empty_cache
 
     def load(prefix):
         if skip_vision and prefix.startswith('model.visual.'):
@@ -93,6 +96,8 @@ def resident(folder, torch, device, precision, keep=None, vision_on_host=False, 
             load(prefix)
 
         def each_layer(layer, merge):
+            if before_layer is not None:
+                before_layer()
             load('%s%d.' % (layers, layer.self_attn.layer_idx))
             merge(layer)
             if precision == 'int8':
@@ -100,6 +105,8 @@ def resident(folder, torch, device, precision, keep=None, vision_on_host=False, 
                 if keep is not None and layer.self_attn.layer_idx >= keep:
                     for parent, name in int8.projections(layer):
                         getattr(parent, name).offload()
+            if apple:
+                empty_cache()
         core.prepare(model, each_layer)
     finally:
         for reader in readers.values():
@@ -119,5 +126,5 @@ def resident(folder, torch, device, precision, keep=None, vision_on_host=False, 
             with_kwargs=True)
     if keep is not None:
         model.streamer = int8.Streamer(torch, list(model.model.language_model.layers)[keep:])
-    torch.cuda.empty_cache()  # Merge and quantize temporaries; KV space comes next.
+    empty_cache()  # Merge and quantize temporaries; KV space comes next.
     return model

@@ -59,9 +59,12 @@ WAIT_PART, WAIT_GAP = re.compile(r'([0-9a-f]{16}) (\d{1,6}\.\d\d)'), 1.     # on
 KEEP_WAITING = ('Nothing new yet. The user is still in FreeVideo and may speak at any moment: call this wait '
                 'again now. An empty wait never ends the conversation; do not end your turn or write a summary. '
                 'Print its answer whole, never cut: `next` in it says how to do what the user asks.')
-# Said once instead of an empty wait when an assistant listens again with a message on a canvas neither answered nor acted on.
+# Said once instead of an empty wait when an assistant listens again with a message neither answered nor acted on.
 UNANSWERED = ('The user has had no answer to their last message (`unanswered` is its seq). Answer it now, in their language: POST '
               '/freevideo/agent/v1/sessions/{id}/events {"type": "message", "text": ...} (MCP: freevideo_session_post), or do what it asks; then call this wait again.')
+# An assistant may leave a wait open and be at work meanwhile. Seconds in which it does nothing but listen before it is told so in
+# an ordinary conversation, and again before the page no longer says that an answer is coming.
+QUIET, SILENT = 10., 30.
 FINISHED = ('What you started for the user\'s last message is finished, and they have not heard so from you. Look at it once, put right what is broken, '
             'at most once, and tell them in one short message what was made; then call this wait again.')
 # The person at this computer answered about a file (asked_files), and the assistant that wants it waits.
@@ -666,7 +669,7 @@ def register():
             logging.getLogger(__name__).warning('[FreeVideo] Agent connection address refused: %s%s (opened by %s)',
                                                 code, ' ' + reason if reason else '', kind)
     # The conversation in the Autopilot view: the page and the connected agent talk in the agent's latest session.
-    chat = dict(client=None, waiting=0, folds={}, told={}, waits={})
+    chat = dict(client=None, waiting=0, folds={}, told={}, waits={}, given={}, acts={})
     chat_writes = asyncio.Lock()
     server._freevideo_agent_connection = connection
 
@@ -786,9 +789,10 @@ def register():
                         token = expected()
                     except (OSError, ValueError):
                         raise JobError('not_ready', 'Installation not ready') from None
-                    if not given or not secrets.compare_digest(given.encode('utf-8'), token.encode('utf-8')):
-                        if given:
-                            connection['refused_at'] = time.time()
+                    if not given:
+                        raise no_token(request)
+                    if not secrets.compare_digest(given.encode('utf-8'), token.encode('utf-8')):
+                        connection['refused_at'] = time.time()
                         raise JobError('unauthorized', 'Token missing or incorrect')
                     # A wait after the user disconnected is not a new connection; any other call is.
                     if not (connection['disconnected_at'] is not None and suffix == '/inbox'):
@@ -828,6 +832,8 @@ def register():
                 if 'agent_client' in request and await asyncio.to_thread(talks, request, suffix, method):
                     request['agent_before'], chat['client'] = chat['client'], request['agent_client']
                     await asyncio.to_thread(brings, request['agent_before'], request['agent_client'])
+                if 'agent_client' in request and suffix != '/inbox':
+                    chat['acts'][request['agent_client']] = time.monotonic()
                 attached = await session_before(request, suffix, method, definition) or ()
                 if 'agent_client' in request and method != 'GET' and await asyncio.to_thread(follows, request):
                     following.append(True)
@@ -1091,6 +1097,13 @@ def register():
         return (page is not None and page[1] >= time.monotonic() and bool(csrf)
                 and secrets.compare_digest(csrf.encode(), page[0].encode()))
 
+    def no_token(request):
+        """The refusal of a request without the assistant's token. Through local network access none arrives, right or wrong
+        (access_proxy.forwarded): that one is told where this works, not that its token is wrong."""
+        if proxy_identity.HEADER in request.headers:
+            return JobError('local_only', 'Not from another device')
+        return JobError('unauthorized', 'Token missing or incorrect')
+
     def session_caller(request):
         """guarded verifies supplied tokens; otherwise require a local page and CSRF."""
         header = request.headers.get('Authorization', '')
@@ -1100,7 +1113,7 @@ def register():
         if valid_page_session(request):
             access.check(request, local=True)
             return 'user'
-        raise JobError('unauthorized', 'Token or valid page session required')
+        raise no_token(request)
 
     def given(sid, rows):
         """These rows of a conversation as an assistant reads them, nothing withdrawn; what is to be withdrawn is so first."""
@@ -1396,6 +1409,30 @@ def register():
         card.update({k: v for k, v in user_stop_notice(row).items() if k == 'cancelled_by'})
         return card
 
+    def quiet(store, sid, client, began=None):
+        """The seconds an assistant has done nothing but listen, with nothing said about the words it was given there before, in
+        one wait (`began`) or in several short ones; None when nothing is owed."""
+        row = chat['given'].get(sid)
+        if row is None or row['client'] != client or store.unanswered(sid) != row['seq']:
+            return None
+        if row['listens'] is None and began is not None and began > (row['told'] or row['at']):
+            row['listens'] = began
+        return None if row['listens'] is None else time.monotonic() - max(row['listens'], chat['acts'].get(client, 0.))
+
+    def silent(store, sid):
+        """It was told that the user has no answer, and only listened on: said until it does answer, says what it is doing, or
+        the user speaks again."""
+        row, now = chat['given'].get(sid), time.monotonic()
+        if row is None or row['told'] is None or store.unanswered(sid) != row['seq']:
+            return False
+        if store.stage(sid):
+            row['silent'] = False
+            return False
+        row['silent'] = row.get('silent') or (quiet(store, sid, row['client']) or 0.) >= SILENT and any(
+            wait['session'] == sid and wait['began'] > row['told'] and (wait['ended'] is None or now - wait['ended'] < WAIT_GAP)
+            for wait in chat['waits'].get(row['client'], ()))
+        return row['silent']
+
     def chat_fold(store, sid):
         """The session as the page shows it: sentences, the jobs made along the way, and questions."""
         fold = chat['folds'].get(sid)
@@ -1584,6 +1621,8 @@ def register():
                             seconds=round(seconds) if isinstance(seconds, (int, float)) and seconds > 0 else None,
                             width=size[0], height=size[1])
             value['abandoned'] = store.abandoned(sid)
+            if silent(store, sid):
+                value['silent'] = True
             value['stage'] = store.stage(sid)
             value['current'] = current['id'] if current else None
             if current and current['id'] not in value['jobs']:
@@ -2950,21 +2989,36 @@ def register():
                     mark, before, pending = await asyncio.to_thread(read)
                     if (at := working()) is not None:
                         await asyncio.to_thread(at.left, sid, lambda other: store.has(client, other) and not store.held(other, client))
-                    if at is not None and store.held(sid, client):
+                    held = store.held(sid, client)
+                    if held:
                         at = None       # another one is at work on what the person said here
                     if not pending and not left_us(request) and (files := await asyncio.to_thread(asked_files.told, client)):
                         heard = True
                         return answer(dict(session=sid, inbox=[], files_answered=files, next=FILES_ANSWERED))
+                    told = chat['given'].get(sid)
+                    if any(row['type'] == 'message' for row in pending):
+                        while len(chat['given']) >= 64:
+                            chat['given'].pop(next(iter(chat['given'])))
+                        chat['given'][sid] = dict(client=client, seq=max(row['seq'] for row in pending if row['type'] == 'message'), at=time.monotonic(), told=None, listens=None)
                     if at is not None:
                         at.listens(sid, not pending)
                         if pending:
                             at.reads(sid)
                         elif at.owes(sid):
                             heard = True
+                            if told:
+                                told.update(told=time.monotonic(), listens=None)
                             return answer(dict(session=sid, inbox=[], again=True, unanswered=before, next=UNANSWERED.replace('{id}', sid)))
                         elif at.results(sid):
                             heard = True
                             return answer(dict(session=sid, inbox=[], again=True, finished=True, next=FINISHED))
+                    listened = quiet(store, sid, client, mine['began']) if not pending and not held and told else None
+                    if told and told['told'] is not None:
+                        listened = None         # it is told once
+                    if listened is not None and listened >= QUIET:
+                        told.update(told=time.monotonic(), listens=None)
+                        heard = True
+                        return answer(dict(session=sid, inbox=[], again=True, unanswered=told['seq'], next=UNANSWERED.replace('{id}', sid)))
                     if pending:
                         value, canvases = dict(session=sid, inbox=pending[-20:]), getattr(server, '_freevideo_canvas', None)
                         if any(row.get('given_before') for row in pending):
@@ -3004,7 +3058,7 @@ def register():
                 if store is None or sid is None:
                     await asyncio.sleep(min(left, 1.))
                 else:
-                    await store.wait(sid, after=mark, seconds=min(left, 25.), by='user', leave=lambda here=sid, at=at: dropped() or
+                    await store.wait(sid, after=mark, seconds=min(left, 25. if listened is None else max(.05, QUIET - listened)), by='user', leave=lambda here=sid, at=at: dropped() or
                                      bool(asked_files.told(client, peek=True)) or
                                      at is not None and at.results(here, tell=False) or follow and store.listens_in(client, named, chat['told'].get(client)) != here)
                 if dropped():

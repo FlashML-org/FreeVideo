@@ -386,6 +386,34 @@ def planned_canvas(args, canvas):
     return asked
 
 
+def note_card_room(row, hardware, state, environment):
+    """Puts card_room_beside into `row` while the plan is made: a reading takes some 20 ms, and nothing waits for it.
+    Returns the thread."""
+    import threading
+    row['card_room'] = {}       # its place: a report written meanwhile meets a dictionary that does not grow
+
+    def note():
+        row['card_room'] = card_room_beside(hardware, state, environment)
+    thread = threading.Thread(target=note, name='freevideo-card-room', daemon=True)
+    thread.start()
+    return thread
+
+
+def card_room_beside(hardware, state, environment):
+    """The one reading of the card (card_room.py) beside the figure the video is planned from; {} without it."""
+    try:
+        from dataclasses import replace
+        from . import card_room
+        held, page = card_room.told(environment)
+        if page is None or not hardware.gpu_uuid:
+            return {}
+        models = (state or {}).get('reclaimable_gpu_bytes')
+        held = [replace(holder, models=models) if holder.name == 'video' and type(models) is int else holder for holder in held]
+        return card_room.beside(card_room.read(hardware.gpu_uuid, held, page=page), 'video', hardware.vram_free)
+    except Exception:  # It decides nothing: a card that cannot be read this way is planned as before.
+        return {}
+
+
 def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environment=None):
     """Plan with idle-cache accounting; reclaim once if it prevents admission."""
     from .hardware import detect
@@ -405,6 +433,8 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
         encoding_stage = stage == 'before-encoding' and bool(getattr(args, 'prompt_file', None))
         hardware, state = credit(raw, environment, reuse_encoder=encoding_stage, keep_worker=trimmed)
         row = dict(stage=stage, raw=raw.to_dict(), adjusted=hardware.to_dict(), idle_cache=state)
+        if stage == 'before-encoding' and not evidence:     # once a video
+            note_card_room(row, hardware, state, environment)
         from .system import system_memory
         try:
             row['system_memory'] = system_memory()

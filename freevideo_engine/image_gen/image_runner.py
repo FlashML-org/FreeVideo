@@ -14,7 +14,7 @@ from pathlib import Path
 
 import torch
 
-from . import image_policy
+from . import card_room, card_steps, image_policy
 from .image_stream import ResidentStack, StreamedStack
 
 GiB = 2**30
@@ -96,7 +96,8 @@ class _Placement:
             # Blocks the other stages have no room for go back; the next denoise fills them again.
             # A pass that failed between layers is left as it is (the runner is not reused).
             if runner.dit_stack.offloader.at_boundary:
-                runner.dit_stack.set_resident(_kept(runner.last_plan))
+                count = _kept(runner.last_plan)
+                runner.dit_stack.set_resident(count if runner.giving is None else runner.giving.most(count))
             self._trim()
 
     def _trim(self):
@@ -121,6 +122,9 @@ class ImageRunner:
 
     full_card = False
     mapped = False
+    ceiling = None          # Windows: the most this process may hold on the card, read with the budget
+    room = None             # Windows: what may stay on the card, less than that where other programs hold some
+    giving = None           # Windows: gives blocks back between two steps (card_steps)
     held_to_free = False    # this process's allocator limit is what was free, not the card
     # Decode in tiles even where the plan decodes the whole image at once (a picture's second try after the system
     # ended its worker); the plan's tile size, 512 pixels where it planned no tiles.
@@ -274,7 +278,7 @@ class ImageRunner:
     def _fits_whole_model(self):
         """True when a 1024x1024 request plans every DiT block and encoder layer on the card."""
         try:
-            plan = image_policy.plan_image(gpu_budget_bytes=self.budget(), width=1024, height=1024)
+            plan = image_policy.plan_image(gpu_budget_bytes=self.budget(), resident_budget_bytes=self.room, width=1024, height=1024)
         except Exception:
             return False
         shape = image_policy.ImageShape()
@@ -299,8 +303,12 @@ class ImageRunner:
         if self.device.type == 'mps':
             from ..system import system_memory
             return image_policy.unified_budget(system_memory()['total_bytes'])
-        free, _ = torch.cuda.mem_get_info(self.device)
-        return int(free + torch.cuda.memory_reserved(self.device))
+        planned, self.ceiling = card_room.readings(torch)
+        if self.ceiling is None:
+            self.room = None
+            return planned
+        self.room = planned
+        return self.ceiling
 
     def plan(self, width, height, reference_images=None):
         width, height = width // 32 * 32, height // 32 * 32
@@ -325,7 +333,7 @@ class ImageRunner:
         except Exception:
             host_available = None
         return image_policy.plan_image(
-            gpu_budget_bytes=self.budget(), host_available_bytes=host_available, width=width, height=height,
+            gpu_budget_bytes=self.budget(), resident_budget_bytes=self.room, host_available_bytes=host_available, width=width, height=height,
             reference_pixels=reference_pixels, shape=self.shape,
             floor_margin_bytes=None if getattr(getattr(self, 'device', None), 'type', None) == 'mps' else image_policy.FLOOR_MARGIN,
             untiled_decode_margin_bytes=None if getattr(getattr(self, 'device', None), 'type', None) == 'mps'
@@ -342,21 +350,41 @@ class ImageRunner:
         self.last_plan = plan
         if not plan.feasible and (plan.host_mode == 'insufficient' or getattr(getattr(self, 'device', None), 'type', 'cuda') == 'cpu'):
             raise MemoryError('; '.join(plan.reasons) or 'the image model does not fit this machine')
-        self.hold_to_free(plan)
+        capped = self.ceiling is not None
+        if capped:
+            card_room.hold(torch, None)
+        else:
+            self.hold_to_free(plan)
         self.dit_stack.set_resident(_kept(plan))
         self.te_stack.set_resident(plan.te_resident_layers)
+        if capped:
+            # Whether the picture is estimated to fit or not: past this Windows goes on in system memory and says nothing.
+            card_room.hold(torch, self.ceiling)
         self.generator.vae_tile = plan.vae_tiling or self.tiled_only
         self.generator.vae_tile_size = plan.vae_tile_size
         extra = dict(loras=loras) if loras else {}
-        return self.generator.generate(prompt, width=width, height=height, seed=seed,
-                                       reference_images=reference_images, edit_mask=edit_mask,
-                                       progress=progress, cancel=cancel, **extra)
+        self.giving = card_steps.begin(torch, self.dit_stack, self.ceiling)
+        told = progress
+        if self.giving is not None:
+            def told(stage, fraction):
+                if stage == 'denoise':      # as the steps begin, and after each
+                    self.giving.step()
+                if progress is not None:
+                    progress(stage, fraction)
+        try:
+            return self.generator.generate(prompt, width=width, height=height, seed=seed,
+                                           reference_images=reference_images, edit_mask=edit_mask,
+                                           progress=told, cancel=cancel, **extra)
+        finally:
+            if self.giving is not None:
+                self.giving.close()
 
     def hold_to_free(self, plan):
         """A picture estimated not to fit is tried with nothing kept on the card, held to what is free: a real shortage then
         says so and a smaller one follows. Left alone, Windows would go on in system memory, about a thousand times slower,
         with no error. The next picture that fits has the whole card again."""
         if plan.feasible and not self.held_to_free:
+            card_room.held(None)
             return
         if self.device.type == 'mps':
             # No more than the Metal device recommends, instead of the default 1.7 times that: beyond it a Mac swaps.
@@ -364,8 +392,11 @@ class ImageRunner:
             self.held_to_free = not plan.feasible
             return
         total = torch.cuda.get_device_properties(self.device).total_memory
-        torch.cuda.set_per_process_memory_fraction(1.0 if plan.feasible else max(0., min(1., plan.budget_bytes / total)), self.device)
-        self.held_to_free = not plan.feasible
+        free = plan.feasible or card_room.lifted()
+        # The card in use, by no name: torch refuses 'cuda' without a number here.
+        torch.cuda.set_per_process_memory_fraction(1.0 if free else max(0., min(1., plan.budget_bytes / total)))
+        card_room.held(None if free else plan.budget_bytes)
+        self.held_to_free = not free
 
     def _all_on_card(self, plan):
         return (plan.feasible and _kept(plan) == len(self.dit_stack.layers)

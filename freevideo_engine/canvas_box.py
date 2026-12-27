@@ -88,6 +88,17 @@ def lines(text, w):
     return total
 
 
+def starred(card):
+    """Whether a text card keeps its person's words and the assistant's, whichever is in force: one row more, for the star
+    or the two keys that go from one to the other (cardBox.ts starred, core/promptSides.ts promptBy)."""
+    settings = card.get('settings')
+    by = settings.get('prompt_by') if isinstance(settings, dict) else None
+    if card.get('type') != 'text' or not isinstance(by, dict):
+        return False
+    own, given = by.get('own'), by.get('ai')
+    return isinstance(own, str) and bool(own.strip()) and isinstance(given, str) and own != given and (card.get('text') or '') in (own, given)
+
+
 def is_sound(card):
     """An empty audio card, or an imported file whose name says it is a sound (cardBox.ts isSound)."""
     if card.get('type') != 'media':
@@ -116,7 +127,7 @@ def card_size(card):
         # A text card standing in a column of frames is as wide as an enhanced prompt (settings.wide), as cardBox.ts does.
         settings = card.get('settings')
         width = WORDS['enhance'] if kind == 'text' and isinstance(settings, dict) and settings.get('wide') is True else WORDS[kind]
-        return dict(w=width, h=min(TEXT['most'], max(TEXT['least'], 2 * TEXT['pad'] + TEXT['line'] * lines(text, width))))
+        return dict(w=width, h=min(TEXT['most'], max(TEXT['least'], 2 * TEXT['pad'] + TEXT['line'] * (lines(text, width) + starred(card)))))
     if is_sound(card):
         return dict(SOUND_SIZE)
     if kind in INPUTS:

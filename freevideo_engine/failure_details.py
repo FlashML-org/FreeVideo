@@ -1459,6 +1459,14 @@ PAGE_MISSING_REPAIR = ('FreeVideo could not prepare the files it needs. Click "R
 # A start that ended with no output even in a launcher opened afresh (launcher_session._recover_silent_start): one sentence.
 SILENT_START_CARD = ('FreeVideo has already tried once more and still could not start. Click "Retry launch"; if this happens again, click "Report a problem".', 'FreeVideo 已自动重试一次，仍未能启动。请点“重试启动”；如果仍然出现，请点“提交问题”。')
 
+# The page service ended because this computer does not get through to itself (loopback.ensure).
+LOOPBACK_CARD = (("FreeVideo cannot connect to this computer's own address", 'FreeVideo 无法连接本机地址'),
+                 ("The FreeVideo page uses 127.0.0.1, this computer's own address, and cannot connect to it. Usually a proxy, VPN or "
+                  'firewall blocks it. Allow FreeVideo (it may be listed as Python) to connect to 127.0.0.1 in that program, then '
+                  'click "Retry launch"; if this happens again, click "Report a problem".',
+                  'FreeVideo 的页面使用本机地址 127.0.0.1，现在连接不上，通常是被代理、VPN 或防火墙拦截了。请在该程序中允许 FreeVideo'
+                  '（可能显示为 Python）连接 127.0.0.1，然后点“重试启动”；如果仍然出现，请点“提交问题”。'))
+
 # Starting an installed or offline FreeVideo: the launcher's button is "Retry launch", not "Retry installation".
 LAUNCH_ACTIONS = {
     # The card has no retry key: its driver page opens NVIDIA's site and the window checks again when it comes back.
@@ -1654,6 +1662,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         return dict(title=START_FAILED_TITLE[zh], detail=PAGE_CARDS[found.group(1)][zh], action='', kind='page-files')
     # A block by Windows' application control is not a missing file: its own card applies (rules below).
     if text.startswith('FreeVideo could not start.') and not _stopped_on_application_control(summary):
+        from .loopback import BLOCKED
+        if BLOCKED in summary:
+            return dict(title=LOOPBACK_CARD[0][zh], detail=LOOPBACK_CARD[1][zh], action='', kind='loopback-blocked')
         if re.search(NO_CUDA_DEVICES, summary, re.M):
             return _no_cuda_devices_card(summary, zh)
         if can_repair and repairs_page and (_stopped_on_missing_module(summary) or ENVIRONMENT_FILES in summary):
@@ -2702,6 +2713,8 @@ def startup_failure(message, log, *, exit_code=None, context=None, crash=None, c
         # What the launcher's checks of the started ComfyUI found while it waited: no folder, only fixed words.
         message += '\nChecks over %d s: %s' % (checks['seconds'], ', '.join(
             '%s (%d)' % item for item in sorted(checks['found'].items())))
+        # How far the service got, and what the system says of it (start_steps.stopped_at).
+        message += ''.join('\n' + line for line in checks.get('stopped_at') or ())
     if crash:
         # The module Windows recorded for this process's crash (crash_event.read), or why it could not be read.
         from .crash_event import line

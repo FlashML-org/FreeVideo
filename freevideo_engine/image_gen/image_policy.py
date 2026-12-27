@@ -189,7 +189,7 @@ def windows_decode_margin():
 
 def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, height=1024,
                reference_pixels=0, shape=None, link_bytes_per_second=None, sequence_rows=0, floor_margin_bytes=None,
-               untiled_decode_margin_bytes=None):
+               untiled_decode_margin_bytes=None, resident_budget_bytes=None):
     """Choose the decoding and the residency for one request.
 
     The decoding comes first: whole-image decoding is several times faster than
@@ -209,6 +209,9 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
 
     ``untiled_decode_margin_bytes`` (None: the usual margin) is the margin a whole-image decode keeps, where it is larger than the
     usual one; the other stages and the tiled decodes keep the usual margin. See ``WDDM_DECODE_MARGIN``.
+
+    ``resident_budget_bytes`` (None: the same budget) bounds only how much stays on the card. The decoding, which can be seen in
+    the picture, and whether the request fits go by ``gpu_budget_bytes`` alone.
     """
     shape = shape or ImageShape()
     margin = int(max(MIN_MARGIN, MARGIN_FRACTION * gpu_budget_bytes))
@@ -249,8 +252,11 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
     elif at_floor:
         pass   # nothing stays on the card: kd = kt = kept = 0
     else:
-        kd = max(k for k in range(shape.dit_blocks + 1) if fits(k, 0, tiling, tile_size, kept=0))
-        kept = max(k for k in range(kd + 1) if fits(kd, 0, tiling, tile_size, kept=k))
+        if resident_budget_bytes is not None and resident_budget_bytes < gpu_budget_bytes:
+            less = int(gpu_budget_bytes) - int(resident_budget_bytes)
+            limit, decode_limit = limit - less, decode_limit - less
+        kd = max((k for k in range(shape.dit_blocks + 1) if fits(k, 0, tiling, tile_size, kept=0)), default=0)
+        kept = max((k for k in range(kd + 1) if fits(kd, 0, tiling, tile_size, kept=k)), default=0)
         # Encoder layers are read once per request, blocks eight times: only
         # when every block stays does leftover room go to the encoder.
         if kept == shape.dit_blocks:

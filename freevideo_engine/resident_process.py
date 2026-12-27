@@ -37,6 +37,7 @@ STATUS_SECONDS = 10.
 AGENT_HOLD_SECONDS = 30.
 KEEP_IDLE_SECONDS = None
 OTHER_GPU_GROWTH = 512 * 2**20
+AHEAD_CARD_FREE = 256 * 2**20   # see ahead_pressure
 # Another program's growth asks for the kept models only when the card runs short: with this share of it still free, and
 # at least this many bytes, that program has room and the next video starts with the models loaded. A large card only:
 # with 24 GB or less, kept video models leave less than this.
@@ -578,6 +579,7 @@ class SessionOwner:
         self.prewarm = None
         self.gpu = self.baseline = self.own = self.foreign = None
         self.others = {}  # The other programs on the card when the hold began: {pid: bytes or None}.
+        self.ahead = True  # whether what the worker holds was loaded by a warm-up, not left by a video
         self.mutex = threading.RLock()
         self.generation = 0
         self.idle_since = None
@@ -658,12 +660,13 @@ class SessionOwner:
             rows, self.decisions = self.decisions, []
         return rows
 
-    def finished(self, *, next_part=None, agent=False, gpu=None, warm=False, decisions=None):
+    def finished(self, *, next_part=None, agent=False, gpu=None, warm=False, decisions=None, ahead=False):
         """Release the idle worker now, or keep it for the next request.
 
         A successful request (warm) keeps its settled caches above HOST_FLOOR while the card's use can be read, so
         another program's growth is seen; a next part on its way keeps it for a short hold. Anything else
-        gives the memory back now.
+        gives the memory back now. ``ahead``: a warm-up loaded them, no video was made (ahead_pressure); None: a
+        warm-up that found the video model there, so what a video left goes on as such.
         """
         with self.mutex:
             if self.active or self.process is None or self.process.poll() is not None:
@@ -680,6 +683,8 @@ class SessionOwner:
             reason = pressure(gpu, None)
             if reason:
                 return self.release(reason)
+            if ahead is not None:
+                self.ahead = ahead
             self.generation += 1
             self.idle_since = time.monotonic()
             baseline = gpu_used(gpu)
@@ -692,7 +697,7 @@ class SessionOwner:
             from . import server_mode
             self.foreign = (baseline - self.own if warm and server_mode.coresident() and self.own is not None
                             and baseline is not None else None)
-            threading.Thread(target=self._watch, args=(self.generation, self.idle_since, hold, gpu),
+            threading.Thread(target=self._watch, args=(self.generation, self.idle_since, hold, gpu, self.ahead),
                              name='freevideo-resident-hold', daemon=True).start()
             return self.record(action='kept', reason=next_part, seconds=hold, pid=self.process.pid,
                                **(held_summary(decisions) if decisions else {}))
@@ -742,7 +747,7 @@ class SessionOwner:
             known = 0
         return known + PRELOAD_CONTEXT_BYTES
 
-    def _watch(self, generation, since, hold, gpu):
+    def _watch(self, generation, since, hold, gpu, ahead=False):
         placing = False
         read_at = time.monotonic()
         while True:
@@ -780,7 +785,8 @@ class SessionOwner:
             reason = ('gpu_unreadable' if unreadable else
                       'idle' if hold is not None and time.monotonic() - since >= hold
                       else server_pressure(gpu, self.foreign) if self.foreign is not None
-                      else pressure(gpu, None if placing else self.baseline))
+                      else pressure(gpu, None if placing else self.baseline)
+                      or (ahead_pressure(gpu, self.baseline) if ahead and not placing else None))
             # Who needs the card, read before taking the lock: the release record names them.
             detail = dict(other_programs=other_programs(gpu, self.others)) if reason == 'other_program_gpu' else {}
             with self.mutex:
@@ -834,6 +840,7 @@ class SessionOwner:
                 and not self.worker_gone()):
             return str(self.endpoint)
         self.close()
+        self.ahead = True
         directory = Path(root)/'sessions'/('interactive-' + secrets.token_hex(8))
         forget_sessions(directory.parent)
         directory.mkdir(parents=True, mode=0o700)
@@ -1041,6 +1048,21 @@ def pressure(gpu, baseline):
     return None
 
 
+def ahead_pressure(gpu, baseline):
+    """Why models a warm-up loaded should go on Windows before any video was asked for, or None.
+
+    Windows moves another program's memory out of a full card, a browser's too, so the card's use stops growing there and
+    ``pressure`` never sees OTHER_GPU_GROWTH: here half of what was free when the hold began is enough, and a card with
+    next to nothing free gives them back at once. Models kept after a video stay as before."""
+    from .system import windows
+    memory = gpu_memory(gpu) if windows() else None
+    if not memory or len(memory) < 2 or not memory[1]:
+        return None
+    used, total = memory
+    grown = baseline is not None and used - baseline >= max(1, min(OTHER_GPU_GROWTH, (total - baseline) // 2))
+    return 'other_program_gpu' if total - used < AHEAD_CARD_FREE or grown and not roomy(gpu) else None
+
+
 def server_pressure(gpu, foreign):
     """Why a kept worker of a server should go now, or None: as ``pressure``, but card growth counts only for
     programs outside this server's process tree (the picture worker loading beside the video models is inside it)."""
@@ -1073,7 +1095,8 @@ OWNER = SessionOwner()
 
 def serve(endpoint, runner, snapshot, trim=None):
     """Shared transport with a CPU-injectable runner for lifecycle tests. `runner.after`, if it has one, is what a request
-    leaves to do: the controller has its answer and does not wait, the next request does."""
+    leaves to do: the controller has its answer and does not wait, the next request does. `snapshot.greeting`, if it has
+    one, gives the allocator_config and capabilities of a snapshot alone."""
     from multiprocessing.connection import Listener
     import psutil
     record = json.loads(Path(endpoint).read_text(encoding='utf-8'))
@@ -1090,7 +1113,9 @@ def serve(endpoint, runner, snapshot, trim=None):
             save(ready_path, dict(hello, idle=True))
             while True:
                 with listener.accept() as connection:
-                    state = snapshot()
+                    # Every controller that connects is greeted; what memory this process holds takes a tenth of a second or
+                    # more to read with a model in it, and is read only for the one that asks (`status`).
+                    state = getattr(snapshot, 'greeting', snapshot)()
                     send(connection, dict(hello, allocator_config=state.get('allocator_config'),
                                           capabilities=list(state.get('capabilities', []))+['idle-cache-release']+(['idle-cache-trim'] if trim else [])))
                     request = receive(connection, 10.)

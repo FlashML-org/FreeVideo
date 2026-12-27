@@ -3,6 +3,7 @@
 The original exception text is never one of the sentences; it goes to `detail` (routes) or stays in the
 record's own `error`/`output_error` field, for the technical details and the report."""
 import errno
+import logging
 import re
 
 # code: (English, Chinese). Each sentence says what happened and what to do next.
@@ -81,6 +82,37 @@ def route_body(code, detail=None, **extra):
         body['detail'] = str(detail)[:2000]
     body.update(extra)
     return body
+
+
+def refusal(failure, invalid_status=400):
+    """(body, HTTP status) of what a chain route refuses: a code, an English and a Chinese sentence, and the original
+    text only in `detail` (technical details and reports). Codes the engine already gives are kept as they are."""
+    from . import chain_plan
+    from .chain_runner import ChainBusy, ChainPartTooShort, ChainTooLong, RedoRequestChanged
+    if isinstance(failure, KeyError):
+        return route_body('unknown_chain', 'Unknown chain or part: %s' % failure), 404
+    if isinstance(failure, OSError):
+        code = storage_code(failure)
+        logging.warning('[FreeVideo] Long video storage failed (%s): %s', code, failure)
+        return route_body(code, '%s: %s' % (type(failure).__name__, failure)), 507 if code == 'disk_full' else 500
+    if isinstance(failure, ChainBusy):
+        return route_body('busy', str(failure)), 409
+    if isinstance(failure, RedoRequestChanged):  # Not 409: the part list reads that as another video generating.
+        return route_body('redo_request_changed', str(failure)), 400
+    if isinstance(failure, ChainTooLong):
+        return {'error': str(failure), 'error_zh': failure.message_zh, 'code': failure.code,
+                'parts': failure.parts, 'max_parts': failure.limit}, 400
+    if isinstance(failure, ChainPartTooShort):
+        return {'error': str(failure), 'error_zh': failure.message_zh, 'code': failure.code,
+                'min_seconds': failure.limit}, 400
+    if isinstance(failure, chain_plan.PlanError):
+        return {**failure.details, 'error': str(failure), 'code': failure.code}, 400
+    if hasattr(failure, 'as_dict'):
+        value = failure.as_dict()
+        if isinstance(value.get('message_zh'), str):
+            value.setdefault('error_zh', value['message_zh'])
+        return {'error': str(failure), **value}, 400
+    return route_body('invalid', str(failure)), invalid_status
 
 
 def host_unavailable_body(direction):

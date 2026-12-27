@@ -94,6 +94,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8188/freevideo/agent/v1/jobs/j0123456789ab?wait=25"
 ```
 
+这个接口只回应运行 FreeVideo 的那台电脑上的程序。经局域网访问调用时返回 `403 local_only`；要从另一台电脑调用，请用 SSH 隧道：`ssh -N -L 8188:127.0.0.1:8188 you@computer`，然后在那台电脑上使用 `http://127.0.0.1:8188`。
+
 提交和查询的回答都把任务放在 `job` 下（查询的回答同时保留顶层字段）。用同一个 ID 反复查询，直到 `job.status` 为 `succeeded`、`failed`、`cancelled` 或 `interrupted`。
 
 ### Python

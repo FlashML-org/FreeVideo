@@ -313,9 +313,10 @@ def _encode(args, request, resident, trace):
     phase('encoder_cuda_setup')
     if idle:
         from .idle_encoder import gpu_preload_budget
+        from .image_gen.card_room import idle_free
         free, total = torch.cuda.mem_get_info()
         decision = gpu_preload_budget(resident.gpu_budget, request.get('idle_resources'),
-            free=free, total=total, reserved=torch.cuda.memory_reserved())
+            free=idle_free(torch, free), total=total, reserved=torch.cuda.memory_reserved())
         request['idle_resource_decision'] = decision
         resident.configure(decision['budget_bytes'], resident.ram_budget,
                            gpu_reserve=decision['system_reserve_bytes'])
