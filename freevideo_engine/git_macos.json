@@ -4,7 +4,12 @@
     "version": "2.9.0-0",
     "url": "https://github.com/mamba-org/micromamba-releases/releases/download/2.9.0-0/micromamba-osx-arm64",
     "sha256": "ec2a072f028e1a7cf20f3e2e74d5a8127cf5a5f27636375b5359811565f4e5be",
-    "bytes": 14596096
+    "bytes": 14596096,
+    "package": {
+      "path": "osx-arm64/micromamba-2.9.0-0.tar.bz2",
+      "sha256": "500f5074feb8d02c4296ef9921c3650ed2874171805a9fbb8fbb53896433646b",
+      "bytes": 6648894
+    }
   },
   "channels": {
     "official": "https://conda.anaconda.org/conda-forge",

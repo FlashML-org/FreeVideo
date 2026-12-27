@@ -15,7 +15,7 @@ function failureText(reason, t) {
         write_failed: ['The Fast level could not be saved to disk. Check the disk and try again.', '极速档未能保存到磁盘，请检查磁盘后重试。'],
         disk_space: ['Not enough disk space to download the Fast level. Free up space and try again.', '磁盘空间不足，无法下载极速档。请释放空间后重试。'],
         busy: ['The Fast level is already downloading. Try again shortly.', '极速档正在下载，请稍后重试。'],
-        not_published: ['The Fast level files are not published yet, so they cannot be downloaded. Switched back to Light.', '极速档的文件尚未发布，目前无法下载。已改回轻量档。'],
+        not_published: ['The Fast level files are not published yet, so they cannot be downloaded. Use another level for now.', '极速档的文件尚未发布，目前无法下载。请先使用其他档位。'],
     }[DISK.has(reason) ? 'write_failed' : reason] || ['The Fast level did not finish downloading. Try again.', '极速档未能下载完成，请重试。']));
 }
 

@@ -206,9 +206,9 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         actions.append(remove, cancel, save);
         // Hover tips (tooltip.js): what each control does; Save's tip names what is still missing (sync).
         const tipOf = (node, name, use) => { node.dataset.fvTipName = name; node.dataset.fvTipUse = use; };
-        tipOf(remove, remove.textContent, word(text('Delete this character from the library', '从角色库删除这个角色'), text('Delete this scene from the library', '从角色库删除这个场景'), text('Delete this prop from the library', '从角色库删除这个道具')));
+        tipOf(remove, remove.textContent, word(text('Delete this character from the library', '从作品库删除这个角色'), text('Delete this scene from the library', '从作品库删除这个场景'), text('Delete this prop from the library', '从作品库删除这个道具')));
         tipOf(cancel, text('Cancel', '取消'), text('Close without saving', '不保存，关闭'));
-        tipOf(save, text('Save', '保存'), text('Keep it in the library to reuse with @', '存进角色库，之后用 @ 引用'));
+        tipOf(save, text('Save', '保存'), text('Keep it in the library to reuse with @', '存进作品库，之后用 @ 引用'));
         tipOf(uploadTab, text('Upload images', '上传图片'), views4 && !id ? text('Add your own views. Empty views are made from one image in its style.', '放入各视角图片，空着的视角按原图风格生成。')
             : text('Use images from this computer', '用电脑上的图片'));
         tipOf(aiTab, text('Generate with AI', 'AI 生成'), views4 ? text('Make the face close-up, front, side and back from a prompt', '按提示词生成脸部特写、正面、侧面和背面')

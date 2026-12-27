@@ -111,7 +111,6 @@ try {
                 if ($freevideoArguments[$i] -eq '--network' -and $freevideoArguments[$i + 1] -eq 'official') { $officialOnly = $true }
             }
             $routes = @('https://github.com')
-            if (-not $officialOnly) { $routes += 'https://ghfast.top/https://github.com' }
             $proxyRoutes = @('inherited')
             if ($env:FREEVIDEO_PROXY_MODE -eq 'direct') { $proxyRoutes = @('direct') }
             elseif ($env:FREEVIDEO_PROXY_MODE -ne 'proxy' -and ($env:HTTP_PROXY -or $env:HTTPS_PROXY -or $env:ALL_PROXY)) { $proxyRoutes += 'direct' }
@@ -137,7 +136,6 @@ try {
             foreach ($pythonRound in @(1, 2)) {
             $installed = $false
             # Python sources: begin (scripts/test_windows_python_sources.ps1 runs this block with a stand-in for uv)
-            # The GitHub mirror (ghfast) refuses the Python runtime files (403), so it is not a Python source:
             # GitHub, then the public npmmirror copy (same SHA-256 that uv pins). Keep in sync with
             # bootstrap.python_sources.
             $pythonRoutes = @('https://github.com/astral-sh/python-build-standalone/releases/download')

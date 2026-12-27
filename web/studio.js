@@ -91,6 +91,7 @@ import { toast, toastHeight } from './notifications.js';
 import { mediaQueue } from './work_media.js';
 import { userMessage } from './user_message.js';
 import { fieldNote } from './field_note.js';
+import { repairAction } from './repair_hint.js';
 import { isChinese, translator, holdShortWordsIn, keepShortWordsUnder, LANGUAGE, SHORT_WORDS } from './i18n.js';
 import { promptText } from './i18n_tables.js';
 
@@ -879,8 +880,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             busy: ['A video is being made. Try the example when it finishes.', '正在生成视频，完成后再使用示例。'],
             linked: ['Some settings this example needs are connected to other nodes, so it cannot fill them in. Disconnect those links in the node view, then try again.', '示例需要修改的设置已连接到其他节点，无法填入。请在节点视图中断开这些连线后重试。'],
             unavailable: ['The current model cannot use this example\'s settings.', '当前模型无法使用这个示例的设置'],
-            asset: missing ? ['An example file is missing from this installation. Select "Repair" under Settings > Environment, then try again.', '本机安装中缺少示例素材。请在“设置 → 环境”中点击“修复”后重试。']
-                : ['The example files could not be read from FreeVideo. Check that FreeVideo is still running, then try again.', '未能从 FreeVideo 读取示例素材。请确认 FreeVideo 仍在运行后重试。'],
+            asset: ['The example files could not be read from FreeVideo. Check that FreeVideo is still running, then try again.', '未能从 FreeVideo 读取示例素材。请确认 FreeVideo 仍在运行后重试。'],
             write: ['The example files could not be added to this panel\'s media list. Try again.', '示例素材未能加入这个面板的素材列表，请重试。'],
             workspace_changed: ['Another view was opened, so the example was not filled in. Go back to the creation panel and try again.', '已切换到其他视图，示例未能填入。请回到创作面板后重试。'],
             no_editor: ['The editor did not open, so the start clip was not placed. Open the editor, then select the example again.', '剪辑视图未能打开，起始片段未能放入。请打开剪辑视图后重新选择示例。'],
@@ -888,6 +888,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
             unknown_example: ['This example is not available yet.', '这个示例暂不可用。'],
         }[reason];
         const detail = String(error?.message || error || '').split('\n')[0].slice(0, 160);
+        // Where it is put right depends on how FreeVideo was started (repair_hint.js).
+        if (reason === 'asset' && missing) { fault(t('An example file is missing from this installation. ', '这份安装中缺少示例素材。') + t(...repairAction())); return; }
         fault(say ? t(...say) : detail ? t('The example was not filled in: {detail}', '示例未能填入：{detail}', { detail }) : t('The example was not filled in.', '示例未能填入'));
     };
     const tourBlock = example => busy || queued || capturing ? 'busy'
@@ -2298,7 +2300,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         catch (error) { resultActionFailed(error); throw error; }
     };
     const memoryNote = el('div', t('This run used the low-memory mode, so it was slower. A lower resolution or a shorter video is faster.', '这次用了省显存方式，所以较慢。降低分辨率或缩短时长会更快。'), 'fv-note'); memoryNote.hidden = true;
-    const virtualMemoryNote = el('div', t('Generation was slower because Windows was low on virtual memory. Increasing virtual memory can make it faster.', '这次生成因 Windows 虚拟内存不足而变慢。调大虚拟内存可以加快生成。'), 'fv-note'); virtualMemoryNote.hidden = true;
+    const virtualMemoryNote = el('div', t('Generation was slower because Windows was low on virtual memory. Search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.', '这次生成因 Windows 虚拟内存不足而变慢。可在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。'), 'fv-note'); virtualMemoryNote.hidden = true;
     const thermalNote = el('div', '', 'fv-note'); thermalNote.hidden = true;
     const powerNote = el('div', '', 'fv-note'); powerNote.hidden = true;
     const sharedGpuNote = el('div', '', 'fv-note'); sharedGpuNote.hidden = true;
@@ -3136,7 +3138,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (text) { if (perLineField.dataset[key] !== text) perLineField.dataset[key] = text; } else delete perLineField.dataset[key];
         }
         put(modeHelp, 'hidden', runMode === 'single' && !multiple);
-        put(modeHelp, 'textContent', multiple ? t('Videos made in parts cannot use batch or loop.', '分段视频不能批量或循环生成。') : runMode === 'loop'
+        put(modeHelp, 'textContent', multiple ? t('Videos made in parts cannot use batch or loop. Choose "Single" in the menu beside the Generate button, or shorten the video.', '分段视频不能批量或循环生成。请在生成按钮旁的菜单里选“单次”，或缩短时长。') : runMode === 'loop'
             ? t('Same settings, a new seed each time. Stops when this page closes.', '用当前设置，每次换一个种子；关闭网页后停止。')
             : byLine() ? [enhancer.element.dataset.enabled === 'true'
                 ? t('Each line of the prompt is one video, sent as written without enhancement.', '提示词的每一行生成一个视频，按原文发送，不做提示词增强。')
@@ -3423,7 +3425,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             if (fastUnknown() === 'checking') { status.dataset.error = 'true'; status.textContent = fastUnknownWords('checking'); return; }
             if (lengthControl.absent && !durationNote.settle()) return;
             if (originalOn && lengthPlan?.count > 1 && !twoPass.checked) { status.dataset.error = 'true'; status.textContent = partsNeedTwoPassText(t); return; }
-            if (lengthPlan?.count > 1 && chosenMode !== 'single') { status.textContent = t('Videos made in parts cannot use batch or loop.', '分段视频不能批量或循环生成。'); return; }
+            if (lengthPlan?.count > 1 && chosenMode !== 'single') { status.textContent = t('Videos made in parts cannot use batch or loop. Choose "Single" in the menu beside the Generate button, or shorten the video.', '分段视频不能批量或循环生成。请在生成按钮旁的菜单里选“单次”，或缩短时长。'); return; }
             const lengthOptions = lengthControl.options();
             const usageContext = capabilityContext(node, {custom: true});
             const usageQuery = usageContext && !extension.source && !seconds.disabled ? new URLSearchParams(usageContext) : null;

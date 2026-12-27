@@ -28,6 +28,13 @@ class Backend:
         """Return (mono float32 samples, sample rate)."""
         raise NotImplementedError
 
+    def say(self, text, reference, speed=1.0, manner=''):
+        """As synth, in the recording's voice without being told what it says (speech.py)."""
+        raise NotImplementedError
+
+    def look_once(self):
+        pass
+
     def close(self):
         pass
 
@@ -48,6 +55,14 @@ class CosyVoice3Backend(Backend):
         else:
             samples = self.model.zero_shot(text, reference_text, reference, speed=speed)
         return samples, self.sample_rate
+
+    def say(self, text, reference, speed=1.0, manner=''):
+        return self.model.instruct(text, manner, reference, speed=speed), self.sample_rate
+
+    def look_once(self):
+        """The recording is read once and kept: a text is said in many parts, all in the one voice."""
+        from . import speech
+        speech.once(self.model.frontend)
 
     def close(self):
         self.model = None

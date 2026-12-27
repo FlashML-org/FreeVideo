@@ -25,6 +25,8 @@ NAME = 'page'
 # 'off': run the page in the Python the installation already has (the test suite, which must not download).
 ENV = 'FREEVIDEO_PAGE_ENVIRONMENT'
 RECEIPT = 'freevideo-page.json'
+TRIED = 'page-environment-tried.json'    # in <engine>/launcher: when the network last failed this version's update
+TRIED_SECONDS = 12 * 3600
 
 
 class _Stopped(Exception):
@@ -33,10 +35,9 @@ class _Stopped(Exception):
 
 def packages(arm64=None):
     """What the page service imports and what that needs, every one at the version the engine's own constraints name. The QuickJS binding publishes no
-    win_arm64 wheel: on Windows on Arm the editing tools say they are not available (editor_runtime.available). PyAV is
-    held because a newer one reads and writes different audio."""
+    win_arm64 wheel: on Windows on Arm the editing tools say they are not available (editor_runtime.available)."""
     arm64 = windows_arm64() if arm64 is None else arm64
-    return ('aiohttp==3.14.5', 'av==18.1.0', 'numpy==2.5.2', 'pillow==13.0.0', 'psutil==7.2.2', 'pyyaml==6.0.3',
+    return ('aiohttp==3.14.5', 'av==18.1.1', 'numpy==2.5.2', 'pillow==13.0.0', 'psutil==7.2.2', 'pyyaml==6.0.3',
             'safetensors==0.8.0',  # the sound kept beside a video, without PyTorch
             'aiohappyeyeballs==2.7.1', 'aiosignal==1.4.0', 'attrs==26.1.0', 'frozenlist==1.8.0', 'idna==3.19',
             'multidict==6.9.1', 'propcache==0.5.2', 'typing-extensions==4.16.0', 'yarl==1.25.1',  # what aiohttp needs
@@ -142,6 +143,8 @@ def ensure(engine, *, base=None, uv=None, repair=False, cancelled=None, run=None
     ready = None if repair else python(engine, current=True)
     if ready:
         return ready
+    if not repair and _tried_lately(engine) and python(engine, borrowed=True) and not online():
+        raise network.PackageSourcesError('page', [])   # still offline: the earlier one runs the page, without the wait
     with runtime_lock(io_path(engine) / 'launcher' / 'page-environment.lock', inherit=False, wait_seconds=120):
         _put_back(engine)   # one set aside by a start that ended meanwhile
         ready = None if repair else python(engine, current=True)   # another launcher made it meanwhile
@@ -162,13 +165,32 @@ def ensure(engine, *, base=None, uv=None, repair=False, cancelled=None, run=None
                 raise RuntimeError('The page environment could not be set aside to be made again: %s' % error) from error
         try:
             made = _attempts(engine, base, uv, repair, cancelled, run)
-        except BaseException:
+        except BaseException as error:
             if aside is not None:
                 _put_back(engine)
+            if isinstance(error, Exception) and failure_kind(error) == 'network':
+                _note_tried(engine)
             raise
         if aside is not None:
             _remove(aside)
         return made
+
+
+def _note_tried(engine):
+    try:
+        save(io_path(engine) / 'launcher' / TRIED, dict(packages=list(packages()), at=time.time()))
+    except OSError:
+        pass   # the next start tries in full again
+
+
+def _tried_lately(engine):
+    """Whether every source failed for these same packages a few hours ago. Only then is a quick look at the network enough
+    to leave them for later: that look does not see a proxy set in the system alone, through which a full try does get them."""
+    try:
+        noted = json.loads((io_path(engine) / 'launcher' / TRIED).read_text(encoding='utf-8'))
+        return noted['packages'] == list(packages()) and 0 <= time.time() - noted['at'] < TRIED_SECONDS
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _attempts(engine, base, uv, repair, cancelled, run):
@@ -380,8 +402,7 @@ def _download_python(engine, uv, system, env, plan, run, check=lambda: None):
     custom = env.get('UV_PYTHON_INSTALL_MIRROR') if plan.get('mode') != 'official' else None
 
     def sources(names):
-        # As in setup: the GitHub mirror refuses these files, the public Python mirror has them.
-        return [name for name in names if name != 'ghfast'] + ([] if plan.get('mode') == 'official' else list(network.PYTHON_MIRRORS))
+        return network.python_sources(plan, names)      # as in setup
 
     def attempt(source, route, retry_mode, native_tls=False):
         row = network.download_environment(network.route_environment(plan, 'github', source, env, route), retry_mode)

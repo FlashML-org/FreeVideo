@@ -12,7 +12,7 @@ sentence.
 `takes` says what an action has to be told: `cards`; `card`, or what card in words before it (`empty audio card`); `text`, one
 line; or a choice of words, `left|right|top`. One with a question mark after it may be left out; what the action then
 does stands in its `about`, and one that deletes or changes never takes that for every card. `about` is half a sentence on
-what the name alone does not say.
+what the name alone does not say. `beside`: also while another goes on, which it ends or pauses, but not twice at once.
 
 What the page changes for such a request carries its number (`act` in the change it sends): it is then a change of that
 sentence, taken back with the rest of it. A number is good for the page and the canvas it was given to, while the action
@@ -48,6 +48,10 @@ NEXT = {
     'cancelled': 'The user took it back. Do not ask for it again for this message.',
     'never': 'Only the user does this: tell them its name on the page.',
     'no_page': 'The page the user wrote on is closed or not in front. Finish the rest and tell them what is left to do there.',
+    'nothing_to_play': 'These cards have no finished video or sound, or the browser did not let the page play: the user can press the card.',
+    'already_saving': 'The recording had already ended: its sound is being put on the card.',
+    'kept_for_the_user': 'The user began this recording: it has stopped, and its sound is kept where it was recorded for. Take it out there only when they asked for that.',
+    'clipboard_not_allowed': 'The browser did not let the page copy: give the user the words in your answer.',
     'microphone_not_allowed': 'The browser does not let the page record. Tell the user to press Record on the card.',
 }
 
@@ -190,7 +194,8 @@ class Acts:
         with self.lock:
             now = self.clock()
             self.rows = {key: one for key, one in self.rows.items() if one['until'] is None or one['until'] > now}
-            if any(one['page'] == page and one['until'] is None for one in self.rows.values()):
+            under_way = [one['do'] for one in self.rows.values() if one['page'] == page and one['until'] is None]
+            if identity in under_way or under_way and not action.get('beside'):
                 return refused('another_under_way')     # one at a time on a page: two countdowns cannot both be watched
             self.rows[act] = row
         try:
@@ -253,7 +258,10 @@ class Acts:
         card = lambda value: isinstance(value, str) and ID.match(value)
         for name, value in (made.items() if isinstance(made, dict) else ()):
             if name == 'cards' and isinstance(value, list):
-                kept[name] = [one for one in value if card(one)][:CARDS_MOST]
+                cards = [one for one in value if card(one)]
+                kept[name] = cards[:CARDS_MOST]
+                if len(cards) > CARDS_MOST:  # the rest is not named, but counted
+                    kept['cards_total'] = len(cards)
             elif name == 'card' and card(value):
                 kept[name] = value
             elif name == 'seconds' and isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e6:

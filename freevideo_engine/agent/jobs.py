@@ -421,7 +421,7 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
 
     The chain backend refuses the same request when the chain is created, with the same sentence.
     `work` is the saved video continue_from names (output-relative), or None while it cannot be told.
-    `planned` is the number of parts an unfinished job it continues will have, when that is known instead.
+    `planned` is (parts, short) of the video an unfinished job it continues will make, when that is known instead.
     """
     if spec['kind'] != 'generate' or spec.get('refine_from'):
         return []
@@ -455,7 +455,7 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
                 short = max((parts for parts, flag in lineage if flag), default=0)
             else:
                 # A source the backend has no record of counts as one part, as it does there.
-                earlier, made_short = ((runner._work_lineage(work, ()) if work else (planned or 1, False))
+                earlier, made_short = ((runner._work_lineage(work, ()) if work else (planned or (1, False)))
                                        if continued else (0, False))
                 needed = earlier + len(chain['blocks'])
                 short = needed if made_short or short_blocks(chain['blocks']) else 0
@@ -481,11 +481,13 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
             got = 'a video of %d parts' % earlier
         else:
             problem, got = dict(schema.diagnostic(prefix + '/seconds', 'at most %d' % fit, spec['seconds']), most=fit), None
+    sound = any(item.get('use') == 'original' for item in (spec.get('media') or {}).get('references') or [])
+    if editor is None and got is not None:      # no length goes on from it: the page says so in its own words
+        problem = dict(problem, reason='parts_most_sound' if sound and isinstance(error, ChainShortPartsTooMany) else 'parts_most', most_parts=error.limit)
     message = problem['message'] if got is None else problem['message'].replace('received None', 'received ' + got)
     if isinstance(error, ChainShortPartsTooMany):
         # Say why, and which way out is open: the first frame is not locked when the audio is used as it is.
         from ..chain_plan import FULL_PART_SECONDS
-        sound = any(item.get('use') == 'original' for item in spec['media'].get('references') or [])
         message += (' Short parts drift in framing and colour over several parts unless every part also sees the first frame; '
                     + ('that is not available when an audio reference is used as it is, so make every continuing part at least %d seconds long.'
                        if sound else 'set first_frame_reference or make every continuing part at least %d seconds long.') % FULL_PART_SECONDS)
@@ -628,6 +630,11 @@ class _ReceiptWrites:
                 self._remove(previous)
             self.retry()
 
+    def drop(self, identity):
+        """A row that is taken out for good: what of it was still to be written is not written."""
+        with self.lock:
+            self.pending.pop(identity, None)
+
     @staticmethod
     def _remove(path):
         try:
@@ -716,6 +723,8 @@ GPU_ACTIVITY = dict(generate='video', image='image', image_edit='image', vlm='vl
                     stems='audio', finish_sound='audio', voice='audio', voice_say='audio')
 
 
+# After a restart the person asked for, nothing is started for at most this long while the page's queue is put back.
+SETTLE_SECONDS = 60.
 # A finished Agent task keeps what it asked for (prompts, lines, pictures, answers) only this long.
 RECORD_RETENTION = 30 * 24 * 3600
 _KEPT = ('id', 'kind', 'status', 'created_at', 'updated_at', 'started_at', 'finished_at', 'depends_on', 'parent', 'take')
@@ -809,6 +818,8 @@ class Jobs:
         self.jobs = {}
         self.unreadable = 0
         self.unopened = set()  # Tasks whose file another program held at the start: kept as they are for the next one.
+        self.stopped = {}              # videos a restart the person asked for cut off: take_up_stopped()
+        self.settling = 0.             # until then nothing is started: the page's queue is being put back (kept_queue)
         self.lock = threading.RLock()
         # Each chain's view as progress() last read it, for a read made while the runner writes a receipt.
         self._chains_seen = {}
@@ -981,8 +992,11 @@ class Jobs:
         # Videos made, or waiting in their executor, when the process stopped: below they are read back, and the
         # ones this restart interrupted continue by themselves afterwards.
         # A page's video in parts is continued by the person, from the page or the task list.
-        stopped = {row['id']: row.get('started_at') for row in self.jobs.values()
-                   if row['kind'] == 'generate' and row['status'] in ('queued', 'running') and not row.get('page_chain')}
+        # Unless the person asked for the restart: then those go on too, once the page's own queue is back (kept_queue).
+        from .. import kept_queue
+        asked = kept_queue.asked(self.directory.parent)
+        stopped = {row['id']: row.get('started_at') for row in sorted(self.jobs.values(), key=turn_key)
+                   if row['kind'] == 'generate' and row['status'] in ('queued', 'running') and (asked or not row.get('page_chain'))}
         for row in self.jobs.values():
             unchanged = (row['status'] in DONE and not row.get('resume_pending')
                          and row['id'] in filed and self.receipt(row) == filed[row['id']][1])
@@ -1038,19 +1052,10 @@ class Jobs:
                         retryable=True).view(), save=False)
             except Exception as error:
                 self.poll_failure(row, error)
-        for identity, running_since in stopped.items():
-            row = self.jobs[identity]
-            if not restart.video_again(row):
-                continue
-            try:
-                count = row.get('restarts', 0)
-                # Keys are one namespace for every job: this one is the job's and this restart's.
-                self.resume(identity, key='restart-%s-%d' % (identity, count + 1))
-                row = self.jobs[identity]
-                row.update(restarts=count + 1, restarted=dict(at=self.clock(), running_since=running_since))
-                self.save(row)
-            except Exception as error:  # it stays interrupted, with the resume it offers
-                self.log_poll_failure(row, error)
+        if asked:
+            self.stopped, self.settling = stopped, time.monotonic() + SETTLE_SECONDS
+        else:
+            self._go_on(stopped)
         for row in self.jobs.values():
             if row.get('_restored'):
                 row.pop('_restored')
@@ -1070,6 +1075,126 @@ class Jobs:
                     self.release_run(row)
                 except Exception as error:  # the executor may be unreachable now; the next start tries again
                     self.log_poll_failure(row, error)
+
+    def _go_on(self, stopped, asked=False):
+        """Videos a restart cut off continue ({id: since when each was made}). `asked`: the person asked for it. Such a restart
+        is not counted, as it is no sign that a video takes the process down with it; and one whose finished parts are being
+        joined, or that has not been read back yet, is taken up by a later tick, with those behind it. Returns those that go on."""
+        on, left = [], {}
+        for place, (identity, running_since) in enumerate(stopped.items()):
+            row = self.jobs.get(identity)
+            if row is None or asked and not self.executor_for(row).local_gpu:
+                continue                    # a server's went on meanwhile
+            cut = self._how_cut_off(row) if asked else 'over'
+            if cut == 'later':
+                left = dict(list(stopped.items())[place:])
+                on += left
+                break
+            if cut == 'going':
+                on.append(identity)
+                continue
+            try:
+                if asked and self._refined_again(row):
+                    on.append(identity)
+                    continue
+                if not restart.video_again(dict(row, restarts=0) if asked else row):
+                    continue
+                count = row.get('restarts', 0)
+                # Keys are one namespace for every job: this one is the job's and this restart's.
+                self.resume(identity, key='restart-%s-%s' % (identity, uuid.uuid4().hex[:12] if asked else count + 1))
+                row = self.jobs[identity]
+                row.update(restarts=count if asked else count + 1, restarted=dict(at=self.clock(), running_since=running_since))
+                self.save(row)
+                on.append(identity)
+                if asked and row.get('page_chain'):
+                    from .. import jobs_journal
+                    jobs_journal.withdraw([row['chain_id']], root=Path(self.port.output_root))      # listed as cut off
+            except Exception as error:  # it stays interrupted, with the resume it offers
+                self.log_poll_failure(row, error)
+        if asked:
+            self.stopped = left         # only now: at no moment does one that goes on look as if it were over (unfinished)
+        return on
+
+    def _how_cut_off(self, row):
+        """Of a video that a restart cut off: 'over' (how it ended is known), 'going' (it is under way again already) or 'later' (its
+        finished parts are being joined, or it could not be read)."""
+        with self.lock:
+            runner = self.chain_runner() if row.get('chain_id') else None
+            if runner is not None:
+                with runner.lock:
+                    record = runner.records.get(row['chain_id'])
+                    if record is not None and (record['output_state'] == 'joining' or row['chain_id'] in runner.recover):
+                        return 'later'
+            if row['status'] in ('queued', 'running', 'cancelling'):
+                try:
+                    if row.get('chain_id') and not self.own_run(row):
+                        self.poll_chain(row)
+                    elif self.run_handle(row) is not None:
+                        self.poll_generation(row)
+                except Exception as error:  # noqa: BLE001 - tried again with the next tick
+                    self.poll_failure(row, error)
+                    return 'later'
+            return 'going' if row['status'] in ACTIVE else 'over'
+
+    def cut_off(self, whose):
+        """(task id, its chain's id or None) of the video that a kept queue names by its job, chain or run, when the restart the
+        person asked for cut it off; else None."""
+        with self.lock:
+            for identity in self.stopped:
+                row = self.jobs.get(identity)
+                if row is not None and (identity == whose.get('job') or whose.get('chain') and row.get('chain_id') == whose['chain']
+                                        or whose.get('run') and (self.run_handle(row) or {}).get('run_id') == whose['run']):
+                    return identity, row.get('chain_id') or None
+        return None
+
+    def unfinished(self, identity):
+        """Whether this video is still to be made."""
+        row = self.jobs.get(identity)
+        return identity in self.stopped or row is not None and row['status'] in ACTIVE
+
+    def _refined_again(self, row):
+        """A second pass keeps nothing to continue from: it is made from its start, in the place it had."""
+        parent = row.get('parent') or {}
+        if (not row['spec'].get('refine_from') or row.get('adopted') or row['status'] != 'interrupted' or row.get('cancelled_by') == 'user'
+                or parent.get('production') or parent.get('cast')):
+            return False
+        with self.lock:
+            again = {k: v for k, v in row.items() if k not in ('error', 'result', '_cancel', 'cancel_requested', 'run', 'comfy', 'released_at')}
+            again.update(status='waiting', started_at=None, finished_at=None, updated_at=self.clock(), attempt=row.get('attempt', 1) + 1)
+            self.save(again)
+            replace(row, again)
+        return True
+
+    def take_up_stopped(self, line=()):
+        """Go on with the videos that a restart the person asked for cut off (kept_queue.begin says when). `line`: their ids as they
+        stood in the line, what was at work first; any other comes after, in turn order. Returns those that do."""
+        first = {identity: self.stopped[identity] for identity in line if identity in self.stopped}
+        self.stopped = dict(first, **{identity: since for identity, since in self.stopped.items() if identity not in first})
+        return self._go_on(self.stopped, asked=True)
+
+    def stopped_by_person(self, prompts):
+        """Which of these runs of the page the person had stopped: they had not come to their end when FreeVideo restarted."""
+        with self.lock:
+            return {row['comfy']['prompt_id'] for row in self.jobs.values() if row.get('adopted') and row.get('cancelled_by') == 'user'
+                    and (row.get('comfy') or {}).get('prompt_id') in prompts}
+
+    def forget_adopted(self, prompts):
+        """The records of runs that a restart cut off and that are in line again: each is recorded anew as it starts."""
+        with self.lock:
+            gone = {identity for identity, row in self.jobs.items()
+                    if row.get('adopted') and (row.get('comfy') or {}).get('prompt_id') in prompts}
+            for identity in gone:
+                self.jobs.pop(identity)
+                if self._receipts is not None:
+                    self._receipts.drop(identity)
+                for path in [self.directory / (identity + '.json'), *self.directory.glob(identity + '.*.pending')]:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            if gone:
+                self._rewrite_batches(lambda row: None if row.get('id') in gone else row)
+                self.changed()
 
     def changed(self, row=None):
         hook = self.on_change
@@ -1811,6 +1936,7 @@ class Jobs:
                     self.load()
                 finally:
                     self.takeovers += 1
+                self.settling = 0.
 
     def require_owner(self):
         """Raise not_ready (503) with the reason and the next step while another process owns the job store; tries
@@ -2090,7 +2216,7 @@ class Jobs:
             if row['status'] not in ('failed', 'interrupted', 'cancelled'):
                 raise chain_error('not_resumable', 'This picture is already running.', 'Wait for it to finish.')
             # A picture has nothing finished to keep: its request, seed included, starts over.
-            dropped = ('error', 'result', '_cancel', 'cancelled_by', 'cancel_requested', '_image', '_phase', 'waiting_for',
+            dropped = ('error', 'result', '_cancel', 'cancelled_by', 'cancel_requested', '_image', '_phase', 'waiting_for', 'waiting_sound',
                        'restarts', 'restarted')
             candidate = deepcopy({k: v for k, v in row.items() if k not in dropped})
             candidate.update(status='waiting', started_at=None, finished_at=None, updated_at=self.clock(),
@@ -2222,13 +2348,13 @@ class Jobs:
             result['notice'] = said + (' ' + result['notice'] if result.get('notice') else '')
         if row['status'] == 'waiting':
             pending = [d for d in row.get('depends_on', ()) if self.jobs.get(d, {}).get('status') not in DONE]
-            result['waiting_for'] = pending or row.get('waiting_for') or (['gpu'] if row['kind'] in GPU_KINDS + ('generate',) else [])
+            result['waiting_for'] = pending or self.held_back_by(row) or self.behind_sound(row) or (['gpu'] if row['kind'] in GPU_KINDS + ('generate',) else [])
             if result['waiting_for'] == ['model'] and not pending:
                 ask = getattr(self.port, 'video_model_wait', None)
                 result['waiting'] = ask() if ask is not None else None
             if row['kind'] == 'image' and not pending and row.get('waiting_for'):
                 # Only once it was really held back; a picture just submitted has not been looked at yet.
-                result['notice'] = IMAGE_WAIT_NOTICES[row['waiting_for'][0]]
+                result['notice'] = IMAGE_WAIT_NOTICES[self.held_back_by(row)[0]]
             elif detail and row['kind'] == 'generate' and not pending:
                 result.update(self.queue_note(row))
         if row['status'] in ('queued', 'running', 'cancelling'):
@@ -2392,12 +2518,16 @@ class Jobs:
             await asyncio.to_thread(chain_lock.retry)
             if not self.owned:
                 return   # another process runs these tasks; nothing is dispatched twice
+        if time.monotonic() < self.settling:
+            return       # what the page had in line comes first, or stands beside it
         rows = []
         def advance():
             self.retry_pending()
             with self.lock:
                 if self._purge_again is not None and time.monotonic() >= self._purge_again:
                     self.purge_records(most=FORGET_AT_ONCE)
+                if self.stopped:
+                    self.take_up_stopped()
                 rows.extend(self._tick())
                 self.productions.tick()
             return self.cast.pending()
@@ -2537,6 +2667,8 @@ class Jobs:
                     continue
                 if self.ready(row) != 'ready':
                     continue
+                if self.stopped and kind == 'generate' and local:
+                    continue   # what a restart cut off comes first
                 if self.paused or (self.holds and row.get('held') is True):
                     continue   # held back by the person; it takes no turn, so what is behind it goes ahead
                 if kind == 'generate' and local and self.wait_model(row):
@@ -2581,6 +2713,17 @@ class Jobs:
                     generation_ahead |= row['kind'] == 'generate' and self.executor_for(row).local_gpu
                     vlm_ahead |= row['kind'] in GPU_KINDS
         return dispatches
+
+    @staticmethod
+    def held_back_by(row):
+        """What a stored row waits for; the sound work by its name when that holds the card."""
+        named = row.get('waiting_for') == ['gpu'] and row.get('waiting_sound') in SOUND_TASKS
+        return [row['waiting_sound']] if named else row.get('waiting_for')
+
+    def behind_sound(self, row):
+        """The sound work a waiting rewrite or image analysis waits for, as its row's waiting_for, or None."""
+        sound = self.sound_beside() if row['kind'] in ('enhance', 'vlm') and row['status'] == 'waiting' else None
+        return None if sound in (None, 'gpu') else [sound]
 
     def sound_beside(self):
         """The sound work outside this list that has the card, as a waiting picture names it (IMAGE_WAIT_NOTICES), or None."""
@@ -2779,9 +2922,10 @@ class Jobs:
             return None
 
     def planned_parts(self, spec, rows=()):
-        """Parts the unfinished job a request continues will have, from that job's own plan; None when not known."""
+        """(parts, short) of the video the unfinished job a request continues will make, from that job's own plan, `short`: whether
+        a continuing part of it is; None when not known."""
         from ..chain_plan import plan
-        runner, total, seen = self.chain_runner(), 0, set()
+        runner, total, short, seen = self.chain_runner(), 0, False, set()
         try:
             while True:
                 identity = (spec.get('continue_from') or {}).get('from_job')
@@ -2792,16 +2936,18 @@ class Jobs:
                 spec = source['spec']
                 if spec['kind'] != 'generate' or spec.get('refine_from') or source.get('editor') or source.get('page_chain'):
                     return None
-                total += len(plan(spec['seconds'], max_frames=single_frame_limit(spec),
-                                  continued=bool(spec.get('continue_from')), **specs.plan_options(spec))['blocks'])
-                if not spec.get('continue_from'):
-                    return total
+                continued = bool(spec.get('continue_from'))
+                blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued, **specs.plan_options(spec))['blocks']
+                total, short = total + len(blocks), short or short_parts(blocks, continued, runner.full_part_frames)
+                if not continued:
+                    return total, short
                 work = self.continued_work(spec)
                 if work is not None:
                     with runner.lock:
-                        return total + runner._work_parts(work, ())
+                        parts, earlier = runner._work_lineage(work, ())
+                    return total + parts, short or earlier
                 if 'from_job' not in spec['continue_from']:
-                    return total + 1  # A source the backend has no record of counts as one part there.
+                    return total + 1, short  # A source the backend has no record of counts as one part there.
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
 
@@ -2955,7 +3101,7 @@ class Jobs:
                 return
             scheduler = self.scheduler()
             if (scheduler is None and (any(r['state'] in ('queued', 'running', 'cancelling') or r['output_state'] == 'joining'
-                    for r in runner.records.values()) or self.executor.busy() or self.executor_for(row).busy())
+                    for r in runner.records.values()) or any(getattr(one, 'at_work', one.busy)() for one in (self.executor, self.executor_for(row))))
                     or scheduler is not None and not self.card_for(row)
                     or self.port.vlm_busy() and not self.vlm_beside() or self.port.image_busy()):
                 return
@@ -3417,11 +3563,16 @@ class Jobs:
         if row.get('_cancel'):
             self.finish(row, 'cancelled', error=dict(code='cancelled'))
             return True
-        waiting_for = [waiting_for or ('video' if code == 'busy_video' else 'image')]
+        waiting_for = waiting_for or ('video' if code == 'busy_video' else 'image')
+        # An earlier version cannot show its task list when a stored waiting_for holds a word new to it, so the sound work is
+        # named in a field of its own.
+        sound = waiting_for if waiting_for in SOUND_TASKS else None
+        waiting_for = ['gpu' if sound else waiting_for]
         self.release_gpu(row)
         row.pop('_image', None)
-        if row['status'] != 'waiting' or row.get('waiting_for') != waiting_for:
-            self.touch(row, status='waiting', started_at=None, waiting_for=waiting_for)
+        if row['status'] != 'waiting' or row.get('waiting_for') != waiting_for or row.get('waiting_sound') != sound:
+            row.pop('waiting_sound', None)
+            self.touch(row, status='waiting', started_at=None, waiting_for=waiting_for, **(dict(waiting_sound=sound) if sound else {}))
         return True
 
     def start_image(self, row):
@@ -3459,6 +3610,7 @@ class Jobs:
         row['_image'] = self.port.image_start(action, value)
         row['_phase'] = 'starting'
         row.pop('waiting_for', None)
+        row.pop('waiting_sound', None)
         self.touch(row, status='running', started_at=self.clock())
         if row.get('_cancel'):
             self.port.image_cancel(row['_image'])

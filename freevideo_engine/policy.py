@@ -489,6 +489,10 @@ RESIDUAL_ACTIVATION_RESERVE = int(6.4 * GiB)
 # rather than an error, and 0.09 GiB of measured margin is not enough to
 # assume it. benchmarks/pro6000-verification/results-pro6000.md.
 RESIDUAL_ADMISSION_FLOOR = int(6.25 * GiB)
+# Every floor above is an estimate, and estimates choose a placement; they do not refuse. A generation that has nothing of its
+# own left to release tries the leanest placement down to this budget, and a real shortage on the card ends it
+# (allow_capacity_trial). Under it one transformer block, its successor and the work beside them have no room at all.
+TRIAL_GPU_FLOOR = 2 * GiB
 
 
 
@@ -566,6 +570,10 @@ WINDOWS_STATISTICS_RESERVE_FROM = 18 * GiB
 
 
 
+# The refusals that rest on an estimate of the card's memory alone: such a request may be tried (allow_capacity_trial).
+ESTIMATED_GPU_REQUIREMENTS = ('estimated_working_set', 'estimated_floor')
+
+
 class ResourceBudgetError(ValueError):
     """A rejected plan with the exact capacities, reserves and shortfalls."""
     def __init__(self, hardware, gpu_total, ram_total, free_gpu, free_ram, reserve_gpu, reserve_ram,
@@ -622,7 +630,7 @@ class ResourceBudgetError(ValueError):
                          'which needs about %.2f GiB of RAM, and this machine offers %.2f GiB. With less, the run '
                          'would stop part-way, after most of its time was spent. A smaller size or a shorter length '
                          'needs less.' % (self.details['ram_minimum_bytes'] / GiB, self.details['ram_budget_bytes'] / GiB))
-        if gpu_requirement == 'estimated_working_set':
+        if gpu_requirement in ESTIMATED_GPU_REQUIREMENTS:
             lines.append('The smallest-profile VRAM estimate includes activations, fixed weights and '
                          'transfer/work buffers, with CPU residual staging and no resident transformer blocks. '
                          'This is a planning estimate, not a measured OOM.')
@@ -686,7 +694,7 @@ class ResourceBudgetError(ValueError):
         line = ('Fastest mode: sampling fits, but its pixel head, which decodes the video after sampling, needs '
                 '%.2f GiB of VRAM for %d x %d, %d frames. Use the light level, or a shorter video. This is a planning '
                 'estimate from measured peaks, not a measured OOM.'
-                % (pixel_head_bytes(canvas) / GiB, canvas['width'], canvas['height'], canvas['frames']))
+                % (pixel_head_least_bytes(canvas) / GiB, canvas['width'], canvas['height'], canvas['frames']))
         self.args = ((self.args[0] + '\n' if self.args else '') + line,)
 
     def add_own_memory(self, own):
@@ -705,6 +713,16 @@ class ResourceBudgetError(ValueError):
         if parts:
             parts[0] = parts[0][0].upper() + parts[0][1:]
             self.args = ('%s\n%s.' % (self.args[0], '; '.join(parts)),)
+
+
+class CardRanOut(ResourceBudgetError):
+    """A request tried below the planner's estimates (allow_capacity_trial) that really ran out of the card's memory, with
+    the smaller ones the planner admits; details and words as a refusal's, so the page offers them the same way."""
+
+    def __init__(self, rows):
+        self.details = dict(insufficient=['gpu'], gpu_requirement='ran_out', alternatives=rows)
+        ValueError.__init__(self, 'FreeVideo resource planning could not admit this request: GPU\nIt was tried with the leanest '
+                                  'placement, and the graphics card ran out of memory.\n' + describe_alternatives(rows))
 
 
 def feasible_alternatives(hardware, canvas, **options):
@@ -1058,6 +1076,10 @@ def _pixel_head_points(area):
 
 
 PIXEL_HEAD_RESERVED = _pixel_head_points(1.)
+# The figures above are what the head takes when it has room (dwd_head.LAYOUTS, the first). With less it lies in tiles and in
+# host memory, down to this on the card whatever the length; so they say what to clear before it runs, never that a video
+# cannot be made. By pixel area, beside the weights and PIXEL_HEAD_MARGIN: reserved 2.53 GiB at 1344x768, 1.84 at 960x544.
+PIXEL_HEAD_LEAST_WORK = int(1.43 * GiB)
 # In the fast mode blocks 46-49 swap twelve int8 matrices for the adapter's BF16 ones (2.16 GB): about 1.08 GB more
 # weight than the int8 layers they replace (inferred, not measured). They go with their blocks during sampling.
 FAST2_EXTRA_WEIGHT_BYTES = 2_160_000_000 // 2
@@ -1110,10 +1132,17 @@ def pixel_head_bytes(canvas):
     return int(max(PIXEL_HEAD_WEIGHT_BYTES + PIXEL_HEAD_MARGIN, y0 + (y1 - y0) * (latent - x0) / (x1 - x0)))
 
 
-def decode_workspace(canvas=None):
-    """GPU bytes the stage after sampling needs: the pixel head in the fast mode, else the VAE decoder's workspace."""
+def pixel_head_least_bytes(canvas):
+    """Reserved GPU bytes the pixel head cannot do without: its last layout on the card."""
+    area = canvas['width'] * canvas['height'] / (1344 * 768)
+    return min(pixel_head_bytes(canvas), PIXEL_HEAD_WEIGHT_BYTES + PIXEL_HEAD_MARGIN + int(PIXEL_HEAD_LEAST_WORK * area))
+
+
+def decode_workspace(canvas=None, *, roomy=False):
+    """GPU bytes the stage after sampling needs: the pixel head in the fast mode, else the VAE decoder's workspace.
+    roomy: what it uses when the card has it, for giving it room; not a reason to refuse."""
     if canvas is not None and fast_mode(canvas) == 'fast2' and canvas.get('fast_decode') != 'vae':
-        return pixel_head_bytes(canvas)
+        return pixel_head_bytes(canvas) if roomy else pixel_head_least_bytes(canvas)
     return decoder_workspace(canvas)
 
 
@@ -1547,13 +1576,17 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
     # admission; the cards this reduction already covered spend the headroom
     # keeping attention outputs on the GPU, which is worth more than the margin.
     if (not desktop and gpu_reserve_gib is None and free_gpu < 10 * GiB
-            and gpu_budget < max(residual_need, decode_workspace(canvas))):
+            and gpu_budget < max(residual_need, decode_workspace(canvas, roomy=True))):
         reserve_gpu = MIN_GPU_RESERVE_GIB
         request_gpu_budget = free_gpu - int(reserve_gpu * GiB)
         gpu_budget = request_gpu_budget - placement_workspace
-    if gpu_budget < gpu_minimum or ram_budget < ram_minimum:
+    # A trial holds no block on the card: the fast mode's own matrices stay in host memory, and only the one in use is on
+    # the card, about 180 MB (FAST2_PINNED_BYTES). Not their whole size decides whether it may start.
+    trial_budget = gpu_budget + fast_weights
+    if (trial_budget < min(TRIAL_GPU_FLOOR, gpu_minimum) if allow_capacity_trial else gpu_budget < gpu_minimum) or ram_budget < ram_minimum:
         raise ResourceBudgetError(hardware, gpu_total, ram_total, free_gpu, free_ram, reserve_gpu, reserve_ram,
                                   gpu_minimum_bytes=gpu_minimum + placement_workspace, ram_minimum_bytes=ram_minimum,
+                                  gpu_requirement='estimated_floor' if gpu_budget < gpu_minimum and trial_budget >= TRIAL_GPU_FLOOR else None,
                                   canvas=canvas, gpu_reserve_explicit=gpu_reserve_gib is not None)
     if ram_budget < ENCODER_HOST_BYTES:
         # Say so here rather than let a request spend a minute loading a
@@ -2469,9 +2502,9 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
         notes.append('Decode streams original temporal clips into rgb.npy; full floating video and duplicate RGB storage are avoided.')
     pixel_head = {}
     if fast2:
-        pixel_head = dict(vae='skipped', pixel_head_bytes=decode_workspace(canvas))
-        notes.append('Fastest mode: after sampling releases the transformer, the pixel head decodes the video within '
-                     '%.2f GiB (estimated from measured peaks), and the video VAE is not loaded. The %d-step sampling '
+        pixel_head = dict(vae='skipped', pixel_head_bytes=decode_workspace(canvas, roomy=True))
+        notes.append('Fastest mode: after sampling releases the transformer, the pixel head decodes the video in '
+                     '%.2f GiB, or in less and more slowly, and the video VAE is not loaded. The %d-step sampling '
                      'keeps %.2f GB for the adapter\'s BF16 layers in blocks 46-49.'
                      % (pixel_head['pixel_head_bytes'] / GiB, canvas['steps'], fast_weights / 1e9))
     return Policy(2, hardware.to_dict(), gpu_budget, ram_budget, int(reserve_gpu * GiB),

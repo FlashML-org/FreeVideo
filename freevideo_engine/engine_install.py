@@ -175,8 +175,8 @@ EARLIER_RUNS = 3
 
 
 def _ends(engine):
-    """What is known about the end of the last run {run, at, starter, held, exit_code, ended_at, crash, earlier}, {} without
-    any. `run` is in its record too: an earlier version writes none, and its run is not the one described here."""
+    """What is known about the end of the last run {run, at, starter, held, asked, exit_code, ended_at, crash, earlier}, {}
+    without any. `asked`: when the person cancelled it. `run` is in its record too: an earlier version writes none, and its run is not the one described here."""
     try:
         value = json.loads(end_path(engine).read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -227,9 +227,15 @@ def _one_start(engine, wait):
 _SESSION_ENDED = 0x40010004
 
 
+# exit_reading's words for a process that something else ended; an error of its own and a crash are not among them.
+ENDED_FROM_OUTSIDE = ('interrupted', 'terminated_externally', 'killed_by_signal')
+
+
 def _how(row):
     """One ended run in fixed words and numbers: its exit code and what that code stands for."""
     code = row.get('exit_code')
+    if row.get('asked'):
+        return 'ended by Cancel in FreeVideo after %d s' % max(0, row['asked'] - row['at'])
     if type(code) is not int:
         try:
             import psutil
@@ -248,7 +254,8 @@ def _how(row):
     text = 'exit code %s (%s)' % ('0x%08X' % (code & 0xFFFFFFFF) if os.name == 'nt' else code, kind.replace('_', ' '))
     if type(row.get('ended_at')) in (int, float):
         text += ' after %d s' % max(0, row['ended_at'] - row['at'])
-    return text
+    # FreeVideo ends an install in one place, stop(), which says so (above).
+    return text + (', not ended by FreeVideo' if kind in ENDED_FROM_OUTSIDE and not row.get('held') else '')
 
 
 def ending(engine):
@@ -401,7 +408,9 @@ def stop(engine, *, wait=15, release=15):
         written = True
     except OSError:
         written = False
+    _note_end(engine, before.get('run'), asked=time.time())
     if not _end(*found):
+        _note_end(engine, before.get('run'), asked=None)
         if written:
             save(status_path(engine), before)
         return False
@@ -464,7 +473,9 @@ def _start(engine, python, source, extra):
         return current
     source = Path(source) if source else Path(__file__).resolve().parent.parent
     from . import processes
-    before, run = _ends(engine) if current['state'] == 'failed' else {}, secrets.token_hex(8)
+    before, run = _ends(engine), secrets.token_hex(8)
+    if current['state'] != 'failed' and not before.get('asked'):
+        before = {}
     earlier = before.get('earlier') or []
     if before:
         # Said now: later the computer has been restarted, whatever ended that run.

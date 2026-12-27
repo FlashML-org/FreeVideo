@@ -15,7 +15,7 @@ export function failureCopy(error, t, recognising = false) {
     switch (error?.code) {
         case 'out_of_memory': return {report: true, text: t('Not enough memory to finish dubbing. The edited lines are kept. Redub.', '显存或内存不足，配音未完成，所改台词已保留。请重新配音。')};
         case 'storage_unavailable': return {report: false, text: t('Could not write to disk, so dubbing did not finish. The edited lines are kept. Check the free disk space, then redub.', '无法写入磁盘，配音未完成，所改台词已保留。请检查磁盘空间后重新配音。')};
-        case 'no_speech_model': return {report: true, text: t('The speech model could not be used, so the lines could not be recognized.', '语音识别模型无法使用，未能识别台词。')};
+        case 'no_speech_model': return {report: true, text: t('Speech recognition did not start, so the lines could not be recognized. Restart FreeVideo and try again; if it keeps failing, report the problem.', '语音识别未能启动，未能识别台词。请重启 FreeVideo 后重试；仍然失败时，请提交问题。')};
         case 'speech_language': return {report: false, text: t('The language of this part is not supported for dubbing yet.', '这一段的语言暂不支持配音。')};
         case 'voice_model_missing': return {report: false, text: t('The dubbing model is not fully installed. ', '配音模型未安装完整。') + t(...repairAction())};
         default:
@@ -36,7 +36,7 @@ export function createEditorVoice({state, store, t, onChange = () => {}, place =
         const tracks = state.record.tracks, own = tracks.find(track => track.clips.some(value => value.id === found.clipId));
         const clip = own?.clips.find(value => value.id === found.clipId);
         if (!clip) return null;
-        const part = own.stem === 'dialogue' || own.id === 'a3' ? null : tracks.filter(track => track.stem === 'dialogue').flatMap(track => track.clips)
+        const part = own.stem === 'dialogue' ? null : tracks.filter(track => track.stem === 'dialogue').flatMap(track => track.clips)
             .find(value => value.stem_of === clip.id && value.start <= clip.start && value.start + value.frames >= clip.start + clip.frames);
         const source = (part || clip).source;
         return source ? `${source.kind}:${source.id}` : null;
@@ -227,7 +227,7 @@ export function createVoicePanel(host, controller, {t}) {
     const list = el('div', 'fv-ed-voice-lines'), note = el('div', 'fv-ed-voice-note'); note.setAttribute('role', 'status');
     // Above the lines: it asks for them to be read before the next run.
     const moved = el('div', 'fv-ed-voice-moved', t('Some edited words were moved to the nearest line. Check them, then redub.', '部分改过的文字已移到时间最近的台词行，请核对后重新配音。')); moved.setAttribute('role', 'status'); moved.hidden = true;
-    const lost = el('div', 'fv-ed-voice-lost', t('An emptied line was not found in this reading, so that part will not be silenced.', '清空的台词行在这次识别中未找到，该处不会静音。')); lost.setAttribute('role', 'status'); lost.hidden = true;
+    const lost = el('div', 'fv-ed-voice-lost', t('A line you emptied before was not found this time, so that part will not be silenced. Check the lines, then redub.', '之前清空的一句台词这次没有识别到，那一处不会静音。请核对台词后再重新配音。')); lost.setAttribute('role', 'status'); lost.hidden = true;
     top.append(voiceName, compare); element.append(top, moved, lost, list, note); element.hidden = true; host.append(element);
     const rows = new Map();
     function row(line) {

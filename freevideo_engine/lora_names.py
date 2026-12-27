@@ -12,13 +12,21 @@ MIXED_RANK_ALPHA = ('This LoRA stores one alpha value for layers of different ra
 
 
 # Factor names trainers write: PEFT lora_A/lora_B, Kohya and diffusers
-# lora_down/lora_up, each with or without the trailing ".weight".
-_FACTOR = re.compile(r'(.+)\.lora_(A|B|down|up)(?:\.weight)?')
+# lora_down/lora_up, older diffusers lora.down/lora.up, each with or without
+# the trailing ".weight". One file may use two of them.
+_FACTOR = re.compile(r'(.+)\.(?:lora_(?=[ABdu])|lora\.(?=[du]))(A|B|down|up)(?:\.weight)?')
 _SIDE = {'A': 'A', 'down': 'A', 'B': 'B', 'up': 'B'}
 
 
 def _canonical(key):
     return key.replace('.default.', '.')
+
+
+def layer(key):
+    """The module that this factor or alpha is for, as the file names it."""
+    canonical = _canonical(key)
+    match = _FACTOR.fullmatch(canonical)
+    return match[1] if match else canonical[:-6] if canonical.endswith('.alpha') else canonical
 
 
 def supported(key):

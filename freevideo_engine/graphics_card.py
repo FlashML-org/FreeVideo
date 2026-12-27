@@ -9,8 +9,8 @@ import re
 import subprocess
 
 GiB = 1 << 30
-# Below this not even the smallest video fits, on any supported card and system (capabilities.too_little_gpu_memory, which
-# setup asks; the two are compared in tests/test_graphics_card.py). What FreeVideo recommends is more: 8 GB.
+# Below this neither the first page nor setup goes on (capabilities.too_little_gpu_memory reads the same number). What
+# FreeVideo recommends is more: 8 GB.
 SMALLEST_BYTES = int(4.25 * GiB)
 LOWEST_CAPABILITY = (8, 0)
 KINDS = ('gpu-memory', 'gpu-architecture', 'gpu-vendor')      # failure_details' kinds for the same three

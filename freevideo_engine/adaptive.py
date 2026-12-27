@@ -14,15 +14,17 @@ import subprocess
 import time
 
 from . import slept
-from .log_tail import tail as log_tail
+from .log_tail import last_error, said, tail as log_tail
 from .paths import INSTALL_UNREADABLE, data_root
 
 
 class WorkerExit(RuntimeError):
     def __init__(self, code, log, oom_kills=None):
         self.returncode, self.log, self.oom_kills = code, Path(log), oom_kills
-        super().__init__('Worker exited %s; see %s\n%s' %
-                         (code, log, log_tail(self.log.read_text(encoding='utf-8', errors='replace'), 4000)))
+        text = self.log.read_text(encoding='utf-8', errors='replace')
+        super().__init__('Worker exited %s; see %s\n%s' % (code, log, log_tail(text, 4000)))
+        # What kind of failure it is, is read from its last error; the end of the log above is for people and reports.
+        self.said, self.traced = last_error(text)
 
     @property
     def oom_killed(self):
@@ -49,7 +51,7 @@ def cuda_runtime_error(error):
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        text = str(error).lower()
+        text = said(error).lower()
         if 'cuda error' in text and 'out of memory' not in text:
             return True
         error = error.__cause__ or error.__context__
@@ -85,7 +87,7 @@ def commit_limited_allocation(error, failure):
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        text = str(error).lower()
+        text = said(error).lower()
         if 'cuda error: out of memory' in text and 'cuda out of memory' not in text:
             return True
         error = error.__cause__ or error.__context__
@@ -112,7 +114,7 @@ def card_lost(error, failure, metrics):
         return True
     if failure.get('kind') != 'cuda_error':
         return False
-    text = (str(error) + '\n' + str((metrics or {}).get('error', '') if isinstance(metrics, dict) else '')).lower()
+    text = (said(error) + '\n' + str((metrics or {}).get('error', '') if isinstance(metrics, dict) else '')).lower()
     return (any(part in text for part in CARD_LOST_ERRORS)
             and not any(part in text for part in DEVICE_STATE_ERRORS if part not in CARD_LOST_ERRORS))
 
@@ -214,7 +216,7 @@ def not_finite(text):
 
 def local_build_refusal(error, text=None):
     from .local_build import REFUSAL_WORDS, refusal
-    return refusal(error) or any(words in (text if text is not None else str(error).lower()) for words in REFUSAL_WORDS)
+    return refusal(error) or any(words in (text if text is not None else said(error).lower()) for words in REFUSAL_WORDS)
 
 
 def classify_failure(error, metrics=None):
@@ -231,7 +233,7 @@ def classify_failure(error, metrics=None):
     cleanup = list(cleanup) if isinstance(cleanup, list) else [cleanup]
     attached = getattr(error, 'cleanup_errors', [])
     cleanup += attached if isinstance(attached, list) else [attached]
-    text = '\n'.join([str(error), str(metrics.get('error', ''))] + [str(item) for item in cleanup]).lower()
+    text = '\n'.join([said(error), str(metrics.get('error', ''))] + [str(item) for item in cleanup]).lower()
     if any(part in text for part in DEVICE_STATE_ERRORS) or details.get('kind') == 'cuda_error':
         kind, outcome, retry = 'cuda_error', 'discarded', False
     elif getattr(error, 'worker_stop_confirmed', None) is False:
@@ -932,6 +934,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     recompiled = False   # kernels compiled again in a clean folder: one try of its own
     alone = False   # sampling without the decoders beside it: one try of its own
     sampled_again = beside = False   # numbers that went wrong: one try of its own, `beside` the portable route's
+    from .resource_history import settle
     index = -1
     while True:
         index += 1
@@ -973,8 +976,13 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
             if isinstance(metrics, dict):
                 row['metrics'] = attempt_metrics(metrics)
                 details['completed_steps'] = row['metrics']['completed_steps']
-            history.finish(attempt, failure['outcome'], details=details)
+            recorded = settle(history, attempt, failure['outcome'], details=details) or {}
             row.update(state=failure['outcome'], failure=failure)
+            if 'history_error' in recorded:
+                # The person sees why the video failed. Another try without a record would not be counted.
+                row['history_error'] = recorded['history_error']
+                persist()
+                raise
             persist()
             decode_resume = (automatic and index < max_retries and not failure['retryable']
                              and decode_resumable(error, failure, metrics, report['resource_attempts']))
@@ -1111,10 +1119,12 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 on_retry(index, row, current, decision)
             continue
         # Failure to commit success must not trigger another GPU attempt.
-        settled = history.finish(attempt, 'success', observation=observation,
+        settled = settle(history, attempt, 'success', observation=observation,
                        details={'reason': 'Complete request, retained output and metrics verified.',
                                 'prediction_error': report.get('resource_prediction_error')})
         settlement = (settled or {}).get('details', {})
+        if 'history_error' in (settled or {}):
+            row['history_error'] = settled['history_error']
         if settlement.get('compatibility') is not None:
             # Preserve the level/changes actually used by this request. Recovery
             # applies to the next request, but belongs in this one's diagnostics.

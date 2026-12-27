@@ -336,7 +336,9 @@ export async function savePromptDraft(api, keepalive = false) {
     if (!pending) return false;
     retainNow();
     const patch = pending; pending = null; sending = patch;
+    let began = false;
     const write = async () => {
+        began = true;
         try {
             const reply = await api.fetchApi(FILE, {cache: 'no-store', keepalive});
             if (!reply.ok && reply.status !== 404) throw new Error('draft_read');
@@ -354,7 +356,8 @@ export async function savePromptDraft(api, keepalive = false) {
             return false;
         }
     };
-    inFlight = globalThis.navigator?.locks ? navigator.locks.request('freevideo-prompt-draft', write) : write();
+    inFlight = globalThis.navigator?.locks ? navigator.locks.request('freevideo-prompt-draft', write)
+        .catch(error => { if (began) throw error; return write(); }) : write();   // a browser that refuses locks: written without one
     try { return await inFlight; } finally { inFlight = null; }
 }
 

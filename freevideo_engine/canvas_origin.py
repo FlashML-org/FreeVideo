@@ -83,6 +83,13 @@ def named(*names):
         store.device_wrote([*names, *(name.strip() for name in names)])      # some are kept without the spaces around them
 
 
+def shortened(before, after):
+    """`after` is `before` as we cut or numbered it for a name: another device's words stay another device's."""
+    store = shelf() if after and after != before else None
+    if store is not None and store.from_devices([before]):
+        store.device_wrote([after])
+
+
 def said(value):
     """An assistant wrote `value`, a story or a name: remembered when it follows another device."""
     store = shelf() if wrote() else None

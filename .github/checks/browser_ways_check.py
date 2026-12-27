@@ -3,7 +3,9 @@ browsers of this computer. Only the page service is a small one, that says a pag
 
 On Windows the default browser is broken as a removed one leaves it: its open command does nothing, and Windows reports no error.
 On other systems small programs stand in for the browsers, to try this file itself.
-FV_SOURCE: the FreeVideo to check. Run it on a computer nobody uses: it closes every Edge."""
+FV_SOURCE: the FreeVideo to check.
+On Windows only on a computer that is thrown away afterwards: it changes which program opens pages in this account and closes every
+Edge, and it stops at once anywhere but on GitHub's."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -17,6 +19,8 @@ import time
 import unittest
 from unittest import mock
 
+if os.name == 'nt' and (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
+    raise SystemExit('Only on a computer that is thrown away afterwards.')
 SOURCE = Path(os.environ.get('FV_SOURCE') or os.getcwd()).resolve()
 sys.path.insert(0, str(SOURCE))
 from freevideo_engine import page_check, windows_ux   # noqa: E402

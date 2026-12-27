@@ -37,7 +37,7 @@ export const MODULES = ['video_enlarge.js', 'batch_line_media.js', 'user_store_m
     'image_view_ui.js', 'studio_columns.js', 'image_view_size.js', 'image_view_models.js', 'image_view_history.js', 'image_view_prompts.js', 'image_view_compare.js', 'image_view_queue.js', 'image_view_mentions.js', 'image_view_warm.js', 'image_view_viewer.js', 'image_view_lora.js', 'work_column.js', 'picture_url.js', 'studio_right_column.js', 'studio_works.js', 'stage_gone.js',
     'palette.js', 'picture_zoom.js', 'global_search.js', 'notifications.js', 'shortcuts.js', 'context_menu.js',
     'studio_console.js', 'studio_stage.js', 'prompt_library.js',
-    'autopilot_panels.js', 'autopilot_tips.js', 'autopilot_history.js', 'a11y.js', 'topbar.js', 'view_switch_place.js', 'view_navigation_fit.js', 'editor_tips.js', 'editor_narration.js', 'editor_narration_model.js', 'editor_beats_model.js', 'empty_frame.js', 'studio_compare.js', 'image_library.js', 'fv_select.js', 'preview_style.js',
+    'autopilot_panels.js', 'autopilot_tips.js', 'autopilot_history.js', 'a11y.js', 'topbar.js', 'view_switch_place.js', 'view_navigation_fit.js', 'editor_tips.js', 'editor_narration.js', 'editor_narration_model.js', 'editor_speech_model.js', 'editor_beats_model.js', 'empty_frame.js', 'studio_compare.js', 'image_library.js', 'fv_select.js', 'preview_style.js',
     'feature_tour_layer.js', 'settings_room.js', 'settings_kit.js', 'settings_words.js', 'language_picker.js',
     'image_works.js', 'cast_photo.js', 'editor_opening.js', 'editor_poster.js', 'topbar_state.js', 'preload_setting.js', 'private_offers.js', 'proxy_proof.js', 'cast_face_crop.js', 'cast_from_image.js', 'context_fallback.js', 'studio_warm.js',
     'pose_body.js', 'pose_props.js', 'pose_stage.js', 'pose_tool.js', 'release_media.js', 'ui_speed.js',
@@ -462,15 +462,15 @@ function workspaceProblem(app) {
         : {text: t('The creative workspace is open but cannot be seen on the page.', '创作面板已经打开，但页面上看不到。'), advice: 'reload',
             state: `${nameOf(studio)}: ${whyOffScreen(studio)}`};
     const bar = document.querySelector('.fv-view-navigation');
-    if (!bar) return {text: t('The FreeVideo toolbar that opens the creative workspace is missing from the page.', '页面上没有打开创作面板的 FreeVideo 工具栏。'), advice: 'reload'};
+    if (!bar) return {text: t('The FreeVideo toolbar that opens the creative workspace is missing from the page.', '页面上缺少 FreeVideo 工具栏，暂时无法用它打开创作面板。'), advice: 'reload'};
     const cover = onScreen(bar) ? coveredBy(bar) : null;
     if (onScreen(bar) && !cover) return null;
     // Its own stylesheet places it above the canvas.
     return sheetLoaded('view_navigation.css')
         ? {text: t('The FreeVideo toolbar that opens the creative workspace is hidden or covered by other page elements.', '打开创作面板的 FreeVideo 工具栏被页面上的其他元素隐藏或遮挡。'), advice: 'plugin',
             ...(cover && {cover: nameOf(cover)})}
-        : {text: t('The FreeVideo toolbar that opens the creative workspace cannot be seen: its stylesheet view_navigation.css did not load.',
-            '看不到打开创作面板的 FreeVideo 工具栏：样式文件 view_navigation.css 未能加载。'), advice: 'reload', sheet: 'view_navigation.css'};
+        : {text: t('The FreeVideo toolbar that opens the creative workspace cannot be seen.',
+            'FreeVideo 工具栏没有显示出来，暂时无法用它打开创作面板。'), advice: 'reload', sheet: 'view_navigation.css'};
 }
 
 // Looks again as the page changes, such as another workflow coming to the

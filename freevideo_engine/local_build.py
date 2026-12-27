@@ -14,6 +14,8 @@ import json
 import os
 import time
 
+from .log_tail import said
+
 ENV = 'FREEVIDEO_NO_LOCAL_BUILD'
 FILE = 'local-build.json'
 # Attention kernels that ship inside PyTorch: the only ones left on this route.
@@ -60,7 +62,7 @@ def refuse():
 
 def refusal(error):
     """Whether this failure is a module built here that the computer refused to load."""
-    text = str(error).lower()
+    text = said(error).lower()
     if any(words in text for words in REFUSAL_WORDS):
         return True
     from .app_control import blocked_file

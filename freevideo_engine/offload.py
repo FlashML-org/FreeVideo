@@ -904,15 +904,18 @@ class LayerOffloader:
             del self.layers[index]._freevideo_streamed_layout
         self.adopted_layers.append(index)
         self.adopted_bytes += sum(count * planes[dtype].element_size() for _, _, dtype, _, count, _ in layout)
-        forget = getattr(self.weight_source, '_forget_cached', None)
-        if forget is not None:
-            forget(index)
+        self._forget_cached(index)
         if self.read_ahead is not None:
             # The drive no longer reads this layer: plan the remaining reads without it.
             self.read_ahead.close()
             self.read_ahead = self.weight_source.read_ahead(self.layout,
                 [pinned or i in self.cache_candidates for i, pinned in enumerate(self.pinned_layers)])
         return True
+
+    def _forget_cached(self, index):
+        forget = getattr(self.weight_source, '_forget_cached', None)
+        if forget is not None:
+            forget(index)
 
     def cached_bytes(self):
         return sum(t.numel() * t.element_size() for slot in self.cached.values() for t in slot.device.values())
@@ -1135,6 +1138,8 @@ class LayerOffloader:
                     else:
                         destination = Slot(host={}, device=planes)
                         self.cached[index] = destination
+                        # Not read again in this pass: its place in the file cache goes to a layer that is.
+                        self._forget_cached(index)
                 # Forward kernels may still be reading the device slot from two
                 # layers ago even though Python already left that forward call.
                 if destination.compute_done is not None:

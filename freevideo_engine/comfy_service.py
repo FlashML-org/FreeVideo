@@ -39,7 +39,7 @@ UNIT = 'freevideo.service'
 WRAPPER_MARK = '# FreeVideo command, written by FreeVideo setup.'
 DESKTOP_ID = 'freevideo.desktop'
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
-COMMANDS = ('open', 'stop', 'status', 'restart', 'server', 'allow-address')
+COMMANDS = ('open', 'stop', 'status', 'restart', 'server', 'allow-address', 'programs')
 
 
 def say(*args):
@@ -945,7 +945,11 @@ def server_command(root, *, listen='127.0.0.1', port=None, tls=None, renew=False
     root, source, record = ensure_installed(root, port, out=out)
     port = port or port_of(record['url'])
     if not loopback(listen):
+        from . import lan_programs
+        programs_on = renew and lan_programs.current(root) is not None
         token(root, renew=renew)
+        if programs_on:
+            out('Programs on other computers are off now. Turn them on again to get a new key: freevideo programs on')
     if enable:
         enable_unit(root, source, listen, port, tls, out=out)
         state = wait_for_running(root, absent=20, out=out)
@@ -1004,8 +1008,53 @@ def allow_address(root, text, *, remove=False, out=say):
     return 0
 
 
+def programs_address(root, state):
+    """Where another computer reaches this FreeVideo: a server's --listen, or LAN access; '' when it cannot."""
+    access = state.get('access')
+    if access:
+        hosts = addresses(state.get('listen', ''))
+        return host_url(access['scheme'], hosts[0], access['port']) if hosts else ''
+    from urllib.parse import urlsplit
+    from . import lan_page
+    parts = urlsplit(lan_page.read(root)['link'])
+    return '%s://%s' % (parts.scheme, parts.netloc) if parts.netloc else ''
+
+
+def programs(root, action, out=say):
+    """The launcher's switch for programs on other computers, for a server without a screen."""
+    from . import lan_programs
+    from .launcher_settings import Store
+    root = Path(root).expanduser().resolve()
+    if installed(root) is None:
+        out('FreeVideo is not set up in %s. Run ./setup.sh.' % root)
+        return 1
+    with Store(root).exclusive():
+        row = lan_programs.current(root)
+        if action == 'off':
+            lan_programs.off(root)
+            out('Programs on other computers may no longer use this FreeVideo. Tasks of theirs that still wait are canceled.')
+            return 0
+        if action == 'replace' or action == 'on' and row is None:
+            row = lan_programs.renew(root)
+    if row is None:
+        out('Programs on other computers may not use this FreeVideo. Allow them with: freevideo programs on')
+        return 0
+    state = running(root)
+    address = programs_address(root, state) if state is not None else ''
+    if not address:
+        address = 'http://ADDRESS:PORT'
+        out('Other computers cannot reach FreeVideo now. Start it with: freevideo server --listen 0.0.0.0')
+    address += lan_programs.PREFIX
+    out('Address: ' + address)
+    out('Connection key: ' + row['key'])
+    out('A GET request to the address, with the key, returns the full instructions. Example:')
+    out('  ' + lan_programs.example(address, row['key']))
+    out('Anyone with the key can make images and videos on this computer, so keep it private. Another password or access link ends it.')
+    return 0
+
+
 def cli(command, root, arguments, out=say):
-    """`./freevideo open|stop|status|restart|server|allow-address` on Linux."""
+    """`./freevideo open|stop|status|restart|server|allow-address|programs` on Linux."""
     if not sys.platform.startswith('linux'):
         out('This command is for Linux. On Windows and macOS, open the FreeVideo app.')
         return 1
@@ -1032,6 +1081,9 @@ def cli(command, root, arguments, out=say):
         parser.add_argument('address', nargs='?', help='An address of your router or container that leads to this FreeVideo, '
                             'with its port: 10.20.30.19:8190. Without one, the allowed addresses are listed.')
         parser.add_argument('--remove', action='store_true', help='No longer allow it')
+    if command == 'programs':
+        parser.add_argument('action', nargs='?', default='show', choices=('show', 'on', 'off', 'replace'),
+                            help='Allow programs on other computers to make images and videos here (on, off), replace their key, or show it')
     args = parser.parse_args(arguments)
     if getattr(args, 'port', None) is not None and not 1024 <= args.port <= 65535:
         parser.error('--port must be between 1024 and 65535')
@@ -1055,6 +1107,8 @@ def cli(command, root, arguments, out=say):
             return status_command(root, out=out)
         if command == 'allow-address':
             return allow_address(root, args.address, remove=args.remove, out=out)
+        if command == 'programs':
+            return programs(root, args.action, out=out)
         if args.enable and args.disable:
             parser.error('--enable and --disable cannot be combined')
         if (args.tls_cert or args.tls_key) and loopback(args.listen):

@@ -24,6 +24,13 @@ export function audioClipFields(raw, kind) {
             || ![value.style, value.mood].every(name => typeof name === 'string' && /^[a-z]{1,20}$/.test(name))) fail('audio');
         fields.music = {style: value.style, mood: value.mood};
     }
+    // A text read aloud: the voice it was read in, for when it is chosen or read again.
+    if (raw.speech !== undefined) {
+        const value = raw.speech;
+        if (kind !== 'audio' || !value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).join() !== 'voice'
+            || typeof value.voice !== 'string' || !/^(?:clip|import|character|builtin):[A-Za-z0-9_-]{1,80}$/.test(value.voice)) fail('audio');
+        fields.speech = {voice: value.voice};
+    }
     if (raw.duck !== undefined) {
         if (kind !== 'audio' || typeof raw.duck !== 'boolean') fail('audio');
         fields.duck = raw.duck;

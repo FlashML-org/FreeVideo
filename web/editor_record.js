@@ -96,7 +96,7 @@ export function createEditorRecord({state, player, library, t, error = () => {},
         denied = true;
         say(failure === 'none' ? t('No microphone was found. Connect one, then choose "Record" again.', '未检测到麦克风。请连接麦克风后，再点一次“录音”。')
             : failure === 'busy' ? t('Another program is using the microphone. Close that program, then choose "Record" again.', '有其他程序正在使用麦克风。请关闭该程序，再点一次“录音”。')
-            : t('Microphone access was not granted.', '未获得麦克风权限。'), 'error');
+            : t('Microphone access was not granted. Allow it in the browser, then choose "Record" again.', '未获得麦克风权限。请在浏览器里允许，再点一次“录音”。'), 'error');
         paint();
     };
     const media = () => globalThis.navigator?.mediaDevices;

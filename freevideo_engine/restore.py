@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import time
 import zlib
 
 from . import request_paths
@@ -154,6 +155,12 @@ def _mdta_values(moov):
 
 def mp4_tags(path):
     """{'prompt': text, 'workflow': text} an MP4 keeps (either may be absent). Raises Unreadable."""
+    moov = _moov(path)
+    return {} if moov is None else _mdta_values(memoryview(moov))
+
+
+def _moov(path):
+    """The moov box of an MP4 (what it holds and where, none of the pictures), or None. Raises Unreadable."""
     with open(path, 'rb') as stream:
         end = os.fstat(stream.fileno()).st_size
         boxes = 0
@@ -163,7 +170,7 @@ def mp4_tags(path):
                 raise Unreadable('too many top-level boxes')
             header = _box_header(stream, end)
             if header is None:
-                return {}
+                return None
             kind, body, stop = header
             if boxes == 1 and kind != b'ftyp':
                 raise Unreadable('not an MP4 file')
@@ -173,8 +180,68 @@ def mp4_tags(path):
                 data = stream.read(stop - body)
                 if len(data) < stop - body:
                     raise Unreadable('truncated moov')
-                return _mdta_values(memoryview(data))
+                return data
             stream.seek(stop)
+
+
+def _sizes(path):
+    """The size of every packet of the MP4's streams, stream by stream (the moov box's stsz and stco counts are written anew by
+    every program that copies a video, its packets are not): two files with the same list are copies of one video."""
+    found, boxes = [], 0
+
+    def walk(data, depth=0):
+        nonlocal boxes
+        if depth > MAX_DEPTH:
+            raise Unreadable('boxes nested too deep')
+        at = 0
+        while at + 8 <= len(data):
+            boxes += 1
+            if boxes > MAX_BOXES:
+                raise Unreadable('too many boxes')
+            size, kind = struct.unpack_from('>I4s', data, at)
+            if size < 8 or at + size > len(data):
+                raise Unreadable('box size outside its parent')
+            if kind == b'stsz':
+                found.append(bytes(data[at + 12:at + size]))
+            elif kind in CONTAINERS and kind not in (b'meta', b'udta'):
+                walk(data[at + 8:at + size], depth + 1)
+            at += size
+    walk(memoryview(_moov(path) or b''))
+    return found
+
+
+# A copy without its settings (comfy_metadata.stripped_copy: every download and share) is this much smaller at most.
+COPY_LESS = 4 * 1024 * 1024
+COPY_MORE = 64 * 1024
+COPY_SECONDS = 3.     # the longest the library is looked through for one file (thousands of videos on a slow drive)
+
+
+def same_work(path, output_root):
+    """The library's own video that the MP4 at `path` is a copy of ('YYYY-MM-DD/<id>'), or None. FreeVideo writes no prompt
+    into a video that leaves it, so a download put back on the canvas is known by its pictures and sound: every packet the
+    same. Only videos of nearly its size are opened, the nearest first, and of those only the box that lists the packets."""
+    from .comfy_library import _saved_videos
+    from .comfy_metadata import _media
+    try:
+        size, sizes = os.stat(path).st_size, _sizes(path)
+    except (OSError, Unreadable):
+        return None
+    if not sizes:
+        return None
+    found = [row for row in _saved_videos(Path(output_root).resolve()) if -COPY_MORE <= row[2].st_size - size <= COPY_LESS]
+    # Of two alike the newest: a video made twice is the last one made.
+    until, own = time.monotonic() + COPY_SECONDS, None
+    for identity, video, _ in sorted(found, key=lambda row: (abs(row[2].st_size - size), -row[2].st_mtime)):
+        if time.monotonic() > until:
+            return None
+        try:
+            if _sizes(video) == sizes:
+                own = own or _media(path)       # read whole: once
+                if _media(video) == own:
+                    return identity
+        except Exception:  # noqa: BLE001 - one that cannot be read is not it
+            continue
+    return None
 
 
 def png_tags(path):
@@ -354,6 +421,66 @@ def restore_file(path, *, input_root=None):
         return _malformed(error, kind)
 
 
+def _from_recipe(folder, *, resolve=None, output_root=None, deep=4):
+    """The answer from the recipe beside a work (recipe.py): the request it was submitted with, or None without one."""
+    value = _read_json(folder / 'recipe.json') if inside(folder, 'recipe.json') is not None else None
+    asked = value.get('request') if isinstance(value, dict) else None
+    if isinstance(asked, dict) and asked.get('kind') == 'refine' and output_root is not None and deep:
+        # The second pass of a preview: what the preview was asked for, whole (itself one made larger, maybe).
+        work = (asked.get('params') or {}).get('work')
+        preview = inside(Path(output_root) / 'FreeVideo', work) if isinstance(work, str) and WORK.match(work) else None
+        answer = _from_recipe(preview, resolve=resolve, output_root=output_root, deep=deep - 1) if preview is not None else None
+        if answer is not None:
+            answer['request'].pop('preview', None)
+        return answer
+    if not isinstance(asked, dict) or asked.get('kind') != 'video' or not isinstance(asked.get('params'), dict):
+        return None
+    params = asked['params']
+    if not isinstance(params.get('prompt'), str) or not all(
+            type(params.get(name)) in (int, float) for name in ('width', 'height', 'seconds', 'seed')):
+        return None
+    request = dict(kind='generate', **{name: params[name] for name in ('prompt', 'width', 'height', 'seconds', 'seed')})
+    if params.get('quality') in (*spec_comfy.QUALITY, FAST):
+        request['quality'] = params['quality']
+    elif isinstance(params.get('sampling'), dict):
+        request['sampling'] = params['sampling']
+    else:
+        return None
+    request.update({name: params[name] for name in ('preview', 'first_frame_reference', 'loras', 'single', 'block_seconds') if params.get(name)})
+    missing = []
+
+    def used(item, role):
+        there = False
+        if isinstance(item, dict) and (item.get('edit') or item.get('frame', FRAME_TAKEN[role]) != FRAME_TAKEN[role]):
+            there = True      # another moment of a video, or one cut to size: a card's link cannot say so, and would make with another picture
+        elif isinstance(item, dict) and isinstance(item.get('library'), str) and WORK.match(item['library']) and output_root is not None:
+            video = inside(Path(output_root) / 'FreeVideo', item['library'] + '/video.mp4')
+            if video is not None and video.is_file():
+                return item
+        elif isinstance(item, dict) and isinstance(item.get('file'), str):
+            if resolve is None or resolve(item['file']) is not None:
+                return item
+        # Given by its place on this computer or by another request, or gone since: listed, as for a video's own keys.
+        missing.append(dict(file=(item.get('file') or item.get('name')) if isinstance(item, dict) else None, role=role, **(dict(there=True) if there else {})))
+        return None
+    media, given = {}, params.get('media') if isinstance(params.get('media'), dict) else {}
+    for role in ('first', 'last'):
+        if given.get(role) is not None and (item := used(given[role], role)):
+            media[role] = item
+    for role, name in (('middle', 'middle'), ('references', 'reference')):
+        if rows := [item for row in given.get(role) or [] if (item := used(row, name))]:
+            media[role] = rows
+    if media:
+        request['media'] = media
+    notes = [dict(continue_from=params['continue_from'])] if params.get('continue_from') else []
+    return dict(_answer('ready', source='library'), request=request, notes=notes, missing=missing)
+
+
+# The frame a canvas link takes of a video, by its use (canvas_objects.request_of); a reference is the whole of it.
+FRAME_TAKEN = dict(first='last', middle='last', last='first', reference=None)
+FAST = 'fast'      # the fastest mode's own level (agent/schema.FAST): not a plan of steps
+
+
 def restore_work(work, *, output_root, input_root=None):
     """The answer for a work of the library; never raises (see _restore_work)."""
     try:
@@ -397,6 +524,8 @@ def _restore_work(work, *, output_root, input_root=None):
         workflow = saved_workflow(folder / 'workflow.json') if inside(folder, 'workflow.json') is not None else None
         tags = {'workflow': json.dumps(workflow)} if workflow else {}
     answer = from_tags(tags, resolve=resolve, source='library')
+    if answer['state'] == 'unreadable':      # FreeVideo's own engine writes nothing into the video: the request is beside it
+        answer = _from_recipe(folder, resolve=resolve, output_root=output_root) or answer
     state = _read_json(folder / 'comfy-request.json') if inside(folder, 'comfy-request.json') is not None else None
     run = {}
     if isinstance(state, dict):

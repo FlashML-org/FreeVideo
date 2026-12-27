@@ -24,7 +24,7 @@ import urllib.request
 import zipfile
 from urllib.parse import unquote, urlsplit
 
-from . import build_temp, execution_paths, model_code, model_places, prebuilt_wheels
+from . import build_temp, execution_paths, model_code, model_places, prebuilt_wheels, sage_source
 from .log_tail import tail as log_tail
 from .hardware import Hardware, GiB, cgroup_capacity
 from . import __version__, subprocess_output
@@ -99,8 +99,8 @@ def setup_memory_status(row, verbose=False, *, system=None):
 WINDOWS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
 # The most a 32-bit process is told by the CUDA driver, whatever the card has: not a size, and no reason to stop.
 GPU_MEMORY_NOT_READ = 2**32 - 1
-# failure_details reads the size back from this sentence; 8 GB is the published minimum (README).
-GPU_MEMORY_TOO_SMALL = 'This graphics card has %d GB of graphics memory, which is not enough for FreeVideo; it needs at least 8 GB.'
+# failure_details reads the size back from this sentence; 8 GB is the published recommendation (README).
+GPU_MEMORY_TOO_SMALL = 'This graphics card has %d GB of graphics memory, which is not enough for FreeVideo; 8 GB or more is recommended.'
 MACOS_SETUP_MIN_PROCESS_BUDGET = 2 * GiB
 # Another program can take the free memory for a moment. Setup stops when this many of the last samples, one a second,
 # found the computer out of memory; until then the running steps go on and no new step starts.
@@ -527,19 +527,23 @@ def git_floor(system=None):
     return WINDOWS_MIN_GIT if (system or platform.system()) == 'Windows' else network.MIN_GIT
 
 
-# Copies of the Git for Windows releases, under the release's own tag and file name. Kept here: a word more in
-# bootstrap_versions.json is another runtime to every offline installation (offline_packages.runtime_id).
-GIT_MIRRORS = {'npmmirror': 'https://registry.npmmirror.com/-/binary/git-for-windows/'}
-
-
-def git_mirrors(url):
-    release = url.partition('/git-for-windows/git/releases/download/')[2]
-    return [(name, base + release) for name, base in GIT_MIRRORS.items()] if release else []
-
-
 def needs_git(root, system):
-    """Only model code from Git checkouts, and on Linux the acceleration package built from its source, need Git."""
-    return system in ('Linux', 'Darwin') or model_code.folder(root).name == 'vdn'
+    """Only model code from Git checkouts needs Git, and on Linux the source of the acceleration package where the one that
+    came with FreeVideo is missing or damaged."""
+    if system == 'Linux' and sage_source.carried(json.loads((PACKAGE / 'dependencies.json').read_text(encoding='utf-8'))['sageattention']['commit']) is None:
+        return True
+    return system == 'Darwin' or model_code.folder(root).name == 'vdn'
+
+
+def no_source(error):
+    """Whether a step stopped because no source could give a file, not because this computer could not keep it, nor because the
+    file itself is not the one asked for: the official source, or every source, gave another. One mirror alone may answer with
+    a page of its own."""
+    rows = getattr(error, 'package_attempts', None) or []
+    if any(row.get('error_class') in ('disk-full', 'write', 'access-denied') for row in rows):
+        return False
+    other = [row.get('error_class') in ('integrity', 'size') for row in rows]
+    return bool(rows) and not all(other) and not any(wrong and row.get('source') == 'official' for wrong, row in zip(other, rows))
 
 
 def usable_git(path=None, env=None):
@@ -637,7 +641,7 @@ def first_download_bytes(root):
     from .long_paths import io_path
     root = Path(root)
     # Where the check looks too: a place for the models chosen as this was installed is in its record.
-    saved = read_state(root / 'machine.json')
+    saved = read_machine(root)
     model_dir = Path(saved.get('model_root') or root / 'models' / 'vdn').expanduser()
     encoder_dir = Path(saved.get('encoder_model_root') or root / 'models' / 'encoder').expanduser()
     prepared = prepared_model.select(capability=(0, 0), root=root, scale_granularity='int8_convrot')
@@ -865,10 +869,38 @@ def read_state(path, warnings=None):
     return value
 
 
+def moved_with(root, value, was):
+    """`value`, a record of the installation that was in the folder `was`, with each path that moved along named where it is."""
+    from .long_paths import io_path
+    if isinstance(value, dict):
+        return {key: moved_with(root, each, was) for key, each in value.items()}
+    if isinstance(value, list):
+        return [moved_with(root, each, was) for each in value]
+    try:
+        moved = Path(root) / Path(value).relative_to(was)
+        return str(moved) if io_path(moved).exists() else value
+    except (OSError, TypeError, ValueError):        # no path, or of another folder
+        return value
+
+
+def read_machine(root, warnings=None):
+    """machine.json of the installation in `root`. Its folder may have been moved since, or be on a drive with another letter:
+    its models are taken where they are now, not looked for, or downloaded again, where they were. The folder it was copied
+    from is still there: nothing is changed then."""
+    from .long_paths import io_path
+    saved = read_state(Path(root) / 'machine.json', warnings)
+    was = saved.get('root')
+    try:
+        moved = isinstance(was, str) and bool(was) and Path(was) != Path(root) and not io_path(Path(was)).exists()
+    except (OSError, ValueError):
+        moved = False
+    return moved_with(root, saved, was) if moved else saved
+
+
 def plan(args, *, local_progress=None, stage=None):
     root = args.root.expanduser().resolve()
     warnings = []
-    saved = read_state(root / 'machine.json', warnings)
+    saved = read_machine(root, warnings)
     storage = getattr(args, 'storage', None) or saved.get('storage', 'compact')
     layout = select_layout(getattr(args, 'environment', None), saved)
     # v0.2.0 stored the encoder directory only in its retained setup plan.
@@ -1648,7 +1680,7 @@ def replace_folder(destination, name, fill):
 def setup_task(label):
     """Describe the work independently of internal command IDs and log paths."""
     routes = {'official': 'official source', 'nju': 'Nanjing University mirror', 'sjtu': 'SJTU mirror', 'aliyun': 'Aliyun mirror',
-              'tuna': 'Tsinghua mirror', 'ghfast': 'GitHub mirror',
+              'tuna': 'Tsinghua mirror',
               'npmmirror': 'npm mirror', 'user-python': 'your Python mirror', 'user': 'your configured source'}
     # Python route retries append the route after the source.
     label = re.sub(r'-(?:direct|proxy)$', '', label)
@@ -1728,24 +1760,15 @@ def installed_beside(root):
     except (OSError, ValueError, AttributeError):
         return {}
 
-    def here(value):
-        if isinstance(value, dict):
-            return {key: here(each) for key, each in value.items()}
-        if isinstance(value, list):
-            return [here(each) for each in value]
-        try:
-            moved = Path(root) / Path(value).relative_to(was)
-            return str(moved) if io_path(moved).exists() else value
-        except (OSError, TypeError, ValueError):        # no path, or of another folder
-            return value
     if not isinstance(models, dict) or not models:
         return {}
-    return {'models': here(models) if isinstance(was, str) and was and Path(was) != Path(root) else models}
+    return {'models': moved_with(root, models, was) if isinstance(was, str) and was and Path(was) != Path(root) else models}
 
 
 def standing(machine):
     """What an installation runs from, by name, size and time: its environments' packages, the model code and the files its
-    record names. None when some of it is not there, so it could not be opened."""
+    record names. None when some of it is not there, so it could not be opened. The record names the folders of the video model
+    before there is one: whether they are there is only noted."""
     from .long_paths import io_path
     from .runtime_libraries import site_packages
     found = {}
@@ -1770,7 +1793,7 @@ def standing(machine):
         for key in ('source', 'vdn_root', 'model_paths', 'base', 'checkpoint', 'cache'):
             if machine.get(key):
                 found[key] = io_path(machine[key]).exists()
-                if not found[key]:
+                if not found[key] and key not in ('base', 'checkpoint'):
                     return None
     except (OSError, KeyError, TypeError, ValueError):
         return None
@@ -1832,7 +1855,7 @@ class Installer:
         saved = {}
         if previous.is_file():
             shutil.copyfile(previous, self.run_dir / 'machine.before.json')
-            saved = read_state(previous)
+            saved = read_machine(self.root)
         self.saved = saved
         # What the installation runs from, before any step: a setup that fails without having changed it leaves it in use.
         self.standing_before = standing(saved) if saved.get('ready') is True else None
@@ -2075,7 +2098,8 @@ class Installer:
         transfer = {}
         def source_detail():
             names = {'pypi': {'official': 'PyPI', 'tuna': 'Tsinghua mirror'},
-                     'github': {'official': 'GitHub', 'ghfast': 'GitHub mirror', 'npmmirror': 'npm mirror'}}
+                     'github': {'official': 'GitHub', 'gh-proxy': 'GitHub mirror', 'ghproxy': 'GitHub mirror', 'npmmirror': 'npm mirror',
+                                'modelscope': 'ModelScope'}}
             source = names.get(category, {}).get(transfer.get('source'), transfer.get('source', ''))
             return ' · Source: ' + source if source else ''
         def progress(done, total, speed):
@@ -2624,12 +2648,8 @@ class Installer:
                     raise
 
     def python_sources(self, names):
-        """The GitHub mirror (ghfast) refuses the Python runtime files (403), so it is not a Python source: GitHub,
-        then the public mirror that serves them (freevideo.ps1 keeps the same order)."""
-        names = [n for n in names if n != 'ghfast']
-        if self.network.get('mode') == 'official':
-            return names
-        return [*names, *network.PYTHON_MIRRORS]
+        """network.python_sources; freevideo.ps1, which checks no sources first, always begins with GitHub."""
+        return network.python_sources(self.network, names)
 
     def python_request(self):
         """What uv is asked for: the version, or on Windows on Arm the aarch64 build of it."""
@@ -2772,13 +2792,20 @@ class Installer:
                 raise ValueError('Invalid wheel cache filename')
             wheel = wheel_dir / filename
             cached = record['identity'] == identity and wheel.is_file() and digest(wheel) == record['sha256']
+        commit = self.spec['sageattention']['commit']
+        if not cached and sage_source.carried(commit) is None and (getattr(self, 'git_left_out', False) or getattr(self, 'github_away', False)):
+            # Nothing is fetched for a build that cannot begin.
+            raise RuntimeError('Its source comes through Git, which could not be downloaded.' if getattr(self, 'git_left_out', False) else
+                               'Its source is on GitHub, which could not be reached.')
         if not cached:
             # Keep old wheels/build objects when forcing a fresh measured build.
             if wheel_dir.exists():
                 wheel_dir.rename(wheel_dir.with_name(wheel_dir.name + '.previous-' + self.run_dir.name))
             wheel_dir.mkdir(parents=True)
+            # The source first: without it the much larger toolkit is not needed.
+            sage = (sage_source.put(self.root / 'vendor', commit)
+                    or self.clone('SageAttention', self.spec['sageattention']['url'], commit))
             toolkit = self.install_toolkit(identity['cuda'])
-            sage = self.clone('SageAttention', self.spec['sageattention']['url'], self.spec['sageattention']['commit'])
             stamp = sage / '.freevideo-build.json'
             previous_identity = read_state(stamp)
             if (self.plan['rebuild_sage'] or previous_identity != identity) and (sage / 'build').exists():
@@ -2894,6 +2921,13 @@ class Installer:
                 (links / name).symlink_to(target)
         return {key: str(path) for key, path in compilers.items()}
 
+    def install_run_time_compiler(self):
+        """Triton, which the kernel checks and the videos use, compiles with gcc or clang. Where the computer has neither, the build
+        of Sage2 brings FreeVideo's own; when Sage2 was left out or taken from an earlier build, it is brought here."""
+        if (self.system == 'Linux' and not self.env.get('CC') and not (self.root / 'tools' / 'gcc-bin' / 'gcc').exists()
+                and not any(shutil.which(name, path=self.env['PATH']) for name in ('gcc', 'clang'))):
+            self.install_compiler_linux()
+
     def install_sage_windows(self, uv, python):
         spec = self.versions['windows']['sageattention']
         if spec is None:
@@ -2903,7 +2937,8 @@ class Installer:
         directory = Path(self.plan['wheel_cache']) / 'windows-sage2' / spec['sha256'][:16]
         wheel = directory / unquote(urlsplit(spec['url']).path.rsplit('/', 1)[-1])
         reused = wheel.is_file()
-        self.fetch(spec['url'], wheel, spec['sha256'])
+        self.fetch(spec['url'], wheel, spec['sha256'], size=spec['bytes'], candidates=network.pinned_urls(self.network, spec['url'], self.env),
+                   category='github')
         # A process that loaded SageAttention keeps its .pyd files, which Windows then neither removes nor replaces:
         # installing the same files again would fail on them. A package already installed from this wheel stays.
         if wheel_files_installed(wheel, Path(python).parent.parent / 'Lib' / 'site-packages'):
@@ -2926,7 +2961,16 @@ class Installer:
         if self.system == 'Windows':
             self.install_git_windows()
         elif self.system == 'Linux' and not usable_git(self.env['PATH'], self.env):
-            self.install_git_linux()
+            try:
+                self.install_git_linux()
+            except network.DownloadError as error:
+                # Model code from the package needs no Git: only the optional Sage2 build is left without it.
+                if self.cancel.is_set() or not no_source(error) or model_code.folder(self.root).name == 'vdn':
+                    raise
+                self.git_left_out = True
+                # The network log says that setup went on without it: a later failure is not blamed on it (lost_downloads).
+                if getattr(error, 'file', None):
+                    network.event(self.network, category='optional', file=error.file, action='left-out')
 
     def install_git_linux(self):
         """Git from conda-forge, pinned by package hashes, when the system has none new enough."""
@@ -3010,10 +3054,17 @@ class Installer:
                 def feedback(event, folder=path.parent):
                     if not self.say_set_aside(folder, event) and event['action'] in ('retry', 'route-retry'):
                         self.ui.update(key, activity='resume', name=label)
-                network.download(candidates, path, row['sha256'], progress,
-                                 network=dict(self.network, quiet=True, event_callback=feedback),
-                                 env=self.env, size=row['bytes'], category='github' if path == micromamba else 'download',
-                                 replace_wrong=True)
+                def get(candidates, path, row, **options):
+                    network.download(candidates, path, row['sha256'], progress,
+                                     network=dict(self.network, quiet=True, event_callback=feedback),
+                                     env=self.env, size=row['bytes'], replace_wrong=True, **options)
+                if path != micromamba:
+                    get(candidates, path, row)
+                elif not tool.get('package'):
+                    get(candidates, path, row, category='github')
+                else:
+                    self.fetch_micromamba(get, candidates, path, tool, directory,
+                                          [(n, channels[n] + '/' + tool['package']['path']) for n in names])
                 done += row['bytes']
         except BaseException:
             self.ui.end(key, success=False)
@@ -3021,6 +3072,29 @@ class Installer:
         micromamba.chmod(0o755)
         self.ui.end(key, detail='Verified and ready')
         return micromamba, [path for path, _, _ in rows[1:]]
+
+    def fetch_micromamba(self, get, github, path, tool, directory, channels):
+        """The program from GitHub, or, where that cannot be reached, the same one (the same bytes) out of its conda-forge package,
+        which is where everything it is to install comes from anyway."""
+        if not getattr(self, 'github_away', False):
+            try:
+                return get(github, path, tool, category='github')
+            except network.DownloadError as error:
+                if self.cancel.is_set() or not no_source(error):
+                    raise
+                self.github_away = True
+                # Not needed from there any more: a later failure is not blamed on it (lost_downloads).
+                network.event(dict(self.network, quiet=True), category='optional', file=path.name, action='left-out')
+        archive = directory / tool['package']['path'].split('/')[-1]
+        get(channels, archive, tool['package'])
+        with tarfile.open(archive) as package:
+            program = package.extractfile('bin/micromamba').read()
+        if hashlib.sha256(program).hexdigest() != tool['sha256']:
+            raise RuntimeError('The micromamba in its conda-forge package is not the expected one.')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(path.name + '.unpacked')
+        partial.write_bytes(program)
+        os.replace(partial, path)
 
     def install_git_windows(self):
         # An older Git on PATH, or one whose HTTPS helper cannot load libcurl, cannot
@@ -3030,12 +3104,9 @@ class Installer:
             return
         spec = self.versions['windows']['git']
         archive = self.root / 'downloads' / ('MinGit-' + spec['version'] + '.zip')
-        # GitHub first, as before; the mirrors last, and not when the official sources were chosen. Setup cannot go on
-        # without this file, so sources that could not be reached are asked again after a wait, as for uv.
-        sources = network.urls(self.network, 'github', spec['url'], self.env)
-        if self.network.get('mode') != 'official':
-            sources += git_mirrors(spec['url'])
-        self.fetch(spec['url'], archive, spec['sha256'], size=spec['bytes'], candidates=sources, category='github',
+        # Setup cannot go on without this file, so sources that could not be reached are asked again after a wait, as for uv.
+        self.fetch(spec['url'], archive, spec['sha256'], size=spec['bytes'],
+                   candidates=network.pinned_urls(self.network, spec['url'], self.env), category='github',
                    cycles=4, patient=True, skip_unresolved=True)
         directory = self.root / 'tools' / ('git-' + spec['version'])
         unpack(archive, directory)
@@ -3151,6 +3222,7 @@ class Installer:
             # the receipt is reused by the check after installation.
             self.ui.phase('Verify installation on your GPU', 0, 8)
             report = self.run_dir / 'kernel-capabilities.before.json'
+            self.install_run_time_compiler()
             self.check_kernels(self.pythons['engine'], report, paths=False)  # the model folders are installed after this check
             require_int8_kernels(self.plan, report)
             self.mark_unfinished()
@@ -3207,6 +3279,7 @@ class Installer:
             self.command(name + '-dependency-check', dependency_check(uv, executable))
             self.command(name + '-freeze', [uv, 'pip', 'freeze', '--python', executable])
         kernel_report = self.run_dir / 'kernel-capabilities.json'
+        self.install_run_time_compiler()
         self.check_kernels(python, kernel_report)
         require_int8_kernels(self.plan, kernel_report)
         if not image_only:
@@ -3408,9 +3481,13 @@ def install_image_model(engine_root, model_root, *, choice=None, library=None, c
     except image_pack.PackError as error:
         from .failure_details import image_pack_failure
         from .known_reasons import exception_name
-        reason = image_pack_failure(error.reason, stage='download', error=exception_name(error))['detail']
+        name = exception_name(error)
+        reason = image_pack_failure(error.reason, stage='download', error=name)['detail']
         print('The image model was not downloaded: %s The video model is ready; download the image model later from '
               'the launcher.' % reason, file=sys.stderr)
+        # The sentence does not carry the error's name; on a command line this is the only place that has it.
+        if error.reason == 'failed' and name:
+            print('Error: %s' % name, file=sys.stderr)
     except (OSError, ValueError, RuntimeError) as error:
         print('The image model was not downloaded: %s The video model is ready; download the image model later from '
               'the launcher.' % (str(error).strip() or type(error).__name__), file=sys.stderr)

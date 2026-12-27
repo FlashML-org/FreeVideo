@@ -1,0 +1,1 @@
+export{du as loadFailedWords}from"./opening-HN8MoHfw.js";

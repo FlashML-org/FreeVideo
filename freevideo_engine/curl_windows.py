@@ -13,6 +13,7 @@ import ssl
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 from urllib import error as urlerror, request
 from urllib.parse import unquote, urlsplit
@@ -25,6 +26,9 @@ from .system import bootstrap_root
 
 
 _PROBES = {}
+_LOOK = threading.Lock()    # several downloads that begin together look once
+PROBE_SECONDS, SLOW_PROBE_SECONDS = 3, 15       # the second for one that did not answer in time where no other works: a slow or busy computer
+KEPT_SECONDS, SLOW_KEPT_SECONDS = 30, 300
 
 
 class CurlError(RuntimeError):
@@ -82,18 +86,19 @@ def candidates(env):
             yield 'git', root / folder / 'curl.exe'
 
 
-def probe(path, env):
+def probe(path, env, timeout=PROBE_SECONDS):
     try:
         stat = path.stat()
         key = (str(path), stat.st_size, stat.st_mtime_ns, env.get('PATH'))
         cached = _PROBES.get(key)
-        if cached and time.monotonic() - cached[0] < 30:
+        if (cached and time.monotonic() - cached[0] < (SLOW_KEPT_SECONDS if cached[2] > PROBE_SECONDS else KEPT_SECONDS)
+                and (cached[1]['status'] != 'CURL_VERSION_TIMEOUT' or cached[2] >= timeout)):
             return dict(cached[1])
         from .windows_ux import external_python, hidden_console
         with external_python():
             result = execution_paths.run([str(path), '--disable', '--version'], env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=3, **hidden_console())
+                timeout=timeout, **hidden_console())
         code = result.returncode & 0xffffffff
         value = dict(status='CURL_START_FAILED', returncode=result.returncode,
                      windows_exit_code='0x%08X' % code)
@@ -111,12 +116,14 @@ def probe(path, env):
                 value['status'] = 'CURL_HTTPS_UNAVAILABLE'
         if len(_PROBES) > 64:
             _PROBES.clear()
-        _PROBES[key] = (time.monotonic(), value)
+        _PROBES[key] = (time.monotonic(), value, timeout)
         return value
     except FileNotFoundError:
         return dict(status='CURL_NOT_FOUND')
     except subprocess.TimeoutExpired:
-        return dict(status='CURL_VERSION_TIMEOUT')
+        value = dict(status='CURL_VERSION_TIMEOUT', waited_seconds=timeout)
+        _PROBES[key] = (time.monotonic(), value, timeout)
+        return dict(value)
     except OSError as error:
         code = ('CURL_START_DENIED' if isinstance(error, PermissionError) else
                 'CURL_INVALID_BINARY' if getattr(error, 'winerror', None) in (193, 216) else 'CURL_START_FAILED')
@@ -124,7 +131,11 @@ def probe(path, env):
 
 
 def inspect(env=None):
-    env = dict(os.environ if env is None else env)
+    with _LOOK:
+        return _inspect(dict(os.environ if env is None else env))
+
+
+def _inspect(env):
     report = dict(schema='freevideo.curl-diagnostic', schema_version=1,
                   checked_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                   platform=platform.platform(), process_bits=8 * struct.calcsize('P'),
@@ -141,9 +152,20 @@ def inspect(env=None):
         if value['status'] == 'ready':
             report.update(selected=str(path), status='ready')
             return report
+    for row in report['candidates']:
+        if row['status'] == 'CURL_VERSION_TIMEOUT':
+            row.update(probe(Path(row['path']), env, SLOW_PROBE_SECONDS))
+            if row['status'] == 'ready':
+                report.update(selected=row['path'], status='ready')
+                return report
     failed = [row['status'] for row in report['candidates'] if row['status'] != 'CURL_NOT_FOUND']
     report['status'] = failed[0] if failed else 'CURL_NOT_FOUND'
     return report
+
+
+def looked_at(report):
+    """What each curl answered, for a record that names no folder: [{'origin', 'status'} and its error number]."""
+    return [{key: row[key] for key in ('origin', 'status', 'windows_exit_code', 'winerror') if row.get(key) is not None} for row in report['candidates']]
 
 
 def failure_message(report):
@@ -184,7 +206,12 @@ def download(spec, path, env, route, mode, emit, cancelled, url, limit):
     if mode == 'proxy' and not address:
         raise CurlError('CURL_REPAIR_PROXY_MISSING', 'Proxy only is selected but no HTTPS download proxy is configured.')
     proxies = {'https': address} if address else {}
-    opener = request.build_opener(HTTPProxy(proxies), HTTPSRedirect())
+    if urlsplit(address or '').scheme in ('socks5', 'socks5h'):
+        from .socks_proxy import Handler
+        ways = request.ProxyHandler({}), Handler(address)
+    else:
+        ways = (HTTPProxy(proxies),)
+    opener = request.build_opener(*ways, HTTPSRedirect())
     started, last = time.monotonic(), 0.
     digest, size = hashlib.sha256(), 0
     req = request.Request(url, headers={'User-Agent': 'FreeVideo-Setup/1', 'Accept-Encoding': 'identity'})
@@ -279,7 +306,7 @@ def ensure(root, env=None, *, progress=None, cancelled=lambda: False):
                         download(spec, archive, env, route, mode, emit, cancelled, url, limit)
                         folder = staging / 'tool'
                         unpack(archive, folder, spec)
-                        check = probe(folder / 'bin/curl.exe', env)
+                        check = probe(folder / 'bin/curl.exe', env, SLOW_PROBE_SECONDS)      # security software looks at a new file first
                         attempt['probe'] = check
                         if check['status'] != 'ready':
                             raise CurlError(check['status'], 'The verified download tool could not start.')

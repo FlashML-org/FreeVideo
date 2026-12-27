@@ -1,4 +1,4 @@
-"""One download with Python's own HTTPS, for a computer whose curl refuses every request (exit code 43).
+"""One download with Python's own HTTPS, for a computer whose curl refuses every request (exit code 43) or that has none that starts.
 
 The caller checks size and hash as for curl; this only brings the bytes, and goes on from those that are there.
 """
@@ -21,6 +21,10 @@ class Failed(Exception):
 
 class Unsupported(Failed):
     """This route or answer is nothing this way can use; asking again changes nothing."""
+
+
+class Slow(Exception):
+    """The caller left this source for another one (raised by its `progress`); the bytes stay."""
 
 
 class Busy(Failed):
@@ -62,7 +66,7 @@ def proxies(env, url):
         return {}
     if '://' not in proxy:
         proxy = 'http://' + proxy
-    if not proxy.lower().startswith(('http://', 'https://')):
+    if not proxy.lower().startswith(('http://', 'https://', 'socks5://', 'socks5h://')):
         raise Unsupported('this kind of proxy')
     return {parts.scheme: proxy}
 
@@ -81,8 +85,13 @@ def fetch(url, partial, *, size=None, env, check=None, progress=None, validate=N
     """Append the rest of `url` to the file `partial`. Raises Failed when it cannot be had; the bytes stay. `validate(address)`
     raises ValueError for one that must not be asked, the first and every one it leads to."""
     _allowed(validate, url)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies(env, url)), _Redirects(validate),
-                                         urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    found, context = proxies(env, url), ssl.create_default_context()
+    if found.get('https', '').lower().startswith('socks'):
+        from .socks_proxy import Handler
+        found, handler = {}, Handler(found['https'], context)
+    else:
+        handler = urllib.request.HTTPSHandler(context=context)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(found), _Redirects(validate), handler)
     failures, first = 0, partial.stat().st_size if partial.exists() else 0
     while True:
         before = partial.stat().st_size if partial.exists() else 0

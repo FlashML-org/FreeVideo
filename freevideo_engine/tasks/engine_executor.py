@@ -153,6 +153,8 @@ class EngineExecutor:
         self.rewrites = None
         # paused_out(run ids) -> those the paused queue holds, left in line (engine_prompt.PromptQueue sets it).
         self.paused_out = None
+        # place(run record, waiting line) -> where in the line a run that is added goes, None for its end (same).
+        self.place = None
 
     # Requests -------------------------------------------------------------------------------------------
     def second_pass(self, node, video):
@@ -200,7 +202,8 @@ class EngineExecutor:
             record['job'] = dict(id=run_id, origin='agent' if agent else 'page')
         with self.lock:
             self.records[run_id] = record
-            self.waiting.append(run_id)
+            at = self.place(record, list(self.waiting)) if self.place is not None else None
+            self.waiting.insert(len(self.waiting) if at is None else at, run_id)
             self._ensure_thread()
             self.wake.notify_all()
         return run_id

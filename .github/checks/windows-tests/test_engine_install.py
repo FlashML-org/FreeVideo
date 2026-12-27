@@ -127,7 +127,27 @@ class EngineInstallTests(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'POSIX signals')
     def test_an_install_the_system_ended_is_told_from_one_that_gave_up(self):
         self.ended(self.REPORTS + 'import signal; os.kill(os.getpid(), signal.SIGKILL)')
-        self.assertIn('exit code -9 (killed by signal)', ei.ending(self.engine)[0])
+        self.assertRegex(ei.ending(self.engine)[0], r'exit code -9 \(killed by signal\) after \d+ s, not ended by FreeVideo$')
+
+    def test_a_cancelled_install_is_told_from_one_that_something_else_ended(self):
+        waits = self.REPORTS + 'import time; time.sleep(60)'
+        with mock.patch.object(ei, 'LAUNCH', waits):
+            ei.start(self.engine, sys.executable, source=Path(ei.__file__).resolve().parent.parent)
+        self.assertTrue(ei.stop(self.engine))
+        self.assertEqual(ei.ending(self.engine), [])        # cancelled: no failure to tell
+        self.ended(self.REPORTS + 'os._exit(77)')
+        now, before = ei.ending(self.engine)
+        self.assertRegex(before, r'^Earlier installation process: ended by Cancel in FreeVideo after \d+ s')
+        self.assertNotIn('by FreeVideo', now)               # it gave up by itself
+        self.ended(self.REPORTS + 'os._exit(78)')
+        self.assertEqual(ei.ending(self.engine)[2], before)
+
+    def test_an_install_that_goes_on_after_a_cancel_was_not_ended_by_it(self):
+        self.installer(run='a')
+        self.write('launcher/engine-install-end.json', dict(run='a', at=time.time()))
+        with mock.patch.object(ei, '_end', return_value=False):
+            self.assertFalse(ei.stop(self.engine))
+        self.assertIsNone(ei._ends(self.engine)['asked'])
 
     def test_a_run_that_is_started_again_does_not_hide_the_one_before(self):
         self.ended(self.REPORTS + 'os._exit(77)')
@@ -154,6 +174,20 @@ class EngineInstallTests(unittest.TestCase):
         self.assertEqual(self.end(starter=[2 ** 22 + 1, 5]),
                          'Installation process: no exit code, the program that started it was closed too')
         self.assertEqual(self.end(at=1000.), 'Installation process: no exit code, the computer was restarted since it began')
+
+    @unittest.skipIf(os.name == 'nt', 'reads the code as another system does')
+    def test_a_closed_window_and_a_program_that_ends_others_are_not_freevideo(self):
+        for code, outside in ((0xC000013A, True), (0xFFFFFFFF, True), (0xC0000005, False), (1, False), (77, False)):
+            with self.subTest(code=hex(code)):
+                self.assertEqual(self.end(exit_code=code, ended_at=time.time()).endswith(', not ended by FreeVideo'), outside)
+                self.write('launcher/engine-install-end.json', dict(json.loads(ei.end_path(self.engine).read_text(encoding='utf-8')),
+                                                                    earlier=[ei._how(dict(at=1., asked=41.)) + ', at step 5 of 14']))
+                from freevideo_engine.failure_details import CUT_OFF, launcher_failure
+                text = '\n'.join([CUT_OFF + ', during "Install components in parallel"', *ei.ending(self.engine)])
+                self.assertIn('ended by Cancel in FreeVideo after 40 s, at step 5 of 14', text)
+                self.assertEqual(launcher_failure(text)['kind'], 'setup-interrupted')      # these words choose no other card
+        # One that could not leave the starter's job may have ended with it.
+        self.assertNotIn('by FreeVideo', self.end(exit_code=0xC000013A, ended_at=time.time(), held=True))
 
     def test_the_end_of_another_run_is_not_told_as_this_ones(self):
         self.assertIsNone(self.end(run='b', exit_code=77))

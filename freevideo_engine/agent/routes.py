@@ -220,7 +220,11 @@ JOB_OPERATIONS = ('generate', 'export', 'listen', 'music', 'stems', 'finish_soun
 def stems_supported(machine):
     """Sound separation is offered on NVIDIA machines, never on a Mac."""
     from ..stems.service import supported
-    return supported(machine.get('vram_gib'), uuid=machine.get('gpu_uuid')) and machine.get('device_backend', 'cuda') == 'cuda'
+    # An AMD card is saved as 'cuda' too, but its torch build has no CUDA version ('' or 'None'): it is still asked for.
+    saved = machine.get('hardware')
+    cuda = saved.get('cuda_version') if isinstance(saved, dict) else None
+    nvidia = bool(machine.get('gpu_uuid')) and cuda not in (None, '', 'None')
+    return supported(machine.get('vram_gib'), uuid=machine.get('gpu_uuid'), nvidia=nvidia) and machine.get('device_backend', 'cuda') == 'cuda'
 
 
 def voice_state(port):
@@ -334,7 +338,7 @@ def capabilities(port, jobs):
                'finish_sound': 'Finish the sound of a joined cut: one score, even loudness, room tone',
                'voice_lines': 'Write down the spoken lines of a sound clip with their start and end',
                'voice': 'Say edited lines again in the original voice and put them back where the originals were',
-               'voice_say': 'Say a new line in the voice of a sound clip, as long as a given stretch',
+               'voice_say': 'Say a new line in the voice of a sound clip, as long as a given stretch or, read aloud, as long as the text takes',
                'image_edit': 'Render a saved revision of an image session to a picture'},
         limits=dict(width=[256, 4096, 32], height=[256, 4096, 32],
                     seconds=[1.625, contract.MAX_SECONDS if continuation else BLOCK_SECONDS],
@@ -583,7 +587,7 @@ def register():
             if canvases is not None:
                 from ..canvas_ops import shared
                 ops = shared(canvases)
-                ops.joins.stop(session=sid)
+                await asyncio.to_thread(ops.joins.stop, session=sid)      # writes to the disk that they are over
                 if ops.working is not None:
                     ops.working.stopped(sid)
         sessions.on_stop.append(stop_joins)
@@ -1474,7 +1478,7 @@ def register():
                     if row['state'] == 'asked':
                         item = dict(base, id=row['id'], question=row.get('question'),
                                     estimate_seconds=row.get('estimate_seconds'), state='asked',
-                                    **{key: row[key] for key in ('width', 'height', 'seconds') if row.get(key) is not None})
+                                    **{key: row[key] for key in ('width', 'height', 'seconds', 'whitebox') if row.get(key) is not None})
                         fold['asked'][row['id']] = item
                         fold['items'].append(item)
                     elif row['id'] in fold['asked']:
@@ -3432,9 +3436,22 @@ def register():
                 raise JobError('not_found', 'No such ready-made scene')
             shot, code = row['shot'], row['code']
         # The conversation gets the confirmation card once the page has rendered the scene.
-        notice = dict(question=row['prompt'], summary=row['name']) if sid is not None else None
+        # It says what the video will show in the words the user reads (Edit prompt puts them in the box): their own when
+        # they wrote the shot, else the scene's own, which is written in Chinese and in English.
+        def words():
+            if value.get('shot') is not None:
+                return shot
+            if from_device(request):
+                from ..device_pages import language
+                return row['shot' if language(request) == 'zh' else 'prompt']
+            from .. import language_page
+            from ..comfy_bridge import installation_root
+            from ..i18n import code_language
+            chosen = language_page.read(installation_root())['language']
+            return row['shot' if code_language(chosen) == 'zh-Hans' else 'prompt']
         def make():
             allowed_to_speak(request)
+            notice = dict(question=row['prompt'], summary=words()) if sid is not None else None
             return jobs.whitebox.create(code, shot, sid, notice, owner=owner(request), most=SCENES_MOST)
         scene = await asyncio.to_thread(make)
         return reply(dict(scene, preset=row['id'], name=row['name'], prompt=row['prompt']), 201)

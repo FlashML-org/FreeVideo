@@ -8,6 +8,7 @@ one APFS container share their space, so they are counted as one disk.
 Other systems keep shutil.disk_usage, which matches Explorer and df.
 """
 import errno
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -206,6 +207,15 @@ def _disconnected(path):
     if sys.platform != 'darwin' or len(parts) < 3 or parts[:2] != ('/', 'Volumes'):
         return ''
     return '' if os.path.ismount(os.path.realpath(os.path.join('/Volumes', parts[2]))) else parts[2]
+
+
+def away(path):
+    """The name of the disk that path is on while it is not there: a Windows drive ('E:') that was unplugged, is locked or has
+    another letter now, a network share, an external disk of a Mac. '' for a disk that is there, whatever path is."""
+    if sys.platform != 'win32':
+        return _disconnected(path)
+    drive = ntpath.splitdrive(plain(Path(path).expanduser()))[0]
+    return drive if drive and not os.path.exists(drive + '\\') else ''
 
 
 def volume(path):

@@ -91,7 +91,7 @@ def split_paragraph(text: str, tokenize, lang="zh", token_max_n=80, token_min_n=
     st = 0
     utts = []
     for i, c in enumerate(text):
-        if c in pounc:
+        if c in pounc and not (c in '.:' and text[i - 1:i].isdigit() and text[i + 1:i + 2].isdigit()):      # not the point of a number
             if len(text[st: i]) > 0:
                 utts.append(text[st: i] + c)
             if i + 1 < len(text) and text[i + 1] in ['"', '”']:

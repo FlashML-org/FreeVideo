@@ -1,1 +1,0 @@
-export{n as hideAllow,r as showAllow}from"./AllowAssistant-BDj_n9yy.js";

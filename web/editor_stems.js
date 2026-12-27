@@ -12,12 +12,12 @@ const ACTIVE = ['waiting', 'queued', 'running', 'cancelling'];
 // Answers the separation can end with; anything else is reported by the editor's own error line.
 const FAILURES = {
     stems_download_failed: ['The separation model could not be downloaded. Check the network and try again.', '分离模型下载失败，请检查网络后重试。'],
-    out_of_memory: ['Not enough graphics memory to separate this sound.', '显存不足，无法分离这段声音。'],
+    out_of_memory: ['Not enough GPU memory to separate this sound. Click "Clean up" in "Run status", then try again.', '显存不足，未能分离这段声音。请先在“运行状态”里点“一键清理”，然后重试。'],
     stems_failed: ['The sound could not be separated. Try again; if it keeps failing, report the problem.', '声音分离失败。请重试；仍然失败时，请提交问题。'],
     project_changed: ['The edit was changed during the separation. Try again.', '分离期间这个剪辑被改动过，请重试。'],
     clip_busy: ['This clip is still being made.', '这个片段还在生成。'],
     clip_locked: ['This clip is locked.', '这个片段已锁定。'],
-    audio_full: ['The tracks for the separated sound are not free here.', '这里没有空闲的分轨位置。'],
+    audio_full: ['The separated sound does not fit: the separated tracks already hold sound here, or are locked. Move that sound or unlock the tracks, then separate again.', '分离出的声音放不下：这个位置的分轨上已有声音，或分轨已锁定。请移开那里的声音或解锁，再重新分离。'],
 };
 const generatedSource = text => {
     const match = /^generated:(.+)$/.exec(String(text || ''));

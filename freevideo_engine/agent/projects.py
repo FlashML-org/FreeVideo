@@ -565,9 +565,17 @@ class Projects:
 
     def voice_say(self, identity, value, *, jobs, ref=None, client=None):
         """Queue a new line said in the voice of a sound clip of this project; the page places what it makes."""
+        from . import voice
+        from ..dubbing import voice_list
         schema.validate(schema.project_schema('voice_say'), value)
         if not value['text'].strip():
             raise _invalid('/text', 'something to say', value['text'])
+        if 'seconds' not in value:
+            from ..dubbing import speech
+            if not speech.sentences(value['text']):
+                raise _invalid('/text', 'words to read aloud', value['text'])
+        elif 'clip_id' not in value['voice']['reference']:
+            raise _invalid('/seconds', 'left out for the voice of a file', value['seconds'])
         with self.listen_lock:
             digest, replay = self._receipt('projects:voice_say', dict(id=identity, body=value), ref, client)
             if replay is not None:
@@ -576,9 +584,13 @@ class Projects:
             if stored['revision'] != value['revision']:
                 raise ProjectError('project_changed', project=stored)
             reference = value['voice']['reference']
-            clip = _clips(stored).get(reference['clip_id'])
-            if clip is None or not clip.get('source'):
+            clip = _clips(stored).get(reference['clip_id']) if 'clip_id' in reference else None
+            if 'clip_id' in reference and (clip is None or not clip.get('source')):
                 raise _invalid('/voice/reference/clip_id', 'a sound clip of this project with media', reference['clip_id'])
+            if 'character' in reference and not voice.of_character(jobs, reference['character']):
+                raise _invalid('/voice/reference/character', 'a character with a voice', reference['character'])
+            if 'builtin' in reference and voice_list.path(reference['builtin']) is None:
+                raise _invalid('/voice/reference/builtin', 'a voice that comes with FreeVideo', reference['builtin'])
             if 'end' in reference and reference['end'] <= reference.get('start', 0):
                 raise _invalid('/voice/reference/end', 'a time after the start', reference['end'])
             job = jobs.submit(dict(kind='voice_say', editor_project=identity,

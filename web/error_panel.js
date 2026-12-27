@@ -53,7 +53,7 @@ const PLAIN_ERRORS = [
     // Only the Mac engine still refuses keyframes next to references; elsewhere they become still guides.
     {key: 'media-mixed-layout', message: 'Reference and first/last keyframe layouts cannot be mixed in one request on this Mac; keep one of the two',
         title: ['Use references or first and last frames', '参考素材与首尾帧请选其一'],
-        summary: ['On a Mac, keep one of the two: turn off the media cards or inputs you are not using, then generate again.', '在 Mac 上请保留其中一种：关闭本次不用的素材卡片或输入，再重新生成。']},
+        summary: ['On a Mac, references and first, middle or last frames cannot be used together. Turn off or remove the media you are not using, then generate again.', '在 Mac 上，参考素材和首尾帧只能用其中一种。请关闭或移除本次不用的素材，再重新生成。']},
     {key: 'audio-original-passes', prefixes: ['audio_original_passes:'],
         title: ['This audio needs the faster second pass', '这段音频需要二采加速'],
         summary: ['Turn on "Faster second pass" or set the audio to "Reference".', '请打开“二采加速”，或把音频改选“参考”。']},
@@ -98,12 +98,12 @@ const PLAIN_ERRORS = [
     {key: 'lora-alpha', message: 'This LoRA stores one alpha value for layers of different ranks, so its strength cannot be determined. Use a copy that stores an alpha for every layer, or one with the same rank on every layer.',
         prefixes: ['This LoRA stores one alpha value for layers of different ranks'],
         title: ['This LoRA cannot be used', '此 LoRA 无法使用'],
-        summary: ['This LoRA stores one alpha value, but its layers have different ranks, so the scale of each layer cannot be determined. Turn it off or remove it, then generate again, or use a version that stores an alpha for every layer.',
-            '此 LoRA 只记录了一个 alpha 值，而各层的 rank 不同，无法确定每层的缩放比例。请关闭或移除后重新生成，或换用每层都记录了 alpha 的版本。']},
+        summary: ['The strength information in this LoRA file is incomplete, so FreeVideo cannot determine its strength. Turn it off or remove it, then generate again, or use another version of this LoRA.',
+            '此 LoRA 文件记录的强度信息不完整，FreeVideo 无法确定它的强度。请关闭或移除后重新生成，或换用这个 LoRA 的其他版本。']},
     {key: 'lora-int8', message: 'This LoRA changes parts of the model that the int8 version cannot merge yet, so it cannot be used for now. LoRAs that change only linear layers work.',
         title: ['This LoRA cannot be used', '此 LoRA 无法使用'],
-        summary: ['The int8 version cannot merge the layers this LoRA changes yet. Turn it off or remove it, then generate again.',
-            'int8 版本暂时无法合并此 LoRA 修改的层。请关闭或移除后重新生成。']},
+        summary: ['This LoRA changes parts of the model that FreeVideo does not support yet. Turn it off or remove it, then generate again.',
+            '此 LoRA 改动了模型中 FreeVideo 暂不支持的部分。请关闭或移除后重新生成。']},
     {key: 'fa4-update', message: 'The attention speed-up component on this computer could not be prepared.',
         // The sentence before the engine prepared the component by itself (0.7.1 and earlier).
         aliases: ['The attention speed-up component on this computer needs an update. Run freevideo setup --fa4-guard in a terminal, then restart FreeVideo.'],
@@ -222,24 +222,24 @@ const FILE_URL = new RegExp(String.raw`(^|[^A-Za-z0-9_\/])file:(?:\/\/[^\/\s<>"'
 const FIELD_NAMES = `
     abandon action active activity adapters add_trigger_words adjust after agent align allow allow_empty_prompt anchor
     api approve args asked aspect at attach attachment attachments audio axis b base_revision base_steps beats before
-    blend block_seconds blocking blur bottom by bytes c1 c2 camera cancel canvas canvases capabilities caption captions
-    card cards cascade cast changes characters chat client client_id clip clip_id clip_ids clips code color columns
-    confirm confirmations connect content context contiguous continue continue_from continuity contrast copyOf count
-    crop cues current cursor cuts cx cy data_base64 degrees delete depth description detail digest direction director
-    disconnect do document documents drama early_steps edge edit editor editor_project enabled end end_sample episode
-    error estimate_s estimate_seconds events exposure extend face facing fallback feather feet file file_names files
-    fill first first_frame_reference flag flipX flipY font force_regenerate format frame frames framing freevideo
-    freevideo_enhance from from_job gap gpu guide h hardness height hello highlights hue id image images imports inbox
-    index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key kind l label
-    lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines link links
-    list locate locked loras margin mask mask_of max_tokens media megapixels message metadata mid middle missing mode
-    model music name near new next nh noise note notes now nw offset op opacity operations ops order origin
-    original_name original_text other outline output part part_prompts parts password patch path people pieces pixel_op
-    place plan playhead port position poster prefix preset presets preview production project projects prompt prop
-    proposal pts q quality query question questions queue quiet r radius range rate ratio reason recipe recognition rect
-    ref reference references refine_from refine_steps refs region release release_gpu_after rename replace reset
-    reshoot_seconds restore resume revises revision revisions right rotate rotation run sampling saturation save say
-    scale scene scene_image schema scope screenplay script seconds seed segment segments selection separate_first
+    blend block_seconds blocking blur bottom builtin by bytes c1 c2 camera cancel canvas canvases capabilities caption
+    captions card cards cascade cast changes character characters chat client client_id clip clip_id clip_ids clips code
+    color columns confirm confirmations connect content context contiguous continue continue_from continuity contrast
+    copyOf count crop cues current cursor cuts cx cy data_base64 degrees delete depth description detail digest
+    direction director disconnect do document documents drama early_steps edge edit editor editor_project enabled end
+    end_sample episode error estimate_s estimate_seconds events exposure extend face facing fallback feather feet file
+    file_names files fill first first_frame_reference flag flipX flipY font force_regenerate format frame frames framing
+    freevideo freevideo_enhance from from_job gap gpu guide h hardness height hello highlights hue id image images
+    imports inbox index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key
+    kind l label lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines
+    link links list locate locked loras margin mask mask_of material max_tokens media megapixels message metadata mid
+    middle missing mode model music name near new next nh noise note notes now nw offset op opacity operations ops order
+    origin original_name original_text other outline output part part_prompts parts password patch path people pieces
+    pixel_op place plan playhead port position poster prefix preset presets preview production project projects prompt
+    prop proposal pts q quality query question questions queue quiet r radius range rate ratio reason recipe recognition
+    rect ref reference references refine_from refine_steps refs region release release_gpu_after remove rename replace
+    reset reshoot_seconds restore resume revises revision revisions right rotate rotation run sampling saturation save
+    say scale scene scene_image schema scope screenplay script seconds seed segment segments selection separate_first
     session sessions set setting settings shadow shadows shape sharpen sheet shelves shot shots showcase since single
     size snapshot sound source source_size sources speaker src stage start start_sample state status step_cache stop
     strength stroke stroke_width subject summary system t take takes takes_per_shot target target_seconds task
@@ -914,8 +914,8 @@ export function failureAdvice(value, t, known = knownError(value)) {
             repairAction());
     // The second form is the tokenizers library's own error when its vocab or merges file is gone.
     if (/FreeVideo text encoder files are missing|`vocab` and `merges` must be both be from memory/i.test(text))
-        return row('encoder-files', ['The text encoder is not fully installed', '文本编码器未安装完整'],
-            ['Some of the text encoder files FreeVideo needs are missing.', 'FreeVideo 需要的部分文本编码器文件缺失。'],
+        return row('encoder-files', ['The model is not fully installed', '模型未安装完整'],
+            ['Some of the model files FreeVideo needs are missing.', 'FreeVideo 需要的部分模型文件缺失。'],
             repairAction());
     // Upscaling by the small frame-wise model (frame_upscale.py: 4K or the quick size): its download, disk need and GPU memory.
     // Older versions said "4K" in these sentences.
@@ -1023,7 +1023,7 @@ export function failureAdvice(value, t, known = knownError(value)) {
     if (exit) {
         return row('process-exit', ['Generation stopped unexpectedly', '生成意外中断'],
             killed ? ['The system or another program ended the generation.', '生成被系统或其他程序结束。']
-                   : ['FreeVideo closed unexpectedly while generating.', '生成过程中 FreeVideo 意外关闭。'],
+                   : ['The program that makes the video quit unexpectedly. FreeVideo is still running.', '生成视频的程序意外退出，FreeVideo 仍在运行。'],
             killed ? ['Generate again. Send us the report and we\'ll tune FreeVideo for your device.',
                       '请重新生成。把报告发给我们，我们会针对你的设备专门优化。']
                    : ['Generate again. Send us the report and we\'ll tune FreeVideo for your device.',

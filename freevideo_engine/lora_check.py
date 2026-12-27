@@ -277,7 +277,7 @@ def summarize(shapes, metadata):
     first = [[key, list(shapes[key])] for key in list(shapes)[:5]]
     base = {name: str(metadata[name])[:80] for name in BASE_FIELDS if name in metadata}
     ranks = sorted({shape[0] for key, shape in shapes.items()
-                    if len(shape) >= 2 and ('lora_A' in key or 'lora_down' in key)})
+                    if len(shape) >= 2 and ('lora_A' in key or 'lora_down' in key or '.lora.down' in key)})
     return dict(keys=len(shapes), first=first, base=base, ranks=ranks[:8])
 
 

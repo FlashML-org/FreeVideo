@@ -1,1 +1,0 @@
-export{vc as libraryAvailable}from"./creation-CnIJSgv5.js";

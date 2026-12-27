@@ -311,9 +311,10 @@ class Setup:
         return dict(write(root, value.get('ten_bit'), value.get('image_copy')), available=available())
 
     def downloads(self, root=None):
+        from . import proxy
         from .download_settings import read
         return dict(preferences=read(Path(root or installation_root(self.source))/'download-settings.json'),
-                    probe=self.download_probe.snapshot(), hf_token_set=bool(getattr(self.runner, 'token', '')))
+                    proxy_address=proxy.shown(), probe=self.download_probe.snapshot(), hf_token_set=bool(getattr(self.runner, 'token', '')))
 
     def download_token(self, value):
         from .hf_auth import validate
@@ -332,6 +333,12 @@ class Setup:
         if probe:
             self.download_probe.start(root, getattr(self.runner, 'token', ''))
         else:
+            if 'proxy_address' in value:
+                from . import proxy
+                try:
+                    proxy.choose(value['proxy_address'])
+                except ValueError:
+                    return dict(self.downloads(root), proxy_address_wrong=True)      # nothing is saved; the page has its own words for it
             self.download_probe.select(root,value.get('source'),proxy_mode=value.get('proxy_mode'))
         return self.downloads(root)
 
@@ -341,9 +348,10 @@ class Setup:
         identity = installed_identity(root)
         store = Store(root)
         if action == 'compatibility-check':
-            result = check_installation(root)
+            result = self.compatibility_shown = check_installation(root)
         elif action == 'compatibility-save':
-            result = store.set(identity, value.get('level'), value.get('automatic'))
+            result = store.set(identity, value.get('level'), value.get('automatic'), shown=getattr(self, 'compatibility_shown', None))
+            self.compatibility_shown = result
         elif action == 'compatibility-ack':
             result = store.acknowledge(identity, value.get('notice_id'))
         else:

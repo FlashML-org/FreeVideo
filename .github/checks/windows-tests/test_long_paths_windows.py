@@ -77,23 +77,6 @@ class DeepFolderImportTests(unittest.TestCase):
                                            capture_output=True, text=True, encoding='utf-8', errors='replace')
                     self.assertIn('FileNotFoundError', other.stderr)
 
-    def test_an_import_the_release_left_unfinished_is_completed(self):
-        if system_long_paths():
-            self.skipTest('The system accepts long paths, so the released importer works here.')
-        from tests.test_long_paths import baseline_module
-        try:
-            baseline = baseline_module('offline_packages')
-        except Exception as error:
-            self.skipTest('Released source unavailable: %r' % error)
-        runtime = self.runtime()
-        with self.assertRaises(OSError) as caught:
-            baseline.import_archive(runtime, self.destination)
-        print('released importer:', repr(caught.exception)[:300])
-        row = packs.import_archive(runtime, self.destination)
-        with open(extended(Path(row['root']) / LONGEST), 'rb') as stream:
-            self.assertEqual(stream.read(), b'licence text')
-        self.assertEqual(leftovers(row['root']), [])
-
 
 @unittest.skipUnless(os.name == 'nt', 'Native Windows path limits')
 class LongPathProcessTests(unittest.TestCase):

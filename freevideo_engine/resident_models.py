@@ -287,6 +287,7 @@ def sampling_workspace(options, canvas):
 
 class ModelBank:
     process_memory = None       # the ram.ProcessMemory ram_fits asks
+    room_asked = None           # what its last answer was made of
 
     def __init__(self):
         self.entries = {}
@@ -477,6 +478,8 @@ class ModelBank:
             sample = (memory or ProcessMemory()).sample(os.getpid())
             used = inference_memory_sample(sample)
             self.host_headroom = inference_headroom(sample)
+            self.room_asked = dict(needed_bytes=need, beside_bytes=beside, available_bytes=self.host_headroom,
+                                   used_bytes=used, budget_bytes=self.ram_budget)
             fits = (used is not None and self.host_headroom >= need + beside and
                     (self.ram_budget is None or (bounded and self.ram_budget_is_estimate) or
                      used + need <= self.ram_budget))
@@ -510,7 +513,10 @@ class ModelBank:
                     # On the card only: releasing it gives the host nothing back.
                     self.keep_on_card(role, 'next request')
                     continue
+                asked = self.room_asked     # read with the model still here: what is available after it left says nothing
                 self.drop(role, 'Retained weights leave no host room for the next request')
+                if asked is not None:
+                    self.decisions[-1]['evidence'] = dict(asked, source='next_request_start')
                 if role == 'engine':
                     need = 8*GiB + int(pinned)
 

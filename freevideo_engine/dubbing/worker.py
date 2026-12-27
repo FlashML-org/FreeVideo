@@ -156,7 +156,32 @@ def validate(request):
     return lines, reference
 
 
+def read(request, model_dir, device=None):
+    """The job that reads a text aloud (speech.py): one sound, as long as the text takes."""
+    from . import speech
+    asked, voice, folder = request['read'], str((request.get('reference') or {}).get('path') or ''), str(request.get('output_dir') or '')
+    rows = speech.sentences(str(asked.get('text') or ''))
+    if not rows or not os.path.isfile(voice) or not os.path.isdir(folder):
+        raise ValueError('invalid_request')
+    name = request.get('backend') or backends.DEFAULT
+    emit(phase='loading')
+    started = time.monotonic()
+    backend = backends.create(name, model_dir, device=device)
+    emit(phase='loaded', seconds=round(time.monotonic() - started, 2))
+    try:
+        backend.look_once()
+        path, samples, rate = speech.read(asked['text'], voice, folder, backend=backend, tone=asked.get('tone') or '', speed=float(asked.get('speed') or 1.),
+                                          seed=request.get('seed'), progress=lambda index, count: emit(phase='synthesizing', index=index, count=count))
+    finally:
+        backend.close()
+    row = dict(id='reading', file=os.path.basename(path), seconds=round(samples / rate, 4), samples=samples)
+    emit(phase='line', index=len(rows) - 1, **row)
+    return dict(lines=[row], backend=name, sample_rate=rate)
+
+
 def run(request, model_dir, device=None):
+    if request.get('read'):
+        return read(request, model_dir, device)
     from . import wavio
     from ..prompt_vlm.worker import Cancelled
     lines, reference = validate(request)

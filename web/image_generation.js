@@ -277,12 +277,12 @@ export function imageGenError(code, info, t) {
         model_unavailable: ['The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.', '所选的图像模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'],
         // The startup computation check failed: driver first, then the report.
         gpu_kernels_failed: ["The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. Send us the report and we\'ll tune FreeVideo for your device.", "\u663e\u5361\u7684\u8ba1\u7b97\u68c0\u67e5\u672a\u901a\u8fc7\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u540e\u91cd\u65b0\u542f\u52a8 FreeVideo\u3002\u628a\u62a5\u544a\u53d1\u7ed9\u6211\u4eec\uff0c\u6211\u4eec\u4f1a\u9488\u5bf9\u4f60\u7684\u8bbe\u5907\u4e13\u95e8\u4f18\u5316\u3002"],
-        model_unreadable: ['The image generation model files could not be read. Repair them in the launcher and try again.',
-            '无法读取图像生成模型的文件。请在启动器里修复后再试。'],
+        model_unreadable: ['The image model files could not be read. On the Launch page of the launcher, choose "Stop FreeVideo", click "Check files" or "Repair" in the image model row, then start FreeVideo and try again.',
+            '无法读取图像模型的文件。请在启动器的“启动”页点“停止 FreeVideo”，在图像模型一栏点“检查文件”或“修复”，完成后重新启动再试。'],
         device_unavailable: ['The graphics card is not available. Restart the computer, then generate again. If it happens again, update the NVIDIA driver.', '显卡无法使用。请重启电脑后重新生成；如仍然出现，请更新 NVIDIA 显卡驱动。'],
         worker_exit: ['Image generation stopped unexpectedly. Try again.', '图像生成意外停止，请重试。'],
-        worker_stuck: ['The previous FreeVideo background process has not closed, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
-            '上一个 FreeVideo 后台进程还没有结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'],
+        worker_stuck: ['The previous generation has not fully ended, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
+            '上一次生成还没有完全结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'],
         timeout: ['This image took too long and was stopped. Try again.', '这张图片用时过长，已停止。请重试。'],
         disk_full: ['Saving the image failed: the disk is full. Free some space, then generate again.', '保存图片时出错：磁盘空间不够，空出空间后再生成。'],
         cancelled: ['Image generation was canceled.', '已取消图像生成。'],
@@ -298,7 +298,7 @@ export function imageGenError(code, info, t) {
             '请在图片内选 1 到 16 个点，其中至少一个是选中点（1 表示选中，0 表示排除）。'],
         segment_not_installed: ['The click-select model is not installed. Download it first.', '点选模型尚未安装，请先下载点选模型。'],
         reload: ['Image generation was interrupted. Try again.', '图片生成中途被打断，请重试。'],
-        engine_error: ['The image engine returned an unreadable answer. Try again. Send us the report and we\'ll tune FreeVideo for your device.', '图像引擎返回了无法读取的结果。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
+        engine_error: ['FreeVideo returned an answer that could not be read. Try again. Send us the report and we\'ll tune FreeVideo for your device.', 'FreeVideo 返回了无法读取的结果。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
         connection_lost: ['Lost the connection to FreeVideo. Try again once it is back.', '与 FreeVideo 的连接已断开，恢复后请重试。'],
         generation_failed: ['Image generation ran into an error. Try again.', '图像生成时出错，请重试。'],
         small_memory: ['This Mac has less than 16 GB of memory and cannot generate images.',
@@ -310,6 +310,7 @@ export function imageGenError(code, info, t) {
     if (code === 'no_memory' && info?.memory === 'host')
         return t('The Windows paging file is too small to load the image model. To make the paging file larger: search the Start menu for “Advanced system settings”, open Performance › Settings › Advanced › Virtual memory › Change, choose “System managed size”, then restart the computer.',
             'Windows 的分页文件太小，无法加载图像模型。如需调大分页文件：在开始菜单搜索“高级系统设置”，依次打开“性能”的“设置”、“高级”、“虚拟内存”的“更改”，选“系统管理的大小”，然后重启电脑。');
+    if (code === 'no_memory' && info?.memory === 'ram') return say('Not enough memory to generate this image. Try again.', '内存不足，无法生成这张图。请重试。');
     if (code === 'no_memory') {
         // Where it ran out decides what helps: the reference pictures are read at a fixed size,
         // so a smaller canvas does not change that stage.
@@ -376,7 +377,7 @@ const RETRIED = Object.freeze({
     worker_exit: ['Image generation stopped unexpectedly.', '图像生成意外停止。'],
     timeout: ['This image took too long and was stopped.', '本次生成用时过长，已停止。'],
     reload: ['Image generation was interrupted.', '图像生成中途被打断。'],
-    engine_error: ['The image engine returned an unreadable answer. Send us the report and we\'ll tune FreeVideo for your device.', '图像引擎返回了无法读取的结果。把报告发给我们，我们会针对你的设备专门优化。'],
+    engine_error: ['FreeVideo could not read the result of this generation. Try again. Send us the report and we\'ll tune FreeVideo for your device.', 'FreeVideo 未能读取这次生成的结果。请重试。把报告发给我们，我们会针对你的设备专门优化。'],
     generation_failed: ['Image generation ran into an error.', '图像生成出错。'],
 });
 const FAILED_AT = Object.freeze({
@@ -434,6 +435,10 @@ export const fittedNote = (size, t, unified = false) => size.reason === 'model'
     ? t('Larger than this model can make. Made at {width}\u00a0×\u00a0{height} instead.', '超过这个模型能生成的大小，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height })
     : t(...memoryWords(['Not enough GPU memory. Made at {width}\u00a0×\u00a0{height} instead.',
         '显存不足，已改为 {width}\u00a0×\u00a0{height} 生成。', { width: size.width, height: size.height }], unified));
+
+/** While a picture is made though the card is short of memory. */
+export const slowNote = t => t('GPU memory is short. This image will take longer.', '显存紧张，这张会慢一些。');
+
 export const REPORT_LABELS = Object.freeze({
     download: ['Download report', '下载报告'],
     description: ['Diagnostic report: hardware, settings, timings, errors and logs', '诊断报告：硬件、设置、耗时、错误和日志'],

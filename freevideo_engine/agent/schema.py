@@ -585,10 +585,14 @@ VOICE_ESTIMATE_FIELDS = dict(
     limit=number(0, 36000, description='The end of the selection in seconds, where the last line may reach; with the lines\' start and end.'))
 VOICE_SAY_FIELDS = dict(
     text=string(2000, description='What is said.'),
-    seconds=number(.5, 60, description='How long the line is to last: the length of the empty stretch it goes on.'),
-    voice=obj(dict(reference=obj(dict(clip_id=string(64), start=number(0, 36000), end=number(0, 36000),
+    seconds=number(.5, 60, description='How long the line is to last: the length of the empty stretch it goes on. Left out, the text is read aloud and takes the time it needs.'),
+    voice=obj(dict(reference=obj(dict(clip_id=string(64), source=string(1024, pattern=r'^(?:import|generated):.+$', description='Instead of clip_id, a sound that is on no track: a recording or an added file. Only without seconds; its seconds count from the start of the file.'),
+                                      character=string(64, description='Instead of clip_id, the voice of a character card (GET /cast). Only without seconds.'),
+                                      builtin=string(64, pattern=r'^[a-z0-9]+(?:-[a-z0-9]+)*$', description='Instead of clip_id, a voice that comes with FreeVideo (GET /freevideo/dubbing/voices). Only without seconds.'),
+                                      start=number(0, 36000), end=number(0, 36000),
                                       text=string(1000, description='What the stretch says; recognised when omitted.')),
-                                 ('clip_id',), description='The sound clip, or part of it, whose voice says the line: a speaker of the film, an imported or a recorded voice. Seconds from the clip start.')),
+                                 allOf=[dict(oneOf=[{'required': [name]} for name in ('clip_id', 'source', 'character', 'builtin')])],
+                                 description='The sound clip, or part of it, whose voice says the line: a speaker of the film, an imported or a recorded voice; or a file, a character or a voice that comes with FreeVideo. Seconds from the clip start.')),
               ('reference',)),
     language=VOICE_LANGUAGE,
     seed=number(0, 2**31 - 1, integer=True, description='Same seed and text, same voice.'))
@@ -616,8 +620,8 @@ def voice(*, local=False):
 def voice_say(*, local=False):
     return obj(dict(kind={'const': 'voice_say', 'type': 'string'},
         editor_project=string(34, pattern=r'^e-[0-9a-f]{32}$'), revision=number(1, 2**53 - 1, integer=True),
-        **VOICE_SAY_FIELDS, **common()), ('kind', 'editor_project', 'revision', 'text', 'seconds', 'voice'),
-        description='Say a new line in the voice of a sound clip, as long as the stretch it goes on; nothing is placed.',
+        **VOICE_SAY_FIELDS, **common()), ('kind', 'editor_project', 'revision', 'text', 'voice'),
+        description='Say a new line in the voice of a sound clip, as long as the stretch it goes on, or read a text aloud at its own length; nothing is placed.',
         **{'x-job-kind': 'voice_say'})
 
 
@@ -1227,7 +1231,7 @@ PROJECT_OPERATIONS = {
     'stems_export': ('POST', '/projects/{id}/stems/export', 'Save the separated dialogue, music and ambience of a split clip, with its original mix, as four wav files in the saved sounds. First get the revision and the split clip\'s ID; the answer lists the files at once.'),
     'voice_lines': ('POST', '/projects/{id}/voice/lines', 'Write down the lines of a selected sound clip, each with its start and end. First get the revision and clip ID; wait for the job, then read result.lines. Nothing is saved.'),
     'voice_replace': ('POST', '/projects/{id}/voice/replace', 'Say the lines you changed again in the original voice and put them where the originals were; unchanged lines keep their sound. Send the lines voice_lines gave, with text changed; wait for the job, then read result.lines for where each new line starts and ends.'),
-    'voice_say': ('POST', '/projects/{id}/voice/say', 'Say a new line in the voice of a sound clip, as long as the empty stretch it is for. Wait for the job; result.source is the new sound and result.seconds its length. Nothing is placed by the job: the editor page lays it on the stretch.'),
+    'voice_say': ('POST', '/projects/{id}/voice/say', 'Say a new line in the voice of a sound clip, as long as the empty stretch it is for; without seconds the text is read aloud and takes the time it needs. Wait for the job; result.source is the new sound and result.seconds its length. Nothing is placed by the job: the editor page lays it on the stretch.'),
     'voice_shorten': ('POST', '/projects/{id}/voice/shorten', 'Shorten one line to fit a number of seconds. The answer is a text; nothing is saved or spoken.'),
     'voice_estimate': ('POST', '/projects/{id}/voice/estimate', 'Estimate the seconds the changed lines take to make. The answer comes at once.'),
     'music': ('POST', '/projects/{id}/music', 'Compose music as long as the joined cut and lay it on sound track a2 at frame 0, under the video sound. First get the revision; a2 must be empty. Wait for the returned job; the first use downloads the model (20 GB).'),
@@ -1390,7 +1394,7 @@ def project_schema(name):
     if name == 'voice_replace':
         return obj(dict(revision=revision, **VOICE_FIELDS, ref=REF), ('revision', 'selection', 'lines', 'recognition'))
     if name == 'voice_say':
-        return obj(dict(revision=revision, **VOICE_SAY_FIELDS, ref=REF), ('revision', 'text', 'seconds', 'voice'))
+        return obj(dict(revision=revision, **VOICE_SAY_FIELDS, ref=REF), ('revision', 'text', 'voice'))
     if name == 'voice_shorten':
         return obj(dict(revision=revision, **VOICE_SHORTEN_FIELDS, ref=REF), ('revision', 'line', 'target_seconds'))
     if name == 'voice_estimate':

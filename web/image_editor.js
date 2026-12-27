@@ -648,7 +648,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
         if (id === 'generate' && !imageGenerationSupported()) return;
         if (id === 'pose' && !pose) {
             void loadPose().then(tool => { if (tool && dialog.open) select('pose'); })
-                .catch(() => message(t('The mannequin cannot load right now. Reload the page and try again.', '人偶暂时无法载入，请刷新页面后重试。'), ['Sketch mannequin', '草图人偶']));
+                .catch(() => message(t('The mannequin could not be loaded. Choose another tool, then choose "Mannequin" to try again. If that does not help, choose "Done", then reload the page.', '人偶未能载入。请先选其他工具，再选“人偶”重试；仍然不行时，请先点“完成”，再刷新页面。'), ['Sketch mannequin', '草图人偶']));
             return;
         }
         commitText();
@@ -1967,7 +1967,7 @@ async function openImageEditorNow({source = null, name = source || '', target = 
             const works = await saveToWorks(blob, {name: named, source: source || null, client: genClient}).catch(() => null);
             close({blob, name: named, edit: doc, width, height, ...(works ? {works} : {})});
         } catch {
-            message(t('The image could not be saved. Try a smaller canvas or reload the page.', '图片未能保存，请缩小画布或刷新页面后重试。'), ['Image editor save', '图片编辑器保存']);
+            message(t('The image could not be saved. Try again, or make the canvas smaller and save again. Reloading the page loses these changes.', '图片未能保存。请重试，或缩小画布后再保存；刷新页面会丢失这次的修改。'), ['Image editor save', '图片编辑器保存']);
             save.disabled = cancel.disabled = false;
         }
     }

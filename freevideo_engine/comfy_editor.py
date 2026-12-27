@@ -1543,6 +1543,11 @@ def list_imports(root, unreadable=None):
     return [row for _, _, row in sorted(rows, key=lambda item: item[:2], reverse=True)]
 
 
+def import_stamp(root, identity):
+    """When an import came in, in ns since the epoch: what list_imports orders them by."""
+    return _import_path(root, identity).stat().st_mtime_ns
+
+
 def _import_users(root, identity):
     """How many saved edits use this import: on a timeline, in a clip's earlier versions, or in a clip an applied change replaced."""
     key = source_key(dict(kind='import', id=identity))

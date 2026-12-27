@@ -10,8 +10,10 @@ export function startWhiteboxWorker({api, render = null, setTimer = setInterval,
     async function work(scene) {
         try {
             const result = await (await load())(scene.code, {});
-            const response = await api.fetchApi(`/freevideo/agent/whitebox/${scene.id}/video`, {method: 'POST', credentials: 'same-origin',
-                headers: {'Content-Type': result.blob.type || result.mime || 'video/mp4', ...await agentHeaders(api)}, body: result.blob});
+            // With its path: another device has no page session, and this route answers it without one (agent_session.js).
+            const path = `/freevideo/agent/whitebox/${scene.id}/video`;
+            const response = await api.fetchApi(path, {method: 'POST', credentials: 'same-origin',
+                headers: {'Content-Type': result.blob.type || result.mime || 'video/mp4', ...await agentHeaders(api, path)}, body: result.blob});
             if (!response.ok) throw Object.assign(new Error(`upload HTTP ${response.status}`), {code: 'upload_failed'});
         } catch (error) {
             const message = `${error?.code ? error.code + ': ' : ''}${String(error?.message || error).split('\n')[0]}`.slice(0, 400);

@@ -13,7 +13,7 @@ const readFailure = (error, tt) => { const text = userMessage(error, tt, tt('Cou
 
 const cn = isChinese();
 const t = translator(cn);
-const unavailable = () => t('Device information is unavailable; compatibility settings are off.', '无法获取设备信息，兼容性设置已关闭。');
+const unavailable = () => t('The graphics card in this computer could not be identified, so the compatibility level cannot be changed now.', '未能识别这台电脑的显卡，暂时不能更改兼容档位。');
 let current;
 const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
 async function client(source = api) {

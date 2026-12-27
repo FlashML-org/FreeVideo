@@ -1,5 +1,6 @@
-"""Run by ComfyUI before it imports its server (and aiohttp), through the prestartup loader the launcher
-writes: keep one unreadable Windows root certificate from stopping the start."""
+"""Keep one unreadable certificate in the Windows store from stopping the start. Runs itself when it is loaded: with the
+first import of freevideo_engine in each process (__init__), and by ComfyUI before it imports its server (and aiohttp),
+through the prestartup loader the launcher writes."""
 import ssl
 import sys
 import warnings
@@ -8,7 +9,8 @@ import warnings
 def tolerate_unreadable_store_certificates():
     """Windows hands Python every trusted root as one block, and OpenSSL rejects the whole block when a
     single certificate in it does not parse. Without this, creating any default TLS context raises
-    "[ASN1] nested asn1 error" and ComfyUI quits on its first import of aiohttp.
+    "[ASN1] nested asn1 error" (or "not enough data: cadata does not contain a certificate"), and FreeVideo's page
+    service, ComfyUI and anything else that imports aiohttp quits there.
 
     Only after that failure are the certificates loaded one by one, skipping the ones OpenSSL cannot
     read. Roots installed by an administrator stay trusted, and a store without a bad certificate takes

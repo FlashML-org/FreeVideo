@@ -80,7 +80,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
     const speechDisk=()=>t('The disk is full. Free some space, then try again.','磁盘空间不足，请清理出空间后重试。');
     // Causes the person can act on are named and carry no issue button; anything else is unexplained.
     const speechReasons={no_sound:speechSilent,language:()=>t('Language not supported yet','暂不支持这种语言'),too_long:()=>t('Auto subtitles work on up to 2 hours of sound.','自动字幕最多处理 2 小时的声音。'),
-        source_missing:()=>t('A source file is missing. Import it again from the library.','有素材的原文件找不到了，请在素材库重新导入。'),unreadable:()=>t('The sound in a clip cannot be read.','有素材的声音无法读取。'),disk_full:speechDisk};
+        source_missing:()=>t('A source file is missing. Import the file again, then use it in place of the old clip on the timeline.','有素材的原文件找不到了。请重新导入这个文件，再换掉时间线上原来的片段。'),unreadable:()=>t('The sound in a clip could not be read, so subtitles were not created. Remove or replace the clip, then try again.','有素材的声音无法读取，未能生成字幕。请移除或更换这个素材后重试。'),disk_full:speechDisk};
     const speechReason=reason=>(Object.hasOwn(speechReasons,reason)?speechReasons[reason]:speechFailed)();
     function speechResult(job){
         if(job.state==='running'){speechLabel(job.fraction);return true;}

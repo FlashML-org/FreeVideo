@@ -22,7 +22,7 @@ import uuid
 
 from . import LINE_LIMIT, image_download, image_model, image_pack, keep, progress_model, reference_fit
 from .. import model_repair, server_mode, slept
-from ..log_tail import tail as log_tail
+from ..log_tail import last_error, tail as log_tail
 from .loras import ERRORS as LORA_ERRORS, resolve_selection
 from ..disk_space import file_reason, ran_out
 
@@ -2709,6 +2709,7 @@ class Service:
         return any(not (paused and self.held_back(row['value'])) for row in self.pending)
 
     def wait_queued(self):
+        from ..locking import sound_on_card
         while True:
             with self.mutex:
                 if not self.pending:
@@ -2727,8 +2728,10 @@ class Service:
                     pending = pending or self.pending[0]
                     self.discard_queued(self.failed(classify_exception(error), pending['context'], error=error), pending)
                     continue
+                # Behind work for a film's sound every one of the line waits for that, not for a picture.
+                behind = 'video' if video and not self.yielding_idle else sound_on_card() or 'image'
                 for place, other in enumerate(self.pending, 1):
-                    other['state']['queued_behind'] = 'video' if video and not self.yielding_idle else 'image'
+                    other['state']['queued_behind'] = behind
                     other['state']['queue_position'] = place
                     if paused and self.held_back(other['value']):
                         other['state']['held'] = True
@@ -2769,7 +2772,7 @@ class Service:
     def look_at_card(self, row):
         """Lets a picture that found the card held try again once it is free, or once it was held too long by a program that
         is not this one: it then ends with the reason. A task of this program ends by itself and is waited for."""
-        from ..locking import own_holders, runtime_lock, sound_on_card
+        from ..locking import own_holders, runtime_lock
         if time.monotonic() < row['look_at']:
             return
         row['look_at'] = time.monotonic() + CARD_POLL
@@ -2778,7 +2781,6 @@ class Service:
                 pass
         except BlockingIOError:
             row['looks'] = 0 if own_holders() else row.get('looks', 0) + 1
-            row['state']['queued_behind'] = sound_on_card() or 'image'
             if row['looks'] < CARD_LOOKS:
                 return
         except Exception:  # noqa: BLE001 - starting it says what is wrong
@@ -2884,7 +2886,8 @@ class Service:
             return
         from .image_policy import FLOOR_MARGIN, plan_image, windows_decode_margin
         # An Apple GPU plans against half the machine's memory and keeps the full margin there.
-        floor = None if self.unified_total(machine) is not None else FLOOR_MARGIN
+        unified = self.unified_total(machine) is not None
+        floor = None if unified else FLOOR_MARGIN
         reference_pixels = 0
         for path in value['images']:
             with open_picture(path) as image:
@@ -2894,7 +2897,10 @@ class Service:
         plan = plan_image(gpu_budget_bytes=budget, width=value['width'], height=value['height'],
                           reference_pixels=reference_pixels, floor_margin_bytes=floor, untiled_decode_margin_bytes=decode_margin)
         least = None
+        # On a graphics card an estimate makes no picture smaller than KEPT_SIZE: that is tried, and gives way only to a
+        # real shortage (run_inference).
         if fit and not plan.feasible:
+            kept = not unified and self.keeps_size(value)
             width, height = value['width'], value['height']
             landscape = width >= height
             long, short = max(width, height), min(width, height)
@@ -2913,12 +2919,15 @@ class Service:
                                        untiled_decode_margin_bytes=decode_margin)
                 if least is None or candidate.need_bytes < least.need_bytes:
                     least, tried = candidate, (fitted_width, fitted_height)
-                if candidate.feasible:
+                stop = not unified and not kept and self.keeps_size(dict(width=fitted_width, height=fitted_height))
+                if stop or candidate.feasible and not kept:
                     value.update(width=fitted_width, height=fitted_height,
                                  fitted=dict(width=fitted_width, height=fitted_height,
                                              requested=dict(width=width, height=height)))
-                    return candidate.to_dict()
-            if least is not None and least.need_bytes < plan.need_bytes:
+                    if candidate.feasible:
+                        return candidate.to_dict()
+                    kept, plan = True, candidate    # the smaller ones are read for what the least of them needs
+            if not kept and least is not None and least.need_bytes < plan.need_bytes:
                 # No size is estimated to fit: of those that need the least, the largest is tried.
                 value.update(width=tried[0], height=tried[1],
                              fitted=dict(width=tried[0], height=tried[1], requested=dict(width=width, height=height)))
@@ -2943,9 +2952,11 @@ class Service:
             if code == 'no_memory' and (isinstance(row, dict) and row.get('memory') == 'host'
                                         or error is not None and host_memory_shortage(error)):
                 result['memory'], pair = 'host', HOST_MESSAGE
+            elif code == 'no_memory' and isinstance(row, dict) and row.get('memory') == 'ram':
+                result['memory'], pair = 'ram', UNIFIED_MESSAGES[code]
             result.update(message_en=pair[0], message_zh=pair[1])
         # An Apple GPU plans against half the machine's memory: that is not a free figure, so it gives none.
-        if code == 'no_memory' and result.get('memory') != 'host' and context.machine.get('device_backend') != 'mps':
+        if code == 'no_memory' and 'memory' not in result and context.machine.get('device_backend') != 'mps':
             from .failure import memory_need
             need = memory_need(context)
             references = (getattr(context, 'request', None) or {}).get('references')
@@ -3828,7 +3839,7 @@ class Service:
     @staticmethod
     def our_limit(value, row):
         """Whether it was our own limit that this try ran into."""
-        return (row.get('code') == 'no_memory' and row.get('memory') != 'host' and type(row.get('limit_bytes')) is int
+        return (row.get('code') == 'no_memory' and row.get('memory') not in ('host', 'ram') and type(row.get('limit_bytes')) is int
                 and not value.get('without_limit'))
 
     def past_the_limit(self, value, row):
@@ -3942,9 +3953,11 @@ class Service:
         session.error_reader.join(timeout=1)
         # What the worker wrote can hold a prompt or a user's folder: only a fixed word for
         # the kind of failure leaves this function, never any of the text.
-        kind = next((name for name, pattern in FAILURE_KINDS if pattern.search(session.tail)), '')
+        # Its last error only: an earlier picture's, or one it made up for, is not why it ended.
+        words, _ = last_error(session.tail)
+        kind = next((name for name, pattern in FAILURE_KINDS if pattern.search(words)), '')
         from ..exit_diagnostics import stderr_kinds
-        kinds = stderr_kinds(session.tail)
+        kinds = stderr_kinds(words)
         session.tail = ''
         message = 'worker_exit (exit code %d%s)' % (code, ', ' + kind if kind else '')
         # A worker that ended with an error before answering never ran the request; one

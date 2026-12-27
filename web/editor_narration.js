@@ -26,19 +26,19 @@ export function narrationBarStatus(job, t) {
     if (!job || !['queued', 'running', 'waiting'].includes(job.status)) return null;
     const stage = job.status !== 'running' ? t('Queued', '排队中')
         : job.phase === 'recognizing' ? t('Finding the lines', '正在识别台词')
-        : job.phase === 'dubbing' ? t('Generating the voice', '正在生成旁白') : t('Preparing', '正在准备');
+        : job.phase === 'dubbing' ? t('Generating the voice', '正在生成语音') : t('Preparing', '正在准备');
     return {state: 'running', blocks: [], music: true, words: {stage}};
 }
 // A failed line's sentence on the bar's failure line.
 export function narrationFailureText(reason, t) {
     return {
-        out_of_memory: t('Not enough memory to generate the voice. Generate again.', '生成旁白时内存不足。请重新生成。'),
+        out_of_memory: t('Not enough memory to generate the voice. Generate again.', '生成语音时内存不足。请重新生成。'),
         storage_unavailable: t('The disk is full. Free some space, then generate again.', '磁盘空间不足，请清理出空间后再生成。'),
         no_speech: t('No speech was heard in this voice. Choose another voice.', '这个音色里没有听到说话声，请换一个音色。'),
-        no_speech_model: t('The speech model could not be used, so the voice could not be generated.', '语音识别模型无法使用，未能生成旁白。'),
+        no_speech_model: t('Speech recognition did not start, so the voice could not be generated. Restart FreeVideo and generate again; if it keeps failing, report the problem.', '语音识别未能启动，语音未能生成。请重启 FreeVideo 后重新生成；仍然失败时，请提交问题。'),
         voice_model_missing: t('The dubbing model is not fully installed. Generate again to download it.', '配音模型未安装完整，重新生成时会自动补齐。'),
         missing: t('Generation stopped. Generate again.', '生成已中断，请重新生成。'),
-    }[reason] || t('The voice could not be generated. Generate again; if it keeps failing, report the problem.', '无法生成旁白。请重新生成；仍然失败时，请提交问题。');
+    }[reason] || t('The voice could not be generated. Generate again; if it keeps failing, report the problem.', '无法生成语音。请重新生成；仍然失败时，请提交问题。');
 }
 // How much longer than the stretch a line came out, as the bar says it: one decimal, a no-break space before the unit.
 const longer = (seconds, t) => { const value = (Math.round(seconds * 10) / 10).toFixed(1); return t('{value}{NBSP}s', '{value}{NBSP}秒', { value, NBSP }); };

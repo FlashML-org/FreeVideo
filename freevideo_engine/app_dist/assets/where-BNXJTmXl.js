@@ -1,1 +1,0 @@
-export{Co as goTo,wo as placeOf,To as placeWord}from"./opening-DR4HlVh1.js";

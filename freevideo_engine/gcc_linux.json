@@ -8,7 +8,12 @@
     "version": "2.9.0-0",
     "url": "https://github.com/mamba-org/micromamba-releases/releases/download/2.9.0-0/micromamba-linux-64",
     "sha256": "366cd9cd8be14df1ab8ed50352a82111082a36686b2d389fdb79a92c3fafb3e3",
-    "bytes": 18292808
+    "bytes": 18292808,
+    "package": {
+      "path": "linux-64/micromamba-2.9.0-0.tar.bz2",
+      "sha256": "8761c382127e6363bd9e0a2451aa3ef90d071a79133f736e2f759a3bf13040dd",
+      "bytes": 6988090
+    }
   },
   "channels": {
     "official": "https://conda.anaconda.org/conda-forge",
@@ -117,7 +122,12 @@
       "version": "2.9.0-0",
       "url": "https://github.com/mamba-org/micromamba-releases/releases/download/2.9.0-0/micromamba-linux-aarch64",
       "sha256": "9f93b974adcb4d166996af969b6cd371287d1a3e52733704727884d9b74cb7a7",
-      "bytes": 22020296
+      "bytes": 22020296,
+      "package": {
+        "path": "linux-aarch64/micromamba-2.9.0-0.tar.bz2",
+        "sha256": "e705ffeed90ce0659eb546e4b1e1028c9eaf0bc9cc854867b19ac5ce0ba5852f",
+        "bytes": 8375287
+      }
     },
     "packages": [
       {

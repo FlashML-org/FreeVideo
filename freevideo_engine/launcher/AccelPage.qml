@@ -153,7 +153,7 @@ Item {
         case "not_found": return t("Nothing was found at this link", "这个链接下没有找到文件")
         case "nothing": case "carries_code": case "not_safetensors": return t("There is no .safetensors file here", "这里没有 .safetensors 文件")
         case "unreachable": case "connection": return t("No network", "没有网络")
-        case "server": case "certificate": case "busy": case "failed": case "redirects": case "too_much": return t("The site did not answer", "网站没有回应")
+        case "server": case "certificate": case "busy": case "failed": case "redirects": case "too_much": return t("The link could not be read from the site", "未能从网站读取这个链接")
         }
         return t("Does not fit the present model", "和现在的模型对不上")
     }
@@ -195,7 +195,7 @@ Item {
         case "added_in_use": return t("It is in use or in a saved set. Change that first", "正在使用，或在存下的一套里，先换掉再移除")
         case "code_worn": return name ? t("\"{name}\" is on the page", "已换上“{name}”", {name: name}) : t("The set from this code is on the page", "已换上这个分享码")
         case "some_worn": return item.n === 1 ? t("One piece is on the page", "已换上 1 件") : t("{n} pieces are on the page", "已换上 {n} 件", {n: item.n})
-        case "code_bad": return t("This code is not complete", "这个码不完整")
+        case "code_bad": return t("This share code is not complete. Copy the whole code again", "这个分享码不完整，请重新复制整个码")
         case "code_long": return t("This is not a FreeVideo code", "这不是 FreeVideo 的分享码")
         case "code_newer": return t("This code was made by a newer FreeVideo", "这个码来自更新的 FreeVideo")
         case "not_saved": return t("Could not be saved. Check the free disk space", "没有保存，请检查磁盘空间")

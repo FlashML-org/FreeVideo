@@ -123,7 +123,7 @@ export async function fileState(api, path) {
 }
 
 // The one sentence for a saved video that cannot be read, on every surface that offers it.
-export const unreadableVideoText = t => t('This saved video cannot be read.', '无法读取这个已保存的视频。');
+export const unreadableVideoText = t => t('This video can no longer be read. It may have been moved or deleted.', '这个视频已无法读取，可能已被移动或删除。');
 
 // A short status line by `anchor` that takes no room in any layout: it is fixed to the viewport at the
 // anchor's own position, above it by default and below it when what lies above is data or text. It hangs

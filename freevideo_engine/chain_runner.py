@@ -600,6 +600,7 @@ class ChainRunner:
                 for row in record['blocks']:
                     row['inputs']['text'] = whole
                 split.update(state='pending', reason=None)
+            self.recorded.discard(chain_id)         # it ends once more, and that is the end to be listed
             if page and not str(record.get('client_id') or '').startswith('agent:'):
                 record['page'] = True
             if client_id is not None:

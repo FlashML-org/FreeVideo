@@ -1,8 +1,9 @@
 """Transient progress snapshots for reopened ComfyUI tabs; no request inputs."""
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -266,6 +267,31 @@ class ReportDownloads:
         self._remember(token, Path(output))
         return token
 
+    def number(self, output):
+        """The number a finished run's report is read by, a new one when its own went out of the index (the newest 256 stay in
+        it); None when the run left no record to make a report of, or the number cannot be kept. OSError while another program
+        holds the index: it may well have a number. A new one goes to the index alone: ``runs`` is what this service ran, and
+        its last is the latest generation (feedback.collect)."""
+        output = Path(output)
+        index = self._index(output)
+        if index is None or not output.with_suffix('.request.json').is_file():
+            return None
+        root = index.parent.parent
+        relative = output.relative_to(root).as_posix()
+        self.roots.add(root)
+
+        def kept():
+            try:
+                rows = json.loads(shared_file.read_text(index))
+            except (FileNotFoundError, ValueError):
+                return None
+            return self._tokens(rows).get(relative)
+        found = kept()
+        if found is None:
+            self._remember(uuid.uuid4().hex, output)
+            found = kept()
+        return found
+
     def _lookup(self, token):
         with self.lock:
             output = self.runs.get(token)
@@ -294,12 +320,35 @@ class ReportDownloads:
                         if isinstance(value, str)}
                 self.roots.add(index.parent.parent)
                 rows[token] = output.relative_to(index.parent.parent).as_posix()
-                while len(rows) > 256:
-                    del rows[next(iter(rows))]
+                rows = self._newest(index.parent.parent, rows)
                 index.parent.mkdir(parents=True, exist_ok=True)
                 self._write_index(index, rows)
         except Exception:
             pass  # Reports stay readable in this process; the index is only a convenience.
+
+    @staticmethod
+    def _inside(relative):
+        """Whether a row of the index names something below the works' folder: only then is it looked at on the disk.
+        Read as Windows reads it, everywhere: '//host' and 'C:a' lead elsewhere there though they are not absolute."""
+        if not isinstance(relative, str) or not relative:
+            return False
+        path = PureWindowsPath(relative)
+        return not path.drive and not path.root and '..' not in path.parts
+
+    @classmethod
+    def _newest(cls, root, rows, newest=256, unmade=1024):
+        """The numbers that stay: the ``newest`` ones, and of the older ones those of a run whose folder is there without a
+        video. Such a run has nothing but its report, so videos made later never push it out; it goes with its folder
+        (comfy_library.FAILED_KEEP), or past ``unmade`` of them."""
+        if len(rows) <= newest:
+            return rows
+
+        def alone(relative):
+            video = root / relative
+            return cls._inside(relative) and not os.path.lexists(video) and video.parent.is_dir()
+        tokens = list(rows)
+        older = [token for token in tokens[:-newest] if alone(rows[token])]
+        return {token: rows[token] for token in older[-unmade:] + tokens[-newest:]}
 
     @staticmethod
     def _write_index(index, rows):
@@ -338,11 +387,9 @@ class ReportDownloads:
                     return
 
                 def keep(relative):
-                    if not isinstance(relative, str) or not relative:
+                    if not self._inside(relative):
                         return False
                     path = Path(relative)
-                    if path.is_absolute() or '..' in path.parts:
-                        return False
                     if names is not None:
                         return not names.intersection(path.parts[:-1])
                     return (root / path).parent.is_dir() or path.parent.name in held
@@ -360,9 +407,13 @@ class ReportDownloads:
     def tokens(output_directory):
         """Report token of each saved video, keyed by its path below <output>/FreeVideo; the newest run wins."""
         try:
-            rows = json.loads((Path(output_directory) / 'FreeVideo' / '.agent' / 'report-ids.json').read_text('utf-8'))
+            rows = json.loads(shared_file.read_text(Path(output_directory) / 'FreeVideo' / '.agent' / 'report-ids.json'))
         except (OSError, ValueError):
             return {}
+        return ReportDownloads._tokens(rows)
+
+    @staticmethod
+    def _tokens(rows):
         found = {}
         for token, relative in (rows.items() if isinstance(rows, dict) else ()):
             if isinstance(token, str) and len(token) == 32 and token.isalnum() and isinstance(relative, str):
@@ -375,7 +426,7 @@ class ReportDownloads:
             try:
                 rows = json.loads((root / '.agent' / 'report-ids.json').read_text('utf-8'))
                 relative = rows.get(token) if isinstance(rows, dict) else None
-                if isinstance(relative, str) and relative and not Path(relative).is_absolute() and '..' not in Path(relative).parts:
+                if self._inside(relative):
                     return root / relative
             except (OSError, ValueError):
                 continue
@@ -546,7 +597,7 @@ def register():
     async def feedback_info(request):
         from . import feedback
         info = await asyncio.to_thread(feedback.collect, request.query.get('report_id'),
-                                       request.query.get('failure') == '1')
+                                       request.query.get('failure') == '1', request.query.get('about') == 'run')
         return web.json_response(info, headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/stems-support')

@@ -75,7 +75,7 @@ function markRunMode(tray, dialog) {
     const count = menu.querySelector(':scope > label.fv-field'), help = menu.querySelector(':scope > p.fv-muted');
     const segments = make('div', 'fv-at-segments'); segments.setAttribute('role', 'group'); segments.setAttribute('aria-label', say(tray, 'Generation mode', '生成方式'));
     segments.append(...buttons);
-    const parts = say(tray, 'Videos made in parts cannot use batch or loop.', '分段视频不能批量或循环生成。');
+    const parts = say(tray, 'Videos made in parts cannot use batch or loop. Choose "Single" in the menu beside the Generate button, or shorten the video.', '分段视频不能批量或循环生成。请在生成按钮旁的菜单里选“单次”，或缩短时长。');
     for (const button of buttons) {
         const copy = TIPS[`studio.mode.${button.dataset.mode}`];
         const use = button.dataset.mode === 'loop' ? say(tray, 'New takes until stopped or this page closes', '一直生成新版本，直到停止或关闭网页') : pick(tray, copy?.use);

@@ -33,6 +33,7 @@ RETURNED_MOST = 160
 # so one completed generation restores the previous level; a reported GPU error keeps the full streak.
 UNEXPLAINED_INTERRUPTIONS = ('unfinished_request_after_owner_and_worker_exit', 'unknown_worker_exit')
 SUCCESS_RECEIPTS = 64
+AUTOMATIC = dict(level=0, automatic=True, notice=None)      # what holds without a stored setting
 
 
 @lru_cache(maxsize=1)
@@ -164,40 +165,178 @@ def unavailable():
                 level=0, automatic=False, notice=None, levels=LEVELS)
 
 
-def _read_uri(path, *, windows=None):
+def damaged(error):
+    """Whether SQLite says that the file itself is no database any more, not that it cannot be read just now."""
+    code = getattr(error, 'sqlite_errorcode', None)
+    return isinstance(error, sqlite3.Error) and type(code) is int and code & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def set_aside(path, broken, begin=None):
+    """Renames a damaged database, with its journal, so that a new one can take its place: nothing is deleted, nothing
+    replaced. One process at a time, and only while broken(path) still says so: another may have put a sound file there
+    since this one looked. begin(kept path) makes the new one while the others still wait. Returns the kept name, '' where
+    the file is sound by now, None where it cannot be renamed (another program has it open)."""
+    from .locking import runtime_lock
+    path = io_path(path)
+    journal, kept = path.with_name(path.name + '-journal'), path.with_name('%s.damaged-%d' % (path.name, time.time_ns()))
+    try:
+        with runtime_lock(path.with_name(path.name + '.lock'), inherit=False, wait_seconds=5):
+            if not broken(path):
+                return ''
+            # The journal first: beside a new database SQLite would delete it.
+            moved = journal.exists()
+            if moved:
+                journal.rename(kept.with_name(kept.name + '-journal'))
+            try:
+                path.rename(kept)
+            except OSError:
+                if moved:
+                    kept.with_name(kept.name + '-journal').rename(journal)
+                raise
+            if begin is not None:
+                begin(kept)
+    except (OSError, ValueError, sqlite3.Error):        # BlockingIOError: another process is at it for long
+        return kept.name if kept.exists() else None
+    print('Damaged local database kept as %s; a new one is used.' % kept.name, file=sys.stderr)
+    return kept.name
+
+
+# When a wait for a locked file ran out, by path: what comes next in this process does not wait as long once more.
+_BUSY = {}
+BUSY_SECONDS = 60
+
+
+def _read_uri(path, *, windows=None, mode='ro'):
     path = io_path(path, windows=windows)
     if str(path).startswith(PREFIX):
         # WindowsPath.as_uri treats the prefix as a UNC authority. Encode the
         # filename itself so SQLite receives it unchanged, still with mode=ro.
-        return 'file:' + quote(str(path), safe='/:') + '?mode=ro'
-    return path.resolve().as_uri() + '?mode=ro'
+        return 'file:' + quote(str(path), safe='/:') + '?mode=' + mode
+    return path.resolve().as_uri() + '?mode=' + mode
 
 
 class Store:
-    def __init__(self, root):
-        self.path = Path(plain(root)) / 'compatibility.sqlite3'
+    """The settings of this computer's cards. They only make work groups smaller: a file that cannot be read never stops a
+    window from opening or a video from being made. A damaged file is set aside and a new one begun; one that is locked,
+    read-only or out of reach is left as it is, and the automatic setting holds for that time."""
 
-    @contextmanager
-    def transaction(self):
-        path = io_path(self.path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(str(path), timeout=10, isolation_level=None)) as db:
+    def __init__(self, root, *, wait=10):
+        self.path = Path(plain(root)) / 'compatibility.sqlite3'
+        self.wait = wait            # seconds for another program that has the file locked
+
+    def _connect(self, mode=None):
+        """A connection (mode: 'ro' or 'rw', which make no file)."""
+        path, now = io_path(self.path), time.monotonic()
+        wait = min(self.wait, .2) if now - _BUSY.get(str(path), -BUSY_SECONDS) < BUSY_SECONDS else self.wait
+        db = sqlite3.connect(str(path) if mode is None else _read_uri(self.path, mode=mode), uri=mode is not None,
+                             timeout=wait, isolation_level=None)
+        db.text_factory = lambda value: value.decode('utf-8', 'replace')    # a damaged row is no reason to read no other
+        return db
+
+    def _note(self, error):
+        if getattr(error, 'sqlite_errorcode', 0) & 0xff == sqlite3.SQLITE_BUSY:
+            _BUSY[str(io_path(self.path))] = time.monotonic()
+
+    def _broken(self, path):
+        try:
+            with closing(self._connect('rw')) as db:
+                return db.execute('PRAGMA quick_check').fetchone()[0] != 'ok'
+        except sqlite3.Error as error:
+            return damaged(error)
+
+    def _replace(self):
+        """set_aside, with the settings that can still be read of the damaged file in the new one."""
+        def begin(kept):
+            rows = []
+            try:
+                with closing(sqlite3.connect(_read_uri(kept), uri=True)) as old:
+                    old.text_factory = lambda value: value.decode('utf-8', 'replace')
+                    for row in old.execute('SELECT device, value FROM settings'):
+                        rows.append(row)
+            except sqlite3.Error:
+                pass
+            with closing(self._begin()) as db:
+                db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)', rows)
+                db.commit()
+        return set_aside(self.path, self._broken, begin)
+
+    def _begin(self):
+        io_path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        db = self._connect()
+        try:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA synchronous=FULL')
             db.execute('BEGIN IMMEDIATE')
-            try:
-                db.execute('CREATE TABLE IF NOT EXISTS settings (device TEXT PRIMARY KEY, value TEXT NOT NULL)')
-                db.execute('CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, device TEXT NOT NULL, time REAL, value TEXT NOT NULL)')
-                yield db
-                db.commit()
-            except BaseException:
-                db.rollback()
+            db.execute('CREATE TABLE IF NOT EXISTS settings (device TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, device TEXT NOT NULL, time REAL, value TEXT NOT NULL)')
+        except BaseException:
+            db.close()              # what was begun is rolled back
+            raise
+        return db
+
+    @contextmanager
+    def transaction(self):
+        try:
+            db = self._begin()
+        except sqlite3.Error as error:
+            self._note(error)
+            if not damaged(error) or self._replace() is None:
                 raise
+            db = self._begin()
+        try:
+            with closing(db):
+                try:
+                    yield db
+                    db.commit()
+                except BaseException:
+                    if db.in_transaction:
+                        db.rollback()
+                    raise
+        except sqlite3.Error as error:
+            if damaged(error):
+                self._replace()
+            raise
 
     @staticmethod
     def read_row(db, key):
         row = db.execute('SELECT value FROM settings WHERE device=?', (key,)).fetchone()
-        return json.loads(row[0]) if row else dict(level=0, automatic=True, notice=None)
+        return json.loads(row[0]) if row else dict(AUTOMATIC)
+
+    @classmethod
+    def usable_row(cls, db, key):
+        """read_row; one that cannot be understood counts as none."""
+        try:
+            value = cls.read_row(db, key)
+        except (ValueError, TypeError):
+            return dict(AUTOMATIC)
+        usable = (isinstance(value, dict) and type(value.get('level')) is int and 0 <= value['level'] <= 3
+                  and type(value.get('automatic')) is bool)
+        return value if usable else dict(AUTOMATIC)
+
+    def _stored(self, key):
+        """(the row, None), or (the automatic setting, why the file could not be read)."""
+        def read(mode):
+            with closing(self._connect(mode)) as db:
+                return self.usable_row(db, key)
+        try:
+            try:
+                return read('ro'), None
+            except sqlite3.OperationalError as error:
+                # A computer that went off in the middle of a write leaves a journal, and only a connection that may write
+                # can finish that: read-only it is this error at every start.
+                if getattr(error, 'sqlite_errorcode', 0) & 0xff != sqlite3.SQLITE_READONLY:
+                    raise
+                return read('rw'), None
+        except (OSError, sqlite3.Error) as error:
+            self._note(error)
+            problem = dict(error=type(error).__name__, reason=getattr(error, 'sqlite_errorname', None))
+            if damaged(error) and (kept := self._replace()) is not None:
+                problem['kept_as'] = kept
+                try:
+                    return read('ro'), problem
+                except (OSError, sqlite3.Error):
+                    pass
+            return dict(AUTOMATIC), problem
 
     @staticmethod
     def write_row(db, key, value):
@@ -208,26 +347,34 @@ class Store:
         if key is None:
             return unavailable()
         if not io_path(self.path).exists():
-            return dict(current_settings(dict(level=0, automatic=True, notice=None)), levels=LEVELS, available=True,
+            return dict(current_settings(AUTOMATIC), levels=LEVELS, available=True,
                         recovery_successes_required=RECOVERY_SUCCESSES)
-        with closing(sqlite3.connect(_read_uri(self.path), uri=True, timeout=10)) as db:
-            value = self.read_row(db, key)
+        value, problem = self._stored(key)
         selected = current_settings(value)
-        if persist and selected != value:
-            with self.transaction() as db:
-                # Re-read under the lock so a concurrent user edit always wins.
-                selected = current_settings(self.read_row(db, key))
-                self.write_row(db, key, selected)
-        return dict(selected, levels=LEVELS, available=True, recovery_successes_required=recovery_required(selected))
+        if persist and selected != value and problem is None:
+            try:
+                with self.transaction() as db:
+                    # Re-read under the lock so a concurrent user edit always wins.
+                    selected = current_settings(self.usable_row(db, key))
+                    self.write_row(db, key, selected)
+            except (OSError, sqlite3.Error) as error:   # read, and not written: the next one does it
+                self._note(error)
+                problem = dict(error=type(error).__name__, reason=getattr(error, 'sqlite_errorname', None))
+        return dict(selected, levels=LEVELS, available=True, recovery_successes_required=recovery_required(selected),
+                    **({'unreadable': problem} if problem else {}))
 
-    def set(self, identity, level, automatic):
+    def set(self, identity, level, automatic, *, shown=None):
+        """shown: the state the person chose from. Where that could not be read, its level was only the automatic one, and
+        sent back unchanged it is not a choice: the stored one stays."""
         if type(level) is not int or not 0 <= level <= 3 or type(automatic) is not bool:
             raise ValueError('Compatibility level must be 0–3; automatic must be a boolean')
         key = device_key(identity)
         if key is None:
             return unavailable()
         with self.transaction() as db:
-            value = current_settings(self.read_row(db, key))
+            value = current_settings(self.usable_row(db, key))
+            if shown and shown.get('unreadable') and level == shown.get('level'):
+                level = value['level']
             if value['origin'] == 'automatic' and value['level'] > 0 and level == value['level']:
                 # The page sends the level along with the switch. A level raised by itself and sent back unchanged is not
                 # a choice: only the switch changes, and the level still goes back after good generations or an update.
@@ -244,25 +391,34 @@ class Store:
         if key is None:
             return unavailable()
         with self.transaction() as db:
-            value = current_settings(self.read_row(db, key))
+            value = current_settings(self.usable_row(db, key))
             if value.get('notice') and value['notice']['id'] == notice_id:
                 value['notice'] = None
             self.write_row(db, key, value)
         return dict(value, levels=LEVELS, available=True)
 
     def incident(self, row, reason, batch=None, evidence=None, again=False):
-        """`again`: the same request already had its failure counted; kept as evidence, not counted twice."""
+        """`again`: the same request already had its failure counted; kept as evidence, not counted twice. False where the
+        file could not be written: the video that asks for it is made all the same."""
         # Only a launched video worker can be a load-related interrupted attempt.
         if row.get('purpose') != 'generation' or not row.get('worker'):
-            return
-        identity = row.get('identity')
-        key = device_key(identity)
+            return True
+        key = device_key(row.get('identity'))
         if key is None:
-            return
+            return True
+        try:
+            self._incident(key, row, reason, batch, evidence, again)
+        except (OSError, sqlite3.Error) as error:
+            self._note(error)
+            print('Interruption not recorded: %s' % type(error).__name__, file=sys.stderr)
+            return False
+        return True
+
+    def _incident(self, key, row, reason, batch, evidence, again):
         with self.transaction() as db:
             if db.execute('SELECT 1 FROM incidents WHERE id=?', (row['id'],)).fetchone():
                 return
-            value = current_settings(self.read_row(db, key))
+            value = current_settings(self.usable_row(db, key))
             revision = (row.get('details') or {}).get('compatibility_revision')
             incident = dict(id=row['id'], reason=reason, phase=row.get('phase'),
                 config=row['config'], geometry=row['geometry'], diagnosis='unknown', time=time.time(),
@@ -419,7 +575,7 @@ def apply(profile, state):
                     consecutive_successes=state.get('consecutive_successes', 0),
                     recovery_successes_required=recovery_required(state),
                     recovery_disabled=state.get('recovery_disabled', False))
-    for field in ('origin', 'policy_revision', 'reset', 'notice', 'trigger', 'recovery'):
+    for field in ('origin', 'policy_revision', 'reset', 'notice', 'trigger', 'recovery', 'unreadable'):
         if field in state:
             decision[field] = copy.deepcopy(state[field])
     if state.get('origin') == 'automatic' and level:
@@ -444,14 +600,18 @@ def installed_identity(root):
     return dict(gpu_uuid=gpu_uuid, system=platform.system())
 
 
-def check_installation(root):
-    """Called at app startup, without querying or initializing a GPU."""
+def check_installation(root, *, wait=10):
+    """Called at app startup, without querying or initializing a GPU. wait: as for Store; a window that opens waits less."""
     root = io_path(root)
     identity = installed_identity(root)
     if device_key(identity) is None:
         return unavailable()
     history = root/'resource-history.sqlite3'
-    if history.is_file():
-        from .resource_history import ResourceHistory
-        ResourceHistory(history).recover_pending()
-    return Store(root).status(identity, persist=True)
+    from .resource_history import ResourceHistory, ResourceHistoryError, second
+    for path in (history, second(history)):
+        if path.is_file():
+            try:
+                ResourceHistory(path, wait=wait).recover_pending()
+            except ResourceHistoryError as error:       # the next video settles it (resource_history.usable)
+                print('Measurement history not read: %s' % error, file=sys.stderr)
+    return Store(root, wait=wait).status(identity, persist=True)

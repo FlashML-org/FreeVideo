@@ -1,1 +1,0 @@
-export{Bu as freeSpot}from"./opening-DR4HlVh1.js";

@@ -203,7 +203,7 @@ export async function openShare(record,t){
     document.body.append(dialog);dialog.showModal();dialog.focus();slide();message.textContent=t('Preparing preview…','正在准备预览…');
     try{
         const response=await api.fetchApi('/freevideo/share?'+new URLSearchParams({id}),{signal:abort.signal});
-        if(!response.ok)throw new Error(t('This saved video cannot be read.','无法读取这个已保存的视频。'));
+        if(!response.ok)throw new Error(t('This video can no longer be read. It may have been moved or deleted.','这个视频已无法读取，可能已被移动或删除。'));
         metadata=await response.json();
         [first,logo]=await Promise.all([image(api.apiURL('/freevideo/share/frame?'+new URLSearchParams({id}))),image(new URL('./assets/freevideo.svg',import.meta.url).href).catch(error=>{console.warn('FreeVideo share logo unavailable; continuing without it.',error);return null;})]);
         if(disposed)return;

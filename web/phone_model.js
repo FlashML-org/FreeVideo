@@ -98,7 +98,7 @@ export function longGeneration(value) {
 }
 
 // Why a request from the phone failed, in one sentence: the computer could not be reached (no reply at all), or
-// FreeVideo on it returned an error (its own sentence when it wrote one, otherwise the HTTP status).
+// FreeVideo on it ran into an error (its own sentence when it wrote one). The report carries the status (failureReport).
 // `what` is the action as [English, Chinese], e.g. ['send', '发送'].
 // No assistant is connected on the computer (the engine's 409 not_connected): the phone's conversation needs one.
 export const notConnected = error => error?.data?.error?.code === 'not_connected';
@@ -128,6 +128,8 @@ export function phoneFailure(error, t, what) {
             '电脑上的 AI 助手尚未连接。在电脑的“AI 全自动”里连接后，会自动继续。');
     const said = error?.data?.error?.message ?? error?.data?.message ?? (typeof error?.data?.error === 'string' ? error.data.error : '');
     if (typeof said === 'string' && said.trim() && !RAW_REPLY.test(said.trim())) return said.trim();
-    return t('Could not {action}: FreeVideo on the computer returned an error (HTTP {status}). Try again.',
-        '未能{action}：电脑上的 FreeVideo 返回错误（HTTP {status}）。请重试。', { action, status });
+    return t('Could not {action}: FreeVideo on the computer ran into an error. Try again; if it happens again, report the problem on the computer.',
+        '未能{action}：电脑上的 FreeVideo 出错了。请重试；仍然出现时，请在电脑上提交问题。', { action });
 }
+// What the report of a failed request says: the sentence, and the HTTP status when the computer answered.
+export const failureReport = (error, said) => (Number.isInteger(error?.status) && error.status ? `${said} (HTTP ${error.status})` : said);

@@ -159,6 +159,10 @@ def _file_kind(error):
 def failure_kind(error):
     if isinstance(error, UpdateUnavailable):
         return error.kind
+    if isinstance(error, network.CurlUnavailable):
+        return 'tool'
+    if isinstance(error, network.DownloadError):
+        return 'invalid' if getattr(error, 'integrity', False) else 'tool' if getattr(error, 'no_curl', False) else 'connection'
     kind = _file_kind(error)
     if kind:
         return kind
@@ -209,6 +213,7 @@ def error_text(row, zh=False):
         'missing': ('The files for the new version are still being published.', '新版本的文件还在发布中。'),
         'blocked': ('The update service could not be reached.', '无法访问更新服务。'),
         'connection': ('Could not connect to the download server.', '无法连接下载服务器。'),
+        'tool': tuple(text + stop for text, stop in zip(('The download tool is unavailable', '下载工具不可用'), '.。')),
         'invalid': ('The downloaded update files are incomplete or damaged.', '下载的更新文件不完整或已损坏。'),
         'disk': ('There is not enough disk space to download the update.', '磁盘空间不足，无法下载更新。'),
         'in-use': PLAIN_CAUSES['in-use'][0],
@@ -484,6 +489,32 @@ class UpdateRedirect(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+def connection():
+    """The connection chosen for downloads ('auto', 'proxy', 'direct') in this installation. The launcher's session puts its
+    own here: its installation is the one chosen in the window."""
+    from .paths import data_root
+    return connection_of(data_root)
+
+
+def connection_of(folder):
+    from .download_settings import read
+    try:
+        return read(folder() / 'download-settings.json')['proxy_mode']
+    except (OSError, ValueError, RuntimeError):       # none is chosen yet, or its settings cannot be read now
+        return 'auto'
+
+
+def _ways():
+    """Whether each try goes directly: through the proxy first, then without it, unless one of them alone was chosen."""
+    return dict(proxy=(False,), direct=(True,)).get(connection(), (False, True))
+
+
+def _handlers(direct):
+    """For build_opener: the address typed in the settings, else the system's proxy as urllib finds it."""
+    from . import proxy
+    return [urllib.request.ProxyHandler({})] if direct else proxy.handlers() or [urllib.request.ProxyHandler(None)]
+
+
 def open_download(url, token='', *, binary=False, github_only=False):
     # One inherited route, then one direct route. Do not mutate shell, Git or
     # registry proxies. Package bodies use network.download instead.
@@ -496,8 +527,9 @@ def open_download(url, token='', *, binary=False, github_only=False):
     (_github_url if github_only else _trusted_url)(url)
     if is_api and time.time() < _api_retry_at:
         raise UpdateUnavailable('rate_limited', _api_retry_at - time.time())
-    for direct in (False, True):
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({} if direct else None), UpdateRedirect(github_only=github_only))
+    ways = _ways()
+    for direct in ways:
+        opener = urllib.request.build_opener(*_handlers(direct), UpdateRedirect(github_only=github_only))
         headers = {'User-Agent': 'FreeVideo-launcher', 'Accept': 'application/octet-stream' if binary else 'application/vnd.github+json'}
         if token and is_api:
             headers['Authorization'] = 'Bearer ' + token
@@ -511,10 +543,10 @@ def open_download(url, token='', *, binary=False, github_only=False):
                 if is_api:
                     _api_retry_at = time.time() + max(RETRY_SECONDS, retry_after(error))
                 raise
-            if direct or error.code in (401, 404):
+            if direct is ways[-1] or error.code in (401, 404):
                 raise  # Repeating a missing asset does not help; a blocked proxy may.
         except (OSError, urllib.error.URLError):
-            if direct:
+            if direct is ways[-1]:
                 raise
 
 
@@ -948,7 +980,7 @@ def resolved_url(url, *, timeout=5, direct=False):
     the answer never contacts an unchecked address. `direct` asks without the system proxy, as the direct route
     downloads."""
     _trusted_url(url)
-    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if direct else []), UpdateRedirect())
+    opener = urllib.request.build_opener(*_handlers(direct), UpdateRedirect())
     request = urllib.request.Request(url, headers={'User-Agent': 'FreeVideo-launcher', 'Range': 'bytes=0-0'})
     with opener.open(request, timeout=timeout) as response:
         final = response.geturl()
@@ -1004,11 +1036,15 @@ def fetch(candidates, target, sha256, size, report, root, operation, *, cancelle
     """Download one update file the way model files are downloaded: fastest source first, every source over the
     system proxy and directly, a slow or stalled source left for a faster one with the bytes kept, and the source
     that finished noted in the update log (log_source_failures)."""
-    started, attempts = time.monotonic(), []
+    started, attempts, way = time.monotonic(), [], dict(python=False)
     switch = dict(on=False, done=None)
 
     def on_event(row):
+        if row.get('action') == 'curl-unavailable':
+            log_source_failures(root, operation, [dict(source='curl', route=each.get('origin'), error_class=each.get('status'),
+                                                       code=each.get('windows_exit_code') or each.get('winerror')) for each in row['looked']])
         if row.get('action') == 'attempt':
+            way['python'] = row.get('method') == 'python'
             if attempts and (row.get('source'), row.get('route')) != attempts[-1]:
                 switch.update(on=True, done=None)      # another source: shown until it delivers bytes
             attempts.append((row.get('source'), row.get('route')))
@@ -1020,7 +1056,7 @@ def fetch(candidates, target, sha256, size, report, root, operation, *, cancelle
             elif done > switch['done']:
                 switch['on'] = False
         report(done, total, speed, switching=switch['on'])
-    settings = dict(quiet=True, resource_check=cancelled, event_callback=on_event, resolve_url=resolved_url)
+    settings = dict(quiet=True, resource_check=cancelled, event_callback=on_event, resolve_url=resolved_url, proxy_mode=connection())
     rates = route_rates(candidates, settings) if size >= PROBE_MIN_BYTES else {}
     if rates:
         settings['route_rates'] = rates   # network.download starts on the fastest source and route
@@ -1031,7 +1067,7 @@ def fetch(candidates, target, sha256, size, report, root, operation, *, cancelle
     source, route = attempts[-1] if attempts else (None, None)
     log_source_failures(root, operation, [dict(source=source, route=route, error_class='ok',
                                                elapsed_seconds=time.monotonic() - started,
-                                               message='%d bytes, %d attempt(s)' % (size, len(attempts)))])
+                                               message='%d bytes, %d attempt(s)%s' % (size, len(attempts), ', without curl' if way['python'] else ''))])
 
 
 def download_fallbacks(candidate, token=''):
@@ -1159,7 +1195,7 @@ def download(candidate, root, token='', *, progress=None, cancel=None, language=
             if answer is not None:
                 raise answer from None
             raise UpdateUnavailable('write') from error
-        raise UpdateUnavailable('connection') from error
+        raise UpdateUnavailable(failure_kind(error)) from error
     cancelled()
     if build_target(candidate) == 'linux-x86_64':
         io_path(target).chmod(0o755)

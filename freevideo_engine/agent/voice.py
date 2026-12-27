@@ -34,6 +34,8 @@ SPEED = dict(zh=4.5, en=2.8)      # units per second of a voice, when the line g
 RECOGNITION_CODES = {'no_sound': 'invalid_request', 'too_long': 'invalid_request', 'language': 'speech_language'}
 DUB_CODES = {'out_of_memory': 'out_of_memory', 'model_missing': 'voice_model_missing',
              'invalid_request': 'invalid_request', 'disk_space': 'storage_unavailable'}
+# A text read aloud looks at the voice itself, so it can say that there is none in it.
+READ_CODES = dict(DUB_CODES, no_voice='no_speech', no_audio='no_speech', reference_short='no_speech')
 SELECTION_MESSAGE = 'The selection must be a sound clip played at normal speed, forwards'
 
 
@@ -132,15 +134,29 @@ def remember(spec, ctx, language, lines, about=None, spoken=None):
     return token
 
 
-def _dialogue_of(found, track, clip):
+def _of_a_film(project, clip):
+    """Whether a clip on the recording track is the sound of a film: taken off its picture, or of the same file as a picture
+    of the edit. It has the film's music and ambience in it, so its voice is separated first, as on the first sound track.
+    A take, a said line and a voice changed before are a voice by themselves."""
+    source = clip.get('source') or {}
+    if _dubbed('%s:%s' % (source.get('kind'), source.get('id'))):
+        return False
+    return clip.get('detached_from') is not None or source.get('kind') == 'work' or any(
+        track.get('kind') == 'video' and other.get('source') == source for track in project['tracks'] for other in track['clips'])
+
+
+def _dialogue_of(project, found, track, clip):
     """The clip that carries the voice of `clip`: itself, or the voice part split from it; None when there is none.
-    `found` is {id: (track, clip)}."""
-    if track.get('stem') == 'dialogue' or track.get('id') == 'a3':
+    `found` is {id: (track, clip)} of the sounds."""
+    if track.get('stem') == 'dialogue':
         return clip
-    return next((candidate for other, candidate in found.values()
-                 if other.get('stem') == 'dialogue' and candidate.get('stem_of') == clip['id']
-                 and candidate['start'] <= clip['start']
-                 and candidate['start'] + candidate['frames'] >= clip['start'] + clip['frames']), None)
+    parts = [candidate for other, candidate in found.values()
+             if other.get('stem') == 'dialogue' and candidate.get('stem_of') == clip['id']]
+    if parts or track.get('id') != 'a3' or _of_a_film(project, clip):
+        # A sound separated before is silent itself, a recording too: what is heard is its voice part.
+        return next((part for part in parts if part['start'] <= clip['start']
+                     and part['start'] + part['frames'] >= clip['start'] + clip['frames']), None)
+    return clip
 
 
 def _voice_now(project, clip_id):
@@ -148,7 +164,7 @@ def _voice_now(project, clip_id):
     found = {clip['id']: (track, clip) for track in _tracks(project) for clip in track['clips']}
     if clip_id not in found:
         return None
-    source = (_dialogue_of(found, *found[clip_id]) or found[clip_id][1]).get('source')
+    source = (_dialogue_of(project, found, *found[clip_id]) or found[clip_id][1]).get('source')
     return '%s:%s' % (source['kind'], source['id']) if source else None
 
 
@@ -358,11 +374,11 @@ def context(jobs, spec):
         raise JobError('invalid_request', SELECTION_MESSAGE)
     if clip['source']['kind'] == 'generated' and str(clip['source']['id']).startswith('freevideo-dubbing/'):
         raise JobError('invalid_request', 'A written line is dubbed again from its text, not by changing its voice')
-    parent, dialogue = clip, _dialogue_of(found, track, clip)
+    parent, dialogue = clip, _dialogue_of(project, found, track, clip)
     if track.get('stem') == 'dialogue' or track.get('id') == 'a3':
         if clip.get('stem_of') is None:
             # a line said on the voice track by itself (voice_say), or anything on the recording track, is a voice of
-            # its own, split from nothing
+            # its own, split from nothing; so is the sound of a film there, whose voice part names it
             parent = clip
         elif clip.get('stem_of') not in found:
             raise JobError('invalid_request', 'The voice part has lost the clip it was split from')
@@ -572,9 +588,21 @@ SAY_TRAIL = .15             # quiet after it ends, at most
 
 
 def _voice_clip(jobs, spec):
-    """The clip whose voice says the line: (path of its sound, first and last file seconds of the stretch)."""
+    """The clip whose voice says the line: (path of its sound, first and last file seconds of the stretch; last is None for a
+    whole file)."""
     from ..editor_export import resolve_source
     ref = spec['voice']['reference']
+    if not ref.get('clip_id'):
+        if ref.get('source'):
+            path = _sound(resolve_source, ref['source'])
+        elif ref.get('builtin'):
+            from ..dubbing import voice_list
+            path = voice_list.path(ref['builtin'])
+        else:
+            path = of_character(jobs, ref.get('character'))
+        if path is None:
+            raise JobError('invalid_request', 'The voice is not there')
+        return path, float(ref.get('start', 0.)), ref.get('end')
     try:
         project = jobs.projects.get(spec['editor_project'])['project']
     except FileNotFoundError as error:
@@ -588,15 +616,29 @@ def _voice_clip(jobs, spec):
     start, end = float(ref.get('start', 0.)), min(float(ref.get('end', length)), length)
     if not 0 <= start < end:
         raise JobError('invalid_request', 'The voice stretch must lie inside the clip')
+    base = clip.get('in', 0) / FPS
+    return _sound(resolve_source, '%s:%s' % (clip['source']['kind'], clip['source']['id'])), base + start, base + end
+
+
+def of_character(jobs, identity):
+    """The recording a character card keeps as its voice; None where the card is gone or has none."""
     try:
-        path = resolve_source('%s:%s' % (clip['source']['kind'], clip['source']['id']))['audio']
+        clip = (jobs.cast.get(identity).get('voice') or {}).get('clip') or {}
+        path = jobs.port.input_path(clip['file'])
+    except (JobError, KeyError, OSError, ValueError):
+        return None
+    return Path(path) if Path(path).is_file() else None
+
+
+def _sound(resolve_source, key):
+    try:
+        path = resolve_source(key)['audio']
     except (OSError, ValueError):
         path = None
     if path is None:
         raise JobError('invalid_request', 'The voice clip has no sound')
     wav = Path(path).with_suffix('.wav')
-    base = clip.get('in', 0) / FPS
-    return (wav if wav.is_file() else Path(path)), base + start, base + end
+    return wav if wav.is_file() else Path(path)
 
 
 def _spoken(lines, longest=REFERENCE_SECONDS):
@@ -647,14 +689,49 @@ def _recognise(row, path, first, last, language):
     return first + found[0], first + found[1], found[2]
 
 
+def _placed(jobs, row, data):
+    """The mono samples as a sound of the edit, in a folder of its own; its source."""
+    from ..stems.separate import write_mp4, write_wav
+    folder = '%s/%s-%s' % (FOLDER, row['id'], secrets.token_hex(2))
+    out = jobs.port.output_path(folder + '/line.mp4', create=True).parent
+    stereo = np.stack([data, data])
+    write_wav(out / 'line.wav', stereo, exact=True)
+    write_mp4(out / 'line.mp4', stereo)
+    return 'generated:%s/line.mp4' % folder
+
+
+def _run_read(jobs, row, poll):
+    """A text read aloud in the voice of a sound: as long as the text takes. What the sound says is not asked for."""
+    started = time.monotonic()
+    spec = row['spec']
+    path, first, last = _voice_clip(jobs, spec)
+    _cancelled(row)
+    reference = dict(file=str(path), start=first, **({} if last is None else {'end': float(last)}))
+    seed = spec['seed'] if spec.get('seed') is not None else secrets.randbelow(2 ** 30)      # each press reads it a little differently
+    made, cancelled = _round(jobs, row, [dict(key='read', text=spec['text'])], reference, seed,
+                             Pace([dict(id='read', text=spec['text'], original_text='')]), 0, 1, [], poll, action='read')
+    made = made.get('read')
+    if cancelled or made is None:
+        raise JobError('cancelled', 'Cancelled')
+    if 'data' not in made:
+        raise JobError('voice_failed', 'The text could not be read aloud')
+    _phase(row, 'placing')
+    data = np.asarray(made['data'], dtype=np.float32)
+    length = len(data) / RATE
+    return dict(editor_project=spec['editor_project'], revision=spec['revision'], source=_placed(jobs, row, data),
+                seconds=round(length, 3), frames=max(1, int(length * FPS + 1e-6)), text=spec['text'].strip(), seed=seed,
+                seconds_taken=round(time.monotonic() - started, 1))
+
+
 def run_voice_say(jobs, row, *, poll=.25):
     """A new line in the voice of a sound clip, `seconds` long: written to a file the page places itself.
 
     The voiced part runs from just after the start to just before the end; a text too long to say in that time even
     at the fastest tempo comes back longer, with `overrun` seconds and warning too_long, and one too short to fill it
-    ends early with warning too_short."""
+    ends early with warning too_short. Without `seconds` the text is read aloud and takes the time it needs."""
+    if row['spec'].get('seconds') is None:
+        return _run_read(jobs, row, poll)
     from ..dubbing import align
-    from ..stems.separate import write_mp4, write_wav
     started = time.monotonic()
     spec = row['spec']
     text, seconds = spec['text'].strip(), float(spec['seconds'])
@@ -697,15 +774,11 @@ def run_voice_say(jobs, row, *, poll=.25):
         raise JobError(DUB_CODES.get(code, 'voice_failed'), 'The line could not be said (%s)' % code)
     _phase(row, 'placing')
     data = np.asarray(made['data'], dtype=np.float32)
-    stereo = np.stack([data, data])
-    folder = '%s/%s-%s' % (FOLDER, row['id'], secrets.token_hex(2))
-    out = jobs.port.output_path(folder + '/line.mp4', create=True).parent
-    write_wav(out / 'line.wav', stereo, exact=True)
-    write_mp4(out / 'line.mp4', stereo)
+    source = _placed(jobs, row, data)
     length = len(data) / RATE
     overrun = round(max(float(made.get('overrun') or 0.), length - seconds, 0.), 3)
     warning = made.get('warning') or ('too_long' if overrun > align.FIT_SECONDS else None)
-    return dict(editor_project=spec['editor_project'], revision=spec['revision'], source='generated:%s/line.mp4' % folder,
+    return dict(editor_project=spec['editor_project'], revision=spec['revision'], source=source,
                 seconds=round(length, 3), frames=max(1, int(length * FPS + 1e-6)), target_seconds=round(seconds, 3),
                 overrun=overrun if warning == 'too_long' else 0., warning=warning, fitted=bool(made.get('fitted')),
                 onset=made.get('onset'), offset=made.get('offset'), speed=made.get('speed'), stretch=made.get('stretch'),
@@ -731,8 +804,8 @@ class Pace:
         return round(sum(self.guess.get(key, 0.) for key in self.order[done:]), 1)
 
 
-def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25):
-    """One dubbing job for `items` ([{key, text, seconds, onset, offset, reference?}]).
+def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25, action='dub'):
+    """One dubbing job for `items` ([{key, text, seconds, onset, offset, reference?}]), or one text read aloud (`action` read).
 
     Returns ({key: line row with 'data' (mono float32, 44.1 kHz) when a file was made}, cancelled)."""
     from ..dubbing import wavio
@@ -742,11 +815,14 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25)
     names = {'d%d' % index: item['key'] for index, item in enumerate(items)}
     lines = [dict({k: v for k, v in item.items() if k != 'key'}, id=name) for name, item in zip(names, items)]
     value = dict(lines=lines, reference=reference, seed=seed)
+    if action == 'read':
+        names = {'reading': items[0]['key']}        # its one line comes back by this name
+        value = dict(read=dict(text=items[0]['text']), reference=reference, seed=seed)
     waits, began = 0, None
     while True:
         _cancelled(row)
         try:
-            key = service.start('dub', value, trusted=True, keep=True)['job']
+            key = service.start(action, value, trusted=True, keep=True)['job']
             began = None
         except ValueError as error:
             if str(error) == 'busy':
@@ -755,7 +831,7 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25)
                 time.sleep(poll * 4)
                 continue
             raise JobError(DUB_CODES.get(str(error), 'voice_failed'), 'The voice could not be made (%s)' % error) from None
-        cancelled, seen = False, 0
+        cancelled, seen, reading = False, 0, None
         while True:
             if row.get('_cancel') and not cancelled:
                 service.cancel(key)
@@ -777,6 +853,12 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25)
                     _phase(row, 'preparing')
                 elif phase in ('loading', 'loaded'):
                     _phase(row, 'loading')
+                elif action == 'read':
+                    # The sentence being read, of all of them.
+                    at, parts = int(state.get('index') or 0), int(state.get('count') or 1)
+                    reading = reading or time.monotonic()
+                    left = (time.monotonic() - reading) / at * (parts - at) if at else pace.left(0)
+                    _phase(row, 'dubbing', index=min(parts, at + 1), count=parts, remaining_seconds=round(left, 1))
                 else:
                     index = min(count, base + seen + 1)
                     _phase(row, 'dubbing', index=index, count=count, remaining_seconds=pace.left(base + seen),
@@ -797,7 +879,9 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25)
                     began = None
                     continue
                 error = state.get('error')
-                raise JobError(DUB_CODES.get(error, 'voice_failed'), 'The voice could not be made (%s)' % error, exception=state.get('exception'))
+                raise JobError((READ_CODES if action == 'read' else DUB_CODES).get(error, 'voice_failed'),
+                               'The voice could not be made (%s)' % error, exception=state.get('exception'),
+                               **({'cause': 'short'} if action == 'read' and error == 'reference_short' else {}))
             rows = {}
             root = Path(service.input_directory())
             for item in made:
@@ -876,6 +960,17 @@ def _reference(jobs, spec, voice, every, sources, original_wav, base):
     longest = max([line for line in every if sources[line['id']]] or every, key=lambda line: line['end'] - line['start'])
     return dict(file=str(original_wav), text=sources[longest['id']] or longest['original_text'].strip(),
                 start=base + longest['start'], end=base + longest['end']), True
+
+
+def _own_voice(line, every, originals, about):
+    """The line whose sound gives `line` its voice: itself, or where it is too short for that the longest one its speaker says."""
+    def fit(other):
+        return other['end'] - other['start'] >= 1. and bool(originals[other['id']])
+    if fit(line):
+        return line
+    who = (about.get(line['id']) or {}).get('speaker')
+    same = [other for other in every if who is not None and (about.get(other['id']) or {}).get('speaker') == who and fit(other)]
+    return max(same, key=lambda other: other['end'] - other['start'], default=None)
 
 
 def _landed_voice(jobs, spec, row):
@@ -1003,9 +1098,10 @@ def run_voice_replace(jobs, row, *, poll=.25):
             level = _level(heard(line), windows[line['id']]['onset'], windows[line['id']]['offset'])
             if level:
                 made['level'] = level
-            if own and line['end'] - line['start'] >= 1. and originals[line['id']]:
-                made['reference'] = dict(file=str(original_wav), text=originals[line['id']],
-                                         start=base + line['start'], end=base + line['end'])
+            of = _own_voice(line, every, originals, about) if own else None
+            if of is not None:
+                made['reference'] = dict(file=str(original_wav), text=originals[of['id']],
+                                         start=base + of['start'], end=base + of['end'])
             return made
 
         first_round, cancelled = _round(jobs, row, [item(line, windows[line['id']]['last'] - windows[line['id']]['first'],

@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from . import backends, pack
+from . import backends, pack, voice_list
 from .. import known_reasons, slept
 from ..disk_space import ran_out
 from ..failure_details import error_name
@@ -26,6 +26,7 @@ from ..prompt_vlm.service import Worker
 OUTPUT = 'freevideo-dubbing'
 MAX_LINES = 500
 MAX_TEXT = 2000
+SPEEDS = .7, 1.4      # of a text read aloud
 MAX_SECONDS = 120.
 MIN_SECONDS = .3
 RUN_SECONDS = 300
@@ -35,9 +36,9 @@ KEPT_RUNS = 8
 LINE_KEYS = ('id', 'seconds', 'target', 'samples', 'onset', 'offset', 'onset_error', 'offset_error', 'error', 'speed',
              'passes', 'stretch', 'fitted', 'warning', 'overrun', 'gain_db', 'reference', 'code')
 CODES = {'invalid_request', 'unsupported_media', 'busy', 'model_missing', 'consent_required', 'unknown_job',
-         'reference_text_required', 'reference_short', 'no_audio'}
+         'reference_text_required', 'reference_short', 'no_audio', 'no_text', 'no_voice'}
 KNOWN = {'disk_space', 'download_failed', 'not_published', 'unsupported', 'timeout', 'worker_exit', 'worker_cleanup_failed',
-         'out_of_memory', 'model_missing', 'invalid_request', 'reference_text_required', 'reference_short'}
+         'out_of_memory', 'model_missing', 'invalid_request', 'reference_text_required', 'reference_short', 'no_voice'}
 
 
 def _ended(code):
@@ -127,6 +128,25 @@ def request(value):
         if name not in backends.names():
             raise ValueError('invalid_request')
         result['backend'] = name
+    return result
+
+
+def reading(value):
+    """The text to be read aloud a page may send: read {text, tone, speed} in the voice of `reference`, whose words are not asked for."""
+    asked = value.get('read') if isinstance(value, dict) else None
+    if not isinstance(asked, dict) or not isinstance(asked.get('text'), str) or len(asked['text']) > MAX_TEXT:
+        raise ValueError('invalid_request')
+    from . import speech
+    if not speech.sentences(asked['text']):
+        raise ValueError('no_text')
+    tone, speed, seed = asked.get('tone') or '', asked.get('speed', 1.), value.get('seed')
+    if (not isinstance(tone, str) or len(tone) > 200 or isinstance(speed, bool) or not isinstance(speed, (int, float))
+            or not SPEEDS[0] <= speed <= SPEEDS[1]
+            or seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**31)):
+        raise ValueError('invalid_request')
+    result = dict(read=dict(text=asked['text'], tone=tone.strip(), speed=float(speed)), reference=reference_of(value.get('reference'), required=True))
+    if seed is not None:
+        result['seed'] = seed
     return result
 
 
@@ -236,7 +256,7 @@ class Service:
         """`trusted`: reference files are absolute paths the caller has already checked (the voice change reads
         its own separated files); `keep`: a cancelled or failed run leaves the finished lines in its folder,
         and the caller removes the folder."""
-        if action not in ('install', 'dub'):
+        if action not in ('install', 'dub', 'read'):
             raise ValueError('invalid_request')
         if self.busy():
             raise ValueError('busy')
@@ -247,8 +267,8 @@ class Service:
         else:
             if not pack.settle(root):
                 raise ValueError('model_missing')
-            value = request(value)
-            for item in [value.get('reference')] + [line.get('reference') for line in value['lines']]:
+            value = (reading if action == 'read' else request)(value)
+            for item in [value.get('reference')] + [line.get('reference') for line in value.get('lines', ())]:
                 if item:
                     item['path'] = item['file'] if trusted and os.path.isabs(item['file']) else self.resolve(item['file'])
         with self.mutex:
@@ -460,13 +480,28 @@ class Service:
                 extracted[key] = str(wav)
             return extracted[key]
         job = dict(value, output_dir=str(folder))
-        if value.get('reference'):
+        parts = len(value.get('lines', ()))
+        if value.get('read'):
+            from . import speech
+            parts, asked = len(speech.sentences(value['read']['text'])), value['reference']
+            try:
+                job['reference'] = dict(path=speech.reference(asked['path'], folder, asked['start'], asked.get('end')))
+            except Exception as error:
+                shutil.rmtree(folder, ignore_errors=True)
+                if ran_out(error):
+                    raise
+                if isinstance(error, speech.TooShort):
+                    # How long it is, or the voice in it: rounded down, so that less than a second is never told as 1.0.
+                    self.progress(dict(short=dict(seconds=max(.1, int(error.seconds * 10) / 10), voice=error.voice)))
+                    raise ValueError('reference_short') from None
+                raise ValueError('no_voice' if isinstance(error, speech.NoVoice) or str(error) == 'no_audio' else 'unsupported_media') from None
+        elif value.get('reference'):
             made = extract(value['reference'], 'reference.wav')
             if made not in (str(folder / 'reference.wav'),):
                 raise ValueError(made)
             job['reference'] = dict(path=made, text=value['reference']['text'])
         job['lines'] = []
-        for index, line in enumerate(value['lines']):
+        for index, line in enumerate(value.get('lines', ())):
             row = {key: item for key, item in line.items() if key != 'reference'}
             if line.get('reference'):
                 made = extract(line['reference'], 'reference-%d.wav' % index)
@@ -508,14 +543,14 @@ class Service:
                     if row.get('file'):
                         entry['file'] = '%s/%s/%s' % (OUTPUT, key_id, row['file'])
                     lines.append(entry)
-                    self.progress(dict(phase='synthesizing', index=row.get('index'), count=len(job['lines']),
+                    self.progress(dict(phase='synthesizing', index=row.get('index'), count=parts,
                                        lines=list(lines)))
                 elif phase in ('loading', 'loaded', 'synthesizing'):
                     self.progress(dict((k, v) for k, v in row.items() if k in ('phase', 'index', 'count', 'seconds')))
         observed = {}
         try:
             writer.start()
-            clock, limit = slept.Awake(), min(RUN_LIMIT, RUN_SECONDS + LINE_SECONDS * len(job['lines']))
+            clock, limit = slept.Awake(), min(RUN_LIMIT, RUN_SECONDS + LINE_SECONDS * parts)
             while child.poll() is None:
                 read_rows()
                 self.check()
@@ -599,6 +634,16 @@ def register():
         except (OSError, ValueError):
             return web.json_response(dict(error='setup_required'), status=400)
 
+    @server.routes.get('/freevideo/dubbing/voices')
+    async def voices(request):
+        rows = await asyncio.to_thread(voice_list.listed)
+        return web.json_response(dict(voices=[dict(id=row['id'], url='/freevideo/dubbing/voices/' + row['id']) for row in rows]))
+
+    @server.routes.get('/freevideo/dubbing/voices/{voice}')
+    async def voice(request):
+        path = await asyncio.to_thread(voice_list.path, request.match_info['voice'])
+        return web.Response(status=404) if path is None else web.FileResponse(path)
+
     @server.routes.post('/freevideo/dubbing/{action}')
     async def action(request):
         if not secrets.compare_digest(request.headers.get('X-FreeVideo-Dubbing', ''), token):
@@ -615,9 +660,9 @@ def register():
             elif name == 'cancel':
                 result = service.cancel(value.get('job'))
             else:
-                if name == 'dub' and STEWARD.video_busy(server):
+                if name in ('dub', 'read') and STEWARD.video_busy(server):
                     raise ValueError('busy')
-                if name == 'dub':
+                if name in ('dub', 'read'):
                     await asyncio.to_thread(pack.settle, service.installation()[0])
                     from .. import subtitle_pack
                     await asyncio.to_thread(subtitle_pack.settle)

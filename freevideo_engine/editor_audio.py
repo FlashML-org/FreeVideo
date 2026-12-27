@@ -27,6 +27,13 @@ def clip_fields(raw, kind):
                 or not all(isinstance(value[k], str) and re.fullmatch(r'[a-z]{1,20}', value[k]) for k in ('style', 'mood'))):
             raise ValueError('Invalid music preset')
         result['music'] = {'style': value['style'], 'mood': value['mood']}
+    # A text read aloud: the voice it was read in, for when it is chosen or read again.
+    if 'speech' in raw:
+        value = raw['speech']
+        if (kind != 'audio' or not isinstance(value, dict) or set(value) != {'voice'} or not isinstance(value['voice'], str)
+                or not re.fullmatch(r'(?:clip|import|character|builtin):[A-Za-z0-9_-]{1,80}', value['voice'])):
+            raise ValueError('Invalid speech voice')
+        result['speech'] = {'voice': value['voice']}
     if 'duck' in raw:
         if kind != 'audio' or type(raw['duck']) is not bool:
             raise ValueError('Invalid audio ducking')

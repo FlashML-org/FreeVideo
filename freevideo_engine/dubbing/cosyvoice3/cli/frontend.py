@@ -112,7 +112,7 @@ class CosyVoiceFrontEnd:
             text = text.replace("\n", "")
             text = replace_blank(text)
             text = replace_corner_mark(text)
-            text = text.replace(".", "。")
+            text = re.sub(r'(?<!\d)\.|\.(?!\d)', '。', text)      # not the point of a number
             text = text.replace(" - ", "，")
             text = remove_bracket(text)
             text = re.sub(r'[，,、]+$', '。', text)

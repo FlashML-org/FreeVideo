@@ -1078,7 +1078,7 @@ export function openLibrary(t, options = {}) {
         }
     }
     const refusal = (reason, kept = []) => reason === 'foreign-files'
-        ? t('Not deleted: the folder also holds files FreeVideo did not write: ', '未删除：文件夹里还有不是 FreeVideo 生成的文件：') + kept.join(', ')
+        ? t('Not deleted: the folder also holds files FreeVideo did not write. Move these files out first: ', '未删除：文件夹里还有不是 FreeVideo 生成的文件。请先移走这些文件：') + kept.join(', ')
         : reason === 'editor-in-use' ? t('Not deleted: these edits use it: ', '未删除：这些剪辑正在使用它：') + kept.join(', ')
         : reason === 'editor-unavailable' ? t('Not deleted: an edit that may be using it could not be read.', '未删除：有一个剪辑无法读取，可能正在使用它。')
         : reason === 'continuation-in-use' ? t('Not deleted: a video continuing from it is running or queued. Try again after it finishes.', '未删除：接在这条视频后面的生成正在运行或排队，请等它完成后再试。')
@@ -1087,7 +1087,7 @@ export function openLibrary(t, options = {}) {
         : reason === 'linked-folder' ? (/^\d{4}-\d{2}-\d{2}$/.test(kept[0] || '')
             ? t('Not deleted: it is shown here through a linked folder. Delete it under {date}, where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到 {date} 下删除，那里是它实际保存的位置。', { date: dayName(kept[0]) })
             : t('Not deleted: it is shown here through a linked folder. Delete it where it is saved.', '未删除：它是通过链接的文件夹显示在这里的，请到它实际保存的位置删除。'))
-        : t('Could not delete this creation.', '无法删除这条作品。');
+        : t('Could not delete this creation. Try again.', '未能删除这条作品，请重试。');
     // Delete from the detail: the same undoable batch as a selection, so it can be brought back for 10 seconds.
     // Throws a readable Error for the confirmation to show.
     async function remove(row) {
@@ -1095,7 +1095,7 @@ export function openLibrary(t, options = {}) {
         const result = await removeKeys([key]);
         if (result.removed.has(key)) { notice.textContent = ''; return; }
         const skipped = result.skipped.find(item => item.id === row.id);
-        throw Object.assign(new Error(skipped ? refusal(skipped.reason, skipped.kept || []) : result.why || t('Could not delete this creation.', '无法删除这条作品。')), {
+        throw Object.assign(new Error(skipped ? refusal(skipped.reason, skipped.kept || []) : result.why || t('Could not delete this creation. Try again.', '未能删除这条作品，请重试。')), {
             reportable: skipped ? reportable(skipped.reason) : !result.why,
         });
     }
@@ -1799,7 +1799,7 @@ export function openLibrary(t, options = {}) {
         const left = chosen.length - count;
         if (!payloads.length) {
             say(answers.some(answer => answer.failed) ? t('Could not start the download. Try again.', '无法开始下载，请重试。')
-                : t('These creations cannot be read.', '无法读取这些作品。'), true);
+                : t('These creations cannot be read. They may have been moved or deleted. Refresh the page.', '无法读取这些作品，可能已被移动或删除。请刷新页面。'), true);
             return;
         }
         const zips = payloads.length > 1 ? t(' in {count} zip files', '，分成 {count} 个压缩包', { count: payloads.length }) : '';

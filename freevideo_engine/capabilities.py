@@ -15,7 +15,7 @@ from .geometry import geometry
 from .hardware import GiB, Hardware
 from .media_encoding import reference_frames, reference_size
 from .media_request import TASKS
-from .policy import (BLOCK_BYTES, TABLE_ROOM, ResourceBudgetError, adaln_extra_bytes, choose, fast_host_bytes,
+from .policy import (BLOCK_BYTES, ESTIMATED_GPU_REQUIREMENTS, TABLE_ROOM, ResourceBudgetError, adaln_extra_bytes, choose, fast_host_bytes,
                      residual_host_headroom, unified_memory)
 from .stage_estimate import STAGES, _params, gpu_key, predict_prior
 from .system import weight_cache_headroom
@@ -366,31 +366,18 @@ def _request(width, height, frames, steps, two_pass, task='t2va', refine=3,
     return canvas, sampling, request
 
 
-# The smallest videos FreeVideo makes (one second, either way round, Fast): when none fits, the card's graphics memory is
-# the reason, whatever its driver.
-SMALLEST = ((544, 960), (960, 544))
-
-
 def too_little_gpu_memory(hardware, system=None):
-    """Whether not even the smallest video fits this NVIDIA card's graphics memory, in the leanest prepared format.
+    """Whether setup stops at this NVIDIA card's graphics memory: the first page's line (graphics_card.SMALLEST_BYTES), so
+    that the two never disagree.
 
-    `hardware` is setup's snapshot (Hardware.to_dict). Anything the planner cannot read says False: the other checks
+    `hardware` is setup's snapshot (Hardware.to_dict). A card whose numbers cannot be read says False: the other checks
     (architecture, driver) give their own reason."""
+    from .graphics_card import SMALLEST_BYTES
     if not isinstance(hardware, dict) or not positive(hardware.get('vram_total')):
         return False
     machine = _machine(dict(system=system or hardware.get('system'), prepared_format='int8', gpu_uuid='setup',
                             hardware=dict(hardware, capability=list(hardware.get('capability') or ()))))
-    if machine is None:
-        return False
-    frames = geometry(SMALLEST[0][0], SMALLEST[0][1], seconds=1)['frames']
-    for width, height in SMALLEST:
-        for steps, two_pass, fast_mode in ((2, False, 'fast2'), (8, True, None)):
-            try:
-                if _admit(machine, width, height, frames, steps, two_pass, fast_mode=fast_mode)[0] is not None:
-                    return False
-            except Exception:  # noqa: BLE001 - a request the planner cannot judge is no answer
-                return False
-    return True
+    return machine is not None and machine['vram'] < SMALLEST_BYTES
 
 
 def _file_cache_holds(hardware, ram_budget, engine, canvas):
@@ -409,6 +396,18 @@ def _file_cache_holds(hardware, ram_budget, engine, canvas):
     working += residual_host_headroom(canvas) if engine['residual_offload'] else 0
     working += fast_host_bytes(canvas) + max(0, adaln_extra_bytes(canvas) - TABLE_ROOM)
     return (50 - engine['resident_blocks']) * BLOCK_BYTES + working <= ram_budget
+
+
+def _place(hardware, *, trial=False, **options):
+    """The planner's placement. trial: below a measured estimate of the card's working set, the leanest one, as the generation
+    does (generate.automatic_profile), so that the page offers what the generation accepts."""
+    try:
+        return choose(hardware, **options)
+    except ResourceBudgetError as error:
+        if (not trial or error.details['insufficient'] != ['gpu']
+                or error.details.get('gpu_requirement') not in ESTIMATED_GPU_REQUIREMENTS):
+            raise
+        return choose(hardware, **options, allow_capacity_trial=True)
 
 
 def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=3,
@@ -448,8 +447,9 @@ def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=
         # SageAttention 2 has no sm100 kernels (data-centre Blackwell); those cards run torch-flash.
         backend = 'torch-flash' if machine['cap'][0] == 10 else 'sage2'
         options = dict(precision=machine['precision'], attention=backend + '/' + backend, available_backends={backend})
-        choose(hardware, canvas=canvas, stage='encoding', **options)
-        final = choose(hardware, canvas=dict(canvas, step_cache=step_cache) if step_cache else canvas, **options)
+        trial = fast_mode == 'fast2'
+        _place(hardware, trial=trial, canvas=canvas, stage='encoding', **options)
+        final = _place(hardware, trial=trial, canvas=dict(canvas, step_cache=step_cache) if step_cache else canvas, **options)
         if final.engine.get('step_cache'):
             request['step_cache'] = final.engine['step_cache']
         first = first_pass_policy(final.legacy_profile(), canvas, sampling)

@@ -145,7 +145,7 @@ def resolve(host, port):
 
 
 def proxy_for(host):
-    """The https proxy the user has set (environment, or the system's on Windows and macOS), None when there is none
+    """The proxy for https the user has set (environment, or the system's on Windows and macOS), None when there is none
     or when it is not used for this host."""
     from urllib import request as urllib_request
     from . import proxy
@@ -160,7 +160,7 @@ def proxy_for(host):
     if bypass:
         return None
     parts = urlsplit(wanted if '://' in wanted else 'http://' + wanted)
-    if parts.scheme not in ('http', 'https') or not parts.hostname:
+    if parts.scheme not in ('http', 'https', 'socks5', 'socks5h') or not parts.hostname:
         return None
     return parts
 
@@ -226,15 +226,40 @@ class _Pinned(_Tracked):
         self.sock.do_handshake()
 
 
+class _Socks(_Tracked):
+    """An https connection through a SOCKS5 proxy, which looks the host's name up as an HTTP one does."""
+
+    def __init__(self, host, port, proxy, context, timeout, connect):
+        super().__init__(host, port, timeout=timeout, context=context)
+        self._proxy, self._reach = proxy, connect
+
+    def connect(self):
+        from .socks_proxy import through
+
+        def reach(address, timeout):
+            self.sock = self._reach(address, timeout)       # so the stop key can end what the proxy is asked, too
+            return self.sock
+        try:
+            sock = through(self._proxy, self.host, self.port, self.timeout, reach)
+        except BaseException:
+            self.sock = None
+            raise
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host, do_handshake_on_connect=False)
+        self.sock.do_handshake()
+
+
 def connection(parts, port, addresses, stop=None):
     """The connection for one hop; a seam the tests replace."""
     context = ssl.create_default_context()
     host = _ascii_host(parts.hostname)
     proxy = proxy_for(parts.hostname)
+    def reach(address, timeout, source=None):
+        return _connect([info[4][0] for info in socket.getaddrinfo(address[0], address[1], type=socket.SOCK_STREAM)], address[1], stop, timeout)
+    if proxy is not None and proxy.scheme.startswith('socks'):
+        return _Socks(host, port, proxy.geturl(), context, TIMEOUT, reach)
     if proxy is not None:
         link = _Tracked(proxy.hostname, proxy.port or (443 if proxy.scheme == 'https' else 80), timeout=TIMEOUT, context=context)
-        link._create_connection = lambda address, timeout, source: _connect(
-            [info[4][0] for info in socket.getaddrinfo(address[0], address[1], type=socket.SOCK_STREAM)], address[1], stop, timeout)
+        link._create_connection = reach
         link.set_tunnel(host, port)
         return link
     return _Pinned(host, port, addresses, context, TIMEOUT, stop)

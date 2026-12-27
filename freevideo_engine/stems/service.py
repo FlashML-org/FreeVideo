@@ -67,13 +67,15 @@ RETRY_SECONDS = 30
 _TOTAL = {}
 
 
-def supported(vram_gib, system=None, total=None, uuid=None):
+def supported(vram_gib, system=None, total=None, uuid=None, nvidia=False):
     """Whether the entry is offered: CUDA only, so not on macOS, with a card that answers. Its size does not matter.
 
-    vram_gib is the limit a user may have set (normally None); a card is known by it too."""
+    vram_gib is the limit a user may have set (normally None); a card is known by it too. `nvidia`: setup wrote down an
+    NVIDIA card. Then nvidia-smi is not asked: on a busy computer it answers too late, and the entry was away for as long
+    as the page stayed open."""
     if (system or platform.system()) == 'Darwin':
         return False
-    return vram_gib is not None or total is not None or gpu_total_gib(uuid) is not None
+    return vram_gib is not None or total is not None or nvidia or gpu_total_gib(uuid) is not None
 
 
 def ready(model_root):

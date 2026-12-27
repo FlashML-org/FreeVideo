@@ -47,7 +47,7 @@ SOURCES = {
                        'modelscope': 'https://www.modelscope.cn'},
     'image-models': {'official': 'https://huggingface.co', 'hf-mirror': 'https://hf-mirror.com',
                      'modelscope': 'https://www.modelscope.cn'},
-    'github': {'official': 'https://github.com', 'ghfast': 'https://ghfast.top/https://github.com'},
+    'github': {'official': 'https://github.com'},
     'cuda': {'official': 'https://developer.download.nvidia.com/compute/cuda/redist',
              'nvidia-cn': 'https://developer.download.nvidia.cn/compute/cuda/redist'},
 }
@@ -58,6 +58,16 @@ FLAT_TORCH_SOURCES = ('aliyun',)
 # Public mirror of the python-build-standalone release files, used only for the
 # Python runtime download (uv's UV_PYTHON_INSTALL_MIRROR layout). Every file uv
 # fetches from it is still checked against the SHA-256 uv pins for that release.
+# Copies of single GitHub files. Every one is checked against the SHA-256 FreeVideo names for the file, wherever it came from.
+# Kept here: a word more in bootstrap_versions.json is another runtime to every offline installation (offline_packages.runtime_id).
+OWN_COPIES = {
+    'https://github.com/woct0rdho/SageAttention/releases/download/v2.2.0-windows.post6/sageattention-2.2.0%2Bcu130torch2.10.0andhigher.post6-cp310-abi3-win_amd64.whl':
+        'https://www.modelscope.cn/models/BowenXue/FreeVideo-releases/resolve/master/tools/sageattention-2.2.0%2Bcu130torch2.10.0andhigher.post6-cp310-abi3-win_amd64.whl',
+}
+GIT_MIRROR = 'https://registry.npmmirror.com/-/binary/git-for-windows/'
+# Public services that pass GitHub's files on. Such services come and go: asked last, only for a file whose SHA-256 is known, never
+# for a Git repository.
+RELAYS = {'gh-proxy': 'https://gh-proxy.com/', 'ghproxy': 'https://ghproxy.net/'}
 PYTHON_MIRRORS = {'npmmirror': 'https://registry.npmmirror.com/-/binary/python-build-standalone'}
 PROXY_KEYS = proxy.PROXY_KEYS
 SAMPLE_BYTES = 256 * 1024
@@ -97,6 +107,18 @@ def own_addresses(environ=None):
     environ = os.environ if environ is None else environ
     names = ('UV_DEFAULT_INDEX', 'UV_INDEX_URL', 'PIP_INDEX_URL', 'UV_PYTHON_INSTALL_MIRROR')
     return {name: environ[name] for name in names if environ.get(name)}
+
+
+def python_sources(network, names):
+    """Where the Python runtime comes from, in order: GitHub, then the public mirror that serves these files; the mirror
+    first when the source check just found GitHub away, whose timeouts would only be waited out."""
+    if network.get('mode') == 'official':
+        return names
+    rows = [row for row in network.get('sources', {}).get('github', []) if row.get('id') == 'official']
+    away = bool(rows) and all(row.get('ok') is False and not row.get('last_transfer_success') for row in rows)
+    if away:
+        return [*(name for name in names if name != 'official'), *PYTHON_MIRRORS, 'official']
+    return [*names, *PYTHON_MIRRORS]
 
 
 def source_url(family, name, env=None):
@@ -195,10 +217,21 @@ def curl_config(url, headers=()):
     return ('url = ' + quote(url) + '\n' + ''.join('header = ' + quote(h) + '\n' for h in headers)).encode()
 
 
+class CurlUnavailable(RuntimeError):
+    """This computer has no curl that starts. `looked`: what each one answered, without folders."""
+    def __init__(self, message, looked):
+        super().__init__(message)
+        self.looked = looked
+
+
 def curl_command(timeout, env=None):
     executable = curl_executable(env)
     if executable is None:
-        raise RuntimeError(missing_curl_message(env))
+        looked = [dict(origin='path', status='CURL_NOT_FOUND')]
+        if windows():
+            from .curl_windows import inspect, looked_at
+            looked = looked_at(inspect(env))
+        raise CurlUnavailable(missing_curl_message(env), looked)
     command = [executable, '--config', '-', '--silent', '--show-error', '--no-location-trusted', '--location',
             '--max-redirs', '5', '--fail', '--proto', '=https,http', '--proto-redir', '=https,http',
             '--connect-timeout', str(timeout), '--user-agent', 'FreeVideo-Setup/1']
@@ -241,9 +274,10 @@ def curl_process(command, **kwargs):
         if not windows():
             raise
         code = 'CURL_START_DENIED' if isinstance(error, PermissionError) else 'CURL_START_FAILED'
-        raise RuntimeError('[%s] curl could not start; exception=%s, winerror=%s, errno=%s. '
-                           'Retry installation or export the report.' %
-                           (code, type(error).__name__, getattr(error, 'winerror', None), error.errno)) from error
+        raise CurlUnavailable('[%s] curl could not start; exception=%s, winerror=%s, errno=%s. '
+                              'Retry installation or export the report.' %
+                              (code, type(error).__name__, getattr(error, 'winerror', None), error.errno),
+                              [dict(origin='start', status=code, winerror=getattr(error, 'winerror', None))]) from error
 
 
 def sample(url, timeout=5, limit=SAMPLE_BYTES, *, ranged=True, env=None, headers=()):
@@ -552,7 +586,7 @@ def plan(spec, versions, layout='unified', *, mode='auto', timeout=5, offline=Fa
         # first-byte latency separate from throughput; no regional assumptions.
         with ThreadPoolExecutor(max_workers=8) as pool:
             futures = {pool.submit(probe, family, name, spec, versions, timeout,
-                proxy.direct(env, git=family == 'git', keys=git_keys) if route == 'direct' else env,
+                proxy.direct(env, git=family == 'git', keys=git_keys) if route == 'direct' else proxy.environment(env, route, git=family == 'git'),
                 measure_speed=measure_speed): (family, name, route) for family, name, route in jobs}
             for index, future in enumerate(as_completed(futures), 1):
                 family, name, route = futures[future]
@@ -582,6 +616,9 @@ def installed_plan(env=None):
 def ordered(network, family):
     rows = network.get('sources', {}).get(family)
     names=list(dict.fromkeys(row['id'] for row in rows)) if rows else ['official']
+    if family in ('github', 'git'):
+        # What an earlier version measured and saved may name a mirror that is no longer used.
+        names = [name for name in names if name == 'user' or name in SOURCES['github']] or ['official']
     from .download_settings import order
     names = order(network,family,names)
     failed = {r['id'] for r in (rows or []) if r.get('last_transfer_success') is False}
@@ -632,6 +669,18 @@ def urls(network, family, original, env=None):
     path = original[len(origin):]
     return [(name, source_url(family, name, env) + path)
             for name in ordered(network, family)]
+
+
+def pinned_urls(network, url, env=None):
+    """[(source, address)] for one GitHub file whose SHA-256 is known: GitHub, a copy on a large public host, then the relays;
+    the copy first where the package mirrors answered better than their official source."""
+    rows = urls(network, 'github', url, env)
+    if network.get('mode') == 'official':
+        return rows
+    release = url.partition('/git-for-windows/git/releases/download/')[2]
+    copies = [('modelscope', OWN_COPIES[url])] if url in OWN_COPIES else [('npmmirror', GIT_MIRROR + release)] if release else []
+    rows = copies + rows if ordered(network, 'pypi')[0] not in ('official', 'user') else rows + copies
+    return rows + [(name, relay + url) for name, relay in RELAYS.items()]
 
 
 def event(network, **details):
@@ -775,7 +824,7 @@ def _redact(value):
     value = EMAIL.sub('<REDACTED>', value)
     value = re.sub(r'(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+', r'\1<REDACTED>', value)
     # Hugging Face, GitHub and API keys, wherever they appear (a URL path, a header).
-    value = re.sub(r'\b(?:hf_|sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{8,}\b', '<REDACTED>', value)
+    value = re.sub(r'\b(?:hf_|fvp_|sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{8,}\b', '<REDACTED>', value)
     value = re.sub(r'(?i)(\b[\w-]{0,64}(?:token|password|secret|api[_-]?key)\s*[=:]\s*)[^\s,;&]+',
                    r'\1<REDACTED>', value)
     # Keep a stable path marker without exposing usernames, drives, shares or
@@ -844,7 +893,7 @@ _CURL_CLASSES = dict([*((code, 'tls') for code in (35, 51, 53, 54, 58, 59, 60, 6
 # download_here's own reasons for stopping a transfer.
 _REASON_CLASSES = {'no-progress': 'no-progress', 'slow-transfer': 'slow', 'faster-source': 'faster-source',
                    'integrity-mismatch': 'integrity', 'response-size-exceeded': 'size',
-                   'web-page': 'web-page', 'incomplete-answer': 'size',
+                   'web-page': 'web-page', 'incomplete-answer': 'size', 'curl-unavailable': 'download-tool',
                    'source-does-not-support-range': 'no-resume', 'redirect-refused': 'redirect'}
 
 
@@ -938,6 +987,7 @@ def sources_text(rows, item=''):
 
 # What a failed source line says about the proxy of the route ("current connection"): where it came from, by kind.
 PROXY_FROM = {'environment': 'proxy from environment variables', 'system': 'proxy from system settings',
+              'chosen': 'proxy from FreeVideo settings',
               'git-config': 'proxy from Git settings'}
 # A failure the client reports as a connection to the proxy itself: curl's "... via <proxy> after" and
 # "connect to <proxy> port <its port>". Matched against the route's own proxies, never by a word in a host name.
@@ -1725,24 +1775,53 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 candidates.sort(key=lambda row: row[0] != prior.get('source'))
         except (OSError, ValueError, AttributeError):
             pass
+    no_curl = None          # why this computer has no curl to download with (CurlUnavailable); Python's own HTTPS then does it all
     unreached = set()       # sources Python could not get through to the last time: that says nothing against the bytes that are there
     def python_instead(refused=None):
-        """Python's own HTTPS for the sources this computer's curl refused outright (43), or for that one; whether the file is
-        there now. The caller's rule for addresses holds here too; never where it sends headers."""
-        from .python_fetch import Failed, Unsupported, fetch
+        """Python's own HTTPS for the sources this computer's curl refused outright (43) or could not be asked with (no_curl), or
+        for that one; whether the file is there now. The caller's rule for addresses holds here too; never where it sends
+        headers."""
+        from .python_fetch import Failed, Slow, Unsupported, fetch
         nonlocal integrity_failed
         unreached.clear()
-        if headers_for:
+        if headers_for and not no_curl:
             return False
-        for name, url, route, extra in [refused] if refused else candidates:
-            if extra or not refused and attempts.get((name, route)) != 'curl-43' or not url.startswith('https://'):
-                continue
+        waiting = deque(row for row in ([refused] if refused else candidates) if not row[3] and row[1].startswith('https://')
+                        and (refused or attempts.get((row[0], row[2])) in ('curl-43', 'curl-unavailable'))
+                        and not (headers_for and headers_for(row[0])))
+        slow_rates = {}     # as with curl, a slow source is left while there is another; what arrived is gone on with
+        while waiting:
+            if len(slow_rates) > 1 and all((row[0], row[2]) in slow_rates for row in waiting):
+                waiting = deque(sorted(waiting, key=lambda row: -slow_rates[row[0], row[2]]))
+            row = waiting.popleft()
+            name, url, route, _ = row
+            began = deque()
+            def arrived(done, total, rate):
+                now = time.monotonic()
+                began.append((now, done))
+                while len(began) > 2 and began[1][0] < now - slow_seconds:
+                    began.popleft()
+                seconds, got = now - began[0][0], done - began[0][1]
+                if seconds >= slow_seconds and got / seconds < low_speed_limit:
+                    slow_rates[name, route] = got / seconds
+                    raise Slow('slower than %d bytes per second' % low_speed_limit)
+                if progress:
+                    progress(done, total, rate)
+            weigh = no_curl and slow_seconds is not None and waiting and (name, route) not in slow_rates
             event(network, category=category, source=name, route=route, file=path.name, action='attempt', method='python',
                   resume_bytes=partial.stat().st_size if partial.exists() else 0)
             try:
                 fetch(url, partial, size=size, env=route_environment(network, category, name, env, route),
-                      check=network.get('resource_check'), progress=progress, validate=validate_url)
+                      check=network.get('resource_check'), progress=arrived if weigh else progress, validate=validate_url)
+            except Slow:
+                event(network, category=category, source=name, route=route, file=path.name, action='fallback', method='python',
+                      reason='slow-transfer')
+                waiting.append(row)
+                continue
             except Failed as error:
+                if no_curl and (name, route) in failures:      # what stood in the way in the end
+                    kind, said = failure_reason(str(error))
+                    failures[name, route].update(error_class=kind, message=said)
                 event(network, category=category, source=name, route=route, file=path.name, action='fallback', method='python',
                       reason=type(error).__name__)
                 if not isinstance(error, Unsupported):
@@ -1758,6 +1837,11 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
             integrity_failed = integrity_failed or updating
             note_failure(name, route, 'integrity-mismatch', address=url)
         return False
+    def without_curl(error, source, route, address):
+        nonlocal no_curl
+        no_curl = error
+        note_failure(source, route, 'curl-unavailable', address=address)
+        event(network, category=category, file=path.name, action='curl-unavailable', looked=error.looked)
     # Try the next ranked candidate promptly. The final candidate gets bounded
     # retries; every mirror must honor the retained prefix, with no silent reset.
     measured_rates = {}
@@ -1792,6 +1876,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
             candidates.sort(key=lambda row: -measured_rates.get((row[0], row[2]), 0))
         for candidate_index, (name, original_url, route, extra_headers) in enumerate(candidates):
             if name in failed_sources or (name, route) in unresolved:
+                continue
+            if no_curl:
+                note_failure(name, route, 'curl-unavailable', address=original_url)
                 continue
             url, redirects, restart, aside = original_url, 0, 0, None
             # Redirects are individual curl requests when a caller supplies a
@@ -1828,9 +1915,14 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         remembered = True
                 if model and offset == 0:
                     remember_source()
-                event(network, category=category, source=name, route=route, file=path.name, action='attempt', method='curl', cycle=cycle, resume_bytes=offset)
                 attempt_env = route_environment(network, category, name, env, route)
-                command = curl_command(connect_timeout, attempt_env) + ['--output', str(partial), '--write-out', '%{http_code}']
+                try:
+                    command = curl_command(connect_timeout, attempt_env)
+                except CurlUnavailable as error:
+                    without_curl(error, name, route, url)
+                    break
+                event(network, category=category, source=name, route=route, file=path.name, action='attempt', method='curl', cycle=cycle, resume_bytes=offset)
+                command += ['--output', str(partial), '--write-out', '%{http_code}']
                 if validate_url:
                     command += ['--disable', '--max-redirs', '0', '--write-out', '%{http_code}\n%{redirect_url}']
                     # --disable must be the first option to suppress .curlrc.
@@ -1853,8 +1945,12 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     command += ['--max-filesize', str(max(size - offset, MIN_TRANSFER_LIMIT))]
                 if offset:
                     command += ['--continue-at', str(offset)]
-                process = curl_process(command, env=attempt_env, stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    process = curl_process(command, env=attempt_env, stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                except CurlUnavailable as error:
+                    without_curl(error, name, route, url)
+                    break
                 started = time.monotonic()
                 oversized = None
                 stalled = False
@@ -1959,6 +2055,12 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 if current_size > max(offset, previous_done):       # after the last look
                     _arrived[0] = time.monotonic()
                 spent[name, route] = spent.get((name, route), 0.) + time.monotonic() - started
+                ended_at = process.returncode & 0xffffffff
+                if windows() and ended_at >= 0xc0000000 and current_size <= offset:
+                    # Windows ended it before it could ask for anything (a library that is missing, security software).
+                    without_curl(CurlUnavailable('[CURL_START_FAILED] curl ended with 0x%08X. Retry installation or export the report.' % ended_at,
+                                                 [dict(origin='start', status='CURL_START_FAILED', windows_exit_code='0x%08X' % ended_at)]), name, route, url)
+                    break
                 if (process.returncode == 35 and (name, route) not in revocation_best_effort
                         and REVOCATION_UNKNOWN.search(stderr.decode('utf-8', errors='replace'))
                         and revoke_best_effort_supported(command[0], attempt_env)):
@@ -2100,8 +2202,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     event(network, category=category, source=name, route=route, file=path.name, action='fallback', reason=reason, http_status=status, resume_bytes=current_size,
                           **(dict(detail=curl_message) if curl_message else {}))
                 break
-        if not cycle and python_instead():
+        if (no_curl or not cycle) and python_instead():
             return
+        retryable = retryable or bool(no_curl and unreached)        # no connection for Python: the next round may have one, as with curl
         # Pause or start over only when a source refused the retained prefix and
         # no other source was merely slow, stalled or interrupted (it may still
         # finish from the same bytes in the next round). The last round never
@@ -2128,10 +2231,13 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
             if _arrived[0] < unreached_since + TOGETHER_SECONDS:
                 cycle = min(cycle, max(1, cycles - 2))
     message = 'Every download source failed for %s. Check your network or choose another connection mode in Downloads. Partial files retained' % path.name
-    error = DownloadError(message + sources_text(failures.values()))
+    # Without curl the words that say so, and what to do about it, come first.
+    error = DownloadError((str(no_curl) + '\n' if no_curl else '') + message + sources_text(failures.values()))
+    error.no_curl = no_curl is not None
     error.attempts = [dict(source=source, route=route, reason=reason) for (source, route), reason in attempts.items()]
     error.package_attempts = list(failures.values())
     error.integrity = integrity_failed
+    error.file = path.name
     if any(row.get('error_class') == 'disk-full' for row in failures.values()):
         error.__cause__ = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))      # what disk_space.ran_out reads
     raise error

@@ -34,7 +34,7 @@ const REASONS = {
     insufficient_memory: ['Not enough memory for this video', '可用显存或内存不足，无法生成这段视频'],
     interrupted: ['FreeVideo restarted during this task', 'FreeVideo 中途重启了'],
     lost: ['Ended without a result', '没有返回结果'],
-    dependency_failed: ['An earlier step did not succeed', '前序任务未成功'],
+    dependency_failed: ['An earlier step did not succeed', '前面的步骤没有完成'],
 };
 
 // The engine's own sentence when it wrote one; otherwise the same advice the studio gives for that error,

@@ -1,5 +1,5 @@
 import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong, notDelivered} from './chat_data.js';
-import {phoneText, phoneFailure, notConnected, notAllowed, allowWords, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, jobTime, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
+import {phoneText, phoneFailure, failureReport, notConnected, notAllowed, allowWords, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, jobTime, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
 import { skin } from './glass/library.js';
@@ -44,7 +44,7 @@ async function newChat() {
         if (!sheet.hidden) closeSheet();
         // No assistant on the computer: "Retry" starts the new chat again once it is connected.
         if (notConnected(error)) notice(phoneFailure(error, t, ['start a new chat', '新建对话']), false, () => { notice(); void newChat(); }, true);
-        else (notAllowed(error) ? notAllowedNotice : text => notice(text, true))(phoneFailure(error, t, ['start a new chat', '新建对话']));
+        else (notAllowed(error) ? notAllowedNotice : text => notice(text, failureReport(error, text)))(phoneFailure(error, t, ['start a new chat', '新建对话']));
     }
 }
 function openSheet() { renderSheet(); sheet.hidden = false; chatsButton.setAttribute('aria-expanded', 'true'); sheetPanel.querySelector('button').focus(); }
@@ -79,10 +79,11 @@ root.append(top, offline, main, warning, compose, viewer, toast, tabs, pw, sheet
 // whenAllowed: the words that wait until the person at the computer allows other devices to use the assistant; they go
 // when a read says so, and the sentence follows what the read says while they wait.
 let whenAgent = null, agentAway = false, whenAllowed = null;
+// `report`: offered under the sentence; as text, what it says in place of the sentence.
 function notice(text = '', report = false, retry = null, untilAgent = false) {
     whenAgent = untilAgent && retry ? retry : null; agentAway = false; whenAllowed = null;
     warning.textContent = text; warning.hidden = !text; warning.toggleAttribute('data-calm', false);
-    if (text && report) warning.append(...reportEntry(text));
+    if (text && report) warning.append(...reportEntry(report === true ? text : report));
     // On a line of its own under the sentence, as "Report a problem" is.
     if (text && retry) warning.append(document.createElement('br'), button('phone-quiet', t('Retry', '重试'), retry));
 }
@@ -149,7 +150,8 @@ function renderShell() {
     chatTab.setAttribute('aria-selected', String(tab === 'chat')); jobsTab.setAttribute('aria-selected', String(tab === 'jobs'));
 }
 function show(value) { if (!result) scrollPositions[tab] = main.scrollTop; viewer.querySelector('video')?.pause(); result = null; top.replaceChildren(wordmark(), chatsButton); tab = value; renderShell(); if (value === 'jobs') renderJobs(); main.scrollTop = scrollPositions[value]; }
-function choose(session) { whenAgent = whenAllowed = null; drafts.set(selected ?? chat.session, input.value); selected = session; revision++; chat = emptyChat(); input.value = drafts.get(session) || ''; lastSend = null; rows.clear(); log.replaceChildren(); grow(); poller.poll(); }
+// convCurrent too, not first when the list is next read: a press on the chat just left would be taken for the one on screen.
+function choose(session) { whenAgent = whenAllowed = null; drafts.set(selected ?? chat.session, input.value); selected = convCurrent = session; revision++; chat = emptyChat(); input.value = drafts.get(session) || ''; lastSend = null; rows.clear(); log.replaceChildren(); grow(); poller.poll(); }
 function grow() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 134)}px`; send.disabled = sending || whenAllowed !== null || !input.value.trim(); }
 input.oninput = () => { if (lastSend?.text !== input.value.trim()) lastSend = null; notice(); grow(); };
 input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); compose.requestSubmit(); } };
@@ -170,7 +172,7 @@ compose.onsubmit = async event => {
         // No assistant on the computer: the words stay in the box and "Retry" sends them once it is connected.
         if (notConnected(error)) notice(phoneFailure(error, t, ['send', '发送']), false, () => compose.requestSubmit(), true);
         else if (notAllowed(error)) waitAllowed(notAllowed(error), () => compose.requestSubmit());
-        else notice(phoneFailure(error, t, ['send', '发送']), true);
+        else { const said = phoneFailure(error, t, ['send', '发送']); notice(said, failureReport(error, said)); }
     }
     finally { sending = false; grow(); }
 };
@@ -239,7 +241,7 @@ function renderChat() {
                 const b = button('phone-quiet', approve ? t('Start', '开始') : t('Cancel', '取消'), async () => {
                     const version = revision, session = chat.session; row.querySelectorAll('button').forEach(e => e.disabled = true);
                     try { const answer = await json(await dataLayer.confirm({id: entry.id, approve, ...(session ? {session} : {})})); if (revision === version) { chat.confirms[entry.id] = answer.state; renderChat(); } await poller.poll(); }
-                    catch (error) { row.querySelectorAll('button').forEach(e => e.disabled = false); (notAllowed(error) ? notAllowedNotice : text => notice(text, true))(phoneFailure(error, t, approve ? ['start', '开始'] : ['cancel', '取消'])); }
+                    catch (error) { row.querySelectorAll('button').forEach(e => e.disabled = false); (notAllowed(error) ? notAllowedNotice : text => notice(text, failureReport(error, text)))(phoneFailure(error, t, approve ? ['start', '开始'] : ['cancel', '取消'])); }
                 }); row.append(b);
             }
         } else continue;
@@ -315,7 +317,7 @@ function openResult(job) {
     const download = button('phone-primary', t('Download', '下载'), async () => {
         download.disabled = true; error.hidden = true;
         try { await saveVideo(job, {fetch: (path, options) => api.fetchApi(path, {...options, ms: DOWNLOAD_MS}), download(path, filename) { const a = el('a'); a.href = path; a.download = filename; document.body.append(a); a.click(); a.remove(); }}); }
-        catch (failure) { const said = phoneFailure(failure, t, ['download', '下载']); error.textContent = said; error.append(...reportEntry(said)); error.hidden = false; }
+        catch (failure) { const said = phoneFailure(failure, t, ['download', '下载']); error.textContent = said; error.append(...reportEntry(failureReport(failure, said))); error.hidden = false; }
         finally { download.disabled = false; }
     });
     actions.append(el('p', 'phone-prompt', job.label), download, error); viewer.append(stage, actions); renderShell();

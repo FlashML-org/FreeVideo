@@ -50,7 +50,8 @@ def encode_with_recovery(encoder, tokens, torch, phase, *, workspace, reader, gu
             details['around_file_cache'] = placed['drive']
         if on_placed is not None:
             on_placed(details)
-        guard.arm()
+        # With nothing of the encoder placed on the card another try would be the same one.
+        guard.arm(stops=index + 1 < max_attempts and need < capacity)
         try:
             conditioning = text_encoder.encode(encoder, tokens, mode=mode)
             torch.cuda.synchronize()

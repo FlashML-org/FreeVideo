@@ -73,6 +73,21 @@ def announce_stop(url, reason=None, timeout=2):
     time.sleep(.3)
 
 
+def wait_unanswered(url, seconds=3.):
+    """After an end by force: until nothing listens at the address any more, so the next start gets it and the open pages
+    find it there."""
+    import socket
+    from urllib.parse import urlsplit
+    there = urlsplit(url)
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        try:
+            socket.create_connection((there.hostname, there.port), timeout=.3).close()
+        except (OSError, ValueError):
+            return
+        time.sleep(.05)
+
+
 def cancel_running_generation(url):
     """Use the page's request-local cancel route, then wait until those requests end.
 
@@ -161,6 +176,14 @@ def check_source_release(source, installed):
     candidate, current = source_release(source), source_release(installed)
     if older(candidate, current):
         raise OlderLauncher(label(candidate), label(current))
+
+
+def disk_is_there(*folders):
+    """Before the first folder is made: on a disk that is not there, Windows only says that a path was not found."""
+    from . import disk_space
+    for folder in folders:
+        if disk_space.away(folder):
+            raise ValueError(disk_space.NOT_CONNECTED % plain(folder))
 
 
 @plain_errors
@@ -909,6 +932,9 @@ def deploy(root, source, engine):
 LAUNCHER_SESSION = secrets.token_hex(16)
 
 
+SHORTCUT_WAITS = 2      # seconds the window has for itself before the icon check reads the disk
+
+
 class Controller:
     # An offline package brings the Python its page runs in and changes nothing in it (portable.connect).
     own_page_environment = True
@@ -937,6 +963,10 @@ class Controller:
         # The run is the launcher process, not this controller: a package makes a new controller on every connect.
         self.launcher_session = LAUNCHER_SESSION
         self.access_links = []
+        # The check of the desktop icon a restore leaves for later (check_shortcut).
+        self.shortcut_due = False
+        self._shortcut_lock = threading.Lock()
+        self._shortcut_thread = self._shortcut_found = self._shortcut_from = None
         self.access_polled = 0
         self._server_lock = threading.RLock()
         self._closed = False
@@ -991,11 +1021,12 @@ class Controller:
             return False
         return processes.started_at(record['pid']) == record['started']
 
-    def stop_owned_server(self, *, grace=5):
+    def stop_owned_server(self, *, grace=5, again=False):
+        """`again`: for a restart. Nothing is cancelled: the videos go on after it as after a crash, from what they kept."""
         with self._server_lock:
             self.stop_access_proxy()
             if self.server is not None:
-                if self.server.poll() is None and self.server_url:
+                if self.server.poll() is None and self.server_url and not again:
                     try:
                         cancel_running_generation(self.server_url)
                     except Exception:
@@ -1003,9 +1034,13 @@ class Controller:
                         # prevent the original process-tree cleanup.
                         pass
                 was_open = self.server.poll() is None and self.state.get('status') == 'open'
-                processes.stop(self.server, grace=grace)
+                processes.stop(self.server, grace=0 if again else grace)
                 if was_open:
                     self._record_own_stop(self.server)
+                root = (self.selection or {}).get('root')
+                if root:
+                    from . import kept_queue
+                    kept_queue.forget(root)
                 self.server = None
                 self.server_address = None
                 self.unanswered_start = None
@@ -1207,8 +1242,9 @@ class Controller:
             from .system import windows
             if getattr(sys, 'frozen', False) and (windows() or appimage() is not None):
                 # Opening the launcher repairs a missing, broken or stale shortcut
-                # even when no launch follows, such as one that failed to start.
-                self.ensure_shortcut()
+                # even when no launch follows, such as one that failed to start. It reads the whole program, and copies it
+                # after an update, so it waits until the window is there (check_shortcut).
+                self.shortcut_due = True
             return True
         except (OSError, ValueError, KeyError, TypeError):
             return False
@@ -1293,6 +1329,8 @@ class Controller:
                     # The address change may already have stopped the old server.
                     # A remembered URL alone cannot prove the local page is usable.
                     opened = bool(self.state.get('url')) and server_info(base_url(self.state['url']))['status'] == 'freevideo'
+                if operation == 'stop_engine':
+                    opened = self.owns_server()         # it was not stopped: a restart that would have lost the queue
                 status = 'open' if opened else 'failed'
                 from .denied_access import describe
                 # Inspection fails before a selection exists, so the requested folder stands in.
@@ -1326,21 +1364,41 @@ class Controller:
         except OSError:
             return ''
 
-    def _stop_engine(self):
-        """The ready page's Stop: end the ComfyUI this launcher started, as exiting does, and stay open.
+    def _stop_engine(self, again=False):
+        """The ready page's Stop: end the ComfyUI this launcher started, as exiting does, and stay open. `again`: its Restart,
+        which keeps what is being made and what waits (kept_queue).
 
         Its worker processes end with it, which frees the GPU memory; starting again is an ordinary launch."""
+        root = (self.selection or {}).get('root')
+        if root:
+            from . import kept_queue
+            (kept_queue.ask if again else kept_queue.withdraw)(root)        # not stopped when the queue cannot be kept
         if self.owns_server() and self.server_url:
             announce_stop(self.server_url)
-        self.stop_owned_server()
+        url, again = self.server_url, bool(root and again)
+        self.stop_owned_server(again=again)
+        if again and url:
+            wait_unanswered(url)
+        if self.cancelled.is_set():
+            self._give_up_restart()             # asked for before the mark was there
         self.state = dict(self.state, status='ready', url=None, moved_from=None, engine_exit=None, error=None)
 
     def cancel(self, reason='stop'):
         if not self.cancelled.is_set():
             self.stop_reason = reason
         self.cancelled.set()
+        if self.busy and self.state.get('action') in ('stop_engine', 'launch', 'connect'):
+            self._give_up_restart()
         if self.setup:
             self.setup.runner.cancel(self.stop_reason)
+
+    def _give_up_restart(self):
+        """The person pressed Stop or Exit: a restart on its way ends here, with the queue it kept. One whose start failed by
+        itself keeps it, for the next start."""
+        root = (self.selection or {}).get('root')
+        if root:
+            from . import kept_queue
+            kept_queue.give_up(root)
 
     def tell_exit(self):
         """Before Exit ends an open FreeVideo: its pages say it was stopped here, as after Stop, not that it crashed. One that
@@ -1354,6 +1412,8 @@ class Controller:
             self._closed = True
         try:
             self.cancel('exit')
+            if self.state.get('status') == 'open' and self.owns_server():
+                self._give_up_restart()         # as Stop does: a mark could not be removed when its restart was over
             self.tell_exit()
         finally:
             self.stop_owned_server(grace=3)
@@ -1393,6 +1453,7 @@ class Controller:
         found = None if values.get('new_comfy', False) else installed_files.recorded(engine, files)
         # An installation keeps the files folder its record names, the one it opens with (restore).
         files = found['files'] if found else plain(files)
+        disk_is_there(files, engine)
         check_installed_sources(self.source, files, engine)
         python = page_environment.python(engine, borrowed=True) or page_environment.base_python(engine)
         # Validate before copying even the small launcher payload.
@@ -1559,6 +1620,7 @@ class Controller:
         None), url, lan_access, and what the page's Python is made with: base (a Python), uv (the download tool)."""
         files, engine = installed_files.chosen(values.get('destination', ''))
         files, engine = plain(files), Path(plain(resolved(Path(values.get('engine') or engine).expanduser())))
+        disk_is_there(files, engine)
         check_installed_sources(self.source, files, engine)
         # The check its updates make, before anything is written.
         folders = SimpleNamespace(base_path=files, models_dir=str(Path(files) / 'models'), get_folder_paths=lambda _: [])
@@ -1664,9 +1726,42 @@ class Controller:
             self.stop_owned_server()
 
     def ensure_shortcut(self, **asked):
+        with self._shortcut_lock:
+            self.shortcut_due, self._shortcut_found = False, None
+            made = self._make_shortcut(dict(self.selection), **asked)
+        self.state = dict(self.state, shortcut=made)
+
+    def _make_shortcut(self, selection, **asked):
         from .desktop_shortcut import create_after_install
-        self.state = dict(self.state, shortcut=create_after_install(
-            self.selection['engine'], self.selection['source'], portable_root=getattr(self, 'shortcut_root', None), **asked))
+        return create_after_install(selection['engine'], selection['source'],
+                                    portable_root=getattr(self, 'shortcut_root', None), **asked)
+
+    def check_shortcut(self):
+        """The window is there and no task runs: look after the icon a restore left for later, beside the window. A task that
+        opens the page does it itself. Called again and again; what came of it is taken over here, where no task writes the state."""
+        if self._shortcut_thread is not None:
+            if self._shortcut_thread.is_alive():
+                return
+            self._shortcut_thread, found, self._shortcut_found = None, self._shortcut_found, None
+            if found is not None:
+                self.state = dict(self.state, shortcut=found)
+        if not self.shortcut_due or not self.selection:
+            self._shortcut_from = None
+            return
+        if self._shortcut_from is None:
+            self._shortcut_from = time.monotonic()
+        if time.monotonic() - self._shortcut_from < SHORTCUT_WAITS:
+            return
+        selection = dict(self.selection)
+
+        def work():
+            with self._shortcut_lock:
+                if self.shortcut_due:       # else a task did it meanwhile
+                    self.shortcut_due = False
+                    self._shortcut_found = self._make_shortcut(selection)
+        # Not a daemon: a launcher closed meanwhile ends once the copy is whole, instead of leaving half of one.
+        self._shortcut_thread = threading.Thread(target=work, name='freevideo-shortcut')
+        self._shortcut_thread.start()
 
     def _shortcut(self, previous_status='ready'):
         if not self.selection or not self.selection.get('ready'):

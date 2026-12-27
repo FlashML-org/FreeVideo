@@ -44,7 +44,9 @@ function holdSession(session = operationId()) {
     let ready = Promise.resolve();
     if (globalThis.navigator?.locks) {
         ready = new Promise(resolve => {
-            navigator.locks.request(lockName(session), () => { owner.held = true; resolve(); return new Promise(done => { release = done; }); });
+            // A browser set to keep nothing for this address refuses locks too: the edit is saved without one, not left waiting for it.
+            navigator.locks.request(lockName(session), () => { owner.held = true; resolve(); return new Promise(done => { release = done; }); })
+                .catch(() => { owner.held = true; resolve(); });
         });
     }
     return Object.assign(owner, {ready, dispose: () => ready.then(() => release())});
@@ -526,7 +528,7 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                 xhr.upload.onprogress = event => { if (event.lengthComputable) progress(event.loaded / event.total); };
                 xhr.onload = () => {
                     release();
-                    if (xhr.status === 404) { notice('import', 'Import is unavailable until you restart after updating.', '更新后重启可导入素材。'); resolve(null); return; }
+                    if (xhr.status === 404) { notice('import', 'FreeVideo has been updated but not restarted, so media cannot be imported yet. Restart FreeVideo, then import again.', 'FreeVideo 更新后尚未重启，暂时不能导入素材。请重启 FreeVideo 后再导入。'); resolve(null); return; }
                     // The server's reason (a full disk) comes along, as with a failed save.
                     if (xhr.status < 200 || xhr.status >= 300) { let body = null; try { body = JSON.parse(xhr.responseText); } catch {} reject(Object.assign(errorFor(xhr), {reason: body?.reason})); return; }
                     try { resolve(JSON.parse(xhr.responseText).import); } catch (error) { reject(error); }

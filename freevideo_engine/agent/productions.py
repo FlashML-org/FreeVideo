@@ -38,12 +38,28 @@ CALL_SECONDS = 50
 ENGLISH_LEAST = 10
 MAX_WAITERS = 32    # Long GET waits served at once; more callers receive the current state.
 MAX_WAIT = 25
+QUIET_SECONDS = 30  # A film with every take chosen and nothing done to it for this long: nobody else is about to join it.
 READY_SECONDS = 20.  # A long shot that needs the first table after a start waits this long more, then is asked to retry.
 REQUEST_ID = re.compile(r'r-[0-9a-f]{32}')
 _NAME = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _POINTER = re.compile(r'(?:/(?:[A-Za-z0-9_-]{1,64}|\?))*|/')
 _GOT = re.compile(r'missing|None|True|False|-?\d{1,20}(?:\.\d{1,20})?(?:e[+-]?\d{1,3})?|<string length \d{1,9}>|<[A-Za-z_]{1,32}>')
 _ROW_KEYS = frozenset(('path', 'field', 'allowed', 'got', 'message', 'next'))
+
+
+def _seconds(stamp):
+    """An iso() time as seconds since the epoch."""
+    return datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
+
+
+def _film_name(state, ref, name=None):
+    """What a joined film is called: the name it was asked for with, else the film's title, numbered from the second."""
+    title = ' '.join((state.get('title') or '').split())
+    if name or not title:
+        return name
+    number = sum(join['state'] == 'succeeded' for join in state['joins'] if join['ref'] != ref) + 1
+    tail = ' · %d' % number if number > 1 else ''
+    return title[:production.MAX_NAME - len(tail)] + tail
 
 
 def _quoted(title):
@@ -320,7 +336,8 @@ class Productions:
         for ref, row in self._jobs(record['state']['id']).items():
             # Authoritative jobs override tombstones: a success may win a cancel race.
             children[ref] = dict(status=row['status'], result=deepcopy(row.get('result')),
-                                 error=_safe_error(row.get('error')))
+                                 error=_safe_error(row.get('error')),
+                                 **({'by': 'user'} if row.get('cancelled_by') == 'user' else {}))
         return children
 
     def _count(self, record):
@@ -348,12 +365,14 @@ class Productions:
             if record is None or ref in record['children']:
                 return False
             state = record['state']
-            if state['cancelled'] or state['status'] in ('finished', 'cancelled'):
+            if state['cancelled'] or state['status'] == 'cancelled':
                 return False
             for shot in state['shots']:
                 for take in shot['takes']:
                     if take['job'] == ref:
+                        # A joined film needs no more takes, but one the user asked for is filmed all the same.
                         return (take['state'] in production.ACTIVE and not take['cancel_requested']
+                                and (state['status'] != 'finished' or take['by'] == 'user')
                                 and not state.get('paused'))
             # A running join is not suspended by pause; only a current join may start.
             return any(join['ref'] == ref and join['state'] in production.ACTIVE for join in state['joins'])
@@ -1023,7 +1042,7 @@ class Productions:
     def _mutate(self, action, identity, *, by, ref=None, client=None, limit=None, owner=None, **values):
         with self.changed:
             record = self._record(identity)
-            if action in ('choose', 'reshoot', 'finish'):
+            if action in ('choose', 'reshoot', 'finish', 'join'):
                 _domain(production._editable, record['state'], by)
             if action in ('pause', 'resume') and by != 'user':
                 _domain(production._pause_guard, record['state'], by)
@@ -1082,6 +1101,24 @@ class Productions:
 
     def finish(self, identity, *, by='agent', ref=None, **kwargs):
         return self._mutate('finish', identity, by=by, ref=ref, **kwargs)
+
+    def join(self, identity, *, by, ref=None, **kwargs):
+        """Join the film as film() offers it (production.join): nothing when its takes are those of the last join."""
+        return self._mutate('join', identity, by=by, ref=ref, **kwargs)
+
+    def film(self, identity):
+        """production.film for the page. A first join is offered only when nobody is at work on the film: the built-in
+        director joins it by itself, and an assistant joins it right after its last choice."""
+        with self.changed:
+            record = self._record(identity)
+            state = record['state']
+            value = production.film(state)
+            if value['state'] == 'first' and not value['error']:
+                _, gave_up = self._directors.get(identity, (None, None))
+                at_work = self._directing(identity) and gave_up != state['revision'] and not record.get('stalled')
+                if at_work or self.jobs.clock() - _seconds(state['updated_at']) < QUIET_SECONDS:
+                    value['state'] = None
+            return dict(value, later=production.selectable(state))
 
     def cancel(self, identity, *, by='agent', ref=None, client=None):
         return self._mutate('cancel', identity, by=by, ref=ref, client=client)
@@ -1156,7 +1193,8 @@ class Productions:
             return False
         state = record['state']
         return (state['director'] == 'builtin' and not state.get('paused') and not state['cancelled']
-                and state['status'] in ('shooting', 'needs_choice', 'ready'))
+                and state['status'] in ('shooting', 'needs_choice', 'ready')
+                and not (state['status'] == 'ready' and production.left_to_user(state)))
 
     def _direct(self, identity):
         """Keep one built-in director running for a film that chose it, through pauses and restarts.
@@ -1417,7 +1455,7 @@ class Productions:
                 given = made.get('media') or {}
                 threading.Thread(target=self._inspect, daemon=True, args=(
                     identity, job, take['library_id'], shot.get('seconds'), lines, planned,
-                    self._frame_file(given.get('first')), self._frame_file(given.get('last')))).start()
+                    self._frame_file(given.get('first')), self._frame_file(given.get('last')), take_qa.speaks(prompt))).start()
 
     def _frame_file(self, item):
         """The file of a given frame image that sits in the input folder, else None (other sources are not checked)."""
@@ -1429,11 +1467,11 @@ class Productions:
         except (OSError, ValueError, TypeError):
             return None
 
-    def _inspect(self, identity, job, library, seconds, lines, planned=None, first=None, last=None):
+    def _inspect(self, identity, job, library, seconds, lines, planned=None, first=None, last=None, spoken=False):
         try:
             with self.jobs.cpu:
                 result = take_qa.check(self.jobs.port.library_video(library), seconds=seconds,
-                                       lines=lines, transcribe=self.transcribe, planned=planned, first=first, last=last)
+                                       lines=lines, transcribe=self.transcribe, planned=planned, first=first, last=last, spoken=spoken)
         except Exception as error:  # noqa: BLE001 - a failed check must not block the film; the judge sees it as unchecked
             logging.getLogger(__name__).warning('A take could not be checked (%s)', type(error).__name__)
             result = dict(error=type(error).__name__, problems=[], notes=[], ok=True)
@@ -1485,6 +1523,12 @@ class Productions:
                                   if rows else [children[r]['id']])
                     item = dict(kind='assemble', clips=clips, transition=item['transition'],
                                 transition_seconds=record['state']['screenplay'].get('transition_seconds', .5))
+                    label = _film_name(record['state'], ref, action['join'].get('name'))
+                    if label:
+                        if not action['join'].get('name'):
+                            from .. import canvas_origin
+                            canvas_origin.shortened(record['state'].get('title') or '', label)
+                        item['label'] = label
                 else:
                     take = next(t for s in record['state']['shots'] for t in s['takes'] if t['job'] == ref)
                     if take['generation'] > MAX_GENERATION:
@@ -1618,18 +1662,18 @@ class Productions:
         with self.changed:
             record = self._record(identity)
             row = _domain(production._shot, record['state'], shot)
-            takes = [(t['take'], t['library_id'], t.get('seconds'), spec.cut_times((t.get('spec') or {}).get('prompt')),
+            takes = [(t['take'], t['library_id'], t.get('seconds'), (t.get('spec') or {}).get('prompt'),
                       (record.get('qa') or {}).get(t['job'])) for t in row['takes']
                      if t['state'] == 'succeeded' and not t['stale']]
         result = []
         with self.jobs.cpu:
-            for number, library, seconds, expected, qa in takes:
+            for number, library, seconds, prompt, qa in takes:
                 if not library or not (qa or {}).get('ok', False):
                     continue
                 path = self._kept_video(library)
                 if path is None:
                     continue
-                wanted = [t for t in expected if t > 0]
+                wanted = [t for t in spec.cut_times(prompt) if t > 0]
                 if not wanted:
                     continue  # no numbered cuts in the prompt: this take is only ever used whole
                 cuts = cut_pick.detect_cuts(path, wanted)
@@ -1639,7 +1683,8 @@ class Productions:
                 if total is None:
                     continue
                 bounds = [0.0] + cuts + [total]
-                checks = [cut_pick.segment_qa(path, bounds[i], bounds[i + 1])['ok'] for i in range(len(bounds) - 1)]
+                spoken = take_qa.speaks(prompt)
+                checks = [cut_pick.segment_qa(path, bounds[i], bounds[i + 1], spoken)['ok'] for i in range(len(bounds) - 1)]
                 result.append(dict(take=number, path=str(path), cuts=cuts, seconds=total, qa=checks))
         return result
 

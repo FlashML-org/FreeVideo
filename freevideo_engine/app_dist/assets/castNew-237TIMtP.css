@@ -1,0 +1,1 @@
+.fv-cast-name{z-index:6;box-sizing:border-box;border:1px solid var(--fv-accent-line);border-radius:var(--fv-r-sm);background:var(--fv-raised);height:28px;color:var(--fv-ink);font:inherit;font-size:var(--fv-micro);box-shadow:var(--fv-shadow-over);outline:none;padding:0 8px;position:fixed}:root[data-cast-name] .fv-sel-host{visibility:hidden}

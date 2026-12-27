@@ -106,6 +106,7 @@ REPLACED = (('attn.to_out.0', 'attn.orig.to_out.0'), ('ff.net.0.proj', 'ff.net.0
 
 class Features:
     """The last step's features for the pixel head: the final block's video rows, layer-normed and modulated."""
+    ROWS = 4096         # normed at a time: 84 MiB in float32
 
     def __init__(self, clock, weight, bias, steps):
         self.clock, self.weight, self.bias, self.steps = clock, weight, bias, steps
@@ -137,12 +138,15 @@ class Features:
         # The DWD norm takes the SiLU of the time coordinate, as in the measured runs.
         scale, shift = (torch.nn.functional.silu(self.clock.coordinates) @ self.weight.t() + self.bias).to(
             torch.bfloat16).chunk(2, dim=-1)
-        steps = kwargs['timestep_indices'][rows]
-        picked = hidden[rows]
-        normed = torch.nn.functional.layer_norm(picked.float(), (picked.shape[-1],), None, None, 1e-5).to(torch.bfloat16)
-        value = normed * (1. + scale[steps]) + shift[steps]
-        # Off the GPU, so the transformer can be released before the head runs.
-        self.value = value.to('cpu')
+        # Off the GPU, so the transformer can be released before the head runs. Some rows at a time, each normed by itself:
+        # the whole of a long video twice over in float32 is more than what is left of a small card beside the last block.
+        value = torch.empty((rows.shape[0], hidden.shape[-1]), dtype=torch.bfloat16)
+        for at in range(0, rows.shape[0], self.ROWS):
+            some = rows[at:at + self.ROWS]
+            steps = kwargs['timestep_indices'][some]
+            normed = torch.nn.functional.layer_norm(hidden[some].float(), (hidden.shape[-1],), None, None, 1e-5).to(torch.bfloat16)
+            value[at:at + self.ROWS] = normed * (1. + scale[steps]) + shift[steps]
+        self.value = value
         self.count = 0
 
     def take(self):

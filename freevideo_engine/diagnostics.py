@@ -39,14 +39,11 @@ NAMES = {'report.json', 'report.csv', 'inventory.json', 'case.json', 'status.jso
          'prompt-rewrite.json',
          'plan.json', 'machine.before.json', 'comparison.json', 'profile.json',
          'result.json', 'gpu.csv', 'ram.jsonl', 'network.jsonl', 'optimization.json', 'storage.json', 'kernel-capabilities.json'}
-SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json', 'lan-assistant.json'))
-# user:password@ in a web address. Looked for only where an @ follows: with none, a long run of colons took
-# the square of its length.
-SIGN_IN = re.compile(r'(?i)(https?://)(?=[^\s/@]*@)[^\s/@]+:[^\s/@]+@')
+SENSITIVE_FILES = frozenset(('lan-password.json', 'lan-devices.json', 'lan-assistant.json', 'lan-programs.json'))
+# What stands before the @ in the address of a site or a proxy, up to the last one before the host: the name and the
+# password may each hold an @, and a name alone may be a token.
+SIGN_IN = re.compile(r'(?i)((?:https?|socks[45]?[ah]?)://)[^\s/\x27\x22]+@')
 GPU_UUID = re.compile(r'\b(?:GPU|MIG)-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\b')
-# user:password@ in a web address. Looked for only where an @ follows: with none, a long run of colons took
-# the square of its length.
-SIGN_IN = re.compile(r'(?i)(https?://)(?=[^\s/@]*@)[^\s/@]+:[^\s/@]+@')
 SENSITIVE = re.compile(r'(?:^|[_-])(?:token|password|secret|credential|api[_-]?key)(?:$|[_-])', re.I)
 # Path-bearing fields are retained only as installation-relative names (when a
 # known report root is available) or as a basename under ``<PATH>``.  Reports
@@ -321,7 +318,7 @@ class Redactor:
         value = AUTHORIZATION.sub(r'\1\2\3<REDACTED>', value)
         value = EMAIL.sub('<REDACTED>', value)
         value = GPU_UUID.sub('<REDACTED>', value)
-        value = re.sub(r'\bhf_[A-Za-z0-9_-]{8,}\b', '<REDACTED>', value)
+        value = re.sub(r'\b(?:hf|fvp)_[A-Za-z0-9_-]{8,}\b', '<REDACTED>', value)
         value = re.sub(r'(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+', r'\1<REDACTED>', value)
         value = re.sub(r'(?i)(\b[\w-]{0,64}(?:token|password|secret|api[_-]?key)\s*[=:]\s*)[^\s,;&]+',
                        r'\1<REDACTED>', value)
@@ -865,6 +862,15 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                 add_path(sources_name, sources_log)
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             manifest['errors'].append({'file': sources_name, 'error': type(error).__name__})
+        # How the last openings of the launcher went, one that showed no window included (launcher_opens).
+        try:
+            from .desktop_runtime import launcher_root
+            from .launcher_opens import last
+            opened = last(launcher_root())
+            if opened:
+                add('launcher/opens.json', json.dumps(opened, indent=2).encode('utf-8'))
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            manifest['errors'].append({'file': 'launcher/opens.json', 'error': type(error).__name__})
         # What the browser page found (web/health.js), and the page files of the
         # source ComfyUI served: a missing or changed file explains a page
         # without FreeVideo's styles or workspace.

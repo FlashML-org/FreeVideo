@@ -705,6 +705,8 @@ export function split(record, id, frame, {by = 'user'} = {}) {
     check(whole(frame) && TEXT_BY.includes(by), 'range');
     if (speedEdited(find(record, id))) return splitSpeed(record, id, frame, by);
     const clips = pair(record, id); check(clips.length, 'missing'); busy(clips);
+    // A text still without its sound is said in one piece.
+    check(!clips.some(clip => clip.speech && !clip.source), 'busy');
     const primary = clips[0]; check(frame >= primary.start && frame <= end(primary), 'range');
     if (frame === primary.start || frame === end(primary)) return parse(record);
     const next = copy(record), left = frame - primary.start, rights = [];
@@ -735,7 +737,8 @@ const soundMate = (record, clip) => {
 export function remove(record, ids) {
     assertUnlocked(record, ids);
     check(Array.isArray(ids), 'id'); const selected = linkedIds(record, ids);
-    busy(all(record).filter(clip => selected.has(clip.id)));
+    // A text still without its sound can be taken out while it is made: its page stops the job.
+    busy(all(record).filter(clip => selected.has(clip.id) && !(clip.speech && !clip.source)));
     // Discarding a planned picture that follows imported sound leaves the sound as it was before the plan.
     const kept = new Set(trackBy(record, 'v1').clips.filter(clip => selected.has(clip.id)).map(clip => soundMate(record, clip)?.id).filter(Boolean));
     const next = copy(record);
@@ -1471,6 +1474,15 @@ export function settle(record, ids, pending = 'stopped') {
     let next = update(active, [...new Set(selected)], clip => { if (clip.pending !== null) { clip.pending = pending; clip.reason = null; if (pending === 'draft') clip.job = null; } });
     if (['stopped', 'failed', 'draft', 'queued', 'running'].includes(pending)) for (const id of selected) next = rollback(next, id, pending);
     return next;
+}
+// Making it again failed or was stopped, and the media it has stays: the try is let go, with whatever of it was made.
+// Its description stays as written; describedSince still tells that the media is older than that.
+export function keepCurrent(record, ids) {
+    const selected = linkedIds(record, ids), next = copy(record), held = all(record).filter(clip => selected.has(clip.id));
+    check(held.length && held.every(clip => clip.source), 'missing'); busy(held);
+    detachAttempt(next, [...selected]);
+    for (const id of selected) { const clip = find(next, id); clip.pending = clip.reason = clip.job = clip.part = null; clearPlan(clip); }
+    return finish(next);
 }
 export function dropPlanned(record, ids) {
     const selected = linkedIds(record, ids), next = copy(record);

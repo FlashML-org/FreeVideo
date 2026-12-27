@@ -147,6 +147,19 @@ def forget(results, *, root):
         _LOG.warning('The finished-job record could not be updated.', exc_info=True)
 
 
+def withdraw(identities, *, root):
+    """Jobs that go on after all: the rows that say they were cut off go. Never raises."""
+    try:
+        gone = set(identities)
+        with _LOCK:
+            rows = _rows(root)
+            kept = [row for row in rows if row['id'] not in gone or row.get('status') == 'done']
+            if len(kept) != len(rows):
+                monitoring.save(root / NAME, dict(jobs=kept))
+    except Exception:
+        _LOG.warning('The finished-job record could not be updated.', exc_info=True)
+
+
 ADOPT_BYTES = 256 * 1024
 
 

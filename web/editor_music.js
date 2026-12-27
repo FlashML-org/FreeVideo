@@ -42,7 +42,7 @@ export function musicFailureText(reason, t) {
         music_download_failed: stopped, offline: stopped, write_failed: stopped, disk_failed: stopped, disk_away: stopped,
         disk_space: t('The disk is full. Free some space, then generate again.', '磁盘空间不足，请清理出空间后再生成。'),
         out_of_memory: t('Not enough memory to generate the music. Generate again.', '生成配乐时内存不足。请重新生成。'),
-        unsupported: t('Music cannot be generated on this computer yet.', '这台电脑暂不能生成配乐。'),
+        unsupported: t('Music cannot be generated on this computer. Import a music file of your own into the library, then place it on the timeline.', '这台电脑无法生成配乐。可以把自己的音乐文件导入素材库，再放到时间线上。'),
         missing: t('Generation stopped. Generate again.', '生成已中断，请重新生成。'),
     }[reason] || t('The music could not be generated. Generate again; if it keeps failing, report the problem.', '无法生成配乐。请重新生成；仍然失败时，请提交问题。');
 }

@@ -20,6 +20,7 @@ import weakref
 
 from . import canvas_origin, canvas_store
 from .canvas_store import CanvasError, CanvasStore, deleted, wire
+from .tiers import on_mac
 
 PREFIX = '/freevideo/canvas/v1'
 WRITE_HEADER = 'X-FreeVideo-Canvas'
@@ -49,6 +50,8 @@ class Canvases:
         self.resolve = lambda refs: {}
         # cancel(job id) for a job the object layer runs; None until that layer sets it.
         self.cancel = None
+        # of_film(job id): a take of a film, which goes on without the film's canvas. The object layer sets it too.
+        self.of_film = lambda job: False
         # listener(canvas, message) for every message published, on the server's loop (the Agent's long wait).
         self.listeners = []
         # asked(canvas, act, page) -> (sentence, its assistant) a page's change was asked for, or None: set by the Agent's routes.
@@ -56,6 +59,10 @@ class Canvases:
         # For route modules that extend the canvas API (script breakdown, the Agent's routes): the same route table,
         # guard and reply as these routes, set by register().
         self.routes = self.guarded = self.reply = self.author = None
+
+    def stopped_by_delete(self, document):
+        """The jobs that end when the canvas is deleted: [job id]."""
+        return [job for job in self.running(document) if not self.of_film(job)]
 
     def running(self, document):
         """The jobs still being made for the cards the canvas has now (removed cards left out): [job id]."""
@@ -349,7 +356,7 @@ def register(server=None, *, path=None, held_dir=None):
         found = await asyncio.to_thread(store.get, request.match_info['id'])
         objects = await asyncio.to_thread(canvases.objects, found['document'])
         return reply(dict(id=found['id'], title=found['title'], project=found['project'], episode=found['episode'],
-                          number=found['number'], deleted_at=found['deleted_at'],
+                          number=found['number'], deleted_at=found['deleted_at'], mac=on_mac(),
                           revision=found['revision'], doc=wire(found['document']), objects=objects))
 
     # Many canvases: a name of its own, a copy, Recently deleted (app/API.md "Canvases").
@@ -362,7 +369,7 @@ def register(server=None, *, path=None, held_dir=None):
     @guarded(False)
     async def running(request, body):
         found = await asyncio.to_thread(canvases.store.get, request.match_info['id'])
-        jobs = await asyncio.to_thread(canvases.running, found['document'])
+        jobs = await asyncio.to_thread(canvases.stopped_by_delete, found['document'])
         return reply(dict(count=len(jobs), jobs=jobs))
 
     @routes.post(PREFIX + '/canvases/{id}/copy')
@@ -382,7 +389,7 @@ def register(server=None, *, path=None, held_dir=None):
 
         def remove():
             found = canvases.store.get(request.match_info['id'])
-            jobs = canvases.running(found['document']) if found['deleted_at'] is None else []
+            jobs = canvases.stopped_by_delete(found['document']) if found['deleted_at'] is None else []
             cancelled = 0
             for job in jobs:
                 try:
@@ -521,6 +528,11 @@ def register(server=None, *, path=None, held_dir=None):
                         await ws.send_json(dict(type='objects', views=objects),
                                            dumps=lambda v: json.dumps(v, ensure_ascii=False, separators=(',', ':')))
                         await tell_ended(objects)
+            # The joins that wait for their videos or are being made, whoever asked: told as they began, and not kept in the
+            # document. All handed over at once, so none is said to wait after the word that it ended.
+            joins = getattr(getattr(canvases, 'ops', None), 'joins', None)
+            if joins is not None:
+                await asyncio.gather(*(ws.send_json(row) for row in joins.under_way(canvas)))
             async for message in ws:
                 if message.type == WSMsgType.TEXT and message.data == 'ping':
                     await ws.send_str('{"type":"pong"}')

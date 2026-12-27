@@ -84,7 +84,9 @@ REPOSITORY_HOSTS = {
     'www.modelscope.cn': r'(?:api/v1/)?(?:models/|datasets/)?',
     'github.com': '',
     'api.github.com': r'(?:repos/)?',
-    'ghfast.top': r'(?:https?:/+github\.com/)?',
+    'gh-proxy.com': r'(?:https?:/+github\.com/)?',
+    'ghproxy.net': r'(?:https?:/+github\.com/)?',
+    'ghfast.top': r'(?:https?:/+github\.com/)?',      # no longer asked; in the reports of versions up to 0.7.13
     'pan.quark.cn': '',
     'conda.anaconda.org': '',
 }
@@ -98,7 +100,7 @@ def _shipped():
     try:
         from . import network
         addresses += [url for table in network.SOURCES.values() for url in table.values()]
-        addresses += list(network.PYTHON_MIRRORS.values())
+        addresses += [*network.PYTHON_MIRRORS.values(), *network.OWN_COPIES.values(), network.GIT_MIRROR, *network.RELAYS.values()]
     except Exception:
         pass
     try:

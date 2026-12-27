@@ -28,7 +28,7 @@ from .system import (inference_headroom, inference_memory_sample, inference_envi
                      windows, inference_pressure, inference_emergency_floor, ram_budget_is_estimate)
 from .adaptive import (WorkerExit, classify_failure, local_identity, history_path,
                        attempt_geometry, execute_attempts, complete_observation, benchmark_allocator_limit)
-from .resource_history import ResourceHistory
+from .resource_history import attach, settle, usable as usable_history
 
 
 # A worker that exits after a CUDA error normally does so at once. One whose
@@ -111,6 +111,8 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
     with log.open('w', encoding='utf-8') as stream:
         from .resident_process import ENV, RemoteProcess, SessionRestarted
         module = command[command.index('-m')+1] if '-m' in command else None
+        # Before the worker starts: one that ends at once has written its receipt by the time the calls below return.
+        receipt = FailureReceipt(command, metrics)
         process = None
         if env.get(ENV) and module in ('freevideo_engine.worker', 'freevideo_engine.encode_worker'):
             try:
@@ -129,7 +131,6 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             oom_before = oom_baseline(process.pid)
         except Exception:
             oom_before = None
-        receipt = FailureReceipt(command, metrics)
         failed_since = made_since = None
         ended = False
         try:
@@ -137,7 +138,13 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
                 on_start(process.pid)
             if gpu:
                 from .monitoring import Monitor
-                monitor = Monitor(log.with_suffix('.gpu.csv'), device=gpu, pid=process.pid, host=host_pid(env)).start()
+                try:
+                    monitor = Monitor(log.with_suffix('.gpu.csv'), device=gpu, pid=process.pid, host=host_pid(env)).start()
+                except (OSError, RuntimeError, AttributeError) as error:
+                    # The driver's management library (NVML) does not start, as after a driver update without a restart.
+                    # It only measures: the card itself may work, so the run goes on without the card's readings.
+                    telemetry['gpu_monitor_error'] = str(error)[:200]
+                    print(json.dumps({'event': 'gpu_monitor_off', 'reason': telemetry['gpu_monitor_error']}), flush=True)
             # Progressive residency takes up to this much beyond the planned budget while it samples
             # (progressive.target_bytes); the worker's pinned planes are that memory, not an overrun.
             from .progressive import target_bytes
@@ -264,16 +271,15 @@ def main():
 def suggest_alternatives(error, hardware, options):
     """Name smaller requests this machine can run now, or the free VRAM this one needs, when a smaller one can help.
 
-    That is when only VRAM refused it, or only the RAM its attention outputs and residual are held in, which grows
-    with the size and the length. Any other RAM minimum is the same for every request.
+    VRAM and RAM alike: what a request holds in system memory grows with its size and length too. Each one is planned
+    in full, so a machine with room for none of them is offered none.
 
     A request with a new prompt is first planned for its text encoder, which
     already applies the video stage's VRAM floor, so that is where most
     refusals happen. Suggestions are planned for the video stage either way.
     """
     short = error.details.get('insufficient')
-    staging = short == ['ram'] and error.details.get('ram_requirement') == 'host_staging'
-    if not (short == ['gpu'] or staging) or not options.get('canvas'):
+    if not short or not options.get('canvas'):
         return
     from .policy import (describe_alternatives, describe_free_vram, feasible_alternatives, free_vram_needed,
                          starts_with_automatic_reserve)
@@ -290,7 +296,7 @@ def suggest_alternatives(error, hardware, options):
     if ('gpu_budget_with_automatic_reserve_bytes' in error.details
             and not starts_with_automatic_reserve(hardware, **options)):
         error.withdraw_automatic_reserve()
-    if staging or 'gpu_budget_with_automatic_reserve_bytes' in error.details:
+    if short != ['gpu'] or 'gpu_budget_with_automatic_reserve_bytes' in error.details:
         return
     try:
         needed, advice = free_vram_needed(hardware, **options), ''
@@ -314,8 +320,9 @@ def suggest_alternatives(error, hardware, options):
 
 
 def paging_alternatives(canvas, selected):
-    """For a run of the memory fallback stopped by paging: the smaller requests the planner admits on this machine now
-    without paging other programs out (policy_fallback held), as a refusal names them. Advisory: [] when unknown."""
+    """For a run stopped by paging, or one that ran out of the card's memory: the smaller requests the planner admits on
+    this machine now without paging other programs out (policy_fallback held), as a refusal names them. Advisory: []
+    when unknown."""
     from .hardware import detect
     from .policy import feasible_alternatives
     from .policy_fallback import held
@@ -330,6 +337,17 @@ def paging_alternatives(canvas, selected):
             return feasible_alternatives(detect(), canvas, **options)
     except Exception:  # A suggestion is advisory; the stop stands as it is.
         return []
+
+
+def ran_out(report, canvas, selected):
+    """The error of a request that was tried below the planner's estimates and ran out of the card's memory in every
+    placement (CardRanOut), or None: another failure, a request the planner admitted, or nothing smaller to name."""
+    from .policy import CardRanOut
+    last = (report.get('resource_attempts') or [{}])[-1].get('failure') or {}
+    if last.get('kind') != 'gpu_oom' or not (selected.get('policy') or {}).get('capacity_trial'):
+        return None
+    rows = paging_alternatives(canvas, selected)
+    return CardRanOut(rows) if rows else None
 
 
 def low_memory_mode(engine):
@@ -417,7 +435,7 @@ def card_room_beside(hardware, state, environment):
 def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environment=None):
     """Plan with idle-cache accounting; reclaim once if it prevents admission."""
     from .hardware import detect
-    from .policy import choose, ResourceBudgetError
+    from .policy import ESTIMATED_GPU_REQUIREMENTS, choose, ResourceBudgetError
     from .kernel_capabilities import available_backends
     from .resident_process import credit, release_idle_cache, ENV, SessionRestarted
     environment = os.environ if environment is None else environment
@@ -498,7 +516,7 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                 details = estimate.details
                 cache_cannot_resolve = (attempt or not state or not environment.get(ENV) or
                     details['gpu_capacity_bytes'] - details['gpu_reserve_bytes'] < details['gpu_minimum_bytes'])
-                if (details['insufficient'] != ['gpu'] or details.get('gpu_requirement') != 'estimated_working_set'
+                if (details['insufficient'] != ['gpu'] or details.get('gpu_requirement') not in ESTIMATED_GPU_REQUIREMENTS
                         or not cache_cannot_resolve):
                     raise
                 budget = details['gpu_available_bytes'] - details['gpu_reserve_bytes']
@@ -1291,7 +1309,7 @@ def _run(args):
                         args.task = profile['engine']['task'] = task_for(media)
                         voice_reference['used'] = True
             resource_identity = local_identity(hardware, args.cache)
-            history = ResourceHistory(history_path())
+            history = usable_history(history_path())
             history.recover_pending()
             report['resource_history'] = str(history.path)
             state = None
@@ -1439,7 +1457,7 @@ def _run(args):
                                 ram_budget_is_estimate=ram_budget_is_estimate(args),
                                 minimum_available_bytes=inference_emergency_floor(profile['inference_ram_budget_gb'] * 1e9,
                                     getattr(args, 'ram_reserve_gib', None)),
-                                on_start=lambda pid: history.attach_worker(encoder_attempt, pid, phase='encoding'))
+                                on_start=lambda pid: attach(history, encoder_attempt, pid, phase='encoding'))
                             encoded = json.loads(destination.with_suffix('.encoding.json').read_text(encoding='utf-8'))
                             if encoded.get('success') is not True or not condition.is_file():
                                 raise ValueError('Encoder exited without verified conditioning')
@@ -1451,7 +1469,7 @@ def _run(args):
                             failure = classify_failure(error, failed_encoding)
                             report['encoding_resources'] = getattr(error, 'telemetry', {})
                             failed_record = dict(phase=failed_encoding.get('phase', 'encoding'), failure=failure)
-                            history.finish(encoder_attempt, failure['outcome'], details=failure)
+                            settle(history, encoder_attempt, failure['outcome'], details=failure)
                             overrides = fresh_process_retry(failure, failed_encoding) if encoder_try == 1 else None
                             if overrides is None:
                                 report['encoding_failure'] = dict(failed_record)
@@ -1477,7 +1495,7 @@ def _run(args):
                             print(json.dumps(dict(event='encoder_fresh_retry', overrides=overrides)), flush=True)
                             continue
                         break
-                    history.finish(encoder_attempt, 'success', details={'reason': 'Encoder exited with conditioning',
+                    settle(history, encoder_attempt, 'success', details={'reason': 'Encoder exited with conditioning',
                         'encoding': encoded, 'resources': report.get('encoding_resources'),
                         'prompt_characters': len(encoding['prompt'])})
                 report['encoding'] = json.loads(destination.with_suffix('.encoding.json').read_text(encoding='utf-8'))
@@ -1844,7 +1862,7 @@ def _run(args):
                         minimum_available_bytes=inference_emergency_floor(selected['inference_ram_budget_gb'] * 1e9,
                             getattr(args, 'ram_reserve_gib', None)),
                         gpu=resource_identity['gpu']['uuid'],
-                        on_start=lambda pid: history.attach_worker(attempt, pid, phase='video'),
+                        on_start=lambda pid: attach(history, attempt, pid, phase='video'),
                         paging_guard=PagingGuard(headroom=fallback) if guarded else None)
                 except BaseException as error:
                     if isinstance(error, PagingStop) and took is not None:
@@ -1982,6 +2000,11 @@ def _run(args):
                     archive=archive, report=report, persist=persist, on_retry=retry,
                     automatic=not args.profile or getattr(args, 'recover_placement', False),
                     max_retries=getattr(args, 'resource_retries', 2))
+            except Exception as error:
+                named = ran_out(report, planned_canvas(args, canvas), profile)
+                if named is None:
+                    raise
+                raise named from error
             finally:
                 if take_off:
                     from .policy import memory_take_on

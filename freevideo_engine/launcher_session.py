@@ -68,6 +68,7 @@ def log_error(trace, root=None):
     _last_logged[0] = text
     return path
 RECEIPT_POLL_SECONDS = 5
+EXIT_AGAIN = 30 * 60         # an exit this soon after FreeVideo was started again for another one is not followed by a third start
 
 
 # package_cleanup.failure_reason codes; the raw error stays in the details.
@@ -149,8 +150,8 @@ STEP_CAUSES = (
      ('The disk is full. The downloaded files are kept; free some space and the retry continues from where it stopped.',
       '磁盘空间不足。已下载的文件都已保留，腾出空间后重试会从中断处继续。')),
     (r'Permission denied|Access is denied|EACCES|EPERM|read-only file system',
-     ('FreeVideo cannot write to the install location. The downloaded files are kept.',
-      '没有写入安装位置的权限。已下载的文件都已保留。')),
+     ('This account cannot write to the install location. Make sure it can, then try again; the downloaded files are kept.',
+      '当前账户没有写入安装位置的权限。请确认可以写入后重试，已下载的文件会保留。')),
     (r'connection (reset|refused|aborted)|timed? ?out|Could not fetch|Temporary failure in name resolution|Name or service not known|getaddrinfo|URLError|SSL',
      ('The network connection was interrupted. The downloaded files are kept, and the retry continues from where it stopped.',
       '网络连接中断。已下载的文件都已保留，重试会从中断处继续。')),
@@ -292,6 +293,8 @@ class Session:
     old_versions_retired = None
     archives_busy = False
     action_notice = ''
+    away_form, away_disk = None, ''            # what the location page showed when the disk of the installation was found away, and that disk
+    away_times = 0             # how often it was, so that an answer about an earlier time is not taken for this one
     image_engine_probe, image_engine_clicked = None, False
     # The report form opened last: (key, when). The same report is not opened again within REPORT_COOLDOWN.
     report_opened = ('', 0.)
@@ -305,7 +308,7 @@ class Session:
     attention = 0
     add_video_seen = None
 
-    def __init__(self, source=None, *, controller=None, store=None, updater=None, smoke=False):
+    def __init__(self, source=None, *, controller=None, store=None, updater=None, smoke=False, unattended=False):
         from .offline_packages import Importer
         from .installation_cleanup import Cleaner
         from .model_upgrade import ModelUpgrade
@@ -352,6 +355,8 @@ class Session:
         self.token = ''
         self.error = ''
         self.field_error = {}
+        self.lan_programs_failed = ''
+        self.lan_programs_seen = ''     # the installation whose programs were last seen allowed
         self.notice = ''
         self.action_notice = ''
         self.pending_update = None
@@ -384,6 +389,10 @@ class Session:
         self.page_check = PageCheck()
         self.browser_opened = None
         self.page_error = ''
+        self.unattended = unattended        # FreeVideo.exe /S: no page is opened and no update starts (unattended.py)
+        self.restarting = ''                # the person asked FreeVideo to restart: 'stop' until it has ended, 'start' until it runs again
+        self.exit_handled = None            # the record of the exit that was looked at last
+        self.exit_started = None            # when FreeVideo was last started again after it had ended by itself
         self.started = None
         self.closing = False
         self.archives_busy = False
@@ -409,6 +418,8 @@ class Session:
             self.page = 'launcher'
             if not smoke:
                 self.keep_network_address()
+        elif self.selected and self.away(True):
+            self.disk_is_away()
         elif self.saved_setup.get('status') in ('running', 'failed', 'cancelled'):
             self.page = 'progress'
         self.updater = updater
@@ -417,8 +428,10 @@ class Session:
             identity = current_build()
             if identity:
                 self.updater = UpdateClient(identity, launcher_root(), language=self.language)
+                from . import launcher_update
+                launcher_update.connection = lambda: launcher_update.connection_of(self.engine_root)
         candidate = None
-        if self.updater and not smoke:
+        if self.updater and not smoke and not unattended:
             from .launcher_settings import auto_update_setting
             from .launcher_update import manual_install, next_start_candidate, next_start_unasked
             # One downloaded by itself waits while automatic updates are turned off.
@@ -433,7 +446,7 @@ class Session:
             self.next_start_install = True
             self.update_intent, self.update_source, self.update_hold = 'launcher', 'start', False
             self.updater.run('download', candidate, **({'background': True} if next_start_unasked(self.updater.root) else {}))
-        elif self.updater and not self.updater.busy:
+        elif self.updater and not self.updater.busy and not unattended:
             self.updater.run('check')
         if self.updater and replaced and not smoke:
             from . import update_rollback
@@ -545,8 +558,11 @@ class Session:
                       '路径中的第 {number} 个文件夹名含有 Windows 不允许出现在文件夹名中的控制字符。请修改该名称，或另选一个文件夹。',
                       {'number': number})
 
-    def location_problem_text(self, found):
+    def location_problem_text(self, found, disk=''):
         """The line under a folder field for a folder nothing can be installed in (installed_files.location_problem)."""
+        if found == 'away':
+            return self.t('"{name}" is not connected. Connect it to continue.', '“{name}”没有连接，请接上这块硬盘。',
+                          {'name': disk})
         if found == 'number-sign':
             return self.t('The installation path cannot contain "#". Choose another folder.',
                           '安装位置的路径里不能有“#”，请换一个文件夹。')
@@ -558,15 +574,57 @@ class Session:
     def location_problem(self, now=False):
         """What is wrong with the folder on the location page, said there while another can be chosen. Read off the
         interface thread and again from time to time, as a disk may be slow to answer or be changed; now=True: at once."""
-        if self.page != 'comfy' or not self.form['new_comfy']:
+        if self.page != 'comfy':
             return ''
-        engine, destination = self.form['engine'].strip(), self.form['destination']
+        if self.away_form == self.form and not now:
+            return self.location_problem_text('away', self.away_disk)        # until _disk_is_back finds it there
+        new, engine, destination = self.form['new_comfy'], self.form['engine'].strip(), self.install_location()
         def read():
-            return installed_files.location_problem(engine or installed_files.chosen(destination)[1])
+            gone = self.away(self.away_form == self.form)
+            if gone or not new:
+                return 'away' if gone else '', gone
+            return installed_files.location_problem(engine or installed_files.chosen(destination)[1]), ''
         try:
-            return self.location_problem_text(read() if now else disk_space._cache.get(('location', engine, destination), read))
+            return self.location_problem_text(*(read() if now else disk_space._cache.get(('location', engine, destination), read) or ('', '')))
         except (OSError, RuntimeError, ValueError):
             return ''       # said by the step that uses the folder
+
+    def away(self, installed):
+        """The name of the disk that is not there (disk_space.away) under the installation in use, or under the folders
+        the location page shows; '' when it is there."""
+        folders = ([self.selected.get('engine'), self.selected.get('root')] if installed and self.selected else
+                   [self.form['engine'].strip(), self.install_location()])
+        return next(filter(None, map(disk_space.away, filter(None, folders))), '')
+
+    def model_folders_away(self):
+        """The folders of models to use again whose disk is not there: they are left out of the check, and their models would
+        be downloaded once more."""
+        folders = tuple(self.form.get('model_dirs') or ())
+        return folders and disk_space._cache.get(('models', folders), lambda: [row for row in folders if disk_space.away(row)]) or []
+
+    def disk_is_away(self):
+        """The installation cannot be opened, as its disk is not there or its folder is gone: the location page says so, and
+        offers another folder. Nothing is forgotten: once the disk is there again, that installation opens (_disk_is_back)."""
+        self.away_disk = self.away(True)
+        self.away_times += 1
+        self.away_form = dict(self.form) if self.away_disk else None
+        self.action_notice = 'installation_unavailable'
+        self.page = 'comfy'
+
+    def _disk_is_back(self):
+        if self.away_form is None or self.controller.busy:
+            return
+        if self.page != 'comfy' or self.form != self.away_form or not self.selected:
+            self.away_form = None       # another folder was chosen
+            if self.action_notice == 'installation_unavailable':
+                self.action_notice = ''
+        elif disk_space._cache.get(('back', self.away_times), lambda: (self.away(True),)) == ('',):
+            self.away_form = None
+            if self.controller.restore({'installation': self.selected}):
+                self.remember(self.controller.selection, persist=False)
+                self.action_notice = ''
+                self.page = 'launcher'
+                self.keep_network_address()
 
     def chinese(self):
         """Whether text written as an (English, Chinese) pair shows its Chinese: the interface is Simplified Chinese. Other
@@ -805,6 +863,18 @@ class Session:
             except ValueError:
                 raise ValueError(self.t(ERROR_EN, ERROR_ZH)) from None
             return
+        if key == 'proxy_address':
+            # For all downloads of this account; empty goes back to the system's proxy.
+            from . import proxy
+            before = proxy.chosen()
+            try:
+                proxy.choose(value)
+            except ValueError:
+                raise ValueError(self.t('Not a valid address, for example {example}', '地址不对，例如 {example}',
+                                        dict(example='http://127.0.0.1:7890'))) from None
+            if proxy.chosen() != before:
+                self._engine_write(lambda root: self.probe.select(root))        # a download under way takes the new way
+            return
         if key not in self.form:
             return
         if self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy:
@@ -816,7 +886,7 @@ class Session:
                 raise ValueError(self.folder_name_problem(found))
             found = key == 'engine' and installed_files.location_problem(value)
             if found:
-                raise ValueError(self.location_problem_text(found))
+                raise ValueError(self.location_problem_text(found, disk_space.away(value)))
         if key in ('separate', 'repair', 'new_comfy', 'sampling_caches', 'lan_access', 'lan_moved', 'image_model', 'prompt_model', 'prompt_hint_dismissed'):
             value = bool(value)
         if key == 'url':
@@ -824,7 +894,7 @@ class Session:
                 value = local_url(str(value))
             except ValueError as exc:
                 if str(exc).startswith(('Invalid port', 'Port ')):
-                    message = self.t('The server port is not valid.', '服务端口无效。')
+                    message = self.t('The server port is not valid. Enter a number from 1 to 65535.', '服务端口无效，请填写 1 到 65535 之间的数字。')
                 else:
                     message = self.t(
                         'Enter localhost or an IP address of this computer, for example http://127.0.0.1:8188.',
@@ -1245,6 +1315,8 @@ class Session:
                 == Path(plain(resolved(root / 'engine')))):
             values['installation'] = selected
         controller.restore(values)
+        # The icon check the opening left for later goes with the controller that is replaced.
+        controller.shortcut_due = getattr(self.controller, 'shortcut_due', False) is True
         self.controller.close()
         self.repair_request = None
         self.controller = controller
@@ -1292,6 +1364,12 @@ class Session:
         if name in ('primary', 'retry') and self.first_use_installing() and self.page != 'launcher':
             self.explain_busy()   # it is installing already: a click now must not queue a second installation
             return
+        if (name in ('primary', 'retry') and self.page != 'comfy' and not self.controller.busy
+                and getattr(self.controller, 'fixed_environment', False) is not True and self.away(self.page == 'launcher')):
+            # Not an error to read: the page with the folder says which disk it is, and another can be chosen there.
+            self.error = ''
+            self.disk_is_away() if self.selected else setattr(self, 'page', 'comfy')
+            return
         setup_action = (name == 'primary' and self.page != 'launcher'
                         or name == 'retry' and self.retry_kind() != 'launch')
         if setup_action and self.task_busy():
@@ -1318,19 +1396,23 @@ class Session:
             return
         if self.controller.busy:
             if name == 'stop':
+                self.restarting = ''
                 self.controller.cancel()
             return
         if name == 'stop' and self.first_use_installing():
             self.controller.run('stop_first_use')   # the first install runs behind the page, in a process of its own
             return
         self.error = ''
-        if name == 'stop-engine':
+        if name in ('stop-engine', 'restart-engine'):
             owns = getattr(self.controller, 'owns_server', None)
+            if self.restarting and name == 'restart-engine':
+                return                  # pressed twice: it is one restart
             if callable(owns) and owns() is True:
                 # An update waiting for the video to finish would start the engine again: the user asked for a stop.
                 self.setup_job_wait = False
+                self.restarting = 'stop' if name == 'restart-engine' else ''
                 self.queue_state = None
-                self.controller.run('stop_engine')
+                self.controller.run('stop_engine', *([True] if self.restarting else []))
             return
         if name == 'primary' and self.importer.state.get('status') == 'review':
             if not accepted:
@@ -1457,8 +1539,7 @@ class Session:
             if not self.controller.restore({'installation': self.selected}):
                 # A moved, renamed or unplugged folder is expected: go to Setup
                 # with the saved paths filled in instead of a failure card.
-                self.action_notice = 'installation_unavailable'
-                self.page = 'comfy'
+                self.disk_is_away()
                 return
             self.page = 'launcher'
             return
@@ -1858,7 +1939,7 @@ class Session:
         from .image_gen import image_pack
         try:
             vram = json.loads((Path(self.engine_root()) / 'machine.json').read_text(encoding='utf-8')).get('vram_gib')
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             vram = None
         return 'h3-image:' + image_pack.default_tier(vram)
 
@@ -2376,8 +2457,8 @@ class Session:
                 # Setup marks the installation unfinished when it starts; then
                 # Retry on the setup page restores the previous model.
                 upgrade.switch_failed(row.get('error') or self.t(
-                    'The model switch stopped before it finished. Select Retry on the setup page; if it cannot finish, '
-                    'the previous model is restored.', '模型切换未完成。请在安装页点击“重试”；无法完成时会恢复原来的模型。'),
+                    'The model switch stopped before it finished. Try again on the Installation page; if it cannot finish, '
+                    'the previous model is restored.', '模型切换未完成。请到“安装”页重试；无法完成时会恢复原来的模型。'),
                                       kept=self._installation_ready())
 
     def language_view(self):
@@ -2493,6 +2574,8 @@ class Session:
             return
         from .windows_ux import open_browser
         self.browser_attempted = True
+        if self.unattended:
+            return
         self.browser_url = self.controller.state['url']
         address = self._browser_url(page or self.browser_url)
         moved_from = None if page else self.controller.state.get('moved_from')
@@ -2552,6 +2635,11 @@ class Session:
     def select_proxy_mode(self, mode):
         self._engine_write(lambda root: self.probe.select(root, proxy_mode=mode))
 
+    @staticmethod
+    def proxy_address():
+        from . import proxy
+        return proxy.shown()
+
     def _engine_write(self, write):
         """A choice saved in the engine folder, which may not exist before installing: where Windows does not let this
         account create it there, the error says so in the installation folder failure's words, not as a bare refusal."""
@@ -2574,12 +2662,13 @@ class Session:
             root = self.engine_root()
             if (io_path(root) / 'machine.json').is_file():
                 # The hardware check has run (machine.json is there): an unavailable level now means no GPU was identified.
-                self.compatibility = dict(check_installation(root), checked=True)
+                self.compatibility = dict(check_installation(root, wait=.5), checked=True)
                 if self.compatibility.get('notice'):
                     from .compatibility_copy import notice_text
                     self.notice = Phrase(notice_text(self.compatibility, False), notice_text(self.compatibility, True),
                                          self.ui_language())
-        except (OSError, ValueError, RuntimeError):
+        except Exception:       # read before the window opens, and only shown: whatever is wrong with it, the window opens
+            log_error('Reading the compatibility setting failed:\n' + __import__('traceback').format_exc())
             self.compatibility = dict(available=False, level=0, automatic=False)
 
     def device_change(self):
@@ -2621,7 +2710,7 @@ class Session:
     def set_compatibility(self, level, automatic):
         from .compatibility import Store, installed_identity
         root = self.engine_root()
-        Store(root).set(installed_identity(root), level, automatic)
+        Store(root).set(installed_identity(root), level, automatic, shown=self.compatibility)
         self.inspect_compatibility()
 
     def set_compatibility_level(self, level):
@@ -3113,6 +3202,42 @@ class Session:
         self.model_groups = []
         self.started = time.monotonic()
 
+    def _start_after_exit(self):
+        """FreeVideo ended by itself while it was open: it is started again at once, as the person's own click would. The page
+        that is open finds it at the same address. Ending again within EXIT_AGAIN seconds shows the card instead, and so
+        does an exit while something else is under way here."""
+        now, last = time.monotonic(), self.exit_started
+        if (last is not None and now - last < EXIT_AGAIN or self.closing or self.smoke or self.page not in ('launcher', 'progress')
+                or self.controller.state.get('status') != 'restart-required' or self.update_intent or self.pending_update or self.pending_action
+                or self.task_busy(downloads=False) or self.updater and self.updater.busy):
+            return
+        self.exit_started = now
+        self._start_again()
+
+    def _start_after_stop(self):
+        """The second half of the person's Restart, once FreeVideo has ended. On the launch page it goes on beside a download of
+        models, as Launch does."""
+        if not self.restarting or (self.task_busy(downloads=False) if self.page != 'launcher' else
+                                   self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy
+                                   or self.closing or self.model_switch or self.engine_updating):
+            return
+        asked, ended = self.restarting, self.controller.state.get('status') == 'ready'
+        if asked == 'stop' and ended and not self.closing and self.page not in ('launcher', 'progress'):
+            return                      # another page is open: it starts when the person comes back from there
+        self.restarting = ''
+        if asked == 'stop' and ended and not self.closing:
+            self._start_again()
+            self.restarting = 'start'
+
+    def _start_again(self):
+        """Start FreeVideo at the address it had. The page that is open is used again: nobody asked for another."""
+        opened = self.page_opened
+        try:
+            self.action('primary')
+            self.page_opened = opened
+        except Exception as error:
+            self.error = str(error)
+
     def _start_after_relaunch(self):
         """The start the launcher that opened this one could not make: made once, as the person's own click would."""
         if (not self.relaunch_start or self.closing or getattr(self.controller, 'busy', False) or self.page != 'launcher'
@@ -3244,6 +3369,8 @@ class Session:
 
     def _tick_updates(self):
         self.updates_ticked = True
+        if self.unattended:
+            return
         now = time.monotonic()
         updater = self.updater
         self.note_running_version()
@@ -4087,6 +4214,8 @@ class Session:
             url = getattr(self.controller, 'server_url', None)
             if self.stops_for_update and url and self.controller.owns_server():
                 announce_stop(url, 'update')
+            if self.restarting:             # between its two halves: nothing of it is running that would be cancelled
+                getattr(self.controller, '_give_up_restart', lambda: None)()
             self.controller.close()
             from .launcher_bridge import remove
             remove(self.bridge)
@@ -4241,15 +4370,23 @@ class Session:
         self._read_card({})
         if isinstance(self.controller, Controller) and not self.controller.busy:
             self.controller.check_server_exit()
+            self.controller.check_shortcut()
+            # Read from the state: the look at the network links may have been the first to notice.
+            ended = self.controller.state.get('engine_exit')
+            if ended and ended is not self.exit_handled:
+                self.exit_handled = ended
+                self._start_after_exit()
             self.controller.poll_access_proxy()
             self.sync_lan_from_store()
             if self.controller.adopt_finished_first_use():
                 self.first_use_run = False
                 self._first_use_done()
+        self._disk_is_back()
         self._recover_silent_start()
         self._replace_broken_code()
         self._repair_lost_python()
         self._start_after_relaunch()
+        self._start_after_stop()
         self._resume_interrupted_setup()
         self._continue_first_use()
         if self.page in ('comfy', 'models') and self.first_use_failure() and not self.first_use_failure_shown:
@@ -4764,6 +4901,70 @@ class Session:
         # The links change with the password; do not wait for the next poll.
         self.controller.access_polled = 0
 
+    def lan_programs_state(self):
+        """(whether programs on other computers may use this FreeVideo, whether they could until a moment ago). Their key ends
+        by the switch, with LAN access and with the password or link it was made for (lan_programs)."""
+        engine = (self.controller.selection or {}).get('engine')
+        if not engine or self.form.get('lan_access') is not True:
+            return False, False
+        from . import lan_programs
+        try:
+            on = lan_programs.current(engine) is not None
+        except (OSError, ValueError):
+            return False, False
+        if on:
+            self.lan_programs_seen = engine
+        return on, not on and self.lan_programs_seen == engine
+
+    def change_lan_programs(self, action):
+        """'on', 'off' or 'replace'. What could not be saved stays as it was and is said under the switch."""
+        engine = (self.controller.selection or {}).get('engine')
+        if not engine or action != 'off' and self.form.get('lan_access') is not True:
+            return
+        from . import lan_programs
+        try:
+            with self.store.exclusive():
+                if action == 'off':
+                    lan_programs.off(engine)
+                elif action == 'replace' or lan_programs.current(engine) is None:
+                    lan_programs.renew(engine)
+            self.lan_programs_failed = ''
+        except OSError as error:
+            log_error('Programs on other computers, %s: %s' % (action, type(error).__name__))
+            self.lan_programs_failed = action
+
+    def lan_programs_message(self):
+        failed = self.lan_programs_failed
+        return (self.t('Could not turn it on. Try again.', '未能开启。请重试。') if failed == 'on' else
+                self.t('Could not turn it off. Try again.', '未能关闭。请重试。') if failed == 'off' else
+                self.t('Could not replace it. Try again.', '未能更换。请重试。') if failed else '')
+
+    def lan_programs_text(self):
+        """What Copy puts on the clipboard: address, key and an example. '' while there is no address. The key goes nowhere else:
+        not into a snapshot, a log or a report."""
+        from . import lan_programs
+        engine, links = (self.controller.selection or {}).get('engine'), self.controller.access_links
+        row = lan_programs.current(engine) if engine else None
+        if row is None or self.controller.state.get('status') != 'open' or not isinstance(links, list) or not links:
+            return ''
+        parts = urlsplit(str(links[0]))
+        address = '%s://%s%s' % (parts.scheme, parts.netloc, lan_programs.PREFIX)
+        return '\n'.join((
+            self.t('FreeVideo: make images and videos from a program on another computer', 'FreeVideo：在其他电脑上用程序生成图片和视频'), '',
+            self.t('Address: {address}', '地址：{address}', dict(address=address)),
+            self.t('Connection key: {key}', '连接密钥：{key}', dict(key=row['key'])), '',
+            self.t('Send this with every request: {header}', '每个请求都要带上：{header}', dict(header='Authorization: Bearer ' + row['key'])),
+            self.t('First send a GET request to the address above: it returns the full instructions and the sizes and lengths to choose from.',
+                   '先用 GET 请求上面的地址，会返回完整的用法，以及可以选择的尺寸和时长。'), '',
+            self.t('Example: a 5-second video (on Windows, run it in Command Prompt)', '例子：生成一条 5 秒的视频（Windows 请在命令提示符中运行）'),
+            lan_programs.example(address, row['key']),
+            self.t("The answer has the task's id. GET /jobs/ID shows its progress; when it is done, GET /jobs/ID/result downloads the video.",
+                   '返回的内容里有任务编号（id）。用 GET /jobs/编号 查看进度，完成后用 GET /jobs/编号/result 下载视频。'), '',
+            self.t('If it cannot connect, copy this again in the FreeVideo launcher: the address of the computer that runs FreeVideo may have changed.',
+                   '如果连接不上，请在 FreeVideo 启动器里重新复制，运行 FreeVideo 的电脑的地址可能已经改变。'),
+            self.t('Anyone with the key can make images and videos on the computer that runs FreeVideo, so keep it private.',
+                   '拿到密钥的人可以用运行 FreeVideo 的电脑生成图片和视频，请勿公开。'), ''))
+
     REPORT_COOLDOWN = 60.
 
     @staticmethod
@@ -4810,6 +5011,7 @@ class Session:
         # import or a cleanup started from that page is.
         working = bool(self.importer.busy or self.cleaner.busy or first_use
                        or (self.controller.busy and row.get('status') != 'review'))
+        lan_programs, lan_programs_ended = self.lan_programs_state()
         task = row.get('task', {})
         port_from = int(row['moved_from']) if row.get('status') == 'open' and 'moved_from' in row else 0
         port_to = (urlsplit(row.get('selection', {}).get('url') or row['url']).port or 80) if port_from else 0
@@ -5042,7 +5244,7 @@ class Session:
         repair_state = dict(can_repair=self.can_repair(), repairs_page=self.repairs_page(), unavailable=self.repair_unavailable())
         retry = self.retry_kind()
         launch = retry == 'launch'
-        from .failure_details import MODEL_FOLDER_CROWDED
+        from .failure_details import MODEL_FOLDER_CROWDED, away_drive
         # The person's own folder, as the unredacted error names it: shown whole on the card, matched with "Reuse models".
         crowded = re.search(MODEL_FOLDER_CROWDED, str(raw_error or ''), re.M)
         failure = self.both(lambda zh: launcher_failure(error, zh=zh, **repair_state, model_package=model_mismatch_package(raw_error, zh),
@@ -5053,6 +5255,11 @@ class Session:
         if failure.get('kind') == 'model-folder-crowded':
             # Translated with the placeholder; the path is shown whole, as found.
             failure['detail'] = failure['detail'].replace('{folder}', failure['folder'])
+        drive = failure.get('kind') == 'disk-missing' and (failure.get('disk') or away_drive(raw_error))
+        if drive:
+            # Which disk it is: the text handed in no longer says it, as paths are left out of what is shown.
+            failure['action'] = (self.t('Connect "{name}" and try again, or install on another disk.', '请接上“{name}”后重试，或者改装到其他硬盘。', {'name': drive})
+                                 if self.form['new_comfy'] else self.t('Connect "{name}", then try again.', '请接上“{name}”后重试。', {'name': drive}))
         if failure.get('kind') == 'gpu-driver-missing':
             from .display_adapters import adapters, line, nvidia_driver_listed, only_other_vendors
             names = adapters()
@@ -5088,9 +5295,11 @@ class Session:
             failure['step'] = True
             for sentence in UNKNOWN_NEXT_STEP:
                 failure['detail'] = failure['detail'].replace(sentence, '').strip()
-            # One written sentence on why and what is kept, by the kind of error; none when the kind is not known.
+            # One written sentence on why and what is kept, by the kind of error; none when the kind is not known. The card
+            # shows no action beside a detail, so a cause with a next step of its own keeps it (the disk's sentence says both).
+            known = failure['action'] and failure.get('kind') != 'disk'
             for pattern, words in STEP_CAUSES:
-                if not failure['detail'] and re.search(pattern, str(raw_error or ''), re.I):
+                if not known and not failure['detail'] and re.search(pattern, str(raw_error or ''), re.I):
                     failure['detail'] = self.both(lambda zh: words[zh])
                     break
         if failure.get('path'):
@@ -5171,6 +5380,7 @@ class Session:
             download_state.update(error=self.t(*DOWNLOAD_COPY['error_read']), needs_check=True)
         from . import launcher_models
         ways = self.rollback_view() or {}
+        disk_away = self.page == 'comfy' and self.action_notice == 'installation_unavailable' and self.away_form == self.form
         return plain_data(dict(download_list=download_state, sampling_cache_bytes=total_bytes(), version=__version__, image_pack=image_pack,
                                model_list=launcher_models.model_list(self, image_pack, prompt_model),
             prompt_model=prompt_model, bytes_per_second=speed,
@@ -5182,7 +5392,9 @@ class Session:
             video_missing=self.page == 'launcher' and self.video_missing(), can_add_video=self.can_add_video(),
             page=self.page, status=('review' if offline_review else self.importer.state['status'] if offline_progress
                                     else row.get('status', 'idle')), busy=busy, working=working,
-            action_notice=self.t(*ACTION_COPY[self.action_notice], {'old': self.back_version}) if self.action_notice else '',
+            action_notice=(self.t('"{name}" is not connected. Connect it, or choose another folder.', '“{name}”没有连接。请接上这块硬盘，或选择其他文件夹。',
+                                  {'name': self.away_disk}) if disk_away else
+                           self.t(*ACTION_COPY[self.action_notice], {'old': self.back_version}) if self.action_notice else ''), disk_away=disk_away,
             action_notice_key=self.action_notice or '',
             setup_pending=bool(self.pending_action) or self.setup_job_wait, setup_job_wait=self.setup_job_wait,
             setup_wait_text=self.t(*ACTION_COPY['setup_job' if self.setup_job_wait else 'setup_queued']),
@@ -5205,7 +5417,7 @@ class Session:
             version_checking=self.version_checking(),
             field_error=dict(self.field_error or {}), retry_kind=self.retry_kind(), notice=self.notice,
             device_change=self.device_change() if self.page == 'launcher' and self.can_repair() else None,
-            focus_model_folder=self.focus_model_folder,
+            focus_model_folder=self.focus_model_folder, model_folders_away=self.model_folders_away(),
             # Qt reads a list as an array; LEVELS is a tuple.
             compatibility=dict(self.compatibility, levels=list(self.compatibility.get('levels') or ())),
             report=dict(self.report, error=self.t(*EXPORT_FAILURES.get(self.report.get('reason') or 'other',
@@ -5217,7 +5429,7 @@ class Session:
             # keep publishing changed snapshots after a launch has failed.
             elapsed=duration(time.monotonic()-self.started) if self.started and busy else '', summary=' · '.join(estimate),
             failure=failure, switch_failed=self.switch_failed(), card_unfit=self.card_unfit(failure, str(raw_error or '')), card_fits=self._card == 'fits', report_opened=self.report_opened[0] if self.report_cooling(self.report_opened[0]) else '',
-            source=source, source_name=self.both(lambda zh: source_name(source, zh)), proxy_mode=preferences['proxy_mode'],
+            source=source, source_name=self.both(lambda zh: source_name(source, zh)), proxy_mode=preferences['proxy_mode'], proxy_address=self.proxy_address(),
             probe=probe, speeds=speeds, token_set=bool(self.token),
             log=self.t(*ACTION_COPY['first_use_log']) if first_use else self.tail.text,
             logs=[] if first_use else [dict(label=log_name(n, language), path=str(p)) for n, p in self.controller.terminal_sources()],
@@ -5225,8 +5437,9 @@ class Session:
             access_links=(list(self.controller.access_links) if row.get('status') == 'open'
                           and isinstance(self.controller.access_links, list) else []),
             lan_qr=self.lan_qr_rows(), lan_password_set=self.lan_password_state()[1],
+            lan_programs=lan_programs, lan_programs_ended=lan_programs_ended, lan_programs_message=self.lan_programs_message(),
             can_stop_engine=row.get('status') == 'open' and getattr(self.controller, 'owns_server', lambda: False)() is True,
-            stopping=bool(busy and row.get('action') in ('stop_engine', 'stop_first_use')),
+            stopping=bool(busy and row.get('action') in ('stop_engine', 'stop_first_use')) and not self.restarting, restarting=bool(self.restarting),
             lan_password_available=self.lan_password_state()[0], lan_password_min=self.lan_password_min(),
             lan_message=(self.t('LAN access has stopped. Turn it on again.', '局域网访问已停止，请重新开启。')
                          if row.get('lan_status') == 'stopped' else

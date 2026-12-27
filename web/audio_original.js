@@ -46,7 +46,7 @@ export function checkOriginal(api, row) {
 
 export function failureText(result, t) {
     if (result.message && result.message_zh) return t(result.message, result.message_zh);
-    return t('This audio could not be used as is.', '无法原样使用这段音频。');
+    return t('Could not check whether this audio can be used as is. Try again, or choose "Reference".', '未能确认这段音频能否原样使用。请重试，或改选“参考”。');
 }
 
 // Where the engine refuses Use as is (continuing a video, a first-pass preview), the Studio
