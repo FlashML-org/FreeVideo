@@ -38,6 +38,7 @@ GROUPS = (
     ('idle_release', False),  # loaded models go after the idle time the person chose; asks keep_awake what is work
     ('comfy_metadata', True),  # earlier videos given their workflow (the Studio's offer)
     ('agent.routes', False),
+    ('program_routes', False),  # programs on other computers, through the sign-in proxy only (after agent.routes)
     ('recipe_routes', False),
     # /prompt, /queue, /history and /interrupt, under the names ComfyUI gave them.
     ('engine_prompt', False),
@@ -57,7 +58,7 @@ GROUPS = (
 )
 OPTIONAL = {'comfy_chain': 'Chain routes', 'image_gen.service': 'Image generation routes', 'dubbing.service': 'Dubbing routes',
             'agent.routes': 'Agent routes',
-            'recipe_routes': 'Recipe routes', 'engine_prompt': 'Prompt routes',
+            'program_routes': 'Routes for programs on other computers', 'recipe_routes': 'Recipe routes', 'engine_prompt': 'Prompt routes',
             'canvas_routes': 'Canvas routes', 'canvas_proposals_routes': 'Canvas assistant routes', 'canvas_objects': 'Canvas runs',
             'canvas_bridge': 'Canvas bridge routes', 'canvas_script_routes': 'Script routes', 'canvas_legacy': 'Old-user canvas routes', 'app_serve': 'App page routes', 'model_routes': 'Model table routes',
             'env_clean': 'Health check routes', 'keep_awake': 'Keeping the computer awake', 'idle_release': 'Letting idle models go',

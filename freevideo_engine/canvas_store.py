@@ -1442,7 +1442,20 @@ class CanvasStore:
             -- The words of the parts of a card's video that were changed by hand (canvas_sent). Not in the card: written
             -- by FreeVideo there, they would keep the person's last change of its settings from being undone.
             CREATE TABLE IF NOT EXISTS part_words (canvas TEXT NOT NULL, card TEXT NOT NULL, words TEXT NOT NULL, PRIMARY KEY (canvas, card));
+            -- The joins that wait for their videos or are being made (canvas_join.Joins), so that a restart goes on with
+            -- them: the key their film is put down with, whose they are, and how often making one began. A table of its
+            -- own, as above.
+            CREATE TABLE IF NOT EXISTS joins (
+                canvas TEXT NOT NULL, card TEXT NOT NULL, key TEXT NOT NULL, turn TEXT, by TEXT,
+                began INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (canvas, card));
         ''')
+        # A version from before this table that deletes a canvas for good leaves these words behind.
+        gone = 'canvas NOT IN (SELECT id FROM canvases)'
+        try:
+            if db.execute(f'SELECT 1 FROM part_words WHERE {gone} LIMIT 1').fetchone():
+                db.execute(f'DELETE FROM part_words WHERE {gone}')
+        except sqlite3.OperationalError:    # no room, or someone writing: the next start does it
+            pass
 
     @property
     def origins(self):
@@ -1499,11 +1512,11 @@ class CanvasStore:
             import logging
             logging.getLogger(__name__).warning('[FreeVideo] The list of files a canvas uses could not be saved.', exc_info=True)
 
-    def _read_held(self, identity):
+    def _read_held(self, identity, unread=()):
         try:
             return set(json.loads((self.held_dir / f'{identity}.json').read_text(encoding='utf-8'))['held'])
         except (OSError, ValueError, KeyError, TypeError):
-            return set()
+            return None if unread is None else set(unread)
 
     def rebuild_held(self):
         """Make every canvas's record list exactly what it names now, in its trash, snapshots and undo."""
@@ -1519,7 +1532,7 @@ class CanvasStore:
         for identity, texts in found.items():
             with self.lock:
                 # One that says so already is left alone: this runs at every start, for every canvas.
-                if self._read_held(identity) == texts and (self.held_dir / f'{identity}.json').is_file():
+                if self._read_held(identity, unread=None) == texts:
                     self.held[identity] = texts
                 else:
                     self._write_held(identity, texts)
@@ -1591,19 +1604,22 @@ class CanvasStore:
 
     # Every table that may hold a canvas's words, with what is in it; the assistant's are canvas_proposals' own.
     _WORDS = (('canvases', 'id', ('document',)), ('operations', 'canvas', ('operations', 'inverse', 'after')),
-              ('snapshots', 'canvas', ('document',)), ('part_words', 'canvas', ('words',)))
+              ('snapshots', 'canvas', ('document',)), ('part_words', 'canvas', ('words',)),
+              ('canvas_version_own', 'canvas', ('own',)))
+    _MADE = ('canvas_version_inputs', 'canvas_version_own')     # canvas_inputs' own, there once a canvas was run
     _ASSIST = ('assist_proposals', 'assist_steps', 'assist_spent', 'assist_version_cast', 'assist_cast_kept')
 
     def _erase(self, identity):
         with self.lock:
             there = {name for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            texts = [text for table, column, words in self._WORDS
+            texts = [text for table, column, words in self._WORDS if table in there
                      for row in self.db.execute(f"SELECT {', '.join(words)} FROM {table} WHERE {column} = ?", (identity,)) for text in row]
             self.db.execute('BEGIN IMMEDIATE')
             try:
                 for table, column in (('canvases', 'id'), ('operations', 'canvas'), ('snapshots', 'canvas'),
                                       ('spent', 'canvas'), ('canvas_meta', 'canvas'), ('turns', 'canvas'), ('part_words', 'canvas'),
-                                      *((table, 'canvas') for table in self._ASSIST if table in there)):
+                                      ('joins', 'canvas'),
+                                      *((table, 'canvas') for table in (*self._ASSIST, *self._MADE) if table in there)):
                     self.db.execute(f'DELETE FROM {table} WHERE {column} = ?', (identity,))
                 self.db.execute('COMMIT')
             except BaseException:
@@ -1630,9 +1646,13 @@ class CanvasStore:
         try:
             db = sqlite3.connect(str(self.path), timeout=1, isolation_level=None)
             try:
+                there = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
                 def elsewhere(said):
                     left = set(said)
                     for table, _, words in self._WORDS:
+                        if table not in there:
+                            continue
                         for row in db.execute(f"SELECT {', '.join(words)} FROM {table}"):
                             left -= {text for text in left if any(text in document for document in row)}
                             if not left:
@@ -1815,6 +1835,24 @@ class CanvasStore:
             row = self.db.execute('SELECT deleted_at FROM canvas_meta WHERE canvas = ?', (identity,)).fetchone()
         if row is not None and row[0] is not None:
             raise CanvasError('not_found', 'The canvas does not exist.')
+
+    # Joins not over yet (canvas_join) -----------------------------------------------------------------------
+    def keep_join(self, identity, card, key, *, turn, by):
+        with self.lock:
+            self.db.execute('INSERT OR REPLACE INTO joins (canvas, card, key, turn, by) VALUES (?, ?, ?, ?, ?)', (identity, card, key, turn, by))
+
+    def began_join(self, identity, card):
+        with self.lock:
+            self.db.execute('UPDATE joins SET began = began + 1 WHERE canvas = ? AND card = ?', (identity, card))
+
+    def drop_join(self, identity, card, key):
+        with self.lock:     # its own row: another one may have been asked for on the card meanwhile
+            self.db.execute('DELETE FROM joins WHERE canvas = ? AND card = ? AND key = ?', (identity, card, key))
+
+    def kept_joins(self):
+        with self.lock:
+            rows = self.db.execute('SELECT canvas, card, key, turn, by, began FROM joins ORDER BY rowid').fetchall()
+        return [dict(zip(('canvas', 'card', 'key', 'turn', 'by', 'began'), row)) for row in rows]
 
     def uses(self, ref):
         """Whether a card of any canvas names the object `ref`."""

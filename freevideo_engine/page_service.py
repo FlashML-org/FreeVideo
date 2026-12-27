@@ -379,6 +379,8 @@ def main(argv=None):
     start_steps.step('loopback')
     page = build(args.base, models=args.models, listen=args.listen, port=args.port, engine=os.environ.get('FREEVIDEO_INSTALL_ENGINE'),
                  engine_python=os.environ.get('FREEVIDEO_INSTALL_PYTHON'), engine_source=os.environ.get('FREEVIDEO_INSTALL_SOURCE'))
+    from . import kept_queue
+    page.app.on_startup.append(kept_queue.started)
     start_steps.step('built')
     page.app.on_startup.append(startup_work.started)
     if 'torch' in sys.modules:

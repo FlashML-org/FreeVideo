@@ -90,7 +90,7 @@ def _state(root, wait):
         threading.Thread(target=_recheck, args=(folder, spec, moved, key), daemon=True,
                          name='prompt-model-recheck').start()
         return False
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
@@ -110,7 +110,7 @@ def checking(root):
         key = (str(folder), spec['revision'], tuple(
             (row['file'], stats[row['file']].st_size, stats[row['file']].st_mtime_ns)
             for row in spec['files'] if receipt['files'].get(row['file']) != stats[row['file']].st_mtime_ns))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
     with _BOOKKEEPING:
         return key in _RUNNING and key not in _OUTCOME

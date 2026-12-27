@@ -147,15 +147,22 @@ def _shots(result, notes, small, times, planned):
         notes.append('no picture cut at %s where the prompt has one' % ', '.join('%.1f s' % c for c in lost))
 
 
+def speaks(prompt):
+    """Whether somebody says something in what this prompt asks for."""
+    from ..prompt_vlm.rules import split_source
+    return isinstance(prompt, str) and bool(split_source(prompt)[2])
+
+
 def _db(value):
     return float(20 * np.log10(max(float(value), 1e-9)))
 
 
-def check(path, *, seconds=None, size=None, lines=None, transcribe=None, planned=None, first=None, last=None):
+def check(path, *, seconds=None, size=None, lines=None, transcribe=None, planned=None, first=None, last=None, spoken=False):
     """Inspect one take. `seconds` is the planned length, `size` the expected (width, height),
     `lines` the spoken lines the shot should contain and `transcribe(path)` returns the heard text.
     `planned` lists the seconds of the cuts the prompt asks for (empty: a single shot; None: not known),
-    `first` and `last` are the given first and last frame images, if any."""
+    `first` and `last` are the given first and last frame images, if any. `spoken`: somebody says something in it
+    (speaks): between two lines the room may be silent for seconds, so that a gap says nothing there."""
     problems, notes = [], []
     info = media.inspect(path)
     if size and (info['width'], info['height']) != tuple(size):
@@ -216,7 +223,7 @@ def check(path, *, seconds=None, size=None, lines=None, transcribe=None, planned
             count = samples.size // step
             levels = [_db(np.sqrt(np.mean(samples[i * step:(i + 1) * step] ** 2))) for i in range(count)]
             moments = [i * WINDOW for i in range(count)]
-            if any(level > SPEECH_DB for level in levels):
+            if not lines and not spoken and any(level > SPEECH_DB for level in levels):
                 gaps = [(a, b) for a, b in _runs([level < GAP_DB for level in levels], moments, GAP_SECONDS)
                         if a > GAP_EDGE and b < moments[-1] - GAP_EDGE]
                 if gaps:

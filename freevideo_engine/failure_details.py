@@ -68,10 +68,11 @@ IMAGE_PACK_FAILURES = {
 }
 
 
-VERSION_INCOMPLETE = ('FreeVideo could not download {version} again, so the current version is unchanged. Try switching again later.',
-                      '未能重新下载 {version}，当前版本保持不变。请稍后再切换一次。')
-VERSION_INCOMPLETE_UNNAMED = ('FreeVideo could not download that version again, so the current version is unchanged. Try switching again later.',
-                              '未能重新下载这个版本，当前版本保持不变。请稍后再切换一次。')
+# The version whose files are gone: what happened is the card's title, what stays and what to do stand under it.
+VERSION_INCOMPLETE = ('The files of {version} are incomplete, so FreeVideo cannot switch to it', '{version} 的文件不完整，无法切换到这个版本')
+VERSION_INCOMPLETE_UNNAMED = ('The files of that version are incomplete, so FreeVideo cannot switch to it', '这个版本的文件不完整，无法切换过去')
+VERSION_INCOMPLETE_NEXT = ('The current version is unchanged. To use that version, click "Download from the release page".',
+                           '当前版本保持不变。如需使用那个版本，请点“去发布页手动下载”。')
 
 
 def _busy_chain(error):
@@ -226,9 +227,11 @@ IMAGE_PACK_WRITE_NEXT = {
                '并把 FreeVideo 的安装位置加入排除项，然后重试。'),
     'policy': ('Ask the administrator of this computer to allow the FreeVideo install location, then try again.',
                '请联系这台电脑的管理员允许 FreeVideo 的安装位置，然后重试。'),
-    'smart-app-control': ('Search Windows for "Smart App Control", or open Windows Security → App & browser control → Smart App '
-                          'Control settings, then try again.',
-                          '在 Windows 中搜索“智能应用控制”，或打开“Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置”，然后重试。'),
+    'smart-app-control': ('Smart App Control cannot make an exception for one program, so this can continue only if it is turned off. '
+                          'Turning it off lowers Windows\' protection against unknown programs, and on some versions it can be turned on again '
+                          'only by resetting Windows. To turn it off, search Windows for "Smart App Control" and open its settings, then try again.',
+                          '智能应用控制不能为单个程序设置例外，关闭后才能继续。关闭会降低 Windows 对未知程序的防护，在部分版本上只有重置 Windows 才能重新打开。'
+                          '如需关闭，请在 Windows 搜索中输入“智能应用控制”打开设置，然后重试。'),
     None: ('Close programs that may be using the model files (for example an antivirus scan), check that the model folder can be '
            'written to, then try again.',
            '请关闭可能正在使用模型文件的程序（例如杀毒软件扫描），确认模型文件夹可以写入，然后重试。'),
@@ -347,26 +350,26 @@ def image_pack_write_text(write, *, zh=False):
     return ('' if zh else ' ').join(parts)
 
 
-# An end nobody foresaw, by the step it came in (image_pack.Installer's `stage`). {error} is the error's name from code, with
-# the system's number (KeyError, OSError 22, WinError 1392), never its text: that holds folders and names.
+# An end nobody foresaw, by the step it came in (image_pack.Installer's `stage`). The error's name (KeyError, OSError 22) says
+# nothing to the person: it stays in the state and the report.
 IMAGE_PACK_UNEXPECTED = {
-    'download': ('Downloading the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
-                 '下载图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
-    'verify': ('Verifying the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
-               '校验图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
-    'repair': ('Repairing the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
-               '修复图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
-    'remove': ('Removing the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
-               '删除图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
-    'check': ('Checking the image model stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
-              '检查图像模型时出现意外错误（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
-    None: ('The image model operation stopped because of an unexpected error ({error}). Send us the report and we\'ll tune FreeVideo for your device.',
-           '图像模型操作因意外错误停止（{error}）。把报告发给我们，我们会针对你的设备专门优化。'),
+    'download': ('Downloading the image model stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
+                 '下载图像模型时出现意外错误。把报告发给我们，我们会针对你的设备专门优化。'),
+    'verify': ('Verifying the image model stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
+               '校验图像模型时出现意外错误。把报告发给我们，我们会针对你的设备专门优化。'),
+    'repair': ('Repairing the image model stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
+               '修复图像模型时出现意外错误。把报告发给我们，我们会针对你的设备专门优化。'),
+    'remove': ('Removing the image model stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
+               '删除图像模型时出现意外错误。把报告发给我们，我们会针对你的设备专门优化。'),
+    'check': ('Checking the image model stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
+              '检查图像模型时出现意外错误。把报告发给我们，我们会针对你的设备专门优化。'),
+    None: ('The image model operation stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
+           '图像模型操作因意外错误停止。把报告发给我们，我们会针对你的设备专门优化。'),
 }
 
 
 def error_name(error):
-    """An exception's name to show and to report: the class, or the system's answer with its number. One raised only to carry
+    """An exception's name for the report: the class, or the system's answer with its number. One raised only to carry
     another (PackError('download_failed') from a missing folder) names that other."""
     seen = set()
     while error.__cause__ is not None and id(error) not in seen:
@@ -685,7 +688,7 @@ def lost_downloads(events):
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(row, dict) and row.get('file') and row.get('action') in ('fallback', 'route-retry', 'verified', 'complete', 'download-complete'):
+                if isinstance(row, dict) and row.get('file') and row.get('action') in ('fallback', 'route-retry', 'verified', 'complete', 'download-complete', 'left-out'):
                     last[str(row['file'])] = row
     except OSError:
         return []
@@ -871,8 +874,8 @@ def _joined(head, tail):
 # why it has none (Session.repair_unavailable): a task still running ('busy'), an
 # offline package ('bundled') or imported offline environment ('offline') it never
 # repairs, or no installed engine yet ('none').
-WITHOUT_REPAIR_NONE = ('Go back to the Installation page and check the same folder to restore missing dependencies.',
-                       '返回“安装”页，检查当前安装目录，补齐运行依赖。')
+WITHOUT_REPAIR_NONE = ('Open Installation in the sidebar, keep the same folder and start the installation again; FreeVideo restores what is missing.',
+                       '请打开左侧“安装”页，保持同一个安装目录，再次开始安装，FreeVideo 会补装缺失的组件。')
 _KEPT = ('; the models and videos in the current folder are not deleted.', '；原文件夹里的模型和作品不会被删除。')
 _EXTRACT = ('Extract the downloaded package again into a new folder and start FreeVideo from there' + _KEPT[0],
             '请把下载的整合包重新解压到一个新文件夹，再从新文件夹启动 FreeVideo' + _KEPT[1])
@@ -1014,6 +1017,9 @@ MODEL_FOLDER_CROWDED_OFFLINE_PACKAGE = (
     '"{folder}" holds too many files that could be models for FreeVideo to check one by one. Move the files that are '
     'not models out of this folder, then try again.',
     '“{folder}”里可能是模型的文件太多，FreeVideo 无法逐个核对。请把不是模型的文件移出这个文件夹，然后重试。')
+# What Windows says for the root of a drive that is not there (path not found, invalid drive, not ready); the report's form too.
+DRIVE_AWAY = (r"\[WinError (?:3|15|21)\][^\n]*: '(?:\\*<PATH>/|(?:\\\\){2}\?\\\\)?([A-Za-z]:)(?:\\\\)?'|"
+              r"on a disk that is not connected\. Connect it, or choose another folder: ([A-Za-z]:)")
 VC_RUNTIME_FILES = ('Not loaded: %s', '未能加载：%s')
 VC_RUNTIME_FILE = ('%s (Windows error %s)', '%s（Windows 错误 %s）')
 VC_RUNTIME_JOIN = ('; ', '；')
@@ -1184,9 +1190,9 @@ def model_mismatch_package(value, zh=False):
 UNSUPPORTED_VENDOR = (
     ('No NVIDIA graphics card was found', '未找到 NVIDIA 显卡'),
     ('FreeVideo requires an NVIDIA RTX 30 series or newer graphics card, including professional cards of the same '
-     'generation, with 8 GB of graphics memory or more recommended. It also runs on Macs with Apple silicon (preview). '
+     'generation, with 8 GB of graphics memory or more recommended. It also runs on Macs with Apple silicon. '
      'The graphics card in this computer cannot run FreeVideo.',
-     'FreeVideo 需要 NVIDIA RTX 30 系列或更新的显卡（含同代专业卡，建议显存 8 GB 以上），或 Apple 芯片的 Mac（预览版）。'
+     'FreeVideo 需要 NVIDIA RTX 30 系列或更新的显卡（含同代专业卡，建议显存 8 GB 以上），或 Apple 芯片的 Mac。'
      '这台电脑的显卡无法运行 FreeVideo。'))
 
 # The system lists an NVIDIA card but no driver answers.
@@ -1251,6 +1257,7 @@ SOURCE_ROUTES = {'direct': ('direct', '直连'), 'inherited': ('current connecti
 # network.PROXY_FROM: where the current connection's proxy came from, shown beside the route.
 SOURCE_PROXY_FROM = {'proxy from environment variables': ('proxy environment variables', '代理环境变量'),
                      'proxy from system settings': ('system proxy', '系统代理'),
+                     'proxy from FreeVideo settings': ('proxy set in FreeVideo', 'FreeVideo 设置里的代理'),
                      'proxy from Git settings': ('Git proxy setting', 'Git 代理设置')}
 # Every try through the current connection failed reaching a proxy on this computer itself: nothing listens there.
 PROXY_NOT_RUNNING = ('FreeVideo could not connect to the network. Check the network connection, then try again.',
@@ -1348,6 +1355,14 @@ DETECTED = ('Detected: {model}', '检测到：{model}')
 DETECTED_TWO = ('Detected: {first}, {second}', '检测到：{first}、{second}')
 INSTALLED_DRIVER = ('Installed driver: {version}', '当前驱动版本：{version}')
 IN_USE_BY = ('In use by: {name}. Close and try again.', '占用文件的程序：{name}。关闭后再重试。')
+# Too little disk space, and a disk that is gone: what there is, then what to do. The key beside them has a name of its own by
+# what is tried again, so it is not named here.
+DISK_ROOM = ('Need {need}; {free} available.', '需要 {need}，可用 {free}。')
+DISK_FREE_UP = ('Free up another {short}, then try again.', '请再释放 {short} 后重试。')
+DISK_FREE_UP_OR_MOVE = ('Free up another {short} and try again, or install on another disk.', '请再释放 {short} 后重试，或者改装到其他硬盘。')
+DISK_AWAY_TITLE = ('The disk is not connected', '这块硬盘没有连接')
+DISK_CONNECT = ('Connect "{name}", then try again.', '请接上“{name}”后重试。')
+DISK_CONNECT_OR_MOVE = ('Connect "{name}" and try again, or install on another disk.', '请接上“{name}”后重试，或者改装到其他硬盘。')
 # The lines of a GPU check that failed: the check's own text, and the pair a person reads for it.
 GPU_CHECK_STEP = ('Failed step: GPU check (exit code {code})', '失败步骤：GPU 检查（退出码 {code}）')
 GPU_CHECK_FOLDER = ('A required folder is missing ({name}): {path}', '缺少必需的文件夹（{name}）：{path}')
@@ -1356,7 +1371,8 @@ GPU_CHECK_LINES = (
     (r'Required linear kernel did not pass\.', ('A required GPU check did not pass.', '显卡必需的运算检查没有通过。')),
     (r'No attention backend passed\.', ('The GPU acceleration check did not pass.', '显卡加速检查没有通过。')),
     (r'Required path missing \((?P<name>[^)]*)\): (?P<path>.+)', GPU_CHECK_FOLDER))
-VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, IN_USE_BY, GPU_CHECK_STEP, GPU_CHECK_FOLDER, *IMAGE_PACK_UNEXPECTED.values())
+VALUE_LINES = (DETECTED_DRIVER, DETECTED, DETECTED_TWO, INSTALLED_DRIVER, IN_USE_BY, GPU_CHECK_STEP, GPU_CHECK_FOLDER,
+               DISK_ROOM, DISK_FREE_UP, DISK_FREE_UP_OR_MOVE, DISK_CONNECT, DISK_CONNECT_OR_MOVE)
 # The title of a card that names the step; the name is itself a pair, so the two are looked up one by one (step_title).
 STEP_UNFINISHED = ('The step "%s" did not finish', '“%s”这一步未完成')
 # A card found only in the PCI list has no model name: the line names it in words of the interface language.
@@ -1410,6 +1426,12 @@ CERTIFICATE_FAILED = (
      '或在“设置 → 下载”中切换下载源、连接模式。'))
 
 
+def away_drive(text):
+    """The Windows drive ('E:') that an error says is not there, or ''."""
+    found = re.search(DRIVE_AWAY, str(text or ''))
+    return (found[1] or found[2]).upper() if found else ''
+
+
 def launcher_failure(value, *, zh=False, **options):
     """Short guidance; a download that failed on every source also lists what each source returned."""
     text, lines = _sources_block(str(value)) if value else ('', [])
@@ -1442,9 +1464,10 @@ PAGE_CARDS = {
     'disk': ('The disk is full, so FreeVideo could not finish preparing its files. Free some space and choose Retry launch; '
              'files already downloaded are kept.',
              '磁盘空间不足，FreeVideo 未能准备好所需的文件。请腾出空间后点“重试启动”，已下载的文件会保留。'),
-    'permission': ('FreeVideo cannot write to its install location, so it could not finish preparing its files. Choose Retry '
-                   'launch; if this happens again, use Repair in the launcher settings.',
-                   'FreeVideo 没有写入安装位置的权限，未能准备好所需的文件。请点“重试启动”；如果仍然出现，请在启动器设置中使用“修复”。'),
+    'permission': ('FreeVideo cannot write to its install location, so it could not finish preparing its files. Make sure '
+                   'this account can write there, then click "Retry launch"; if this happens again, use "Repair" in the launcher settings.',
+                   'FreeVideo 没有写入安装位置的权限，未能准备好所需的文件。请确认当前账户可以写入这个位置，然后点“重试启动”；'
+                   '如果仍然出现，请在启动器设置中使用“修复”。'),
     'network': ('FreeVideo could not download the files it needs from any source. Check the network connection and choose '
                 'Retry launch; files already downloaded are kept.',
                 'FreeVideo 未能从任何下载源获取所需的文件。请检查网络连接后点“重试启动”，已下载的文件会保留。'),
@@ -1563,6 +1586,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
             detail = MODEL_FOLDER_CROWDED_REUSED if removable else MODEL_FOLDER_CROWDED_FOUND
         return dict(title=MODEL_FOLDER_CROWDED_TITLE[zh], kind='model-folder-crowded', folder=folder, removable=removable,
                     offline=bool(offline), detail=detail[zh], action='')
+    drive = away_drive(text)
+    if drive:
+        return dict(title=DISK_AWAY_TITLE[zh], kind='disk-missing', detail='', disk=drive,
+                    action=DISK_CONNECT_OR_MOVE[zh].replace('{name}', drive))
     from .offline_errors import alias_failure, guidance
     if alias_failure(text):
         return dict(title=guidance('title', zh), detail=guidance('runtime-alias', zh),
@@ -1593,7 +1620,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         # page has every version. The launcher words the title itself (the version goes in after translating).
         version = '' if incomplete[1] == '-' else incomplete[1]
         title = VERSION_INCOMPLETE[zh].replace('{version}', version) if version else VERSION_INCOMPLETE_UNNAMED[zh]
-        return dict(title=title, detail='', action='', kind='version-incomplete', version=version, manual=True)
+        return dict(title=title, detail=VERSION_INCOMPLETE_NEXT[zh], action='', kind='version-incomplete', version=version, manual=True)
     blocked = re.search(r'\[UPDATE_START_BLOCKED ([\w-]+)\]', summary)
     if blocked:
         # launcher_update.LauncherStartBlocked: the update is downloaded and this launcher keeps working; a folder
@@ -1624,9 +1651,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
             failure['manual'] = True
         return failure
     if disk_name and 'on a disk that is not connected' in summary:
-        return dict(title='这块硬盘没有连接' if zh else 'The disk is not connected', kind='disk-missing', detail='',
-                    action=('请接上“%s”后点击“重新检查”' % disk_name + ('，或者改装到其他硬盘。' if other_disk else '。') if zh else
-                            'Connect "%s" and click Check again' % disk_name + (', or install on another disk.' if other_disk else '.')))
+        return dict(title=DISK_AWAY_TITLE[zh], kind='disk-missing', detail='',
+                    action=(DISK_CONNECT_OR_MOVE if other_disk else DISK_CONNECT)[zh].replace('{name}', disk_name))
     if re.search(r'Mac GPU check did not pass|Native GPU checks did not complete', summary):
         # The native check on macOS (Metal) failed: say so plainly; the report holds what it measured.
         return dict(title='这台 Mac 的 GPU 检查未通过' if zh else 'This Mac’s GPU check did not pass',
@@ -1643,16 +1669,13 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
             # In Finder's units, so the numbers match what it shows for the disk.
             from .disk_space import size_text
             sizes = tuple(size_text(float(value) * 2**30) for value in disk.groups())
-            # The figures and what to do go on their own lines, so a narrow window breaks between them.
-            detail = (('需要约 %s，可用 %s。\n再释放 %s 后点击“重新检查”' % sizes) + ('，或者改装到其他硬盘。' if other_disk else '。')
-                      if zh else ('Needs about %s; %s available.\nFree up %s and click Check again' % sizes)
-                      + (', or install on another disk.' if other_disk else '.'))
         else:
             sizes = tuple('%s GiB' % value for value in disk.groups())
-            detail = ('需要 %s，可用 %s。再释放 %s 后点击“重新检查”。' % sizes
-                      if zh else 'Need %s; %s available. Free another %s, then click “Check again”.' % sizes)
+        # The figures and what to do go on their own lines, so a narrow window breaks between them.
+        detail = '\n'.join((DISK_ROOM[zh].replace('{need}', sizes[0]).replace('{free}', sizes[1]),
+                            (DISK_FREE_UP_OR_MOVE if other_disk else DISK_FREE_UP)[zh].replace('{short}', sizes[2])))
         return dict(title='磁盘空间不足' if zh else 'Not enough disk space', kind='disk', detail=detail,
-                    action='重新检查' if zh else 'Check again')
+                    action='')
     found = PAGE_PREPARE_FAILED.match(text)
     if found:
         if found.group(1) == 'missing':
@@ -1813,16 +1836,16 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         (r'CUDA_ARCH_UNSUPPORTED', 'gpu-architecture',
          ('This graphics card is not supported', '这张显卡不受支持'),
          ('FreeVideo requires an NVIDIA RTX 30 series or newer graphics card, including professional cards of the same '
-          'generation, or a Mac with Apple silicon (preview). This requirement does not depend on the amount of graphics '
+          'generation, or a Mac with Apple silicon. This requirement does not depend on the amount of graphics '
           'memory, and a driver update cannot change it.',
-          'FreeVideo 需要 NVIDIA RTX 30 系列或更新的显卡（含同代专业卡），或 Apple 芯片的 Mac（预览版）。'
+          'FreeVideo 需要 NVIDIA RTX 30 系列或更新的显卡（含同代专业卡），或 Apple 芯片的 Mac。'
           '这一要求与显存大小无关，更新驱动也无法改变。')),
         # bootstrap.GPU_MEMORY_TOO_SMALL: not even the smallest video fits; a driver update would not help, so only the memory
         # is said, and setup reports no driver line with it.
         (r'This graphics card has \d+ GB of graphics memory, which is not enough for FreeVideo', 'gpu-memory',
          ('Not enough graphics memory', '显存不足'),
-         ('This graphics card has {size} of graphics memory; FreeVideo needs at least 8 GB.',
-          '这张显卡只有 {size} 显存，FreeVideo 至少需要 8 GB。')),
+         ('This graphics card has {size} of graphics memory, which is not enough to run FreeVideo. 8 GB or more is recommended.',
+          '这张显卡只有 {size} 显存，不够运行 FreeVideo，建议 8 GB 或以上。')),
         (r'NVIDIA driver(?: [\w.]+)?(?: \([^)]*\))? is older than 580', 'gpu-driver-old',
          ('The NVIDIA driver is too old', 'NVIDIA 显卡驱动版本过低'),
          ('Click "Open driver download page" and update the NVIDIA driver to version 580 or newer. When you come back to this window, FreeVideo checks again by itself.',
@@ -1846,8 +1869,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           'NVIDIA 显卡驱动已安装。请重启电脑，然后重新打开 FreeVideo。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'CURL_REPAIR_(?:TIMEOUT|HTTP|TLS|DNS|FAILED|PROXY_UNSUPPORTED|PROXY_MISSING|REDIRECT|SIZE|INTEGRITY)', 'download-tool-network',
          ('The download tool could not be prepared', '下载工具自动补齐失败'),
-         ('Check the connection mode in Downloads and retry. Send us the report and we\'ll tune FreeVideo for your device.',
-          '请在“下载”里检查连接方式后重试。把报告发给我们，我们会针对你的设备专门优化。')),
+         ('Change the connection mode in Settings → Downloads, then retry. Send us the report and we\'ll tune FreeVideo for your device.',
+          '请在“设置 → 下载”中切换连接模式后重试。把报告发给我们，我们会针对你的设备专门优化。')),
         (r'CURL_START_DENIED|CURL_REPAIR_STORAGE', 'download-tool-access',
          ('Windows blocked the download tool', '下载工具启动或保存被拒绝'),
          ('Check folder permissions and Windows Security protection history, then retry. Send us the report and we\'ll tune FreeVideo for your device.',
@@ -1866,16 +1889,16 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
           '请把 FreeVideo 安装到路径较短的文件夹，例如 D:\\FreeVideo，然后点击“重试安装”。')),
         (r'Installation paused: Windows commit headroom', 'memory-commit',
          ('Windows is low on available memory', 'Windows 可用内存不足'),
-         ('Once enough memory is free, click "Retry installation". Downloaded files are kept.',
-          '可用内存足够后，点击“重试安装”。已下载的文件会保留。')),
+         ('Click "Retry installation". If this happens again, restart the computer, then retry. Downloaded files are kept.',
+          '请点“重试安装”；仍然出现时，请重启电脑后再试。已下载的文件会保留。')),
         (r'Installation paused: system RAM is nearly exhausted', 'memory-system',
          ('Available system RAM is low', '系统可用内存不足'),
-         ('Once enough memory is free, click "Retry installation". Downloaded files are kept.',
-          '可用内存足够后，点击“重试安装”。已下载的文件会保留。')),
+         ('Click "Retry installation". If this happens again, restart the computer, then retry. Downloaded files are kept.',
+          '请点“重试安装”；仍然出现时，请重启电脑后再试。已下载的文件会保留。')),
         (r'Installation RAM monitoring failed|Cannot read process-tree memory', 'memory-monitor',
          ('Memory usage could not be read', '暂时无法读取内存用量'),
-         ('Download progress is saved. Retry installation; copy the details if it happens again.',
-          '下载进度已保留，请点“重试安装”。')),
+         ('Downloaded files are kept. Click "Retry installation"; if this happens again, click "Report a problem".',
+          '已下载的文件会保留。请点“重试安装”；如果仍然出现，请点“提交问题”。')),
         # uv ends its line with the number; the words before it are the system's, in its language.
         (r'No space left on device|WinError 112|(?<!Host is down \()os error 112\b|not enough space on the disk|磁盘空间不足|disk (?:is )?full|Not enough disk space|Insufficient disk space', 'disk',
          ('Not enough disk space', '磁盘空间不足'),
@@ -2063,9 +2086,9 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                     name = ('Downloading video model', '下载视频模型')[zh]
                 if name:
                     if not failed:
-                        # No step line to carry the next step: it stays the card's own action.
+                        # The card shows no action beside a detail: the next step goes under the cause.
                         return dict(title=STEP_UNFINISHED[zh] % name,
-                                    detail=title[zh], action=action[zh], kind=kind, step=True)
+                                    detail=title[zh] + '\n' + action[zh], action='', kind=kind, step=True)
                     return dict(title=STEP_UNFINISHED[zh] % name,
                                 detail=title[zh] + '\n' + action[zh], action='', kind=kind)
             return dict(title=title[zh], detail=detail, action=action[zh], kind=kind)
@@ -2169,7 +2192,7 @@ PYTHON_FILE_BLOCKED = {
     'denied': ('Security software or a Windows protection feature did not let setup write a file into the FreeVideo install location.',
                '安全软件或 Windows 的保护功能不允许安装程序把文件写入 FreeVideo 的安装位置。'),
     'in-use': ('Another program kept a file in the FreeVideo install location open, so setup could not write it.',
-               '其他程序占用了 安装位置中的文件，安装程序无法写入。'),
+               '其他程序正在占用 FreeVideo 安装位置中的文件，安装程序无法写入。'),
     'threat': ('Security software reported a file as a threat and stopped setup from writing it.',
                '安全软件把一个文件报为威胁，阻止了安装程序写入。'),
     'policy': ('A policy on this computer does not allow setup to write files into the FreeVideo install location.',
@@ -2194,10 +2217,8 @@ PYTHON_FILE_BLOCKED_NEXT = {
     'policy': ('Ask the administrator of this computer to allow the FreeVideo install location, or install FreeVideo in another folder, '
                'then choose "Retry installation".',
                '请联系这台电脑的管理员允许 FreeVideo 的安装位置，或把 FreeVideo 安装到其他文件夹，然后点击“重试安装”。'),
-    'smart-app-control': ('Search Windows for "Smart App Control", or open Windows Security → App & browser control → Smart '
-                          'App Control settings, then choose "Retry installation".',
-                          '在 Windows 中搜索“智能应用控制”，或打开“Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置”，'
-                          '然后点击“重试安装”。'),
+    # As on the card for the runtime files: one line each.
+    'smart-app-control': tuple('\n'.join(line[zh] for line in APPLICATION_CONTROL_LINES[1:]) for zh in (0, 1)),
 }
 # The way to send a failure to us, by the launcher's own button names (Main.qml: "Export report", "Report a problem").
 REPORT_STEP = ('Send us the report and we\'ll tune FreeVideo for your device.',

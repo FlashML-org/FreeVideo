@@ -1,0 +1,1 @@
+import{l as e}from"./imageCard-CzO0nfPE.js";import{Q as t,Z as n}from"./shared-BCvWPFTq.js";function r(t,r){let i=n(t,r);return i?e({},i):{}}var i=(e,n)=>t(e,n);export{r as editSettings,i as readShape};

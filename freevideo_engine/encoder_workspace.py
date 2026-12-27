@@ -236,7 +236,8 @@ class SpillGuard:
     WDDM does not fail an allocation past the dedicated budget, so nothing
     raises. A sampler compares the allocator's growth with the dedicated room
     free at the start; once it is exceeded, the next module call raises
-    SharedMemorySpill and the recovery retries with more room.
+    SharedMemorySpill and the recovery retries with more room. A try that leaves nothing more to
+    give is only measured (``arm(stops=False)``): running from shared memory is slow, but it is how the text is read at all.
     """
 
     def __init__(self, torch, reader=None, interval=.25):
@@ -245,7 +246,7 @@ class SpillGuard:
         self.spill = None
         self.base_allocated = 0
 
-    def arm(self):
+    def arm(self, stops=True):
         torch = self.torch
         self.disarm()
         self.spill = None
@@ -264,7 +265,8 @@ class SpillGuard:
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._watch, name='freevideo-encoder-spill', daemon=True)
         self.thread.start()
-        self.hook = torch.nn.modules.module.register_module_forward_pre_hook(self._check)
+        if stops:
+            self.hook = torch.nn.modules.module.register_module_forward_pre_hook(self._check)
 
     def _watch(self):
         while not self.stop.wait(self.interval):

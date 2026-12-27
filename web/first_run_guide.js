@@ -579,7 +579,7 @@ export const FIRST_RUN_TEXT = {
     prompt: ['A fox walks through a sunlit forest.', '一只狐狸走过洒满阳光的森林。'],
     describe: ['Describe the scene', '描述画面'],
     generate: ['Generate video', '生成视频'],
-    hint: ['Click this button to get your first video.', '点这个键，得到第一段视频。'],
+    hint: ['Click this button to get your first video.', '点这个按钮，得到第一段视频。'],
     close: ['Close', '关闭'],
     next: ['Extend this video', '接着生成这条视频'],
     longer: ['Extend', '接着生成'],

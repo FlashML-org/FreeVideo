@@ -329,8 +329,10 @@ def _encode(args, request, resident, trace):
     phase('encoder_cuda_setup')
     if budget is not None:
         budget = float(budget)
-        if budget < 4 and not request.get('picture'):    # a picture's words are tried in what there is
-            raise ValueError('GPU budget must be at least 4 decimal GB')
+        if budget < 2 and not request.get('picture'):
+            # The planner's own floor for a request it tries (policy.TRIAL_GPU_FLOOR); the encoder's layers stream. A
+            # picture's words are tried in what there is.
+            raise ValueError('GPU budget must be at least 2 decimal GB')
         available, total = torch.cuda.mem_get_info()
         # A budget above the device's capacity is the automatic policy on a
         # large card, not a bad request: an H200's own plan is about 145 GB and

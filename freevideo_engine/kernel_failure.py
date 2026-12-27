@@ -3,6 +3,8 @@
 It says nothing about the card or the video: the same work runs without compiling, or after compiling again into a
 clean folder. Out of memory, a lost card and a computer that refuses modules built on it have their own ways.
 """
+from .log_tail import said
+
 WORDS = ('backendcompilerfailed', 'kernel image is invalid', 'no kernel image is available', 'torch._inductor.exc.')
 # A kernel that ran and went wrong, or a card that is gone: the CUDA context is lost with it.
 OTHER = ('out of memory', 'device lost', 'unspecified launch failure', 'unknown error', 'illegal memory access',
@@ -21,7 +23,7 @@ def compile_failed(error):
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        text = f'{type(error).__name__}: {error}'
+        text = f'{type(error).__name__}: {said(error)}'
         if isinstance(error, (MemoryError, KeyboardInterrupt)) or any(word in text.lower() for word in OTHER):
             return False
         if type(error).__module__.startswith(MODULES) or text_says_so(text):

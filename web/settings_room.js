@@ -1193,7 +1193,7 @@ export async function openSetup(options) {
             if (!response.ok || !Number.isFinite(bytes)) throw new Error();
             setValue(usageValue, storageAmount(bytes));
             if (bytes > 0) storageSay(storageAmount(bytes), true); else storageSay(t('Nothing to clear up', '没有可清理的文件'), false);
-        } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); setValue(usageValue, notRead, true); }
+        } catch { storageSay(t('The output folder cannot be accessed. Check that its drive is connected and the folder can be opened.', '无法访问输出文件夹。请确认它所在的磁盘已连接，且文件夹可以打开。'), true); setValue(usageValue, notRead, true); }
     };
     storageClear.onclick = async () => {
         storageClear.disabled = true;
@@ -1207,7 +1207,7 @@ export async function openSetup(options) {
             else if (freed > 0) storageSay(t('Freed {size}', '已释放 {size}', { size: storageAmount(freed) }), false);
             else storageSay(t('Nothing to clear up', '没有可清理的文件'), false);
             if (!(left > 0)) setValue(usageValue, storageAmount(0));
-        } catch { storageSay(t('The output folder cannot be accessed.', '无法访问输出文件夹'), true); }
+        } catch { storageSay(t('The output folder cannot be accessed. Check that its drive is connected and the folder can be opened.', '无法访问输出文件夹。请确认它所在的磁盘已连接，且文件夹可以打开。'), true); }
     };
     storageCheck();
 

@@ -21,7 +21,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import canvas_origin, canvas_sent, canvas_words, request_paths
+from . import canvas_cast, canvas_origin, canvas_sent, canvas_words, request_paths
 from .canvas_box import DEFAULT_FRAME, card_size
 from .canvas_store import ENHANCED_KEY, TURN, TURN_NAME, CanvasError
 from .media_request import MAX_MIDDLE
@@ -215,6 +215,16 @@ def missing(kind):
     return dict(kind=kind, state='missing')
 
 
+SENT_INTO = re.compile(r'input:freevideo/([0-9a-f]{32})/media\.\w+')
+
+
+def on_its_way(ref):
+    """Whether a page is sending this file now (comfy_upload `into`)."""
+    from .comfy_upload import receiving
+    found = SENT_INTO.fullmatch(ref)
+    return found is not None and found[1] in receiving
+
+
 class Objects:
     """Views of the objects cards point at. ``jobs`` is the agent's Jobs (None while the agent is off);
     ``work`` reads one saved video's summary (comfy_library.saved_work); the two roots are ComfyUI's output and
@@ -257,7 +267,8 @@ class Objects:
             try:
                 result[ref] = getattr(self, 'imported' if kind == 'import' else kind)(identity)
             except (KeyError, LookupError, OSError, ValueError, JobError) as error:  # JobError: a character deleted from the library
-                result[ref] = missing(kind)
+                # A file another page is sending is not gone: what shows it says it is on its way.
+                result[ref] = dict(missing(kind), state='waiting', arriving=True) if on_its_way(ref) else missing(kind)
                 if unread is not None and isinstance(error, (OSError, ValueError)) and not isinstance(error, FileNotFoundError):
                     unread.add(ref)
             except (AttributeError, TypeError):  # a field of an old record is not of the kind it should be
@@ -615,6 +626,9 @@ class Objects:
         value = dict(kind='cast', cast_kind=card['kind'], state='done', title=title_of(card.get('name'), 'Character'),
                      voice=card.get('voice') is not None, pictures=len(cast_media(card, voice=False)),
                      created_at=card.get('created_at'))
+        size = canvas_cast.frame(picture, self.input_root) if card['kind'] != 'character' else None
+        if size:
+            value['frame'] = dict(width=size[0], height=size[1])
         if picture and isinstance(picture.get('url'), str):
             value['poster'] = self.picture_poster(picture.get('file'), picture['url'])
         if face and isinstance(face.get('url'), str):
@@ -1082,7 +1096,7 @@ def enhance_request(info, canvas, ref, pictures_of):
 
 def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, shot_prompt=None, versions=None,
                   mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, starts=None, without_words=(),
-                  many_to_h3=None, picture_room=None):
+                  many_to_h3=None, picture_room=None, lost=(), unmade=()):
     """(requests, rows, skipped). requests is the batch for Jobs; rows says which card and new version each request
     is (with the link problems found); skipped lists cards left out with a stable reason. `explicit` are the cards
     the person named. A locked card never runs, named or not (canvas item 23): it is skipped as locked. A card whose links ask what a request cannot take
@@ -1090,7 +1104,9 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
     script shot's prompt. `one_run(request)` says whether a request is made in one generation (one_generation).
     `many_to_h3()` says whether more pictures than Qwen-Image takes go to H3 Image here (most_pictures).
     `picture_room(request)` says how many of a picture request's pictures this computer can use, None when all or unknown.
-    `without_words` are the shots the person agreed to make with an empty prompt, for this run alone."""
+    `without_words` are the shots the person agreed to make with an empty prompt, for this run alone. `lost` are the cards whose own file is
+    not there any more (lost_files): what takes one waits for it to be chosen again (missing_file, with its `source`). `unmade` are the versions
+    known to have no result (Runner.unmade)."""
     table = card_table(document)
     into = incoming_index(document)
     from .prompt_gaps import names_removed
@@ -1109,11 +1125,19 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
         links = into.get(identity, [])
         if reason is None and any(follows(link) and link['from']['card'] in dropped for link in links):
             reason = 'missing_upstream'
+        # One made again in this same run gives its new version, not the file that is gone.
+        gone = next((link['from']['card'] for link in links if link['from']['card'] in lost and link['from']['card'] not in names
+                     and follows(link)), None)
+        if gone is not None and reason in (None, 'missing_upstream'):
+            reason = 'missing_file'
         picture = card['type'] == 'image'
         problems = ((image_link_problems(document, card, links, many_to_h3=many_to_h3) if picture
                      else link_problems(document, card, links, mac=mac)) if reason is None else [])
         if problems and not keep_problems:
             reason = 'invalid_links'
+        wanted = wanted_media(card, links, table, unmade) if reason is None else None
+        if wanted:
+            reason = 'wanted_media'
         if reason is None:
             unsupported, left_out, refused = [], [], []
             prompts, written_first = {}, []
@@ -1188,10 +1212,12 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                 reason = 'missing_media'
         if reason is not None:
             skipped.append(dict(card=identity, reason=reason, **({'problems': problems} if problems else {}),
-                                **({'mark': mark} if reason == 'missing_media' else {})))
+                                **({'mark': mark} if reason == 'missing_media' else {}),
+                                **({'source': gone} if reason == 'missing_file' else {}),
+                                **({'wanted': wanted} if wanted else {})))
             # A card left out still gives what it has to the cards after it (a locked shot its current version, a
             # text card its text); only one with nothing to give takes its followers out too.
-            if reason in ('empty_prompt', 'removed_media', 'missing_media', 'invalid_links', 'missing_upstream') and not current_ref(card):
+            if reason in ('empty_prompt', 'removed_media', 'missing_media', 'missing_file', 'wanted_media', 'invalid_links', 'missing_upstream') and not current_ref(card):
                 dropped.add(identity)
             continue
         name = 'c%d' % len(requests)
@@ -1444,6 +1470,75 @@ def source_kind(card):
     return 'image' if ref.startswith('image:') else 'video'
 
 
+# What a shot made from a picture cannot run without (settings.wants): the picture's own use there and the wanted item's.
+# app/src/links/wants.ts WANTS has the same, and the sound such a shot can do without.
+WANTED = dict(last=('first', 'last'), motion=('reference', 'reference'))
+
+
+def wanted_media(card, links, table, unmade=()):
+    """What the shot was made for and still lacks, or None: nothing once it has a video (`unmade`: the versions without a
+    result), or the picture it was made from is gone. An item that is turned off is there."""
+    settings = card.get('settings') or {}
+    wants = settings.get('wants')
+    if card['type'] != 'shot' or not isinstance(wants, str) or wants not in WANTED \
+            or any(version.get('ref') not in unmade for version in card.get('versions') or []):
+        return None
+    base, use = WANTED[wants]
+    # A picture and the video to follow are references both: the picture is known by its card, the video by its kind.
+    has = any(link['use'] == base and (wants != 'motion' or link['from']['card'] == settings.get('wants_from')) for link in links)
+    there = any(link['use'] == use and (wants != 'motion' or link['from']['card'] in table and source_kind(table[link['from']['card']]) == 'video')
+                for link in links)
+    return wants if has and not there else None
+
+
+def speaks_line(card, links):
+    """Whether the words of the shot are what its person is to say: made to speak (settings.wants), its picture in use, and
+    no recording played instead. A later version is told the same as the first. The page decides alike
+    (app/src/links/spokenLine.ts; both are tested on tests/fixtures/spoken_line.json)."""
+    used = [link for link in links if link.get('enabled') is not False]
+    return card['type'] == 'shot' and (card.get('settings') or {}).get('wants') == 'sound' and any(link['use'] == 'first' for link in used) \
+        and not any(link['use'] == 'sound' and link.get('mode') == 'original' for link in used)
+
+
+# Words that say themselves who speaks, name a person or a file with @, or are written for the model already: sent as they are.
+NOT_A_LINE = re.compile(r'“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』|(?:[说說]道?|喊|唱)\s*[:：]|\bsays\s*[:："]|<d>|\[Shot|integrated_multimodal_description'
+                        r'|(?:^|[^A-Za-z0-9._-])@\S|<(?:Picture|Video|Audio) ?\d', re.I)
+
+
+def line_language(words):
+    """The language tag of a line to be said, or None: not a bare line, or in a script the model is given no tag for."""
+    if NOT_A_LINE.search(words):
+        return None
+    for letters, name in (('[\u3040-\u30ff]', 'Japanese'), ('[\uac00-\ud7a3]', 'Korean'), ('[\u3400-\u4dbf\u4e00-\u9fff]', 'Chinese')):
+        if re.search(letters, words):
+            return name
+    # Latin letters, and those alone: Greek or Cyrillic with a Latin name in it is not English.
+    letters = [letter for letter in words if letter.isalpha()]
+    return 'English' if letters and all(letter < '\u0250' or '\u1e00' <= letter <= '\u1eff' for letter in letters) else None
+
+
+def spoken_line(words, references=()):
+    """The prompt that has the person of the first frame say `words`, to the letter; None where they are sent as written.
+    `references`: the media sent beside the first frame. With any, that frame is no numbered picture for the model (it is
+    placed in the video, media_request.keyframes_as_guides) and is named in words."""
+    language = line_language(words)
+    if language is None:
+        return None
+    from .agent import cast_mention
+    who = 'The person in the first frame' if references else 'The person shown in <Picture 1>'
+    # The first sound is the voice: numbered <Audio 1> as the model hears them.
+    voice = any(item.get('voice_only') or cast_mention.AUDIO.search(reference_file(item)) for item in references)
+    says = 'says in the voice of <Audio 1>' if voice else 'says in a clear, natural voice'
+    return '\n\n'.join([
+        *([] if references else ['For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.']),
+        'integrated_multimodal_description: [Shot 1] %s keeps their appearance, clothing and place in the frame. The camera holds '
+        'a static shot. %s (S1) looks toward the camera, with natural small head movements, and %s: <d>[%s] %s</d> After the line '
+        'they close their mouth and give a slight smile.%s' % (who, who, says, language, words,
+                                                              ' <Audio 1> is the voice-timbre reference for this person (S1).' if voice else ''),
+        'overall_soundscape: The voice, close and clear, with faint ambience that fits the scene in the picture.',
+        'non_diegetic_music: N/A'])
+
+
 def takes(use, source):
     return source_kind(source) in USE_TAKES.get('continue_' if use == 'continue' else use, ())
 # Cards that send nothing down a link: a join card's result is a card of its own (app/src/join), not the join card.
@@ -1569,7 +1664,7 @@ def link_problems(document, card, links, *, mac=False):
         for link in links:
             if link['use'] != 'refine' and link.get('enabled') is not False:
                 problems.append(dict(code='refine_only', link=link['id'], use=link['use']))
-    if mac and counted.get('reference') and any(counted.get(use) for use in ('first', 'last', 'middle')):
+    if mac and (counted.get('reference') or counted.get('sound')) and any(counted.get(use) for use in ('first', 'last', 'middle')):
         problems.append(dict(code='mac_mixed_layout'))
     for link in links:  # an area to draw again is a picture card's; a shot would drop it without a word
         if link.get('enabled') is not False and link.get('mask'):
@@ -1841,6 +1936,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     request = dict(kind='generate')
     media, cast_revisions, cast_views = dict(references=[]), {}, []
     worded, waits, labels = None, False, {}  # the card its words come from, whether they are written first, its labels here
+    said = None  # the prompt that has them said, of a shot made to speak
     written = None  # the prompt as typed, when this card's own prompt is what is sent
     numbered = None  # the same with this request's media numbers, before its time lines and people
     shown = {}  # id() of a reference item that is a library card's: the card, as the mentions read it
@@ -2011,7 +2107,13 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             request['prompt'] = settings['prompt'].strip()
         from .prompt_gaps import without_gaps
         typed = written = without_gaps(request.get('prompt') or '').strip()
-        if 'prompt' in request:
+        # The line of a shot made to speak is wrapped as it was typed: nothing below this translates, numbers or rewrites it.
+        # Words an enhance card is still to write take the place of these, and are a prompt already.
+        if typed and speaks_line(card, links) and not (worded and worded['id'] in (prompts or {})):
+            said = spoken_line(typed, media['references'])
+        if said:
+            request['prompt'] = said
+        elif 'prompt' in request:
             from .agent import cast_mention
             from .prompt_english import sent as in_english
             written = in_english(typed)
@@ -2039,7 +2141,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             request[key] = settings[key]
     # A prompt-rewrite request the page wrote is passed on unchanged (queued_rewrite.ENHANCE_KEY); only with a prompt.
     enhance = settings.get('freevideo_enhance')
-    if isinstance(enhance, dict) and isinstance(enhance.get('body'), dict) and (request.get('prompt') or '').strip():
+    if isinstance(enhance, dict) and isinstance(enhance.get('body'), dict) and (request.get('prompt') or '').strip() and not said:
         request['freevideo_enhance'] = enhance
     loras = merged_loras(request.get('loras'), linked_loras(document, links, 'video'))
     if loras:
@@ -2085,7 +2187,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         request['freevideo_enhance'] = dict(enhance, body=dict(enhance['body'], text=numbered))
         request['words'] = canvas_words.frame({}, mention_people(strip_names(table, links, cast_card), linked,
                                                                  media['references'], shown, continued=continued))
-    if written:
+    if written and not said:
         if not continued:
             request['prompt'] = timed_prompt_of(dict(request, media=media), one_run or one_generation)
         if '@' in written:
@@ -2108,7 +2210,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     elif written is not None and request.get('prompt', '') != typed:
         # Listed by what was typed, not by the definitions put in front of it.
         request['label'] = title_of(typed, 'Video')
-    if written and '@' in written and request.get('prompt', '') != written and len(written) <= TYPED_KEPT:
+    if written and ('@' in written or said) and request.get('prompt', '') != written and len(written) <= TYPED_KEPT:
         # Kept with the video, which is named by these words and not by the text sent (comfy_library.typed_prompt).
         # Longer words are not kept in part: the names are put back into the whole prompt instead.
         request['metadata'] = dict(prompt_text=written)
@@ -2371,7 +2473,7 @@ SWAP_TRIES = 10
 
 # What a refused request is told apart by (agent/jobs.py, agent/spec.py): the page has words of its own for each (app/src/generate/words.ts reasonWords).
 # A level of one pass and a preview never get this far: in_two_passes.
-REFUSED = {'parts_frames', 'continued_frames', 'continued_references', 'middle_outside', 'middle_same', 'cut_late', 'part_short', 'block_too_long', 'block_too_short', 'audio_use_invalid',
+REFUSED = {'parts_most', 'parts_most_sound', 'parts_frames', 'continued_frames', 'continued_references', 'middle_outside', 'middle_same', 'cut_late', 'part_short', 'block_too_long', 'block_too_short', 'audio_use_invalid',
     *('audio_original_' + why for why in ('format', 'range', 'short', 'long', 'limit', 'lead'))}
 
 
@@ -2379,7 +2481,7 @@ def request_problem(problem):
     """A refusal from the request checks as the page reads it (settings the engine does not take never get this far:
     the compile names them as unsupported_setting)."""
     found = dict(code='invalid_request', path=problem.get('path'), message=problem.get('message'))
-    found.update((key, problem[key]) for key in ('most', 'no_length', 'one_run', 'least') if key in problem)  # lengths that are made
+    found.update((key, problem[key]) for key in ('most', 'no_length', 'one_run', 'least', 'most_parts') if key in problem)  # lengths that are made
     if problem.get('reason') in REFUSED:
         found['reason'] = problem['reason']
     if problem.get('reason') in ('fast_parts', 'fast_continue'):  # the fastest level makes no video in parts, and extends none
@@ -2389,13 +2491,19 @@ def request_problem(problem):
     return found
 
 
+PLANNED_JOB = 'j' + '0' * 12    # a job's id in the right form, for one that has none yet
+
+
 def plannable(request):
-    """The request without the names of other cards in the same batch, which plan cannot resolve yet."""
+    """The request without the names of other cards in the same batch, which plan cannot resolve yet. A refined video keeps
+    an id in the place of the name: refine_from is what makes it one, and plan reads nothing of the video itself."""
     def named(item):
         return isinstance(item, dict) and str(item.get('from_job', '')).startswith('@')
     value = {k: v for k, v in request.items() if k not in ('ref', 'metadata')}
     if named(value.get('continue_from')):
         value.pop('continue_from')
+    if str(value.get('refine_from') or '').startswith('@'):
+        value['refine_from'] = PLANNED_JOB
     media = value.get('media')
     if isinstance(media, dict):
         media = {key: ([item for item in items if not named(item)] if isinstance(items, list) else (None if named(items) else items))
@@ -2484,7 +2592,7 @@ class Runner:
         # record_cast(canvas, card, version, {cast_id: revision}) keeps which cast cards each new version used, beyond
         # the job (canvas-agent's table sets it), so "the character changed" still shows once the version is a work.
         self.record_cast = None
-        # record_inputs(canvas, card, version, {source card: mark}) keeps what each new version is made from
+        # record_inputs(canvas, card, version, {source card: mark}, (settings, names)) keeps what each new version is made from
         # (canvas_inputs), for the page's "Upstream changed".
         self.record_inputs = None
         self.carry_inputs = None
@@ -2506,13 +2614,15 @@ class Runner:
         except Exception:
             return False
 
-    def compiled(self, canvas, cards, scope, document, *, keep_problems=False, without_words=None, words=None):
+    def compiled(self, canvas, cards, scope, document, *, keep_problems=False, without_words=None, words=None, arriving=None):
         if not isinstance(cards, list) or not cards or not all(isinstance(card, str) for card in cards):
             raise RunError('invalid_cards', 'cards is a list of card or segment ids')
         if without_words is not None and not (isinstance(without_words, list) and all(isinstance(card, str) for card in without_words)):
             raise RunError('invalid_cards', 'without_words is a list of card ids', path='/without_words')
         if words is not None and not (isinstance(words, dict) and all(isinstance(text, str) for text in words.values())):
             raise RunError('invalid_cards', 'words is {card id: text}', path='/words')
+        if arriving is not None and not (isinstance(arriving, list) and all(isinstance(card, str) for card in arriving)):
+            raise RunError('invalid_cards', 'arriving is a list of card ids', path='/arriving')
         document = said_instead(document, words)
         from . import accel_use
         from .audio_use_request import inside
@@ -2523,13 +2633,44 @@ class Runner:
                              keep_problems=keep_problems, accepts=accepted_settings(), pictures=self.pictures(document), starts=accel_use.card_start(installation_root),
                              one_run=lambda request: one_generation(request, getattr(self.jobs, 'port', None)),
                              without_words=frozenset(without_words or ()), many_to_h3=self.many_to_h3(),
-                             picture_room=self.picture_room)
+                             picture_room=self.picture_room,
+                             lost=self.lost_files(document, order, arriving), unmade=self.unmade(document, order))
         for request, row in zip(*compiled[:2]):
             inside(request.get('media'), self.objects.input_root)
             eased = in_two_passes(request, getattr(self.jobs, 'port', None), self.objects.input_root)
             if eased:
                 row['eased'] = eased
+        self.see_first_frame(compiled[0])
         return compiled
+
+    def see_first_frame(self, requests):
+        """Lets a video go on where short parts end sooner: with the first-frame reference it may have as many parts as any other
+        (chain_plan.parts_limit). Turned on only for a request refused without it, which it lets through, or gives a length that is
+        made; a card has no switch for it. Every other request stays as it is. A sound used as it is rules it out."""
+        from .agent import spec as specs
+        from .agent.jobs import parts_problems
+        runner = self.jobs.chain_runner() if hasattr(self.jobs, 'chain_runner') else None
+        if runner is None or not any(request.get('continue_from') for request in requests):
+            return
+        rows = []       # this batch's videos as Jobs will have them, for one that goes on from another of them
+        for request in requests:
+            if request.get('kind') != 'generate':
+                continue
+            try:
+                spec = specs.normalize(plannable(request), port=self.jobs.port)
+            except (specs.SpecError, TypeError, ValueError):
+                continue    # said when the request is planned or submitted
+            source = request.get('continue_from')
+            if source:
+                spec = dict(spec, continue_from=source)
+                before = dict(work=self.jobs.continued_work(spec), planned=self.jobs.planned_parts(spec, rows))
+                sounds = (request.get('media') or {}).get('references') or []
+                if parts_problems(spec, runner, **before) and not any(item.get('use') == 'original' for item in sounds):
+                    seen = dict(spec, first_frame_reference=True)
+                    refused = parts_problems(seen, runner, **before)
+                    if not refused or any('most' in problem for problem in refused):
+                        request['first_frame_reference'], spec = True, seen
+            rows.append(dict(id='@' + str(request.get('ref')), status='queued', spec=spec))
 
     def many_to_h3(self):
         """For one reading of the cards: whether many pictures go to H3 Image here, asked once and only when a card has them."""
@@ -2554,6 +2695,25 @@ class Runner:
         # A picture without a size of its own is made at 2048 x 2048 or in another shape of that area.
         most = ask(sizes, request.get('width') or 2048, request.get('height') or 2048)
         return most if most and most < len(names) else None
+
+    def unmade(self, document, order):
+        """The versions of the shots in `order` that still wait for something (settings.wants) and are known to have no result:
+        not made yet, failed or stopped."""
+        table = card_table(document)
+        refs = sorted({version['ref'] for card in map(table.get, order) if (card.get('settings') or {}).get('wants')
+                       for version in card.get('versions') or [] if isinstance(version.get('ref'), str)})
+        views = self.objects.views(refs) if refs else {}
+        return {ref for ref, view in views.items() if view.get('state') in ('waiting', 'queued', 'running', 'failed', 'cancelled')}
+
+    def lost_files(self, document, order, arriving=None):
+        """The cards these take something from whose file, brought in by the person, is not there any more (deleted, or on a
+        disk that is not connected). `arriving`: the cards whose file the page is still sending, which are not among them."""
+        table, wanted, coming = card_table(document), set(order), set(arriving or ())
+        refs = {source: current_ref(table[source]) for source in {link['from']['card'] for link in link_list(document)
+                if link['to']['card'] in wanted and link['from']['card'] in table and link['from']['card'] not in coming}}
+        refs = {source: ref for source, ref in refs.items() if (ref or '').startswith(('input:', 'import:'))}
+        views = self.objects.views(sorted(set(refs.values()))) if refs else {}
+        return frozenset(source for source, ref in refs.items() if views[ref].get('state') == 'missing' or views[ref].get('arriving'))
 
     def pictures(self, document):
         """{job ref: input file} of the finished picture jobs the picture cards' sources show (their files are what
@@ -2611,19 +2771,24 @@ class Runner:
         from .comfy_bridge import installation_root
         return (accel_use.told(installation_root)['chosen'] or {}).get('timed') is False
 
-    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None, words=None, shown=False):
+    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None, words=None, arriving=None, shown=False):
         """`shown`: the times are for a person to read, so a video whose time nobody measured (untimed) has none, and nor has
         the total. Else, as for the assistant's budget, the planner's are given and the answer says `untimed`."""
         from .agent import spec as specs
         from .agent.routes import plan as plan_request
+        from .agent.schema import MAX_BATCH
         count = repeat_count(repeat)
         found = in_list(self.store.get(canvas))
-        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True, without_words=without_words, words=words)
+        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True, without_words=without_words, words=words, arriving=arriving)
         said = said_instead(found['document'], words)
         # Each card's row stays one row: its times are one run's, the totals count every run (app/API.md, plan).
         repeat_check(found['document'], requests, rows, count)
         table = card_table(found['document'])
         answer, total, low, high, ranged = [], 0, 0, 0, False
+        planned = []  # this batch's videos as Jobs will have them, for one that continues another of them
+        # The jobs of the batch so far, prompt rewrites among them (run_once: rewrites_first, with_rewrites).
+        rewritten = {info['card'] for info in self.forced_enhance(found['document'], cards, scope)}
+        jobs = len(rewritten)
         # The chosen acceleration goes with every new video; a picture has none, nor has a second pass (accel_use.stamp).
         videos = [request.get('kind') == 'generate' and not request.get('refine_from') for request in requests]
         untimed = any(videos) and self.untimed()
@@ -2653,7 +2818,12 @@ class Runner:
                 entry['problems'].append(dict(code='not_ready'))
             else:
                 try:
+                    first = {info['card'] for info in row.get('enhance', ())} - rewritten
+                    needs = len(first) + count * (1 if row.get('enhance') else len(with_rewrites([request])[0]))
+                    if jobs + needs > MAX_BATCH:
+                        raise specs.SpecError([dict(path='/jobs', message='At most %d runs at once.' % MAX_BATCH)])
                     result = plan_request(self.jobs.port, plannable(request), self.jobs)
+                    self.continues(request, result.get('spec'), planned)
                 except specs.SpecError as error:
                     gone.add(request['ref'])
                     entry['problems'] = [request_problem(problem) for problem in error.errors]
@@ -2664,6 +2834,8 @@ class Runner:
                     if refused:
                         gone.add(request['ref'])
                 if not refused:
+                    jobs += needs
+                    rewritten |= first
                     geometry = result.get('geometry') or {}
                     entry.update(frames=geometry.get('frames'), seconds=geometry.get('seconds', entry['seconds']),
                                  warnings=warning_codes(result.get('warnings', []), result.get('chain_plan')))
@@ -2701,6 +2873,22 @@ class Runner:
         whole = not any(unsaid)
         return dict(revision=found['revision'], rows=answer, total_s=round(total) if whole else None, skipped=skipped,
                     total_range=[round(low), round(high)] if ranged and whole else None, **(dict(untimed=True) if untimed and not shown else {}))
+
+    def continues(self, request, spec, planned):
+        """Whether a video can continue the one of the same batch it names, which plannable() took out: SpecError with what
+        Jobs would refuse the whole batch for (its quality, the parts of the row so far). `planned` receives its spec."""
+        from .agent import spec as specs
+        from .agent.jobs import continuation_problems, parts_problems
+        if not isinstance(spec, dict) or 'kind' not in spec:
+            return
+        source = request.get('continue_from')
+        if isinstance(source, dict) and str(source.get('from_job', '')).startswith('@'):
+            spec = dict(spec, continue_from=source)
+            problems = continuation_problems(spec) + parts_problems(spec, self.jobs.chain_runner(),
+                                                                    planned=self.jobs.planned_parts(spec, planned))
+            if problems:
+                raise specs.SpecError(problems)
+        planned.append(dict(id='@' + request['ref'], status='queued', spec=spec))
 
     def canvas_lock(self, canvas):
         import threading
@@ -2918,7 +3106,12 @@ class Runner:
                 try:
                     marks = inputs_of(document, run['card'], made, into)
                     marks.update({source: AWAITED + written[source] for source in marks if source in written})
-                    self.record_inputs(canvas, run['card'], run['version'], marks)
+                    try:
+                        table = card_table(document)
+                        own = table[run['card']].get('settings'), strip_names(table, into.get(run['card'], []), self.cast_card)
+                    except Exception:  # a character that cannot be read now: only the marks are kept
+                        own = None
+                    self.record_inputs(canvas, run['card'], run['version'], marks, own)
                 except Exception:  # a note for the page's mark; the run itself is in place
                     pass
         for run in runs:
@@ -3198,6 +3391,17 @@ class Runner:
             return result
         raise RunError('busy', 'The canvas kept changing; try again.')
 
+    def of_film(self, job):
+        """Whether the job is a take of a film (agent/productions)."""
+        try:
+            return self.jobs is not None and bool((self.jobs.get(job).get('parent') or {}).get('production'))
+        except KeyError:
+            return False
+
+    def stopper(self, job, by):
+        """Who stops it: for a take of a film the user, so the film is told and nobody films it again unasked."""
+        return 'user' if self.of_film(job) else by
+
     def cancel(self, job, *, by='canvas', batch=False):
         """Stop a job. `batch`: with every other run of its card, however many requests they were asked for in, the ones
         waiting before the one at work, so none starts meanwhile; `kept` in the answer is how many of those made together
@@ -3219,8 +3423,8 @@ class Runner:
         if mates:
             views = self.objects.views(['job:' + other for other in mates])
             for other in sorted(mates, reverse=True, key=lambda other: views['job:' + other].get('state') != 'running'):
-                self.jobs.cancel(other, by=by)
-        row = self.jobs.cancel(job, by=by)
+                self.jobs.cancel(other, by=self.stopper(other, by))
+        row = self.jobs.cancel(job, by=self.stopper(job, by))
         if mates:
             self.cancel_rewrites([job, *mates], by=by)
         view = self.objects.views(['job:' + job])['job:' + job]
@@ -3491,7 +3695,7 @@ def register(server=None):
     if canvases is None or canvases.routes is None or getattr(canvases, 'runner', None) is not None:
         return getattr(canvases, 'runner', None)
     from . import host
-    from .canvas_store import CanvasError
+    from .canvas_store import CanvasError, refs
     log = logging.getLogger(__name__)
     folders = host.folders()  # ComfyUI's folder_paths, or the own page service's folders
     objects = Objects(lambda: getattr(server, '_freevideo_agent', None), folders.get_output_directory(),
@@ -3505,6 +3709,7 @@ def register(server=None):
                                                        revision=revision))
     canvases.resolve, canvases.runner = objects.views, runner
     canvases.cancel = runner.cancel   # a deleted canvas's jobs still being made
+    canvases.of_film = runner.of_film
     routes, guarded, reply = canvas_prefix_routes(canvases)
     from .canvas_inputs import VersionInputs
     inputs = VersionInputs(canvases.store.path)
@@ -3533,6 +3738,10 @@ def register(server=None):
             except Exception:
                 log.warning('[FreeVideo] Canvas object views unavailable after a change', exc_info=True)
                 return
+            # A file that came while the others were being read: its page was told it is there before this.
+            late = [ref for ref, view in views.items() if ref in landed and (view.get('state') == 'missing' or view.get('arriving'))]
+            if late:
+                views.update(await asyncio.to_thread(objects.views, late))
             if views:
                 canvases.publish(canvas, dict(type='objects', views=views))
                 try:
@@ -3547,6 +3756,50 @@ def register(server=None):
         task.add_done_callback(sending.discard)
     sending = set()  # kept until done, as the loop holds tasks only weakly
     canvases.listeners.append(heard)
+
+    landed = collections.deque(maxlen=200)    # the files that came last
+
+    def arrived(relative):
+        # A canvas names a file it uploads before the file is here (comfy_upload `into`): the pages that show it had it
+        # as missing until now.
+        ref = 'input:' + relative
+        landed.append(ref)
+        tell(lambda named: ref == named)
+
+    def moving(into):
+        # Its sending began, or ended without the file: other pages say it is on its way, or that it is not here.
+        tell(lambda named: named.startswith('input:freevideo/%s/' % into))
+
+    telling = asyncio.Lock()
+
+    def tell(which):
+        def showing():
+            shown, found = [], set()
+            for canvas in list(canvases.sockets):
+                try:
+                    named = [ref for ref in refs(canvases.store.get(canvas)['document']) if which(ref)]
+                    if named:
+                        shown.append(canvas)
+                        found.update(named)
+                except CanvasError:
+                    pass
+            return shown, objects.views(sorted(found)) if shown else {}
+
+        async def send():
+            # One after another, as they happened: "on its way" is never the last word on a file that came.
+            async with telling:
+                try:
+                    shown, views = await asyncio.to_thread(showing)
+                except Exception:
+                    log.warning('[FreeVideo] Canvas object views unavailable after an upload', exc_info=True)
+                    return
+                for canvas in shown:
+                    canvases.publish(canvas, dict(type='objects', views=views))
+        task = asyncio.get_running_loop().create_task(send())
+        sending.add(task)
+        task.add_done_callback(sending.discard)
+    server._freevideo_upload_arrived = (*getattr(server, '_freevideo_upload_arrived', ()), arrived)
+    server._freevideo_upload_moving = (*getattr(server, '_freevideo_upload_moving', ()), moving)
 
     def failed(error):
         return reply(dict(error=error.code, message=str(error), **error.fields), RUN_STATUS.get(error.code, 400))
@@ -3608,7 +3861,8 @@ def register(server=None):
         cards, scope = cards_scope(body)
         try:
             return reply(await asyncio.to_thread(runner.plan, request.match_info['id'], cards, scope,
-                                                 repeat=body.get('repeat'), without_words=body.get('without_words'), words=body.get('words'), shown=True))
+                                                 repeat=body.get('repeat'), without_words=body.get('without_words'), words=body.get('words'),
+                                                 arriving=body.get('arriving'), shown=True))
         except RunError as error:
             return failed(error)
 
@@ -3770,6 +4024,7 @@ def register(server=None):
 
     async def follow():
         recovered = None    # the Jobs.takeovers the earlier jobs were last looked for at
+        resumed = False     # whether the joins that were not over when FreeVideo ended go on
         while True:
             # Read before the look: a job store taken over during it is looked through again.
             takeovers = getattr(runner.jobs, 'takeovers', 0) if runner.jobs is not None else None
@@ -3779,6 +4034,15 @@ def register(server=None):
                     recovered = takeovers
                 except Exception:   # tried again before the next look; what was started since is followed meanwhile
                     log.warning('[FreeVideo] The earlier jobs of the canvases could not be read', exc_info=True)
+            # Once this process has the jobs: until then the videos a join waits for look as if they were gone, and the
+            # process that has them makes the join itself.
+            if not resumed and runner.jobs is not None and recovered == takeovers and getattr(runner.jobs, 'owned', True):
+                resumed = True
+                try:
+                    from .canvas_ops import shared
+                    await asyncio.to_thread(shared(canvases).joins.resume)
+                except Exception:
+                    log.warning('[FreeVideo] The joins under way before the restart could not go on', exc_info=True)
             await asyncio.sleep(TICK_SECONDS)
             try:
                 await asyncio.to_thread(runner.tick)

@@ -384,7 +384,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         setup_required: t('Complete FreeVideo installation first.', '请先完成 FreeVideo 安装。'),
         model_missing: t('Download the optional model to enable enhancement.', '下载可选模型后可启用。'),
         download_failed: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
-        disk_space: t('Not enough disk space for the optional model.', '可选模型的磁盘空间不足，请清理后重试。'),
+        disk_space: t('Not enough disk space to download the prompt model. Free up some space, then try again.', '磁盘空间不足，未能下载提示词模型。请清理出空间后重试。'),
         ram_space: ramOf(error)
             ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '改写模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
                 ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : t('Rewrite again, or use the original.', '可重新改写，或使用原文。')].join(t(' ', ''))
@@ -421,7 +421,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         timeout: t('Rewriting took too long. Retry or use the original.', '改写超时，请重试或使用原文。'),
         stale: t('The prompt or references changed. Rewrite again to use the current scene.', '原文或素材已更改，可按当前内容重新改写。'),
         cancelled: t('Canceled. Your original prompt is retained.', '已取消，原文已保留。'),
-        worker_cleanup_failed: t('The rewrite process could not close. Restart FreeVideo before generating.', '改写进程未能退出，请重启 FreeVideo 后再生成。'),
+        worker_cleanup_failed: t('The rewrite did not end properly. Restart FreeVideo before generating.', '改写没有正常结束，请重启 FreeVideo 后再生成。'),
     }[error?.message] || (reasonOf(error)
         ? t('Could not enhance the prompt: {reason}. Retry or switch enhancement off to use the original.', '暂时无法改写。原因：{reason}。请重试，或关闭提示词增强使用原文。', { reason: reasonOf(error) })
         : t('Could not enhance the prompt. Retry or switch enhancement off to use the original.', '暂时无法改写，请重试，或关闭提示词增强使用原文。')));
@@ -431,7 +431,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         setup_required: t('Rewriting is available after FreeVideo installation is complete.', 'FreeVideo 安装完成后才能改写。'),
         model_missing: t('Rewriting needs the optional model. Download it to enable rewriting.', '改写需要可选模型，下载后可用。'),
         download_failed: t('The optional model download paused. Retry to resume.', '可选模型下载已暂停，重试可继续下载。'),
-        disk_space: t('Not enough disk space for the optional model.', '磁盘空间不足，无法安装可选模型。'),
+        disk_space: t('Not enough disk space to download the prompt model. Free up some space, then try again.', '磁盘空间不足，未能下载提示词模型。请清理出空间后重试。'),
         ram_space: ramOf(error)
             ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '改写模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
                 ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : ''].filter(Boolean).join(t(' ', ''))
@@ -733,13 +733,13 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                 ? t('Click "Clean up" first, then write the prompt again.', '请先点“一键清理”，再重新生成提示词。') : t('Try again.', '请重试。')].join(t(' ', ''))
             : clean()
             ? t('Loading needs about {size} GB of free RAM. Click "Clean up" first, then write the prompt again.', '加载需约 {size} GB 可用内存。请先点“一键清理”，再重新生成提示词。', { size: gib(error?.ramBytes || ramBytes) })
-            : t('Loading needs about {size} GB of free RAM. Try again.', '加载需约 {size} GB 可用内存。请重试。', { size: gib(error?.ramBytes || ramBytes) }),
+            : t('Not enough free RAM: loading the prompt model needs about {size} GB. Try again, or write the prompt yourself.', '可用内存不足：加载提示词模型约需 {size} GB。请重试，或自己写提示词。', { size: gib(error?.ramBytes || ramBytes) }),
         timeout: t('Took too long. Try again.', '生成提示词超时，请重试。'),
         invalid_output: t('The result was incomplete. Choose another file.', '结果不完整，请换一个文件。'),
         context_length: t('The result was incomplete. Choose another file or a shorter video.', '结果不完整，请换一个文件或更短的视频。'),
         download_failed: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
-        disk_space: t('Not enough disk space for the optional model.', '可选模型的磁盘空间不足，请清理后重试。'),
-        worker_cleanup_failed: t('The process could not close. Restart FreeVideo before generating.', '生成提示词的进程未能退出，请重启 FreeVideo 后再生成。'),
+        disk_space: t('Not enough disk space to download the prompt model. Free up some space, then try again.', '磁盘空间不足，未能下载提示词模型。请清理出空间后重试。'),
+        worker_cleanup_failed: t('Writing the prompt did not end properly. Restart FreeVideo before generating.', '提示词生成没有正常结束，请重启 FreeVideo 后再生成。'),
         cancelled: t('Stopped. Your prompt is unchanged.', '已停止，原文已保留。'),
         not_enabled: t('Not enabled. Your prompt is unchanged.', '未启用，原文已保留。'),
     }[error?.message] || (reasonOf(error)

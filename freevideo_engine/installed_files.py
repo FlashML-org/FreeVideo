@@ -68,11 +68,13 @@ def chosen(directory):
 def location_problem(engine):
     """Why nothing can be installed in the engine folder `engine`, '' when it can: 'number-sign' (a '#' anywhere in its path:
     uv takes it for the start of a URL's fragment, on every system, and does not find the engine's source, which it is
-    given only after PyTorch was downloaded) or 'fat32' (no file over 4 GB).
+    given only after PyTorch was downloaded), 'fat32' (no file over 4 GB) or 'away' (disk_space.away: its disk is not there).
     An installation that is there already works and is never named."""
     engine = resolved(Path(engine).expanduser())
     if (io_path(engine) / 'machine.json').is_file():
         return ''
+    if disk_space.away(engine):
+        return 'away'
     if '#' in plain(engine):
         return 'number-sign'
     return 'fat32' if disk_space.problem(engine) == 'fat32' else ''

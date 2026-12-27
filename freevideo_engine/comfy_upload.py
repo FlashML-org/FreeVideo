@@ -1,9 +1,11 @@
 """Stream browser media to ComfyUI input without buffering a clip in RAM."""
 import asyncio
+import collections
 import errno
 import json
 import logging
 import os
+import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import uuid
@@ -13,6 +15,11 @@ from .comfy_assets import media_kind
 
 MAX_BYTES = 2 * 1024 ** 3
 CHUNK_BYTES = 256 * 1024
+# The folder a page names for a file it is about to send (receive's `into`): random, so a canvas can name the file while
+# it is still on its way.
+INTO = re.compile(r'[0-9a-f]{32}')
+# Those being received now, with how many times (one cut off may still be read while it is sent again).
+receiving = collections.Counter()
 
 
 class UploadError(ValueError):
@@ -21,7 +28,21 @@ class UploadError(ValueError):
         self.code = code
 
 
-async def receive(reader, input_directory, *, store_root=None):
+def _same(path, size, digest, hasher):
+    """Whether the file there already holds the bytes just received."""
+    if path.stat().st_size != size:
+        return False
+    with path.open('rb') as kept:
+        while chunk := kept.read(1 << 20):
+            hasher.update(chunk)
+    return hasher.hexdigest() == digest
+
+
+async def receive(reader, input_directory, *, store_root=None, into=None):
+    """One file into the input folder. `into`: the folder its page named for it, which the file gets as its own; sent
+    again after an answer that was lost, it is the file already there."""
+    if into is not None and not INTO.fullmatch(into):
+        raise UploadError('Invalid upload folder', 'invalid')
     part = await reader.next()
     if part is None or part.name != 'file' or not part.filename:
         raise UploadError('Choose a media file', 'unsupported')
@@ -60,29 +81,42 @@ async def receive(reader, input_directory, *, store_root=None):
             raise UploadError('Media file is empty', 'empty')
         if await reader.next() is not None:
             raise UploadError('Upload one media file at a time', 'multiple')
-        folder = base / 'freevideo' / digest.hexdigest()[:32]
+        folder = base / 'freevideo' / (into or digest.hexdigest()[:32])
         destination = folder / ('media' + suffix)
         from .file_ops import publish
-        with private_store.LOCK:
-            existing, _ = private_store.check(base, destination.relative_to(base).as_posix())
-            if existing is not None and existing[1].st_size == size:
-                # The same bytes are already here: keep that one copy, newly used.
-                os.utime(destination)
-            else:
-                if os.path.lexists(destination) or (os.path.lexists(folder) and not folder.is_dir()):
-                    # Something FreeVideo would not reuse holds that name: this upload gets a folder of its own.
-                    folder = base / 'freevideo' / uuid.uuid4().hex
-                    destination = folder / ('media' + suffix)
-                folder.mkdir(exist_ok=True)
-                try:
-                    publish(temporary, destination)
-                except BaseException:
+        checked = into is None
+        while True:
+            if not checked and os.path.lexists(folder):
+                # Read outside the lock: a clip may be 2 GB.
+                if not (private_store.check(base, destination.relative_to(base).as_posix())[0] and await asyncio.to_thread(
+                        _same, destination, size, digest.hexdigest(), private_store.hasher('upload' + suffix, root=store_root))):
+                    raise UploadError('That upload folder is taken', 'taken')
+                checked = True
+            with private_store.LOCK:
+                if not checked and os.path.lexists(folder):
+                    continue  # it came while this one waited for the lock: compared first
+                existing, _ = private_store.check(base, destination.relative_to(base).as_posix())
+                if existing is not None and existing[1].st_size == size:
+                    # The same bytes are already here: keep that one copy, newly used.
+                    os.utime(destination)
+                else:
+                    if os.path.lexists(destination) or (os.path.lexists(folder) and not folder.is_dir()):
+                        # Something FreeVideo would not reuse holds that name: this upload gets a folder of its own.
+                        if into:
+                            raise UploadError('That upload folder is taken', 'taken')
+                        folder = base / 'freevideo' / uuid.uuid4().hex
+                        destination = folder / ('media' + suffix)
+                    folder.mkdir(exist_ok=True)
                     try:
-                        folder.rmdir()
-                    except OSError:
-                        pass
-                    raise
-            private_store.uploaded(private_store.classify(destination.relative_to(base).as_posix()))
+                        publish(temporary, destination)
+                    except BaseException:
+                        try:
+                            folder.rmdir()
+                        except OSError:
+                            pass
+                        raise
+                private_store.uploaded(private_store.classify(destination.relative_to(base).as_posix()))
+                break
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     result = {'file': destination.relative_to(base).as_posix(), 'bytes': size, 'name': name}
@@ -132,13 +166,32 @@ def register():
     if server is None or getattr(server, '_freevideo_upload_registered', False):
         return
 
+    def moving(into, more, tell=True):
+        if into is None or not INTO.fullmatch(into):
+            return
+        receiving[into] += more
+        if receiving[into] <= 0:
+            del receiving[into]
+        # listener(folder), on this loop: the canvases that name a file whose sending began, or ended without the file.
+        for heard in getattr(server, '_freevideo_upload_moving', ()) if tell else ():
+            heard(into)
+
     @server.routes.post('/freevideo/media/upload')
     async def upload(request):
+        into, came = request.query.get('into'), False
+        moving(into, 1)
         try:
-            result = await receive(await request.multipart(), folder_paths.get_input_directory())
+            result = await receive(await request.multipart(), folder_paths.get_input_directory(), into=into)
+            came = True
         except (OSError, ValueError) as error:
             body, status = failure_body(error)
             return web.json_response(body, status=status)
+        finally:
+            moving(into, -1, tell=not came)
+        if into is not None:
+            # listener(relative path), on this loop: the canvases that named the file while it was on its way.
+            for heard in getattr(server, '_freevideo_upload_arrived', ()):
+                heard(result['file'])
         return web.json_response(result)
 
     from .lora_triggers import get_trigger, set_trigger

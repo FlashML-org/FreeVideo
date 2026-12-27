@@ -93,7 +93,7 @@ def card_settings(request):
         settings['sampling'] = dict(sampling)
         two_pass = bool(sampling.get('two_pass'))
     settings['pass'] = 'preview' if request.get('preview') else 'on' if two_pass else 'off'
-    for name in ('loras', 'first_frame_reference', 'force_regenerate'):
+    for name in ('loras', 'first_frame_reference', 'force_regenerate', 'single', 'block_seconds'):
         if request.get(name):
             settings[name] = request[name]
     return settings
@@ -132,7 +132,7 @@ def _reference_link(item):
         extra['early_steps'] = item['early_steps']
     if item.get('sound') is False:
         extra['sound'] = False
-    if _kind(item.get('file', '')) == 'video':
+    if _kind(item.get('file', '')) == 'video' or item.get('library'):
         extra.update(_start(item))
     return 'reference', extra
 
@@ -152,11 +152,15 @@ def _media_cards(request, shot, column, top, size_of=None):
     cards, links, order = [], [], {}
     y = top
     for index, (item, use, extra) in enumerate(rows):
-        file = item.get('file')
-        if not isinstance(file, str) or not file:
+        file, work = item.get('file'), item.get('library')
+        if isinstance(work, str) and work:
+            ref, title, size = 'work:' + work, work.split('/')[-1][:12] + '.mp4', None
+        elif isinstance(file, str) and file:
+            ref, title, size = 'input:' + file, Path(file).name[:200], size_of(file) if size_of else None
+        else:
             continue
         identity = f'{shot}m{index + 1}'
-        cards.append(media_card(identity, 'input:' + file, Path(file).name[:200], column, y, size_of(file) if size_of else None))
+        cards.append(media_card(identity, ref, title, column, y, size))
         # The column's right edge is the same for every file; a sound is wider than a picture and reaches further left.
         cards[-1]['rect']['x'] = column + MEDIA_W - cards[-1]['rect']['w']
         y += cards[-1]['rect']['h'] + GAP
@@ -216,6 +220,10 @@ class Legacy:
                 raise LegacyError('not_found', 404)
             relative = path.relative_to(Path(self.input_root).resolve()).as_posix()
             answer = restore.restore_file(path, input_root=self.input_root)
+            work = restore.same_work(path, self.output_root) if answer.get('state') == 'unreadable' and self.output_root else None
+            if work is not None:
+                # A video of this library, downloaded or taken from its folder: the card is that work, as dragged from the library.
+                return dict(self.restore(work=work), work=work)
             return video_draft(answer, ref='input:' + relative, name=path.name, size_of=self._size_of,
                                size=None if answer.get('state') == 'ready' else pixel_size(path))
         if not isinstance(work, str) or not restore.WORK.match(work) or self.output_root is None:

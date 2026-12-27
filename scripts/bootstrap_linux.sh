@@ -6,10 +6,16 @@ FV_UV_URL=https://github.com/astral-sh/uv/releases/download/0.9.0/uv-x86_64-unkn
 FV_UV_SHA256=4dadaa5ff5009ccd6a0a43f6ccfa32bf36ed2eff18df7011275a9b1d81950e7b
 FV_UV_URL_AARCH64=https://github.com/astral-sh/uv/releases/download/0.9.0/uv-aarch64-unknown-linux-gnu.tar.gz
 FV_UV_SHA256_AARCH64=ca410766024d2d726c937bda2e9441823e2848894ac5a2f8b608902384fc391f
+# The same uv as a PyPI wheel (uv_downloads.json), for networks that do not reach GitHub.
+FV_UV_WHEEL=6f/92/7d491ede63c70e237168d7c6a53aa6353420414fa29e5ee06e0c130cfa35/uv-0.9.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+FV_UV_WHEEL_SHA256=8fcd2f0d52ab16faa055ca2969d1d94ae1b1397ba5a0962332c500dd81b0f893
+FV_UV_WHEEL_AARCH64=4a/52/25a5dcfccb7a905f9fde93acd0a6c6bb6d1a14333d2f696e64d33ec108df/uv-0.9.0-py3-none-manylinux_2_28_aarch64.whl
+FV_UV_WHEEL_SHA256_AARCH64=5ff5954dc403b408d30470d499a40286bc549e2f9623dc05c93d5bb05af80340
 FV_PYTHON_VERSION=3.12.3
 # The processor names uv and the private Python use (x86_64 or aarch64); ARM64 takes its own uv build.
 case "$(uname -m 2>/dev/null)" in
-    aarch64|arm64) FV_ARCH=aarch64; FV_UV_URL=$FV_UV_URL_AARCH64; FV_UV_SHA256=$FV_UV_SHA256_AARCH64 ;;
+    aarch64|arm64) FV_ARCH=aarch64; FV_UV_URL=$FV_UV_URL_AARCH64; FV_UV_SHA256=$FV_UV_SHA256_AARCH64
+                   FV_UV_WHEEL=$FV_UV_WHEEL_AARCH64; FV_UV_WHEEL_SHA256=$FV_UV_WHEEL_SHA256_AARCH64 ;;
     *) FV_ARCH=x86_64 ;;
 esac
 
@@ -266,46 +272,77 @@ fv_access_denied() {
     [[ "$detail" =~ (^|[^[:alnum:]_])(401|403)($|[^[:alnum:]_]) ]]
 }
 
+# fv_fetch_uv ARCHIVE SHA256 URL...: the first source whose file has that hash; attempt and fv_routes are the caller's.
+fv_fetch_uv() {
+    local url route archive="$1" sha256="$2" part
+    shift 2
+    if [[ -f "$archive" ]] && printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status; then
+        fv_note 'Reusing verified bootstrap archive.'
+        return 0
+    fi
+    if [[ -e "$archive" ]]; then mv -- "$archive" "$archive.rejected.$(date +%s).$$"; fi
+    for url in "$@"; do
+      for route in "${fv_routes[@]}"; do
+        ((attempt+=1))
+        fv_note "Downloading bootstrap tool, attempt $attempt ($route connection)…"
+        # Do not put credentials from a custom URL in argv or progress output.
+        [[ "$url" != *$'\n'* && "$url" != *$'\r'* && "$url" != *'"'* && "$url" != *"\\"* ]] || { fv_fail 'Invalid mirror URL.'; return 1; }
+        part="$archive.partial.$(date +%s).$$.$attempt"
+        if printf 'url = "%s"\n' "$url" | fv_with_route "$route" curl --disable --config - --fail --location --silent --show-error \
+            ${FREEVIDEO_CURL_PROXY_CA:+--proxy-cacert "$FREEVIDEO_CURL_PROXY_CA"} --connect-timeout 5 --max-time 120 --speed-limit 1024 --speed-time 20 --retry 1 \
+            --retry-max-time 130 --output "$part" >>"$FREEVIDEO_BOOTSTRAP_ROOT/bootstrap.log" 2>&1; then
+            if printf '%s  %s\n' "$sha256" "$part" | sha256sum --check --status; then
+                mv -- "$part" "$archive"
+                return 0
+            fi
+            fv_note 'SHA256 mismatch; rejected download retained. Trying the next source.'
+            printf 'uv source %s: SHA256 mismatch\n' "$attempt" >>"$FREEVIDEO_BOOTSTRAP_ROOT/bootstrap.log"
+        else
+            fv_note 'Transfer failed; partial download and log retained. Trying the next source.'
+        fi
+      done
+    done
+    return 1
+}
+
+# fv_unpack_uv_wheel: a wheel is a ZIP, which tar does not read. Without a file, only says whether something here can: a
+# Python too old for setup is enough.
+fv_unpack_uv_wheel() {
+    local wheel="${1:-}" name python='' member="uv-$FV_UV_VERSION.data/scripts/uv" tools="$FREEVIDEO_BOOTSTRAP_ROOT/tools" folder
+    for name in python3 /usr/libexec/platform-python; do
+        if "$name" -I -c 'import zipfile, zlib' >/dev/null 2>&1; then python="$name"; break; fi
+    done
+    [[ -n "$python" ]] || command -v unzip >/dev/null 2>&1 || return 1
+    [[ -n "$wheel" ]] || return 0
+    folder="$tools/.uv-wheel.$$"
+    mkdir -p -- "$folder" "$tools/uv-$FV_ARCH-unknown-linux-gnu" || return 1
+    if [[ -n "$python" ]]; then "$python" -I -m zipfile -e "$wheel" "$folder"
+    else unzip -q -o "$wheel" "$member" -d "$folder"; fi >>"$FREEVIDEO_BOOTSTRAP_ROOT/bootstrap.log" 2>&1 || return 1
+    chmod 755 "$folder/$member" && mv -f -- "$folder/$member" "$tools/uv-$FV_ARCH-unknown-linux-gnu/uv" || return 1
+    rm -rf -- "$folder"
+}
+
 fv_download_uv() {
-    local url route attempt=0 archive="$FREEVIDEO_BOOTSTRAP_ROOT/uv-$FV_UV_VERSION.tar.gz" part
-    local -a sources=("$FV_UV_URL")
+    local attempt=0 archive="$FREEVIDEO_BOOTSTRAP_ROOT/uv-$FV_UV_VERSION.tar.gz" host
+    local wheel="$FREEVIDEO_BOOTSTRAP_ROOT/uv-$FV_UV_VERSION.whl"
+    local -a sources=("$FV_UV_URL") wheels=("https://files.pythonhosted.org/packages/$FV_UV_WHEEL")
     local -a fv_routes=()
     fv_proxy_routes
     if [[ "$fv_network" != official ]]; then
         if [[ -n "${FREEVIDEO_GITHUB_MIRROR:-}" ]]; then
             sources=("${FREEVIDEO_GITHUB_MIRROR%/}/${FV_UV_URL#https://github.com/}" "${sources[@]}")
         fi
-        sources+=("https://ghfast.top/$FV_UV_URL")
-    fi
-    if [[ -f "$archive" ]] && printf '%s  %s\n' "$FV_UV_SHA256" "$archive" | sha256sum --check --status; then
-        fv_note 'Reusing verified bootstrap archive.'
-    else
-        if [[ -e "$archive" ]]; then mv -- "$archive" "$archive.rejected.$(date +%s).$$"; fi
-        for url in "${sources[@]}"; do
-          for route in "${fv_routes[@]}"; do
-            ((attempt+=1))
-            fv_note "Downloading bootstrap tool, attempt $attempt ($route connection)…"
-            # Do not put credentials from a custom URL in argv or progress output.
-            [[ "$url" != *$'\n'* && "$url" != *$'\r'* && "$url" != *'"'* && "$url" != *"\\"* ]] || { fv_fail 'Invalid mirror URL.'; return 1; }
-            part="$archive.partial.$(date +%s).$$.$attempt"
-            if printf 'url = "%s"\n' "$url" | fv_with_route "$route" curl --disable --config - --fail --location --silent --show-error \
-                ${FREEVIDEO_CURL_PROXY_CA:+--proxy-cacert "$FREEVIDEO_CURL_PROXY_CA"} --connect-timeout 5 --max-time 120 --speed-limit 1024 --speed-time 20 --retry 1 \
-                --retry-max-time 130 --output "$part" >>"$FREEVIDEO_BOOTSTRAP_ROOT/bootstrap.log" 2>&1; then
-                if printf '%s  %s\n' "$FV_UV_SHA256" "$part" | sha256sum --check --status; then
-                    mv -- "$part" "$archive"
-                    break 2
-                fi
-                fv_note 'SHA256 mismatch; rejected download retained. Trying the next source.'
-                printf 'uv source %s: SHA256 mismatch\n' "$attempt" >>"$FREEVIDEO_BOOTSTRAP_ROOT/bootstrap.log"
-            else
-                fv_note 'Transfer failed; partial download and log retained. Trying the next source.'
-            fi
-          done
+        for host in https://pypi.tuna.tsinghua.edu.cn https://mirrors.aliyun.com/pypi https://repo.huaweicloud.com/repository/pypi; do
+            wheels+=("$host/packages/$FV_UV_WHEEL")
         done
-        [[ -f "$archive" ]] || { fv_fail "All bootstrap sources failed. Retry the same command; log: $FREEVIDEO_BOOTSTRAP_ROOT/bootstrap.log"; return 1; }
     fi
-    mkdir -p -- "$FREEVIDEO_BOOTSTRAP_ROOT/tools"
-    tar -xzf "$archive" -C "$FREEVIDEO_BOOTSTRAP_ROOT/tools" --no-same-owner
+    if fv_fetch_uv "$archive" "$FV_UV_SHA256" "${sources[@]}"; then
+        mkdir -p -- "$FREEVIDEO_BOOTSTRAP_ROOT/tools"
+        tar -xzf "$archive" -C "$FREEVIDEO_BOOTSTRAP_ROOT/tools" --no-same-owner
+        return
+    fi
+    if fv_unpack_uv_wheel && fv_fetch_uv "$wheel" "$FV_UV_WHEEL_SHA256" "${wheels[@]}" && fv_unpack_uv_wheel "$wheel"; then return 0; fi
+    fv_fail "All bootstrap sources failed. Retry the same command; log: $FREEVIDEO_BOOTSTRAP_ROOT/bootstrap.log"
 }
 
 fv_install_python() (
@@ -331,8 +368,7 @@ fv_install_python() (
     if [[ "$fv_network" != official ]]; then
         if [[ -n "${UV_PYTHON_INSTALL_MIRROR:-}" ]]; then sources=("$UV_PYTHON_INSTALL_MIRROR" "${sources[@]}"); fi
         if [[ -n "${FREEVIDEO_GITHUB_MIRROR:-}" ]]; then sources+=("${FREEVIDEO_GITHUB_MIRROR%/}/astral-sh/python-build-standalone/releases/download"); fi
-        # The public npmmirror copy of the release files (the same SHA-256 uv pins). The
-        # GitHub mirror (ghfast) refuses these files (403), so it is not a Python source.
+        # The public npmmirror copy of the release files (the same SHA-256 uv pins).
         sources+=(https://registry.npmmirror.com/-/binary/python-build-standalone)
     fi
     export UV_PYTHON_INSTALL_DIR="$FREEVIDEO_BOOTSTRAP_ROOT/python" UV_CACHE_DIR="$FREEVIDEO_BOOTSTRAP_ROOT/cache"

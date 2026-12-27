@@ -419,6 +419,12 @@ class EngineRewrites(QueuedRewrites):
     """QueuedRewrites over the page service's queue: a request rewritten (or left as it was) runs with its graph's
     inputs read again, as ComfyUI's node reads the graph when the request runs."""
 
+    def holding(self):
+        # Ending for a restart (kept_queue.py): the prompt model stops first, and a rewrite cut off by that is made after
+        # the restart, not left out; nor does a video begin in these last seconds.
+        keeper = self.front.prompts.keeper
+        return True if keeper is not None and keeper.leaving() else super().holding()
+
     def carries(self, run_id):
         return self.front.carries(run_id)
 
@@ -456,6 +462,7 @@ class EngineRewrites(QueuedRewrites):
         if reason:
             values['not_rewritten'] = reason   # its result says why
         self.front.executor.retake(row.task.id, values)
+        prompts.keep()          # with the new words: a restart does not write them again
 
 
 def install_engine(server, prompts):

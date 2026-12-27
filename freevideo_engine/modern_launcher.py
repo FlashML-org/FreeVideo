@@ -382,7 +382,7 @@ def serve_instance(app, session, bridge, name):
     return server
 
 
-def create_ui(session, *, show=True, instance=None):
+def create_ui(session, *, show=True, instance=None, forward=True):
     from .launcher_session import log_error
     from .windows_ux import taskbar_identity
     taskbar_identity()
@@ -548,7 +548,7 @@ def create_ui(session, *, show=True, instance=None):
                 try:
                     session.edit(key, value)
                 except ValueError as exc:
-                    if key not in ('token', 'url', 'destination', 'engine'):
+                    if key not in ('token', 'url', 'destination', 'engine', 'proxy_address'):
                         raise
                     session.field_error = dict(key=key, message=str(exc))
             self.invoke(edit_field)
@@ -625,7 +625,7 @@ def create_ui(session, *, show=True, instance=None):
             path = QFileDialog.getExistingDirectory(None, session.t('Choose folder', '选择文件夹'),
                 str(session.form.get(key) or ''), QFileDialog.ShowDirsOnly)
             if path:
-                self.invoke(session.add_folder, path) if key == 'model_dirs' else self.invoke(session.edit, key, path)
+                self.invoke(*dict(model_dirs=(session.add_folder, path), disk=(session.use_disk, path)).get(key, (session.edit, key, path)))
 
         @Slot(str)
         def setDownloadScope(self, scope):
@@ -699,6 +699,18 @@ def create_ui(session, *, show=True, instance=None):
         @Slot()
         def removeLanPassword(self):
             self.invoke(session.change_lan_password, None)
+
+        @Slot(str)
+        def lanPrograms(self, action):
+            self.invoke(session.change_lan_programs, action)
+
+        @Slot(result=bool)
+        def copyLanPrograms(self):
+            """Address, key and an example; the page never holds the key itself."""
+            text = session.lan_programs_text()
+            if text:
+                app.clipboard().setText(text)
+            return bool(text)
 
         @Slot(str)
         def copy(self, value):
@@ -1097,6 +1109,14 @@ def create_ui(session, *, show=True, instance=None):
     window.resize(width, height)
     window.setPosition(available.x()+(available.width()-width)//2, available.y()+(available.height()-height)//2)
     window.setVisible(show)
+    if show:
+        if forward:
+            # Seconds have passed since the click: a window that only appears can be behind the ones used meanwhile.
+            window.raise_()
+            window.requestActivate()
+        from . import launcher_opens
+        QTimer.singleShot(0, lambda: launcher_opens.note(result='window'))
+        QTimer.singleShot(1500, window, lambda: launcher_opens.note(front=window.isActive()))
     app.aboutToQuit.connect(bridge.shutdown)
     # Keep Python-owned objects alive as long as the QML engine.
     engine.bridge = bridge
@@ -1239,6 +1259,26 @@ def smoke_connect(app, engine, window, bridge, destination, values):
     timer.start(250)
 
 
+def follow(app, run, parent, every=500):
+    """Let an unattended installation (unattended.Unattended) take its steps while the window is open, and end the program after
+    the last one. Returns the list its code will be in."""
+    from PySide6.QtCore import QTimer
+    clock, ended = QTimer(parent), []
+
+    def step():
+        try:
+            code = run.step()
+        except Exception:
+            code = run.fail(traceback.format_exc())
+        if code is not None:
+            clock.stop()
+            ended.append(code)
+            app.exit()                      # quit() closes the window first, which asks what FreeVideo should do
+    clock.timeout.connect(step)
+    clock.start(every)
+    return ended
+
+
 def main(session=None):
     from .installed_entry import protect
     # The process hosts below start other programs (ComfyUI, install steps) with the environment the launcher gave them;
@@ -1288,16 +1328,35 @@ def main(session=None):
             raise SystemExit(0)
     smoke = '--smoke-test' in sys.argv
     connect = json.loads(sys.argv[sys.argv.index('--smoke-connect') + 1]) if smoke and '--smoke-connect' in sys.argv else None
+    from . import unattended
+    wanted = None
+    if session is None and not smoke:
+        try:
+            wanted = unattended.options(sys.argv[1:])
+        except ValueError as error:
+            from .launcher_session import log_error
+            log_error(str(error))
+            raise SystemExit(unattended.REFUSED) from None
+    silent = bool(wanted and wanted['silent'])
     from .desktop_runtime import launcher_root
+    from . import launcher_opens
     portable_root = Path(sys.executable).parent
-    if session is None and getattr(sys, 'frozen', False) and (io_path(portable_root) / 'portable.json').is_file() and not smoke:
+    whole = session is None and frozen and not smoke and (io_path(portable_root) / 'portable.json').is_file()
+    if frozen and not smoke:
+        from .launcher_update import current_build
+        # An offline package keeps its launcher's files inside itself (portable_session).
+        launcher_opens.begin(portable_root / 'engine/launcher' if whole else launcher_root(), (current_build() or {}).get('product_version'))
+    if whole:
         from .portable_launcher import portable_session
         session = portable_session(portable_root)
-    if not smoke and session is None:
+    identity = None
+    if not smoke and not silent and session is None:
         from .launcher_update import current_build, forward_approved, handed_over, opened_under_update
         identity = current_build()
+        _give_foreground()      # the newer version started here opens the window this click asked for
         if identity and (forward_approved(identity, launcher_root(), ask_older_version, ask_newer_version)
                          or opened_under_update(launcher_root(), ask_older_version)):
+            launcher_opens.note(result='other_version')
             return
     if os.name == 'nt':
         # Console helpers inherit one hidden console instead of opening CMD windows.
@@ -1307,7 +1366,7 @@ def main(session=None):
         if not lib.GetConsoleWindow():
             lib.AllocConsole()
             ctypes.windll.user32.ShowWindow(ctypes.c_void_p(lib.GetConsoleWindow()), 0)
-    instance = None
+    instance, restarted = None, False
     if session is None and not smoke:
         # A launcher already running for this installation, perhaps in the background, shows its window and
         # this start ends here: it must neither build a second session nor start a second ComfyUI.
@@ -1315,15 +1374,35 @@ def main(session=None):
         from .windows_ux import taskbar_identity
         taskbar_identity()
         QApplication.instance() or QApplication([sys.argv[0]])
-        instance = own_name(instance_name(), replacing=bool(identity and handed_over(identity, launcher_root())))
+        replacing = bool(identity and handed_over(identity, launcher_root()))
+        instance = own_name(instance_name(), replacing=replacing)
         if instance is None:
+            launcher_opens.note(result='already_open')
+            if silent:
+                raise SystemExit(unattended.OPEN)
             return
+        # The hand-over counts for minutes; a start this soon after it is the update's own, a later one a person's again.
+        restarted = replacing and handed_over(identity, launcher_root(), seconds=60)
+        launcher_opens.note(after_update=restarted, beside=instance.endswith(BESIDE))
     from .launcher_session import Session
     from .launcher_settings import Store
     if session is None:
-        session = Session(smoke=smoke, store=Store(launcher_root(),
+        session = Session(smoke=smoke, unattended=silent, store=Store(launcher_root(),
             documents=launcher_root() / 'smoke-documents' if smoke else None))
-    app, engine, window, bridge = create_ui(session, instance=instance)
+    if wanted and wanted['folder']:
+        try:
+            unattended.place(session, wanted['folder'])
+        except ValueError as error:
+            from .launcher_session import log_error
+            log_error(str(error))
+            if silent:
+                session.close()
+                raise SystemExit(unattended.REFUSED) from None
+            session.error = str(error)
+    app, engine, window, bridge = create_ui(session, instance=instance, **(dict(forward=False) if restarted or silent else {}))
+    if silent:
+        run = unattended.Unattended(session)
+        ended = follow(app, run, bridge)
     if smoke:
         from PySide6.QtCore import QTimer
         destination = sys.argv[sys.argv.index('--smoke-test')+1]
@@ -1335,9 +1414,15 @@ def main(session=None):
         app.exec()
     finally:
         bridge.shutdown()
+        if bridge.instance is not None:
+            # The program may still finish a copy of itself for the desktop icon; a start meanwhile opens at once instead
+            # of asking a window that is gone.
+            bridge.instance.close()
         # Destroy the QML tree before its Python context properties.
         engine.deleteLater()
         app.processEvents()
+    if silent:
+        raise SystemExit(ended[0] if ended else run.fail('the window was closed'))
 
 
 if __name__ == '__main__':

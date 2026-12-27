@@ -21,7 +21,7 @@ import math
 import threading
 import time
 
-from . import canvas_prompts, canvas_store
+from . import canvas_cast, canvas_prompts, canvas_store
 from .canvas_box import card_box, card_size
 from .canvas_store import CanvasError
 
@@ -456,7 +456,7 @@ class CanvasOps:
     def _mark(self, canvas, by, cards):
         """Cards an assistant or an agent just changed show who is editing them for a few seconds; a person's own
         changes do not."""
-        if self.presence is None or not cards or not isinstance(by, str) or by == 'page':
+        if self.presence is None or not cards or not isinstance(by, str) or by.partition(':')[0] == 'page':      # a tab names itself page:<id>
             return
         try:
             # The change is already committed: a mark that cannot be made never turns it into an error.
@@ -572,6 +572,16 @@ class CanvasOps:
                 log.warning('[FreeVideo] A canvas job could not be cancelled', exc_info=True)
         return cancelled
 
+    def _cast_look(self, card):
+        """The card with what a scene or a prop keeps of the library's (canvas_cast), before a place is looked for at its size."""
+        jobs, ref = getattr(self.runner, 'jobs', None), card.get('ref')
+        if card.get('type') != 'cast' or card.get('settings') or card.get('natural') or not isinstance(ref, str) or not ref.startswith('cast:') or jobs is None:
+            return card
+        try:
+            return dict(card, **canvas_cast.look(jobs.cast.get(ref[5:])))
+        except Exception:  # noqa: BLE001 - not in the library: the change itself says so
+            return card
+
     def add_card(self, canvas, base_revision, key, card, links=(), *, by, near=None, segment=None):
         """Add one card and, with it, links to or from cards already there, as one change.
 
@@ -598,7 +608,7 @@ class CanvasOps:
             return dict(link, order=1 + sum(1 for other in links[:index] if isinstance(other, dict) and other.get('use') == link['use'] and 'to' not in other))
 
         def build(document):
-            value = dict(card, id=identity)
+            value = self._cast_look(dict(card, id=identity))
             group = None
             if segment is not None:
                 group = next((s for s in document['segments'] if s['id'] == segment), None)

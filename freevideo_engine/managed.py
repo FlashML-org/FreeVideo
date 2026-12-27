@@ -58,6 +58,7 @@ def _main(argv=None, *, lock_paths=None):
               '             --listen 0.0.0.0 with an access link); --enable starts it with your session\n'
               '  status     Show whether FreeVideo is running and its address\n'
               '  allow-address  Allow an address of your router or container that leads to this FreeVideo\n'
+              '  programs   Allow programs on other computers to make images and videos here: on, off, replace, show\n'
               '  stop       Stop FreeVideo (not while a job runs, unless --force)\n'
               '  restart    Restart FreeVideo, for example after updating FreeVideo\n'
               '  setup      Detect hardware, review and install from scratch\n'
@@ -88,7 +89,7 @@ def _main(argv=None, *, lock_paths=None):
     if command == 'setup':
         from .bootstrap import main as setup
         return setup(['--root', str(args.root), *tail])
-    if command in ('open', 'stop', 'status', 'restart', 'server', 'allow-address'):
+    if command in ('open', 'stop', 'status', 'restart', 'server', 'allow-address', 'programs'):
         from .comfy_service import cli
         return cli(command, args.root, tail)
     if command == 'diagnose':

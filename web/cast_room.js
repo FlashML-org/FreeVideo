@@ -142,7 +142,7 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
         collection.dataset.empty = String(!ordered.length);
         // Not ready (no private token this startup): the connection card's sentence, to restart; nothing was turned off.
         if (state === 'not_ready') message.textContent = refusalHint('not_ready', t);
-        else if (state === 'off') message.textContent = t('The assistant features are turned off on this computer, so the character library is unavailable. Turn that setting back on and restart FreeVideo to use it.', '这台电脑关闭了助手功能，角色库因此不可用。重新打开该设置并重启 FreeVideo 后可以使用。');
+        else if (state === 'off') message.textContent = t('FreeVideo was started with the Agent interface turned off (FREEVIDEO_AGENT=0), so characters are not available. Remove this setting and restart FreeVideo.', 'FreeVideo 启动时关闭了 Agent 接口（FREEVIDEO_AGENT=0），角色暂时不能用。去掉这个设置后重新启动 FreeVideo。');
         else if (state === 'error') { message.textContent = t('The character library could not be read. Try Refresh.', '角色库暂时无法读取，请点击刷新。'); message.append(issueButton(t, () => ({where: ['Character library', '角色库'], message: message.firstChild?.textContent || ''}))); }
         else if (state === 'loading' && !rows.length) message.textContent = t('Loading…', '正在读取…');
         else if (!ordered.length) message.textContent = query ? t('No name matches this search', '没有符合搜索的名称')

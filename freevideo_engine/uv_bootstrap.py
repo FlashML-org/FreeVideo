@@ -151,14 +151,24 @@ def wheel_sources(wheel, networking, env):
     return lambda: _wheel_sources(wheel, pypi_names(networking, wheel), networking, env)
 
 
+def kept_bytes(archive):
+    """How much of an unfinished download is there."""
+    try:
+        return archive.with_name(archive.name + '.partial').stat().st_size
+    except OSError:
+        return 0
+
+
 def download_rounds(attempts, networking, fetch, file):
     """Download the first attempt any source can give, round after round; return its index.
 
     Each attempt is (artifact with sha256 and bytes, archive path, sources, family): sources is a list of (name,
     address) or a function giving one. Every source gets patient tries (longer waits for the first byte) and a host that
-    does not resolve is left for the rest of a call. While sources cannot be reached, rounds repeat with growing waits
-    for at least PATIENCE_SECONDS; wrong bytes are not retried. The error then lists the last failure of each source,
-    route and host across all attempts and rounds, for the details and the report.
+    does not resolve is left for the rest of a call. Where there are several attempts, the first round asks each source
+    only once, so that a group nothing answers from (GitHub, on some networks) does not hold up the next one for minutes; a
+    group that did give bytes is slow, not away, and gets its patient tries at once. While sources cannot be reached,
+    rounds repeat with growing waits for at least PATIENCE_SECONDS; wrong bytes are not retried. The error then lists the
+    last failure of each source, route and host across all attempts and rounds, for the details and the report.
     """
     failures, last, started, round_number, listed = {}, None, time.monotonic(), 0, {}
     while True:
@@ -174,11 +184,19 @@ def download_rounds(attempts, networking, fetch, file):
             # Archives of different attempts never share a path or a hash.
             if archive.exists():
                 network.retain_partial(archive, 'hash-rejected')
-            try:
+            def attempt(cycles):
                 # A slow line resumes the kept part in the next try (max_seconds bounds one request, not the file).
                 fetch(sources[0][1], archive, artifact['sha256'], size=artifact.get('bytes'), candidates=sources,
                       category=family, low_speed_limit=LOW_SPEED_BYTES, max_seconds=REQUEST_SECONDS,
-                      cycles=CYCLES, patient=True, skip_unresolved=True)
+                      cycles=cycles, patient=True, skip_unresolved=True)
+            quick, before = len(attempts) > 1 and not round_number, kept_bytes(archive)
+            try:
+                try:
+                    attempt(1 if quick else CYCLES)
+                except network.DownloadError:
+                    if not quick or kept_bytes(archive) <= before:
+                        raise
+                    attempt(CYCLES)
             except network.DownloadError as error:
                 tried, last = getattr(error, 'package_attempts', None) or [], error
                 for row in tried:

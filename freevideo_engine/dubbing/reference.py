@@ -34,6 +34,8 @@ def extract(source, target, start=0., seconds=backends.MAX_REFERENCE_SECONDS):
         raise ValueError('no_audio')
     samples = np.concatenate(chunks)[:wanted]
     if len(samples) < MIN_SECONDS * RATE:
-        raise ValueError('reference_short')
+        error = ValueError('reference_short')
+        error.seconds = len(samples) / RATE
+        raise error
     wavio.write(target, samples, RATE)
     return len(samples) / RATE

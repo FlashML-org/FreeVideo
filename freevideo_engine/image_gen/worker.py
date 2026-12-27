@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import LINE_LIMIT, card_room, card_steps, keep, reference_fit
-from .failure import Context, built_kernel_failed, classify_exception, exception_details, host_memory_shortage, safe_plan
+from .failure import Context, built_kernel_failed, classify_exception, ended_short, exception_details, host_memory_shortage, safe_plan
 from .step_preview import LIMIT as PREVIEW_LIMIT
 from ..picture_open import open_picture
 from ..system import windows
@@ -569,8 +569,12 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                 if code == 'no_memory':
                     if host_memory_shortage(error):
                         result['memory'] = 'host'
+                    elif ended_short(error) == 'ram_pressure':
+                        result['memory'] = 'ram'
                     else:
-                        result.update(card_room.shortage())
+                        if ended_short(error) is None:
+                            # Our limit is of this process: one it started for the words ran short without it.
+                            result.update(card_room.shortage())
                         card_room.ran_short()
                 try:
                     result.update(attention_report(runner, context.redactor))

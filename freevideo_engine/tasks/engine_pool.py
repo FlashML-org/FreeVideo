@@ -290,6 +290,8 @@ class PooledEngineExecutor(EngineExecutor):
             self.scheduler.submit(Task(id=run_id, kind='engine', envelope=estimate,
                                        chain_id=chain.get('id') if isinstance(chain, dict) else None,
                                        client_id=record.get('client') or ''))
+            if self.waiting[-1] != run_id:      # it took an earlier place
+                self.scheduler.reprioritize(list(self.waiting))
         return run_id
 
     def _ensure_thread(self):

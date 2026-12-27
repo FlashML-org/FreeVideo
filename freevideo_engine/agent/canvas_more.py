@@ -157,6 +157,8 @@ def copy_cards(ops, canvas, revision, key, cards, *, by, keep_inputs=True):
                 for state in (made['settings']['enhance'], made['settings']['enhance'].get('before')):
                     if isinstance(state, dict) and isinstance(state.get('marks'), dict):
                         state['marks'] = {names.get(source, source): mark for source, mark in state['marks'].items()}
+            if isinstance((made.get('settings') or {}).get('wants_from'), str):     # so is the picture a shot was made from
+                made['settings']['wants_from'] = names.get(made['settings']['wants_from'], made['settings']['wants_from'])
             current = next((v for v in card.get('versions') or () if v.get('id') == card.get('current')), None)
             if current is not None:
                 made['versions'], made['current'] = [dict(current)], current['id']

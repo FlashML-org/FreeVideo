@@ -162,7 +162,9 @@ def prepare_request(media, width, height, *, continuation=False):
 def _samples(frame):
     """Channel-major native decoded samples, without a resampler or gain."""
     data = frame.to_ndarray()
-    return data if frame.format.is_planar else data.reshape(-1, len(frame.layout.channels)).T
+    data = data if frame.format.is_planar else data.reshape(-1, len(frame.layout.channels)).T
+    # Two channels are written as left and right. A MOV file can name them the other way round.
+    return data[::-1] if [channel.name for channel in frame.layout.channels] == ['FR', 'FL'] else data
 
 
 def _fits_flac(data):

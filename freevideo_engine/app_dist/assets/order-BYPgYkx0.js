@@ -1,1 +1,0 @@
-export{Dr as moveItem}from"./creation-CnIJSgv5.js";

@@ -188,7 +188,7 @@ export function createEditorLibrary(host, {store, t, actions, state}) {
         const strip = el('div', 'fv-ed-source-confirm'); strip.setAttribute('role', 'group'); strip.dataset.id = row.id;
         strip.setAttribute('aria-label', t('Delete this clip', '删除这个素材'));
         const users = asking.users, hint = el('small', asking.failed && !asking.busy ? 'fv-ed-source-confirm-problem' : null,
-            asking.busy ? t('Deleting…', '正在删除…') : asking.failed ? t('Could not delete', '删除失败，请重试')
+            asking.busy ? t('Deleting…', '正在删除…') : asking.failed ? t('Could not delete. Try again.', '未能删除，请重试。')
             : !users ? t('Original file kept', '原文件保留')
             : users === 1 ? t('Used in 1 edit', '已用于 1 个剪辑') : t('Used in {count} edits', '已用于 {count} 个剪辑', { count: users }));
         const buttons = el('div', 'fv-ed-source-confirm-actions');

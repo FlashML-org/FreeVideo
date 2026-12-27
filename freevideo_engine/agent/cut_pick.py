@@ -89,8 +89,9 @@ def detect_cuts(path, expected=None, *, tolerance=0.6):
     return found
 
 
-def segment_qa(path, start, end):
-    """Black picture, frozen picture and a long silence in the middle of speech, inside [start, end)."""
+def segment_qa(path, start, end, spoken=False):
+    """Black picture, frozen picture and, where nobody speaks (take_qa.check, `spoken`), a long silence in the middle of the sound,
+    inside [start, end)."""
     problems, notes = [], []
     means, small, times = _pictures(path)
     keep = [i for i, t in enumerate(times) if start <= t < end]
@@ -113,7 +114,7 @@ def segment_qa(path, start, end):
     if count:
         levels = [_db(np.sqrt(np.mean(samples[i * step:(i + 1) * step] ** 2))) for i in range(count)]
         moments = [start + i * take_qa.WINDOW for i in range(count)]
-        if any(level > take_qa.SPEECH_DB for level in levels):
+        if not spoken and any(level > take_qa.SPEECH_DB for level in levels):
             gaps = [(a, b) for a, b in _runs([level < take_qa.GAP_DB for level in levels], moments, take_qa.GAP_SECONDS)
                     if a > start + take_qa.GAP_EDGE and b < moments[-1] - take_qa.GAP_EDGE]
             if gaps:

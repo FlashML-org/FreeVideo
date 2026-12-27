@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, TCPConnector, WSMsgType, client_exceptions, web
 from yarl import URL
-from . import device_pages, lan_addresses, lan_password, open_lines, proxy_identity, shared_file
+from . import device_pages, lan_addresses, lan_password, lan_programs, open_lines, proxy_identity, shared_file
 from .origin_scheme import effective_scheme
 from .request_paths import INPUT_FOLDERS
 from .lan_auth import PasswordAuth, DEVICE_COOKIE, REMEMBER_SECONDS, LOGIN_DELAY
@@ -251,6 +251,14 @@ def denied(request):
     return web.json_response(dict(error='This FreeVideo server needs its access token.'), status=401)
 
 
+def program_refused(status, code, message, action):
+    return web.json_response(dict(error=dict(code=code, message=message, next_action=action)), status=status, headers={'Cache-Control': 'no-store'})
+
+
+def no_key():
+    return program_refused(401, 'unauthorized', 'This FreeVideo needs a connection key.', 'Send it as Authorization: Bearer KEY.')
+
+
 def forwarded(request):
     """The browser's headers for ComfyUI, minus this connection's and our cookie.
 
@@ -354,6 +362,8 @@ def create(upstream, token, engine=None):
         headers = forwarded(request) + proxy_identity.headers(request, hop_secret, request.host if said else None)
         if request.get('lan_device'):
             headers.append((proxy_identity.DEVICE, request['lan_device']))
+        if request.get('lan_program'):
+            headers.append((proxy_identity.PROGRAM, request['lan_program']))
         return headers
 
     async def startup(app):
@@ -381,7 +391,7 @@ def create(upstream, token, engine=None):
         elif body is not None and body is request.content and request.content_length is not None:
             headers.append(('Content-Length', str(request.content_length)))  # else it goes on in chunks, its size unsaid
         try:
-            async with client[0].request(request.method, URL(upstream + request.raw_path, encoded=True),
+            async with client[0].request(request.method, URL(upstream + request.get('sent_path', request.raw_path), encoded=True),
                                                      headers=headers, data=body, allow_redirects=False) as reply:
                 if page and reply.status == 200 and reply.content_type == 'text/html' and not reply.headers.get('Content-Encoding'):
                     response = web.Response(status=200, body=inject_proof(await reply.read()))
@@ -398,8 +408,15 @@ def create(upstream, token, engine=None):
                     response.content_length = reply.content_length
                 browser_headers(response, request)
                 await response.prepare(request)
+                checked, ending = time.monotonic(), lan_programs.Ending(engine)
                 try:
                     async for chunk in reply.content.iter_chunked(1 << 16):
+                        if request.get('lan_program') and time.monotonic() - checked > WELCOME_SECONDS:
+                            checked = time.monotonic()
+                            if await asyncio.to_thread(ending.ended, request['lan_program'], unread_too=True):
+                                if request.transport is not None:
+                                    request.transport.abort()       # its key ended while it was reading
+                                return response
                         await response.write(chunk)
                     await response.write_eof()
                 except ConnectionResetError:
@@ -414,6 +431,9 @@ def create(upstream, token, engine=None):
                 return response
         except client_exceptions.ClientConnectorError:
             return web.json_response(dict(error='FreeVideo is not answering yet.'), status=502)
+
+    async def program_of(request):
+        return await asyncio.to_thread(lan_programs.who, engine, request.headers.get('Authorization', ''))
 
     def still_welcome(request):
         """Whether what let this request in still would; None when that cannot be read now."""
@@ -468,6 +488,23 @@ def create(upstream, token, engine=None):
         return browser
 
     async def handle(request):
+        path = request.raw_path.partition('?')[0]
+        program = engine is not None and lan_programs.PATH.fullmatch(path) is not None
+        if program:
+            # A program on another computer: its key is all it needs, and opens these requests only. A wrong one is no try
+            # at the password.
+            request['lan_program'] = await program_of(request)
+            if request['lan_program']:
+                address = elsewhere(request)
+                if address is not None and not door.allows(address):
+                    try:
+                        door.ask(address, time.time())
+                    except OSError as error:
+                        logging.getLogger(__name__).warning('[FreeVideo] An address waiting to be allowed could not be kept (%s).', type(error).__name__)
+                    return program_refused(403, 'address_not_allowed', 'This address of FreeVideo is not allowed yet.',
+                                           'Allow it on the computer that runs FreeVideo: the phone panel, or freevideo allow-address.')
+                request['lan_address'], request['sent_path'] = address, path
+                return await forward(request)
         auth.reload()
         if auth.enabled:
             if request.path == LOGIN_PATH and request.method == 'POST':
@@ -483,6 +520,8 @@ def create(upstream, token, engine=None):
             else:
                 header = request.headers.get('Authorization', '')
                 if not (header[:7].lower() == 'bearer ' and matches(header[7:].strip(), token)):
+                    if program:
+                        return no_key()
                     remaining = auth.attempts.remaining(request.remote or '', time.monotonic())
                     return password_page(request, retry_after=remaining, status=429 if remaining else 401)
         else:
@@ -497,7 +536,7 @@ def create(upstream, token, engine=None):
                                     secure=request.secure, path='/')
                 return response
             if not matches(supplied(request), token):
-                return denied(request)
+                return no_key() if program else denied(request)
             if matches(request.cookies.get(COOKIE), token):
                 request['lan_device'] = hashlib.sha256(token.encode()).hexdigest()
         # A query token in password mode neither authenticates nor reaches ComfyUI.

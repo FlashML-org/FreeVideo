@@ -14,6 +14,9 @@ except ModuleNotFoundError as _error:
 else:
     from .windows_answers import install as _answer_platform
     _answer_platform()          # before anything asks Windows about itself
+    import sys as _sys
+    if _sys.platform == 'win32':
+        from . import windows_ssl as _windows_ssl  # noqa: F401  before anything of this process makes a TLS context, as importing aiohttp does
     _build_version = _io_path(_build_version)
     from .long_paths import start_process as _start_process
     _start_process()

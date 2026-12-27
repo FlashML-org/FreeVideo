@@ -28,8 +28,10 @@ def refused(status=403):
 
 
 def setup_view(value):
-    """GET /freevideo/setup as another device reads it: without the folders of this computer."""
+    """GET /freevideo/setup as another device reads it: without the folders of this computer, and without its proxy's address."""
     discovery = dict(value['discovery'], this_computer=False, root='', detail='', libraries=[], extra_libraries=[])
+    if isinstance(discovery.get('downloads'), dict):
+        discovery['downloads'] = {key: item for key, item in discovery['downloads'].items() if key != 'proxy_address'}
     return dict(discovery=discovery, task={key: item for key, item in value['task'].items() if key in TASK})
 
 

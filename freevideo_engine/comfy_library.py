@@ -590,8 +590,8 @@ _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 
 
 def prompt_title(output_directory, identity):
-    """An exported edit's name, as its receipt keeps it (editor_export.name), on one line and at most 120 letters;
-    None for a generated video or when there is none."""
+    """An exported edit's name, or a joined film's, as its receipt keeps it (editor_export.name, sequence.label), on one
+    line and at most 120 letters; None for a generated video or when there is none."""
     path = _video(output_directory, identity)
     root = Path(output_directory).resolve() / 'FreeVideo'
     saved = path.with_suffix('.request.json')
@@ -600,7 +600,8 @@ def prompt_title(output_directory, identity):
             return None
         with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
             report = json.loads(stream.read(1 << 20).decode('utf-8'))
-        name = (report.get('editor_export') or {}).get('name') if isinstance(report, dict) else None
+        name = ((report.get('editor_export') or {}).get('name') or (report.get('sequence') or {}).get('label')) \
+            if isinstance(report, dict) else None
     except (OSError, ValueError, AttributeError):
         return None
     if not isinstance(name, str):

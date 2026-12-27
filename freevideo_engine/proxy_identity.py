@@ -17,6 +17,7 @@ HEADER = 'X-FreeVideo-Proxy-Hop'
 PEER = 'X-FreeVideo-Proxy-Peer'
 ORIGIN = 'X-FreeVideo-Proxy-Origin'
 DEVICE = 'X-FreeVideo-Proxy-Device'
+PROGRAM = 'X-FreeVideo-Proxy-Program'      # the id of the key a program on another computer sent (lan_programs)
 # The proof a signed-in browser sends with a change (a form post, which cannot send a header: a PROOF_FIELD field).
 CSRF_HEADER = 'X-FreeVideo-CSRF'
 PROOF_FIELD = 'fv_csrf'
@@ -65,6 +66,10 @@ def csrf(secret, device):
 
 def device(request):
     return request.headers.get(DEVICE, '') if trusted(request) else ''
+
+
+def program(request):
+    return request.headers.get(PROGRAM, '') if trusted(request) else ''
 
 
 def proof_matches(secret, identity, offered):

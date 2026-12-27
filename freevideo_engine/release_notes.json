@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.7.13",
+  "product_version": "0.7.14",
   "en": {
-    "summary": "A finished image is shown sharp right away, and more images can be made when graphics memory is short; prompts you write are used as written, and you can go back to yours after AI changes one; an update waits for files another program is holding.",
+    "summary": "The canvas has ready-made setups, and characters, scenes and images are together on one page; in the edit view you can change what is said, sentence by sentence; messages about problems say what to do next.",
     "changes": [
-      "Images: more images can be made when graphics memory is short; one that does not fit at its size is made smaller.",
-      "Windows: installing and downloading no longer open an empty command window, and an update waits a moment and goes on when another program is holding a file.",
-      "Canvas: when you ask the AI assistant to put a prompt you have written in a card, it is used as you wrote it. A card whose prompt AI has changed has a star; choose \"Original\" to go back to your own. Once generating has started, \"As used\" shows the prompt the video is made with, part by part for a long video.",
-      "Canvas: a new shot card no longer takes over \"Prompt enhance\" from the last one, and you can turn it on or off in the settings panel on a phone too.",
-      "Canvas: you can add an image right on a character, scene or prop card that has none. Type @ and the full name in a prompt, on the canvas, in the Create panel or in the edit view, and its image goes with it; you no longer have to pick it from the list.",
-      "Images: a finished image is shown sharp right away, with no need to reload the page. When an image on the canvas is made smaller because graphics memory is short, its size is shown under the card; point at it to see why.",
-      "While you type a prompt, the text box no longer disappears when a browser extension or translation changes the page.",
-      "Stopping: if you choose \"Stop\" after \"Retry\", the video is not started again. If you stop a long video while its parts are being joined, it ends after that and does not join them again.",
-      "AI assistant: you are told when it did not respond, and you can go on with the next message. If a phone or another device has not been allowed yet, you are told where to choose \"Allow\".",
-      "After FreeVideo has stopped, a button that needs it tells you so, and you can still report a problem. When you open \"Report a problem\" because something went wrong, \"Include diagnostic info\" is on to start with, which helps find the cause; you can turn it off.",
-      "Videos are made faster: on a Linux test computer limited to 24 GB of graphics memory, the second of two 5-second, 960×544 videos in Light went from about 36 to about 32 seconds. This came with 0.7.12.",
-      "Also: FreeVideo no longer rewrites unchanged task records at each start; on a few Windows computers this could keep the page from opening; with Shift held, a click on a card's button only selects the card; double-click a LoRA card to change its name and trigger words; looking at another creation while a long video is made no longer jumps back to its progress; on Windows, programs that clean temporary files no longer remove files an open launcher needs."
+      "Canvas: \"Add\" now has \"Ready-made setups\", such as \"Animate a photo\" and \"Make a long video\"; the cards arrive already linked. A file you choose or drop becomes a card at once, and you can cancel or retry while it uploads.",
+      "Canvas: characters, scenes, props and your own images are together on one page, \"Media\". Upload an image to make a new one, or choose one you saved before. \"Cast & sets\" in the library is now called \"Media\" too.",
+      "Editing: select a clip in which someone speaks, and the new \"Lines\" page on the right lists each sentence. Change one, and only that sentence is redubbed; the music and background sounds stay, and so do the lip movements in the picture.",
+      "Local network: programs on other computers can make images and videos with this one. Turn it on in the launcher; it is off by default. The guide explains how.",
+      "LoRA: more LoRA file formats can be used.",
+      "Canvas: a prompt you write or paste into a card is shown and copied exactly as it is. When you continue a video, a long one can have more parts. \"Run all\" makes cards again when their prompt or settings have changed, and leaves the others as they are.",
+      "Error messages: they say what to do next and no longer show the program's internal wording, in the launcher too. The reason is taken from the last error, so a model file is no longer named as damaged by mistake. If you choose \"Reload page\" after FreeVideo has stopped, the page stays and you can still export the report.",
+      "Launcher: it opens even when it was not closed properly and a local record file cannot be opened; your settings are kept. When the disk FreeVideo is on is not connected, it says which one, and FreeVideo opens by itself once it is connected. On Windows, FreeVideo also opens when the computer has a certificate that cannot be read.",
+      "Launcher: new \"Restart\". A video being generated starts over, and queued ones are kept. If downloads have to go through a proxy, enter its address in Settings, under \"Downloads\".",
+      "Graphics card: with less graphics memory, a video is tried first and no longer stopped only because of an estimate; if it really does not fit, you see the sizes and lengths that do. When graphics memory is short, images are more often made at the size you chose. Images and videos can also be made when the management component of the NVIDIA driver does not start.",
+      "Installation: when GitHub cannot be reached, setup moves on to other download sources sooner; on Linux, a missing compiler is added automatically. After the FreeVideo folder has been moved, installing again keeps using the models you have. Updates and downloads also continue when the download tool on the computer does not work.",
+      "Also: a video with a single audio channel no longer gets quieter after \"Separate tracks\" (for one separated before, delete its three separated parts and separate it again); shortcuts work as soon as the edit view is opened, without a click first; an image made smaller because graphics memory is short still shows its size after it is finished; on a phone or another device, a ready-made scene used through the AI assistant no longer stops while it is uploaded."
     ]
   },
   "zh": {
-    "summary": "图片生成完成后直接显示清晰的成品，显存紧张时更多图片能做成；自己写的提示词会原样使用，AI 改过的可以换回；更新时遇到被占用的文件，会稍等后继续。",
+    "summary": "画布上有了现成做法，角色、场景和图片合在一页；剪辑里可以逐句修改片中的台词；出错时会写明下一步怎么做。",
     "changes": [
-      "图片：显存紧张时，更多图片能做成；放不下原来的尺寸时，会改用较小的尺寸。",
-      "Windows：安装和下载时，不会再另外打开空的命令行窗口；更新时，如果有文件暂时被其他程序占用，会稍等后继续。",
-      "画布：让 AI 助手把写好的提示词放进卡里时，会原样使用。提示词被 AI 改过的卡有星形标记，点“原文”可以换回自己写的那份；开始生成后点“实际使用”，能看到生成时用的提示词，长视频会逐段列出。",
-      "画布：新的视频卡不会再跟着上一张打开“提示词增强”；在手机的设置面板里，也可以打开或关闭它。",
-      "画布：没有图片的角色、场景、道具卡，可以直接在卡上添加图片。在画布、创作面板和剪辑视图的提示词里打出完整的 @名字，就会带上对应的图片，不用再从列表里选。",
-      "图片：生成完成后会直接显示清晰的成品，不用再刷新页面。画布上的图片因显存不足自动改小时，卡片下方会写明实际尺寸，鼠标悬停可以看到原因。",
-      "输入提示词时，如果浏览器插件或翻译功能改动了页面，输入框不会再消失。",
-      "停止：按“重试”后又按“停止”，不会再重新生成；长视频拼接时按“停止”，拼完这一次就结束，不会从头再拼。",
-      "AI 助手：没有收到回复时会写明，可以接着发送下一句；手机等其他设备还没有被允许使用时，会说明在哪里点“允许”。",
-      "FreeVideo 停止后，点需要它的按钮会提示已停止，并且仍然可以提交问题。因为出错而打开“提交问题”时，“附上诊断信息”默认打开，便于查找原因；可以关闭。",
-      "视频生成更快：在一台 Linux 测试电脑上（显存限 24 GB），连续生成 5 秒、960×544 的“轻量”视频，第二条由约 36 秒缩短到约 32 秒。这项改进从 0.7.12 开始。",
-      "其他：启动时不再重写没有变化的任务记录，在个别 Windows 电脑上，这曾让页面打不开；按住 Shift 点选卡片时，点到卡上的按钮也只选中卡片；双击 LoRA 卡可以改名称和触发词；生成长视频时查看其他作品，不会再被切回进度；Windows 上，清理临时文件的程序不会再删掉打开着的启动器要用的文件。"
+      "画布：“＋添加”里新增“现成做法”，例如“让照片动起来”“接成长片”，几张卡连好后一起放到画布上。选中或拖入的文件会立刻成为卡片，上传时可以取消或重试。",
+      "画布：角色、场景、道具和自己的图片合在一页“素材”里，可以直接上传图片新建，也可以选以前存好的。作品库里的“角色·场景”同样改名为“素材”。",
+      "剪辑：选中有人说话的片段，右侧新增的“台词”会列出每一句。改一句台词，只有这一句重新配音，配乐和环境声不变；画面中的口型不变。",
+      "局域网：可以允许其他电脑上的程序用这台电脑生成图片和视频。在启动器中开启，默认关闭；教程里有说明。",
+      "LoRA：支持更多写法的 LoRA 文件。",
+      "画布：写在或贴进卡片的提示词，会原样显示、原样复制。接着生成时，长视频可以接更多段。“运行全部”会重新生成提示词或设置改过的卡，没有改动的不重做。",
+      "出错提示：写明下一步怎么做，不再显示程序内部的说法，启动器里也一样。失败原因只按最后一条错误判断，不再误报模型文件损坏。FreeVideo 停止后点“刷新页面”，页面会留着，仍然可以导出报告。",
+      "启动器：没有正常关闭、本地记录文件打不开时，仍然可以打开，设置会保留。FreeVideo 所在的硬盘没有接上时，会写明是哪一块；接上后会自动打开。在 Windows 上，电脑里有读不出的证书时，FreeVideo 也可以打开。",
+      "启动器：新增“重新启动”，正在生成的视频会重新开始，排队的保留。下载要经过代理时，可以在“设置”的“下载”里填写代理地址。",
+      "显卡：显存较小时，会先尝试生成视频，不再只按预估停下；确实不够时，会给出放得下的尺寸和时长。显存紧张时，图片更多时候按所选尺寸生成。NVIDIA 驱动的管理组件不能启动时，也可以生成图片和视频。",
+      "安装：连接不上 GitHub 时，会更快换到其他下载来源；在 Linux 上缺少编译器时，会自动补上。移动过 FreeVideo 的文件夹后，再次安装会继续使用原来的模型。电脑上的下载工具用不了时，更新和下载也能继续。",
+      "其他：只有一个声道的视频，分离音轨后音量不再变小，以前分离过的，删除分出的三段声音后重新分离，就会恢复；打开剪辑后不用先点一下，快捷键就能用；因显存不足改小的图片，生成后仍会写明实际尺寸；在手机或其他设备上让 AI 助手使用现成场景时，不会再停在上传这一步。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.13",
+      "en": {
+        "summary": "A finished image is shown sharp right away, and more images can be made when graphics memory is short; prompts you write are used as written, and you can go back to yours after AI changes one; an update waits for files another program is holding.",
+        "changes": [
+          "Images: more images can be made when graphics memory is short; one that does not fit at its size is made smaller.",
+          "Windows: installing and downloading no longer open an empty command window, and an update waits a moment and goes on when another program is holding a file.",
+          "Canvas: when you ask the AI assistant to put a prompt you have written in a card, it is used as you wrote it. A card whose prompt AI has changed has a star; choose \"Original\" to go back to your own. Once generating has started, \"As used\" shows the prompt the video is made with, part by part for a long video.",
+          "Canvas: a new shot card no longer takes over \"Prompt enhance\" from the last one, and you can turn it on or off in the settings panel on a phone too.",
+          "Canvas: you can add an image right on a character, scene or prop card that has none. Type @ and the full name in a prompt, on the canvas, in the Create panel or in the edit view, and its image goes with it; you no longer have to pick it from the list.",
+          "Images: a finished image is shown sharp right away, with no need to reload the page. When an image on the canvas is made smaller because graphics memory is short, its size is shown under the card; point at it to see why.",
+          "While you type a prompt, the text box no longer disappears when a browser extension or translation changes the page.",
+          "Stopping: if you choose \"Stop\" after \"Retry\", the video is not started again. If you stop a long video while its parts are being joined, it ends after that and does not join them again.",
+          "AI assistant: you are told when it did not respond, and you can go on with the next message. If a phone or another device has not been allowed yet, you are told where to choose \"Allow\".",
+          "After FreeVideo has stopped, a button that needs it tells you so, and you can still report a problem. When you open \"Report a problem\" because something went wrong, \"Include diagnostic info\" is on to start with, which helps find the cause; you can turn it off.",
+          "Videos are made faster: on a Linux test computer limited to 24 GB of graphics memory, the second of two 5-second, 960×544 videos in Light went from about 36 to about 32 seconds. This came with 0.7.12.",
+          "Also: FreeVideo no longer rewrites unchanged task records at each start; on a few Windows computers this could keep the page from opening; with Shift held, a click on a card's button only selects the card; double-click a LoRA card to change its name and trigger words; looking at another creation while a long video is made no longer jumps back to its progress; on Windows, programs that clean temporary files no longer remove files an open launcher needs."
+        ]
+      },
+      "zh": {
+        "summary": "图片生成完成后直接显示清晰的成品，显存紧张时更多图片能做成；自己写的提示词会原样使用，AI 改过的可以换回；更新时遇到被占用的文件，会稍等后继续。",
+        "changes": [
+          "图片：显存紧张时，更多图片能做成；放不下原来的尺寸时，会改用较小的尺寸。",
+          "Windows：安装和下载时，不会再另外打开空的命令行窗口；更新时，如果有文件暂时被其他程序占用，会稍等后继续。",
+          "画布：让 AI 助手把写好的提示词放进卡里时，会原样使用。提示词被 AI 改过的卡有星形标记，点“原文”可以换回自己写的那份；开始生成后点“实际使用”，能看到生成时用的提示词，长视频会逐段列出。",
+          "画布：新的视频卡不会再跟着上一张打开“提示词增强”；在手机的设置面板里，也可以打开或关闭它。",
+          "画布：没有图片的角色、场景、道具卡，可以直接在卡上添加图片。在画布、创作面板和剪辑视图的提示词里打出完整的 @名字，就会带上对应的图片，不用再从列表里选。",
+          "图片：生成完成后会直接显示清晰的成品，不用再刷新页面。画布上的图片因显存不足自动改小时，卡片下方会写明实际尺寸，鼠标悬停可以看到原因。",
+          "输入提示词时，如果浏览器插件或翻译功能改动了页面，输入框不会再消失。",
+          "停止：按“重试”后又按“停止”，不会再重新生成；长视频拼接时按“停止”，拼完这一次就结束，不会从头再拼。",
+          "AI 助手：没有收到回复时会写明，可以接着发送下一句；手机等其他设备还没有被允许使用时，会说明在哪里点“允许”。",
+          "FreeVideo 停止后，点需要它的按钮会提示已停止，并且仍然可以提交问题。因为出错而打开“提交问题”时，“附上诊断信息”默认打开，便于查找原因；可以关闭。",
+          "视频生成更快：在一台 Linux 测试电脑上（显存限 24 GB），连续生成 5 秒、960×544 的“轻量”视频，第二条由约 36 秒缩短到约 32 秒。这项改进从 0.7.12 开始。",
+          "其他：启动时不再重写没有变化的任务记录，在个别 Windows 电脑上，这曾让页面打不开；按住 Shift 点选卡片时，点到卡上的按钮也只选中卡片；双击 LoRA 卡可以改名称和触发词；生成长视频时查看其他作品，不会再被切回进度；Windows 上，清理临时文件的程序不会再删掉打开着的启动器要用的文件。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.12",
       "en": {
@@ -430,33 +467,6 @@
           "音乐：某一段生成失败时自动换一种方式再生成一次。",
           "AI 全自动：白模渲染或打开画布失败时，先自动重试一次；仍然失败时，说明原因并提供“重试”。",
           "细节：首次打开页面更快；作品库在网格里也能选中、删除和撤销；各处显示的下载大小保持一致；图片信息可以一键复制；页面加载中断时自动重试；Windows 上默认浏览器没有打开页面时，会改用 Edge 或 Chrome 打开。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.7.1",
-      "en": {
-        "summary": "Fixes FreeVideo not opening after an update for some Windows users, downloads failing on a new installation, and subtitle and dialogue recognition and dubbing in Edit not working; problems at start are now repaired automatically, with some refinements to the canvas and Images.",
-        "changes": [
-          "Start: For some Windows users with an existing ComfyUI installation, FreeVideo did not open after an update. The launcher now prepares the files it needs by itself and starts normally. When a download is needed it switches download sources by itself, and files already downloaded are kept and not downloaded again; without a network it waits and continues by itself once the connection is back.",
-          "Subtitle and dialogue recognition: The speech model in Edit works once it is downloaded, and no longer reports that the download failed; a model already downloaded does not need to be downloaded again. Dubbing and some exports in Edit no longer fail.",
-          "Install and start: On a new installation, the tool needed to install is downloaded from another source by itself and tried several times. When FreeVideo does not open on the first start after an update, the launcher opens itself again once and starts it. New versions download in the background and install at the next start; on a Mac, an update no longer stops at the last step.",
-          "Fast quality: On Linux, warm-up prepares the files the Fast quality needs, so the first Fast video no longer waits for this step; each later Fast video also gets ready sooner.",
-          "Infinite canvas: On a picture card, Choose from creations turns the same menu into the works page instead of opening the side panel; a card picked far away from the panel stays in view.",
-          "Images: Long size names wrap onto a second line; the queue's delete key can be seen on touch screens; the highlight from View in Queue is back; a picture card's LoRA list matches the canvas; the placeholder for an arriving image no longer flickers.",
-          "Details: Queue rows break between parts instead of cutting off their state."
-        ]
-      },
-      "zh": {
-        "summary": "修复部分 Windows 用户更新后打不开、新安装时下载失败，以及剪辑里字幕、台词识别和配音不能使用的问题；启动时遇到问题会先自动修复，并改进了画布和图像的一些细节。",
-        "changes": [
-          "启动：已有 ComfyUI 安装的部分 Windows 用户更新后 FreeVideo 打不开，现在启动器会自动准备好所需的文件并正常启动。需要下载时会自动换下载源，已下载的文件会保留，不会重复下载；没有网络时会等待，网络恢复后自动继续。",
-          "字幕和台词识别：剪辑里的语音模型下载完成后可以正常使用，不再提示“未能下载”，已经下载过的不需要重新下载。剪辑里的配音和部分导出不再出错。",
-          "安装与启动：首次安装时，下载安装所需的工具会自动换下载源并多次重试。更新后第一次启动没有打开时，启动器会自动重新打开一次再启动。新版本会在后台下载，下次启动时自动安装；Mac 上更新不再停在最后一步。",
-          "极速档：在 Linux 上，预热时会提前准备极速档所需的文件，第一条极速视频不必再等这一步；之后每条极速视频的准备也更快。",
-          "无限画布：图片卡“从作品库选择”在同一个框里换成作品页，不再打开侧栏；从面板选中远处的卡片后，它会保持在视野里。",
-          "图像视图：尺寸名称过长时换行显示；触屏上也能看到队列的删除键；“在队列中查看”的高亮恢复；图片卡的 LoRA 列表与画布一致；新作品到来时占位不再闪动。",
-          "细节：队列行的状态在分隔处换行，不再被截断。"
         ]
       }
     }

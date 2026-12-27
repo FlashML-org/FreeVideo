@@ -17,6 +17,7 @@ MODEL_IDS = (H3, QWEN)
 from ..exit_diagnostics import clean_reading, clean_sample, clean_memory_during_request
 from ..diagnostic_resources import CPU_ALLOCATOR, commit_exhausted
 from ..failure_details import KERNEL_CHECKS_FAILED, Redactor, kernel_check_report
+from ..log_tail import said
 from .loras import ERRORS as LORA_ERRORS, MESSAGES as LORA_MESSAGES
 
 
@@ -45,8 +46,8 @@ MESSAGES = {
                     '图像生成模型还没有安装，可以在“设置”的“模型”里下载。'),
     'model_unavailable': ('The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.',
                          '所选的图像模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'),
-    'model_unreadable': ('The image generation model files could not be read. Repair them in the launcher and try again.',
-                        '无法读取图像生成模型的文件。请在启动器里修复后再试。'),
+    'model_unreadable': ('The image model files could not be read. On the Launch page of the launcher, choose "Stop FreeVideo", click "Check files" or "Repair" in the image model row, then start FreeVideo and try again.',
+                        '无法读取图像模型的文件。请在启动器的“启动”页点“停止 FreeVideo”，在图像模型一栏点“检查文件”或“修复”，完成后重新启动再试。'),
     'device_unavailable': ('The graphics card is not available. Restart the computer, then generate again. If it happens again, update the NVIDIA driver.',
                           '显卡无法使用。请重启电脑后重新生成；如仍然出现，请更新 NVIDIA 显卡驱动。'),
     'gpu_kernels_failed': ("The graphics card's computation check did not pass. Update the graphics card driver, then restart "
@@ -54,8 +55,8 @@ MESSAGES = {
                            '显卡的计算检查未通过。请更新显卡驱动后重新启动 FreeVideo；如仍未通过，请下载报告并提交问题。'),
     'worker_exit': ('Image generation stopped unexpectedly. Try again.',
                    '图像生成意外停止，请重试。'),
-    'worker_stuck': ('The previous FreeVideo background process has not closed, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
-                    '上一个 FreeVideo 后台进程还没有结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'),
+    'worker_stuck': ('The previous generation has not fully ended, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
+                    '上一次生成还没有完全结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'),
     'timeout': ('This image took too long and was stopped. Try again.',
                '这张图片用时过长，已停止。请重试。'),
     'disk_full': ('Saving the image failed: the disk is full. Free some space, then generate again.',
@@ -90,11 +91,14 @@ _DEVICE = re.compile(
     r'cuda-capable device\(s\) (?:is/are|is|are) busy or unavailable|cuda is not available)|'
     r'(?:gpu|device) (?:has been |was )?(?:lost|removed)|'
     r'nvidia driver.*(?:too old|initializ|not found|unavailable)|'
+    # The driver's management library did not start: PyTorch asks it before it gives out the first memory.
+    r'nvmlInit|NVML_SUCCESS.*INTERNAL ASSERT|'
     r'cudaError(?:InitializationError|DeviceUninitialized|DeviceLost|SystemNotReady|InsufficientDriver)', re.I)
 _MODEL = re.compile(
     r'safetensors?|(?:deserializ|invalid|incomplete|too large).*header|'
     r'(?:checkpoint|weights?).*(?:cannot|could not|unable|failed|corrupt|unreadable|mismatch)|'
     r'pytorchstreamreader|unexpected (?:end of file|eof)', re.I)
+_MODEL_FILE = re.compile(r'\S+\.safetensors\S*', re.I)
 _MPS_MEMORY = re.compile(r'MPS backend out of memory', re.I)
 _LIMIT = 16 * 1024
 # On a Mac the GPU's memory is the machine's: the same failure, in its words.
@@ -109,6 +113,16 @@ HOST_MESSAGE_ZH = HOST_MESSAGE[1]
 def host_memory_shortage(error):
     """The machine's own memory ran out, not the card's."""
     return commit_exhausted(error)
+
+
+def ended_short(error):
+    """Which memory a process this one started ended for want of (H3's words are read in one of its own): 'gpu_oom',
+    'ram_pressure' or None. Only its log says so; the video's own reading of it is used."""
+    if type(error).__name__ != 'WorkerExit':
+        return None
+    from ..adaptive import classify_failure
+    kind = classify_failure(error)['kind']
+    return kind if kind in ('gpu_oom', 'ram_pressure') else None
 
 
 def memory_need(context):
@@ -152,6 +166,12 @@ def built_kernel_failed(error):
     return refusal(error) or compile_failed(error)
 
 
+def _said_of_model(error):
+    """A process that ended without an error of its own names the files it was reading, and that is no fault of theirs."""
+    words = said(error)
+    return words if getattr(error, 'traced', True) else _MODEL_FILE.sub('', words)
+
+
 def classify_exception(error, *, stage='start', cancelled=False):
     if cancelled:
         return 'cancelled'
@@ -164,8 +184,10 @@ def classify_exception(error, *, stage='start', cancelled=False):
         return 'no_memory'
     for item in chain:
         names = {cls.__name__ for cls in type(item).__mro__}
-        if isinstance(item, MemoryError) or names & {'OutOfMemoryError', 'ResourceBudgetError'} or _MPS_MEMORY.search(str(item)) or CPU_ALLOCATOR.search(str(item)):
+        if isinstance(item, MemoryError) or names & {'OutOfMemoryError', 'ResourceBudgetError'} or _MPS_MEMORY.search(said(item)) or CPU_ALLOCATOR.search(said(item)):
             return 'no_memory'
+    if any(ended_short(item) for item in chain):
+        return 'no_memory'
     if chain and ran_out(chain[0]):
         return 'disk_full'
     # The GPU's own kernel checks found no working path (kernel_capabilities): nothing on this card can run until the
@@ -176,13 +198,13 @@ def classify_exception(error, *, stage='start', cancelled=False):
         cuda_init = any(frame.f_globals.get('__name__') == 'torch.cuda'
                         and frame.f_code.co_name in ('_lazy_init', '_check_driver')
                         for frame, _ in traceback.walk_tb(item.__traceback__))
-        if _DEVICE.search(str(item)) or type(item).__name__ == 'DeferredCudaCallError' or cuda_init:
+        if _DEVICE.search(said(item)) or type(item).__name__ == 'DeferredCudaCallError' or cuda_init:
             return 'device_unavailable'
     for item in chain:
         model_frame = any(frame.f_globals.get('__name__') in (
             'freevideo_engine.image_gen.qwen_weights', 'freevideo_engine.image_gen.qwen_te_weights',
             'freevideo_engine.streamed_weights') for frame, _ in traceback.walk_tb(item.__traceback__))
-        if (type(item).__name__ in ('SafetensorError', 'SafetensorsError') or _MODEL.search(str(item))
+        if (type(item).__name__ in ('SafetensorError', 'SafetensorsError') or _MODEL.search(_said_of_model(item))
                 or stage == 'load' and isinstance(item, (OSError, EOFError))
                 or stage == 'load' and type(item).__name__ == 'JSONDecodeError'
                 or model_frame and isinstance(item, (ValueError, KeyError, OSError, EOFError))):
@@ -370,8 +392,8 @@ class Context:
         if type(edge) is int:
             fact['reference_edge'] = edge
         fact.update({key: row[key] for key in ('limit_bytes', 'free_bytes') if type(row.get(key)) is int and row[key] >= 0})
-        if row.get('memory') == 'host':
-            fact['memory'] = 'host'
+        if row.get('memory') in ('host', 'ram'):
+            fact['memory'] = row['memory']
         fact['without_limit'] = value.get('without_limit') is True
         self.shortages = (self.shortages + [fact])[-SHORTAGES_KEPT:]
 

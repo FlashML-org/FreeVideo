@@ -189,6 +189,10 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 3060&nbsp;Ti | 8&nbsp;GB | 32&nbsp;GB | 800×864 | 9.4&nbsp;s | Fast | 0.7.7 | 534&nbsp;s²³ | 0.7.8 | 470&nbsp;s&nbsp;(−64&nbsp;s) |
 | 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light⁵ | 0.7.1 | 607&nbsp;s²⁴ | 0.7.1 | Already&nbsp;optimal |
 | 5060&nbsp;Ti | 16&nbsp;GB | 64&nbsp;GB | 1344×768 | 7.3&nbsp;s | Light | 0.7.9 | 405&nbsp;s | 0.7.9 | Already&nbsp;optimal |
+| 5070&nbsp;Ti | 16&nbsp;GB | 64&nbsp;GB | 768×1344 | 10.1&nbsp;s | Light | 0.7.10 | 256&nbsp;s | 0.7.10 | Already&nbsp;optimal¹² |
+| 5070 | 12&nbsp;GB | 32&nbsp;GB | 768×1344 | 10.1&nbsp;s | Fast | 0.7.11 | 351&nbsp;s | 0.7.12 | 345&nbsp;s&nbsp;(−6&nbsp;s)¹² |
+| 5070 | 12&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Max | 0.6.26 | 1244&nbsp;s | 0.7.12 | 1205&nbsp;s&nbsp;(−39&nbsp;s)¹² |
+| 3050 | 8&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Light | 0.7.9 | 1719&nbsp;s | 0.7.11 | 1640&nbsp;s&nbsp;(−79&nbsp;s) |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.

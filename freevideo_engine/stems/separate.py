@@ -152,7 +152,9 @@ def read_audio(path):
     with av.open(str(path)) as container:
         if not container.streams.audio:
             raise SeparationError('no_audio')
-        resampler = av.AudioResampler(format='fltp', layout='stereo', rate=SAMPLE_RATE)
+        # One channel goes to both sides as it is, as the edit plays it: made into stereo by the resampler it is 3 dB quieter.
+        mono = len(container.streams.audio[0].layout.channels) == 1
+        resampler = av.AudioResampler(format='fltp', layout='mono' if mono else 'stereo', rate=SAMPLE_RATE)
         for frame in container.decode(audio=0):
             for out in resampler.resample(frame):
                 chunks.append(out.to_ndarray())
@@ -161,6 +163,7 @@ def read_audio(path):
     if not chunks:
         raise SeparationError('no_audio')
     audio = np.concatenate(chunks, axis=1).astype(np.float32)
+    audio = np.repeat(audio, 2, axis=0) if mono else audio
     return audio, audio.shape[1] / SAMPLE_RATE
 
 

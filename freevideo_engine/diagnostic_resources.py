@@ -4,6 +4,8 @@ import re
 import statistics
 import sys
 
+from .log_tail import said
+
 
 RAM_PEAKS = ('process_tree_peak_guard_bytes', 'process_tree_peak_rss_bytes', 'process_tree_peak_pss_bytes',
     'process_tree_peak_private_commit_bytes', 'process_tree_peak_private_working_set_bytes',
@@ -77,7 +79,7 @@ def commit_exhausted(error):
         code = getattr(error, 'winerror', None)
         if code == 1455:
             return True
-        if code is None and re.search(r'(?:os error|winerror)\s*1455\b|paging file is too small|页面文件太小|DefaultCPUAllocator: not enough memory', str(error), re.I):
+        if code is None and re.search(r'(?:os error|winerror)\s*1455\b|paging file is too small|页面文件太小|DefaultCPUAllocator: not enough memory', said(error), re.I):
             return True
         error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
     return False
@@ -90,7 +92,7 @@ def error_details(error):
     only the latter normally include the failed allocation's size.
     """
     result = numbers({'error_code': getattr(error, 'error_code', None)}, ('error_code',))
-    message = str(error)
+    message = said(error)
     if 'CUDA error: out of memory' in message or 'cudaErrorMemoryAllocation' in message:
         result.update(category='cuda_out_of_memory', error_code=2)
     elif 'CUDA out of memory' in message:
@@ -337,6 +339,9 @@ def attempt_metrics(value):
     return result
 
 
+PIXEL_HEAD_LAYOUT = re.compile(r'(?:card|host)/(?:card|host)/(?:whole|[0-9]{1,6})/[0-9]{1,3}')    # dwd_head.LAYOUTS
+
+
 def decoder_measurements(value):
     """Observed VAE work/placement, never checkpoint paths or tensor contents."""
     value = mapping(value)
@@ -354,6 +359,18 @@ def decoder_measurements(value):
             result[key] = value[key]
     if value.get('decode_without_compiling'):
         result['decode_without_compiling'] = True   # the reason is an error text and stays in the log
+    # The fastest mode has no VAE: what draws its frames, where that lay, and how many times it did not fit before.
+    drawn = mapping(value.get('pixel_head'))
+    head = numbers(drawn, ('head_load_seconds', 'head_seconds', 'frames', 'decoded_nonfinite_values', 'head_memory_retries',
+                           'head_peak_reserved_bytes', 'head_peak_allocated_bytes', 'head_driver_bytes'))
+    if type(drawn.get('head_weights_reused')) is bool:
+        head['head_weights_reused'] = drawn['head_weights_reused']
+    if drawn.get('head_device') in ('cpu', 'cuda', 'mps'):
+        head['head_device'] = drawn['head_device']
+    if isinstance(drawn.get('head_layout'), str) and PIXEL_HEAD_LAYOUT.fullmatch(drawn['head_layout']):
+        head['head_layout'] = drawn['head_layout']
+    if head:
+        result['pixel_head'] = head
     prepared = numbers(value.get('vae_compute_cache_preparation'),
                        ('linear_parameter_count', 'prepared_parameter_bytes', 'int8_seconds',
                         'streamed_parameter_count', 'streamed_parameter_bytes'))
@@ -520,6 +537,8 @@ RESIDENT_ACTIONS = ('admit', 'reuse', 'evict', 'park', 'unpark', 'keep_declined'
 RESIDENT_ROLES = ('encoder', 'engine', 'video_vae', 'audio_vae', 'input_video_vae', 'input_audio_vae', 'latent_upscaler')
 RESIDENT_BYTES = ('gpu_bytes', 'estimated_peak_bytes', 'released_gpu_bytes', 'parked_bytes', 'moved_bytes',
                   'device_ceiling_bytes')
+# Host memory when a model was let go for the next video (ModelBank.settle).
+RESIDENT_ROOM = ('needed_bytes', 'beside_bytes', 'available_bytes', 'used_bytes', 'budget_bytes')
 
 
 def room_readings(value):
@@ -553,7 +572,10 @@ def resident_decisions(value):
     for raw in sequence(value)[-24:]:
         raw = mapping(raw)
         if raw.get('action') in RESIDENT_ACTIONS and raw.get('role') in RESIDENT_ROLES:
-            rows.append(dict(numbers(raw, RESIDENT_BYTES), action=raw['action'], role=raw['role']))
+            row = dict(numbers(raw, RESIDENT_BYTES), action=raw['action'], role=raw['role'])
+            if mapping(raw.get('evidence')).get('source') == 'next_request_start':
+                row['next_request_start'] = numbers(raw['evidence'], RESIDENT_ROOM)
+            rows.append(row)
     return rows
 
 
@@ -663,6 +685,8 @@ def resources(value):
             result['ram'][key] = ram[key]
     if isinstance(value.get('ram_budget_warning'), dict):
         result['ram_budget_warning'] = guard(value['ram_budget_warning'])
+    if isinstance(value.get('gpu_monitor_error'), str):      # why the card's readings are missing (generate.child)
+        result['gpu_monitor_error'] = value['gpu_monitor_error'][:200]
     for key in ('ram_start', 'ram_last'):
         result[key] = numbers(value.get(key), RAM_SAMPLE)
     gpu = mapping(value.get('gpu'))

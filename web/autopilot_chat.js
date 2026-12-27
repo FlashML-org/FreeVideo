@@ -369,7 +369,12 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     scenesButton.title = t(...SCENE_TEXT.name); scenesButton.setAttribute('aria-label', scenesButton.title);
     scenesButton.setAttribute('aria-haspopup', 'menu'); scenesButton.setAttribute('aria-expanded', 'false');
     const sceneMenu = el('div', 'fv-chat-scene-menu'); sceneMenu.setAttribute('role', 'menu'); sceneMenu.hidden = true;
-    let sceneRows = null, entryScene = initialScene || null, sceneWaiting = false;
+    let sceneRows = null, entryScene = initialScene || null, scene = null, sceneTimer = null;
+    // `scene`: the one being prepared, with the white-model cards the chat already held when it was asked for. Only a new
+    // card ends the wait: one that is drawn again does not, or the button would start a second scene. The wait also ends
+    // when the chat changes, or a minute after the render: a card can fail to be written.
+    const whiteboxCards = () => [...state.items].filter(([, item]) => item.type === 'confirm' && item.whitebox).map(([id]) => id);
+    function sceneDone() { clearTimeout(sceneTimer); sceneTimer = null; if (scene) { scene = null; say(''); } }
     function toggleScenes(open = sceneMenu.hidden) {
         sceneMenu.hidden = !open; scenesButton.setAttribute('aria-expanded', String(open));
         if (!open) return;
@@ -388,21 +393,24 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     }
     // `start` resolves with the scene's id; false means the video is made as usual (no ready-made scene fits).
     async function runScene(preset, session = state.session, start = () => startScene(api, preset, session)) {
-        if (!session || stopped || sceneWaiting) return null;
-        say(t(...SCENE_TEXT.preparing)); sceneWaiting = true;
+        if (!session || stopped || scene) return null;
+        const current = scene = {known: new Set(whiteboxCards())}, mine = () => scene === current;
+        // One that was let go before its render ended says nothing more: the line may belong to another chat by then.
+        const over = () => { const was = mine(); if (was) scene = null; return was; };
+        say(t(...SCENE_TEXT.preparing));
         try {
             const id = await start();
-            if (id === false) { sceneWaiting = false; say(''); return false; }
-            const result = id ? await watchScene(api, id, {stopped: () => stopped, onState: value => { if (value.status === 'rendering') say(t(...SCENE_TEXT.rendering)); }}) : {status: 'ready'};
+            if (id === false) { if (over()) say(''); return false; }
+            const result = id ? await watchScene(api, id, {stopped: () => stopped, onState: value => { if (value.status === 'rendering' && mine()) say(t(...SCENE_TEXT.rendering)); }}) : {status: 'ready'};
             if (result.status === 'failed') {
-                sceneWaiting = false; const why = (result.error || '').replace(/[.。]+$/, '');
-                say(why ? t(...SCENE_TEXT.failed) + why + t(...SCENE_TEXT.retry) : t(...SCENE_TEXT.bare));
+                const why = (result.error || '').replace(/[.。]+$/, '');
+                if (over()) say(why ? t(...SCENE_TEXT.failed) + why + t(...SCENE_TEXT.retry) : t(...SCENE_TEXT.bare));
             }
             else if (result.status === 'timeout') {
-                sceneWaiting = false;
-                say(t(...(result.last === 'rendering' ? SCENE_TEXT.timeout : result.page_open ? SCENE_TEXT.notStarted : SCENE_TEXT.noPage)));
+                if (over()) say(t(...(result.last === 'rendering' ? SCENE_TEXT.timeout : result.page_open ? SCENE_TEXT.notStarted : SCENE_TEXT.noPage)));
             }
-        } catch (failure) { sceneWaiting = false; say(t(...SCENE_TEXT.failed) + reason(failure)); return 'error'; }
+            else if (!stopped && mine()) { clearTimeout(sceneTimer); sceneTimer = setTimeout(sceneDone, 60000); }
+        } catch (failure) { if (over()) say(t(...SCENE_TEXT.failed) + reason(failure)); return 'error'; }
         return true;
     }
     // Pictures waiting to be sent, per conversation draft: {key, url, attachment|null}. A picture is uploaded the moment it is added.
@@ -914,8 +922,8 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         updateMenu();
         if (lostFocus && !menuState) (listNodes.get(previous.session)?.button || (visible ? newChat : input)).focus({preventScroll: true});
     }
-    const renameFailure = error => error?.code === 'not_found' ? t('Could not rename: this chat no longer exists.', '没有重命名成功：这个对话已不存在。')
-        : error?.code ? t('Could not rename.', '没有重命名成功。') : t('Could not rename: ', '没有重命名成功：') + t('Connection lost. Try again.', '连接中断，请重试。');
+    const renameFailure = error => error?.code === 'not_found' ? t('Could not rename: this chat no longer exists.', '未能重命名：这个对话已不存在。')
+        : error?.code ? t('Could not rename.', '未能重命名。') : t('Could not rename: ', '未能重命名：') + t('Connection lost. Try again.', '连接中断，请重试。');
     // The row's name becomes a box: Enter keeps the new name, Escape leaves it as it was, an empty name gives back the first sentence.
     let naming = null;
     function startRename(session) {
@@ -1597,7 +1605,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         item.replaceChildren(preview, summary, seconds, buttons, status, error);
         return {update(next) {
             entry = next; session = state.session; key = cardKey(session, entry.id);
-            if (sceneWaiting) { sceneWaiting = false; say(''); }
+            if (scene && !scene.known.has(entry.seq)) sceneDone();
             const previous = value; value = whiteboxState(entry);
             item.dataset.state = value;
             disabled = value !== 'asked' || confirming.has(key) || !inSelectedChat() || state.agent.connected !== true;
@@ -2021,7 +2029,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
     // Both a server-side session change and a list selection reset the same reader. Job clocks stay keyed by job id.
     function resetChat() {
         dismissImage?.(); dismissImage = null;
-        state = emptyChat(); nodes.clear(); side_?.reset();
+        state = emptyChat(); nodes.clear(); side_?.reset(); sceneDone();
         log.querySelectorAll('video').forEach(video => video.pause()); log.replaceChildren(); pinned = true;
     }
     async function poll() {
@@ -2136,7 +2144,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             try { await cancelJobs(ids); }
             finally { bulkStopping = false; if (!stopped) { report(); void poll(); } }
         },
-        stop() { closeMenu(); stopped = true; for (const [session, timer] of undoing) { clearTimeout(timer); finishDelete(session); } tab(); dismissImage?.(); closed.abort(); clearInterval(moving); clearTimeout(timer); timer = null;
+        stop() { closeMenu(); stopped = true; clearTimeout(sceneTimer); for (const [session, timer] of undoing) { clearTimeout(timer); finishDelete(session); } tab(); dismissImage?.(); closed.abort(); clearInterval(moving); clearTimeout(timer); timer = null;
             document.removeEventListener('visibilitychange', visible); document.removeEventListener('pointerdown', outside, true);
             stopMenuKeys(); stopSlash?.(); history.dispose(); window.removeEventListener('resize', resize); window.removeEventListener('freevideo-agent-task-open', openTaskCard); list.removeEventListener('scroll', listScroll);
             log.querySelectorAll('video').forEach(video => video.pause()); }};

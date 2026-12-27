@@ -72,6 +72,8 @@ def shape(row):
         return ('enhance',), (bool(spec.get('media')),), None
     if kind == 'voice':
         return ('voice',), (), _text_length(spec.get('lines') or ()) or None
+    if kind == 'voice_say' and spec.get('seconds') is None:
+        return ('voice_say', 'read'), (), len(spec.get('text') or '') or None      # read aloud: as long as the text takes
     if kind == 'voice_say':
         return ('voice_say',), (), _number(spec.get('seconds'))
     if kind == 'assemble':

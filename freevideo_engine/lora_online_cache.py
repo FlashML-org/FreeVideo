@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import time
 
 import torch
@@ -16,7 +15,7 @@ from .media_request import digest, verify_files
 # Fields every progress event of this module carries; the Fast adapter's own preparation sets fast=True.
 EVENT_EXTRA = {}
 from .monitoring import save
-from . import model_folder, online_lora_folders
+from . import lora_names, model_folder, online_lora_folders
 from .storage import fingerprint
 from .tensor_io import open_tensors
 
@@ -25,9 +24,7 @@ def _supported(adapters, linears, skip_modulation=False):
     for adapter in adapters:
         with open_tensors(adapter['path']) as source:
             for key in source.keys():
-                name = re.sub(r'\.(?:lora_(?:A|B|down|up)(?:\.weight)?|alpha)$',
-                              '', key.replace('.default.', '.'))
-                for target, _, _ in _targets(name):
+                for target, _, _ in _targets(lora_names.layer(key)):
                     if target not in linears and '.attn.' in target:
                         target = target.replace('.attn.', '.attn.orig.', 1)
                     if skip_modulation and target not in linears and MODULATION.match(target):

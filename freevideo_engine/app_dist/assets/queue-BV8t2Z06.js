@@ -1,0 +1,1 @@
+export{$a as queueClient}from"./opening-HN8MoHfw.js";

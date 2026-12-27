@@ -79,6 +79,66 @@ def in_front():
     return user.GetForegroundWindow()
 
 
+def aside(read, *more):
+    """A reading that decides nothing: what goes wrong in it is said once and never ends the check."""
+    try:
+        return read(*more)
+    except Exception as error:       # noqa: BLE001
+        line = 'not read: %s: %r' % (getattr(read, '__name__', 'it'), error)
+        if line not in _said:
+            _said.add(line)
+            print('    ' + line[:300], flush=True)
+
+
+_said = set()
+
+
+def pointer_busy():
+    """Whether the pointer turns, which is all Windows itself shows of a program that starts; None where it cannot be asked."""
+    from ctypes import wintypes
+
+    class Pointer(ctypes.Structure):
+        _fields_ = [('size', wintypes.DWORD), ('flags', wintypes.DWORD), ('kind', ctypes.c_void_p), ('at', wintypes.POINT)]
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.LoadCursorW.argtypes, user.LoadCursorW.restype = [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_void_p
+    row = Pointer(ctypes.sizeof(Pointer))
+    if not user.GetCursorInfo(ctypes.byref(row)) or not row.kind:
+        return None
+    return row.kind in (user.LoadCursorW(None, 32650), user.LoadCursorW(None, 32514))      # an arrow that turns, and only turning
+
+
+def programs(began):
+    """When each process of FreeVideo.exe that came after the click began, in seconds after it. A package in one file is two: the
+    first unpacks it, the second is the program."""
+    import psutil
+    clicked, rows = time.time() - (time.monotonic() - began), []
+    for process in psutil.process_iter(['name', 'create_time']):
+        if (process.info['name'] or '').lower().startswith('freevideo') and (process.info['create_time'] or 0) > clicked - .5:
+            rows.append(process.info['create_time'] - clicked)
+    return sorted(rows)
+
+
+class Meanwhile:
+    """What there is to see between a click and its window, looked at ten times a second. It decides nothing."""
+    def __init__(self, began):
+        self.began, self.busy, self.asked, self.last = began, 0, 0, None
+
+    def look(self):
+        now = time.monotonic() - self.began
+        busy = pointer_busy()
+        if busy is not None:
+            self.asked += 1
+            self.busy += busy
+            self.last = now if busy else self.last
+
+    def said(self):
+        turning = ('the pointer could not be asked' if not self.asked else 'the pointer never turned' if not self.busy else
+                   'the pointer turned in %d of %d looks, last at %.1f s' % (self.busy, self.asked, self.last))
+        ran = programs(self.began)
+        return turning + ('; the program itself ran from %.1f s' % ran[1] if len(ran) == 2 else '; no process of it is there' if not ran else
+                          '; processes began at ' + ', '.join('%.1f' % t for t in ran))
+
+
 def press_x(number):
     from ctypes import wintypes
     user = ctypes.WinDLL('user32', use_last_error=True)
@@ -94,19 +154,22 @@ class Walk:
     def came(self, how, began, before=()):
         """Wait for a window of a process that is not in `before`; one row of the table. A window of `before` that is still there
         after half a minute was not closed after all: the click brought that one back."""
-        end = time.monotonic() + OPENS
+        end, meanwhile = time.monotonic() + OPENS, Meanwhile(began)
         while time.monotonic() < end:
             now = windows_now()
+            aside(meanwhile.look)
             new = {number: pid for number, pid in now.items() if pid not in before}
             if not new and now and time.monotonic() - began >= 30:
                 print('NOTE the window from before the click is still there', flush=True)
                 new = now
             if new:
                 took = time.monotonic() - began
+                print('    until then:', aside(meanwhile.said), flush=True)
                 time.sleep(1)
                 front = in_front() in new
                 return self.row(how, took, front)
             time.sleep(.1)
+        print('    all that time:', aside(meanwhile.said), flush=True)
         self.evidence.note('%s %s, no window' % (self.name, how), picture=True)
         return self.row(how, None, False)
 
@@ -222,6 +285,17 @@ def walked(version, work, update, icons):
         computer.close()
 
 
+def own_numbers(work):
+    """What FreeVideo itself wrote down about its openings, to read beside the times above; it decides nothing."""
+    found = sorted((work / 'new').rglob('opens.jsonl')) + sorted((work / 'last').rglob('opens.jsonl'))
+    print('OPENINGS as FreeVideo wrote them down: %d files' % len(found), flush=True)
+    for path in found:
+        try:
+            print(path.relative_to(work).parts[0], path.read_text(encoding='utf-8', errors='replace')[-6000:].strip(), flush=True)
+        except OSError as error:
+            print('not read: %r' % error, flush=True)
+
+
 def protection():
     """What the computer says of its own virus protection; it is off or looks away on many of these computers."""
     program = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -263,6 +337,7 @@ def main():
         traceback.print_exc()
     (work / 'rows.json').write_text(json.dumps(dict(turn=turn, rows=rows, verdict=verdict), indent=1), encoding='utf-8')
     print('ROWS ' + json.dumps(rows), flush=True)
+    aside(own_numbers, work)
     print('VERDICT: ' + verdict, flush=True)
     return 0 if verdict == 'PASS' else 1 if verdict == 'NOTHING OPENED' else 2
 

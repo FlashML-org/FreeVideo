@@ -57,11 +57,20 @@ def canonical_id(value):
 # The extra data keys ComfyUI never shows again (execution.SENSITIVE_EXTRA_DATA_KEYS): a request's sign-in to
 # Comfy.org's API nodes. Kept with the run, never in GET /queue or the history.
 SENSITIVE_EXTRA = ('auth_token_comfy_org', 'api_key_comfy_org')
+# How long, with nothing else to start, a request waits for the task store's video that stood before it before a restart.
+FIRST_SECONDS = 120.
 
 
 def shown_extra(extra):
     """A copy of a run's extra data as /queue and /history show it: without the sensitive keys."""
     return {key: deepcopy(value) for key, value in (extra or {}).items() if key not in SENSITIVE_EXTRA}
+
+
+def _chain_of(record):
+    """The id of the video in parts that this run of the executor is a part of, None for any other run."""
+    shown = (record or {}).get('shown') or ({}, {})
+    chain = (shown[1] or {}).get('freevideo_chain')
+    return chain.get('id') if isinstance(chain, dict) else None
 
 
 class PromptQueue:
@@ -79,18 +88,33 @@ class PromptQueue:
         executor.listeners.append(self._heard)
         # The executor leaves out what the paused queue holds of these requests (tasks/queue_hold.py).
         executor.paused_out = self.held_back
+        self.keeper = None              # writes this queue down for a restart (kept_queue.py)
+        self.cut = []                   # requests that failed only because this service is being ended for one
+        # After a restart (kept_queue.py): prompt_id -> ((task id, its chain's id or None), ...) of the task store's videos that
+        # stood before it and have not begun again; whether one is still to be made; since when nothing else could start.
+        self._after, self._still, self._idle_since = {}, lambda job: False, None
+        executor.place = self._placed
 
     def held_back(self, run_ids):
         """Which of these waiting runs are requests the paused queue holds; a run added without a request (a chain's
         part, the task store's) is none. Takes no lock: the executor asks while PromptQueue may be asking it."""
         from .tasks import queue_hold
         found = [self.rows.get(key) for key in run_ids]
-        return queue_hold.held(self.server, [(row['number'], row['prompt_id'], row['prompt'], row['extra'])
-                                             for row in found if row is not None])
+        paused = set(queue_hold.held(self.server, [(row['number'], row['prompt_id'], row['prompt'], row['extra'])
+                                                   for row in found if row is not None]))
+        behind = self._waiting_for_others(run_ids)
+        if not behind - paused or any(key not in paused and key not in behind for key in run_ids):
+            self._idle_since = None
+        elif self._idle_since is None:
+            self._idle_since = time.monotonic()
+        elif time.monotonic() - self._idle_since > FIRST_SECONDS:
+            self._after, behind = {}, set()
+        return paused | behind
 
     # Requests ---------------------------------------------------------------------------------------
-    def submit(self, body):
-        """POST /prompt: queue the graph; returns ComfyUI's answer, or raises Refused."""
+    def submit(self, body, again=False):
+        """POST /prompt: queue the graph; returns ComfyUI's answer, or raises Refused. `again`: a request that was queued
+        before a restart, with the acceleration chosen then."""
         if not isinstance(body, dict) or not isinstance(body.get('prompt'), dict):
             raise Refused('No prompt provided', kind='no_prompt')
         generation.clean_prompt(body)
@@ -98,7 +122,8 @@ class PromptQueue:
         node = self._node(prompt)
         inputs = prompt[node].get('inputs') or {}
         from . import accel_use, comfy_bridge
-        accel_use.stamp(prompt, node, comfy_bridge.installation_root)
+        if not again:
+            accel_use.stamp(prompt, node, comfy_bridge.installation_root)
         try:
             from .tasks.engine_chain import NeedsComfyUI, graph_inputs
             values = graph_inputs(prompt, node, self.folders)
@@ -133,8 +158,71 @@ class PromptQueue:
             raise
         if body.get('front') is True:
             self.executor.move_first(identity)   # ComfyUI's front: ahead of the runs waiting
+        self.keep()
         self._status()
         return dict(prompt_id=identity, number=number, node_errors={})
+
+    # Over a restart (kept_queue.py) ----------------------------------------------------------------
+    def keep(self):
+        """Write the queue down as it is now."""
+        if self.keeper is not None:
+            self.keeper.save()
+
+    def kept(self):
+        """What is written of the queue, in turn order: each request here, and `ahead` for the place of a run that is not one
+        (a part of a long video, the task store's)."""
+        running, waiting = self.executor.snapshot()
+        out = []
+        def ahead(**whose):
+            if dict(ahead=whose) not in out:
+                out.append(dict(ahead=whose))
+        with self.lock:
+            line = [(row['prompt_id'], row) for row in self.cut] + [(key, self.rows.get(key)) for key in running + waiting]
+            for key, row in line:
+                if row is None:
+                    chain = _chain_of(self.executor.records.get(key))
+                    ahead(**(dict(chain=chain) if chain else dict(run=key)))
+                elif not row.get('stopping'):           # stopped by the person, only not there yet: it stays stopped
+                    for job, _ in self._after.get(key, ()):
+                        ahead(job=job)                  # not in line yet itself
+                    out.append(dict(prompt_id=row['prompt_id'], prompt=deepcopy(row['prompt']), extra=shown_extra(row['extra']),
+                                    client=row['client'], queued_at=row['queued_at']))
+        return out
+
+    def put_back(self, row, after=(), still=None):
+        """A request that was queued before the restart, at the end of the line under its own id; `after`: the task store's
+        videos that stood before it, `still(task id)`: whether one is still to be made. One that cannot be made any more
+        (its picture was deleted meanwhile) ends as failed. Never raises."""
+        try:
+            if after:
+                self._still, self._after = still, dict(self._after, **{row['prompt_id']: tuple(after)})
+            self.submit(dict(prompt=row['prompt'], prompt_id=row['prompt_id'], client_id=row.get('client'), extra_data=row['extra']), again=True)
+            with self.lock:
+                if row['prompt_id'] in self.rows and isinstance(row.get('queued_at'), (int, float)):
+                    self.rows[row['prompt_id']]['queued_at'] = row['queued_at']
+        except Exception as error:   # noqa: BLE001 - the others go on
+            logging.warning('[FreeVideo] A waiting video could not be put back in line: %s', type(error).__name__)
+            from . import job_record
+            job_record.ended(row['prompt_id'], 'video', 'failed', failure='generation_failed', root=self.folders.get_output_directory())
+
+    def _waiting_for_others(self, run_ids):
+        """Requests that stood behind a video of the task store before the restart, while that one has not begun again; what
+        was queued after them stays behind them. Not for ever: when nothing else could start for a while, they go."""
+        if not self._after:
+            return set()
+        found = set()
+        for key in run_ids:
+            if key in self.rows and (found or any(self._still(job) for job, _ in self._after.get(key, ()))):
+                found.add(key)
+        return found
+
+    def _placed(self, record, line):
+        """Where in the waiting line a run that is just added goes (EngineExecutor.add), None for its end: a video of the task
+        store that begins again takes the place it had. Takes no lock."""
+        if not self._after or record['id'] in self.rows:
+            return None
+        chain = _chain_of(record)
+        return next((at for at, key in enumerate(line) if any(behind == chain for _, behind in self._after.get(key, ()))), None)
 
     def queue(self):
         """GET /queue: rows [number, prompt_id, prompt, extra_data, outputs], running then waiting in turn order.
@@ -176,7 +264,7 @@ class PromptQueue:
         running = self.executor.snapshot()[0]
         for key in keys:
             if key not in running:
-                self.executor.cancel(dict(run_id=key))
+                self.cancel(key)
 
     def forget(self, identities=(), clear=False):
         """POST /history {delete: [...]} or {clear: true}: finished runs taken out of the history."""
@@ -190,7 +278,17 @@ class PromptQueue:
         with self.lock:
             targets = [key for key in running if key in self.rows and (identity is None or key == identity)]
         for key in targets:
-            self.executor.cancel(dict(run_id=key))
+            self.cancel(key)
+
+    def cancel(self, identity):
+        """The executor's answer: 'cancelled', 'cancelling' (it runs, and stops) or 'finished'."""
+        answer = self.executor.cancel(dict(run_id=identity))
+        if answer == 'cancelling':
+            with self.lock:
+                if identity in self.rows:
+                    self.rows[identity]['stopping'] = True
+            self.keep()
+        return answer
 
     def move_first(self, identity):
         """POST /freevideo/queue/first: put a waiting run first ('moved', 'running' or 'missing')."""
@@ -199,21 +297,37 @@ class PromptQueue:
         with self.lock:
             if identity not in self.rows:
                 return 'missing'
-        return 'moved' if self.executor.move_first(identity) else 'missing'
+        moved = self.executor.move_first(identity)
+        self.keep()
+        return 'moved' if moved else 'missing'
 
     # What the executor says -------------------------------------------------------------------------
     def _heard(self, record, event):
         with self.lock:
             row = self.rows.get(record['id'])
+        self._idle_since = None
+        if event == 'started' and self._after:
+            chain = _chain_of(record) if row is None else ''        # '': none of them has begun
+            self._after = {key: left for key, others in self._after.items() if key != record['id']
+                           for left in [tuple(one for one in others if one[1] != chain)] if left}
         if row is None:
+            self.keep()
             return   # a part of a chain or an Agent's run: not queued through /prompt
         if event == 'started':
             row['started_at'] = self.clock()
+            self.keep()
             self._adopt(row, record)
             self._send('execution_start', dict(prompt_id=row['prompt_id'], timestamp=self._ms()), row)
             self._send('executing', dict(node=row['node'], display_node=row['node'], prompt_id=row['prompt_id']), row)
             return
+        if event == 'requeued':
+            row.pop('started_at', None)     # its card did not take it: it waits again
+            self.keep()
+            return
         state, summary, error = record.get('state'), record.get('summary'), record.get('error') or {}
+        if state != 'succeeded' and not record['cancel'].is_set() and self.keeper is not None and self.keeper.leaving():
+            self.cut.append(row)
+            return   # it ends with this service, and is made again after the restart
         messages = [['execution_start', dict(prompt_id=row['prompt_id'], timestamp=self._ms(row.get('started_at')))]]
         outputs = {}
         if state == 'succeeded':
@@ -249,6 +363,7 @@ class PromptQueue:
             self.history[row['prompt_id']] = entry
             while len(self.history) > HISTORY:
                 self.history.popitem(last=False)
+        self.keep()
         self._send('executing', dict(node=None, display_node=None, prompt_id=row['prompt_id']), row)
         self._status()
 
@@ -374,7 +489,7 @@ class HostQueue:
         """ComfyUI's: take the first waiting run whose row `function` accepts out of the line; whether one was."""
         for row in self.get_current_queue()[1]:
             if function(row):
-                return self.own.executor.cancel(dict(run_id=row[1])) == 'cancelled'
+                return self.own.cancel(row[1]) == 'cancelled'
         return False
 
     def _ours(self, prompt_id, node_id):
@@ -388,7 +503,7 @@ class HostQueue:
         under its own lock, so a run that starts or ends meanwhile gets the answer for what it is then."""
         if not self._ours(prompt_id, node_id):
             return 'finished'
-        return self.own.executor.cancel(dict(run_id=prompt_id))
+        return self.own.cancel(prompt_id)
 
     def move_first(self, prompt_id, node_id=None, protected=lambda prompt_id: False):
         """'moved', 'first' (already), 'running', 'unavailable' (protected) or 'finished'."""

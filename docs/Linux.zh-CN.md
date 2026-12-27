@@ -52,6 +52,8 @@ freevideo server --listen 0.0.0.0
 
 如果路由器、容器或 VPN 给服务器换了一个地址或端口，请先用那个地址打开一次链接，再允许它：在服务器上的 FreeVideo 里点顶栏的“手机连接”，再点“允许”；没有屏幕时运行 `freevideo allow-address 10.20.30.40:8190`。只能允许数字写的内网地址。`freevideo allow-address` 会列出已允许的地址，加 `--remove` 可以移除。经同一个地址进来的设备算作一台：其中一台多次输错密码，其他设备也要一起等。
 
+其他电脑上的脚本和 AI 助手可以通过一套单独的小接口生成图片和视频，默认关闭：运行 `freevideo programs on` 后会显示地址、连接密钥和一个例子。拿到密钥的程序可以传文件、生成图片和视频、取回自己的结果，看不到已有的作品，也不能改设置。`freevideo programs` 再次显示密钥，`freevideo programs replace` 更换密钥，`freevideo programs off` 关闭。修改访问密码或更换访问链接后，原来的密钥也会失效。
+
 如需随服务器启动，加上 `--enable`，FreeVideo 会注册为 systemd 用户服务；若要在注销后保持运行、开机自动启动，还需运行一次 `sudo loginctl enable-linger $USER`。`freevideo server --disable` 会移除这个服务。
 
 ## 命令行生成

@@ -10,8 +10,8 @@ import re
 ROUTE = {
     'busy': ('This long video is busy with another action. Wait until it finishes, then try again.',
              '这个长视频正在进行另一项操作。请等它完成后再试。'),
-    'invalid': ('The long video request is not valid. Reload the page and try again; if it happens again, send a report.',
-                '长视频请求无效。请刷新页面后重试；如果再次出现，请发送诊断报告。'),
+    'invalid': ('This action on the long video could not start. Reload the page and try again; if it happens again, choose "Report a problem".',
+                '长视频的这次操作未能开始。请刷新页面后重试；仍然出现时，请点“提交问题”。'),
     'disk_full': ('The disk is full, so the long video could not be saved. Free up disk space and try again.',
                   '磁盘空间不足，长视频未能保存。请清理磁盘空间后重试。'),
     'storage_unreadable': ('FreeVideo could not read or write the long video files. Check that the FreeVideo folder '
@@ -32,8 +32,8 @@ HOST_UNAVAILABLE = {
               '当前版本不支持在已有片段前面生成新的一段。请更新 FreeVideo 后重试。'),
 }
 BLOCK = {
-    'generation_failed': ('This part could not be generated. Continue from this part; if it fails again, send a report.',
-                          '这一段未能生成。请从这段继续；如果再次失败，请发送诊断报告。'),
+    'generation_failed': ('This part could not be generated. Continue from this part; if it fails again, choose "Report a problem".',
+                          '这一段未能生成。请从这段继续；仍然失败时，请点“提交问题”。'),
     'disk_full': ('The disk is full, so this part could not be saved. Free up disk space, then continue from this part.',
                   '磁盘空间不足，这一段未能保存。请清理磁盘空间，然后从这段继续。'),
     'storage_unreadable': ('FreeVideo could not read or write the long video files, so this part did not start. '
@@ -41,8 +41,8 @@ BLOCK = {
                            '长视频文件读写失败，这一段未能开始。请确认 FreeVideo 文件夹可以打开且不是只读，然后从这段继续。'),
 }
 JOIN = {
-    'join_failed': ('The parts could not be joined into one video. Try again; if it fails again, send a report.',
-                    '各段未能接合成一个视频。请重试；如果再次失败，请发送诊断报告。'),
+    'join_failed': ('The parts could not be joined into one video. Try again; if it fails again, choose "Report a problem".',
+                    '各段未能接合成一个视频。请重试；仍然失败时，请点“提交问题”。'),
     'disk_full': ('The disk is full, so the joined video could not be saved. Free up disk space and try again.',
                   '磁盘空间不足，接合后的视频未能保存。请清理磁盘空间后重试。'),
 }

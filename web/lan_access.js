@@ -48,8 +48,8 @@ export function createLanAccess(t, api) {
     const problem = el('div', 'fv-lan-problem'), problemText = el('p', 'fv-lan-reason'), retry = button('fv-lan-retry', t('Try again', '重试'), () => open());
     problem.append(problemText, retry); problem.hidden = true; problemText.setAttribute('role', 'status');
     const reasons = {
-        ports_in_use: t('The ports for phone access are in use or reserved by the system.', '手机连接所需的端口已被占用或被系统保留。'),
-        comfy_on_network: t('FreeVideo is already open to the whole network. Start it for this computer only, then try again.', 'FreeVideo 已直接对整个网络开放。请改为只在本机运行后重试。'),
+        ports_in_use: t('The ports for phone access are in use or reserved by the system. Restart the computer, then try again.', '手机连接所需的端口已被占用或被系统保留。请重启电脑后重试。'),
+        comfy_on_network: t('The FreeVideo already running was started with access for the whole network, so phone access cannot be turned on. When its work is done, close it, then open FreeVideo from the launcher.', '正在运行的 FreeVideo 是以对整个网络开放的方式启动的，不能再打开手机连接。请等生成完成后退出它，再从启动器打开 FreeVideo。'),
         no_address: t('No LAN address found. Connect to Wi-Fi or a wired network first.', '未找到局域网地址，请先连接 Wi-Fi 或有线网络。'),
         failed: t('Phone access could not be opened.', '手机连接无法打开。'),
         late: t('Phone access has not opened yet. Make sure the FreeVideo launcher is running.', '手机连接尚未打开。请确认 FreeVideo 启动器正在运行。'),

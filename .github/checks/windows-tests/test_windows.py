@@ -518,7 +518,7 @@ class SuspendedStartTests(unittest.TestCase):
         self.assertEqual(self.resume([(5, 3, 1), (11, 7, 100), (6, 3, 2)]), (1, [11]))
 
     def test_only_the_first_made_of_several_is_resumed(self):
-        # What issue 1571 met: five threads, four of them not ours.
+        # Seen on a computer: five threads, four of them not ours.
         self.assertEqual(self.resume([(12, 7, 130), (13, 7, 120), (11, 7, 100), (2, 3, 1), (14, 7, 140), (15, 7, 150)]), (5, [11]))
 
     def test_one_clock_reading_for_all_means_the_first_listed(self):

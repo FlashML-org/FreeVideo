@@ -37,6 +37,7 @@ import unicodedata
 
 from .canvas_script_prompt import (SPEAKING, SPEAKING_HOW, SPEAKING_TO, SPEAKING_TO_AFTER, SPEAKING_TO_HOW, SPEAKING_TWO,
                                     SPEAKING_VOICE)
+from . import canvas_cast
 from .canvas_box import CARD_SIZE, card_box, card_size
 
 log = logging.getLogger(__name__)
@@ -890,12 +891,11 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
     box = card_box(script)   # where the page draws it (a stored width may be an older size)
     sx, sy, sw = box['x'], box['y'], box['w']
     left = sx + sw + MARGIN
-    cast_size = card_size(dict(type='cast'))
     # Cast cards already on the canvas, by the library card they show.
     on_canvas = {c.get('ref'): identity for identity, c in cards.items() if c.get('type') == 'cast' and c.get('ref')}
     needed = list(dict.fromkeys(m for row in rows for m in (matches.get(n) for n in row.get('cast') or []) if m))
     cast_card = {}
-    placed = 0
+    placed = deep = 0      # how far right and down the ones put down here reach
     for library in needed:
         ref = 'cast:' + library
         if ref in on_canvas:
@@ -903,13 +903,15 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
             continue
         identity = _new_id('k', taken)
         cast_card[library] = identity
-        card = dict(id=identity, type='cast', ref=ref, rect=dict(x=left + placed * (cast_size['w'] + GAP), y=sy, **cast_size), z=0)
+        card = dict(id=identity, type='cast', ref=ref, z=0, **canvas_cast.look((cast_cards or {}).get(library)))
+        size = card_size(card)
+        card['rect'] = dict(x=left + placed, y=sy, **size)
         title = ((cast_cards or {}).get(library) or {}).get('name')
         if title:
             card['title'] = title
         ops.append(dict(op='add', card=card))
-        placed += 1
-    top = sy + (cast_size['h'] + GAP * 2 if placed or needed else 0)
+        placed, deep = placed + size['w'] + GAP, max(deep, size['h'])
+    top = sy + (max(deep, card_size(dict(type='cast'))['h']) + GAP * 2 if needed else 0)
 
     # A new row that is a kept shot again (the breakdown wrote the same description, size and lines for it, or the same
     # lines word for word) is that kept card, in the new row's place: a breakdown run again does not copy what it kept.

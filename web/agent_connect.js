@@ -80,7 +80,7 @@ export function refusalHint(code, t, kind = addressKind(globalThis.location?.hos
     if (code === 'origin_forbidden' && detail?.reason === 'origin')
         return t("The request from this page did not match the page's address. A browser extension or a proxy may have changed it. Turn off the extension or proxy that may change requests, then retry.",
             '这个页面发出的请求与页面地址不一致，可能是浏览器扩展或代理修改了请求。请暂时关闭可能修改请求的扩展或代理，然后重试。');
-    if (code === 'origin_forbidden') return t('Open FreeVideo on this computer with a localhost address, then retry.', '请在本机使用 localhost 地址打开 FreeVideo，然后重试。');
+    if (code === 'origin_forbidden') return t('On the computer that runs FreeVideo, click "Open FreeVideo" in the launcher, then retry.', '请在运行 FreeVideo 的电脑上，从启动器点“打开 FreeVideo”，然后重试。');
     if (code === 'local_only') return kind && kind !== 'localhost' && address
         ? t('On the computer that runs FreeVideo, open {address}, then retry.', '请在运行 FreeVideo 的电脑上打开 {address}，然后重试。', { address })
         : t('An assistant can only be connected on the computer that runs FreeVideo.', '只能在运行 FreeVideo 的电脑上连接助手。');
@@ -154,7 +154,7 @@ export function agentLinkMenu(t, host, anchor, {disconnect: send, steps = () => 
     host.append(menu);
     anchor.setAttribute('aria-haspopup', 'dialog'); anchor.setAttribute('aria-controls', menu.id); anchor.setAttribute('aria-expanded', 'false');
     let agent = {}, issue = null, issueText = '', failure = null, busy = false;
-    const report = message => issueButton(t, () => ({where: ['Assistant connection', '助手连接'], message, kind: failure?.code || agent?.reason || null}));
+    const report = message => issueButton(t, () => ({where: ['Assistant connection', '助手连接'], message: failure?.status ? `${message} (HTTP ${failure.status})` : message, kind: failure?.code || agent?.reason || null}));
     function render() {
         const connected = agent?.connected === true, reason = linkReason(agent, t);
         why.hidden = next.hidden = connected; why.textContent = reason?.text || ''; next.textContent = reason?.next || '';
@@ -175,7 +175,7 @@ export function agentLinkMenu(t, host, anchor, {disconnect: send, steps = () => 
             const value = await response.json().catch(() => null);
             if (!response.ok) {
                 const code = String(value?.error?.code || '').slice(0, 40) || null;
-                failure = {code, text: refusalHint(code, t, undefined, undefined, refusalDetail(value?.error)) || t('Could not disconnect (HTTP {status}). Retry, or report it.', '断开失败（HTTP {status}）。请重试，或提交问题。', { status: response.status })};
+                failure = {code, status: response.status, text: refusalHint(code, t, undefined, undefined, refusalDetail(value?.error)) || t('Could not disconnect. Try again; if it happens again, report the problem.', '未能断开连接。请重试；仍然出现时，请提交问题。')};
                 return;
             }
             close(); changed(value?.agent || null);

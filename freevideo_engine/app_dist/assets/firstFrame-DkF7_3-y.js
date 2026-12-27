@@ -1,0 +1,1 @@
+export{l as videoFromPicture}from"./creation-CdxeCV9a.js";

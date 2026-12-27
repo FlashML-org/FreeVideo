@@ -87,11 +87,16 @@ class PortableController(Controller):
         if self.comfy_controller is not None:
             self.comfy_controller.tell_exit()
 
-    def _stop_engine(self):
+    def _stop_engine(self, again=False):
         # The server belongs to the connection's controller; that controller is kept for the next start.
         if self.comfy_controller is not None:
-            self.comfy_controller._stop_engine()
-        super()._stop_engine()
+            self.comfy_controller._stop_engine(again)
+        super()._stop_engine(again)
+
+    def _give_up_restart(self):
+        if self.comfy_controller is not None:
+            self.comfy_controller._give_up_restart()
+        super()._give_up_restart()
 
     def _inspect(self, values):
         """The session's engine update asks first; nothing is downloaded or installed."""
@@ -335,10 +340,10 @@ class PortableController(Controller):
         finally:
             self._sync_access()
 
-    def stop_owned_server(self, *, grace=5):
+    def stop_owned_server(self, *, grace=5, again=False):
         if self.comfy_controller is not None:
-            self.comfy_controller.stop_owned_server(grace=grace)
-        super().stop_owned_server(grace=grace)
+            self.comfy_controller.stop_owned_server(grace=grace, again=again)
+        super().stop_owned_server(grace=grace, again=again)
 
     def check_server_exit(self):
         """The ComfyUI of a package runs under the inner controller; its record and notice are copied here."""
@@ -362,11 +367,10 @@ class PortableController(Controller):
         # The package's own state is copied only when this check saw ComfyUI stop.
         self._sync_access(self.comfy_controller.state.get('status') != status)
 
-    def ensure_shortcut(self, **asked):
+    def _make_shortcut(self, selection, **asked):
         from .desktop_shortcut import create_after_install
-        self.state = dict(self.state, shortcut=create_after_install(
-            self.selection['engine'], self.source,
-            portable_root=self.root if (io_path(self.root)/'FreeVideo.exe').is_file() else None, **asked))
+        return create_after_install(selection['engine'], self.source,
+                                    portable_root=self.root if (io_path(self.root)/'FreeVideo.exe').is_file() else None, **asked)
 
     def retain_comfy_controller(self, controller):
         with self._server_lock:

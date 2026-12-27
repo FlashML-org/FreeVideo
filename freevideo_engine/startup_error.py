@@ -35,7 +35,7 @@ def private(detail):
     try:
         # Imported here: the engine may be the part that failed.
         from . import long_paths
-        detail = re.sub(r'(?i)(https?://)[^\s/@]+@', r'\1<REDACTED>@', detail)
+        detail = re.sub(r'(?i)((?:https?|socks[45]?[ah]?)://)[^\s/\x27\x22]+@', r'\1<REDACTED>@', detail)
         detail = long_paths.AUTHORIZATION.sub(r'\1\2\3<REDACTED>', detail)
         detail = long_paths.EMAIL.sub('<REDACTED>', detail)
         return long_paths.ABSOLUTE_PATH.sub(long_paths.path_match, detail)
@@ -63,6 +63,8 @@ def name_of(error):
         return ''
     if type(getattr(error, 'winerror', None)) is int:
         return 'WinError %d' % error.winerror
+    if type(getattr(error, 'sqlite_errorname', None)) is str:
+        return '%s %s' % (type(error).__name__, error.sqlite_errorname)
     number = getattr(error, 'errno', None) if isinstance(error, OSError) else None
     return type(error).__name__ + (' %d' % number if type(number) is int else '')
 
@@ -81,15 +83,17 @@ def message(path, name=''):
 
 
 def report(folder, detail=None):
-    """Save the current exception's traceback and tell the person; returns the file it was saved to."""
+    """Save the current exception's traceback and tell the person; returns the file it was saved to. FreeVideo.exe /S runs
+    without a person: a message would hold it for ever, its exit code and the saved file say it."""
     name = name_of(sys.exc_info()[1])
+    show = not any(word.lower() == '/s' for word in sys.argv[1:])
     detail = detail if detail is not None else traceback.format_exc()
     path = save(detail, folder)
     text = message(path, name)
     if sys.stderr is not None:
         # A console shows the whole traceback; the short text comes last, where the person looks.
         sys.stderr.write(detail + '\n' + text + '\n')
-    elif sys.platform == 'win32':
+    elif show and sys.platform == 'win32':
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, text, TITLE, 0x10)
     return path

@@ -3,7 +3,8 @@
 The page sizes a card by what it is (app/src/core/cardBox.ts cardSize): what a card makes (a shot, a
 picture) covers what 320 x 180 covers in its own frame, with neither side over 400: 16:9 320 x 180, 9:16 180 x 320,
 1:1 240 x 240, 4:3 277 x 208, 21:9 367 x 157. What goes into one stands in the inputs' column, 168 wide: a character
-168 x 210, a script 168 x 150. An imported file is as large as any card of its own frame (320 x 180 while its frame is not
+168 x 210, a script 168 x 150; a scene covers what 320 x 180 covers and a prop what 210 x 210 does, in the shape of its
+picture (canvas_cast). An imported file is as large as any card of its own frame (320 x 180 while its frame is not
 known). A text card is 240 wide and as high as its words make it within 76 to 360, an enhanced prompt 320 with 3 to 13 lines:
 the lines are counted by the rule below, never measured. A sound (an empty audio card, or a file named as one) is 320 x 128. A card that makes something takes its frame from its own aspect
 ('w:h'), else its size to make (settings.width/height), else the size of the file it shows (card.natural, read only:
@@ -21,6 +22,7 @@ CARD_SIZE = dict(w=320, h=180)   # a card that makes something, its frame unknow
 AREA, LONGEST = CARD_SIZE['w'] * CARD_SIZE['h'], 400   # what such a card covers; the longest either side gets
 INPUT_W = 168
 INPUTS = dict(cast=dict(w=INPUT_W, h=210), script=dict(w=INPUT_W, h=150), lora=dict(w=280, h=132), join=dict(w=320, h=384))
+PLACES = dict(setting=CARD_SIZE, prop=dict(w=210, h=210))   # a scene and a prop without a picture, and what each covers with one
 SOUND_SIZE = dict(w=320, h=128)   # a sound: an empty audio card, or an imported sound file (cardBox.ts SOUND_SIZE)
 TEXT = dict(least=76, most=360, pad=16, line=22, wide=14, narrow=7.5)   # words in a card: 14/22 inside 16 all round
 WORDS = dict(text=240, enhance=320)   # the cards that are words, and how wide each is
@@ -46,6 +48,11 @@ def over(size):
     return width / height if _number(width) and _number(height) else None
 
 
+def emptied(card):
+    """Shows no file (any more, a file put on it was taken back): the frame it had from one is not its own (cardBox.ts emptied)."""
+    return not card.get('ref') and card.get('versions') == []
+
+
 def ratio(card):
     """The width over the height of a card that makes something: its own aspect ('w:h'), else its size to make, else
     its file's natural size; None when it has none of these."""
@@ -65,7 +72,7 @@ def ratio(card):
     if found and float(found[1]) > 0 and float(found[2]) > 0:
         return float(found[1]) / float(found[2])
     found = over(settings)
-    found = found if found is not None else over(card.get('natural'))
+    found = found if found is not None or emptied(card) else over(card.get('natural'))
     if found is not None:
         return found
     # Only a card made here (one with a box: settings, or nothing made yet); a file brought in keeps its unknown frame.
@@ -130,14 +137,18 @@ def card_size(card):
         return dict(w=width, h=min(TEXT['most'], max(TEXT['least'], 2 * TEXT['pad'] + TEXT['line'] * (lines(text, width) + starred(card)))))
     if is_sound(card):
         return dict(SOUND_SIZE)
-    if kind in INPUTS:
+    # A scene or a prop is drawn in its picture's own shape (natural); one placed before cards kept that is a character's size.
+    settings = card.get('settings') if isinstance(card.get('settings'), dict) else {}
+    own = PLACES.get(settings.get('cast_kind')) if kind == 'cast' else None
+    if kind in INPUTS and not own:
         return dict(INPUTS[kind])
     # An imported file: its own size (natural) alone says its frame, and it is as large as any card of that frame; without
     # it, as a card with no frame (cardBox.ts cardSize).
-    found = over(card.get('natural')) if kind == 'media' else ratio(card)
+    found = (None if emptied(card) else over(card.get('natural'))) if own or kind == 'media' else ratio(card)
     if not found:
-        return dict(CARD_SIZE)
-    w, h = math.sqrt(AREA * found), math.sqrt(AREA / found)
+        return dict(own or CARD_SIZE)
+    area = own['w'] * own['h'] if own else AREA
+    w, h = math.sqrt(area * found), math.sqrt(area / found)
     k = min(1, LONGEST / max(w, h))
     return dict(w=_round(w * k), h=_round(h * k))
 

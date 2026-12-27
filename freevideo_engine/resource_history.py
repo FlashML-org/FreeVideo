@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -38,6 +39,10 @@ INCIDENTAL_CONFIG_KEYS = frozenset(('resident_blocks', 'pin_host_gb', 'gpu_budge
 
 class ResourceHistoryError(RuntimeError):
     """The local performance database is unavailable or invalid."""
+
+
+class DamagedHistoryError(ResourceHistoryError):
+    """The file is no usable database any more; waiting does not help."""
 
 
 
@@ -213,27 +218,79 @@ def _read_through(path, *, chunk=4 * 2**20, most=256 * 2**20):
             pass    # The check reads it, and says what is wrong.
 
 
+def second(path):
+    """Where a video is recorded while the history itself cannot be written or is of another version."""
+    return Path(path).with_suffix('.second.sqlite3')
+
+
+def _broken(path):
+    try:
+        ResourceHistory(path, empty_is_new=True)
+    except DamagedHistoryError:
+        return True
+    except ResourceHistoryError:
+        pass
+    return False
+
+
+def usable(path):
+    """The history a video is recorded in: a damaged one is set aside and a new one begun, else the second one. No video is
+    refused for the state of its measurements where the folder can be written."""
+    from .compatibility import set_aside
+    path, spare = Path(path), second(path)
+    for each in (path, spare):
+        try:
+            return ResourceHistory(each, empty_is_new=True)
+        except DamagedHistoryError:
+            if set_aside(each, _broken) is None and each is path:
+                continue
+            return ResourceHistory(each, empty_is_new=True)
+        except ResourceHistoryError as error:
+            if each is spare:
+                raise
+            print('Measurement history not usable: %s' % error, file=sys.stderr)
+
+
+def settle(history, attempt, outcome, **values):
+    """history.finish for a video that is over: what it made, or why it failed, stands though the record cannot be written."""
+    try:
+        return history.finish(attempt, outcome, **values)
+    except ResourceHistoryError as error:
+        print('Measurements not recorded: %s' % error, file=sys.stderr)
+        return dict(history_error=str(error))
+
+
+def attach(history, attempt, pid, *, phase=None):
+    """history.attach_worker; a worker that has started is not ended because its record cannot be written."""
+    try:
+        history.attach_worker(attempt, pid, phase=phase)
+    except ResourceHistoryError as error:
+        print('Worker not recorded: %s' % error, file=sys.stderr)
+
+
 class ResourceHistory:
-    def __init__(self, path):
+    def __init__(self, path, *, wait=15, empty_is_new=False):
+        """empty_is_new: a file of no bytes is one that another process is about to fill, or was: it is filled here."""
         self.path = Path(path)
+        self.wait = wait
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            existed = self.path.exists()
+            existed = self.path.exists() and not (empty_is_new and self.path.is_file() and self.path.stat().st_size == 0)
             if existed and self.path.is_file() and self.path.stat().st_size == 0:
-                raise ResourceHistoryError('Existing resource history is empty; retain it for diagnosis rather than discarding measurements')
+                raise DamagedHistoryError('Existing resource history is empty; retain it for diagnosis rather than discarding measurements')
             if existed:
                 _read_through(self.path)
             with self._transaction() as db:
                 if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
-                    raise ResourceHistoryError('Resource history failed its integrity check')
+                    raise DamagedHistoryError('Resource history failed its integrity check')
                 tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if existed and not {'metadata', 'attempts'}.issubset(tables):
-                    raise ResourceHistoryError('Existing resource history has an incomplete schema; refusing to recreate missing measurements')
+                    raise DamagedHistoryError('Existing resource history has an incomplete schema; refusing to recreate missing measurements')
                 db.execute('CREATE TABLE IF NOT EXISTS metadata (version INTEGER NOT NULL)')
                 versions = db.execute('SELECT version FROM metadata').fetchall()
                 if not versions:
                     if existed:
-                        raise ResourceHistoryError('Existing resource history lost its schema version')
+                        raise DamagedHistoryError('Existing resource history lost its schema version')
                     db.execute('INSERT INTO metadata VALUES (?)', (SCHEMA,))
                 elif len(versions) != 1 or versions[0][0] not in (1, 2, 3, 4, 5, SCHEMA):
                     raise ResourceHistoryError('Unsupported resource history schema; retain it for diagnosis')
@@ -269,8 +326,9 @@ class ResourceHistory:
     def _transaction(self):
         db = None
         try:
-            db = sqlite3.connect(str(self.path), timeout=15, isolation_level=None)
+            db = sqlite3.connect(str(self.path), timeout=self.wait, isolation_level=None)
             db.row_factory = sqlite3.Row
+            db.text_factory = lambda value: value.decode('utf-8', 'replace')    # a damaged row is no reason to read no other
             db.execute('PRAGMA secure_delete=ON')
             db.execute('PRAGMA synchronous=FULL')
             db.execute('PRAGMA journal_mode=DELETE')
@@ -280,7 +338,9 @@ class ResourceHistory:
         except (sqlite3.Error, OSError) as error:
             if db is not None:
                 db.rollback()
-            raise ResourceHistoryError('Cannot record resource measurements: ' + str(error)) from error
+            from .compatibility import damaged
+            raise (DamagedHistoryError if damaged(error) else ResourceHistoryError)(
+                'Cannot record resource measurements: ' + str(error)) from error
         finally:
             if db is not None:
                 db.close()
@@ -299,6 +359,16 @@ class ResourceHistory:
                 except ValueError as error:
                     raise ResourceHistoryError('Invalid stored resource-history record; retain it for diagnosis') from error
         return result
+
+    def _rows(self, found):
+        """The rows that can be understood; the others stay in the file."""
+        rows = []
+        for row in found:
+            try:
+                rows.append(self._row(row))
+            except ResourceHistoryError as error:
+                print('Measurement left out: %s' % error, file=sys.stderr)
+        return rows
 
     @staticmethod
     def _request_was_cancelled(row):
@@ -325,20 +395,28 @@ class ResourceHistory:
         # Requests found unsettled together were cut short by the same event.
         batch=uuid.uuid4().hex
         for row in db.execute("SELECT * FROM attempts WHERE state='pending'").fetchall():
-            if process_state(json.loads(row['owner_json'])) != 'dead':
+            try:
+                if process_state(json.loads(row['owner_json'])) != 'dead':
+                    continue
+                if row['worker_json'] and process_state(json.loads(row['worker_json'])) != 'dead':
+                    continue
+                record = self._row(row)
+                waiting = (record['details'] or {}).get('interruption')      # finish: could not be counted then
+            except (ValueError, TypeError, AttributeError, KeyError, ResourceHistoryError) as error:
+                print('Unfinished attempt left as it is: %s' % type(error).__name__, file=sys.stderr)
                 continue
-            if row['worker_json'] and process_state(json.loads(row['worker_json'])) != 'dead':
-                continue
-            record = self._row(row)
             recovered.append(row['id'])
-            if self._request_was_cancelled(record):
+            if not waiting and self._request_was_cancelled(record):
                 details = dict(record['details'], kind='cancelled',
                     reason='User cancelled this request; controller and worker have exited.')
                 db.execute("UPDATE attempts SET state='cancelled',settled=?,details_json=? WHERE id=?",
                            (time.time(), _json(details), row['id']))
                 continue
             from .compatibility import Store
-            Store(self.path.parent).incident(record, 'unfinished_request_after_owner_and_worker_exit', batch=batch)
+            if not Store(self.path.parent, wait=min(self.wait, 10)).incident(
+                    record, **(waiting or dict(reason='unfinished_request_after_owner_and_worker_exit', batch=batch))):
+                recovered.pop()
+                break       # stays unsettled, and is counted when that file can be written again
             db.execute('DELETE FROM attempts WHERE id=?',(row['id'],))
         return recovered
 
@@ -446,8 +524,13 @@ class ResourceHistory:
                 after_sampling = ((details or {}).get('kind') == 'cuda_error'
                                   and (details or {}).get('failed_phase') == 'decode' and not repeated)
                 if (details or {}).get('kind') in ('cuda_error', 'unknown_worker_exit') and not after_sampling:
-                    from .compatibility import Store
-                    Store(self.path.parent).incident(self._row(row), details['kind'], evidence=details, again=again)
+                    from .compatibility import Store, failure_evidence
+                    if not Store(self.path.parent).incident(self._row(row), details['kind'], evidence=details, again=again):
+                        # Kept until that file can be written: _recover counts it once this process is over.
+                        kept = dict(json.loads(row['details_json']),
+                                    interruption=dict(reason=details['kind'], evidence=failure_evidence(details), again=again))
+                        db.execute('UPDATE attempts SET details_json=? WHERE id=?', (_json(kept), attempt_id))
+                        return {'id':attempt_id,'outcome':'discarded'}
                 db.execute('DELETE FROM attempts WHERE id=?',(attempt_id,))
                 return {'id':attempt_id,'outcome':'discarded'}
             observed = self._observation(observation, row)
@@ -478,7 +561,7 @@ class ResourceHistory:
 
     def attempts(self):
         with self._transaction() as db:
-            return [self._row(row) for row in db.execute('SELECT * FROM attempts ORDER BY started')]
+            return self._rows(db.execute('SELECT * FROM attempts ORDER BY started'))
 
     def observations(self, identity=None, config=None, geometry=None, *, limit=None, include_details=True):
         """Measured complete requests only; filter exact software/config identity.
@@ -507,7 +590,7 @@ class ResourceHistory:
             query += ' LIMIT ?'
             arguments.append(limit)
         with self._transaction() as db:
-            rows = [self._row(row) for row in db.execute(query, arguments)]
+            rows = self._rows(db.execute(query, arguments))
         return list(reversed(rows)) if limit is not None else rows
 
     def requests(self, *, limit):
@@ -523,5 +606,5 @@ class ResourceHistory:
                  "FROM attempts WHERE state='success' AND purpose='generation' "
                  "ORDER BY started DESC,id DESC LIMIT ?")
         with self._transaction() as db:
-            rows = [self._row(row) for row in db.execute(query, (limit,))]
+            rows = self._rows(db.execute(query, (limit,)))
         return list(reversed(rows))

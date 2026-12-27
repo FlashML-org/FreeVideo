@@ -9,6 +9,7 @@ const ACTIVE = ['waiting', 'queued', 'running', 'cancelling'];
 const detail = progress => { try { return JSON.parse(progress?.detail || 'null') || {}; } catch { return {}; } };
 // `paths` are the fields the service refused (its details rows), for what a page decides from the field rather than from the wording.
 export const failure = (value, fallback) => Object.assign(new Error(value?.code || value?.error?.code || fallback), {code: value?.code || value?.error?.code || fallback, detail: String(value?.message || value?.error?.message || ''),
+    cause: value?.cause || value?.error?.cause || null,    // what of it was wrong, where one code stands for several
     exception: value?.exception || value?.error?.exception || null,    // the name of an error nobody foresaw, for the page's sentence
     paths: (value?.details || value?.error?.details || []).map(row => String(row?.path || '')).filter(Boolean)});
 
@@ -67,16 +68,18 @@ export function createVoiceStore({api, state, queue}) {
         return answer;
     }
     return {
-        lines: ({found, language}) => job('lines', {selection: selection(found), ...(language ? {language} : {})}),
+        // `own` and `progress`: a page that reads several stretches stops each by itself and says which one still waits.
+        lines: ({found, language, own = null, progress}) => job('lines', {selection: selection(found), ...(language ? {language} : {})}, progress, own),
         estimate: ({lines}) => sync('estimate', {lines}),
-        replace: ({found, lines, recognition, progress}) => job('replace', {selection: selection(found), lines, recognition, lay: false}, info => {
+        replace: ({found, lines, recognition, progress, own = null}) => job('replace', {selection: selection(found), lines, recognition, lay: false}, info => {
             if (info.phase === 'dubbing') progress({index: info.index, count: info.count, line: info.line, remaining_seconds: info.remaining_seconds});
-        }),
+        }, own),
         shorten: ({line, target_seconds}) => sync('shorten', {line, target_seconds}),
         cancel: () => { if (running) void cancelAgentJob(api, running); },
         // The lines of a whole sound clip, for the voices a new line can be said in; stopped on its own.
         hear: ({found, own}) => job('lines', {selection: selection(found)}, undefined, own),
-        // A new line in the voice of a sound clip of the edit, `seconds` long; `own.job` is the job once it is accepted, and
+        // A new line in the voice of a sound clip of the edit, `seconds` long, or without `seconds` a text read aloud, as long as
+        // it takes, in the voice of a clip, a file, a character or one that comes with FreeVideo; `own.job` is the job once it is accepted, and
         // `own.cancelled` set before that stops it as soon as it is.
         say: ({text, seconds, reference, own, progress = () => {}}) => job('say', {text, seconds, voice: {reference}}, info => progress(info), own),
         // The same job read again after the page opened anew.

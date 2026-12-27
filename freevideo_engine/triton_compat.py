@@ -155,6 +155,11 @@ FOREIGN_NAMES = frozenset(('CUDA_LAUNCH_BLOCKING', 'CUDA_FORCE_PTX_JIT', 'CUDA_D
                            'CUTLASS_EPILOGUE_FUSION', 'ENABLE_PERSISTENT_TMA_MATMUL', 'ENABLE_TEMPLATE_TMA_STORE',
                            'ENABLE_TMA_LOAD_FOR_TEMPLATE_EPILOGUE'))
 FOREIGN_KEPT = frozenset(('TORCH_HOME', 'PYTORCH_ALLOC_CONF', 'PYTORCH_CUDA_ALLOC_CONF'))
+# torch 2.13 asks the driver's management library (NVML) how to share expandable card memory with other processes,
+# before the first allocation; where that library does not start, every video and picture ended there although the card
+# itself worked. FreeVideo shares no card memory between processes, and with sharing off torch does not ask. (The
+# expandable_segments_handle_type:posix_fd that torch's own message suggests is not a setting its parser knows.)
+CARD_MEMORY_SHARING = 'TORCH_CUDA_EXPANDABLE_SEGMENTS_IPC'
 CACHE_ENV = 'FREEVIDEO_COMPILER_CACHE'  # another folder for FreeVideo's compiled kernels (the offline package, measurements)
 RENEWED = 'renewed.json'
 GOING = 'going-'
@@ -310,6 +315,7 @@ def environment(root, environ):
                CUDA_CACHE_PATH=str(Path(root) / 'kernel-cache' / 'cuda'))   # the driver's own, never replaced
     if not env.get('CUDA_CACHE_MAXSIZE'):
         env['CUDA_CACHE_MAXSIZE'] = CUDA_CACHE_MAXSIZE
+    env[CARD_MEMORY_SHARING] = '0'
     if os.name == 'nt' and any(not os.path.abspath(env[key]).isascii()
                               for key in ('TRITON_CACHE_DIR', 'TORCHINDUCTOR_CACHE_DIR')):
         # The static launcher passes a UTF-8 narrow filename to cuModuleLoad.

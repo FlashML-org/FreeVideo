@@ -201,7 +201,7 @@ class PolicyTests(unittest.TestCase):
         from dataclasses import replace
         from freevideo_engine.geometry import geometry
         from freevideo_engine.policy import windows_gpu_output_workspace, ResourceBudgetError
-        # Report 177: the old plan retained zero weights but still selected an
+        # The old plan retained zero weights but still selected an
         # activation path whose own envelope exceeded the live budget.
         h = replace(hardware(capability=(8, 9), vram=15.996, free=13.986, ram=128, available=96),
                     system='Windows')
@@ -230,7 +230,7 @@ class PolicyTests(unittest.TestCase):
     def test_windows_narrows_wide_head_group_before_host_staging(self):
         from freevideo_engine.geometry import geometry
         from freevideo_engine.policy import windows_gpu_output_workspace
-        # Issue #30: sixteen heads fit this card's measured requirement but not
+        # Sixteen heads fit this card's measured requirement but not
         # their Windows workspace, and the plan staged attention outputs and
         # residuals in host memory while 18 GB of VRAM stayed idle.
         h = Hardware('NVIDIA GeForce RTX 4080 SUPER', (8, 9), 34350825472, 32905363456,
@@ -254,7 +254,7 @@ class PolicyTests(unittest.TestCase):
     def test_plans_are_monotonic_in_request_length_vram_and_ram(self):
         """A longer request never gets a faster path, more memory never a slower one.
 
-        Issue #30 was a window of durations that staged in host memory on a
+        There was a window of durations that staged in host memory on a
         32 GB card while longer requests did not. Staging, the head group and
         refusal must move one way only, and a large Windows plan stages only
         when eight heads miss their workspace even without the second
@@ -1609,7 +1609,7 @@ class PolicyTests(unittest.TestCase):
         def plan(width, height, card=laptop, **options):
             engine = choose(card, canvas=geometry(width, height, seconds=10), **request, **options).engine
             return engine['head_chunk'], engine['attention_cpu_outputs'], engine['residual_offload'], engine['resident_blocks']
-        # The reporter's request. On Linux, outputs on the card and two blocks,
+        # On Linux, outputs on the card and two blocks,
         # measured at a 4.20 GiB reserved peak under that 4.76 GiB budget.
         self.assertEqual(plan(1184, 672, replace(laptop, system='Linux'), gpu_reserve_gib=.25), (4, False, True, 2))
         # Windows measured 4.21 GiB at 72576 tokens on an RTX 3090 (never
@@ -1788,7 +1788,7 @@ class PolicyTests(unittest.TestCase):
         suggest_alternatives(encoding.exception, laptop, dict(options, canvas=canvas, stage='encoding'))
         self.assertEqual(encoding.exception.details['alternatives'], rows)
         self.assertIn('Fits now: 1344x768 up to 10.8 s', str(encoding.exception))
-        # A RAM refusal suggests nothing: a smaller video would not change it.
+        # With too little RAM for any video nothing is suggested: no smaller one would start either.
         starved = replace(laptop, ram_available=int(3 * GiB))
         small_canvas = geometry(1344, 768, seconds=10)
         with self.assertRaises(ResourceBudgetError) as ram:

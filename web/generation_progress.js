@@ -1068,8 +1068,8 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
                     : (splitFailed || splitNote) && !progressText ? 'split' : routeNote ? 'route' : '';
         const explanation = {retry: recovery,
             pause: progressText,
-            memory: t('This video\'s size and length do not fit in GPU memory, so some data is kept in RAM. It will take longer than usual, but it will finish.',
-                '可用显存不足以容纳这次的尺寸和时长，部分数据改放在内存中，生成会比平时慢，但能完成。'),
+            memory: t('This video\'s size and length do not fit in GPU memory, so some data is kept in RAM. It will take longer than usual.',
+                '可用显存不足以容纳这次的尺寸和时长，部分数据改放在内存中，生成会比平时慢。'),
             // Mac, level 3 with low-memory mode (never both). The measured numbers go to the
             // report only.
             'unified-memory': t('Less memory is available, so this generation will take longer.',

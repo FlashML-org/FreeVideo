@@ -175,15 +175,15 @@ IMAGE_REASONS = {
                      '图像生成模型还没有安装，可以在“设置”的“模型”里下载。'),
     'model_unavailable': ('The chosen image model needs an NVIDIA graphics card, which this computer does not have. Use Qwen-Image 2.1 instead.',
                           '所选的图像模型需要 NVIDIA 显卡，这台电脑没有。请改用 Qwen-Image 2.1。'),
-    'model_unreadable': ('The image generation model files could not be read. Repair them in the launcher and try again.',
-                         '无法读取图像生成模型的文件。请在启动器里修复后再试。'),
+    'model_unreadable': ('The image model files could not be read. On the Launch page of the launcher, choose "Stop FreeVideo", click "Check files" or "Repair" in the image model row, then start FreeVideo and try again.',
+                         '无法读取图像模型的文件。请在启动器的“启动”页点“停止 FreeVideo”，在图像模型一栏点“检查文件”或“修复”，完成后重新启动再试。'),
     'device_unavailable': ('The graphics card is not available. Restart the computer, then generate again. If it happens again, update the NVIDIA driver.',
                            '显卡无法使用。请重启电脑后重新生成；如仍然出现，请更新 NVIDIA 显卡驱动。'),
     'gpu_kernels_failed': ("The graphics card's computation check did not pass. Update the graphics card driver, then restart FreeVideo. If the check still does not pass, download the report and report the problem.",
                            '显卡的计算检查未通过。请更新显卡驱动后重新启动 FreeVideo；如仍未通过，请下载报告并提交问题。'),
     'worker_exit': ('Image generation stopped unexpectedly. Try again.', '图像生成意外停止，请重试。'),
-    'worker_stuck': ('The previous FreeVideo background process has not closed, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
-                     '上一个 FreeVideo 后台进程还没有结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'),
+    'worker_stuck': ('The previous generation has not fully ended, so this image was not started. Wait a moment and try again. If it happens again, restart FreeVideo.',
+                     '上一次生成还没有完全结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'),
     'timeout': ('This image took too long and was stopped. Try again.', '这张图片用时过长，已停止。请重试。'),
     'disk_full': ('Saving the image failed: the disk is full. Free some space, then generate again.',
                   '保存图片时出错：磁盘空间不够，空出空间后再生成。'),
@@ -403,8 +403,8 @@ FAILURE_REASONS = {
                         '读取画面的模型服务尚未启动'),
     'vlm_failed': ('The picture could not be read',
                    '未能读取画面'),
-    'vlm_invalid_json': ('The reply could not be read',
-                         '无法读取回复'),
+    'vlm_invalid_json': ("The model's answer could not be used",
+                         '没有得到可用的回答'),
     'context_length': ('The prompt and reference images are too long',
                        '提示词和参考图太长'),
     'dependency_failed': ('A task this one depends on did not finish',
@@ -473,8 +473,8 @@ FAILURE_REASONS = {
                     'FreeVideo 服务没有响应'),
     'session_full': ('This chat has reached its message limit',
                      '这个对话的消息已达到上限'),
-    'page_session_required': ('The page session is no longer valid',
-                              '页面会话已失效'),
+    'page_session_required': ('This page has expired',
+                              '这个页面已过期'),
     'origin_forbidden': ('This action came from a different web address and was refused',
                          '这次操作来自其他网址，已被拒绝'),
     'device_not_allowed': ('Other devices are not allowed to use the AI assistant on this computer',
@@ -660,7 +660,7 @@ FAILURE_NEXT = {
                        '需要时重新提交'),
     'insufficient_memory': ('Use a smaller size or a shorter length, then try again', '缩小尺寸或缩短时长后再试'),
     'no_memory': ('Use a smaller image size, then try again', '缩小图片尺寸后再试'),
-    'ram_space': ('Try again when more memory is free', '可用内存足够后再试'),
+    'ram_space': ('Click "Clean up" in "Run status", then try again', '先在“运行状态”里点“一键清理”，再重试'),
     'model_missing': ('Install the required model in the launcher or in Settings, then try again',
                       '在启动器或设置中安装所需模型后再试'),
     'pack_missing': ('Download the image model under "Models" in Settings, then try again',
@@ -766,7 +766,7 @@ FAILURE_NEXT = {
     'invalid_screenplay': ('Change the screenplay as indicated, then try again',
                            '按提示修改剧本后再试'),
     'unsupported_media': ('Use an image instead, then try again',
-                          '换一张图片后再试'),
+                          '改用图片后再试'),
     'unknown_shot': ('Reload the page and choose an existing shot',
                      '刷新页面后选择现有的镜头'),
     'unknown_take': ('Reload the page and choose a take that this shot has',
@@ -817,9 +817,9 @@ FAILURE_MESSAGES = (
     ('The previous video is too short to extend; it needs to be at least 1.7 s long.',
      '要接着生成的上一段视频太短，至少需要 1.7 秒'),
     ('The previous video lacks the data needed to extend it. Generate it again with this version of FreeVideo.',
-     '上一段视频缺少接着生成所需的数据'),
+     '上一段视频缺少接着生成所需的数据，请用当前版本重新生成那段视频，再接着生成'),
     ('The previous video cannot be read.',
-     '要接着生成的上一段视频无法读取'),
+     '要接着生成的上一段视频无法读取，请换一段能正常播放的视频'),
     ("The previous video's frame rate is too low to extend; it needs at least 10 frames per second.",
      '要接着生成的上一段视频帧率太低，每秒至少需要 10 帧'),
     ('Use the same aspect ratio as the previous video.',
@@ -1018,8 +1018,8 @@ def build(code, *, details=None, request=None, validation=False, message=None, n
                   docs='/freevideo/agent/v1/guide#errors')
     if kind == 'image':
         result.update(image_failure(code, report_id))
-        if code == 'no_memory' and memory == 'host':
-            result['memory'] = 'host'
+        if code == 'no_memory' and memory in ('host', 'ram'):
+            result['memory'] = memory
         if image_stage in IMAGE_STAGES:
             result['stage'] = image_stage
     if other_usage is not _UNREAD_USAGE:

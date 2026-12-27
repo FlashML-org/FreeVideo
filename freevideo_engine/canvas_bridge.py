@@ -26,7 +26,7 @@ from pathlib import Path
 import re
 import threading
 
-from . import canvas_origin
+from . import canvas_cast, canvas_materials, canvas_origin, request_paths
 from .agent import drama
 from .agent.jobs import JobError
 from .edit_names import edit_name
@@ -82,6 +82,19 @@ def places_in(document):
     return found
 
 
+# A picture edited in the picture editor is a version whose id the page starts with an e (app/src/grow/tools.tsx); one put on
+# a card is v1 or u1. In these folders of the input folder are pictures made here, a job's own copies and the characters'.
+EDITED_VERSION = re.compile(r'e[0-9a-z]{1,8}$')
+MADE_HERE = ('freevideo-image/', 'freevideo-image-ref/', 'freevideo-draft/', 'freevideo/agent/')
+
+
+def own_picture(ref):
+    from .canvas_objects import INPUT_KINDS, INPUT_PATH
+    kind, _, relative = ref.partition(':')
+    return (kind == 'input' and bool(INPUT_PATH.match(relative)) and not relative.startswith(MADE_HERE)
+            and INPUT_KINDS.get(relative.rpartition('.')[2].lower()) == 'image')
+
+
 class Places:
     """locate() over every canvas, with each canvas's index kept until its revision changes."""
 
@@ -90,9 +103,9 @@ class Places:
         self.lock = threading.Lock()
         self.kept = {}   # canvas id -> (revision, {ref: [...]})
 
-    def find(self, ref):
-        rows = self.store.list()
-        places = []
+    def indexes(self):
+        """[(canvas row, {ref: [...]})] of every canvas that can be read."""
+        rows, found_all = self.store.list(), []
         with self.lock:
             for gone in set(self.kept) - {row['id'] for row in rows}:
                 del self.kept[gone]
@@ -105,9 +118,27 @@ class Places:
                         log.warning('[FreeVideo] A canvas could not be read for locate', exc_info=True)
                         continue
                     kept = self.kept[row['id']] = (found['revision'], places_in(found['document']))
-                for card, title, version, current in kept[1].get(ref, ()):
-                    places.append(dict(canvas=row['id'], canvas_title=row.get('title'), card=card, card_title=title,
-                                       version=version, current=current, updated_at=row.get('updated_at')))
+                found_all.append((row, kept[1]))
+        return found_all
+
+    def pictures(self):
+        """{ref: title} of the pictures the person put on the canvases themselves: not those made or edited here, nor a
+        character's. The title is its card's, on the canvas changed last."""
+        titles = {}
+        for _, index in sorted(self.indexes(), key=lambda found: -(found[0].get('updated_at') or 0)):
+            for ref, cards in index.items():
+                if own_picture(ref):
+                    for _, title, version, _ in cards:
+                        if not (version and EDITED_VERSION.match(version)):
+                            titles[ref] = titles.get(ref) or title or ''
+        return titles
+
+    def find(self, ref):
+        places = []
+        for row, index in self.indexes():
+            for card, title, version, current in index.get(ref, ()):
+                places.append(dict(canvas=row['id'], canvas_title=row.get('title'), card=card, card_title=title,
+                                   version=version, current=current, updated_at=row.get('updated_at')))
         # A card whose current version is this creation first, then the canvas changed last.
         places.sort(key=lambda p: (not p['current'], -(p['updated_at'] or 0)))
         for place in places:
@@ -341,8 +372,33 @@ def _shot_title(source):
     return drama.words(source)[:MAX_TITLE] or None
 
 
+def _being_filmed(take):
+    return bool(take.get('task')) and take.get('state') in ('queued', 'running') and not take.get('stale')
+
+
 def _drama_versions(row):
-    return [dict(id=_take_version(t), ref='work:' + t['library_id']) for t in row.get('takes') or () if t.get('library_id')]
+    """The shot's takes as versions: the saved ones by their work, and by their job the ones being filmed and the last one
+    when it failed, so the card shows its progress, its Stop and its failure as any other card does. A stopped take is
+    not a version, and a take the film made by itself that failed is one only while the shot has nothing to show."""
+    takes = row.get('takes') or ()
+    saved = any(t.get('library_id') for t in takes)
+    versions = []
+    for take in takes:
+        failed = take is takes[-1] and take.get('state') == 'failed' and not take.get('stale') and take.get('task') \
+            and (take.get('by') == 'user' or not saved)
+        if take.get('library_id'):
+            versions.append(dict(id=_take_version(take), ref='work:' + take['library_id']))
+        elif failed or _being_filmed(take):
+            versions.append(dict(id=_take_version(take), ref='job:' + take['task']))
+    return versions
+
+
+def _shown(row, versions, chosen):
+    """The version a shot's card shows when nobody has picked one: the film's own take, else what is being filmed, else the
+    newest."""
+    usable = {_take_version(t) for t in row.get('takes') or () if not t.get('stale')}
+    return chosen or next((v['id'] for v in reversed(versions) if v['id'] in usable), None) \
+        or (versions[-1]['id'] if versions else None)
 
 
 def _drama_link(view, row):
@@ -546,7 +602,7 @@ def drama_document(view):
         card = dict(id=_shot_card_id(row), type='shot', z=column + 1, locked=False,
                     rect=dict(x=left, y=ORIGIN_Y, **size),
                     ref='shot:%s/%s' % (view['id'], row['id']), versions=versions,
-                    current=chosen or (versions[-1]['id'] if versions else None),
+                    current=_shown(row, versions, chosen),
                     settings=settings)
         left += size['w'] + GAP
         title = _shot_title(_screenplay(view, row['id']))
@@ -592,7 +648,7 @@ def drama_operations(view, document, taken=None):
             add = dict(id=identity, type='shot', z=len(cards) + len(added) + 1, locked=False,
                        rect=dict(x=right + GAP, y=ORIGIN_Y, **size),
                        ref='shot:%s/%s' % (view['id'], row['id']), versions=versions,
-                       current=chosen or (versions[-1]['id'] if versions else None),
+                       current=_shown(row, versions, chosen),
                        settings=settings)
             title = _shot_title(_screenplay(view, row['id']))
             if title:
@@ -602,7 +658,8 @@ def drama_operations(view, document, taken=None):
             added.append(row)
             continue
         change = {}
-        ids = {v['id'] for v in versions}
+        # A take that is no version (stopped) leaves the card; a version the canvas added itself stays.
+        ids = {v['id'] for v in versions} | {_take_version(t) for t in row.get('takes') or ()}
         held = {v['id']: v for v in _versions(card)}
 
         def kept(version):
@@ -618,11 +675,22 @@ def drama_operations(view, document, taken=None):
         mark = dict(settings.get('drama') or {})
         wanted = _drama_mark(view, row, chosen)
         current = card.get('current')
-        if chosen != mark.get('chosen') and chosen is not None:
-            current = chosen
+        fresh = [t for t in row.get('takes') or () if _being_filmed(t) and _take_version(t) not in held]
+        pressed = next((t for t in reversed(fresh) if t.get('by') == 'user'), None)
         present_ids = {v['id'] for v in merged}
+        shown = mark.get('shown') if mark.get('shown') in present_ids else None
+        if pressed:
+            # Reshot from the card: the new take is on show at once, as with any other card. The one before is kept, for
+            # when the new one is stopped.
+            wanted['shown'], current = shown if current not in present_ids else current, _take_version(pressed)
+        elif chosen != mark.get('chosen') and chosen is not None:
+            current = chosen
+        elif chosen is None and fresh and (current not in present_ids or _stale(row, current)):
+            current = _take_version(fresh[-1])      # the film has no take of this shot: it shows the one being made
         if current not in present_ids:
-            current = chosen if chosen in present_ids else merged[-1]['id'] if merged else None
+            current = shown or _shown(row, merged, chosen)
+        elif not pressed and shown and any(_being_filmed(t) and _take_version(t) == current for t in row.get('takes') or ()):
+            wanted['shown'] = shown
         if current != card.get('current'):
             change['current'] = current
         before_link = mark['link'] if 'link' in mark else _present_link(links, identity)
@@ -663,6 +731,10 @@ def changed_refs(operations):
     return refs
 
 
+def _stale(row, version):
+    return any(_take_version(t) == version and t.get('stale') for t in row.get('takes') or ())
+
+
 def shot_actions(view, shot):
     """What the canvas offers on a production's shot card: {shot, index, state, chosen, new_cut, editable}.
 
@@ -675,7 +747,7 @@ def shot_actions(view, shot):
     todo = view.get('todo') or ()
     new_cut = any(t.get('action') == 'reshoot' and t.get('shot') == shot and t.get('changes') == {'continue': False} for t in todo)
     return dict(shot=shot, index=row['index'], state=row.get('state'), chosen='t%d' % row['chosen'] if row.get('chosen') is not None else None,
-                new_cut=new_cut, editable=view.get('status') not in ('finished', 'cancelled', 'joining'))
+                new_cut=new_cut, editable=view.get('status') not in ('cancelled', 'joining'))
 
 
 def production_ref(production, action, key):
@@ -705,6 +777,7 @@ class Dramas:
         self.lock = threading.Lock()
         self.synced = {}   # canvas id -> production revision last mirrored
         self.taken = {}    # (canvas id, card id) -> the card's words, while the production is taking them
+        self.films = {}    # canvas id -> what its pages were last told of the film as a whole
 
     def _view(self, production):
         productions = self.productions()
@@ -731,6 +804,7 @@ class Dramas:
                 title = (AUTOPILOT_CANVAS + name)[:MAX_TITLE]
                 self.store.create(identity=identity, project='drama', title=title, document=drama_document(view), copied=True)
                 self.synced[identity] = view['revision']
+                self._follow(identity, view)
                 saved = self.save_copy(saving) if saving else None
                 return dict(canvas=identity, segment=DRAMA_SEGMENT, created=True, saved=saved)
         self.sync(identity, view)
@@ -781,7 +855,50 @@ class Dramas:
             else:
                 return []  # busy canvas: the next look tries again
             self.synced[identity] = view['revision']
+            self._follow(identity, view)
             return operations
+
+    def _follow(self, identity, view):
+        """The takes being filmed are followed as the canvas's own runs are: their cards get the progress as it comes."""
+        runner = getattr(self.canvases, 'runner', None)
+        if runner is None:
+            return
+        for row in view.get('shots') or ():
+            for take in row.get('takes') or ():
+                if _being_filmed(take) and take['task'] not in runner.watched:
+                    runner.watch(take['task'], identity, _shot_card_id(row), _take_version(take))
+
+    def film(self, production):
+        """What the page can do with the film as a whole (productions.film), its shots by their cards: {production, state,
+        version, title, output, error: its code, cards: {card: {chosen, later: {version: how many later shots would be
+        filmed again}}}}."""
+        productions = self.productions()
+        if productions is None:
+            raise JobError('not_ready', 'Autopilot is off')
+        value, view = productions.film(production), productions.get(production, compact=False)
+        later = value.pop('later')
+        editable = view.get('status') not in ('cancelled', 'joining')
+        cards = {_shot_card_id(row): dict(
+            chosen=None if row.get('chosen') is None else 't%d' % row['chosen'],
+            later={'t%d' % take: count for take, count in later.get(row['id'], {}).items()} if editable else {})
+            for row in view.get('shots') or ()}
+        return dict(value, production=production, error=(value.get('error') or {}).get('code'), cards=cards)
+
+    def tell(self, identity):
+        """Tell the pages that have the canvas open when what they can do with the film changed."""
+        found = self.film(identity[len(DRAMA_PREFIX):])
+        if self.films.get(identity) != found:
+            self.films[identity] = found
+            self.canvases.publish(identity, dict(type='film', film=found))
+        return found
+
+    def join(self, production, key, name=None):
+        """The user's press on the film's Join key. The same press twice, or takes joined before, join nothing."""
+        productions = self.productions()
+        if productions is None:
+            raise JobError('not_ready', 'Autopilot is off')
+        productions.join(production, by='user', ref=production_ref(production, 'join', key), **({'name': name} if name else {}))
+        return self.tell(drama_canvas_id(production))
 
     def shot(self, production, shot):
         found = shot_actions(self._view(production), shot)
@@ -845,6 +962,10 @@ class Dramas:
             self.sync(identity)
         except Exception:  # noqa: BLE001 - the production changed; its canvas follows at the next look
             log.debug('[FreeVideo] A production canvas was not brought up to date at once', exc_info=True)
+        try:
+            self.tell(identity)
+        except Exception:  # noqa: BLE001 - the pages are told at the next look
+            log.debug('[FreeVideo] The pages were not told of the film at once', exc_info=True)
         return self.shot(production, shot)
 
     async def watch(self):
@@ -854,6 +975,7 @@ class Dramas:
             for identity in [c for c in list(self.canvases.sockets) if c.startswith(DRAMA_PREFIX)]:
                 try:
                     await asyncio.to_thread(self.sync, identity)
+                    await asyncio.to_thread(self.tell, identity)
                 except Exception:  # noqa: BLE001 - a production gone or unreadable leaves its canvas as it was
                     log.debug('[FreeVideo] A production canvas was not brought up to date', exc_info=True)
 
@@ -1072,6 +1194,7 @@ def _input_view(file):
 
 
 CAST_KINDS = ('character', 'setting', 'prop')
+CAST_MOST = 1_000_000       # every card: a list in order of time needs them all
 
 
 def _cast_poster(thumbnail):
@@ -1096,37 +1219,128 @@ def cast_page(cast, *, kind=None, q=None, offset=0, limit=SHELF_MOST, environ=No
     end = offset + limit
     found = cast.list(q=q or None, kind=kind, limit=end)
     rows = found['cards'][offset:end]
-    pictures = cast.pictures([row['id'] for row in rows]) if hasattr(cast, 'pictures') else {}
-    items = []
-    for row in rows:
-        if row['kind'] not in CAST_KINDS:
-            continue
-        # As the canvas's own cast view gives them (canvas_objects): the poster is the whole picture (the front, else
-        # the first), which the page crops from the top; face, when the card has one, is its close-up.
-        picture = pictures.get(row['id']) or {}
-        view = dict(kind=row['kind'], title=row['name'], state='done', width=0, height=0,
-                    poster=_cast_poster(picture.get('full') or row.get('thumbnail') or {}), voice=bool(row.get('voice')),
-                    description=row.get('description') or '', revision=row.get('revision'), created_at=row.get('updated_at'))
-        face = _cast_poster(picture['face']) if picture.get('face') else None
-        if face:
-            view['face'] = face
-        items.append(dict(ref='cast:' + row['id'], view=view))
+    pictures = _cast_pictures(cast, rows)
+    items = [_cast_item(row, pictures.get(row['id']) or {}) for row in rows if row['kind'] in CAST_KINDS]
     return dict(items=items, next=end if found.get('total', 0) > end else None)
+
+
+def _cast_pictures(cast, rows):
+    return cast.pictures([row['id'] for row in rows]) if hasattr(cast, 'pictures') else {}
+
+
+def _cast_item(row, picture):
+    # As the canvas's own cast view gives them (canvas_objects): the poster is the whole picture (the front, else
+    # the first), which the page crops from the top; face, when the card has one, is its close-up.
+    size = canvas_cast.frame(picture.get('full')) if row['kind'] != 'character' else None      # a card of it has its shape
+    view = dict(kind=row['kind'], title=row['name'], state='done', width=0, height=0,
+                poster=_cast_poster(picture.get('full') or row.get('thumbnail') or {}), voice=bool(row.get('voice')),
+                description=row.get('description') or '', revision=row.get('revision'), created_at=row.get('updated_at'))
+    if size:
+        view['frame'] = dict(width=size[0], height=size[1])
+    face = _cast_poster(picture['face']) if picture.get('face') else None
+    if face:
+        view['face'] = face
+    return dict(ref='cast:' + row['id'], view=view)
 
 
 def media_page(output, *, kind=None, offset=0, limit=SHELF_PAGE):
     """Imported videos and sounds (the Edit view's imports), newest first; those still being prepared are left out."""
+    rows = _ready_imports(output, kind)
+    return dict(items=[_import_item(row) for row in rows[offset:offset + limit]], next=offset + limit if offset + limit < len(rows) else None)
+
+
+def _ready_imports(output, kind=None):
     from . import comfy_editor
-    rows = [row for row in comfy_editor.list_imports(output) if row.get('state') == 'ready'
-            and (kind is None or row.get('kind') == kind)]
-    items = []
-    for row in rows[offset:offset + limit]:
-        fps = row.get('fps') or 24
-        items.append(dict(ref='import:' + row['id'], view=dict(
-            kind=row.get('kind') or 'video', title=row.get('name') or '', state='done', poster=row.get('thumbnail'),
-            video=row.get('preview'), width=row.get('width') or 0, height=row.get('height') or 0,
-            seconds=round(row['frames'] / fps, 3) if row.get('frames') else None, fps=row.get('fps'))))
-    return dict(items=items, next=offset + limit if offset + limit < len(rows) else None)
+    return [row for row in comfy_editor.list_imports(output) if row.get('state') == 'ready' and (kind is None or row.get('kind') == kind)]
+
+
+def _import_item(row):
+    fps = row.get('fps') or 24
+    return dict(ref='import:' + row['id'], view=dict(
+        kind=row.get('kind') or 'video', title=row.get('name') or '', state='done', poster=row.get('thumbnail'),
+        video=row.get('preview'), width=row.get('width') or 0, height=row.get('height') or 0,
+        seconds=round(row['frames'] / fps, 3) if row.get('frames') else None, fps=row.get('fps')))
+
+
+MATERIAL_KINDS = (*CAST_KINDS, 'image', 'video', 'audio')
+
+
+def _stamp(value):
+    """A time as the cast library writes it (ISO), in ns since the epoch; 0 when it says none."""
+    from datetime import datetime
+    try:
+        return int(datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()) * 10**9
+    except (AttributeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+def _after(before):
+    """(time, ref) of the last item of the page before, from its `next` ('<ns>:<ref>')."""
+    if before is None:
+        return None
+    stamp, _, ref = before.partition(':')
+    if not (stamp.isascii() and stamp.isdigit() and len(stamp) <= 20 and ref):
+        raise ValueError('cursor')
+    return int(stamp), ref
+
+
+def materials_page(output, input_root, *, cast, places, resolve, kind=None, q=None, before=None, limit=SHELF_PAGE, environ=None):
+    """Everything the person made or brought in to make videos with, in one list, the newest first: characters, scenes and
+    props; the pictures they kept (canvas_materials) or put on the canvases (Places.pictures) that are none of these; imported videos and sounds. `kind` keeps one of MATERIAL_KINDS, `q` those whose name (or a character's description) has
+    it. `next` names the last item of the page, so an item added meanwhile moves nothing. `unavailable`, as in cast_page, is
+    said where characters were asked for; the rest is listed all the same."""
+    after, found, page = _after(before), [], {}
+    wants = lambda *kinds: kind is None or kind in kinds
+    if wants(*CAST_KINDS):
+        if cast is None:
+            page['unavailable'] = cast_page(None, environ=environ)['unavailable']
+        else:
+            for row in cast.list(q=q or None, kind=kind, limit=CAST_MOST)['cards']:
+                if row['kind'] in CAST_KINDS:
+                    found.append((_stamp(row.get('updated_at')), 'cast:' + row['id'], row))
+    named = lambda text: not q or q.casefold() in (text or '').casefold()
+    if wants('image'):
+        held = set()
+        if cast is not None:
+            rows = [row for row in cast.list(limit=CAST_MOST)['cards'] if row['kind'] in CAST_KINDS]
+            held = {view['file'] for views in _cast_pictures(cast, rows).values() for view in views.values()
+                    if view and isinstance(view.get('file'), str)}
+        kept, out = canvas_materials.read(output)
+        titles = {**places.pictures(), **{'input:' + relative: row.get('name') or '' for relative, row in kept.items()}}
+        for ref, title in titles.items():
+            relative = ref.partition(':')[2]
+            if relative in held or not named(title):
+                continue
+            try:
+                came = (Path(input_root) / relative).stat().st_mtime_ns     # brought in again, it is new again (comfy_upload)
+            except OSError:     # its file is gone: the card on the canvas says so
+                continue
+            if relative in kept:
+                found.append((int(kept[relative]['at'] * 10**9), ref, title))
+            elif came > out.get(canvas_materials.content(relative), 0) * 10**9:
+                found.append((came, ref, title))
+    if wants('video', 'audio'):
+        from . import comfy_editor
+        for row in _ready_imports(output, kind):
+            if named(row.get('name')):
+                try:
+                    found.append((comfy_editor.import_stamp(output, row['id']), 'import:' + row['id'], row))
+                except OSError:     # removed while it was listed
+                    continue
+    found.sort(key=lambda item: item[:2], reverse=True)
+    left = [item for item in found if after is None or item[:2] < after]
+    shown = left[:limit]
+    faces = _cast_pictures(cast, [row for _, ref, row in shown if ref.startswith('cast:')]) if cast is not None else {}
+    own = {ref for _, ref, _ in shown if ref.startswith('input:')}
+    views, items = (resolve(own) or {}) if own else {}, []
+    for _, ref, row in shown:
+        if ref.startswith('cast:'):
+            items.append(_cast_item(row, faces.get(row['id']) or {}))
+        elif ref.startswith('import:'):
+            items.append(_import_item(row))
+        elif (views.get(ref) or {}).get('kind') == 'image':
+            items.append(dict(ref=ref, view=dict(views[ref], title=row or views[ref].get('title') or '')))
+    return dict(page, items=items, next='%d:%s' % shown[-1][:2] if len(left) > limit else None)
 
 
 # Routes -------------------------------------------------------------------------------------------------------------
@@ -1299,6 +1513,30 @@ def register(server=None, *, output_root=None, projects=None):
             raise CanvasError('invalid', 'an idempotency key of 1-128 characters', path='/key')
         return key
 
+    @routes.get(PREFIX + '/productions/{production}/film')
+    @guarded(False)
+    async def production_film(request, body):
+        try:
+            return reply(await asyncio.to_thread(dramas.film, request.match_info['production']))
+        except JobError as error:
+            return refused(error)
+
+    @routes.post(PREFIX + '/productions/{production}/join')
+    @guarded(True)
+    async def production_join(request, body):
+        name = body.get('name')
+        if name is not None and (not isinstance(name, str) or not name.strip()):
+            raise CanvasError('invalid', 'what the joined film is called', path='/name')
+        name, key = name and ' '.join(name.split()), press_key(body)
+
+        def join():
+            canvas_origin.named(name)       # the assistant reads it, among the tasks and the videos
+            return dramas.join(request.match_info['production'], key, name)
+        try:
+            return reply(await asyncio.to_thread(join))
+        except JobError as error:
+            return refused(error)
+
     @routes.get(PREFIX + '/productions/{production}/shots/{shot}')
     @guarded(False)
     async def production_shot(request, body):
@@ -1400,10 +1638,56 @@ def register(server=None, *, output_root=None, projects=None):
         page['next'] = None if page['next'] is None else str(page['next'])
         return reply(page)
 
-    loop = getattr(server, 'loop', None)
-    if loop is not None:
+    @routes.get(PREFIX + '/shelves/material')
+    @guarded(False)
+    async def shelf_materials(request, body):
+        kind = request.query.get('kind') or None
+        if kind is not None and kind not in MATERIAL_KINDS:
+            raise CanvasError('invalid', ', '.join(MATERIAL_KINDS), path='/kind')
+        limit = number(request, 'limit', SHELF_PAGE, 1, SHELF_MOST)
         try:
-            loop.create_task(dramas.watch())
-        except RuntimeError:
-            log.debug('[FreeVideo] Production canvases follow their productions only when opened', exc_info=True)
+            page = await asyncio.to_thread(materials_page, root(), input_root(), cast=getattr(jobs(), 'cast', None), places=places,
+                                           resolve=canvases.resolve, kind=kind, q=text(request, 'q'),
+                                           before=request.query.get('before') or None, limit=limit)
+        except ValueError:
+            raise CanvasError('invalid', 'a cursor from the previous page', path='/before') from None
+        return reply(page)
+
+    def own_upload(body):
+        ref = body.get('ref')
+        if not isinstance(ref, str) or not own_picture(ref) or not request_paths.own_input(ref.partition(':')[2]):
+            raise CanvasError('invalid', 'a picture brought in, as input:<path>', path='/ref')
+        return ref.partition(':')[2]
+
+    def unreadable():
+        return reply(dict(error='unreadable', message='The list of kept pictures is damaged, so nothing in it was changed.'), 409)
+
+    @routes.post(PREFIX + '/shelves/material')
+    @guarded(True)
+    async def material_kept(request, body):
+        relative, name = own_upload(body), body.get('name') or ''
+        if not isinstance(name, str):
+            raise CanvasError('invalid', 'the name to list it by', path='/name')
+        try:
+            await asyncio.to_thread(canvas_materials.keep, root(), input_root(), relative, name)
+        except FileNotFoundError:
+            return reply(dict(error='missing', message='The picture file is gone.'), 409)
+        except ValueError:
+            return unreadable()
+        return reply(dict(ref='input:' + relative))
+
+    @routes.post(PREFIX + '/shelves/material/remove')
+    @guarded(True)
+    async def material_out(request, body):
+        relative = own_upload(body)
+        try:
+            await asyncio.to_thread(canvas_materials.take_out, root(), relative)
+        except ValueError:
+            return unreadable()
+        return reply(dict(ref='input:' + relative))
+
+    # On the loop the host serves on (host.background): FreeVideo's own page service makes that loop only when it starts,
+    # after this registers. A loop asked for here is none yet, and an open film canvas would never show a finished shot.
+    from . import host
+    host.background(server, dramas.watch, done=lambda task: bridge.update(follower=task))
     return bridge

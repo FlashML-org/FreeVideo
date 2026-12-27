@@ -30,6 +30,9 @@ def embedder(root=None, why=None):
         return lambda samples: engine_helper.call('voice', np.ascontiguousarray(samples, dtype=np.float32))
     try:
         from ..dubbing import pack
+        if root is None:        # where the dubbing service keeps the model: beside the engine, not among its models
+            from ..comfy_bridge import installation_root
+            root = installation_root()
         file = pack.directory(root) / 'campplus.onnx'
         if not file.is_file():
             why.append('model_missing')

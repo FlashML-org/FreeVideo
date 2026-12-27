@@ -75,7 +75,7 @@ def owner_client(owner):
 
 
 def origin(client):
-    if isinstance(client, str) and client.startswith('task:remote:'):
+    if isinstance(client, str) and client.startswith(('task:remote:', 'task:program:')):
         return 'remote'
     if client == 'task:page':
         return 'page'
@@ -226,7 +226,7 @@ def _error(value, status):
     # the bytes it needed against those free, and what else was using the card. Numbers and short codes only.
     if isinstance(value.get('stage'), str):
         out['stage'] = value['stage']
-    if value.get('memory') in ('host', 'gpu'):
+    if value.get('memory') in ('host', 'gpu', 'ram'):
         out['memory'] = value['memory']
     need = value.get('need')
     if isinstance(need, dict):

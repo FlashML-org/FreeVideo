@@ -17,7 +17,7 @@ def create(path):
             raise
         except Exception:
             # Windows mode bits cannot replace a protected DACL. Fail closed.
-            raise PermissionError('Could not create a private installation token') from None
+            raise PermissionError('Could not create a private file') from None
     return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 
 

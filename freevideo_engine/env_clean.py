@@ -134,6 +134,8 @@ def vram_reading(device=0, own=None):
     others = [dict(name=row['name'], gb=_gb(row['bytes'])) for row in named]
     total = None
     if listed is not None and memory is not None:
+        # A size above all the card has is no measurement (gpu_holders).
+        listed = {pid: None if size is not None and size > memory[1] else size for pid, size in listed.items()}
         own = own if own is not None else own_processes()
         sizes = [size for pid, size in listed.items() if pid not in own]
         own_sizes = [size for pid, size in listed.items() if pid in own]
@@ -145,6 +147,8 @@ def vram_reading(device=0, own=None):
             total = max(0, memory[0] - sum(own_sizes))
     if total is None and named:
         total = sum(row['bytes'] for row in named)
+    if total is not None and memory is not None:
+        total = min(total, memory[0])       # programs that share memory each count it: never more than is in use
     free = None if memory is None else max(0, memory[1] - memory[0])
     return dict(others=others, others_total_gb=_gb(total), free_gb=_gb(free), total_gb=_gb(memory and memory[1]))
 

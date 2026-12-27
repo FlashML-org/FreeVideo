@@ -144,6 +144,8 @@ dialog.fv-set .st-rt .is-ok{color:var(--fv-ok)}
 dialog.fv-set .st-rt .is-accent{color:var(--fv-accent-ink);font-feature-settings:var(--fv-num)}
 dialog.fv-set .st-re{display:flex;align-items:center;justify-content:flex-end;gap:var(--fv-sp-8);min-width:0}
 dialog.fv-set .st-sz{font-size:var(--fv-fs-1);color:var(--fv-fg3);white-space:nowrap;font-feature-settings:var(--fv-num)}
+/* A size that can also say, in a whole sentence, why it cannot be read: a sentence takes more lines and leaves the row's title its room. */
+dialog.fv-set .st-sz[role=status]{min-width:0;max-width:40ch;white-space:normal;text-wrap:pretty}
 dialog.fv-set .st-row[aria-disabled=true] .st-rt b{color:var(--fv-fg3)}
 dialog.fv-set .st-sub{padding:var(--fv-sp-12) var(--fv-sp-16) var(--fv-sp-16)}
 dialog.fv-set .st-note{margin:0;padding:var(--fv-sp-12) var(--fv-sp-16);font-size:var(--fv-fs-1);line-height:var(--fv-lh-1);color:var(--fv-fg3)}

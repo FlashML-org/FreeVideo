@@ -52,6 +52,8 @@ This prints an access link with a token, and a QR code of it to scan with a phon
 
 If a router, container or VPN gives the server another address or port, open the link at that address once and allow it: in FreeVideo on the server, choose Phone access in the top bar, then Allow; without a screen, run `freevideo allow-address 10.20.30.40:8190`. Only numeric private-network addresses can be allowed. `freevideo allow-address` lists them, and `--remove` takes one back. Devices that come through one such address count as one: when a password is typed wrong too often on one of them, the others wait as well.
 
+Scripts and AI assistants on other computers can make images and videos through a small interface of their own, which is off until you allow it: `freevideo programs on` prints its address, a connection key and an example. With the key a program can send files, make images and videos, and take back its own results; it cannot see your existing creations or change settings. `freevideo programs` shows the key again, `freevideo programs replace` replaces it, and `freevideo programs off` ends it. A new password or access link ends it as well.
+
 To start FreeVideo with the server, add `--enable`; it becomes a systemd user service. To keep it running after you log out and start it at boot, also run `sudo loginctl enable-linger $USER` once. `freevideo server --disable` removes the service.
 
 ## Command-line generation

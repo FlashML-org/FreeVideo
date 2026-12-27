@@ -124,13 +124,11 @@ export function editorErrorText(value, t = translatorFor(null, false)) {
     if (modelTableDamaged(whole))
         return t('Some of the model files are missing or damaged. ', '部分模型文件缺失或已损坏。') + t(...repairAction());
     if (['model_missing', 'missing_model', 'model_not_found'].includes(code) || /(?:model|checkpoint|模型).*(?:not found|missing|不存在|缺失)/i.test(raw))
-        return t('Loading the model failed: {reason}', '加载模型时出错：{reason}', { reason: raw || code });
+        return t('The model is not fully installed. ', '模型未安装完整。') + t(...repairAction());
     if (['timeout', 'timed_out', 'generation_timeout'].includes(code) || /timed?\s*out|timeout|超时/i.test(raw))
         return t('{stage} timed out. Try again.', '{stage}时等待超时，请重试。', { stage });
-    const received = raw || (/^[a-z_]+$/.test(code) ? '' : code);
-    if (received) return t('{generating} failed: {received}', '{generating}时出错：{received}', { generating, received });
-    // No readable text: say what the code names, and where the details are.
-    const named = /^[a-z_]+$/.test(code) ? code : '';
+    // What the engine wrote is not for the person: the report has it (editor_failure.js). A code of ours is named.
+    const named = !raw && /^[a-z_]+$/.test(code) ? code : '';
     return named
         ? t('{generating} failed. Try again; if it keeps failing, download the report and report the problem. Error code: {code}',
             '{generating}时出错。请重试；仍然失败请下载报告并提交问题。错误代码：{code}', { generating, code: named })
@@ -139,16 +137,13 @@ export function editorErrorText(value, t = translatorFor(null, false)) {
 }
 function exportErrorText(value, t) {
     if (isNetworkTypeError(value)) return connectionLostText(t);
-    const message = [value?.response?.error?.message, value?.response?.error, value?.response?.message, value?.message]
-        .find(text => typeof text === 'string' && text.trim() && text !== 'editor_request')?.trim().split(/[\r\n]+/)[0];
-    // A bare status code means nothing to the user; the server's own words do.
-    return message ? t('Export failed: {message}', '导出时出错：{message}', { message }) : t('Export failed. Try again.', '导出时出错，请重试。');
+    return t('Export failed. Try again.', '导出时出错，请重试。');
 }
 // The save route's own messages are internal English, so only a full disk is named.
 function saveErrorText(value, t) {
     if (isNetworkTypeError(value)) return connectionLostText(t);
-    return value?.reason === 'disk_full' ? t('Saving changes failed: the disk is full. Free some space, then export again.', '保存改动时出错：磁盘空间不够，空出空间后再导出。')
-        : t('Saving changes failed. Please export again.', '保存改动时出错，请再导出一次。');
+    return value?.reason === 'disk_full' ? t('Your changes could not be saved: the disk is full. Free some space, then try again.', '改动未能保存：磁盘空间不足。请清理出空间后重试。')
+        : t('Your changes could not be saved. Try again.', '改动未能保存，请重试。');
 }
 // Names the failed save for the report: the server's reason, else the HTTP status, a lost connection, or no failure recorded yet.
 function saveReason(failure) {
@@ -666,7 +661,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     function error(value, step = null, out = notify, site = step || 'editor') {
         const code = value?.reason || value?.code || value?.message;
         if (['missing_glyphs', 'MissingGlyphs', 'source_missing'].includes(code)) {
-            out(code === 'source_missing' ? t('A source file is missing. Import it again from the library.', '有素材的原文件找不到了，请在素材库重新导入。')
+            out(code === 'source_missing' ? t('A source file is missing. Import the file again, then use it in place of the old clip on the timeline.', '有素材的原文件找不到了。请重新导入这个文件，再换掉时间线上原来的片段。')
                 : t('The chosen font is missing some characters. Choose another font.', '所选字体缺少部分字符，请换一种字体。'));
             return {ok: false, reason: code};
         }
@@ -975,8 +970,8 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 const key = clip.source && sourceKey(clip.source), value = key && store.sources.get(key);
                 if (!value?.missing || value._fallback || toldMissing.has(key)) continue;
                 toldMissing.add(key);
-                notify(t('The video file cannot be found. It may have been moved or deleted. Import it again.',
-                    '视频文件找不到了，可能已被移动或删除。请重新导入。'), EDITOR_ISSUE, null, null, {report: false});
+                notify(t('The video file cannot be found. It may have been moved or deleted. Import it again, then use it in place of the old clip on the timeline.',
+                    '视频文件找不到了，可能已被移动或删除。请重新导入，再换掉时间线上原来的片段。'), EDITOR_ISSUE, null, null, {report: false});
             }
         }
     }
@@ -1065,7 +1060,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             const said = {no_picture: t('There is no picture at this position. Move the playhead onto a clip.', '这个位置没有画面，请把播放头移到片段上。'),
                 range: t('There is no picture at this position. Move the playhead onto a clip.', '这个位置没有画面，请把播放头移到片段上。'),
                 generating: t('This part is still being generated. Save the frame when it is done.', '这一段还在生成，完成后再保存。'),
-                unreadable: t('A source file cannot be read. Import it again from the library.', '有素材无法读取，请在素材库重新导入。'),
+                unreadable: t('A source file cannot be read. Import the file again, then use it in place of the old clip on the timeline.', '有素材无法读取。请重新导入这个文件，再换掉时间线上原来的片段。'),
                 not_writable: t('The image folder cannot be written to. Check that the folder can be written to, then save the frame again.', '图片文件夹不可写。请检查这个文件夹的写入权限后再保存。'),
                 disk_full: t('The disk is full. Free some space, then save the frame again.', '磁盘空间不足，请清理出空间后再保存。')}[value?.reason];
             if (said) notify(said); else error(value, 'frame');
@@ -2071,7 +2066,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     function exportLost() {
         if (disposed) return;
         exportStatus = null; exportCancel.hidden = true; updateTop();
-        notify(t('Lost the connection to FreeVideo, so the export progress cannot be read. Export again once it is back.', '与 FreeVideo 的连接已断开，无法读取导出进度。恢复后请重新导出。'), EXPORT_ISSUE, 'export:lost');
+        notify(t('Lost the connection to FreeVideo, so the export progress cannot be read. Once it is back, check your creations first, and export again only if the video is not there.', '与 FreeVideo 的连接已断开，无法读取导出进度。恢复后请先看作品库，没有导出的视频时再重新导出。'), EXPORT_ISSUE, 'export:lost');
     }
     function updateExport(value) {
         // A running export the engine no longer knows was lost in a restart: free the button and say so.
@@ -2088,7 +2083,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                     : value.reason === 'disk_full' ? t('Export failed: the disk is full. Free some space, then export again.', '导出时出错：磁盘空间不够，空出空间后再导出。')
                     : value.reason === 'interp_download' ? t('Export failed: the model needed for 48/60 fps could not be downloaded. Check the connection and export again, or set the frame rate to 24.', '导出时出错：48/60 帧率需要的模型未能下载。请检查网络后重新导出，或把帧率改为 24。')
                     : value.reason === 'interp_memory' ? t('Export failed: the graphics card did not have enough free memory for 48/60 fps. Export again after the current generation finishes, or set the frame rate to 24.', '导出时出错：显卡空闲显存不足，无法导出 48/60 帧率。请等当前生成结束后重新导出，或把帧率改为 24。')
-                    : value.reason === 'unreadable' ? t('Export failed: a source file cannot be read. Import it again from the library.', '导出时出错：有素材无法读取，请在素材库重新导入。')
+                    : value.reason === 'unreadable' ? t('Export failed: a source file cannot be read. Import the file again, then use it in place of the old clip on the timeline.', '导出时出错：有素材无法读取。请重新导入这个文件，再换掉时间线上原来的片段。')
                     : t('Export failed. Try again.', '导出时出错，请重试。'), EXPORT_ISSUE, failureKind('export', value));
             }
             if (value.state === 'cancelled') notify(t('Export canceled. No unfinished file is kept.', '已取消导出，没有留下不完整的文件。'));

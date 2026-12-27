@@ -44,6 +44,9 @@ REPARSE_POINT = 0x400
 # correction there, build all of them again and make the first pass of every preview with a LoRA once more. A change to what
 # is written gives this a new value; tests/test_lora_online.py asks at every change to the file.
 WRITTEN_AS = '3a49f1665f9842ac73bf06899523f7012bf0f163567d40b9f92769a5cd99d942'
+# The same for lora_names.py: its digest when it last read a file into other layers than before (before 0.7). Names that were refused
+# until then leave the folders there are as they were.
+NAMED_AS = '86f044a60c13bd35226f47207381729ae94595b11e260d797b3443ea987bcf44'
 
 
 def redirected(info):
@@ -316,7 +319,7 @@ def builders(cache):
     from .media_request import digest
     here = Path(__file__)
     return dict(source_manifest_sha256=digest(io_path(cache) / MARKER), implementation_sha256=WRITTEN_AS,
-                index_sha256=digest(here.with_name('lora_cache.py')), names_sha256=digest(here.with_name('lora_names.py')))
+                index_sha256=digest(here.with_name('lora_cache.py')), names_sha256=NAMED_AS)
 
 
 def tidy(cache, keep=None):

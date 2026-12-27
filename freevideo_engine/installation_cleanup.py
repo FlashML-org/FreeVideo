@@ -123,14 +123,16 @@ def used_up(root, toolkits, manifest):
                 archive = Path(component['relative_path']).name
                 found += [root / 'downloads' / archive, root / 'tools' / 'cuda-components' / archive.removesuffix('.tar.xz')]
     if manifest is not None:
-        source = root / 'vendor' / 'SageAttention'
+        # From the source that came with FreeVideo, and from the Git checkout of an earlier version.
+        sources = [root / 'vendor' / 'SageAttention', *sorted((root / 'vendor').glob('SageAttention-*'))]
         try:
             record = json.loads(Path(manifest).read_text(encoding='utf-8'))
             built = (Path(manifest).parent / record['filename']).stat().st_size == record['bytes']
         except (OSError, ValueError, KeyError, TypeError):
             built = False
-        if built and (source / '.freevideo-build.json').is_file():
-            found += [source / 'build', *sorted(source.glob('build.previous-*'))]
+        for source in sources if built else ():
+            if (source / '.freevideo-build.json').is_file():
+                found += [source / 'build', *sorted(source.glob('build.previous-*'))]
     found += [path.with_name(path.name + USED_UP) for path in found]        # a deletion that was stopped
     return [path for path in found if os.path.lexists(path) and local_path(root, path)]
 

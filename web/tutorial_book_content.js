@@ -936,7 +936,7 @@ export const TUTORIAL_ALIASES = {
     'library-organize': {zh: ['分类', '归类', '整理', '找作品', '回收站'], en: ['organize', 'sort', 'find a video', 'trash', 'side by side']},
     'library-export': {zh: ['导出', '下载', '保存视频', '收藏', '补帧', '插帧', '48 帧', '更流畅'], en: ['export', 'download', 'save video', 'favorites', 'frame interpolation', '48 fps', 'smoother']},
     'system-status': {zh: ['显存', '内存', '状态', '占用'], en: ['vram', 'memory', 'gpu', 'status']},
-    'launcher-close': {zh: ['后台', '退出', '关闭'], en: ['background', 'quit', 'exit']},
+    'launcher-close': {zh: ['后台', '退出', '关闭', '重启', '重新启动'], en: ['background', 'quit', 'exit', 'restart']},
     'troubleshoot': {zh: ['报错', '出错', '失败', '问题', '诊断报告'], en: ['error', 'failed', 'problem', 'diagnostic report']},
     'offline-reimport': {zh: ['离线包', '修复模型', '模型损坏', '重新导入'], en: ['offline package', 'repair models', 'broken model', 'reimport']},
 };

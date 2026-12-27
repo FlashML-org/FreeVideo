@@ -78,7 +78,9 @@ def description(path):
     key = r'\StringFileInfo\%04x%04x\FileDescription' % (language, page)
     if not version.VerQueryValueW(data, key, C.byref(pointer), C.byref(length)) or length.value < 2:
         return None
-    return C.wstring_at(pointer, length.value).rstrip('\0').strip() or None
+    # Some programs store this length in bytes, twice the characters: what follows the text's own end belongs to the next entry.
+    left = (C.addressof(data) + size - pointer.value) // C.sizeof(C.c_wchar)
+    return C.wstring_at(pointer, min(length.value, left)).split('\0', 1)[0].strip() or None
 
 
 def label(process):
@@ -107,12 +109,14 @@ def holders(device):
     """[{'name', 'bytes'}] of other programs on the GPU, largest first; None when they cannot be listed.
 
     Programs of unknown size are left out: on Windows every desktop program
-    draws on the GPU, and naming them all would not say what to close."""
+    draws on the GPU, and naming them all would not say what to close. A size
+    above all the memory the card has is no measurement and counts as unknown:
+    Windows' counters give one now and then."""
     import psutil
     from .background_room import Gpu, family
     gpu = Gpu(device)
     try:
-        listed = gpu.processes()
+        listed, memory = gpu.processes(), gpu.memory()
     finally:
         gpu.close()
     if listed is None:
@@ -124,13 +128,14 @@ def holders(device):
             measured = None
         if measured:
             listed = {pid: measured.get(pid) for pid in set(listed) | set(measured)}
+    total = memory[1] if memory else 0
     try:
         own = family(os.getpid())
     except OSError:
         own = {os.getpid()}
     found = {}
     for pid, size in listed.items():
-        if pid in own or size is None:
+        if pid in own or size is None or size > total:
             continue
         try:
             name = label(psutil.Process(pid))
@@ -139,6 +144,6 @@ def holders(device):
         if name:
             # One program often runs as several processes; list it once.
             found[name] = found.get(name, 0) + size
-    rows = sorted((dict(name=name, bytes=size) for name, size in found.items() if size >= FLOOR),
+    rows = sorted((dict(name=name, bytes=size) for name, size in found.items() if FLOOR <= size <= total),
                   key=lambda row: -row['bytes'])
     return rows[:LIMIT]

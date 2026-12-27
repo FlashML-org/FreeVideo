@@ -130,14 +130,15 @@ def scrub(value):
     return _tokens_removed(EMAIL.sub('<email>', value))
 
 
-def summary(report, machine=None, engine_exit=None, latest=False, unmatched=False):
+def summary(report, machine=None, engine_exit=None, latest=False, unmatched=False, own=False):
     """The diagnostic summary: the same redacted fields the report form uses, no prompt or picture.
 
     report is the parsed diagnostic report of the latest generation (or None);
     machine is the installation's machine record (or None);
     engine_exit is why the ComfyUI before this one stopped (engine_exit.public: numbers and fixed words), or None.
     latest says report was not asked for by name: it is whatever ran last, not necessarily what failed.
-    unmatched says a failure was asked about and no generation record is its own.
+    unmatched says a failure was asked about and no generation record is its own; own, that nothing failed: it is
+    about one finished generation (how long it took).
     """
     out = {}
     analysis = report.get('analysis') if isinstance(report, dict) else None
@@ -145,7 +146,7 @@ def summary(report, machine=None, engine_exit=None, latest=False, unmatched=Fals
         # First, so an address cut to length keeps it.
         out['summary_of'] = 'latest generation, not necessarily the failed task'
     if unmatched:
-        out['generation_record'] = 'none matching this failure'
+        out['generation_record'] = 'no report of this generation' if own else 'none matching this failure'
     if isinstance(engine_exit, dict) and engine_exit:
         out['engine_exit'] = engine_exit
     hardware = {}
@@ -197,11 +198,11 @@ def setup_hardware(machine):
         return {}
 
 
-def collect(report_id=None, failure=False):
+def collect(report_id=None, failure=False, own=False):
     """The diagnostic summary for the latest generation, or for this machine alone before any.
 
     failure: the report is about something that failed, so only the generation named by report_id is its own; without
-    one, no other generation stands in for it.
+    one, no other generation stands in for it. own: the same for one that did not fail (the Generation speed page, a card's own report).
     """
     report = machine = None
     latest = unmatched = False
@@ -209,8 +210,8 @@ def collect(report_id=None, failure=False):
         from .comfy_progress import REPORTS
         with REPORTS.lock:
             named = report_id in REPORTS.runs
-            unmatched = failure and not named
-            latest = not failure and not named
+            unmatched = (failure or own) and not named
+            latest = not failure and not own and not named
             token = report_id if named else next(reversed(REPORTS.runs), None) if latest else None
         if token:
             report = json.loads(REPORTS.snapshot(token))
@@ -233,4 +234,4 @@ def collect(report_id=None, failure=False):
     except Exception:
         stopped = None
     # Named, but its record could not be read: the report has no generation of its own either.
-    return summary(report, machine, stopped, latest, unmatched or failure and report is None)
+    return summary(report, machine, stopped, latest, unmatched or (failure or own) and report is None, own)

@@ -203,7 +203,7 @@ export function openFeedback(t, { open = openPage, version = productVersion,
                 : t('The feedback page is open, but the text was too long and was cut short there. The full text is copied; paste it in.', '已打开反馈页面，但文字过长，那边被截短了，完整文字已复制，请粘贴补全。'))
             : !reached
             ? (done ? t("Couldn't open the feedback page. The link is copied; paste it into your browser.", '未能打开反馈页面，链接已复制，请粘贴到浏览器。')
-                : t("Couldn't open the feedback page. Please try again later.", '未能打开反馈页面，请稍后再试。'))
+                : t("Couldn't open the feedback page. Allow this page to open new windows in the browser, then try again.", '未能打开反馈页面。请在浏览器里允许这个页面打开新窗口，然后重试。'))
             : hadPicture && done
                 ? t('The feedback page is open and the screenshot is copied. Paste it in, then submit.', '已打开反馈页面，截图已复制，粘贴后提交。')
                 : hadPicture

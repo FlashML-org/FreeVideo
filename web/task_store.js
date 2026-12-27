@@ -298,6 +298,8 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 if (state === 'done' && Number.isSafeInteger(status.seed)) patch.meta.seed = status.seed;
                 // The size the engine fell back to (too little memory), and what a queued picture waits for (image | video).
                 if (status.fitted) patch.meta.fitted = status.fitted;
+                // Made with part of the model beside the card's memory: it takes longer, and the page says so.
+                if (status.slow) patch.meta.slow = true;
                 if (status.prompt_cut) patch.meta.prompt_cut = status.prompt_cut;
                 if (state === 'queued' && status.waiting) patch.meta.waiting = status.waiting;
                 // The service stopped the rest of a batch whose first pictures failed for one reason (it says which, on each).

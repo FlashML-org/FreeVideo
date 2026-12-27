@@ -1,12 +1,16 @@
 """Per-child proxy routes; never edit the user's shell or Git configuration."""
+import json
 import os
+from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
 from urllib import request
+from urllib.parse import urlsplit
 from . import execution_paths
 
 
@@ -73,9 +77,120 @@ def bypass_local(environ, *addresses):
     return env
 
 
+FILE = 'proxy-address.json'      # in the launcher's own folder: this person's, for every installation, and in no report
+SCHEMES = ('http', 'https', 'socks5', 'socks5h')
+HIDDEN = '\u2022' * 4             # in place of a password that is shown
+
+
+def address(text):
+    """The proxy a person typed as an address ('' for none); one without a scheme is an HTTP proxy. ValueError: it is none."""
+    text = str(text or '').strip()
+    if not text:
+        return ''
+    wrong = 'Enter a proxy address such as http://127.0.0.1:7890'
+    if len(text) > 512 or not text.isprintable() or re.search(r'[\s\\"\'<>]', text):
+        raise ValueError(wrong)
+    try:
+        parts = urlsplit(text if '://' in text else 'http://' + text)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise ValueError(wrong) from None
+    if parts.scheme not in SCHEMES or not host or not port or parts.path not in ('', '/') or parts.query or parts.fragment:
+        raise ValueError(wrong)
+    return '%s://%s' % (parts.scheme, parts.netloc)
+
+
+def _chosen_file():
+    from .desktop_runtime import launcher_root
+    from .long_paths import io_path
+    return io_path(Path(launcher_root()) / FILE)
+
+
+def chosen():
+    """The address the person typed in the settings, or ''."""
+    try:
+        return address(json.loads(_chosen_file().read_text(encoding='utf-8'))['address'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+
+
+def choose(text):
+    """Keep the address the person typed, '' to go back to the system's proxy; it may hold a password, so only this
+    account reads the file. Returns what `shown` does."""
+    value, path = address(text), _chosen_file()
+    if HIDDEN in value:
+        if value != shown():        # a password that was shown hidden is not one that was typed
+            raise ValueError('Enter the proxy address with its password')
+        return value
+    if value:
+        from .agent import private_file     # on Windows a new file takes the folder's permissions, which others may read
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name('%s.%s' % (path.name, secrets.token_hex(8)))
+        try:
+            with os.fdopen(private_file.create(part), 'w', encoding='utf-8') as stream:
+                json.dump(dict(address=value), stream)      # made for this account alone from the start
+            os.replace(part, path)
+        except BaseException:
+            try:
+                os.unlink(part)     # it may hold a password
+            except OSError:
+                pass
+            raise
+    else:
+        path.unlink(missing_ok=True)
+    return shown()
+
+
+def shown():
+    """The address typed by the person as a window may show it: without its password."""
+    value = chosen()
+    if not value:
+        return ''
+    parts = urlsplit(value)
+    signed, at, place = parts.netloc.rpartition('@')
+    name, colon, _ = signed.partition(':')
+    return '%s://%s%s' % (parts.scheme, name + (':' + HIDDEN if colon else '') + at, place)
+
+
+def _with_chosen(env):
+    """The address the person typed goes before the environment's and the system's. A SOCKS proxy also looks the names up
+    (socks5h), as an HTTP one does."""
+    value = '' if env.get('FREEVIDEO_PROXY_ROUTE') == 'direct' else chosen()
+    if not value:
+        return env
+    value = re.sub(r'^socks5:', 'socks5h:', value)
+    env = {key: held for key, held in env.items() if key.lower() not in ('http_proxy', 'https_proxy', 'all_proxy')}
+    for name in ('all',) if value.startswith('socks') else ('http', 'https'):
+        env[name + '_proxy'] = env[name.upper() + '_PROXY'] = value
+    # FreeVideo's own services on this computer are never asked through it.
+    kept = [host.strip() for key in ('no_proxy', 'NO_PROXY') for host in env.get(key, '').split(',') if host.strip()]
+    env['no_proxy'] = env['NO_PROXY'] = ','.join(dict.fromkeys([*kept, 'localhost', '127.0.0.1', '::1', '[::1]']))
+    return env
+
+
+def handlers():
+    """The typed address for urllib.request.build_opener, or None without one: urllib then finds the system's by itself."""
+    value = chosen()
+    if not value:
+        return None
+    if value.startswith('socks'):
+        from .socks_proxy import Handler
+        return [request.ProxyHandler({}), Handler(value)]
+    return [request.ProxyHandler(dict(http=value, https=value))]
+
+
+def _git_through_chosen(env):
+    """Git asks its own settings before the environment, and one that no longer works is a common reason to type an address."""
+    chosen_env = _with_chosen(env)
+    if chosen_env is env:
+        return env
+    value = next(chosen_env[key] for key in ('https_proxy', 'all_proxy') if key in chosen_env)
+    return git_environment(env, {key: value for key in dict.fromkeys(['http.proxy', 'remote.origin.proxy', *git_proxy_keys(env)])})
+
+
 def inherited(environ=None):
     from .linux_bundle import child_environment
-    env = child_environment(environ)
+    env = _with_chosen(child_environment(environ))
     # GUI processes on Windows often have no proxy environment variables.
     # Read the user's OS proxy without editing its settings. Explicit child
     # overrides (including NO_PROXY) always take precedence.
@@ -99,9 +214,12 @@ def inherited(environ=None):
 def origin(environ=None, *, git=False):
     """Where the inherited route's proxy comes from, as a kind only: 'git-config' (Git's own proxy settings, which Git
     uses before the environment), 'environment' (HTTP_PROXY and the like), 'system' (the operating system's proxy, read
-    as inherited() reads it), or None without a proxy. The address itself is never returned: it can hold a password."""
+    as inherited() reads it), 'chosen' (typed in FreeVideo's settings), or None without a proxy. The address itself is never returned: it can hold a
+    password."""
     from .linux_bundle import child_environment
     env = child_environment(environ)
+    if _with_chosen(env) is not env:
+        return 'chosen'
     if git and git_proxy_keys(env):
         return 'git-config'
     if any(v for k, v in env.items() if k.lower() in ('http_proxy', 'https_proxy', 'all_proxy')):
@@ -194,4 +312,7 @@ def routes(environ=None, *, git=False, mode='auto'):
 def environment(environ, route, *, git=False):
     if route not in ('inherited', 'direct'):
         raise ValueError('Unknown proxy route')
-    return direct(environ, git=git) if route == 'direct' else inherited(environ)
+    if route == 'direct':
+        return direct(environ, git=git)
+    env = inherited(environ)
+    return _git_through_chosen(env) if git else env

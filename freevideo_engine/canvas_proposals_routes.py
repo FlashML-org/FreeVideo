@@ -83,13 +83,14 @@ def register(server=None, *, ops=None):
     routes.post(PREFIX + '/canvases/{id}/turns/{turn}/undo')(guarded(True)(turn_step(False)))
     routes.post(PREFIX + '/canvases/{id}/turns/{turn}/redo')(guarded(True)(turn_step(True)))
 
-    # Stop on a join card, whoever asked for the join: the page's own joins stop by themselves, an assistant's here.
+    # Stop on a join card, whoever asked for the join.
     @routes.post(PREFIX + '/canvases/{id}/joins/{card}/stop')
     @guarded(True)
     async def stop_join(request, body):
         return reply(dict(stopped=await asyncio.to_thread(ops.joins.stop_cards, request.match_info['id'], [request.match_info['card']])))
 
-    # Asked for by the person while videos of it are still being made: joined by itself once they are there, as for an assistant.
+    # Asked for by the person, with every video there (`ready`) or some still being made: joined by itself once they are, as
+    # for an assistant. The film is a change of this page's own, named as its other changes are (canvases.author), so its undo finds it.
     @routes.post(PREFIX + '/canvases/{id}/joins/{card}')
     @guarded(True)
     async def join(request, body):
@@ -101,7 +102,7 @@ def register(server=None, *, ops=None):
             ops.store.listed(canvas)
             if (ops.document(canvas)['document']['cards'].get(card) or {}).get('type') != 'join':
                 raise CanvasError('not_found', 'There is no such join card.')
-            return ops.joins.start(canvas, card, key, by=by(request))
+            return ops.joins.start(canvas, card, key, by=canvases.author(request), ready=body.get('ready') is True)
         return reply(await asyncio.to_thread(start))
 
     # The cards the person is dragging, typing in or has open: an assistant's change to them waits.

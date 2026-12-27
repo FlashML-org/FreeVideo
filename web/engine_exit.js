@@ -79,8 +79,8 @@ export function engineExitForReport() {
 
 /** One sentence for the status line after the engine started again. The exit status stays in the report. */
 export function engineExitText(record, t = translatorFor(null, false)) {
-    return t('The engine stopped unexpectedly at {time} and has been restarted.',
-        '引擎于 {time} 意外停止，已重新启动。', { time: clock(record.at) });
+    return t('FreeVideo stopped unexpectedly at {time} and has been restarted.',
+        'FreeVideo 于 {time} 意外停止，已重新启动。', { time: clock(record.at) });
 }
 
 // When the engine's loop was held up: times, lengths and the loop thread's innermost calls, as written by the engine

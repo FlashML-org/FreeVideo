@@ -7,11 +7,19 @@ import QtQuick.Layouts
 Switch {
     id: control
     property string detail: ""
+    // Cannot be switched yet: the detail says what it needs first, and pressing the row goes there (asked).
+    property bool unavailable: false
+    signal asked()
+    checkable: !unavailable
+    onClicked: if (unavailable) asked()
+    // Why the last change was not made, instead of the detail.
+    property string failure: ""
     spacing: 16
     padding: 2; leftPadding: 0; rightPadding: 0
     hoverEnabled: true
     opacity: enabled ? 1 : 0.5
     indicator: Rectangle {
+        opacity: control.unavailable ? 0.5 : 1
         x: control.width - width - control.rightPadding
         y: control.topPadding + (control.availableHeight - height) / 2
         implicitWidth: 38; implicitHeight: 22; radius: 11
@@ -32,7 +40,7 @@ Switch {
     }
     contentItem: ColumnLayout {
         spacing: 2
-        FText { text: control.text; Layout.fillWidth: true; Layout.rightMargin: control.indicator.width + control.spacing; color: control.enabled ? theme.text : theme.disabled }
-        FText { visible: !!control.detail; text: control.detail; font.pixelSize: theme.micro; color: theme.muted; Layout.fillWidth: true; Layout.rightMargin: control.indicator.width + control.spacing }
+        FText { text: control.text; Layout.fillWidth: true; Layout.rightMargin: control.indicator.width + control.spacing; color: control.enabled && !control.unavailable ? theme.text : theme.disabled }
+        FText { visible: !!text; text: control.failure || control.detail; font.pixelSize: theme.micro; color: control.failure ? theme.danger : control.unavailable ? (control.hovered ? theme.accentHover : theme.accent) : theme.muted; Layout.fillWidth: true; Layout.rightMargin: control.indicator.width + control.spacing }
     }
 }

@@ -85,7 +85,7 @@ export function privacySettings(t, api) {
         try {
             const value = await json('/freevideo/private/cache-clear', {});
             cacheSize.textContent = t('Cleared {size}', '已清除 {size}', { size: amount(value.freed_bytes || 0) });
-        } catch (error) { cacheSize.textContent = error.message === 'busy' ? busyWhy : t('The cache could not be cleared.', '缓存未能清除。'); }
+        } catch (error) { cacheSize.textContent = error.message === 'busy' ? busyWhy : t('The cache could not be cleared. Try again.', '缓存未能清除，请重试。'); }
         await new Promise(done => setTimeout(done, 1500)); await usage();
     });
 
@@ -122,8 +122,8 @@ export function privacySettings(t, api) {
                     const value = await json('/freevideo/private/legacy-delete', {name: item.name});
                     if (value.removed) cell.remove();
                     else status.textContent = value.reason === 'in-use' ? t('This image is still used by a creation or workflow, so it was kept.', '这张图片仍被作品或工作流使用，已保留。')
-                        : t('This image could not be deleted.', '这张图片无法删除。');
-                } catch { status.textContent = t('This image could not be deleted.', '这张图片无法删除。'); }
+                        : t('This image could not be deleted. Try again.', '未能删除这张图片，请重试。');
+                } catch { status.textContent = t('This image could not be deleted. Try again.', '未能删除这张图片，请重试。'); }
                 if (!grid.childElementCount) nothingOld(true);
             });
             cell.append(image, caption, el('span', 'st-private-size', amount(item.bytes || 0)), remove);

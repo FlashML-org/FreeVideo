@@ -19,6 +19,7 @@ from . import drama, spec
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
 TERMINAL = ('succeeded', 'failed', 'cancelled', 'interrupted')
 ACTORS = ('agent', 'builtin', 'user')
+MAX_NAME = 120      # letters of a joined video's name (a job's label)
 CHANGES = ('action', 'lines', 'camera', 'framing', 'prompt', 'seconds', 'continue')
 # What the page may also change from the words on a shot's card: the cuts of a shot written as cuts (None: no cuts any more).
 USER_CHANGES = CHANGES + ('cuts',)
@@ -368,11 +369,25 @@ def _reconnect(state, shot):
         _drop_automatic(shot)
 
 
+def _reopen(state, shot):
+    """A shot that opens with the last frame of the shot before follows that shot's chosen take: what is filmed of it from
+    now on opens with that take's last frame. Automatic takes not sent yet that would open with another are dropped."""
+    source = state['screenplay']['shots'][shot['index'] - 1]
+    problem, previous = _opening_problem(state, shot, source)
+    if problem is None and shot['opens_from'] != previous['job']:
+        _open_from_previous(state, shot, source)
+    shot['pending'] = [g for g in shot['pending']
+                       if not g[0].get('automatic') or problem is None and g[0].get('opens_take') == shot['opens_from']]
+    return problem is None
+
+
 def _reconnect_after(state, shot, by, now, cascade):
     for child in state['shots'][shot['index']:]:
-        if not child['continues']:
+        if not child['continues'] and not child.get('opens_from'):
             break
         _reconnect(state, child)
+        if not child['continues'] and not _reopen(state, child):
+            continue  # The shot before is filmed again first; choosing its take comes back here.
         if not cascade:
             _drop_automatic(child)
         elif child['takes'] and not _usable(child) and not child['pending']:
@@ -398,6 +413,10 @@ def _refresh(state):
             shot['state'] = 'waiting' if shot['continues'] and _parent(state, shot) is None else 'shooting'
         else:
             shot['state'] = 'failed'
+    last = _last_joined(state)
+    if (last and state['current_join'] is None and not state['cancelled'] and not state.get('paused') and not _missing(state)
+            and not _filming(state) and _as_joined(state, last)):
+        state['current_join'] = last['ref']  # Changed and changed back, or another take was filmed and not used: as it was joined.
     current = next((j for j in state['joins'] if j['ref'] == state['current_join']), None)
     if state['cancelled']:
         state['status'] = 'cancelled'
@@ -463,6 +482,38 @@ def _observe(row, child):
         seconds = result.get('seconds')
         row['seconds'] = seconds if type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0 else None
         row['error'] = deepcopy(child.get('error'))
+        if status == 'cancelled' and child.get('by') == 'user' and not row.get('cancel_requested'):
+            row['halted_by'] = 'user'  # Stopped on the page: nobody films it again unasked.
+
+
+def _since_joined(state):
+    """The decisions made since the film was last joined."""
+    last = max((i for i, row in enumerate(state['decisions']) if row['action'] == 'finished'), default=-1)
+    return state['decisions'][last + 1:]
+
+
+def left_to_user(state):
+    """Whether the film was joined before and the user has changed takes since. They may still change more, and join it
+    again themselves: neither an assistant nor the built-in director is told to."""
+    return bool(state['outputs']) and any(row['by'] == 'user' and row['action'] in ('chosen', 'reshoot') for row in _since_joined(state))
+
+
+def _settle(state, now):
+    """After the user changed a joined film: a later shot filmed again only because of that takes its first new take.
+    No assistant may be there to choose it, and the film would wait for ever; the user can choose another. The built-in
+    director looks at the takes and chooses itself."""
+    if state['director'] == 'builtin' or state['cancelled'] or state.get('paused') or not left_to_user(state):
+        return
+    for shot in state['shots']:
+        usable = [t for t in shot['takes'] if not t['stale'] and not t['cancel_requested']]
+        if _chosen(shot) or shot['pending'] or any(t['state'] in ACTIVE + ('paused',) for t in usable):
+            continue
+        take = next((t for t in usable if t['state'] == 'succeeded' and t.get('automatic')), None)
+        if take:
+            shot['chosen'], shot['chosen_by'], shot['pieces'] = take['take'], 'builtin', None
+            _decision(state, now, 'builtin', 'chosen', shot['id'], take['take'], 'The shot was filmed again after the shot before it changed.')
+            _refresh(state)
+            _reconnect_after(state, shot, 'user', now, True)
 
 
 def advance(state, children, *, now):
@@ -489,6 +540,7 @@ def advance(state, children, *, now):
                                          library_id=join['library_id'], seconds=join['seconds']))
             _decision(draft, now, join['by'], 'finished')
     _refresh(draft)
+    _settle(draft, now)
     _launch_ready(draft, now, automatic=True)
     _commit(state, draft, now)
     actions = []
@@ -509,7 +561,7 @@ def advance(state, children, *, now):
         if join.get('cancel_requested'):
             actions.append({'cancel': join['ref']})
         elif not state.get('paused') and join['ref'] not in children:
-            actions.append({'join': {key: deepcopy(join[key]) for key in ('ref', 'takes', 'transition', 'pieces') if key in join}})
+            actions.append({'join': {key: deepcopy(join[key]) for key in ('ref', 'takes', 'transition', 'pieces', 'name') if key in join}})
     return actions
 
 
@@ -557,17 +609,20 @@ def resume(state, *, by, now):
 def _withdraw_others(row, chosen):
     """Stop the shot's other unfinished takes and unsent manual batches once one is chosen.
 
-    Finished takes stay, so the choice can still change; automatic reconnects are not ours to drop.
+    Finished takes stay, so the choice can still change; automatic reconnects are not ours to drop. One the user asked
+    for goes on: they may put a take in the film while the next one is filmed, and an assistant's choice does not stop it.
     """
+    def asked(take):
+        return take.get('by') == 'user' and not take.get('automatic')
     for other in row['takes']:
-        if other['take'] == chosen or other['stale'] or other['cancel_requested']:
+        if other['take'] == chosen or other['stale'] or other['cancel_requested'] or asked(other):
             continue
         if other['state'] == 'paused':
             other['state'] = 'cancelled'
             other['cancel_requested'] = True
         elif other['state'] in ACTIVE:
             other['cancel_requested'] = True
-    row['pending'] = [g for g in row['pending'] if g[0].get('automatic')]
+    row['pending'] = [g for g in row['pending'] if g[0].get('automatic') or asked(g[0])]
 
 
 def _kept_parts(row, take, pieces):
@@ -752,10 +807,108 @@ def _kept_standing(shot):
         any(t['take'] == r['take'] and t['state'] == 'succeeded' and not t['stale'] for t in shot['takes']) for r in rows)
 
 
-def finish(state, *, by, transition=None, pieces=None, now):
+def _last_joined(state):
+    return next((j for j in reversed(state['joins']) if j['state'] == 'succeeded'), None)
+
+
+def _filming(state, by=None):
+    """Whether a take is being filmed, or waits for it (by: only those this one asked for)."""
+    return any(by in (None, take['by']) for shot in state['shots']
+               for take in [t for group in shot['pending'] for t in group]
+               + [t for t in shot['takes'] if t['state'] in ACTIVE and not t['stale'] and not t['cancel_requested']])
+
+
+def _selection(state, transition, pieces=None, like=None):
+    """(refs, parts) of the takes a join would use now. `like`: an earlier join; a shot whose take is still the one it
+    used keeps the parts it was joined from, unless other parts were chosen since."""
+    # A crossfade overlaps every neighbouring clip, which would dissolve the cuts inside a shot too.
+    # Parts kept with a chosen take stand while their takes do; parts given now replace them for that shot.
+    kept = {shot['id']: shot['pieces'] for shot in state['shots'] if _kept_standing(shot)}
+    refs = [_chosen(shot)['job'] for shot in state['shots']]
+    if transition != 'cut':
+        return refs, None
+    parts = _pieces(state, {**kept, **(pieces or {})}) or {}
+    rechosen = {row['shot'] for row in _since_joined(state) if row['action'] == 'chosen'} if like else ()
+    for shot, ref, before in zip(state['shots'], refs, like['takes'] if like else ()):
+        if ref == before and not (shot['id'] in rechosen and shot['id'] in parts):
+            parts.pop(shot['id'], None)
+            if shot['id'] in (like.get('pieces') or {}):
+                parts[shot['id']] = deepcopy(like['pieces'][shot['id']])
+    return refs, parts or None
+
+
+def _as_joined(state, last):
+    return _selection(state, last['transition'], like=last) == (last['takes'], last.get('pieces'))
+
+
+def film(state):
+    """What can be done with the film as a whole, for the page: {state, version, title, output, error}.
+
+    state: 'first' (every shot has its take and it was never joined), 'again' (its takes are not those it was last joined
+    from), 'joining', or None: a shot is missing or being filmed, nothing has changed, the user stopped the film, or it
+    is one shot. `version` is the
+    number the next join makes, `output` the newest joined video, `error` why the last join did not work."""
+    current = next((j for j in state['joins'] if j['ref'] == state['current_join']), None)
+    last = _last_joined(state)
+    value = dict(state=None, version=len(state['outputs']) + 1, title=state['title'], error=None,
+                 output=state['outputs'][-1]['library_id'] if state['outputs'] else None)
+    if state['cancelled'] or state.get('paused'):
+        return value
+    if current and current['state'] in ACTIVE:
+        return dict(value, state='joining')
+    if len(state['shots']) < 2 or _missing(state) or _filming(state) or last and _as_joined(state, last):
+        return value
+    # One the user stopped has not failed: it is offered as before.
+    return dict(value, state='again' if last else 'first',
+                error=deepcopy(current['error']) if current and current['state'] == 'failed' else None)
+
+
+def join(state, *, by, name=None, now):
+    """Join the film as `film` offers it, with the transition it was last joined with. Nothing when it offers no join:
+    the same takes are not joined twice."""
+    _editable(state, by)
+    if name is not None:
+        _optional_text(name, '/name')
+        if len(name) > MAX_NAME:
+            _invalid([dict(path='/name', message='must be at most %d characters' % MAX_NAME)])
+    if film(state)['state'] not in ('first', 'again'):
+        return
+    last = _last_joined(state)
+    finish(state, by=by, transition=last['transition'] if last else None, name=name, like=last, now=now)
+
+
+def later(state, shot, take):
+    """How many later shots would have to be filmed again if this take were chosen. One that has a take from before that
+    starts from it is connected again instead, and is not counted."""
+    row = _shot(state, shot)
+    parent, count = _take(row, take)['job'], 0
+    for child in state['shots'][row['index']:]:
+        if not child['continues'] and not child.get('opens_from'):
+            break
+        standing = [t for t in child['takes'] if _bound(t) in (None, parent)]
+        if child['takes'] and not any(t['state'] == 'succeeded' or t['state'] in ACTIVE + ('paused',) and not t['cancel_requested']
+                                      for t in standing):
+            count += 1
+        # The take of it that would be chosen again (_reconnect), which the next shot starts from.
+        remembered = (child.get('choices') or {}).get(parent, {}).get('take')
+        kept = next((t for t in standing if t['take'] == child['chosen'] and t['state'] == 'succeeded'), None) \
+            or next((t for t in standing if t['take'] == remembered and t['state'] == 'succeeded'), None)
+        parent = kept['job'] if kept else False  # False: no take starts from it
+    return count
+
+
+def selectable(state):
+    """{shot id: {take: later()}} of the takes that can be chosen and are not."""
+    return {shot['id']: {take['take']: later(state, shot['id'], take['take']) for take in shot['takes']
+                         if take['state'] == 'succeeded' and not take['stale'] and take['take'] != shot['chosen']}
+            for shot in state['shots']}
+
+
+def finish(state, *, by, transition=None, pieces=None, name=None, like=None, now):
     """Snapshot the chosen refs for a new join, retaining every previous output.
 
-    `pieces` maps a shot id to [{take, start, end}] to join those parts of its takes instead of the chosen take."""
+    `pieces` maps a shot id to [{take, start, end}] to join those parts of its takes instead of the chosen take.
+    `name` is what the joined video is called; without one it has the film's title. `like`: see _selection."""
     _editable(state, by)
     missing = _missing(state)
     if missing:
@@ -764,23 +917,22 @@ def finish(state, *, by, transition=None, pieces=None, now):
     transition = transition if transition is not None else state['screenplay'].get('transition', 'cut')
     if transition not in ('cut', 'crossfade'):
         _invalid([dict(path='/transition', message='must be "cut" or "crossfade"')])
-    refs = [_chosen(shot)['job'] for shot in state['shots']]
-    # A crossfade overlaps every neighbouring clip, which would dissolve the cuts inside a shot too.
-    # Parts kept with a chosen take stand while their takes do; parts given now replace them for that shot.
     if by != 'user':
         owned = [shot['id'] for shot in state['shots'] if shot['id'] in (pieces or {}) and shot['chosen_by'] == 'user']
         if owned:
             raise ProductionError('chosen_by_user', 'This shot was chosen by the user.', details={'shots': owned})
-    kept = {shot['id']: shot['pieces'] for shot in state['shots'] if _kept_standing(shot)}
-    parts = _pieces(state, {**kept, **(pieces or {})}) if transition == 'cut' else None
+    refs, parts = _selection(state, transition, pieces, like)
     current = next((j for j in state['joins'] if j['ref'] == state['current_join']), None)
     if current and current['state'] in ACTIVE and current['takes'] == refs and current['transition'] == transition and current.get('pieces') == parts:
         return
     draft = deepcopy(state)
     ref = '%s:join%d' % (state['id'], len(state['joins']) + 1)
+    for shot in draft['shots']:
+        if shot['id'] in (pieces or {}):
+            shot['pieces'] = None  # The parts given now stand in this join; the ones chosen before do not come back.
     draft['joins'].append(dict(ref=ref, takes=refs, transition=transition, state='waiting', by=by,
                                revision=state['revision'] + 1, library_id=None, seconds=None, error=None,
-                               **({'pieces': parts} if parts else {})))
+                               **({'pieces': parts} if parts else {}), **({'name': name} if name else {})))
     draft['current_join'], draft['cancelled'] = ref, False
     _commit(state, draft, now)
 
@@ -816,12 +968,32 @@ def cancel(state, *, by, now):
     _commit(state, draft, now)
 
 
+def _filmed_since(state):
+    """The shots an assistant filmed again after the film was joined, whose new take is done and was neither chosen nor
+    passed over since: the film does not show it yet."""
+    asked = {}
+    for row in _since_joined(state):
+        if row['action'] in ('reshoot', 'chosen'):
+            asked[row['shot']] = row['action'] == 'reshoot' and row['by'] != 'user'
+    found = []
+    for shot in state['shots']:
+        newest = next((t for t in reversed(shot['takes']) if not t['stale'] and not t['cancel_requested']), None)
+        if asked.get(shot['id']) and newest and newest['state'] == 'succeeded' and newest['take'] != shot['chosen']:
+            found.append(shot['id'])
+    return found
+
+
 def _todo(state):
     if state.get('paused'):
         return [dict(action='wait', why='The user stopped this film. Wait until the user continues.')]
     if state['status'] in ('finished', 'joining'):
-        return [] if state['status'] == 'finished' else [dict(action='wait', why='The final video is joining.')]
+        return [dict(action='choose', shot=shot, why='Its new take is not in the joined film yet. Choose it and finish again to use it.')
+                for shot in _filmed_since(state)] if state['status'] == 'finished' else [dict(action='wait', why='The final video is joining.')]
     if all(_chosen(s) for s in state['shots']):
+        if left_to_user(state):
+            return []
+        if _filming(state, 'user'):
+            return [dict(action='wait', why='The user is filming another take of a shot.')]
         return [dict(action='finish', why='Every shot has a chosen take.')]
     result = []
     for shot in state['shots']:
@@ -830,6 +1002,8 @@ def _todo(state):
         usable = [t for t in shot['takes'] if not t['stale']]
         if any(t['state'] == 'succeeded' for t in usable):
             action, why = 'choose', 'Choose a succeeded, non-stale take.'
+        elif shot['state'] == 'failed' and usable and usable[-1].get('halted_by') == 'user':
+            action, why = 'wait', 'The user stopped this shot. Reshoot it only when they ask.'
         elif not _usable(shot) and not shot['pending'] and any(t['stale'] for t in shot['takes']):
             action, why = 'reshoot', 'The preceding shot changed; this shot no longer connects.'
         elif (shot['state'] == 'failed' and shot['continues'] and _too_many_parts(shot)
