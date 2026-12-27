@@ -729,10 +729,17 @@ class WindowsNativeTests(unittest.TestCase):
         from freevideo_engine import engine_install, model_downloader
         subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(self.root / 'venv')], check=True, timeout=120)
         python, source, seen = self.root / 'venv' / 'Scripts' / 'python.exe', self.root / 'source', self.root / 'seen.json'
-        look = ('import ctypes, json, os, sys\n'
+        # A console that nobody sees may have no window at all, so only one that shows is asked for: its own, and that of a
+        # program it starts as it would start git or uv.
+        shows = ('import ctypes\n'
+                 'def shows():\n'
+                 '    k = ctypes.windll.kernel32; k.GetConsoleWindow.restype = ctypes.c_void_p; w = k.GetConsoleWindow()\n'
+                 '    return bool(w and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(w)))\n')
+        look = (shows + 'import json, os, subprocess, sys\n'
                 'def run(folder, extra=()):\n'
-                '    k = ctypes.windll.kernel32; k.GetConsoleWindow.restype = ctypes.c_void_p; w = k.GetConsoleWindow()\n'
-                '    row = dict(console=bool(w), visible=bool(w and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(w))))\n'
+                '    helper = subprocess.run([sys.executable, "-c", ' + repr(shows + 'print(shows())') + '], stdin=subprocess.DEVNULL,\n'
+                '                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20).stdout.decode().strip()\n'
+                '    row = dict(visible=shows(), helper=helper)\n'
                 '    path = os.path.join(folder, "seen.json")\n'
                 '    open(path + ".new", "w").write(json.dumps(row)); os.replace(path + ".new", path)\n')
         (source / 'freevideo_engine').mkdir(parents=True)
@@ -760,9 +767,17 @@ class WindowsNativeTests(unittest.TestCase):
             row = started(**model_downloader.detached_options())
         except PermissionError:         # the job of the test run lets nothing out
             row = started(creationflags=processes.APART & ~processes.OUT_OF_JOB)
-        self.assertEqual(row, dict(console=True, visible=False), 'the model download')
+        self.assertEqual(row, dict(visible=False, helper='False'), 'the model download')
         engine_install.start(self.root, str(python), source=source)
-        self.assertEqual(result(), dict(console=True, visible=False), 'the first installation')
+        self.assertEqual(result(), dict(visible=False, helper='False'), 'the first installation')
+
+    def test_the_former_way_to_start_such_work_is_red_in_the_case_before(self):
+        """It had no console at all, and the real Python behind the environment's python.exe got a window of its own."""
+        former = processes.OUT_OF_JOB | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        with patch.object(processes, 'APART', former), self.assertRaises(AssertionError) as red:
+            self.test_work_that_outlives_its_window_opens_none_of_its_own()
+        self.assertIn("'visible': True", str(red.exception))
+        print('red as it should be:', str(red.exception).splitlines()[0])
 
     def test_gui_launched_workers_and_their_helpers_never_show_console_windows(self):
         arguments = ['', 'a "quoted" value', '中文 path\\', 'line1\nline2', '$literal; & data']

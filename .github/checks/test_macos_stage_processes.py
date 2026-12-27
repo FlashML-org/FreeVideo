@@ -46,7 +46,9 @@ result = dict(success=True, phase=stage, work_seconds=.01)
 if stage == 'refinement' and mode == 'failure':
     result.update(success=False,error_type='RuntimeError',error_message='fixture refinement failure')
 elif stage in ('first-pass','refinement'):
-    steps=8 if stage=='first-pass' else 2
+    # As many as the request asks for; how many that are is a matter of its plan.
+    steps=value['sampling']['base_steps' if stage=='first-pass' else 'refine_steps']
+    if mode=='short' and stage=='refinement': steps-=1
     result.update(sampling=dict(step_seconds=[.001]*steps),load_seconds=.01,latent_save_seconds=.001)
     (root/('first-pass.pt' if stage=='first-pass' else 'latents.pt')).write_bytes(b'CPU fixture')
 elif stage == 'upscale': result['upscale'] = dict(stage_seconds=.01)
@@ -135,6 +137,14 @@ class MacStageProcessTests(unittest.TestCase):
             request=json.loads((self.root/(stage+'.input.json')).read_text())
             for field in ('seed','resources','canvas','sampling'):
                 self.assertEqual(request[field],self.request[field])
+        self.assert_released()
+
+    def test_a_video_that_lacks_one_step_is_not_taken_for_a_whole_one(self):
+        with self.launch('short') as process:
+            try: self.assertNotEqual(process.wait(timeout=30),0)
+            finally: macos_process_host.stop(process,grace=.1)
+        self.assertFalse(json.loads((self.root/'video.engine.json').read_text())['success'])
+        self.assertIn('did not produce the complete requested video',(self.root/'engine.log').read_text())
         self.assert_released()
 
     def test_failed_child_stops_the_plan_and_preserves_its_error(self):

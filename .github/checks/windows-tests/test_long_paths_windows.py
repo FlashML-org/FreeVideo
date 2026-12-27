@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -70,9 +72,10 @@ class DeepFolderImportTests(unittest.TestCase):
             if deep == LONGEST:
                 self.assertGreater(path_chars(target), 400)  # Far beyond the limit, under the short folders too.
                 if not system_long_paths():
-                    # The system itself refuses this path; the import above went through the installer's own I/O.
-                    with self.assertRaises(OSError):
-                        open(plain(target), 'rb').close()
+                    # The system itself refuses this path to any other program.
+                    other = subprocess.run([sys.executable, '-I', '-c', 'import sys; open(sys.argv[1])', plain(target)],
+                                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+                    self.assertIn('FileNotFoundError', other.stderr)
 
     def test_an_import_the_release_left_unfinished_is_completed(self):
         if system_long_paths():
@@ -97,8 +100,6 @@ class LongPathProcessTests(unittest.TestCase):
     """A process started from a runtime's short folder opens that runtime's real, long paths."""
 
     def test_a_marked_process_opens_makes_and_stores_under_a_long_ordinary_path(self):
-        import subprocess
-        import sys
         from freevideo_engine.long_paths import VIEW_ENV
         base = Path(os.path.realpath(tempfile.mkdtemp(prefix='fv-lpp-')))
         self.addCleanup(shutil.rmtree, extended(base), True)
@@ -115,6 +116,11 @@ class LongPathProcessTests(unittest.TestCase):
                 'from pathlib import Path\n'
                 'import freevideo_engine\n'
                 'from freevideo_engine import long_paths, runtime_alias\n'
+                'if sys.argv[2:]:\n'
+                '    import ctypes\n'
+                '    ntdll = ctypes.WinDLL("ntdll")\n'
+                '    ntdll.RtlGetCurrentPeb.restype = ctypes.c_void_p\n'
+                '    ctypes.c_ubyte.from_address(ntdll.RtlGetCurrentPeb() + 3).value &= 0x7f\n'
                 'target = Path(sys.argv[1])\n'
                 'print(target.read_text())\n'
                 '(target.parent / "sessions" / ("interactive-" + "a" * 32)).mkdir(parents=True, mode=0o700)\n'
@@ -123,8 +129,8 @@ class LongPathProcessTests(unittest.TestCase):
                 'print(long_paths.system_setting(), runtime_alias.system_long_paths())\n')
         root = Path(__file__).resolve().parents[1]
 
-        def child(environment):
-            return subprocess.run([sys.executable, '-B', '-c', code, plain(target)], env=environment, cwd=root,
+        def child(environment, *former):
+            return subprocess.run([sys.executable, '-B', '-c', code, plain(target), *former], env=environment, cwd=root,
                                   capture_output=True, text=True, encoding='utf-8', errors='replace')
         ordinary = {name: value for name, value in os.environ.items() if name != VIEW_ENV}
         system = system_long_paths()
@@ -133,12 +139,15 @@ class LongPathProcessTests(unittest.TestCase):
         # The system's own answer is kept: whether a runtime needs its short folder does not change.
         self.assertEqual(marked.stdout.split(), ['7', '2', str(system), str(system)])
         shutil.rmtree(extended(deep / 'sessions'))
-        unmarked = child(ordinary)
-        if system:
-            self.assertEqual(unmarked.returncode, 0, unmarked.stderr[-800:])
-        else:
-            self.assertNotEqual(unmarked.returncode, 0, 'The limit is not in effect here: ' + unmarked.stdout)
-            self.assertIn('FileNotFoundError', unmarked.stderr)
+        unmarked = child(ordinary)      # every process accepts them, not only one that starts from a short folder
+        self.assertEqual(unmarked.returncode, 0, unmarked.stderr[-800:])
+        self.assertEqual(unmarked.stdout.split(), marked.stdout.split())
+        if not system:
+            shutil.rmtree(extended(deep / 'sessions'))
+            former = child(ordinary, 'without what the import changes')
+            self.assertNotEqual(former.returncode, 0, 'The limit is not in effect here: ' + former.stdout)
+            self.assertIn('FileNotFoundError', former.stderr)
+            print('refused without it, as it should be:', former.stderr.strip().splitlines()[-1][:120])
 
     def test_a_marked_process_loads_a_library_named_by_its_real_long_path(self):
         import subprocess
