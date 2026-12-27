@@ -140,7 +140,19 @@ def nothing_runs(computer):
 
 
 def side(version, work, update=None):
-    """One version on a computer of its own; the rows. `update`: the version that comes afterwards as a whole package."""
+    """One version on a computer of its own; the rows. `update`: the version that comes afterwards as a whole package.
+
+    The desktop and the Start menu are the real ones, which both versions share: an icon of the newer version left there is kept
+    by the older one, as it should be, and the older one then makes none of its own."""
+    icons = []
+    try:
+        return walked(version, work, update, icons)
+    finally:
+        for icon in icons:
+            Path(icon).unlink(missing_ok=True)
+
+
+def walked(version, work, update, icons):
     work.mkdir()
     computer = back_check.Computer(work)
     here = work / 'Downloads'
@@ -149,7 +161,7 @@ def side(version, work, update=None):
     made = computer.code(version, back_check.INSTALL, version.update, computer.place, back_check.free_port())
     if made.returncode:
         raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
-    icons = json.loads(made.stdout.splitlines()[-1])
+    icons += json.loads(made.stdout.splitlines()[-1])
     walk = Walk(real_update.Evidence(computer, work / 'evidence'), version.name)
     click = computer.icon(str(version.runs))        # as Explorer opens a file that is double-clicked
 

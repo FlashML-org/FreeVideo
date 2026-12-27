@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import unittest
@@ -45,10 +46,13 @@ class NativePortableIOTests(PortableFixture, unittest.TestCase):
         path = self.home/'native-check.txt'
         self.put(path, '原生 中文 content')
         self.assertEqual(lp.io_path(path).read_text(encoding='utf-8'), '原生 中文 content')
+        # Every process of FreeVideo's own accepts such a path; another program is refused where the system limits it.
+        with open(path, encoding='utf-8') as stream:
+            self.assertEqual(stream.read(), '原生 中文 content')
         if not enabled:
-            with self.assertRaises(OSError):
-                with open(path, encoding='utf-8') as stream:
-                    stream.read()
+            other = subprocess.run([sys.executable, '-I', '-c', 'import sys; open(sys.argv[1])', str(path)], capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace')
+            self.assertIn('FileNotFoundError', other.stderr)
         # Enabled hosts still execute every extended I/O test below.
 
     def test_l01_real_download_hash_stat_replace_and_cleanup(self):
