@@ -197,6 +197,8 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 5070 | 12&nbsp;GB | 32&nbsp;GB | 1344×768 | 7.3&nbsp;s | Light | 0.7.13 | 294&nbsp;s | 0.7.13 | Already&nbsp;optimal |
 | 3070 | 8&nbsp;GB | 64&nbsp;GB | 1344×768 | 4.5&nbsp;s | Light⁵ | 0.7.13 | 286&nbsp;s | 0.7.13 | Already&nbsp;optimal |
 | 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 768×1344 | 5.2&nbsp;s | Light | 0.7.13 | 460&nbsp;s | 0.7.13 | GPU&nbsp;shared²⁵ |
+| 4070 | 12&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Medium | 0.7.14 | 686&nbsp;s | 0.7.14 | Already&nbsp;optimal¹² |
+| 3060 | 12&nbsp;GB | 32&nbsp;GB | 1024×768 | 12.3&nbsp;s | Max | 0.7.14 | 1856&nbsp;s | 0.7.14 | GPU&nbsp;shared²⁶ |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
@@ -226,3 +228,4 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 - ²³ GPU shared: other programs were using about 26% of the graphics card on average during the two steps. The estimate assumes the same load, and that the LoRA files have already been prepared once by 0.7.8.
 - ²⁴ GPU shared: other programs were using about 15% of the graphics card while the video was being computed, so the run took somewhat longer than it does with the card free.
 - ²⁵ GPU shared: other programs were using about 12% of the graphics card on average during the run. With the card free, the same request is estimated at about 420 s.
+- ²⁶ GPU shared: other programs were using 8–14% of the graphics card during steps 4 to 16. With the card free, the same request is estimated at about 1700 s.
