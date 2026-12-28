@@ -285,10 +285,15 @@ class CompatibilityFileTests(Files):
         root = self.installation()
         with closing(sqlite3.connect(root / 'compatibility.sqlite3', isolation_level=None)) as other:
             other.execute('BEGIN EXCLUSIVE')
-            started = time.monotonic()
-            for _ in range(5):
-                self.assertEqual(Store(root, wait=1.5).status(IDENTITY)['level'], 0)
-            self.assertLess(time.monotonic() - started, 4)
+            asked, connect = [], sqlite3.connect
+            def noted(*args, **options):
+                asked.append(options['timeout'])
+                return connect(*args, **options)
+            with patch.object(sqlite3, 'connect', noted):
+                for _ in range(5):
+                    self.assertEqual(Store(root, wait=1.5).status(IDENTITY)['level'], 0)
+            # What SQLite is asked for: how long that then lasts differs between computers.
+            self.assertEqual(asked, [1.5, .2, .2, .2, .2])
             other.execute('ROLLBACK')
 
 

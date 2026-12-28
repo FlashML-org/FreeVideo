@@ -382,7 +382,7 @@ def steps(page, url, say, folder, name):
 
         shown('5 before full screen')
         page.press('f')
-        row = page.until(lambda row: row['full'], 5)
+        row = page.until(lambda row: row['full'], 30)       # the first look after the key can take Edge ten seconds
         must('5 full screen: F shows the video alone', bool(row['full']), row)
         print('   full screen here is', row['full'], flush=True)
         how = '5 held, in full screen'
@@ -393,7 +393,7 @@ def steps(page, url, say, folder, name):
         check(how + ': the reason is seen on top of it, and it stays full', refused(row) and row['seen'] and bool(row['full']), row)
         check(how + ': the video is still the one shown, and every file is there', row['name'] == name and not differs(folder, whole), row, differs(folder, whole))
         page.press('f')
-        if page.until(lambda row: not row['full'], 5)['full']:
+        if page.until(lambda row: not row['full'], 30)['full']:
             raise CannotTell('full screen could not be left')
     finally:
         other.kill()
