@@ -113,14 +113,16 @@ class FolderTests(unittest.TestCase):
         self.assertEqual((state['state'], state['reason']), ('failed', 'write_failed'))
         self.assertTrue(failure_details.image_pack_failure(state['reason'], write=state.get('write'))['detail'])
 
-    def test_a_folder_that_cannot_be_made_is_named_on_the_card_and_in_the_line_of_the_report(self):
+    def test_a_folder_that_cannot_be_made_is_plain_on_the_card_and_named_in_the_line_of_the_report(self):
         missing = FileNotFoundError(2, 'The system cannot find the path specified')
         with patch.object(network, 'download', side_effect=missing):
             installer = self.install(self.top / 'models' / 'vdn')
         state = installer.state()
         self.assertEqual((state['state'], state['error']), ('failed', 'FileNotFoundError 2'))
         said = failure_details.image_pack_failure(state['reason'], **{key: state.get(key) for key in ('write', 'stage', 'error')})
-        self.assertIn('(FileNotFoundError 2)', said['detail'])
+        # The card says it in words; the name is for the report.
+        self.assertIn('Downloading the image model stopped', said['detail'])
+        self.assertNotIn('FileNotFoundError', said['detail'])
         from freevideo_engine.launcher_session import Session
         self.assertEqual(Session._image_pack_report_line(None, installer).split(', ')[1:], ['failed', 'PackError', 'FileNotFoundError 2'])
         self.assertNotIn(str(self.top), json.dumps(said))

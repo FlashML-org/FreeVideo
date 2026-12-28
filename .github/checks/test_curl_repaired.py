@@ -48,9 +48,9 @@ class Repaired(unittest.TestCase):
 
     def test_every_curl_of_the_computer_fails_to_start(self):
         real, asked = tool.probe, []
-        def probe(path, env):
+        def probe(path, env, *seconds):
             if Path(path).is_relative_to(tool.cache_root(dict(env, FREEVIDEO_HOME=str(self.root)))):
-                return real(path, env)
+                return real(path, env, *seconds)
             asked.append([part.lower() for part in Path(path).parts[-2:]])
             return dict(status='CURL_MISSING_DLL', returncode=0xc0000135, windows_exit_code='0xC0000135')
         with mock.patch.object(tool, 'probe', probe):
