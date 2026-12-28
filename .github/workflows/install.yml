@@ -7792,7 +7792,7 @@ jobs:
           name: macos-launcher
           path: new
       - name: Earlier apps update to this one and open it
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -768,8 +769,30 @@ class WindowsNativeTests(unittest.TestCase):
         except PermissionError:         # the job of the test run lets nothing out
             row = started(creationflags=processes.APART & ~processes.OUT_OF_JOB)
         self.assertEqual(row, dict(visible=False, helper='False'), 'the model download')
-        engine_install.start(self.root, str(python), source=source)
-        self.assertEqual(result(), dict(visible=False, helper='False'), 'the first installation')
+        try:
+            engine_install.start(self.root, str(python), source=source)
+            self.assertEqual(result(), dict(visible=False, helper='False'), 'the first installation')
+        finally:
+            # It waits for that process, then writes into the same folder how it ended.
+            for thread in threading.enumerate():
+                if thread.name == 'freevideo-engine-install':
+                    thread.join(30)
+                    self.assertFalse(thread.is_alive(), 'the installation has not ended')
+            self.let_go(engine_install.log_path(self.root), python)
+
+    def let_go(self, log, program):
+        """Until what was started has ended: it outlives its answer for a moment, and Windows removes no file that is open or runs."""
+        until = time.monotonic() + 30
+        while True:
+            try:
+                if log.exists():
+                    log.replace(log.with_name(log.name + '.free'))      # refused while anybody writes there
+                with program.open('r+b'):                               # refused while it runs
+                    return
+            except PermissionError:
+                if time.monotonic() > until:
+                    raise
+                time.sleep(.05)
 
     def test_the_former_way_to_start_such_work_is_red_in_the_case_before(self):
         """It had no console at all, and the real Python behind the environment's python.exe got a window of its own."""
