@@ -199,6 +199,10 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 768×1344 | 5.2&nbsp;s | Light | 0.7.13 | 460&nbsp;s | 0.7.13 | GPU&nbsp;shared²⁵ |
 | 4070 | 12&nbsp;GB | 32&nbsp;GB | 1344×768 | 10.1&nbsp;s | Medium | 0.7.14 | 686&nbsp;s | 0.7.14 | Already&nbsp;optimal¹² |
 | 3060 | 12&nbsp;GB | 32&nbsp;GB | 1024×768 | 12.3&nbsp;s | Max | 0.7.14 | 1856&nbsp;s | 0.7.14 | GPU&nbsp;shared²⁶ |
+| 4060&nbsp;Ti | 8&nbsp;GB | 32&nbsp;GB | 768×1344 | 6.6&nbsp;s | Light | 0.7.14 | 417&nbsp;s | 0.7.14 | Already&nbsp;optimal |
+| 4070 | 12&nbsp;GB | 32&nbsp;GB | 1664×928 | 14.4&nbsp;s | High | 0.7.13 | 2427&nbsp;s | 0.7.13 | Already&nbsp;optimal |
+| 4070&nbsp;Laptop | 8&nbsp;GB | 32&nbsp;GB | 768×1344 | 13.7&nbsp;s | Light | 0.7.12 | 487&nbsp;s¹³ | 0.7.15 | 390&nbsp;s&nbsp;(−97&nbsp;s) |
+| 3070 | 8&nbsp;GB | 32&nbsp;GB | 608×896 | 15.1&nbsp;s | Light | 0.7.13 | 832&nbsp;s | 0.7.15 | 780&nbsp;s&nbsp;(−52&nbsp;s) |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
