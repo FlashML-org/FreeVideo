@@ -26,7 +26,7 @@ const el = (tag, cls, text) => {
 
 // The supplied textarea owns the text. Both views use its input handler; callers
 // changing its value or generation policy programmatically send input or change.
-export function createExpandButton({t = translatorFor(null, false), textarea, onGenerate, canGenerate, onDraft = () => {}, tools = () => []}) {
+export function createExpandButton({t = translatorFor(null, false), textarea, onGenerate, canGenerate, onDraft = () => {}, tools = () => [], onOpen = () => {}}) {
     loadStyle();
     const element = el('button', 'fv-ed-expand'); element.type = 'button';
     // It opens a large box for a long description (it does not zoom anything): named for what it does.
@@ -203,6 +203,7 @@ export function createExpandButton({t = translatorFor(null, false), textarea, on
         const stop = event => event.stopPropagation();
         for (const type of ['pointerdown', 'pointerup', 'pointermove', 'mousedown', 'mouseup', 'mousemove', 'click', 'dblclick', 'wheel', 'contextmenu']) dialog.addEventListener(type, stop);
         parent.append(dialog); counted(); sync(); dialog.showModal();
+        const leave = onOpen(large, dialog); if (leave) cleanups.push(leave);      // the host's own list in the large box ("@")
         // The caret and selection are the small box's (a box never given one has them at the end); the caret's line is centred, not
         // pressed to an edge, unless the same text is being returned to, which opens where it was left.
         const from = textarea.selectionStart ?? large.value.length, to = textarea.selectionEnd ?? large.value.length;

@@ -402,6 +402,31 @@ class ImageRunner:
         return (plan.feasible and _kept(plan) == len(self.dit_stack.layers)
                 and plan.te_resident_layers == len(self.te_stack.layers))
 
+    @property
+    def copies_to_leave(self):
+        """True while leaving the card means writing the whole model to host memory first."""
+        return bool(self.full_card)
+
+    def give_back(self, card=0, host=0):
+        """Take about ``card`` bytes of the waiting model off the card; its host copy stays, so the next picture puts
+        the blocks back without reading a file. False when it has to go whole: the host copy is all the model has,
+        and a model whole on the card with no host copy leaves it only where the host has room for one."""
+        if host > 0 or not self.at_boundary():
+            return False
+        if self.full_card:
+            from . import keep
+            free = keep.host_available_bytes()
+            size = sum(stack.layer_bytes * len(stack.layers) for stack in (self.dit_stack, self.te_stack))
+            if free is None or free < size + keep.HOST_LEAST_BYTES + keep.HOST_EASY_BYTES:
+                return False
+            self._to_streamed()
+            return True
+        given = 0
+        for stack in (self.te_stack, self.dit_stack):
+            if given < card and hasattr(stack, 'release_card'):
+                given += stack.release_card(card - given)
+        return given > 0
+
     def at_boundary(self):
         """False when a failure left a weights streamer inside a layer pass; the next request cannot use it."""
         return self.dit_stack.offloader.at_boundary and self.te_stack.offloader.at_boundary

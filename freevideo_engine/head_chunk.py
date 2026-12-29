@@ -50,6 +50,19 @@ def project_rows(planes, out, project, size=TAIL_ROWS):
         out[rows] = project(part)
 
 
+def lend(x):
+    """Free the device memory of `x`, whose values are no longer needed, and return the call that gives it back, empty.
+
+    None, and nothing is freed, where `x` is not all of its storage: another tensor may live there.
+    """
+    storage = x.untyped_storage()
+    size = storage.nbytes()
+    if x.storage_offset() or size != x.numel() * x.element_size():
+        return None
+    storage.resize_(0)
+    return lambda: storage.resize_(size)
+
+
 def release_readouts(policy):
     """Return a previous canvas's page-locked attention readouts before allocating new ones.
 
@@ -106,11 +119,32 @@ def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projectio
         return plain_int8((attn.orig.to_out[0], attn.to_out_linear))
 
     def reuses_input(attn, x, projections):
-        # A block that owns its normalized input lends its storage to the softmax
-        # output plane once every head group's inputs are taken from it.
+        # A block that owns its normalized input can give up its storage once every
+        # head group's inputs are taken from it: to the softmax output plane, or,
+        # where the outputs go to host memory, to the groups' own work.
         return (parallelism == 1 and getattr(attn, '_freevideo_owns_input', False) and x.is_contiguous()
                 and row_tail(attn) and plain_int8(projections)
                 and attn.linear_attention.output_gate.down is not None)
+
+    def take(attn, x, projections, video, text):
+        # Everything the head groups read from x, with the same shapes as when
+        # each of them reads it for itself: int8 rows, softmax gates and betas.
+        branch, taken = attn.linear_attention, {}
+        taken['rows'] = projections[0].quantized(x)
+        Int8Linear._last.clear()
+        gate_x = None
+        if attn.enable_softmax_gate:
+            gate_x = x if attn.softmax_gate.down is None else attn.softmax_gate.down(x)
+        for start in range(0, attn.num_heads, chunk):
+            heads = slice(start, min(start + chunk, attn.num_heads))
+            gate = None
+            if gate_x is not None:
+                gate = torch.sigmoid(F.linear(gate_x, attn.softmax_gate.up.weight[heads],
+                                              attn.softmax_gate.up.bias[heads]))
+            taken[start] = (gate, torch.sigmoid(F.linear(x[video], branch.beta_proj.weight[heads])),
+                            torch.sigmoid(F.linear(x[text], branch.beta_proj.weight[heads]))
+                            if attn.enable_text_state else None)
+        return taken
 
     def forward(attn, x, rotary):
         layout = attn.layout
@@ -127,7 +161,7 @@ def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projectio
         frame_mean = x[video].view(layout.num_frames, layout.tokens_per_frame, -1).mean(1, dtype=torch.float32)
         gate_hidden = x[video] if branch.output_gate.down is None else branch.output_gate.down(x[video])
         soft_shape = (len(x), attn.num_heads * attn.head_dim)
-        taken = {}
+        taken, give_back = {}, None
         linear_shape = (layout.num_frames * layout.tokens_per_frame, attn.num_heads * branch.head_dim)
         soft_scale = ColumnScale(len(x), x.device) if cpu_outputs and isinstance(orig.to_out[0], Fp8Linear) else None
         linear_scale = ColumnScale(linear_shape[0], x.device) if cpu_outputs and isinstance(attn.to_out_linear, Fp8Linear) else None
@@ -145,6 +179,12 @@ def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projectio
                                              for rows in (len(x), linear_shape[0]))
                 fresh_readouts = True
             soft, linear = policy.group_readouts
+            if reuses_input(attn, x, projections) and x.shape[1] == output_width:
+                # x itself was the largest single piece at a layer's fullest moment
+                # (1.0 of 3.3 GB at 92,568 rows in groups of two heads), whatever the
+                # group. Nothing reads it any more until the output is written into it.
+                taken = take(attn, x, projections, video, text)
+                give_back = lend(x)
         elif cpu_outputs:
             from .activation_staging import LockedCopies
             key = (soft_shape, linear_shape, x.dtype)
@@ -161,21 +201,7 @@ def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projectio
             # reads from x is taken first (int8 rows, softmax gates, betas, with
             # the same shapes as before), then x's storage holds the leading rows
             # of the softmax plane: one sequence buffer less at the peak.
-            taken['rows'] = projections[0].quantized(x)
-            Int8Linear._last.clear()
-            gate_x = None
-            if attn.enable_softmax_gate:
-                gate_x = x if attn.softmax_gate.down is None else attn.softmax_gate.down(x)
-            for start in range(0, attn.num_heads, chunk):
-                heads = slice(start, min(start + chunk, attn.num_heads))
-                gate = None
-                if gate_x is not None:
-                    gate = torch.sigmoid(F.linear(gate_x, attn.softmax_gate.up.weight[heads],
-                                                  attn.softmax_gate.up.bias[heads]))
-                taken[start] = (gate, torch.sigmoid(F.linear(x[video], branch.beta_proj.weight[heads])),
-                                torch.sigmoid(F.linear(x[text], branch.beta_proj.weight[heads]))
-                                if attn.enable_text_state else None)
-            del gate_x
+            taken = take(attn, x, projections, video, text)
             lead = x.numel() // soft_shape[1]
             soft = RowPlanes(x.view(-1)[:lead * soft_shape[1]].view(lead, soft_shape[1]),
                              x.new_empty((len(x) - lead, soft_shape[1])))
@@ -299,6 +325,9 @@ def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projectio
             # one more sequence-sized buffer (2.0 GiB at 188k rows, where the
             # allocator held 2.5 GiB of it in pieces too small to use).
             owned = getattr(attn, '_freevideo_owns_input', False) and x.shape[1] == output_width and x.is_contiguous()
+            taken.clear()       # x's int8 rows
+            if give_back is not None:
+                give_back()
             out = x if owned else x.new_empty((len(x), output_width))
             # The first tiles of a freshly locked readout set wait for the device
             # after each stage, so a deferred CUDA error names its stage.

@@ -27,12 +27,12 @@ CAPABILITIES_ZH = {
     ('POST', '/canvases/{id}/stop'): '停止这些卡片正在做的任务；没在做的卡片不动，已经做好的留着',
 }
 TOOLS = dict(act='freevideo_canvas_act', tidy='freevideo_canvas_tidy', copy='freevideo_canvas_copy', run_set='freevideo_canvas_run_set', stop='freevideo_canvas_stop', look='freevideo_canvas_look')
-COPY_MOST = 50
+CARDS_MOST = 1000       # cards one request names, adds or copies (canvas_ops.ADD_MOST)
 KEPT_OUT = ('script', 'segment')       # belong to a segment, which a copy makes only when the whole group is copied
 KEPT = ('title', 'text', 'ref', 'settings', 'natural')
 # Cards a run makes something of; "not made yet" is among these (a card with no version of its own).
 MAKES = ('shot', 'image', 'join')
-UNFINISHED_MOST = 200
+UNFINISHED_MOST = CARDS_MOST
 
 
 def schema(name):
@@ -43,16 +43,16 @@ def schema(name):
     key = {k: v for k, v in REF.items() if k != 'description'}
     say = string(SAY_MOST)
     if name == 'copy':
-        return obj(dict(revision=revision, cards=array(identity, 1, COPY_MOST), keep_inputs={'type': 'boolean', 'description': 'also copy the links into the copied cards from cards that are not copied (default true)'},
+        return obj(dict(revision=revision, cards=array(identity, 1, CARDS_MOST), keep_inputs={'type': 'boolean', 'description': 'also copy the links into the copied cards from cards that are not copied (default true)'},
                         say=say, ref=key), ('revision', 'cards'))
     if name == 'run_set':
         return obj(dict(revision=revision, which=enum(('segment', 'unfinished')), segment=identity, say=say, ref=key), ('revision', 'which'))
     if name == 'stop':
-        return obj(dict(cards=array(identity, 1, 200), say=say, ref=key), ('cards',))
+        return obj(dict(cards=array(identity, 1, CARDS_MOST), say=say, ref=key), ('cards',))
     if name == 'act':
         return obj(dict(words={'type': 'string'}, do={'type': 'string'}, args={'type': 'object'}, say=say, ref=key))
     if name == 'tidy':
-        return obj(dict(cards=array(identity, 1, 200), say=say))
+        return obj(dict(cards=array(identity, 1, CARDS_MOST), say=say))
     if name == 'look':
         return obj(dict(cards=array(identity, 1, 4), frames=number(1, 8, integer=True)), ('cards',))
     raise KeyError(name)

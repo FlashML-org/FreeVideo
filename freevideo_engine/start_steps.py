@@ -205,6 +205,23 @@ class Still:
         return not any(name != 'python' for _, name in (read(self.folder) or {}).get('steps', ()))
 
 
+class Working:
+    """Whether a started service still does something: over the last WORK_SECONDS it, with all it started, used processor
+    time or started a process. False where the system does not say (used() is None), so the usual limit stands there."""
+    WORK_SECONDS, WORK_CPU_SECONDS = 60, 1.
+
+    def __init__(self, process):
+        self.process, self.moved, self.seen = process, None, None
+
+    def look(self, now):
+        seen = used(self.process)
+        if seen is None:
+            return False
+        if self.seen is None or seen[1] != self.seen[1] or seen[0] - self.seen[0] >= self.WORK_CPU_SECONDS:
+            self.moved, self.seen = now, seen
+        return now - self.moved < self.WORK_SECONDS
+
+
 def held(process):
     """What is known of the threads of a service that never answered, on Windows: a line or two, or None."""
     job = getattr(process, 'job', None)

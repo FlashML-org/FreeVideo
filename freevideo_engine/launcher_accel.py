@@ -107,11 +107,12 @@ class Reader:
 
 def installed_page(folder):
     """The page of an installation: its queue of downloads and what it keeps."""
-    from . import __version__, disk_space, fast_pack, model_downloader
+    from . import __version__, beside_places, disk_space, fast_pack, model_downloader
     from .accel_link import Links, base as takes_loras, loras
     from .accel_page import Page
     from .comfy_bridge import engine_model_root
     from .model_providers import default_providers
+    from .model_routes import keep_running
     from .model_store import Store
     from .schemes import read
 
@@ -120,8 +121,9 @@ def installed_page(folder):
     data = read.load()
     return Page(folder, queue=store, version=__version__, data=data, links=Links(folder, store, lambda: loras(folder)) if takes_loras(data) else None,
                 wake=lambda: model_downloader.ensure_running(folder, base),
+                keep=lambda rows: keep_running(store, base, rows),
                 # The least any download leaves free; one that leaves more says so itself.
-                room=lambda: disk_space.free_bytes(base) - fast_pack.RESERVE)
+                room=lambda: disk_space.free_bytes(base) - fast_pack.RESERVE, places=beside_places.Places(folder))
 
 
 class Worker:
@@ -231,7 +233,13 @@ def ask_file(title, kind):
     return QFileDialog.getOpenFileName(None, title, '', '%s (*.safetensors)' % kind)[0]
 
 
-def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, ask_file=ask_file):
+def ask_folder(title):
+    """The path of a folder the person chooses, '' for none."""
+    from PySide6.QtWidgets import QFileDialog
+    return QFileDialog.getExistingDirectory(None, title, '', QFileDialog.ShowDirsOnly)
+
+
+def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, ask_file=ask_file, ask_folder=ask_folder):
     """The object for `setContextProperty('accel', …)`. `folder()`: the engine folder of the selected installation."""
     from PySide6.QtCore import Property, QObject, Signal, Slot
 
@@ -337,8 +345,9 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         # --- the stack -----------------------------------------------------------------------------------------
         @Slot(str)
         @Slot(str, bool)
-        def options(self, slot, planned=False):
-            self.ask('options', slot, 'options', slot, planned)
+        @Slot(str, bool, 'QVariantList')
+        def options(self, slot, planned=False, places=()):
+            self.ask('options', slot, 'options', slot, planned, places)
 
         @Slot(str, str)
         @Slot(str, str, 'QVariantList')
@@ -435,11 +444,12 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
             self.do('look_link', address)
 
         @Slot(str, str)
-        def pickFile(self, title, kind):
-            """A LoRA file of this computer, looked at as a link is."""
+        @Slot(str, str, bool)
+        def pickFile(self, title, kind, again=False):
+            """A LoRA file of this computer, looked at as a link is. `again`: for one of the stack whose file is gone."""
             path = ask_file(title, kind)
             if path:
-                self.do('look_file', path)
+                self.do('look_file', path, again)
 
         @Slot(str)
         def chooseLink(self, file):
@@ -461,6 +471,32 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         @Slot()
         def use(self):
             self.ask('use', '', 'use')
+
+        # --- where new models are saved -------------------------------------------------------------------------
+        @Slot()
+        def lookPlaces(self):
+            """The disks and how much is free on each; again while they are shown."""
+            self.do('look_places')
+
+        @Slot(str)
+        def choosePlace(self, path):
+            self.do('choose_place', path)
+
+        @Slot(str)
+        def otherPlace(self, title):
+            """A folder the person chooses in the system's window."""
+            path = ask_folder(title)
+            if path:
+                self.do('other_place', path)
+
+        @Slot()
+        def saveThere(self):
+            """New models are saved in the chosen place from now on, and the download begins."""
+            self.ask('use', '', 'save_there')
+
+        @Slot()
+        def closePlaces(self):
+            self.do('close_places')
 
         @Slot(str, str, 'QVariantMap')
         def adjust(self, slot, identity, values):

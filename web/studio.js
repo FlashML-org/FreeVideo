@@ -33,12 +33,14 @@ import { attachReferencePicker, referenceItems, enhancementMedia, syncReferenceP
 import { attachTermSuggest } from './prompt_terms.js';
 import { problem as timedProblem, timedText, parse as timedParse } from './timed_prompt.js';
 import { castInRows, castLeftOut, expandCast, mentionHandle, mentionState, mentionedIds, restoreCast, withCharacter, MAX_PICTURES_EACH } from './cast_mention.js';
+import { MAX_REFERENCES } from './model_limits.js';
 import { attachMentionOverlay } from './cast_overlay.js';
 import { openCastLibrary } from './cast_source.js';
 import { uploadMedia } from './media_upload.js';
 import { reconcileLoraTriggers, promptLines } from './lora_triggers.js';
 import { batchMedia, AT_WORD } from './batch_line_media.js';
 import { createVerdicts, describeVerdict, feedbackDraft, identify } from './lora_check.js';
+import { LONGEST_SIDE, STEPS_MOST } from './model_limits.js';
 import { FAST_EFFORT, FAST_OPTION_TEXT, continuationUpscale, createSamplingEffort, effortFor, effortsFrom, fastAnswered, fastOfferOf, fastUnavailableText, passSwitch, stepCacheOf, upscaleOf, withFastLevel } from './sampling_effort.js';
 import { fastPackControl } from './fast_pack.js';
 import { createPanelShell } from './panel_shell.js';
@@ -410,7 +412,7 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
         const unreadable = t('The LoRA list cannot be read. Add the LoRAs again.', 'LoRA 列表无法读取，请重新添加 LoRA。');
         return error?.name === 'SyntaxError' ? unreadable : userMessage(error, t, unreadable);
     };
-    const read = () => { const rows = JSON.parse(value(node, 'adapters') || '[]'); if (!Array.isArray(rows) || rows.length > 32) throw new Error(t('Use at most 32 LoRAs', '最多使用 32 个 LoRA')); return rows; };
+    const read = () => { const rows = JSON.parse(value(node, 'adapters') || '[]'); if (!Array.isArray(rows)) throw new Error(t('The LoRA list cannot be read. Add the LoRAs again.', 'LoRA 列表无法读取，请重新添加 LoRA。')); return rows; };
     function syncPrompt(rows) {
         const targets = new Set([promptNode, ...(node.graph?._nodes || []).filter(target =>
             (target.type === 'FreeVideoGenerate' || target.comfyClass === 'FreeVideoGenerate') && upstream(target, 'loras') === node)].filter(Boolean));
@@ -615,7 +617,7 @@ export function loraPanel(node, panel, {promptNode = null} = {}) {
     }
     const add = button(t('Add LoRA', '添加 LoRA'), async () => {
         await refresh(); // The folder may have changed since the list was last read.
-        try { const rows = read(); if (rows.length >= 32) throw new Error(t('Use at most 32 LoRAs', '最多使用 32 个 LoRA')); if (!names.length) throw new Error(t('Put LoRA files (.safetensors) in the models/loras folder, then choose "Add LoRA".', '把 LoRA 文件（.safetensors）放进 models/loras 文件夹，再点“添加 LoRA”。')); const next = recentLoras().find(n => names.includes(n) && !rows.some(row => row.name === n)) ?? names[0]; rememberLora(next); rows.push({name: next, strength: 1, enabled: true}); write(rows); } catch (error) { note.textContent = error.message; }
+        try { const rows = read(); if (!names.length) throw new Error(t('Put LoRA files (.safetensors) in the models/loras folder, then choose "Add LoRA".', '把 LoRA 文件（.safetensors）放进 models/loras 文件夹，再点“添加 LoRA”。')); const next = recentLoras().find(n => names.includes(n) && !rows.some(row => row.name === n)) ?? names[0]; rememberLora(next); rows.push({name: next, strength: 1, enabled: true}); write(rows); } catch (error) { note.textContent = error.message; }
     });
     async function refresh() {
         try { const response = await api.fetchApi('/models/loras', {cache: 'no-store'}); if (!response.ok) throw new Error(response.statusText); const listed = await response.json(); verdicts.clear(); skipped = (Array.isArray(listed) ? listed : []).filter(n => typeof n === 'string' && /\.(ckpt|pt|pth|bin|sft)$/i.test(n)).length; names = (Array.isArray(listed) ? listed : []).filter(n => typeof n === 'string' && n.toLowerCase().endsWith('.safetensors')); render(); }
@@ -864,7 +866,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     const castAssets = () => { const owner = upstream(node, 'media'); const field = owner && widget(owner, 'assets'); return field ? {owner, field} : null; };
     // The library's own upload of a picture goes to the same streaming upload the media panel uses.
     const castUpload = file => uploadMedia(api, file);
-    const castBlocked = reason => ({full: t('Up to 32 references', '参考素材最多 32 个')}[reason] || '');
+    const castBlocked = reason => ({full: t('Up to {n} references', '参考素材最多 {n} 个', {n: MAX_REFERENCES})}[reason] || '');
     const castPending = new Map();
     // The feature tour's "try it": one example into this panel's media list, prompt and settings.
     const canTryTour = entry => !busy && !queued && !capturing && (!entry.prompt || !linked(node, 'text'))
@@ -1126,7 +1128,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     mp.disabled = dimensionsLinked;
     const seconds = el('input'); seconds.type = 'number'; seconds.required = true; seconds.min = '1.625'; seconds.step = 'any'; seconds.value = savedSeconds(node, value(node, 'seconds')); seconds.disabled = linked(node, 'seconds'); seconds.setAttribute('aria-label', t('Duration in seconds', '时长（秒）')); seconds.dataset.fvGuide = 'seconds';
     const audioLock = lockMark(), durationField = field(t('Duration · seconds', '时长 · 秒'), seconds); durationField.firstChild.append(audioLock);
-    // Resolution is continuous: the node takes any width and height in 32-pixel steps (256–4096), so a slider in
+    // Resolution is continuous: the node takes any width and height in 32-pixel steps (256–16384), so a slider in
     // megapixels sets them at the chosen shape; the five usual sizes stay as marks to snap to, and width × height
     // can be typed below it, with the shape kept or set free.
     const PRESET_PIXELS = [.5, .75, .98, 1.5, 2], PIXELS_MIN = .25, PIXELS_MAX = 2;
@@ -1466,9 +1468,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
             shapeKept ? t('The other side follows the chosen shape', '改一边，另一边按比例跟着变') : t('Each side is set on its own', '两边各自设定'));
     }
     paintKeepShape();
-    const snap = n => Math.min(4096, Math.max(256, Math.round(n / 32) * 32));
+    const snap = n => Math.min(LONGEST_SIDE, Math.max(256, Math.round(n / 32) * 32));
     for (const [input, name, label] of [[width, 'width', t('Width', '宽度')], [height, 'height', t('Height', '高度')]]) {
-        input.type = 'number'; input.required = true; input.min = '256'; input.max = '4096'; input.step = '32';
+        input.type = 'number'; input.required = true; input.min = '256'; input.max = String(LONGEST_SIDE); input.step = '32';
         input.value = value(node, name); input.disabled = dimensionsLinked; input.setAttribute('aria-label', label);
         custom.append(field(label, input));
         if (name === 'width') custom.append(keepShape);
@@ -1549,7 +1551,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     // Apply the two-pass rule to committed values, never while typing.
     const twoPassRule = () => {
         const steps = Number(baseSteps.value);
-        if (baseSteps.value !== '' && Number.isInteger(steps) && steps >= 1 && steps <= 32
+        if (baseSteps.value !== '' && Number.isInteger(steps) && steps >= 1 && steps <= STEPS_MOST
                 && !linked(node, 'two_pass') && widget(node, 'two_pass')) {
             if (steps !== 8 && twoPass.checked) { twoPass.checked = false; set(node, 'two_pass', false); autoSinglePass = true; baseSteps.min = '1'; }
             else if (steps === 8 && autoSinglePass && !extension.source) { twoPass.checked = true; set(node, 'two_pass', true); autoSinglePass = false; }
@@ -2827,7 +2829,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
     // A one-time note (the first build) is not a standing line: it goes to the key's hover card instead.
     const plainWords = text => text.replace(/\u2060/g, '').replace(/\u00a0/g, ' ').replace(/^ · /, '').trim(), setupWords = plainWords(setupNote(t));
     const setupPart = part => plainWords(part) === setupWords;
-    const paintEta = () => {
+    const drawEta = () => {
         const parts = (effort?.element?.querySelector('.fv-effort-estimate')?.textContent || '').trim().split(/ ·[ \u00a0]/).filter(Boolean);  // the setup phrase keeps its dot with a no-break space
         keySetup = parts.some(setupPart);
         const rewriting = rewriteExtra();
@@ -2843,6 +2845,14 @@ export function openStudio(node, {extendFrom = null} = {}) {
         keyEta.dataset.empty = String(!estimate);
         paintRail();
     };
+    // A label too long for the key ("add previews" in Russian) is set smaller, and in two lines where that is still not enough.
+    // Not with a line under it: the key is as high as two.
+    const fitKey = () => {
+        delete generate.dataset.long;
+        if (!keyEta.textContent && keyLabel.scrollWidth > keyLabel.clientWidth) generate.dataset.long = '';
+    };
+    const paintEta = () => { drawEta(); fitKey(); };
+    if (globalThis.ResizeObserver) { const sized = new ResizeObserver(fitKey); sized.observe(generate); cleanup.push(() => sized.disconnect()); }
     const paintKey = (label, eta) => {
         if (generate.firstChild !== keyLabel || generate.lastChild !== keyEta) generate.replaceChildren(keyLabel, keyEta);
         if (keyLabel.textContent !== label) keyLabel.textContent = label;
@@ -3628,7 +3638,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         // other size is typed as width × height.
         sizes: [{pixels: .5, label: '0.5M'}, {pixels: .75, label: '0.75M'}, {pixels: .98, label: '1M'}, {pixels: 1.5, label: '1.5M'}, {pixels: 2, label: '2M'}],
         sizeFor: (r, p) => { const [w, h] = canvasDimensions(p, r); return {width: w, height: h}; },
-        custom: {minSide: 256, maxSide: 4096, snap: 32, lock: true, keepEmpty: true},
+        custom: {minSide: 256, maxSide: LONGEST_SIDE, snap: 32, lock: true, keepEmpty: true},
         onChange: change => {
             if (change.source === 'shape') [...shapes.children].find(b => b.dataset.ratio === change.shape)?.click();
             else if (change.source === 'size') choosePixels(change.pixels);

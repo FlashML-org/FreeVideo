@@ -91,6 +91,14 @@ def host_pid(env):
     return value if value > 0 and value != os.getpid() else None
 
 
+# How long a reading of all of a worker's mappings serves the watch over its memory (ram.ProcessMemory.sample). With a whole
+# model locked in memory one reading takes a sixth of a second of the processor, and the watch looks twice a second.
+PSS_REUSE_SECONDS = 5.
+# The most by which the peak that is kept may fall short of memory a worker held between two readings: an estimate that much
+# over the peak is read at once. Later placements spend what the peak left free (tuning.py), down to a quarter of a GiB.
+PEAK_SHORTFALL_BYTES = 64 * 2**20
+
+
 def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_start=None,
           minimum_available_bytes=None, ram_budget_is_estimate=False, paging_guard=None, metrics=None):
     """metrics: where this worker writes how it ended, when its request does not say so itself.
@@ -98,7 +106,7 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
     the host's paging readings; it writes one paging_slow line when paging slows a step, and stops the run (PagingStop)
     when paging keeps it slow enough to take more than twice its time."""
     from .ram import ProcessMemory
-    memory = ProcessMemory() if ram_budget_bytes is not None else None
+    memory = ProcessMemory(pss_reuse_seconds=PSS_REUSE_SECONDS) if ram_budget_bytes is not None else None
     telemetry = {}
     monitor = None
     from .exit_diagnostics import exit_reading, memory_sample
@@ -149,15 +157,25 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             # (progressive.target_bytes); the worker's pinned planes are that memory, not an overrun.
             from .progressive import target_bytes
             taking = target_bytes() if ram_budget_bytes is not None else 0
+            def pressed(sample):
+                # A callable gives a floor that follows the worker's stage (the Mac engine child).
+                floor = minimum_available_bytes() if callable(minimum_available_bytes) else minimum_available_bytes
+                return inference_pressure(sample, ram_budget_bytes + taking if taking else ram_budget_bytes,
+                                          floor, budget_is_estimate=ram_budget_is_estimate)
             while process.poll() is None:
                 if memory:
                     sample = memory.sample(process.pid)
                     telemetry.setdefault('ram_start', sample)
                     telemetry['ram_last'] = sample
-                    # A callable gives a floor that follows the worker's stage (the Mac engine child).
-                    floor = minimum_available_bytes() if callable(minimum_available_bytes) else minimum_available_bytes
-                    pressure = inference_pressure(sample, ram_budget_bytes + taking if taking else ram_budget_bytes,
-                                                  floor, budget_is_estimate=ram_budget_is_estimate)
+                    pressure = pressed(sample)
+                    # Two peaks are kept, of all of the worker's pages and without the file pages the system can take back.
+                    # Mapped model files make the first one high early on; placements go by the second.
+                    if sample.get('pss_estimated') and (pressure['reasons'] or any(
+                            sample.get(name) is not None and sample[name] > peak + PEAK_SHORTFALL_BYTES for name, peak in
+                            (('guard_bytes', memory.peak_pss), ('inference_guard_bytes', memory.peak_inference_pss)))):
+                        # Said, stopped for and kept as the peak: a reading, never an estimate.
+                        telemetry['ram_last'] = sample = memory.sample(process.pid, pss_reuse_seconds=0.)
+                        pressure = pressed(sample)
                     telemetry['ram_guard'] = pressure
                     if pressure['reasons'] and not pressure['enforced_reasons']:
                         # Keep the first crossing even when later samples return
@@ -437,19 +455,22 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
     from .hardware import detect
     from .policy import ESTIMATED_GPU_REQUIREMENTS, choose, ResourceBudgetError
     from .kernel_capabilities import available_backends
-    from .resident_process import credit, release_idle_cache, ENV, SessionRestarted
+    from .resident_process import credit, release_idle_cache, status_meanwhile, ENV, SessionRestarted
     environment = os.environ if environment is None else environment
     released = None
     # A kept worker is first emptied and stays (Linux); the next pass measures again and only a worker that is still
     # in the way is stopped, as before. A pass for each: the first after nothing, one after the trim, one after the exit.
     trimmed = False
     for attempt in range(3):
+        # The idle worker answers while the card is read: each takes about 0.2 s and neither waits for the other. After it
+        # was told to let go of something, it is asked once the memory is back, as the card is.
+        asked = dict(asked=status_meanwhile(environment)) if attempt == 0 and environment.get(ENV) else {}
         raw = detect()
         if released is not None:
             released_row, expected_free = released
             raw, released_row['recovery']['gpu_return'] = await_released_gpu(raw, expected_free, detect)
         encoding_stage = stage == 'before-encoding' and bool(getattr(args, 'prompt_file', None))
-        hardware, state = credit(raw, environment, reuse_encoder=encoding_stage, keep_worker=trimmed)
+        hardware, state = credit(raw, environment, reuse_encoder=encoding_stage, keep_worker=trimmed, **asked)
         row = dict(stage=stage, raw=raw.to_dict(), adjusted=hardware.to_dict(), idle_cache=state)
         if stage == 'before-encoding' and not evidence:     # once a video
             note_card_room(row, hardware, state, environment)
@@ -778,17 +799,6 @@ def run(args):
         raise
 
 
-def _unaccelerated(cache):
-    """Whether the prepared weights in `cache` are unquantized and say that no LoRA for fewer steps was merged into them.
-    A folder that does not list what was merged (weights.prepare writes only how many) may hold one: False."""
-    try:
-        manifest = json.loads((Path(cache) / 'manifest.json').read_text(encoding='utf-8'))
-        merged = manifest.get('merged_adapters')
-        return manifest.get('precision', 'bf16') == 'bf16' and isinstance(merged, list) and 'turbo' not in merged
-    except (OSError, ValueError, TypeError, AttributeError):
-        return False
-
-
 def upscale_factor(args):
     """The two-pass upscale factor a command asked for: 2 (the original half-size first pass) unless given."""
     factor = getattr(args, 'upscale_factor', None)
@@ -913,7 +923,7 @@ def _run(args):
     two_pass = getattr(args, 'two_pass', True)
     preview = getattr(args, 'preview', False) is True
     from .preview import validate_flags, source as preview_source
-    made_for = getattr(args, 'made_for_steps', None)
+    made_for, own_points = getattr(args, 'made_for_steps', None), getattr(args, 'own_points', False) is True
     validate_flags(preview, getattr(args, 'refine_from', None), two_pass, requested_steps, made_for)
     refine_source = preview_source(args.refine_from) if getattr(args, 'refine_from', None) else None
     # Whether the preview still has its first pass; if not, it is sampled again here, as the preview's own request was.
@@ -928,7 +938,7 @@ def _run(args):
         if original_audio is None or Path(original_audio['path']) != Path(upscale_work['output']):
             raise ValueError("An upscale keeps the video's own sound")
     if requested_steps is not None:
-        validate_steps(requested_steps, refine_steps, two_pass, unaccelerated=_unaccelerated(getattr(args, 'cache', None)))
+        validate_steps(requested_steps, refine_steps, two_pass)
         if requested_steps != 8:
             canvas['steps'] = requested_steps
     if continue_anchor is not None:
@@ -1094,6 +1104,12 @@ def _run(args):
     base_steps = requested_steps if requested_steps is not None else profile['engine'].get('steps', 8)
     from .step_grid import check_options
     check_options(*(getattr(args, name, None) for name in ('shifts', 'renoise', 'step_cache', 'fast_mode', 'step_points')), steps=base_steps)
+    if model_lora is not None and model_lora.get('heads'):
+        from .interval_heads import check as check_heads
+        check_heads(model_lora['heads'], steps=base_steps, points=getattr(args, 'step_points', None), renoise=getattr(args, 'renoise', None),
+                    step_cache=getattr(args, 'step_cache', None),
+                    # Three second steps have levels of their own, unless they are asked to take the first pass's (two_pass.plan).
+                    own_levels=not two_pass or upscale_work is None and (refine_steps != 3 or own_points))
     sparse = None
     if getattr(args, 'sparse_attention', None):
         from .sparse_attention import for_weights
@@ -1105,7 +1121,7 @@ def _run(args):
     if getattr(args, 'weight_delta', None):
         from .weight_delta import for_weights as change_for
         weight_delta = change_for(*args.weight_delta, args.cache, getattr(args, 'sampling_tables', None))
-    validate_steps(base_steps, refine_steps, two_pass, unaccelerated=_unaccelerated(args.cache))
+    validate_steps(base_steps, refine_steps, two_pass)
     profile['engine']['steps'] = base_steps
     if args.profile and getattr(args, 'step_cache', None):
         profile['engine']['step_cache'] = args.step_cache
@@ -1132,7 +1148,7 @@ def _run(args):
                        original_audio=original_audio is not None)
         planned = continuation_plan(canvas, two_pass, base_steps=base_steps, refine_steps=refine_steps,
                                     staged=bool(preview or refine_source or upscale_work), scale=upscale_factor(args),
-                                    made_for=made_for)
+                                    made_for=made_for, own_points=own_points)
         if two_pass and not planned['enabled'] and base_steps != first_pass_steps(made_for):
             raise ValueError(planned['reason'] + ' A continuation needs two-pass generation.')
         continuation_first = planned['first']
@@ -1401,7 +1417,7 @@ def _run(args):
                     from .two_pass import plan as plan_first_pass
                     first_pass = first_pass_size(plan_first_pass(
                         canvas, two_pass, task_for(media), base_steps=base_steps, refine_steps=refine_steps,
-                        staged=bool(preview or refine_source), scale=upscale_factor(args), made_for=made_for))
+                        staged=bool(preview or refine_source), scale=upscale_factor(args), made_for=made_for, own_points=own_points))
                     if first_pass:
                         encoding['first_pass'] = first_pass
                 conditioning_key = cache_key(encoding['prompt'], media, canvas, first_pass)
@@ -1541,7 +1557,7 @@ def _run(args):
             sampling_plan = plan_sampling(canvas, two_pass, profile['engine'].get('task', 't2va'),
                                           base_steps=base_steps, refine_steps=refine_steps,
                                           staged=bool(preview or refine_source or upscale_work), scale=upscale_factor(args),
-                                          schedule=UPSCALE if upscale_work else None, made_for=made_for)
+                                          schedule=UPSCALE if upscale_work else None, made_for=made_for, own_points=own_points)
             report['sampling_plan'] = sampling_plan
             from .given_pictures import record as record_given
             report['given_media'] = record_given(media)
@@ -1785,6 +1801,19 @@ def _run(args):
                             first_policy['retry_clamped'] = clamped
                         request['first_pass_policy'] = first_policy
                         report['first_pass_policy'] = first_policy
+                request.pop('group_trial', None)
+                if request['dynamic_gpu_budget']:
+                    from . import group_trial
+                    pass_policy = request.get('first_pass_policy') or dict(profile=selected, geometry=canvas)
+                    trial = group_trial.planned(hardware.system, pass_policy['profile'], pass_policy['geometry'])
+                    if trial is not None:
+                        trial.update(group_trial.earlier(destination, pass_policy['geometry'], getattr(hardware, 'gpu_uuid', '')))
+                        request['group_trial'] = trial
+                        if trial['four_from_start'] and 'first_pass_policy' in request:
+                            first_policy['profile'] = group_trial.start(first_policy['profile'])
+                        elif trial['four_from_start']:
+                            selected = group_trial.start(selected)
+                            request['engine_options'] = selected['engine']
                 if resume_decode is not None and resume_decode.get('optional') and not same_sampling(request, resume_decode):
                     # Left by an earlier run, made with other models, settings or math: this request samples its own.
                     resume_decode = None
@@ -1824,6 +1853,7 @@ def _run(args):
                     request['region_clean'] = str(run_process(request_path, request, request_path, selected_env))
                 save(request_path, request)
                 try:   # A note of what the schemes would have chosen (schemes/observe.py); it changes nothing.
+                    from .base_model import name as model_name
                     from .schemes import observe
                     from .tiers import TIERS
                     plan, factor = request['sampling_plan'], upscale_factor(args)
@@ -1832,7 +1862,7 @@ def _run(args):
                     offered = next((r['attention_backends']['offered'] for r in reversed(report.get('resource_planning', [])) if 'attention_backends' in r), [])
                     applies = dict(profile=args.profile, compatibility=compatibility_state['level'],
                         history=applied or any(report.get(k, {}).get('applied') for k in ('history_placement', 'recovered_compute')))
-                    observe.record(report, engine=selected['engine'], sampling=plan, tier=tier, fast=fast_spec is not None,
+                    observe.record(report, model=model_name(manifest), engine=selected['engine'], sampling=plan, tier=tier, fast=fast_spec is not None,
                         precision=manifest.get('precision', 'bf16'), asked=bool(getattr(args, 'step_cache', None)),
                         step_cache=selected['engine'].get('step_cache'), loras=active_loras, attempt=len(report.get('resource_attempts', [])),
                         reasons={k for k, v in applies.items() if v},

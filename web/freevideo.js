@@ -45,7 +45,7 @@ import { imageGenerationSupported } from './image_generation.js';
 import { createCastLibrary } from './cast_library.js';
 import { mediaName, uploadMedia } from './media_upload.js';
 import { MAX_LISTED, mediaFull } from './model_limits.js';
-import { MAX_MIDDLE, secondsOf, defaultTime, timeProblems, timeRange, problemText, middleNotice, middleInfo, labels as middleLabels, shown as shownTime } from './middle_frames.js';
+import { secondsOf, defaultTime, timeProblems, timeRange, problemText, middleNotice, middleInfo, labels as middleLabels, shown as shownTime } from './middle_frames.js';
 import { swapState, requestRows, swapMissing, withPrefix, peopleOf } from './replace_state.js';
 import { swapMissingText } from './replace_person.js';
 import { issueButton } from './issue_button.js';
@@ -500,10 +500,9 @@ function mediaPanel(node, mount = null) {
             // One width for every role, whatever the options say in the current state: "Middle frame" is the longest usual one.
             select.style.width = cn ? '7.5em' : '10em';
             const kind = mediaKind(row.file);
-            const full = active.filter(other => other.role === 'middle').length >= MAX_MIDDLE && row.role !== 'middle';
             for (const [value, title] of (kind === "image" ? [["reference", text("Reference", "参考")], ["first", text("First frame", "首帧")],
-                    ["middle", full ? middleLabels.roleFull(text) : middleLabels.role(text)], ["last", text("Last frame", "尾帧")]] : [["reference", text("Reference", "参考")]])) {
-                const option = el("option", title); option.value = value; if (value === 'middle' && full) option.disabled = true; select.append(option);
+                    ["middle", middleLabels.role(text)], ["last", text("Last frame", "尾帧")]] : [["reference", text("Reference", "参考")]])) {
+                const option = el("option", title); option.value = value; select.append(option);
             }
             select.value = row.role;
             select.onchange = () => {

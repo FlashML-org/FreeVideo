@@ -1,7 +1,5 @@
 // Middle frames: still pictures a video passes through between its first and last frame, each at a time in seconds.
 // The engine puts each at a frame number (round(seconds * 24)) strictly between the first frame (0) and the last (frames - 1).
-import {MAX_MIDDLE} from './model_limits.js';
-export {MAX_MIDDLE};
 const FPS = 24;
 // The generated length is aligned up to 17 n + 5 frames (freevideo_engine/geometry.py).
 export const alignedFrames = seconds => {
@@ -50,10 +48,8 @@ export function problemText(problem, seconds, t) {
 }
 export const labels = {
     role: t => t('Middle frame', '中间帧'),
-    roleFull: t => t('Middle frame (up to 3)', '中间帧（最多 3 张）'),
     time: t => t('At', '时间'),
     unit: t => t('s', '秒'),
-    tooMany: t => t('Enable up to 3 middle frames.', '中间帧最多启用 3 张图片。'),
     needsBoth: t => t('Middle frames need both a first and a last frame.', '中间帧需要同时有首帧和尾帧。'),
     firstPartOnly: t => t('Middle frames apply to the first part only.', '中间帧只用于第一段。'),
     continuing: t => t('When extending a video, middle frames are not used; the first and last frames are used as references.',
@@ -77,7 +73,6 @@ export const middleInfo = (rows, seconds, t) => seconds >= SINGLE_SECONDS && row
 export function middleNotice(rows, {first, last, references, seconds}, t) {
     const middle = rows.filter(row => row.role === 'middle');
     if (!middle.length) return '';
-    if (middle.length > MAX_MIDDLE) return labels.tooMany(t);
     if (!first || !last) return labels.needsBoth(t);
     const problem = timeProblems(middle.map(secondsOf), seconds)[0];
     return problem ? problemText(problem, seconds, t) : '';

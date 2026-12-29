@@ -71,14 +71,14 @@ class Installer(SharedInstaller):
             fresh = reinstall_arguments(missing_packages(python, native.constraints()))
             return self.packages('unified-packages', [uv, 'pip', 'install', '--python', python, *fresh,
                 '-r', SOURCE / 'constraints/macos-runtime-requirements.txt', '-c', native.constraints(),
-                *prebuilt_wheels.arguments(self.root)])
+                *prebuilt_wheels.arguments(self.root), *prebuilt_wheels.ONLY_WHEELS])
         task('runtime', runtime, ('unified-venv',), writer)
         task('engine', lambda: self.packages('unified-engine', [uv, 'pip', 'install', '--python', python,
-            '--no-deps', '-e', SOURCE]), ('runtime',), writer)
+            '--no-deps', *prebuilt_wheels.ONLY_WHEELS, '-e', SOURCE]), ('runtime',), writer)
         task('vdn-source', lambda: self.command('vdn-source', [python, '-c',
             'from freevideo_engine.install import install; install()']), ('unified-venv', 'git'))
         task('vdn-install', lambda: self.packages('vdn', [uv, 'pip', 'install', '--python', python,
-            '--no-deps', '-e', self.root / 'vendor/vdn' / self.spec['vdn']['diffusers_subdirectory']]),
+            *prebuilt_wheels.diffusers(self.root)]),
             ('engine', 'vdn-source'), writer)
         # As on the other systems: a first start installs no model file, an image model alone nothing of the video model.
         only = self.plan.get('only')

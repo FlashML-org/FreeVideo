@@ -852,12 +852,37 @@ def shot_settings(row, defaults):
     return settings
 
 
+def _where_they_were(order, same, old_order, left, shots):
+    """The new table with the kept cards no new row is (left) put back among its rows, each between the neighbours it had.
+
+    order: the new rows; same: for each of them the card of the old table it is again, or None. The rows that are the same
+    hold the places. The old shots between two of those and the new rows after the first of the two are one stretch worded
+    anew: an old shot stands before the new row as far into it, so with one sentence changed the old shot is right before
+    the new one. Another card (a note among the shots) stays after the shot it was behind."""
+    row_of = {identity: number for number, identity in enumerate(same) if identity is not None}
+    stretches = [(0, [])]      # (the new row it starts at, the old cards in it)
+    for identity in old_order:
+        if identity in row_of:
+            stretches.append((row_of[identity] + 1, []))
+        else:
+            stretches[-1][1].append(identity)
+    before = {}
+    for first, old in stretches:
+        new = next((n for n in range(first, len(same)) if same[n] is not None), len(same)) - first
+        count, passed = sum(identity in shots for identity in old), 0
+        for identity in old:
+            if identity in left:
+                before.setdefault(first + (passed * new // count if count else 0), []).append(('kept', identity, None))
+            passed += identity in shots
+    return [entry for number in range(len(order) + 1) for entry in [*before.get(number, []), *order[number:number + 1]]]
+
+
 def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, append=False, parts=None):
     """The operations that make the table: one atomic change, so one undo takes the whole breakdown back.
 
     matches: name -> cast card id or None (match_names). Rows of an earlier breakdown are removed (to the canvas's
-    recently removed cards) unless kept_on_breakdown keeps them; a new row that is a kept row again takes that card's
-    place instead of a copy, kept rows no new row matches stay first, and the grid is laid out in table order.
+    recently removed cards) unless kept_on_breakdown keeps them; a new row that is a kept row again is that card, not a
+    copy, kept rows no new row matches stay where they were (_where_they_were), and the grid is laid out in table order.
     append=True (continuing after a part that did not finish) keeps every row and adds the new ones after them.
     A cast card already on the canvas is linked, not added again. cast_cards: optional cast id -> {'name'} for card
     titles. parts: (done, total) of a breakdown by the model, kept on the script card so it can be continued."""
@@ -915,7 +940,7 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
 
     # A new row that is a kept shot again (the breakdown wrote the same description, size and lines for it, or the same
     # lines word for word) is that kept card, in the new row's place: a breakdown run again does not copy what it kept.
-    # Kept cards no new row matches stay first, as they were.
+    # Kept cards no new row matches go back between their old neighbours.
     def lines_key(lines):
         return tuple((l.get('who', ''), l.get('line', '')) for l in lines or [] if isinstance(l, dict)) or None
 
@@ -939,7 +964,23 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
             order.append(('kept', again, None))
         else:
             order.append(('new', None, (row, settings)))
-    order = [('kept', identity, None) for identity in kept if identity not in used] + order
+    # Which row of the old table each new row is again: a kept card, or a replaced one with the same words.
+    old_order = [identity for identity in (old or {}).get('cards') or [] if identity in cards]
+    if append:
+        order = [('kept', identity, None) for identity in kept] + order
+    else:
+        replaced = {identity: (cards[identity].get('settings') or {}).get('shot') or {} for identity in old_order if identity not in kept}
+        same = []
+        for kind, identity, made in order:
+            if kind == 'new':
+                row, settings = made
+                words, lines = settings['shot']['made'], lines_key(row.get('lines'))
+                identity = next((i for i, shot in replaced.items() if shot.get('made') == words), None) or next(
+                    (i for i, shot in replaced.items() if lines and lines_key(shot.get('lines')) == lines), None)
+                replaced.pop(identity, None)
+            same.append(identity)
+        order = _where_they_were(order, same, old_order, [i for i in kept if i not in used],
+                                 {i for i in old_order if cards[i].get('type') == 'shot'})
     # The grid's cell is the largest shot of the table as the page draws it (in its frame), so no two touch and cards
     # of one frame stand exactly GAP apart.
     sizes = [card_size(cards[identity]) if kind == 'kept' else card_size(dict(type='shot', settings=made[1]))

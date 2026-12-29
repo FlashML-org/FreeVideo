@@ -30,7 +30,7 @@ class MossRunner:
         self.kept = None
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, progress=None, cancel=None,
-                 setup=None, stage=None, **_):
+                 setup=None, stage=None, loras=None, **_):
         progress = progress or (lambda stage, fraction: None)
         if reference_images:
             raise ValueError('moss_text_only')
@@ -53,11 +53,26 @@ class MossRunner:
         try:
             return moss_pipeline.generate(
                 prompt, width, height, seed, report, (lambda: bool(cancel and cancel())), folder=self.folder,
-                vram_gib=setup.get('vram_gib'), kept=self.kept, stats=stats, enter=stage)
+                vram_gib=setup.get('vram_gib'), kept=self.kept, stats=stats, enter=stage,
+                loras=loras or ())
         except moss_pipeline.Cancelled:
             raise InterruptedError('cancelled') from None
         finally:
             self.last_plan = dict(seed=seed, **{key: stats[key] for key in ('canvas', 'placement', 'prompt_cut') if key in stats})
+
+    @property
+    def copies_to_leave(self):
+        """True while leaving the card means writing the whole transformer to host memory first."""
+        return self.kept is not None and self.kept.dit is not None and self.kept.stream is None and not self.kept.parked
+
+    def slim(self):
+        """A streamed transformer is read from its files anyway; a whole one stays."""
+        if self.kept is not None and self.kept.stream is not None:
+            self.kept.drop_dit()
+
+    def give_back(self, card=0, host=0):
+        """Give other programs the waiting transformer's room; False when it holds none."""
+        return self.kept is not None and self.kept.give_back(card, host)
 
     def idle(self, should_stop):
         """Nothing to prepare: the kept weights stay on the card."""

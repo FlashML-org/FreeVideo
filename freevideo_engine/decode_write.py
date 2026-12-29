@@ -15,7 +15,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from . import shared_file, video_threads
+from . import shared_file, video_colour, video_threads
 
 SWITCH = 'FREEVIDEO_WRITE_WHILE_DECODING'
 
@@ -63,7 +63,7 @@ def write_video(chunks, fps, output_path, audio, audio_sample_rate, wait=lambda:
                 export._write_audio(SimpleNamespace(mux=packets.append), sound, audio(), audio_sample_rate, av)
             encoding = Later(encode, 'freevideo-encode-sound')
     try:
-        stream = video_threads.pin(container.add_stream('libx264', rate=int(fps)))
+        stream = video_colour.written(video_threads.pin(container.add_stream('libx264', rate=int(fps))))
         stream.height, stream.width = first.shape[1:3]
         stream.pix_fmt = 'yuv420p'
         sound = export._prepare_audio_stream(container, audio_sample_rate)

@@ -62,8 +62,7 @@ export function createEditorLibrary(host, {store, t, actions, state}) {
     const preparing = () => t('Preparing this clip. It goes on the timeline when ready.', '素材准备好后会自动放到时间线上。');
     const cannotOpen = () => t('This file cannot be opened. Supported formats: ', '无法打开这个文件。支持的格式：') + FORMATS;
     // Why an import did not work, and where to report it: only a file that could not be read lists the formats and asks for a report.
-    const importFailure = (reason, status) => status === 413 ? [t('This file is over 8 GB. Trim or compress it, then try again.', '文件超过 8 GB，请先剪短或压缩后再导入。')]
-        : reason === 'disk_full' ? [t('The disk is full. Free some space, then import again.', '磁盘空间不足，请清理出空间后再导入。')]
+    const importFailure = reason => reason === 'disk_full' ? [t('The disk is full. Free some space, then import again.', '磁盘空间不足，请清理出空间后再导入。')]
         : reason === 'import_failed' ? [connectionLostText(t)] : [cannotOpen(), LIBRARY_ISSUE];
     function metadata(row, kind) {
         const g = row.geometry || row, cached = store.sources.get(`${kind}:${row.id}`);
@@ -412,7 +411,7 @@ export function createEditorLibrary(host, {store, t, actions, state}) {
                     if (place) { placing.push({id: item.id, place}); placeReady(imported); }
                     else startPending([item]);
                 }
-            } catch (error) { actions.notify(...importFailure(error?.message === 'import_failed' ? 'import_failed' : error?.reason, error?.status)); }
+            } catch (error) { actions.notify(...importFailure(error?.message === 'import_failed' ? 'import_failed' : error?.reason)); }
             finally { pendingAdds.delete(`import:${id}`); uploading.delete(id); render(); }
         }
     }

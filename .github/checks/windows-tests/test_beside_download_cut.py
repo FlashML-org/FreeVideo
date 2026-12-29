@@ -1,0 +1,227 @@
+"""A model that is fetched beside the installation's own, cut off for real: the process is ended from outside, the connection goes away and
+comes back, and what a power cut leaves of a file. Real processes, the real downloader and a server on this computer."""
+import contextlib
+from contextlib import contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import random
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1]
+BIG = 'base/cache/blocks/00.safetensors'
+FILES = {'base/LICENSE': b'terms', 'base/cache/manifest.json': b'{}', BIG: random.Random(1).randbytes(24 * 2**20),
+         'eight/change.safetensors': random.Random(2).randbytes(2**20)}
+SPEC = dict(repo='owner/name', revision='a' * 40, modelscope=None, models=dict(second=dict(cache='cache', packages={
+    name: dict(about, folder=name, files=[dict(file=file.partition('/')[2], bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                                          for file, data in FILES.items() if file.startswith(name + '/')])
+    for name, about in (('base', {}), ('eight', dict(lora=dict(change='change.safetensors', shifts=[6, 3]))))})))
+# What the acceleration page's download does, in a process of its own: only the address and the catalogue are ours.
+FETCH = '''
+import json, sys
+from freevideo_engine import beside_install, network
+root, address, spec = sys.argv[1:]
+network.SOURCES['models']['official'] = address
+said = [0]
+def progress(done, total):
+    if done > said[0]:
+        said[0] = done
+        print(done, flush=True)
+try:
+    beside_install.install(root, 'second', ['eight'], spec=json.load(open(spec, encoding='utf-8')), progress=progress)
+except beside_install.Stopped as error:
+    print('STOPPED', error.reason, flush=True)
+    sys.exit(3)
+print('DONE', flush=True)
+'''
+
+
+class Host:
+    """The place the files are fetched from: slow when it is told to be, and away while it is `gone`."""
+    def __init__(self):
+        self.asked, self.slow, self.port, self.http, self.sockets = [], True, 0, None, set()
+
+    def start(self):
+        host = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                data = FILES[self.path.split('/resolve/' + SPEC['revision'] + '/')[1]]
+                span = self.headers.get('Range')
+                begin = int(span.removeprefix('bytes=').partition('-')[0]) if span else 0
+                host.asked.append((self.path.partition(SPEC['revision'] + '/')[2], begin))
+                self.send_response(206 if span else 200)
+                if span:
+                    self.send_header('Content-Range', 'bytes %d-%d/%d' % (begin, len(data) - 1, len(data)))
+                self.send_header('Content-Length', str(len(data) - begin))
+                self.end_headers()
+                host.sockets.add(self.connection)
+                try:
+                    for at in range(begin, len(data), 2**18):
+                        self.wfile.write(data[at:min(len(data), at + 2**18)])
+                        if host.slow and len(data) > 2**21:
+                            time.sleep(.1)          # about 2.5 MB a second
+                except OSError:
+                    pass
+                finally:
+                    host.sockets.discard(self.connection)
+
+            def log_message(self, *_):
+                pass
+
+        self.http = ThreadingHTTPServer(('127.0.0.1', self.port), Handler)
+        self.http.daemon_threads, self.port = True, self.http.server_port
+        threading.Thread(target=self.http.serve_forever, kwargs=dict(poll_interval=.05), daemon=True).start()
+
+    def stop(self):
+        if self.http:
+            self.http.shutdown()
+            self.http.server_close()
+            for connection in list(self.sockets):
+                try:
+                    connection.shutdown(2)
+                except OSError:
+                    pass
+            self.http = None
+
+
+class Cut(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix='fv cut 模型 ', ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / '安装 one'
+        self.root.mkdir()
+        (self.root / 'machine.json').write_text(json.dumps(dict(root=str(self.root), cache=str(self.root / 'own'))), encoding='utf-8')
+        self.spec, self.script = Path(folder.name) / 'catalogue.json', Path(folder.name) / 'fetch.py'
+        self.spec.write_text(json.dumps(SPEC), encoding='utf-8')
+        self.script.write_text(FETCH, encoding='utf-8')
+        self.host = Host()
+        self.host.start()
+        self.addCleanup(self.host.stop)
+        self.env = {name: value for name, value in os.environ.items()
+                    if name.lower() not in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'freevideo_network_plan')}
+        self.env.update(NO_PROXY='*', PYTHONPATH=str(SOURCE), PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1')
+
+    @contextmanager
+    def fetching(self):
+        process = subprocess.Popen([sys.executable, str(self.script), str(self.root), 'http://127.0.0.1:%d' % self.host.port, str(self.spec)],
+                                   cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8',
+                                   start_new_session=True)
+        try:
+            yield process
+        finally:
+            self.end(process)
+            process.stdout.close()
+
+    @staticmethod
+    def end(process):
+        """It and all that it started, at once and without a word, as when the power goes."""
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/pid', str(process.pid), '/t', '/f'], capture_output=True)
+        else:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        process.wait(30)
+
+    def partial(self):
+        return next(iter(self.root.rglob('00.safetensors.partial')), None)
+
+    def until_half(self, process):
+        """Until several megabytes of the large file are on the disk, and the small ones before it are whole."""
+        end = time.monotonic() + 60
+        while not ((found := self.partial()) and found.stat().st_size > 6 * 2**20):
+            self.assertIsNone(process.poll(), 'it ended by itself: ' + (process.stdout.read() if process.poll() is not None else ''))
+            self.assertLess(time.monotonic(), end, 'the download did not get going')
+            time.sleep(.05)
+
+    def named(self):
+        return (json.loads((self.root / 'machine.json').read_text(encoding='utf-8')).get('models') or {}).get('second')
+
+    def finishes(self):
+        with self.fetching() as process:
+            said, _ = process.communicate(timeout=120)
+        self.assertTrue(said.rstrip().endswith('DONE'), said[-1500:])
+
+    def whole(self):
+        entry = self.named()
+        cache = Path(entry['cache'])
+        self.assertEqual((cache / 'blocks/00.safetensors').read_bytes(), FILES[BIG])
+        self.assertEqual(Path(entry['loras']['eight']['change']).read_bytes(), FILES['eight/change.safetensors'])
+        self.assertEqual([path.name for path in self.root.rglob('*.partial')], [])
+
+    def cut(self, alone=False):
+        """Ended in the middle of the large file: with all that it started, or `alone`, as one row of the task manager. How many
+        requests there were until then."""
+        with self.fetching() as process:
+            self.until_half(process)
+            if alone:
+                process.kill()
+                process.wait(30)
+            else:
+                self.end(process)
+            self.assertIsNone(self.named(), 'half a model is named')
+            before = len(self.host.asked)
+            if alone:
+                self.finishes()
+        self.host.slow = False
+        return before
+
+    def test_ended_from_outside_it_goes_on_from_the_same_byte(self):
+        before = self.cut()
+        self.finishes()
+        asked = self.host.asked[before:]
+        self.assertEqual([file for file, _ in asked], [BIG, 'eight/change.safetensors'], 'a file that was whole was fetched again')
+        self.assertGreater(asked[0][1], 6 * 2**20 - 1)
+        self.whole()
+
+    def test_started_again_while_what_the_ended_one_started_still_writes(self):
+        self.cut(alone=True)
+        self.whole()            # both wrote into one file: it is fetched anew rather than taken as it is
+
+    def test_the_connection_goes_away_and_comes_back_and_the_same_process_ends_well(self):
+        with self.fetching() as process:
+            self.until_half(process)
+            self.host.stop()
+            time.sleep(4)
+            self.assertIsNone(process.poll(), 'it gave up as the connection went')
+            self.host.slow, before = False, len(self.host.asked)
+            self.host.start()
+            said, _ = process.communicate(timeout=120)
+        self.assertTrue(said.rstrip().endswith('DONE'), said[-1500:])
+        self.assertGreater(self.host.asked[before][1], 6 * 2**20 - 1, 'it began again')
+        self.whole()
+
+    def test_an_end_that_never_reached_the_disk_is_found_and_the_file_is_fetched_again(self):
+        """After a power cut a file can have its length and nothing but zeros at its end."""
+        self.cut()
+        found = self.partial()
+        with found.open('r+b') as file:
+            file.seek(-2**20, 2)
+            file.write(bytes(2**20))
+        self.finishes()
+        self.whole()
+
+    def test_without_a_connection_it_says_so_and_names_nothing(self):
+        self.cut()
+        self.host.stop()
+        size = self.partial().stat().st_size
+        with self.fetching() as process:
+            said, _ = process.communicate(timeout=180)
+        self.assertEqual((process.returncode, said.split()[-2:]), (3, ['STOPPED', 'offline']), said[-1500:])
+        self.assertIsNone(self.named())
+        self.assertGreaterEqual(self.partial().stat().st_size, size)
+        self.host.start()
+        self.finishes()
+        self.whole()
+
+
+if __name__ == '__main__':
+    unittest.main()

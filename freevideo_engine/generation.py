@@ -272,7 +272,7 @@ def run(inputs, host):
     set's model and its acceleration LoRA, '' for the installation's own model) and model_sparse (False: without the sparse
     attention that model brings). Returns dict(output, report, measured, summary, relative, output_root, reused)."""
     from . import accel_use
-    inputs, made_for, set_gone = accel_use.settle(inputs, lambda: host.output_root())      # asked for only where a set needs it
+    inputs, made_for, set_gone, second = accel_use.settle(inputs, lambda: host.output_root())      # asked for only where a set needs it
     (text, width, height, seconds, seed, first, last, references, loras, conditioning, media, two_pass,
      force_regenerate, base_steps, refine_steps, preview, refine_from, continue_from, frames, first_frame_reference,
      voice_reference, hide_tail, step_cache, upscale_factor, allow_empty_prompt, chain, upscale_from,
@@ -332,7 +332,7 @@ def run(inputs, host):
             parts=chain.get('count', 1) if chain is not None else 1)
     in_parts = options.get('continue_from') or chain is not None and chain.get('count', 1) > 1
     if in_parts:
-        base_steps, refine_steps, step_cache, note = part_steps(base_steps, refine_steps, step_cache, made_for)
+        base_steps, refine_steps, step_cache, note = part_steps(base_steps, refine_steps, step_cache, made_for, second)
         if note:
             two_pass = True
             notes.append(note)
@@ -380,7 +380,7 @@ def run(inputs, host):
         wait = dict(join=video_warm.request_geometry(
             width, height, seconds, two_pass=two_pass, base_steps=base_steps, refine_steps=refine_steps,
             scale=upscale_option(upscale_factor).get('upscale_factor', 2), frames=options.get('frames'),
-            made_for=made_for), cancelled=host.cancel_requested, on_wait=waiting)
+            made_for=made_for, own_points=accel_use.own_points(model, model_lora)), cancelled=host.cancel_requested, on_wait=waiting)
     if frames_upscale:
         # A frame-wise upscale stops only the idle compile and the warm-ups: pictures, prompt help, music and sound
         # separation keep their models.

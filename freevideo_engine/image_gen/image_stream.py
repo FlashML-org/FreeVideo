@@ -103,6 +103,29 @@ class StreamedStack:
         self.resident = count
         return count
 
+    def release_card(self, wanted):
+        """Take at least ``wanted`` bytes of blocks off the card, whole layers at a time; the bytes given back. The
+        layers with a locked host copy leave first (``cache_between_steps``): they come back without a file read.
+        Only at a pass boundary."""
+        before = self.offloader.cached_bytes()
+        if wanted <= 0 or not before:
+            return 0
+        self.set_resident(max(0, before - wanted) // self.layer_bytes)
+        return before - self.offloader.cached_bytes()
+
+    def release_host(self, wanted):
+        """Give at least ``wanted`` bytes of locked host copies back, whole layers at a time, where the layers can be
+        read from the checkpoint again; the bytes given back. Layers with a copy on the card go first: they need the
+        host's only once they leave the card. Only at a pass boundary."""
+        offloader, freed = self.offloader, 0
+        locked = [index for index, pinned in enumerate(offloader.pinned_layers) if pinned]
+        for index in sorted(locked, key=lambda index: (index not in offloader.cached, -index)):
+            if freed >= wanted:
+                break
+            freed += offloader.release_pinned(index)
+        self.pinned_bytes -= freed
+        return freed
+
     def stats(self):
         return dict(name=self.name, layers=len(self.layers), layer_bytes=self.layer_bytes,
                     pinned_layers=self.pinned_layers, pinned_bytes=self.pinned_bytes,

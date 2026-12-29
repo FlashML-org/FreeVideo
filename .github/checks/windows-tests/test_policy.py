@@ -893,11 +893,32 @@ class PolicyTests(unittest.TestCase):
                 plan = choose(replace(card, capability=capability), canvas=first, **dict(options, precision=precision))
                 self.assertEqual(plan.engine['head_chunk'], heads)
         # Past the interval, or over its row ceiling, four heads stay.
-        self.assertEqual(choose(card, canvas=geometry(672, 384, frames=295), **options).engine['head_chunk'], 4)
+        self.assertEqual(choose(card, canvas=geometry(672, 384, frames=295), **dict(options, precision='fp8')).engine['head_chunk'], 4)
         self.assertEqual(choose(card, canvas=geometry(960, 544, frames=277), **options).engine['head_chunk'], 4)
         # Linux does not take this path.
         self.assertEqual(choose(replace(card, system='Linux'), canvas=first, **options).engine['head_chunk'],
                          choose(replace(card, system='Linux'), canvas=geometry(672, 384, frames=243), **options).engine['head_chunk'])
+
+    def test_windows_int8_small_first_pass_keeps_eight_heads_through_fifteen_seconds(self):
+        from dataclasses import replace
+        from freevideo_engine.geometry import geometry
+        laptop = Hardware('8 GB card', (8, 9), 8585216000, 7310671872, 34075090944, 27260072756, system='Windows')
+        options = dict(available_backends={'sage2'}, attention='sage2/sage2', precision='int8')
+        plan = lambda frames, pictures=0, machine=laptop, **kw: choose(machine, canvas=dict(
+            geometry(384, 672, frames=frames), reference_video_tokens=pictures), **dict(options, **kw)).engine
+        for frames, pictures in ((311, 0), (328, 0), (328, 2996), (362, 0), (362, 770)):
+            with self.subTest(frames=frames, pictures=pictures):
+                engine = plan(frames, pictures)
+                self.assertEqual(engine['head_chunk'], 8)
+                self.assertFalse(engine['residual_offload'] or engine['attention_cpu_outputs'])
+        self.assertTrue(plan(328, 2996)['prefetch'])
+        # Where host memory cannot hold what is copied, the slot that reads ahead from the drive stays the only one.
+        little = plan(328, 2996, replace(laptop, ram_total=16 * GiB, ram_available=11 * GiB))
+        self.assertEqual((little['head_chunk'], little['prefetch']), (8, False))
+        # Past the measured length or rows, or with a LoRA, four heads stay.
+        self.assertEqual(plan(379)['head_chunk'], 4)
+        self.assertEqual(plan(362, 2996)['head_chunk'], 4)
+        self.assertEqual(plan(328, lora_max_block_bytes=20 * 2**20)['head_chunk'], 4)
 
     def test_windows_int8_first_pass_takes_a_wider_group_without_giving_up_blocks(self):
         from dataclasses import replace
@@ -1756,6 +1777,13 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(frames=longest):
                 self.assertEqual((row['kind'], row['frames']), ('shorter', longest))
                 self.assertEqual(geometry(1344, 768, seconds=row['seconds'])['frames'], longest)
+
+    def test_a_very_large_request_is_offered_the_largest_size_that_fits(self):
+        from freevideo_engine.policy import smaller_requests
+        rows = smaller_requests(8192, 4352, 56, lambda width, height, frames: width * height <= 21_300_000)
+        self.assertEqual([row['kind'] for row in rows], ['smaller'])
+        self.assertGreater(rows[0]['width'] * rows[0]['height'], 16_000_000)
+        self.assertEqual((rows[0]['width'] % 32, rows[0]['height'] % 32, rows[0]['frames']), (0, 0, 56))
 
     def test_a_refusal_names_smaller_requests_this_gpu_can_plan_now(self):
         from dataclasses import replace

@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import shared_file
+from . import shared_file, video_colour
 
 FPS = 24
 RATE = 48000
@@ -41,7 +41,7 @@ def source_span(clip):
 def validate_clip(clip, *, error=ValueError):
     """Call after ordinary range checks; return only explicitly saved fields."""
     speed, reverse = clip.get('speed', 1), clip.get('reverse', False)
-    if (type(speed) not in (int, float) or not math.isfinite(speed) or not .25 <= speed <= 4
+    if (type(speed) not in (int, float) or not math.isfinite(speed) or not .1 <= speed <= 16
             or Decimal(str(speed)) * 100 != round(speed * 100)):
         raise error('Invalid clip speed')
     if type(reverse) is not bool:
@@ -336,7 +336,7 @@ def reverse_copy(path, target, cancelled=None):
             if width:
                 pictures = VideoReader(path, clip, width, height, cancelled)
                 readers.callback(pictures.close)
-                video = output.add_stream('libx264', rate=FPS)
+                video = video_colour.written(output.add_stream('libx264', rate=FPS))
                 video.width, video.height, video.pix_fmt = width, height, 'yuv420p'
                 video.options = {'crf': '18', 'preset': 'fast'}
                 from . import video_threads

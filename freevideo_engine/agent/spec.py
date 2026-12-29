@@ -247,6 +247,8 @@ def sampling(value):
                 model_set, left = None, False
             if model_set:
                 note = None
+                if model_set.get('second') is not None and 'refine_steps' not in custom:
+                    refine = model_set['request']['refine_steps']       # its LoRA names one, and the caller does not
             elif left:
                 # Left from a set that is not in use any more: made as recommended, as it is when it is queued.
                 note, base, refine = None, accel_use.RECOMMENDED['base_steps'], accel_use.RECOMMENDED['refine_steps']

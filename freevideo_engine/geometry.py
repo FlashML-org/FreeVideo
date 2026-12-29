@@ -9,6 +9,10 @@ SHORTEST_LATENT_FRAMES = 12
 # The shortest video in seconds: the fewest frames that give SHORTEST_LATENT_FRAMES on the 17*n+5 grid, at 24 fps.
 SHORTEST_FRAMES = (SHORTEST_LATENT_FRAMES - 2) // 5 * 17 + 5
 SHORTEST_SECONDS = SHORTEST_FRAMES / 24
+# The longest side the video file can have: the H.264 encoder does not open for a longer one. Above about 4096 a side few
+# graphics cards decode the file, so players show it more slowly; it is still a whole video. Whether this computer has the
+# memory for a size is found when it is made, not here.
+LONGEST_SIDE = 16384
 
 
 def aligned_frames(requested):
@@ -19,6 +23,9 @@ def aligned_frames(requested):
 def geometry(width=1344, height=768, frames=None, seconds=None, *, shortest=False):
     if any(not isinstance(n, int) or n < 256 or n % 32 for n in (width, height)):
         raise InputError('width', 'Width and height must be multiples of 32, at least 256 pixels.')
+    for name, side in (('width', width), ('height', height)):
+        if side > LONGEST_SIDE:
+            raise InputError(name, 'A video file holds at most %d pixels a side.' % LONGEST_SIDE)
     if frames is not None and seconds is not None:
         raise ValueError('Specify frames or seconds, not both.')
     if seconds is not None and (not math.isfinite(seconds) or seconds <= 0):

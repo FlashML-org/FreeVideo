@@ -19,7 +19,9 @@ import time
 from . import lan_password, shared_file
 
 ALLOWED_FILE, ASKING_FILE = 'lan-addresses.json', 'lan-asking.json'
-ALLOWED_MOST, ASKING_MOST = 8, 4
+# Each is allowed by the person one by one. 100 is what the file has room for: a version that reads 16 KB of it, as every one
+# before this did, takes a longer file for an empty one.
+ALLOWED_MOST, ASKING_MOST, ANSWERS_KEPT = 100, 4, 32
 KEPT_SECONDS = 24 * 3600
 # What routers, containers and private networks between computers (100.64/10) give out. Not this device itself (127/8).
 NETWORKS = tuple(ipaddress.ip_network(each) for each in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7'))
@@ -99,9 +101,9 @@ def decide(engine, action, address, now=None):
             removed[address] = now
     elif action == 'ignore':
         ignored[address] = now
-        ignored = dict(sorted(ignored.items(), key=lambda row: row[1])[-32:])
     else:
         ignored.pop(address, None)
+    ignored, removed = (dict(sorted(rows.items(), key=lambda row: row[1])[-ANSWERS_KEPT:]) for rows in (ignored, removed))
     lan_password.save_private(file(engine, ALLOWED_FILE), dict(version=1, allowed=those, ignored=ignored, removed=removed))
 
 

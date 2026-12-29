@@ -1,7 +1,7 @@
 """Bringing a model back once the room it gave up is free again.
 
 Where idle models stay loaded (``server_mode.keeps_idle``: Linux and Windows), a model lets go when another program
-needs the card or host memory runs short, the picture model when a video needs its room, and the video model when a
+needs the card or host memory runs short, the picture model when a video, the prompt model or sound work needs its room, and the video model when a
 picture needs its room (the encoder stays). Where both do not fit, the one used last keeps the card: the other waits
 for room beside it. Without this, it stayed
 unloaded until the next job asked for it and paid the whole load then. Now, once that room is free again and has
@@ -33,7 +33,7 @@ QUIET_MOST_SECONDS = 15 * 60.
 HOST_SPARE_BYTES = 1 << 30
 # The releases that only made room: the model would have stayed. Others (closed, worker_exit, finished, a job's own
 # trim, an unreadable card) are not undone.
-REASONS = dict(image=('crowded', 'video_start'), video=('other_program_gpu', 'host_memory_low', 'image_model'))
+REASONS = dict(image=('crowded', 'video_start', 'lease_needed'), video=('other_program_gpu', 'host_memory_low', 'image_model'))
 # A warm-up that did not start because a job got there first: try again once it is done.
 BUSY = ('busy', 'video_busy')
 

@@ -47,8 +47,8 @@ def resolve_loras(serialized, names, resolve, previous=None):
         raise ValueError('Invalid LoRA selection')
     rows = json.loads(serialized)
     result = list(previous or [])
-    if not isinstance(rows, list) or len(rows) + len(result) > 32:
-        raise ValueError('Use at most 32 LoRAs per request')
+    if not isinstance(rows, list):
+        raise ValueError('Invalid LoRA selection')
     available = set(names)
     for row in rows:
         if not isinstance(row, dict) or set(row) - {'name', 'strength', 'enabled'}:
@@ -109,8 +109,9 @@ def resolve_assets(serialized, input_directory):
     from .media_request import MAX_LISTED, MAX_REFERENCES
     if not isinstance(rows, list) or len(rows) > MAX_LISTED:
         raise ValueError('Use at most %d media items, those switched off included' % MAX_LISTED)
-    # A card that is switched off takes no part in the request, so it does not count.
-    if sum(not isinstance(row, dict) or row.get('enabled', True) is not False for row in rows) > MAX_REFERENCES:
+    # A card that is switched off takes no part in the request, so it does not count; neither does a first, last or middle frame.
+    if sum(not isinstance(row, dict) or row.get('enabled', True) is not False and row.get('role') not in ('first', 'last', 'middle')
+           for row in rows) > MAX_REFERENCES:
         raise ValueError('Use at most %d media items' % MAX_REFERENCES)
     root = Path(input_directory).resolve()
     result = {}
@@ -204,13 +205,10 @@ def resolve_assets(serialized, input_directory):
                     reference['start'] = row['start']
             result.setdefault('references', []).append(reference)
         elif role == 'middle':
-            from .media_request import MAX_MIDDLE
             if kind != 'image':
                 raise ValueError('Middle frames must be images')
             if 'seconds' not in row:
                 raise ValueError('Set the time of each middle frame in seconds')
-            if len(result.get('middle', ())) >= MAX_MIDDLE:
-                raise ValueError('Use at most %d middle frames' % MAX_MIDDLE)
             result.setdefault('middle', []).append({'path': str(path), 'seconds': row['seconds']})
         else:
             raise ValueError('Media role must be first, last, middle or reference')

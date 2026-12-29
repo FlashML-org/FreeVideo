@@ -15,12 +15,14 @@ MiniMax H3 Community License, section III.2: the metadata states that the file w
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 SUFFIX = '.fp16.safetensors'
 MODIFIED = 'Modified by FreeVideo: nn.Linear parameters stored as FP16 (round to nearest even); other tensors unchanged.'
 _SIZES = {'F64': 8, 'F32': 4, 'F16': 2, 'BF16': 2}
 _CHUNK = 64 << 20
+_LINEAR = re.compile(r'decoder\.(proj_in|proj_out|transformer_blocks\.\d+\.(attn\.to_[qkv]|attn\.to_out\.0|ff\.net\.0\.proj|ff\.net\.2))\.(weight|bias)')
 
 
 def fp16_name(path):
@@ -32,14 +34,20 @@ def fp16_name(path):
 
 
 def linear_parameters(directory):
-    """Checkpoint names of every nn.Linear parameter of the video VAE in `directory`, from its config alone."""
-    import torch
-    from diffusers import AutoencoderKLMiniMaxH3
-    from .vae_weights import skeleton
-    model = skeleton(AutoencoderKLMiniMaxH3, Path(directory))
-    return frozenset(f'{module_name}.{name}' if module_name else name
-                     for module_name, module in model.named_modules() if isinstance(module, torch.nn.Linear)
-                     for name, _ in module.named_parameters(recurse=False))
+    """Checkpoint names of every nn.Linear parameter of the video VAE in `directory`, told by the names in its FP32 shards.
+
+    Without the model's code: where the environment is made again, the models come before the package that has it. A name
+    this rule got wrong would give other bytes, which `convert_shard` refuses by the published SHA-256."""
+    from .checkpoint_files import published_files
+    names = set()
+    for shard in published_files(Path(directory)):
+        if not shard.is_file():
+            continue
+        try:
+            names.update(name for name in _header(shard)[0] if _LINEAR.fullmatch(name))
+        except ValueError:      # its header cannot be read: `upgrade` reports this one alone, the others are converted
+            continue
+    return frozenset(names)
 
 
 def _header(path):

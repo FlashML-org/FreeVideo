@@ -18,6 +18,7 @@ from pathlib import Path
 import threading
 import uuid
 
+from . import video_colour
 from .comfy_library import _video, _report
 from .keep_awake import awake_for
 from .picture_open import open_picture
@@ -83,7 +84,7 @@ def first_frame(root, identity):
     _report(path)
     with av.open(str(path)) as reader:
         stream = reader.streams.video[0]; stream.thread_count = 1
-        frame = next(reader.decode(stream)).to_image()
+        frame = next(video_colour.frames(reader, stream)).to_image()
     frame.thumbnail((1600, 1800), Image.Resampling.LANCZOS)
     data = io.BytesIO(); frame.save(data, 'JPEG', quality=94)
     return data.getvalue()
@@ -142,7 +143,7 @@ def video_export(root, identity, data, stop):
             rate = source.average_rate or source.guessed_rate
             if not rate or not 1 <= float(rate) <= 120:
                 raise ValueError('Unsupported video frame rate')
-            video = writer.add_stream('libx264', rate=rate)
+            video = video_colour.written(writer.add_stream('libx264', rate=rate))
             video.width, video.height = template.size
             video.pix_fmt = 'yuv420p'
             video.options = {'crf': '18', 'preset': 'fast'}
@@ -162,7 +163,7 @@ def video_export(root, identity, data, stop):
                     for frame in packet.decode():
                         if stop.is_set(): raise InterruptedError('Sharing export cancelled')
                         image = base.copy()
-                        image.paste(frame.to_image().resize((width, height), Image.Resampling.LANCZOS), (x, y))
+                        image.paste(video_colour.told(reader, frame).to_image().resize((width, height), Image.Resampling.LANCZOS), (x, y))
                         rendered = av.VideoFrame.from_image(image)
                         rendered.pts, rendered.time_base = frame.pts, frame.time_base
                         for output in video.encode(rendered): writer.mux(output)

@@ -246,9 +246,28 @@ def status(environment=None):
         return None
 
 
-def credit(hardware, environment=None, *, reuse_encoder=False, keep_worker=False):
-    """Plan whole-worker budgets using only authenticated idle allocations."""
-    state = status(environment)
+def status_meanwhile(environment):
+    """Asks the resident worker for its status on a thread of its own: status()'s answer, once called."""
+    import threading
+    answer = {}
+    def ask():
+        try:
+            answer['state'] = status(environment)
+        except Exception as error:      # raised where the answer is taken, as status() would
+            answer['error'] = error
+    thread = threading.Thread(target=ask, name='freevideo-worker-status', daemon=True)
+    thread.start()
+    def taken():
+        thread.join()
+        if 'error' in answer:
+            raise answer['error']
+        return answer['state']
+    return taken
+
+
+def credit(hardware, environment=None, *, reuse_encoder=False, keep_worker=False, asked=None):
+    """Plan whole-worker budgets using only authenticated idle allocations. `asked`: the answer of a status_meanwhile."""
+    state = status(environment) if asked is None else asked()
     if not state or not hardware.gpu_uuid or state.get('gpu_uuid') != hardware.gpu_uuid or not state.get('idle'):
         return hardware, None
     gpu = state.get('reclaimable_gpu_bytes')

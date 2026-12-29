@@ -7,6 +7,7 @@ import time
 import threading
 from concurrent.futures import ThreadPoolExecutor, CancelledError
 
+from .base_model import own_record
 from .bootstrap import PACKAGE, model_target, installation_model_files
 from .locking import runtime_lock
 from . import kept_records
@@ -147,7 +148,6 @@ def _models(plan, retained):
         save(ledger, stamps, durable=True)      # verify_cache does not read them again
     from .storage import release_owned
     release = lambda path: release_owned(root, model_dir, path)    # an FP32 shard goes only where this installation owns it
-    files, _ = vae_files.upgrade_here(files, model_dir, lambda: disk_space.free_bytes(model_dir), remove=release)
     from .local_models import key as local_key, import_file
     lock = threading.RLock()
 
@@ -158,6 +158,7 @@ def _models(plan, retained):
             sys.stdout.write(json.dumps(dict(event=event, **details)) + '\n')
             sys.stdout.flush()
 
+    files, _ = vae_files.upgrade_here(files, model_dir, lambda: disk_space.free_bytes(model_dir), remove=release, emit=emit)
     replacements = {entry['path']: entry for entry in plan.get('replace_models', [])}
     if len(replacements) != len(plan.get('replace_models', [])):
         raise ValueError(model_repair.CHANGED)
@@ -670,6 +671,7 @@ def prepare(plan, out):
     verify_cache(plan, cache)
     record = {'cache': str(cache), 'verified_at_epoch': time.time(),
               'model_revision': json.loads((PACKAGE / 'dependencies.json').read_text(encoding='utf-8'))['models']['vdn_revision']}
+    record.update({key: said for key, said in own_record(root, cache).items() if key == 'model_revision'})
     if prepared:
         record['prepared_model'] = {k: prepared[k] for k in ('repo', 'revision', 'scale_granularity')}
     save(out, record)

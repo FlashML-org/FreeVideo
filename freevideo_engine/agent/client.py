@@ -11,6 +11,7 @@ import json
 import ipaddress
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import threading
@@ -20,6 +21,11 @@ import urllib.parse
 import urllib.request
 
 DONE = ('succeeded', 'failed', 'cancelled', 'interrupted')
+
+
+# Requests whose edits are done before they are answered: some hundred on a long timeline or a large picture take minutes.
+EDITS = re.compile(r'/(?:projects|images)/[^/]+/operations|/images/[^/]+/render|/media/edit|/jobs')
+EDIT_WAIT = 600
 
 
 class ApiError(Exception):
@@ -189,6 +195,12 @@ class Client:
                            problem.get('message') or payload.decode('utf-8', 'replace')[:500],
                            {k: v for k, v in problem.items() if k not in ('code', 'message')},
                            inbox=body.get('inbox')) from None
+        except TimeoutError:
+            # The server has the request and may still finish it: sent again as a new one it would be done twice.
+            reads = method == 'GET'
+            raise ApiError(0, 'unreachable', 'FreeVideo did not answer in time.' + ('' if reads else ' It may still have done this.'),
+                           dict(retryable=reads, next='Ask again in a moment.' if reads else 'Read the current state first. Send '
+                                'this again only if it was not done, with the same ref if it had one.')) from None
         except urllib.error.URLError:
             submission = method == 'POST' and (path.endswith('/jobs') or path.endswith('/resume'))
             raise ApiError(0, 'unreachable', 'The FreeVideo server could not be reached.',
@@ -209,7 +221,6 @@ class Client:
 
     def check_local_files(self, value):
         """Check the whole client-side input set before publishing the first asset."""
-        from .schema import MAX_UPLOAD_BYTES
         if isinstance(value, list):
             for child in value:
                 self.check_local_files(child)
@@ -217,7 +228,7 @@ class Client:
             if 'path' in value:
                 source = local_file(value['path'])
                 try:
-                    if not 0 < source.stat().st_size <= MAX_UPLOAD_BYTES:
+                    if not source.stat().st_size:
                         raise ValueError
                 except (OSError, ValueError, TypeError):
                     raise ApiError(422, 'invalid_media', 'Invalid local input') from None
@@ -247,6 +258,8 @@ class Client:
         shape = schema.request_contract(method, path)
         if shape is not None:
             schema.validate(shape, body)
+        if EDITS.fullmatch(path):
+            kw = {'timeout': max(self.timeout, EDIT_WAIT)} | kw
         return self.request(method, '/freevideo/agent/v1' + path, body, **kw)
 
     def hello(self, via='http'):
@@ -323,14 +336,11 @@ class Client:
         return self._upload(path, '/imports', ref=ref)
 
     def _upload(self, path, endpoint, *, ref=None, stage=None):
-        from .schema import MAX_UPLOAD_BYTES, MAX_JSON_UPLOAD_BYTES
+        from .schema import MAX_JSON_UPLOAD_BYTES
         source = local_file(path)
         stage = stage or (lambda name: None)
         try:
             size = source.stat().st_size
-            if size > MAX_UPLOAD_BYTES:
-                raise ApiError(413, 'too_large', 'File exceeds upload limit',
-                    dict(next='Reduce the file to at most %d bytes.' % MAX_UPLOAD_BYTES, details=[dict(limit_bytes=MAX_UPLOAD_BYTES)]))
             if size * 4 // 3 + 4096 <= MAX_JSON_UPLOAD_BYTES:
                 if endpoint == '/media':
                     data = source.read_bytes()

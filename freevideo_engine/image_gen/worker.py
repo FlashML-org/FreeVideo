@@ -56,8 +56,8 @@ class Inbox:
                                 self.busy = True
                                 self.cancel.clear()
                                 self.rows.put(value)
-                        elif action in ('warm', 'unwarm'):
-                            # A warm-up during a picture has nothing left to prepare.
+                        elif action in ('warm', 'unwarm', 'make_room'):
+                            # A warm-up during a picture has nothing left to prepare, and its room is not to be given.
                             if not self.busy:
                                 self.rows.put(value)
                         else:
@@ -216,12 +216,77 @@ def hold(runner, idle_seconds=keep.IDLE_SECONDS, ahead=False):
     if torch is not None:
         torch.cuda.empty_cache()
     read, limit, least = lambda: keep.card_free_bytes(runner.device), keep.limit(runner.device), 0
+    room = easy(runner)
     free = keep.whole_card_free(runner.device) if ahead and windows() else None
     if free is not None:
         read, limit, least = lambda: keep.whole_card_free(runner.device), max(1, min(limit, free // 2)), keep.AHEAD_CARD_FREE
+        room = dict(room, free=None, card_least=None)   # the share that reserve is read by does not move for others there
     return keep.Crowding(read, limit=limit, least=least,
                          others=lambda: keep.card_other_use(runner.device), host=keep.host_available_bytes,
-                         host_least=getattr(runner, 'host_least_bytes', keep.HOST_LEAST_BYTES), host_after=idle_seconds)
+                         host_least=getattr(runner, 'host_least_bytes', keep.HOST_LEAST_BYTES), host_after=idle_seconds, **room)
+
+
+def easy(runner):
+    """The room at which what other programs take is no reason to give anything back (``keep.Crowding``)."""
+    return dict(free=lambda: keep.card_free_bytes(runner.device), card_least=keep.card_reserve(runner.device),
+                host_easy=keep.HOST_EASY_BYTES)
+
+
+def give_back(runner, crowding):
+    """Give other programs what they need out of the waiting model and keep the rest; False when the runner cannot
+    (it has nothing left to give, or keeps no copy to give back in part) and the worker has to leave."""
+    release = getattr(runner, 'give_back', None)
+    if release is None:
+        return False
+    card, host = crowding.needs()
+    if not card and not host:
+        return True   # given back by someone else meanwhile
+    try:
+        given = release(card=card, host=host)
+    except Exception as error:
+        print('image worker give back failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
+        return False
+    if not given:
+        return False
+    release_memory()
+    print('image worker gave back room and stays: card %.1f GiB, host %.1f GiB' % (card / 2**30, host / 2**30),
+          file=sys.stderr, flush=True)
+    return True
+
+
+def make_room(runner, value):
+    """The service's own next work needs the card: take what it asks for off it and keep the weights in host memory.
+    ``card`` is the bytes wanted; with ``slim`` it leaves what can be loaded again and keeps the rest of the worker, before
+    a video that would not be planned the same beside the whole. False when the model cannot leave the card quickly and stay; whether what
+    it gave is enough the service reads off the card."""
+    card = value.get('card')
+    if runner is None:
+        return True
+    if value.get('slim'):
+        slim = getattr(runner, 'slim', None)
+        if slim is None:
+            return False
+        try:
+            slim()
+        except Exception as error:
+            print('image worker make room failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
+            return False
+        release_memory()
+        return True
+    # A model whole on the card has no copy in host memory: writing one takes longer than the work can wait.
+    if getattr(runner, 'copies_to_leave', False):
+        return False
+    release = getattr(runner, 'give_back', None)
+    if release is None:
+        return False
+    try:
+        given = release(card=max(0, int(card)))
+    except Exception as error:
+        print('image worker make room failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
+        return False
+    if given:
+        release_memory()
+    return True
 
 
 def drop(runner):
@@ -239,6 +304,8 @@ def drop(runner):
 def release_memory():
     """Collect, then return the card's and the host's cached memory: torch keeps freed locked (pinned) pages cached, and they stay charged to the process, so the next model loaded in this worker would find them still taken."""
     import gc
+    from ..failure_cleanup import forget_shared_input
+    forget_shared_input()
     gc.collect()
     torch = sys.modules.get('torch')
     if torch is not None and torch.cuda.is_available():
@@ -295,10 +362,10 @@ def server_hold(runner, root):
         torch.cuda.empty_cache()
     # The whole-card reading is left out: the video worker in the same tree takes and gives back card memory.
     return keep.Crowding(lambda: None, others=others, host=keep.host_available_bytes, host_limit=float('inf'),
-                         host_least=getattr(runner, 'host_least_bytes', keep.HOST_LEAST_BYTES))
+                         host_least=getattr(runner, 'host_least_bytes', keep.HOST_LEAST_BYTES), **easy(runner))
 
 
-def idle_wait(runner, requested, idle_seconds, *, at_least=0., ahead=False):
+def idle_wait(runner, requested, idle_seconds, *, at_least=0., ahead=False, watch_after=None):
     """(seconds, crowding) for the next wait: the long wait a kept model may have (``keep.wait_seconds``), at least
     ``at_least`` while the page is warming, and a watch that ends any wait longer than the idle time once another
     program needs the card or host memory. A warm-up never shortens the wait a picture left. In server mode the
@@ -322,7 +389,9 @@ def idle_wait(runner, requested, idle_seconds, *, at_least=0., ahead=False):
     if wait <= idle_seconds:
         return idle_seconds, None
     try:
-        return wait, hold(runner, idle_seconds, ahead)
+        # The host is watched only after the idle time, except in a wait that goes on after giving room back
+        # (``watch_after`` 0): another program is known to be there, so its host memory counts at once.
+        return wait, hold(runner, idle_seconds if watch_after is None else watch_after, ahead)
     except Exception as error:
         # A hold that cannot start is the normal short wait.
         print('image worker hold failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
@@ -381,18 +450,29 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
     back_detector = None
     back_detector_loaded = False
     wait, crowding = idle_seconds, None
+    asked = None   # the idle limit the last request asked for
     try:
         while not inbox.closed.is_set():
             # When the wait now starting ends; a warm-up keeps at least what is left of it.
             until = time.monotonic() + wait
             value = next_request(inbox, wait, crowding)
             if value is None and crowding is not None and not inbox.closed.is_set() and time.monotonic() < until:
+                if runner is not None and give_back(runner, crowding):
+                    # The rest of the wait, watching from what is free now.
+                    wait, crowding = idle_wait(runner, asked, idle_seconds, at_least=until - time.monotonic(),
+                                               ahead=not made, watch_after=0.)
+                    continue
                 # Another program needed the room: the service records this reason instead of an idle end.
                 print(keep.CROWDED_LINE, file=sys.stderr, flush=True)
             if value is not None and value.get('action') in ('warm', 'unwarm'):
                 value = latest(inbox, value)
             if value is None or inbox.closed.is_set():
                 break
+            if value.get('action') == 'make_room':
+                send(phase='room', id=value.get('id'), stays=make_room(runner, value))
+                wait, crowding = idle_wait(runner, asked, idle_seconds, at_least=until - time.monotonic(), ahead=not made)
+                continue
+            asked = value.get('keep_seconds')
             if value.get('action') == 'unwarm':
                 # The page was left: the wait a picture would have left, from now on.
                 wait, crowding = idle_wait(runner, value.get('keep_seconds'), idle_seconds, ahead=not made)
@@ -591,6 +671,9 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                         except Exception as error:
                             print('image runner close failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
                     runner = None
+                    release_memory()
+                elif result is not None and result.get('code') == 'no_memory':
+                    # The next try, with the same runner, has the card without what this one left on it.
                     release_memory()
                 with inbox.mutex:
                     inbox.busy = False

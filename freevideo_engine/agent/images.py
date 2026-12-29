@@ -21,7 +21,6 @@ from . import edit, errors, schema, spec
 from .jobs import JobError
 from ..picture_open import open_picture
 
-MAX_OPERATIONS = 64
 MAX_RECEIPTS = 256
 MAX_HISTORY = 32
 MAX_HISTORY_BYTES = 8 * 2**20

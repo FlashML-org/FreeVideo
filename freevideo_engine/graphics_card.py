@@ -10,8 +10,9 @@ import subprocess
 
 GiB = 1 << 30
 # Below this neither the first page nor setup goes on (capabilities.too_little_gpu_memory reads the same number). What
-# FreeVideo recommends is more: 8 GB.
-SMALLEST_BYTES = int(4.25 * GiB)
+# FreeVideo recommends is more: 8 GB. A card of 4 GiB of which other programs held 1 GiB made 5 s of 960x544 at the
+# fastest and at the light level (peak 2994 MiB, 16 GiB of system memory), so cards sold with 4 GB go on.
+SMALLEST_BYTES = int(3.5 * GiB)
 LOWEST_CAPABILITY = (8, 0)
 KINDS = ('gpu-memory', 'gpu-architecture', 'gpu-vendor')      # failure_details' kinds for the same three
 

@@ -118,7 +118,9 @@ FAMILIES = (('wan', re.compile(r'\.(?:self_attn|cross_attn)\.|\.ffn\.\d|^head\.h
             # LTX: its video attention (attn1, attn2) and its audio branch (audio_attn1/2, the audio-video cross
             # attention both ways, audio_ff). This model's own layers are attn.orig.*, audio_proj_in/out.
             ('ltx', re.compile(r'\.(?:audio_)?attn[12]\.|\.(?:audio_to_video|video_to_audio)_attn\.|\.audio_ff\.')),
-            ('sd', re.compile(r'down_blocks|up_blocks|input_blocks|lora_te|text_model')))
+            ('sd', re.compile(r'down_blocks|up_blocks|input_blocks|lora_te|text_model')),
+            # The picture model MOSS-Image (image_gen/moss_lora.py): its blocks' projections, as no other model names them.
+            ('moss', re.compile(r'(?:^|[._])layers[._]\d+[._]proj[._](?:q|k|v|o|qkv|ffn_up_gate|ffn_down)[._]')))
 
 
 # A language model (a prompt rewriter, a text encoder) also has self_attn layers; it is not a Wan model.

@@ -369,19 +369,19 @@ def from_comfy(source, *, resolve=None):
     if references:
         media['references'] = references
 
-    loras, seen, link = [], set(), inputs.get('loras')
-    # A request takes at most 32 (comfy_assets.resolve_loras): what comes after one too many is not read.
-    while _link(link) and str(link[0]) not in seen and len(loras) <= 32:
+    stacks, seen, link = [], set(), inputs.get('loras')
+    while _link(link) and str(link[0]) not in seen:
         seen.add(str(link[0]))
         node = graph.get(str(link[0])) or {}
         if node.get('class_type') != 'FreeVideoLoRAStack':
             strange.append(node.get('class_type') or 'missing node')
             break
         stack = node.get('inputs', {})
-        loras = [dict(name=row['name'], strength=float(row['strength']) if isinstance(row.get('strength'), (int, float)) and not isinstance(row.get('strength'), bool) else 1.)
+        stacks.append([dict(name=row['name'], strength=float(row['strength']) if isinstance(row.get('strength'), (int, float)) and not isinstance(row.get('strength'), bool) else 1.)
                  for row in _rows(_value(graph, stack.get('adapters'), strange))
-                 if row.get('enabled', True) and isinstance(row.get('name'), str)] + loras
+                 if row.get('enabled', True) and isinstance(row.get('name'), str)])
         link = next((stack[k] for k in ('loras', 'previous', 'stack') if _link(stack.get(k))), None)
+    loras = [row for rows in reversed(stacks) for row in rows]     # the last node of the line was put on first
     if _link(inputs.get('conditioning')):
         strange.append((graph.get(str(inputs['conditioning'][0])) or {}).get('class_type') or 'missing node')
     if strange:

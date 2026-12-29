@@ -112,6 +112,8 @@ class Sessions:
         self._order, self._device_given, self._host_wrote, self._host_given, self._may_use = 1, 0, {}, {}, set()
         self._aside = {}  # (session, reader): when, and the user's messages given with an answer to something else, not yet with a wait.
         self._shares = {}       # conversation: {reader: the readers it shares the user's messages with, each given to one}
+        self._left = {}         # conversation: the assistants it was handed on from: they hear nothing there until it is handed back
+        self._before = {}       # conversation: those it was with, undecided yet: one of the two has not waited for words
         self._holds = {}        # conversation: (the reader whose wait took the user's last message there, when)
         self._taken = {}        # (conversation, reader): messages up to here went to one it shares them with
         self._stop_refused = {}                  # When an agent's changes were refused for it, and which.
@@ -180,6 +182,10 @@ class Sessions:
                             if isinstance(row, dict) and 'confirm' in row:
                                 _check(schema.obj(dict(confirm=schema.CONFIRM_ID, answer=schema.enum(ANSWER_NOTES)), ('confirm', 'answer')), row)
                                 found[5].setdefault(row['confirm'], set()).add(row['answer'])
+                                continue
+                            if isinstance(row, dict) and 'left' in row:
+                                _check(schema.obj(dict(left=schema.array(schema.string(80))), ('left',)), row)
+                                self._left[sid] = set(row['left'])
                                 continue
                             if isinstance(row, dict) and 'withdrawn' in row:
                                 _check(schema.obj(dict(place, withdrawn={'const': True}), ('seq', 'mid', 'withdrawn')), row)
@@ -444,6 +450,8 @@ class Sessions:
                 del self._readers[key]
             self._drop_aside(sid)
             self._shares.pop(sid, None)
+            self._left.pop(sid, None)
+            self._before.pop(sid, None)
             self._holds.pop(sid, None)
             self._host_given.pop(sid, None)
             self._host_wrote = {key: order for key, order in self._host_wrote.items() if key[0] != sid}
@@ -944,17 +952,83 @@ class Sessions:
             rows = [row for sid, row in self._meta.items() if client in self._clients[sid]]
             return max(rows, key=lambda r: (r['updated_at'], r['id']))['id'] if rows else None
 
-    def current_for(self, client) -> str | None:
+    def _gone(self, sid, client) -> bool:
+        """Whether this conversation went on with another assistant (hand_over). Only one with several names in it can have."""
+        if len(self._clients[sid]) < 2:
+            return False
+        self._beside(sid)
+        return client in self._left.get(sid, ())
+
+    def hand_over(self, sid, client, *, listens=True) -> None:
+        """The user speaks to `client` in a conversation that is with another assistant: it goes on there, from where that
+        one had read to. Once it `listens` (it waits for the user's words), the other one hears nothing there any more; back
+        again, it hears them in its own conversations, and there again once they speak while it is the one connected. Until
+        then both may, each sentence given to one: the names may be two halves of one assistant, its tools connected first
+        and the half that talks not yet. Only this conversation, only by speaking."""
+        with self.lock:
+            self._get(sid)
+            self._beside(sid)
+            gone = {name for name in self._clients[sid] if self._gone(sid, name)}
+            if client in self._clients[sid] and client not in gone and sid not in self._before:
+                return
+            others = self._clients[sid] - {client}
+            leaving = others - gone if listens else set()
+            left, undecided = gone - {client} | leaving, others - gone - leaving
+            # On disk first: what could not be written has not happened, and the next try does all of it.
+            if left != self._left.get(sid, set()):
+                self._keep_beside(sid, dict(left=sorted(left)), durable=True)
+                self._left[sid] = left
+            if client not in self._clients[sid] or client in gone:
+                first = self._initial_seq[sid]
+                self._clients[sid].add(client)
+                self._readers[sid, client] = max(self._readers.get((sid, reader), first) for reader in (client, *others))
+            group = {name: near - left for name, near in self._shares.pop(sid, {}).items() if name not in left}
+            if undecided:
+                self._before[sid] = undecided
+                for other in undecided:
+                    group.setdefault(client, set()).add(other)
+                    group.setdefault(other, set()).add(client)
+                self._shares[sid] = group
+            else:
+                self._before.pop(sid, None)
+        for other in others:
+            self.wake(other)
+
+    def _whose(self, sid, client=None):
+        """`client` where it hears the user in this conversation, else the assistant that does; the one it began with where
+        the one it went to left nothing in it before a restart."""
+        here = sorted(name for name in self._clients[sid] if not self._gone(sid, name))
+        began = self._meta[sid]['client']
+        return client if client in here else began if began in here else next(iter(here), began)
+
+    def is_with(self, sid, client) -> bool:
+        """Whether this assistant hears the user in this conversation."""
+        with self.lock:
+            return sid in self._meta and client in self._clients[sid] and not self._gone(sid, client)
+
+    def current_for(self, client, *, hears=False) -> str | None:
         """The conversation this client's user is in: the newest one, or an older one the user spoke or
         answered in after that; what the agent or the server writes never moves the user. Until the user
-        has opened a conversation or spoken on the page, it is wherever the latest work is, as before."""
+        has opened a conversation or spoken on the page, it is wherever the latest work is, as before.
+        With `hears`, for the assistant itself: none that went on with another one."""
         with self.lock:
-            rows = [sid for sid in self._meta if client in self._clients[sid]]
+            rows = [sid for sid in self._meta if client in self._clients[sid] and not (hears and self._gone(sid, client))]
             if not rows:
                 return None
             if not self._chosen.intersection(rows):
                 return max(rows, key=lambda sid: (self._meta[sid]['updated_at'], sid))
             return max(rows, key=lambda sid: (self._acted[sid], sid))
+
+    def last_client(self) -> str | None:
+        """The assistant the user was with last, by the kept conversations alone (after a restart nobody has called yet): of the
+        one they last opened or spoke in, else of the one something happened in last, of those they have spoken in."""
+        with self.lock:
+            rows = [sid for sid in self._said if self._clients[sid]]
+            if not rows:
+                return None
+            mine = self._chosen.intersection(rows)
+            sid = max(mine, key=lambda sid: (self._acted[sid], sid)) if mine else max(rows, key=lambda sid: (self._meta[sid]['updated_at'], sid))
+            return self._whose(sid)
 
     def listens_in(self, client, named=None, last=None) -> str | None:
         """The conversation a waiting agent hears: the one its user is in, also when it names another one (agents pass the
@@ -962,7 +1036,7 @@ class Sessions:
         until the user has opened or spoken in any; what they said in it, or in the `last` one it heard, before they left comes
         first, then what they said in others since then, the earliest first."""
         with self.lock:
-            rows = [sid for sid in self._meta if client in self._clients[sid]]
+            rows = [sid for sid in self._meta if client in self._clients[sid] and not self._gone(sid, client)]
             if named in rows and not self._chosen.intersection(rows):
                 return named
         for before in (last, named):
@@ -974,7 +1048,7 @@ class Sessions:
             for _, sid in since[:-1]:           # the newest is where the user is
                 if any(row['type'] == 'message' for row in self.unread(sid, client, peek=True)):
                     return sid
-        return self.current_for(client)
+        return self.current_for(client, hears=True)
 
     def joins(self, sid, client, other, *, shares=False):
         """This agent goes on in the conversation the user is in with `other` (maybe itself under another name), from where
@@ -1019,14 +1093,23 @@ class Sessions:
         for client in clients:
             self.wake(client)
 
-    def history(self, client, *, limit=50) -> list[dict]:
-        """This client's conversations the user has spoken in, for the page: latest change first."""
+    def client_of(self, sid, client) -> str | None:
+        """Whose reading the page shows in this conversation: `client` where it takes part, else the assistant it was with."""
+        with self.lock:
+            return self._whose(sid, client)
+
+    def history(self, client, *, limit=50, everyone=False, worked=()) -> list[dict]:
+        """This client's conversations the user has spoken in, for the page: latest change first. With `everyone`, those with
+        other assistants too: another one connected, or the same under another name, takes none of them off the page. `worked`
+        names those with tasks in them ({id: a title}): they are listed though the user never spoke there."""
         current = self.current_for(client)
         with self.lock:
-            rows = sorted((row for sid, row in self._meta.items() if client in self._clients[sid] and sid in self._said),
+            rows = sorted((row for sid, row in self._meta.items() if (everyone or client in self._clients[sid]) and (sid in self._said or sid in worked)),
                           key=lambda r: (r['updated_at'], r['id']), reverse=True)
-            return [dict(id=r['id'], title=self._titles.get(r['id']) or self._said[r['id']], updated_at=r['updated_at'], current=r['id'] == current)
-                    for r in rows[:limit]]
+            return [dict(id=r['id'], title=title or 'Tasks', updated_at=r['updated_at'], current=r['id'] == current,
+                         **({} if r['id'] in self._said else dict(unspoken=True)),
+                         **({} if title else dict(untitled=True)))        # the page has its own word for one with no name
+                    for r in rows[:limit] for title in [self._titles.get(r['id']) or self._said.get(r['id']) or worked[r['id']]]]
 
     def read_until(self, sid, reader) -> int:
         """The last event this reader has been given; unread() moves it."""
@@ -1165,6 +1248,8 @@ class Sessions:
         _check(schema.string(80), reader)
         with self.lock:
             meta = self._get(sid)
+            if reader in self._clients[sid] and self._gone(sid, reader):
+                return []
             self._settle(sid)
             key = (sid, reader)
             after = self._readers.get(key, self._initial_seq[sid])

@@ -11,7 +11,8 @@ from pathlib import Path
 import torch
 
 from . import model_folder, shared_reading
-from .weight_delta import WeightDelta, blocks as delta_blocks, off_card, on_card
+from .torch_compat import empty_host_cache
+from .weight_delta import ROOT, WeightDelta, blocks as delta_blocks, off_card, on_card
 
 
 def _manifest(folder):
@@ -50,6 +51,11 @@ def _bytes(layers, wanted=lambda value: True):
 
 def _locked(layers):
     return _bytes(layers, lambda value: value.device.type == 'cpu' and value.numel() and value.is_pinned())
+
+
+def given_back(engine, resident_blocks):
+    """The locked bytes that a move of more blocks onto the card (`rebind`) gives back."""
+    return _locked(list(engine.transformer.transformer_blocks)[engine.config['resident_blocks']:resident_blocks])
 
 
 def _pin_options(engine):
@@ -131,21 +137,21 @@ def change_weights(engine, settings):
             engine.config['steps'] = None       # only the sampling tables: set_sampling reads them before the next video
         engine.config['weight_delta'] = dict(settings)
         return dict(resident_layers=0)
-    layers = {}
+    model, resident, layers = engine.transformer, 0, {}
+    places = list(delta_blocks(model))
     if settings is not None:
         new = WeightDelta(settings['path'])      # read whole before the first block changes
-        layers = new.layers
-    model, resident = engine.transformer, 0
+        places, layers = new.places(model), new.layers
     engine.rebinding = True
     # By the plan, not by where the tensors are: a parked block that was not brought back still holds the change.
-    keeps = [model.norm_out, *list(model.transformer_blocks)[:engine.config['resident_blocks']],
+    keeps = [*(layer for name, layer in places if name in ROOT), *list(model.transformer_blocks)[:engine.config['resident_blocks']],
              *([] if engine.config['offload_refiner'] else model.token_refiner.refiner_blocks)]
     keeps = {id(layer) for layer in keeps}
-    for name, layer in delta_blocks(model):
+    for name, layer in places:
         on = id(layer) in keeps
         if on:
             off_card(layer, name, shared_reading.places(engine))
-            resident += name != 'norm_out'
+            resident += name not in ROOT
         layer._freevideo_change = layers.get(name)
         if on:
             on_card(layer)
@@ -161,7 +167,9 @@ def change_weights(engine, settings):
 
 
 @torch.no_grad()
-def rebind(engine, cache, resident_blocks=None):
+def rebind(engine, cache, resident_blocks=None, pin_host_gb=None):
+    """`pin_host_gb`: what this request may lock in host memory; None: what the model was loaded with."""
+    from .interval_heads import load as load_heads
     from .lora_online import attach_block, branch_factors, detach_block
     from .offload import restream_layer
     from .runtime import _load_safetensors
@@ -191,8 +199,12 @@ def rebind(engine, cache, resident_blocks=None):
         source = _source(engine, after, cache, folder, wanted)
     locked = {layer: all(value.is_pinned() for value in _tensors(layer))
               for layer in engine.offload_layers if not hasattr(layer, '_freevideo_streamed_layout')}
+    heads = load_heads(cache, after, _load_safetensors)
 
     engine.rebinding = True
+    if pin_host_gb is not None:
+        config['pin_host_gb'] = pin_host_gb
+    unlocked = given_back(engine, wanted)
     for index in changed:
         part = model if index == 'root' else blocks[int(index)]
         if index in old:
@@ -223,6 +235,7 @@ def rebind(engine, cache, resident_blocks=None):
     engine.pinned_model_bytes = pinned
     engine.cache, engine.model_folder = cache, folder
     engine.online_lora_root = new.get('root', {}).get('file')
+    engine.interval_heads = heads
     if after['source_id'] != before['source_id']:
         # LoRAs reach the text refiner too: what it made with the old ones is not used again.
         engine.refined_text_memo = {}
@@ -232,5 +245,7 @@ def rebind(engine, cache, resident_blocks=None):
     if changed or wanted != held:
         engine.device_backend.synchronize()
         engine.device_backend.empty_cache()
+    if unlocked:
+        empty_host_cache(torch)     # else the allocator keeps those pages locked
     engine.rebinding = False
     return dict(lora_blocks=len(changed), resident_blocks=[held, wanted])

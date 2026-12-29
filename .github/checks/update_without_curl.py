@@ -1,6 +1,6 @@
 """No curl of this Windows can be used: does FreeVideo still update by itself, down to the new version being open? (Windows, as an administrator)
 
-    python update_without_curl.py <missing|late|stops> <source of the release before> <folder of the release before that> <folder of this package>
+    python update_without_curl.py <missing|late|stops|switch> <source of the release before> <folder of the release before that> <folder of this package>
                                   <new empty folder>
     python update_without_curl.py away          takes the entry out where the first was ended in the middle
 
@@ -19,7 +19,14 @@ it, and closes for it; the real package of that release opens, and brings the in
 
 That last step makes a curl ready of its own where Windows has none that works. The entry goes by the name and would stop that one
 too, which no broken curl does. So in missing and late it is taken out once the launcher has closed. In stops it stays until the
-window of the new version is there, and what becomes of the installation then is told and not judged.
+window of the new version is there, and what becomes of the installation then is told and not judged: the release before is what runs there.
+
+  switch   this package itself is opened over an installation two releases back, with the entry of `stops` in place all the time: no curl
+           starts, its own neither. The window must be there, and the key to update the installation, pressed by the launcher's own
+           code, must bring it to this version all the same. This key only changes the code where nothing else is asked for, and never
+           comes to the step that gets a curl ready. So the installation is then checked as Repair does it, which begins with that
+           step: its record must say that no curl started, its own neither, and the check must come to its plan. The release two
+           back is asked the same first, and stops there. Nothing is installed: that large files arrive without curl is not shown here.
 
   control  the update code of the release before stops at it, with no kind of its own for it
   what must hold   the update arrives by itself and is the published file; that version opens, and the installation becomes that version
@@ -41,10 +48,11 @@ import time
 from back_check import FROZEN, INSTALL, CannotTell, Version, free_port, sha
 import older_app
 from real_update import Desk, Evidence, online, until, windows_of
+from source_layout_check import STEP
 
 PLACE = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\curl.exe'
 MARK = 'FreeVideoCheck'
-STATUS = dict(missing='CURL_NOT_FOUND', late='CURL_VERSION_TIMEOUT', stops='CURL_START_FAILED')
+STATUS = dict(missing='CURL_NOT_FOUND', late='CURL_VERSION_TIMEOUT', stops='CURL_START_FAILED', switch='CURL_START_FAILED')
 
 FETCH = r'''import json, sys, time
 sys.path.insert(0, sys.argv[1])
@@ -63,6 +71,19 @@ except Exception as error:
     kind = update.failure_kind(error)
     said = dict(error=type(error).__name__, kind=kind, text=update.error_text(dict(error_code=kind, retry_at=1)), detail=str(error)[:300])
 print('SAID ' + json.dumps(dict(said, seconds=round(time.monotonic() - began, 1))))'''
+
+# The check of an installation that Repair begins with, by the launcher's own code; nothing is installed.
+LOOK = STEP.split("s = session()")[0] + '''
+from freevideo_engine import curl_windows
+s = session()
+began = time.time()
+s.controller.run('inspect', dict(s.setup_values(s.installed_form(s.form)), only='engine', repair=True))
+row = settled(s)
+receipt = curl_windows.cache_root(dict(os.environ, FREEVIDEO_HOME=x)) / 'curl-diagnostic.json'
+told = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() and receipt.stat().st_mtime >= began - 2 else {}
+print(json.dumps(dict(status=row.get('status'), plan=bool(row.get('plan')), errors=[str(e)[:300] for e in row.get('errors') or []], error=str(row.get('error') or '')[:900],
+                      curl=dict(status=told.get('status'), selected=told.get('selected'), candidates=[c['status'] for c in told.get('candidates', [])],
+                                own=[a.get('probe', {}).get('status', a.get('status')) for a in told.get('repair_attempts', [])]) if told else None)))'''
 
 # This package's code in the place of an earlier launcher, as its window's timer drives it. Nobody presses anything.
 WALK = FROZEN + '''
@@ -105,7 +126,7 @@ class NoCurl:
 
     def __init__(self, way):
         python = '"%s" -I -c ' % sys.executable
-        self.instead = dict(missing=r'C:\no such folder\none.exe', late=python + '"import time; time.sleep(60)"', stops=python + '"import os; os._exit(3)"')[way]
+        self.instead = dict(missing=r'C:\no such folder\none.exe', late=python + '"import time; time.sleep(60)"', stops=python + '"import os; os._exit(3)"')['stops' if way == 'switch' else way]
 
     def __enter__(self):
         import winreg
@@ -339,6 +360,76 @@ def run(way, before, earlier, package, work, no_curl):
     say(works(dict(os.environ)), 'curl works again afterwards')
 
 
+def look(computer, version, need_receipt=True):
+    """What the check of the installation came to, and whether it stopped for want of a curl. It only counts where the record of that very
+    check says that nothing started, not even the one FreeVideo gets ready itself."""
+    began = time.monotonic()
+    done = computer.code(version, LOOK, version.update, 'look', computer.place / 'FreeVideo-engine', free_port())
+    if done.returncode or not done.stdout.strip():
+        raise CannotTell('the check of the installation did not answer: ' + plain(done.stderr[-1500:]))
+    row = json.loads(done.stdout.splitlines()[-1])
+    print('%s checks the installation, %d s:' % (version.name, time.monotonic() - began), plain(str(row)), flush=True)
+    curl = row['curl']
+    if need_receipt and not (curl and not curl['selected'] and curl['own'] and set(curl['own']) == {STATUS['switch']}):
+        raise CannotTell('that check did not come to a curl of its own that does not start: ' + plain(str(curl)))
+    return row['status'] == 'review' and row['plan'], 'CURL_' in ' '.join([row['error'], *row['errors']])
+
+
+def switch(earlier, package, work, no_curl):
+    old, new = Version(earlier, work), package if isinstance(package, Version) else Version(package, work)
+    print('%s is opened over an installation of %s' % (new.name, old.name), flush=True)
+    if new.name == old.name:
+        raise CannotTell('both are one version')
+    if not works(dict(os.environ)):
+        raise CannotTell('no curl works here to begin with')
+    computer, watch = Desk(work / 'computer'), None
+    computer.first_source, computer.asks = str(old.bundle / 'engine-source'), None
+    try:
+        made = computer.code(old, INSTALL, old.update, computer.place, free_port())
+        if made.returncode:
+            raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
+        if computer.value(older_app.SOURCE) != old.name:
+            raise CannotTell('the stand-in installation is not of ' + old.name)
+        with no_curl('switch') as env:
+            if works(env):
+                raise CannotTell('a curl still answers')
+            computer.env['PATH'] = env.get('PATH', '')
+            watch = Watch(computer)
+            computer.file(computer.launcher_of(new))()
+            shown = until(120, lambda: window(computer, new.sha))
+            say(shown, '%s opens, its window is there while no curl can be used' % new.name)
+            tell(computer, watch, work, 'open')
+            for process in computer.launchers():        # one launcher at a time at an installation
+                process.kill()
+            until(20, lambda: not computer.launchers())
+            # The key to update what is installed, pressed by the launcher's own code.
+            planned, for_curl = look(computer, old)
+            if tuple(int(part) for part in old.name.split('.')) < (0, 7, 15) and (planned or not for_curl):
+                raise CannotTell('%s needs a curl for this check, and did not stop' % old.name)
+            began = time.monotonic()
+            done = computer.code(new, STEP, new.update, 'update', computer.place / 'FreeVideo-engine', free_port())
+            row = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else done.stderr[-1800:]
+            print('the key answers, after %d s:' % (time.monotonic() - began), plain(str(row)), flush=True)
+            moved = isinstance(row, dict) and (row['then'], row['engine']) == ('open', new.name)
+            say(moved, 'the installation is %s too, with no curl at all' % new.name)
+            done = computer.code(new, STEP, new.update, 'open', computer.place / 'FreeVideo-engine', free_port())
+            row = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else done.stderr[-1800:]
+            again = isinstance(row, dict) and (row['then'], row['engine']) == ('open', new.name)
+            say(again, 'opened again, it runs %s' % new.name)
+            if not (moved and again):
+                print('opened again:', plain(str(row)), flush=True)
+                tell(computer, watch, work, 'not switched')
+            planned, for_curl = look(computer, new)
+            say(planned and not for_curl, '%s checks the installation to its plan, with no curl at all' % new.name)
+            if works(env):
+                raise CannotTell('a curl answered again before the end')
+    finally:
+        if watch is not None:
+            watch.end()
+        computer.close()
+    say(works(dict(os.environ)), 'curl works again afterwards')
+
+
 def main(no_curl=None):
     if no_curl is None:
         if os.name != 'nt':
@@ -354,7 +445,10 @@ def main(no_curl=None):
     before, earlier, package, work = (Path(place).resolve() for place in places)
     work.mkdir(parents=True, exist_ok=True)
     try:
-        run(way, before, earlier, package, work, no_curl)
+        if way == 'switch':
+            switch(earlier, package, work, no_curl)
+        else:
+            run(way, before, earlier, package, work, no_curl)
     except CannotTell as error:
         print(error)
         print('VERDICT:', 'FAIL' if bad else 'CANNOT TELL', flush=True)

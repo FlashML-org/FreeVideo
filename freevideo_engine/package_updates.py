@@ -22,6 +22,7 @@ from .environments import constraints_file, uv_build_environment, uv_file_argume
 from .log_tail import tail as log_tail
 from .long_paths import io_path, plain, plain_errors
 from .monitoring import save
+from .prebuilt_wheels import ONLY_WHEELS
 from .runtime_libraries import package_files, site_packages
 from .system import windows
 
@@ -352,7 +353,8 @@ def update(engine_root, machine, rows, *, uv, run=None, check=None, out=None, ca
         if out:
             out(LABEL)
         wanted = pins(_environment(python).name)
-        command = [str(uv), 'pip', 'install', '--python', str(python), '--no-deps', *('%s==%s' % (name, wanted[name]) for name in packages)]
+        command = [str(uv), 'pip', 'install', '--python', str(python), '--no-deps', *ONLY_WHEELS,
+                   *('%s==%s' % (name, wanted[name]) for name in packages)]
         lost = [name for name in packages if not _records(python, name)]
         begun = False
         try:

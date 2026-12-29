@@ -27,7 +27,7 @@ from .editor_frames import display_frame, frame_not_after, last_frame_end, pictu
 from .comfy_continuation import audio_lead_in, apply_audio_lead_in
 from .editor_limits import PROJECT_BYTES
 from .editor_text import is_text_track, has_text_data, validate_text_project, paint_project, check_export_text, MissingGlyphs
-from . import editor_export_options, shared_file
+from . import editor_export_options, shared_file, video_colour
 from .keep_awake import awake_for
 from .audio_loudness import Limiter
 from .windows_ux import reveal_file
@@ -212,7 +212,7 @@ class _VideoReader:
                 if not from_start:
                     self.container.seek(int((self.origin + desired - back) / self.stream.time_base),
                                         stream=self.stream, backward=True, any_frame=False)
-                self.decoder = readable_frames(self.container, self.stream)
+                self.decoder = (video_colour.told(self.container, frame) for frame in readable_frames(self.container, self.stream))
                 self.index = 0
                 self.following = self._next()
                 if from_start or self.following is not None and self.following[0] <= desired:
@@ -827,7 +827,7 @@ def _render_once(project, resolve, target, *, progress, cancelled, options, repa
                       for track, clips in tracks.items() if track != 'v1'}
             video = None
             if settings.only != 'sound':
-                video = output.add_stream('libx264', rate=FPS)
+                video = video_colour.written(output.add_stream('libx264', rate=FPS))
                 video.width, video.height, video.pix_fmt = width, height, 'yuv420p'
                 # High preserves the original CRF 23 / medium / yuv420p encode.
                 video.options = settings.video_options

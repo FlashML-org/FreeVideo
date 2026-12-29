@@ -51,7 +51,7 @@ def _faces(path):
 
 
 def _picture_lora(path):
-    from .image_gen.qwen_lora import inspect_file
+    from .image_gen.lora_kind import inspect_file
     return inspect_file(path)
 
 

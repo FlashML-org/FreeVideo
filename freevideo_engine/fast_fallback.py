@@ -19,6 +19,7 @@ AGAIN, STRAIGHT = ('light_instead', 'light_used'), ('light_row', 'light_row_used
 # by Light; under a level of the person's own only its attention goes and the level stays.
 SET = ('set_instead', 'set_used', 'set_dropped', 'set_row', 'set_row_used')
 SET_OFF = ('set_off_instead', 'set_off_used', 'set_off_dropped', 'set_off_row', 'set_off_row_used')
+SET_MISSING = ('set_gone', 'set_gone_used')
 SENTENCES = dict(light_used='Fast did not finish, so Light was used.',
                  light_row_used='Fast did not finish for the last two videos, so Light was used.',
                  set_used='The chosen acceleration did not work, so this video was finished with "Light".',
@@ -55,7 +56,7 @@ def notes(reason):
         if reason == row:
             return codes[3:]
     if reason == SET_GONE:
-        return 'set_gone', 'set_gone_used'
+        return SET_MISSING
     return STRAIGHT if reason == ROW_REASON else AGAIN
 
 

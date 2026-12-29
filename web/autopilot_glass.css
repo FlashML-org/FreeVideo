@@ -125,7 +125,6 @@ dialog.fv-studio.fv-autopilot:not([open]){display:none!important}
   .fv-autopilot .fv-chat[data-chats-open=true] .fv-chat-rail{animation:ap-float-l var(--ap-t2) var(--ap-out)}.fv-autopilot .fv-chat[data-tasks-open=true] .fv-chat-side{animation:ap-float-r var(--ap-t2) var(--ap-out)}
 }
 @keyframes ap-float-l{from{opacity:0;transform:translateX(-8px)}}@keyframes ap-float-r{from{opacity:0;transform:translateX(8px)}}
-}
 @media(prefers-reduced-motion:no-preference){.fv-autopilot :is(.fv-chat-rail,.fv-chat-side)>*{animation:ap-in var(--ap-t2) var(--ap-out)}}
 @keyframes ap-in{from{opacity:0}}
 

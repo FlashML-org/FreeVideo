@@ -185,9 +185,11 @@ class Browser:
 
     def until(self, good, seconds=30):
         """The page once it is as asked; as it is after so many seconds otherwise."""
-        end = time.monotonic() + seconds
-        while not good(row := self.look()) and time.monotonic() < end:
+        began = time.monotonic()
+        while not (there := good(row := self.look())) and time.monotonic() < began + seconds:
             time.sleep(.1)
+        if (took := time.monotonic() - began) > .4 * seconds:
+            print('   %s %.1f s of the %d s it may take' % ('there after' if there else 'not there after', took, seconds), flush=True)
         return row
 
     def picture(self, name):
@@ -382,7 +384,9 @@ def steps(page, url, say, folder, name):
 
         shown('5 before full screen')
         page.press('f')
+        began = time.monotonic()
         row = page.until(lambda row: row['full'], 30)       # the first look after the key can take Edge ten seconds
+        print('   %.1f s from F to the full screen' % (time.monotonic() - began), flush=True)
         must('5 full screen: F shows the video alone', bool(row['full']), row)
         print('   full screen here is', row['full'], flush=True)
         how = '5 held, in full screen'

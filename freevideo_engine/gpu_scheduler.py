@@ -76,6 +76,7 @@ class Scheduler:
             if task_id in self._pending:
                 del self._pending[task_id]
                 self._bindings.pop(task_id, None)
+                self._ledger.release(task_id)
                 return 'queued'
             if task_id in self._running:
                 self._cancelled.add(task_id)
@@ -238,6 +239,16 @@ class Scheduler:
                 self._bindings.pop(task_id, None)
             else:
                 self._pending[task_id] = task
+
+    def give_way(self):
+        """The running task that is to stop and wait, as memory is short: the one that started on less than its estimate."""
+        with self._lock:
+            return self._ledger.give_way()
+
+    def short_of_memory(self, task_id):
+        """What a waiting task needs and what is free, when memory alone keeps it from a free device; else None."""
+        with self._lock:
+            return self._ledger.short(task_id) if task_id in self._pending else None
 
     def view(self) -> dict:
         """Return isolated Task snapshots; the facade serializes queue rows."""

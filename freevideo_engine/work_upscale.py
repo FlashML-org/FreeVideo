@@ -15,6 +15,7 @@ FACTOR = 1.5
 # What one step runs, whatever the request's own settings say (comfy_bridge applies it). The page reads the frames
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
+from . import video_colour
 from .frame_upscale import NotUpscalable, packet_times, rate_of, work_request as frame_work_request
 from .moved_works import same_work
 from .request_paths import on_network
@@ -262,7 +263,7 @@ def _frames(path, width, height, count, picks=None):
     index = shown = 0
     last = max(wanted, default=-1)
     with av.open(str(path)) as container:
-        for frame in container.decode(video=0):
+        for frame in video_colour.frames(container):
             if index > last:
                 break
             if index in wanted:

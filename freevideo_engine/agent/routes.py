@@ -32,6 +32,7 @@ from . import private_file
 from . import spec as specs
 from .. import canvas_origin, editor_live
 from .. import tiers as quality_tiers
+from ..geometry import LONGEST_SIDE
 from . import schema as contract, errors, access
 from .jobs import ACTIVE, DONE, JobError, Jobs, chain_error, library_view, user_stop_notice
 from .projects import ON_EDIT
@@ -340,11 +341,11 @@ def capabilities(port, jobs):
                'voice': 'Say edited lines again in the original voice and put them back where the originals were',
                'voice_say': 'Say a new line in the voice of a sound clip, as long as a given stretch or, read aloud, as long as the text takes',
                'image_edit': 'Render a saved revision of an image session to a picture'},
-        limits=dict(width=[256, 4096, 32], height=[256, 4096, 32],
+        limits=dict(width=[256, LONGEST_SIDE, 32], height=[256, LONGEST_SIDE, 32],
                     seconds=[1.625, contract.MAX_SECONDS if continuation else BLOCK_SECONDS],
                     seconds_tested=[4, 15],
-                    fps=24, base_steps=[1, 32], refine_steps=[1, 31], references=32, loras=32, lora_strength=lora_strength,
-                    upload_bytes=2 * 1024 ** 3, vlm_images=24, takes=contract.MAX_BATCH, batch_jobs=contract.MAX_BATCH),
+                    fps=24, base_steps=[1, None], refine_steps=[1, 31], references=32, loras=None, lora_strength=lora_strength,
+                    upload_bytes=None, vlm_images=24, takes=contract.MAX_BATCH, batch_jobs=contract.MAX_BATCH),
         quality={name: dict(two_pass=plan[0], base_steps=plan[1], refine_steps=plan[2],
                             step_cache=quality_tiers.step_cache(name, quality_tiers.on_mac()),
                             upscale_factor=quality_tiers.upscale_factor(name, quality_tiers.on_mac()))
@@ -673,7 +674,8 @@ def register():
             logging.getLogger(__name__).warning('[FreeVideo] Agent connection address refused: %s%s (opened by %s)',
                                                 code, ' ' + reason if reason else '', kind)
     # The conversation in the Autopilot view: the page and the connected agent talk in the agent's latest session.
-    chat = dict(client=None, waiting=0, folds={}, told={}, waits={}, given={}, acts={})
+    chat = dict(client=None, waiting=0, folds={}, told={}, waits={}, given={}, acts={},
+                listeners=set())        # who has waited for the user's words since FreeVideo started
     chat_writes = asyncio.Lock()
     server._freevideo_agent_connection = connection
 
@@ -692,6 +694,20 @@ def register():
 
     def work_sessions():
         return getattr(server, '_freevideo_agent_sessions', None)
+
+    def sees_all(request):
+        """Whether this page may see what was said with any assistant, also while none is connected: this computer's, and
+        another device's once the person here has allowed it. Else it sees the connected one's, as it always has."""
+        from .. import lan_assistant
+        from ..comfy_bridge import installation_root
+        return not from_device(request) or lan_assistant.may_speak(installation_root())
+
+    def with_whom(request):
+        """The assistant whose conversations the page shows: the one it talks with, or, while none has called since FreeVideo
+        started, the one the user was with last. No connection by itself: what may be said and the light go by chat['client']
+        and link_state."""
+        store = work_sessions()
+        return chat['client'] if chat['client'] is not None or store is None or not sees_all(request) else store.last_client()
 
     def shared_canvas(canvases):
         from ..canvas_ops import shared
@@ -859,7 +875,7 @@ def register():
                 if value.get('next') and request.match_info.get('id'):
                     value['next'] = value['next'].replace('{id}', request.match_info['id'])
                 if error.code == 'too_large':
-                    limit = error.details.get('limit_bytes', contract.MAX_UPLOAD_BYTES)
+                    limit = error.details.get('limit_bytes', contract.MAX_BODY_BYTES)
                     location = ({'path': '/file' if request.content_type == 'multipart/form-data' else '/data_base64'}
                                 if suffix == '/imports' else {})
                     value.update(message='The upload must be at most %d bytes; a larger payload was received.' % limit,
@@ -901,6 +917,10 @@ def register():
         person. One assistant may carry two names (it talks over HTTP and runs its tools over MCP), and another one may work
         beside it: a tool call, or a look at a conversation, never takes the person's words off the page."""
         store, client, here = work_sessions(), request['agent_client'], chat['client']
+        if suffix == '/connect/hello':
+            from .mcp import UNNAMED
+            if client == UNNAMED:
+                return False        # it says its assistant's name in a moment; the page would stay with a name that does nothing
         if here is None or here == client:
             return True
         if suffix == '/connect/hello':
@@ -1342,7 +1362,7 @@ def register():
             return False
         if idle < AWAY[rest]:
             store, client = work_sessions(), chat['client']
-            here = store.current_for(client) if store is not None and client is not None else None
+            here = store.current_for(client, hears=True) if store is not None and client is not None else None
             unheard = [row for row in store.unread(here, client, peek=True) if row['type'] == 'message'] if here is not None else []
             if not unheard or now - datetime.fromisoformat(unheard[0]['at'].replace('Z', '+00:00')).timestamp() < UNHEARD['wait']:
                 return False
@@ -1478,7 +1498,7 @@ def register():
                     if row['state'] == 'asked':
                         item = dict(base, id=row['id'], question=row.get('question'),
                                     estimate_seconds=row.get('estimate_seconds'), state='asked',
-                                    **{key: row[key] for key in ('width', 'height', 'seconds', 'whitebox') if row.get(key) is not None})
+                                    **{key: row[key] for key in ('width', 'height', 'seconds', 'beats', 'whitebox') if row.get(key) is not None})
                         fold['asked'][row['id']] = item
                         fold['items'].append(item)
                     elif row['id'] in fold['asked']:
@@ -1491,20 +1511,38 @@ def register():
                         key=lambda r: (r['status'] in ('running', 'cancelling'), r['created_at']))
         return mine, active[-1] if active else None
 
-    def chat_session(store, sid=None):
-        # The conversation the user is in, or an earlier one of the connected agent that the page names.
-        if store is None or chat['client'] is None:
+    def shows(request, store, sid):
+        """Whether the page may name this conversation: the assistant's own, or one the user has spoken in or that has tasks."""
+        return store.has(with_whom(request), sid) or sees_all(request) and (
+            store.spoken(sid) or store.known(sid) and any(job.get('session') == sid for job in jobs.rows()))
+
+    def worked(rows):
+        """The conversations with tasks in them, each with a name for the list: its first task's. An assistant's tools may
+        connect under a name of their own, and their work then has a conversation the user never spoke in."""
+        first = {}
+        for job in rows:
+            sid = job.get('session')
+            if sid and (sid not in first or (job['created_at'], job['id']) < (first[sid]['created_at'], first[sid]['id'])):
+                first[sid] = job
+        def name(spec):
+            return ' '.join(str(spec.get('label') or spec.get('prompt') or '').split())[:60]
+        return {sid: name(job.get('spec') or {}) for sid, job in first.items()}
+
+    def chat_session(request, store, sid=None):
+        # The conversation the user is in, or an earlier one that the page names, also one with another assistant.
+        client = with_whom(request)
+        if store is None or client is None and (sid is None or not sees_all(request)):
             return None
         if sid is None:
-            return store.current_for(chat['client'])
-        if not store.has(chat['client'], sid):
+            return store.current_for(client)
+        if not shows(request, store, sid):
             raise JobError('not_found', 'No such conversation')
         return sid
 
-    def chat_moved(store, before):
+    def chat_moved(request, store, before):
         # The agent waits in the conversation the user was in; let that wait look again.
-        if store.current_for(chat['client']) != before:
-            store.wake(chat['client'])
+        if store.current_for(with_whom(request)) != before:
+            store.wake(with_whom(request))
 
     def from_device(request):
         return proxy_identity.other_device(request)
@@ -1562,9 +1600,9 @@ def register():
         after, wanted = request[query_key].get('after'), request[query_key].get('session')
         def read():
             store = work_sessions()
-            sid = chat_session(store, wanted)
+            sid = chat_session(request, store, wanted)
             rows = jobs.rows()
-            value = dict(agent=agent_state(), session=sid, here=chat_session(store), last_seq=0, read_seq=0, items=[], jobs={}, failures={}, finished={}, confirms={}, current=None,
+            value = dict(agent=agent_state(), session=sid, here=chat_session(request, store), last_seq=0, read_seq=0, items=[], jobs={}, failures={}, finished={}, confirms={}, current=None,
                          active=sum(1 for r in rows if r['status'] in ACTIVE))
             if sid is None:
                 return value
@@ -1576,7 +1614,8 @@ def register():
             else:
                 items = [i for i in items if i['seq'] > after]
                 items, more = items[:200], len(items) > 200
-            mark = store.read_until(sid, chat['client'])
+            value['handover'] = chat['client'] is not None and not store.is_with(sid, chat['client'])
+            mark = store.read_until(sid, store.client_of(sid, with_whom(request)))
             for item in items:
                 item = dict(item)
                 if item['type'] == 'message' and item['role'] == 'user':
@@ -1649,7 +1688,7 @@ def register():
     async def chat_now(request):
         def read():
             store = work_sessions()
-            sid = chat_session(store)
+            sid = chat_session(request, store)
             rows = jobs.rows()
             fold = chat_fold(store, sid) if sid else None
             current = chat_current(rows, sid, fold)[1] if sid else None
@@ -1789,7 +1828,7 @@ def register():
                 return None     # nobody to speak to: that is what is said, and the person here is not asked
             allowed_to_speak(request)
             before = store.current_for(client)
-            sid = chat_session(store, value.get('session'))
+            sid = chat_session(request, store, value.get('session'))
             fold = chat_fold(store, sid) if sid else None
             if fold is not None and value['id'] in fold['sent']:
                 seq = fold['sent'][value['id']]
@@ -1816,6 +1855,8 @@ def register():
                     context['file_names'] = [row if saved_file(canvases, row) else {k: v for k, v in row.items() if k != 'library'}
                                              for row in context['file_names']]
             sid = sid or store.create(client=client, by='user')['id']
+            # One with another assistant goes on with the connected one, now that they speak.
+            store.hand_over(sid, client, listens=client in chat['listeners'])
             fold = fold or chat_fold(store, sid)
             revised = value.get('revises')
             if revised is not None:
@@ -1845,7 +1886,7 @@ def register():
             fold['ids'][row['seq']] = value['id']
             while len(fold['sent']) > 500:
                 fold['ids'].pop(fold['sent'].pop(next(iter(fold['sent']))), None)
-            chat_moved(store, before)
+            chat_moved(request, store, before)
             return 201, dict(seq=row['seq'], id=value['id'], at=row['at'], session=sid, read=False, agent=agent_state())
         async with chat_writes, upload_decoders:
             done = await asyncio.to_thread(write)
@@ -1860,7 +1901,7 @@ def register():
         value = await body(request)
         def write():
             store = work_sessions()
-            sid = chat_session(store, value.get('session'))
+            sid = chat_session(request, store, value.get('session'))
             if sid is None:
                 raise JobError('not_found', 'No conversation')
             if not store.abandoned(sid):
@@ -1876,7 +1917,7 @@ def register():
         value = await body(request)
         def named():
             allowed_to_speak(request)
-            sid = chat_session(work_sessions(), value['session'])
+            sid = chat_session(request, work_sessions(), value['session'])
             if sid is None:
                 raise JobError('not_found', 'No conversation')
             return sid
@@ -1890,8 +1931,8 @@ def register():
         def write():
             allowed_to_speak(request)
             store = work_sessions()
-            before = chat_session(store)
-            sid = chat_session(store, value.get('session'))
+            before = chat_session(request, store)
+            sid = chat_session(request, store, value.get('session'))
             if sid is None:
                 raise JobError('not_found', 'No conversation')
             state = 'approved' if value['approve'] else 'declined'
@@ -1899,8 +1940,11 @@ def register():
             given = store.answer_of(sid, value['id'])
             if given is not None and given['state'] == state:
                 return dict(id=given['id'], state=given['state'])
+            if chat['client'] is not None and not store.is_with(sid, chat['client']):
+                # Asked by another assistant than the connected one: nobody would hear the answer until they speak here.
+                raise JobError('conflict', 'The conversation is with another assistant')
             row = store.append(sid, dict(type='confirm', id=value['id'], state=state), by='user', origin=origin(request))
-            chat_moved(store, before)
+            chat_moved(request, store, before)
             return dict(id=row['id'], state=row['state'])
         return reply(await asyncio.to_thread(write))
 
@@ -1910,12 +1954,12 @@ def register():
         def read():
             from urllib.parse import quote
             store = work_sessions()
-            here = chat_session(store)
-            rows = store.history(chat['client']) if here else []
+            here, rows_now = chat_session(request, store), tuple(jobs.rows())
+            rows = store.history(with_whom(request), everyone=sees_all(request), worked=worked(rows_now) if sees_all(request) else ()) if store is not None else []
             listed = {row['id'] for row in rows}
             running, covers = {}, {}
-            # One job snapshot supplies both counts and the first completed video, without reading session logs or files.
-            for job in jobs.rows():
+            # One job snapshot supplies the names, the counts and the first completed video, without reading session logs or files.
+            for job in rows_now:
                 sid = job.get('session')
                 if sid not in listed:
                     continue
@@ -1940,16 +1984,16 @@ def register():
     @guarded
     async def chat_new(request):
         def write():
-            store, client = work_sessions(), chat['client']
+            store, client = work_sessions(), with_whom(request)
             if store is None or client is None:
                 return None
             allowed_to_speak(request)
             before = store.current_for(client)
-            # A conversation the user has not spoken in yet is the new one already.
-            if before is not None and not store.spoken(before):
+            # A conversation the user has not spoken in yet is the new one already, unless there is work in it.
+            if before is not None and not store.spoken(before) and before not in worked(jobs.rows()):
                 return 200, dict(session=before, agent=agent_state())
             sid = store.create(client=client, by='user')['id']
-            chat_moved(store, before)
+            chat_moved(request, store, before)
             return 201, dict(session=sid, agent=agent_state())
         done = await asyncio.to_thread(write)
         if done is None:
@@ -1965,14 +2009,14 @@ def register():
         value = await body(request)
         def write():
             store = work_sessions()
-            sid = chat_session(store, value['session'])
+            sid = chat_session(request, store, value['session'])
             if sid is None:
                 raise JobError('not_found', 'No conversation')
             allowed_to_speak(request)       # an assistant may read the name
             # An empty name gives the conversation back the first thing the user said.
             store.append(sid, dict(type='control', action='renamed', title=value['title'].strip()), by='user',
                          origin=origin(request))
-            return dict(session=sid, title=next((r['title'] for r in store.history(chat['client'], limit=None) if r['id'] == sid), None))
+            return dict(session=sid, title=next((r['title'] for r in store.history(with_whom(request), limit=None, everyone=sees_all(request)) if r['id'] == sid), None))
         return reply(await asyncio.to_thread(write))
 
     @routes.post('/freevideo/agent/chat/delete')
@@ -1981,8 +2025,8 @@ def register():
         value = await body(request)
         def write():
             store = work_sessions()
-            before = chat_session(store)
-            sid = chat_session(store, value['session'])
+            before = chat_session(request, store)
+            sid = chat_session(request, store, value['session'])
             if sid is None:
                 raise JobError('not_found', 'No conversation')
             # Work in progress still writes into its conversation; finished videos stay in the library.
@@ -2043,8 +2087,8 @@ def register():
             except Exception:
                 logging.getLogger(__name__).warning('[FreeVideo] Could not remove the jobs of a deleted conversation.')
             chat['folds'].pop(sid, None)  # The page cache held its whole text.
-            chat_moved(store, before)
-            return dict(deleted=sid, here=chat_session(store), agent=agent_state())
+            chat_moved(request, store, before)
+            return dict(deleted=sid, here=chat_session(request, store), agent=agent_state())
         return reply(await asyncio.to_thread(write))
 
     @routes.get('/freevideo/agent/chat/video')
@@ -2261,7 +2305,7 @@ def register():
             value = await port.capability_view({k: str(v) for k, v in request[query_key].items()})
         except (ValueError, TypeError, OverflowError, RecursionError):
             raise chain_error('invalid_capabilities_query', 'The capabilities query has invalid size, task or material metadata.',
-                'Use both width and height (256-4096, multiples of 32), task=t2va and adapters=0; see GET /guide.',
+                'Use both width and height (256-%d, multiples of 32), task=t2va and adapters=0; see GET /guide.' % LONGEST_SIDE,
                 details=[dict(field='/query', allowed='the same parameters as /freevideo/capabilities')]) from None
         return reply(value)
 
@@ -2510,7 +2554,7 @@ def register():
                 working().answers(sid)
             if missing and working() is not None:
                 working().lacks(sid, missing)
-            here = sessions.current_for(client) if client and value['type'] == 'message' else None
+            here = sessions.current_for(client, hears=True) if client and value['type'] == 'message' else None
             if by == 'agent' and here not in (None, sid) and not sessions.unread(sid, client, peek=True):
                 here = sessions.listens_in(client, sid, chat['told'].get(client) or sid)       # another they spoke in on the way comes first
             if here not in (None, sid):
@@ -2658,7 +2702,7 @@ def register():
     @guarded
     async def upload(request):
         from ..comfy_assets import media_kind
-        from . import media
+        from . import imports, media
         with tempfile.TemporaryDirectory(prefix='.agent-upload-', dir=port.input_root) as temporary:
             if request.content_type == 'multipart/form-data':
                 reader = await request.multipart()
@@ -2669,15 +2713,14 @@ def register():
                 contract.validate(contracts['POST', '/media']['body']['properties']['name'], name)
                 media_kind(name)
                 target = Path(temporary) / ('media' + Path(name).suffix.lower())
-                size = 0
+                size, room = 0, imports.Room(temporary)
                 with target.open('xb') as output:
                     while True:
                         chunk = await part.read_chunk(size=256 * 1024)
                         if not chunk:
                             break
                         size += len(chunk)
-                        if size > contract.MAX_UPLOAD_BYTES:
-                            raise JobError('too_large', 'Upload exceeds limit', limit_bytes=contract.MAX_UPLOAD_BYTES)
+                        room.add(len(chunk))
                         output.write(chunk)
                 if await reader.next() is not None or size == 0:
                     raise JobError('invalid_media', 'Supply one nonempty file')
@@ -2689,10 +2732,9 @@ def register():
                     data = base64.b64decode(value['data_base64'], validate=True)
                 except (binascii.Error, ValueError):
                     raise JobError('invalid_media', 'Invalid base64') from None
-                if len(data) > contract.MAX_UPLOAD_BYTES:
-                    raise JobError('too_large', 'Upload exceeds limit', limit_bytes=contract.MAX_UPLOAD_BYTES)
                 if not data:
                     raise JobError('invalid_media', 'Empty file')
+                imports.Room(temporary).add(len(data))
                 target = Path(temporary) / ('media' + Path(name).suffix.lower())
                 target.write_bytes(data)
             async with upload_decoders:
@@ -2905,7 +2947,7 @@ def register():
         client = request['agent_client']
         if store is not None and sid is None:
             # An agent that only listens has no session yet: give it one, so the page can speak into it.
-            sid = await asyncio.to_thread(lambda: store.current_for(client) or store.create(client=client)['id'])
+            sid = await asyncio.to_thread(lambda: store.current_for(client, hears=True) or store.create(client=client)['id'])
             request['agent_session'] = sid
         # The agent listens wherever its user is, whatever session it names: agents pass the one they worked in last.
         follow, named = store is not None, request.get('agent_named')
@@ -2954,6 +2996,7 @@ def register():
         # user. The older one does not answer for that (two windows of one program would take turns for ever): it goes on
         # once it is the newest. A wait may be many requests (mcp.Server.listen): each names it and says how long it has
         # waited, and it keeps its place for the moment between two of them.
+        chat['listeners'].add(client)
         waits, part = chat['waits'].setdefault(client, []), WAIT_PART.fullmatch(request.headers.get('X-FreeVideo-Wait', ''))
         mine = next((other for other in waits if part and other['key'] == part[1] and other['ended'] is not None), None)
         if mine is None:
@@ -2971,7 +3014,7 @@ def register():
                 if follow:
                     # The user may delete the conversation the agent waits in; with none left, it listens in a new one.
                     sid = request['agent_session'] = await asyncio.to_thread(
-                        lambda: store.listens_in(client, named, chat['told'].get(client)) or (sid if store.has(client, sid) else store.create(client=client)['id']))
+                        lambda: store.listens_in(client, named, chat['told'].get(client)) or (sid if store.is_with(sid, client) else store.create(client=client)['id']))
                 mine['session'] = sid
                 if sid is not None and newer():
                     left = deadline - time.monotonic()
@@ -3417,7 +3460,7 @@ def register():
         sid = value.get('session')
         if sid is not None:
             store = work_sessions()
-            if store is None or not isinstance(sid, str) or not store.has(chat['client'], sid):
+            if store is None or not isinstance(sid, str) or not shows(request, store, sid):
                 raise JobError('not_found', 'No such conversation')
         await asyncio.to_thread(allowed_to_speak, request)      # before the prompt model is asked, and again where the scene is kept
         shot = value.get('shot')

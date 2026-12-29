@@ -94,7 +94,10 @@ def _describe(value, width, height, frames):
         count = len(value.get('keyframe_anchors', [])) * (height // 32) * (width // 32)
         return {'task': task, 'text_tokens': len(tags), 'reference_video_tokens': count, 'reference_audio_tokens': 0,
                 'width': width, 'height': height, 'frames': frames}
-    if value.get('keyframe_anchors') or not isinstance(refs, list) or not 1 <= len(refs) <= 32:
+    from .media_request import MAX_REFERENCES
+    # A still guide is a keyframe of the clip, not one of its references.
+    if value.get('keyframe_anchors') or not isinstance(refs, list) or not refs or sum(
+            not (isinstance(ref, dict) and ref.get('guide') and ref.get('kind') == 'image') for ref in refs) > MAX_REFERENCES:
         raise ValueError('Ref2VA needs reference latents and no keyframe anchors')
     # Reuse the shared prompt/token validation without pretending references are anchors.
     to_cache([[prompt[None], {'minimax_token_tags': tags}]], task='ref2va')

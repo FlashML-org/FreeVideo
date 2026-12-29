@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from . import picture_size, processes, video_threads
+from . import picture_size, processes, video_colour, video_threads
 from .editor_frames import orientation, shown_pixels, shown_size
 from .hdr_frames import is_hdr
 from .paths import data_root
@@ -393,7 +393,7 @@ def _lines(source, stage, video, emit, check):
     try:
         with av.open(str(source)) as container:
             count = 0
-            for frame in container.decode(video=0):
+            for frame in video_colour.frames(container):
                 check()
                 bgr = shown_pixels(frame, container.streams.video[0].sample_aspect_ratio, format='bgr24')
                 if (count >= video['frames'] or bgr.shape[:2] != (height, width)
@@ -421,7 +421,7 @@ def _lines(source, stage, video, emit, check):
         output = stage / OUTPUT['lines']
         emit(phase=STAGE, detail='Encoding line video')
         with av.open(str(output), 'w') as container:
-            stream = container.add_stream('libx264', rate=Fraction(video['fps_num'], video['fps_den']))
+            stream = video_colour.written(container.add_stream('libx264', rate=Fraction(video['fps_num'], video['fps_den'])))
             stream.width, stream.height = width, height
             stream.pix_fmt = 'yuv420p' if width % 2 == height % 2 == 0 else 'yuv444p'
             stream.options = {'crf': '16', 'threads': '2'}
@@ -470,7 +470,7 @@ def _infer(source, stage, video, weights, device, emit, check):
     try:
         with av.open(str(source)) as container:
             count = 0
-            for frame in container.decode(video=0):
+            for frame in video_colour.frames(container):
                 check()
                 bgr = shown_pixels(frame, container.streams.video[0].sample_aspect_ratio, format='bgr24')
                 if (count >= video['frames'] or bgr.shape[:2] != shape[1:]
@@ -496,7 +496,7 @@ def _infer(source, stage, video, weights, device, emit, check):
         output = stage / 'depth.mp4'
         emit(phase='depth_reference', detail='Encoding depth video')
         with av.open(str(output), 'w') as container:
-            stream = container.add_stream('libx264', rate=Fraction(video['fps_num'], video['fps_den']))
+            stream = video_colour.written(container.add_stream('libx264', rate=Fraction(video['fps_num'], video['fps_den'])))
             stream.width, stream.height = video['width'], video['height']
             stream.pix_fmt = 'yuv420p' if stream.width % 2 == stream.height % 2 == 0 else 'yuv444p'
             stream.options = {'crf': '16', 'threads': '2'}

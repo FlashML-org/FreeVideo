@@ -134,7 +134,7 @@ function knownError(text) {
     if (line.startsWith('SAMPLING_TABLE_UNAVAILABLE: ')) {
         try {
             const d = JSON.parse(line.slice('SAMPLING_TABLE_UNAVAILABLE: '.length));
-            if (Number.isInteger(d.base_steps) && d.base_steps >= 1 && d.base_steps <= 32
+            if (Number.isInteger(d.base_steps) && d.base_steps >= 1
                 && typeof d.two_pass === 'boolean' && Number.isInteger(d.refine_steps) && d.refine_steps >= 0 && d.refine_steps <= 31
                 && Number.isSafeInteger(d.missing_bytes) && d.missing_bytes > 0 && typeof d.decimal_sizes === 'boolean'
                 && Array.isArray(d.available) && d.available.every(i => Number.isInteger(i) && i >= 0 && i <= 3)
@@ -233,7 +233,7 @@ const FIELD_NAMES = `
     imports inbox index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key
     kind l label lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines
     link links list locate locked loras margin mask mask_of material max_tokens media megapixels message metadata mid
-    middle missing mode model music name near new next nh noise note notes now nw offset op opacity operations ops order
+    middle missing mode model music name near new next nh noise note notes now nw objects offset op opacity operations ops order
     origin original_name original_text other outline output part part_prompts parts password patch path people pieces
     pixel_op place plan playhead port position poster prefix preset presets preview production project projects prompt
     prop proposal pts q quality query question questions queue quiet r radius range rate ratio reason recipe recognition

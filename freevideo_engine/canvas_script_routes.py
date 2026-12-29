@@ -24,7 +24,7 @@ from . import canvas_origin, canvas_script as scripts
 log = logging.getLogger(__name__)
 PREFIX = '/freevideo/canvas/v1'
 APPLY_TRIES = 4
-CAST_ROWS = 500
+CAST_ROWS = 1_000_000       # every one of the library: a name not read would be said not to be there
 KEEP_ANSWERS = 1000   # answers kept for requests sent again
 
 # Why a breakdown stopped, as a code the page words in the user's language.

@@ -29,14 +29,21 @@ def machine_facts():
 
 
 def estimate_facts():
-    """What capabilities.request_seconds works from: the machine and the videos made before."""
+    """What capabilities.set_seconds works from: the machine, the videos made before, and what those with each model say."""
     from . import swap_lora
-    from .comfy_capabilities import _context
+    from .chosen_model import runs_of
+    from .comfy_capabilities import _machine_context
+    from .effort_forecast import local_records
     folders = swap_lora.installation_folders()
     if folders is None:
         return None
-    machine, records = _context(folders.get_output_directory())
-    return dict(machine=machine, records=records)
+    machine = _machine_context()
+    device = machine.get('device_identity') if machine.get('device_backend') == 'mps' else machine.get('gpu_uuid')
+    records = local_records(folders.get_output_directory(), device, system=machine.get('system'), stage_details=True, refresh=True, sets=True)
+    for row in records:
+        if row['made_with']['cache'] == machine.get('cache'):
+            row['made_with']['cache'] = None        # a command names the installation's own model or does not
+    return dict(machine=machine, records=records, models=runs_of(machine))
 
 
 def main(out=None, wanted=()):

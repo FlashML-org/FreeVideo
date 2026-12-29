@@ -453,26 +453,34 @@ def evict(cache_root, receipt, *, dry_run=False):
 
 
 def release(owner_id, *, input_root=None, cache_root=None, keep=frozenset(), dry_run=False, root=None, since=None):
-    """Forget ``owner_id``, then remove what it held that no other owner holds and ``keep`` does not name.
+    """Forget ``owner_id``, or each of a list of owners, then remove what they held that no other owner holds and ``keep``
+    does not name. The other owners' records are read once, however many go.
 
     ``keep`` is the set of (kind, key) tokens other records still use (``private_refs.scan``); a file
     that is only inferred, not recorded here, is never removed by this. Returns a summary. Raises, with nothing removed and
-    the record still there, when another owner's record cannot be read."""
+    the record still there, when another owner's record cannot be read. One whose own record cannot be removed now (another
+    program has it open) keeps what it holds and waits for the next cleanup; the others go."""
     removed, kept, freed = [], [], 0
     since = mark() if since is None else since  # from before the caller read ``keep``
     with LOCK:
-        value = owner(owner_id, root=root, strict=True)
-        if not value['refs'] and not value['derived']:
+        going = {name: owner(name, root=root, strict=True) for name in ([owner_id] if isinstance(owner_id, str) else owner_id)}
+        going = {name: value for name, value in going.items() if value['refs'] or value['derived']}
+        if not going:
             return dict(removed=removed, kept=kept, freed_bytes=freed)
-        others = owners(root)
-        others.pop(owner_id, None)
-        try:
-            os.unlink(_owner_path(owner_id, root))
-        except FileNotFoundError:
-            pass
+        others = {name: record for name, record in owners(root).items() if name not in going}
+        waits = []
+        for name in list(going):
+            try:
+                os.unlink(_owner_path(name, root))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                waits.append(name)
+                others[name] = going.pop(name)
         held_refs = {classify(r) for rec in others.values() for r in rec['refs']}
         held_derived = {d for rec in others.values() for d in rec['derived']}
-        for relative in value['refs']:
+        # Two that go may have held the same file: it is looked at once.
+        for relative in dict.fromkeys(ref for value in going.values() for ref in value['refs']):
             token = classify(relative)
             if token in held_refs or token in keep or input_root is None or claimed(token, since):
                 kept.append(redacted(relative, root=root))
@@ -483,10 +491,12 @@ def release(owner_id, *, input_root=None, cache_root=None, keep=frozenset(), dry
                 status, size = safe_remove(input_root, relative, dry_run=dry_run)
             (removed if status in ('removed', 'would-remove') else kept).append(redacted(relative, root=root))
             freed += size
-        for receipt in value['derived']:
+        for receipt in dict.fromkeys(row for value in going.values() for row in value['derived']):
             if receipt in held_derived or cache_root is None:
                 continue
             freed += evict(cache_root, receipt, dry_run=dry_run)
+        if waits:
+            release_later(waits, root=root)
     return dict(removed=removed, kept=kept, freed_bytes=freed)
 
 
@@ -496,10 +506,12 @@ RELEASE_PENDING = 'owners-release.json'
 
 
 def release_later(owner_id, *, root=None, now=None):
+    """Note one owner, or a list of them, for the next cleanup."""
     path = store_root(root) / RELEASE_PENDING
     with LOCK:
         value = _read(path, strict=True) or {}
-        value.setdefault(owner_id, time.time() if now is None else now)
+        for name in [owner_id] if isinstance(owner_id, str) else owner_id:
+            value.setdefault(name, time.time() if now is None else now)
         _write(path, value)
 
 

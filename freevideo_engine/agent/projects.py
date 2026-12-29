@@ -22,7 +22,6 @@ from .. import comfy_editor, editor_live
 from . import editor_runtime, errors, schema, spec
 from .jobs import JobError, library_id, library_view
 
-MAX_OPERATIONS = 64
 MAX_RECEIPTS = 256
 # Rule codes that describe the timeline's state; the rest are request errors.
 STATE_CODES = {'busy': 'clip_busy', 'locked': 'clip_locked', 'audio_full': 'audio_full', 'overlap': 'overlap'}
@@ -303,7 +302,7 @@ class Projects:
         return resolved
 
     def operations(self, identity, value, *, client=None, ref=None):
-        """Apply 1-64 operations to the revision the caller read; all succeed and save once, or nothing changes."""
+        """Apply up to edit.MAX_OPERATIONS operations to the revision the caller read; all succeed and save once, or nothing changes."""
         schema.validate(schema.project_schema('operations'), value)
         revision, operations = value.get('revision'), value.get('operations')
         digest, replay = self._receipt('projects:operations', dict(id=identity, body=value), ref, client)

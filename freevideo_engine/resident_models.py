@@ -788,11 +788,29 @@ class ModelBank:
             return True  # Nothing to compare: the rest of the key decided.
         return wanted - RESIDENT_BLOCK_SHORTFALL <= retained <= wanted
 
+    @staticmethod
+    def locked_gb(config, given_back=0):
+        """What a kept engine holds in locked host memory, at most its allowance, once `given_back` bytes of it are gone."""
+        allowed = config.get('pin_host_gb', 0.)
+        pinned = config.get('pinned_host_allocated_bytes') or config.get('pinned_model_bytes')
+        return min(allowed, (pinned - given_back) / 1e9) if type(pinned) is int and pinned > 0 else allowed
+
+    @staticmethod
+    def given_back(engine, wanted):
+        """The locked bytes of the blocks that this request wants on the card and that are not there yet."""
+        held = getattr(engine, 'config', {}).get('resident_blocks')
+        if type(held) is not int or type(wanted) is not int or wanted <= held or getattr(engine, 'transformer', None) is None:
+            return 0
+        from .engine_rebind import given_back
+        return given_back(engine, wanted)
+
     def rebind(self, engine, cache, options):
         """Give a kept engine this request's LoRAs and blocks on the card. False: it could not take them and is gone."""
         held, wanted = getattr(engine, 'cache', None), options.get('resident_blocks', 0)
         config = getattr(engine, 'config', {})
-        blocks = None if self.resident_blocks_serve(config.get('resident_blocks'), wanted) else wanted
+        serves = self.resident_blocks_serve(config.get('resident_blocks'), wanted)
+        # Kept with more locked than this request may: the blocks that go onto the card give it back (engine()).
+        blocks = None if serves and self.locked_gb(config) <= options.get('pin_host_gb', 0.) else wanted
         other = held is not None and Path(held).resolve() != Path(cache).resolve()
         if not other and blocks is None and not getattr(engine, 'rebinding', False):
             return True
@@ -801,7 +819,7 @@ class ModelBank:
             if other and bool(options.get('ff_chunk', True)) != bool(config.get('ff_chunk', True)):
                 raise ValueError('Feed-forward tiling is chosen when the model is loaded')
             gc.unfreeze()   # what the engine lets go of was there when tidy() ran
-            done = engine.rebind(cache, blocks)
+            done = engine.rebind(cache, blocks, options.get('pin_host_gb'))
         except Exception as error:
             self.decisions.append(dict(action='rebind', role='engine', error=type(error).__name__))
             self.drop('engine', 'The kept video model could not take the new LoRAs or placement')
@@ -893,9 +911,9 @@ class ModelBank:
         config = getattr(found, 'config', {})
         retained_pin_gb = config.get('pin_host_gb', 0.)
         requested_pin_gb = options.get('pin_host_gb', 0.)
-        pinned = config.get('pinned_host_allocated_bytes') or config.get('pinned_model_bytes')
-        held_pin_gb = min(retained_pin_gb, pinned / 1e9) if type(pinned) is int and pinned > 0 else retained_pin_gb
-        if found is not None and held_pin_gb > requested_pin_gb:
+        # Blocks that go onto the card for this request take their locked copies out of host memory (rebind).
+        if (found is not None and self.locked_gb(config) > requested_pin_gb
+                and self.locked_gb(config, self.given_back(found, options.get('resident_blocks', 0))) > requested_pin_gb):
             self.drop('engine', 'Host weight cache allowance decreased')
             found = None
         hit = found is not None

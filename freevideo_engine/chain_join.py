@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 
-from . import shared_file, video_threads
+from . import shared_file, video_colour, video_threads
 
 FPS = 24
 SEAM_TAIL = 12000
@@ -118,7 +118,8 @@ def _exact_tail(source, target, wanted, cancelled=None):
             # Seek to the preceding key frame; only the remaining shown frames are encoded.
             container.seek(begin + prefix * step, stream=video, backward=True)
             with av.open(str(temporary), 'w', format='mp4') as output:
-                tail = video_threads.pin(output.add_stream('libx264', rate=FPS))
+                # Marked as the source is, or not at all: with other marks the ending would not fit its picture settings.
+                tail = video_colour.mark(video_threads.pin(output.add_stream('libx264', rate=FPS)), video_colour.marks(video.codec_context))
                 tail.width, tail.height, tail.pix_fmt = shape[1:4]
                 tail.time_base = shape[4]
                 # decode_to_file's encode_video uses these libx264 defaults (and its fixed thread count) and yuv420p.
@@ -216,8 +217,8 @@ def _difference(number, shape, other):
     return f'Part {number} was encoded differently from part 1'
 
 
-def _conform(source, shape, directory, cancelled):
-    """A copy of `source` with the first block's picture settings, or None when it cannot have them.
+def _conform(source, shape, colours, directory, cancelled):
+    """A copy of `source` with the first block's picture settings and `colours` (its marks), or None when it cannot have them.
 
     The picture is encoded again with the encoder's defaults; the sound is copied packet by packet.
     """
@@ -229,7 +230,8 @@ def _conform(source, shape, directory, cancelled):
             video = container.streams.video[0]
             if abs(float(video.average_rate or 0) - FPS) > .01:
                 return None
-            picture = video_threads.pin(output.add_stream('libx264', rate=FPS))
+            picture = video_colour.mark(video_threads.pin(output.add_stream('libx264', rate=FPS)), colours)
+            matrix = video_colour.BT709 if colours[0] == video_colour.BT709 else video_colour.BT601
             picture.width, picture.height, picture.pix_fmt = shape[1:4]
             picture.time_base = shape[4]
             sound = container.streams.audio[0] if container.streams.audio else None
@@ -243,7 +245,7 @@ def _conform(source, shape, directory, cancelled):
                         output.mux(packet)
                     continue
                 for frame in packet.decode():
-                    frame = frame.reformat(width=shape[1], height=shape[2], format=shape[3])
+                    frame = video_colour.converted(frame, shape[3], matrix, shape[1], shape[2])
                     frame.pts, frame.time_base = number, Fraction(1, FPS)
                     frame.pict_type = av.video.frame.PictureType.NONE
                     for encoded in picture.encode(frame):
@@ -298,7 +300,7 @@ def _join_files(sources, target, cancelled, frames, exact=True, leads=None, expe
         with av.open(str(sources[0])) as first:
             if len(first.streams.video) != 1:
                 raise ValueError('A block has no single picture stream')
-            shape = _shape(first.streams.video[0])
+            shape, colours = _shape(first.streams.video[0]), video_colour.marks(first.streams.video[0].codec_context)
             sound = first.streams.audio[0] if first.streams.audio and original_audio is None else None
             rate = sound.codec_context.sample_rate if sound is not None else None
             layout = sound.codec_context.layout.name if sound is not None else None
@@ -315,7 +317,7 @@ def _join_files(sources, target, cancelled, frames, exact=True, leads=None, expe
                 other = _shape(container.streams.video[0])
             if other == shape:
                 continue
-            copy = _conform(source, shape, target.parent, cancelled)
+            copy = _conform(source, shape, colours, target.parent, cancelled)
             if copy is None:
                 raise ValueError(_difference(number, other, shape))
             conformed.append(copy)

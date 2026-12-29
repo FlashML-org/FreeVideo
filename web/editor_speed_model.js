@@ -18,7 +18,7 @@ export function speedRange(clip) {
 export function parseSpeedData(raw, kind) {
     const data = {};
     if (raw.speed !== undefined) {
-        check(typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= .25 && raw.speed <= 4
+        check(typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= .1 && raw.speed <= 16
             && Math.abs(raw.speed * 100 - Math.round(raw.speed * 100)) < 1e-8);
         data.speed = raw.speed;
     }

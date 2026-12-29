@@ -260,15 +260,13 @@ class ProcessMemory:
                 **({'pss_estimated': True} if self.estimated else {})}
 
     def _rollup(self, directory, pid, rss, reuse_seconds, reread):
-        """smaps_rollup of one process, reused within `reuse_seconds` (see sample)."""
-        if not reuse_seconds:
-            return self.kilobytes(directory / 'smaps_rollup')
+        """smaps_rollup of one process, reused within `reuse_seconds` (see sample). Every reading serves the next asks."""
         try:
             key = (pid, (directory / 'stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()[19])
         except (OSError, IndexError):
             return self.kilobytes(directory / 'smaps_rollup')
         now, kept = time.monotonic(), self.rollups.get(key)
-        if (kept is not None and not reread and now - kept[0] < reuse_seconds
+        if (reuse_seconds and kept is not None and not reread and now - kept[0] < reuse_seconds
                 and rss - kept[1] < PSS_REREAD_GROWTH_BYTES):
             grown = max(0, rss - kept[1])
             self.estimated = True

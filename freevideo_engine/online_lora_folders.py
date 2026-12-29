@@ -25,7 +25,7 @@ import time
 from .long_paths import io_path, plain, plain_errors
 
 NAME = re.compile(r'vdn-online-lora-[0-9a-f]{24}')
-LORA_FILE = re.compile(r'lora/(root|\d{2})\.(safetensors|partial)')
+LORA_FILE = re.compile(r'lora/(root|heads|\d{2})\.(safetensors|partial)')
 ADALN_FILE = re.compile(r'adaln-tables-v2-[0-9a-f]{24}/(identity|producer)\.json|adaln-tables-v2-[0-9a-f]{24}/\d{2}\.(safetensors|json)'
                         # projections a Mac fetched into the folder of an earlier version, which its manifest does not list
                         r'|adaln/\d{2}\.safetensors')

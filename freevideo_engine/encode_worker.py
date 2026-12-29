@@ -669,8 +669,11 @@ def _encode(args, request, resident, trace):
         add_vdn()
         from .media_encoding import encode_latents
         tick = time.perf_counter()
+        clips = {}
         info = encode_latents(normalized, value, request['base'], request['geometry'], resident=resident,
-                              cache_root=request.get('reference_latent_cache'), first_pass=request.get('first_pass'))
+                              cache_root=request.get('reference_latent_cache'), first_pass=request.get('first_pass'), record=clips)
+        if clips:
+            keyframe_metrics['reference_clips'] = clips
         keyframe_metrics.update(media_vae_encode_seconds=time.perf_counter() - tick, conditioning_info=info)
         task = info['task']
     elif early_reference is not None:

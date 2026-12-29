@@ -120,7 +120,8 @@
       "required": true,
       "many": false,
       "fallback": [
-        "sampler/h3-turbo"
+        "sampler/h3-turbo",
+        "sampler/h3-pika"
       ],
       "by": [],
       "params": {}
@@ -173,7 +174,7 @@
   "original": [
     "model/h3",
     "precision/h3-int8",
-    "sampler/h3-turbo",
+    "sampler/h3-plain",
     "attention/torch-flash"
   ]
 }

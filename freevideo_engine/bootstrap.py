@@ -25,6 +25,7 @@ import zipfile
 from urllib.parse import unquote, urlsplit
 
 from . import build_temp, execution_paths, model_code, model_places, prebuilt_wheels, sage_source
+from .base_model import none_installed, own_record
 from .log_tail import tail as log_tail
 from .hardware import Hardware, GiB, cgroup_capacity
 from . import __version__, subprocess_output
@@ -374,7 +375,7 @@ def environment_allowance_gib(dependencies, *, mac, layout, python_version, linu
         # including the package cache, against 30 GiB allowed for CUDA ones.
         return 1 if ready else 6
     if ready:
-        return 5
+        return 1 if linux else 5     # nothing is installed; only the models are still to come
     if all(environment_in_place(r, python_version) for r in dependencies.values()):
         # A repair that adds ordinary packages. Even reinstalling the whole
         # Windows PyTorch as a copy (cuDNN repair) is a 1.78 GiB wheel plus
@@ -897,6 +898,13 @@ def read_machine(root, warnings=None):
     return moved_with(root, saved, was) if moved else saved
 
 
+def no_download_tool(env):
+    """Why nothing can be downloaded here, or None. On Windows Python's own HTTPS does it where no curl starts."""
+    if platform.system() == 'Windows' or curl_executable(env) is not None:
+        return None
+    return missing_curl_message(env)
+
+
 def plan(args, *, local_progress=None, stage=None):
     root = args.root.expanduser().resolve()
     warnings = []
@@ -968,8 +976,8 @@ def plan(args, *, local_progress=None, stage=None):
             errors.append('This folder holds an installation from offline packages; automatic installation does not change it. '
                           'Open it from the launcher, or choose another folder for an automatic installation.')
         curl_env = dict(os.environ, FREEVIDEO_HOME=str(root))
-        if not args.hardware_json and curl_executable(curl_env) is None:
-            errors.append(missing_curl_message(curl_env))
+        if not args.hardware_json and (missing := no_download_tool(curl_env)):
+            errors.append(missing)
         resources = None
         try:
             resources = resource_budget(hardware, vram_gib=vram_gib, ram_gib=ram_gib)
@@ -1013,7 +1021,7 @@ def plan(args, *, local_progress=None, stage=None):
                 # machine.json was reported above when it was damaged; do not repeat it here.
                 record = read_state(cache_record, warnings if name != 'machine.json' else None)
                 candidate = record.get('cache')
-                if record.get('model_revision') == revision and candidate and cache_compatible(candidate, **cache_format):
+                if candidate and record.get('model_revision') == own_record(root, candidate).get('model_revision', revision) and cache_compatible(candidate, **cache_format):
                     if own and Path(candidate).resolve() == Path(own['cache']).resolve():
                         # The installation's own downloaded model: plan it like a fresh
                         # download, so a missing or damaged file is listed and fetched again.
@@ -1042,7 +1050,7 @@ def plan(args, *, local_progress=None, stage=None):
     # 'engine' is a first start: the packages and GPU kernel checks, no model file at all (the text encoder included); models come afterwards, one by one.
     only_engine = only == 'engine'
     only_image = only in ('image', 'engine')
-    if only_engine and saved.get('ready') and saved.get('video_model') is not False:
+    if only_engine and saved.get('ready') and not none_installed(saved):
         # The machine record would lose the video model's cache and say it is not installed (its files stay).
         errors.append('The video model is installed in this folder; an engine-only setup would hide it. '
                       'Run the full setup instead.')
@@ -1217,7 +1225,10 @@ def plan(args, *, local_progress=None, stage=None):
     linux_target = not mac_target and not windows_target
     environment_gib = environment_allowance_gib(dependencies, mac=mac_target, layout=layout, python_version=python_version,
                                                 linux=linux_target)
-    extra = (0 if reuse_cache or prepared else 52) + environment_gib + (ENVIRONMENT_MARGIN_GIB if linux_target else 10)
+    # With the environment in place only the space that must stay free is asked for on top of the files, as in the
+    # space-saving installation Windows turns to by itself (install_disk).
+    margin = (2 if environments_ready else ENVIRONMENT_MARGIN_GIB) if linux_target else 10
+    extra = (0 if reuse_cache or prepared else 52) + environment_gib + margin
     from .install_disk import budget as disk_budget
     reviewed = (json.loads(Path(args.approved_plan).read_text(encoding='utf-8'))
                 if getattr(args, 'approved_plan', None) else saved)
@@ -1931,7 +1942,8 @@ class Installer:
         The former complete configuration is retained in machine.before.json.
         """
         value, saved = self.plan, self.saved
-        save(self.root / 'machine.json', dict(saved, root=str(self.root), ready=False, setup_run=str(self.run_dir),
+        # A folder that was moved is known by the root on record: what stands beside the model is named anew before that goes.
+        save(self.root / 'machine.json', dict(saved, **installed_beside(self.root), root=str(self.root), ready=False, setup_run=str(self.run_dir),
             storage=value.get('storage', 'compact'),
             disk_mode=value.get('disk_mode', 'normal'),
             pending_environment_layout=self.layout, model_root=value['model_dir'],
@@ -2367,7 +2379,8 @@ class Installer:
                             raise
                         raise RuntimeError(removed + str(error)) from error
             task(name + '-venv', environment, ('python',), writer)
-            command = [uv, 'pip', 'install', '--python', python, *spec['torch'], '-c', constraints_file(name, self.system)]
+            command = [uv, 'pip', 'install', '--python', python, *spec['torch'], '-c', constraints_file(name, self.system),
+                       *prebuilt_wheels.ONLY_WHEELS]
             family = 'torch-' + spec['cuda'] + '-' + spec['torch'][0].split('==')[1]
             def torch_packages(label=name, argv=command, group=family, role=spec, executable=python):
                 if self.system == 'Windows':
@@ -2400,7 +2413,8 @@ class Installer:
         name = 'unified' if self.layout == 'unified' else 'engine'
         python, encoder_python = self.pythons['engine'], self.pythons['encoder']
         command = [uv, 'pip', 'install', '--python', python, '-e', str(SOURCE) + '[runtime]',
-                   '-c', constraints_file(name, self.system), 'pip', 'ninja', 'packaging', 'wheel', 'setuptools']
+                   '-c', constraints_file(name, self.system), 'pip', 'ninja', 'packaging', 'wheel', 'setuptools',
+                   *prebuilt_wheels.ONLY_WHEELS]
         if self.layout == 'unified':
             command += ['-r', SOURCE / 'constraints/encoder-runtime.txt']
         command += prebuilt_wheels.arguments(self.root)
@@ -2425,9 +2439,11 @@ class Installer:
         if self.layout == 'dual':
             def encoder_packages():
                 self.packages('encoder-packages', self.repairing([uv, 'pip', 'install', '--python', encoder_python,
-                    '-r', SOURCE / 'constraints/encoder-runtime.txt', '-c', constraints_file('encoder', self.system)],
+                    '-r', SOURCE / 'constraints/encoder-runtime.txt', '-c', constraints_file('encoder', self.system),
+                    *prebuilt_wheels.ONLY_WHEELS],
                     encoder_python, 'encoder'))
-                self.packages('encoder-engine', [uv, 'pip', 'install', '--python', encoder_python, '--no-deps', '-e', SOURCE])
+                self.packages('encoder-engine', [uv, 'pip', 'install', '--python', encoder_python, '--no-deps',
+                    *prebuilt_wheels.ONLY_WHEELS, '-e', SOURCE])
             task('encoder-runtime', encoder_packages, ('encoder-torch',), ('environment:encoder',))
             encoder_after = 'encoder-runtime'
         comfy = self.root / 'vendor' / 'h3-text-encoder'  # no longer installed; kept until the scheduler drops comfy_root
@@ -2840,7 +2856,7 @@ class Installer:
                 record.update(headers='private sysroot', built_with=compiler['built_with'])
             save(manifest, record)
         # Install from the verified wheel path, avoiding architecture-blind source caches.
-        self.command('sage2-wheel-install', [uv, 'pip', 'install', '--python', python, '--no-deps',
+        self.command('sage2-wheel-install', [uv, 'pip', 'install', '--python', python, '--no-deps', *prebuilt_wheels.ONLY_WHEELS,
                                            '--reinstall-package', 'sageattention', wheel])
         save(self.run_dir / 'sage-wheel.json', dict(record, reused=cached, cache=str(wheel_dir)))
         return manifest
@@ -2945,7 +2961,7 @@ class Installer:
             self.ui.write('SageAttention %s is already installed from this package; keeping it.\n' % spec['version'])
         else:
             self.command('sage2-windows-wheel-install', [uv, 'pip', 'install', '--python', python,
-                         '--no-deps', '--reinstall-package', 'sageattention', wheel])
+                         '--no-deps', *prebuilt_wheels.ONLY_WHEELS, '--reinstall-package', 'sageattention', wheel])
         record = dict(spec, filename=wheel.name, reused=reused, cache=str(directory),
                       build_run=str(self.run_dir), kernel_validation='pending',
                       architecture=self.plan['inventory']['hardware']['capability'])
@@ -3149,6 +3165,7 @@ class Installer:
 
     def machine_configuration(self, python, encoder_python, comfy, prepared):
         """The complete machine.json written once every setup step has passed."""
+        cache = None
         return {'schema_version': 1, 'root': str(self.root), 'source': str(SOURCE),
             'storage': self.plan.get('storage', 'compact'),
             'disk_mode': self.plan.get('disk_mode', 'normal'),
@@ -3163,7 +3180,7 @@ class Installer:
             'base': str(Path(self.plan['model_dir']) / 'h3-base'),
             'checkpoint': str(Path(self.plan['model_dir']) / 'stage-dmd-step-250'),
             **({'video_model': False, **({'engine_only': True} if self.plan.get('only') == 'engine' else {}), **({'image_group': self.plan['image_group']} if self.plan.get('image_group') else {})} if self.plan.get('only') in ('image', 'engine') else
-               {'cache': json.loads(prepared.read_text(encoding='utf-8'))['cache']}),
+               {'cache': (cache := json.loads(prepared.read_text(encoding='utf-8'))['cache'])}),
             'encoder': self.spec['models']['encoder_file'].split('/')[-1],
             'model_paths': str(self.root / 'encoder-paths.yaml'),
             **self.device_configuration(),
@@ -3172,7 +3189,7 @@ class Installer:
             'prepared_format': self.plan.get('prepared_format', 'fp8'),
             # Only when the optional SageAttention was left out: which step failed, and its log.
             **({'sage': self.state['sage']} if self.state.get('sage') else {}),
-            'setup_run': str(self.run_dir), 'ready': True, **installed_beside(self.root)}
+            'setup_run': str(self.run_dir), 'ready': True, **own_record(self.root, cache), **installed_beside(self.root)}
 
     def device_configuration(self):
         return {'gpu_uuid': self.plan['inventory']['selected_gpu']['uuid'], **measured_hardware(self.plan, self.run_dir)}
@@ -3589,10 +3606,12 @@ def run_main(argv, shown, waited=None):
     try:
         from .local_models import progress_output
         if platform.system() == 'Windows' and not args.plan:
-            from .curl_windows import ensure
+            from .curl_windows import ensure_or_none
             def curl_progress(message):
                 print(json.dumps(message), flush=True)
-            os.environ['FREEVIDEO_CURL'] = execution_paths.execution_path(ensure(args.root, progress=curl_progress))
+            curl = ensure_or_none(args.root, progress=curl_progress)
+            if curl:
+                os.environ['FREEVIDEO_CURL'] = execution_paths.execution_path(curl)
         value = plan(args, local_progress=progress_output if os.environ.get('FREEVIDEO_UI_EVENTS') == '1' or not args.json else None,
                      stage=None if args.plan else lambda *step: prepare_step(ui, *step))
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:

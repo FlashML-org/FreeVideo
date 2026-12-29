@@ -141,7 +141,7 @@ class Asked:
         """What came of this assistant's questions, in whatever conversation of its own, each once: {session, name, answer}."""
         with self._lock:
             self._sweep()
-            rows = [row for row in self._answers.values() if client not in row['to'] and self.sessions.has(client, row['session'])]
+            rows = [row for row in self._answers.values() if client not in row['to'] and self.sessions.is_with(row['session'], client)]
             if not peek:
                 for row in rows:
                     row['to'].add(client)

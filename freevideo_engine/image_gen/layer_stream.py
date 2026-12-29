@@ -62,6 +62,26 @@ def read_into(path, offset, length, buffer):
     return length
 
 
+INT8_BUFFERS = ('weight_int8', 'weight_scale')
+
+
+def stored_tensors(layer):
+    """The tensors of a layer that lie in its files: the parameters, and the rows and scales of int8 projections."""
+    found = dict(layer.named_parameters())
+    found.update((name, value) for name, value in layer.named_buffers() if name.rpartition('.')[2] in INT8_BUFFERS)
+    return found
+
+
+def _place(layer, name, value):
+    """Put ``value`` where ``layer`` keeps ``name``, as the parameter or the buffer it is."""
+    owner, _, leaf = name.rpartition('.')
+    module = layer.get_submodule(owner)
+    if leaf in module._buffers:
+        module._buffers[leaf] = value
+    else:
+        setattr(module, leaf, torch.nn.Parameter(value, requires_grad=False))
+
+
 class DiskLayerStream:
     """Serve ``layers`` (modules with the same parameter shapes) from ``index``; ``key(i, name)`` names a tensor."""
 
@@ -84,7 +104,7 @@ class DiskLayerStream:
             if i in self.keep:
                 self.kinds.append(None)
                 continue
-            params = dict(layer.named_parameters())
+            params = stored_tensors(layer)
             kind = tuple((n, tuple(p.shape), p.dtype) for n, p in params.items())
             self.kinds.append(kind)
             self.kind_params.setdefault(kind, params)
@@ -109,10 +129,8 @@ class DiskLayerStream:
             if i in self.keep:
                 self._load_kept(i)
                 continue
-            for module in layer.modules():
-                for name, param in list(module.named_parameters(recurse=False)):
-                    setattr(module, name, torch.nn.Parameter(
-                        torch.empty(0, device=self.device, dtype=param.dtype), requires_grad=False))
+            for name, param in stored_tensors(layer).items():
+                _place(layer, name, torch.empty(0, device=self.device, dtype=param.dtype))
             self.handles.append(layer.register_forward_pre_hook(self._before(i)))
             self.handles.append(layer.register_forward_hook(self._after(i)))
 
@@ -134,21 +152,19 @@ class DiskLayerStream:
     def _load_kept(self, i):
         """Read a kept layer's weights straight onto the card; it never leaves."""
         layer = self.layers[i]
-        for module_name, module in layer.named_modules():
-            for name, param in list(module.named_parameters(recurse=False)):
-                full = name if not module_name else module_name + '.' + name
-                path, offset, length = self.index.locate(self.key(i, full))
-                host = torch.empty(param.shape, dtype=param.dtype)
-                if length != host.numel() * host.element_size():
-                    raise ValueError('%s in %s holds %d bytes, the model expects %d; wrong dtype or shape'
-                                     % (self.key(i, full), path, length, host.numel() * host.element_size()))
-                read_into(path, offset, length, host.view(torch.uint8).reshape(-1))
-                self.bytes_read += length
-                setattr(module, name, torch.nn.Parameter(host.to(self.device), requires_grad=False))
+        for name, param in stored_tensors(layer).items():
+            path, offset, length = self.index.locate(self.key(i, name))
+            host = torch.empty(param.shape, dtype=param.dtype)
+            if length != host.numel() * host.element_size():
+                raise ValueError('%s in %s holds %d bytes, the model expects %d; wrong dtype or shape'
+                                 % (self.key(i, name), path, length, host.numel() * host.element_size()))
+            read_into(path, offset, length, host.view(torch.uint8).reshape(-1))
+            self.bytes_read += length
+            _place(layer, name, host.to(self.device))
 
     def _read(self, i, slot):
         out = self.slots[slot]
-        for name, param in self.layers[i].named_parameters():
+        for name in out:
             path, offset, length = self.index.locate(self.key(i, name))
             want = out[name].numel() * out[name].element_size()
             if length != want:
@@ -184,7 +200,7 @@ class DiskLayerStream:
             slot, future = self.ready.pop(i)
             future.result()
             current = torch.cuda.current_stream(self.device) if self.pinned else None
-            for name, param in module.named_parameters():
+            for name, param in stored_tensors(module).items():
                 tensor = self.slots[slot][name].to(self.device, non_blocking=self.pinned)
                 if self.pinned:
                     tensor.record_stream(current)
@@ -198,7 +214,7 @@ class DiskLayerStream:
 
     def _after(self, i):
         def hook(module, args, output):
-            for name, param in module.named_parameters():
+            for param in stored_tensors(module).values():
                 param.data = torch.empty(0, device=self.device, dtype=param.dtype)
         return hook
 

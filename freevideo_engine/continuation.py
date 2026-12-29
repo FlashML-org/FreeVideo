@@ -9,6 +9,8 @@ import sys
 from . import picture_size
 from .picture_open import open_picture
 
+from . import video_colour
+
 OVERLAP_FRAMES = 22
 LATENT_FRAMES = 7
 LEAD_IN_TICKS = 15
@@ -23,7 +25,7 @@ ANCHOR_ADALN_TASK = 'ref2va_av'  # visual reference clock + CLEAN_T (no referenc
 FIRST_FRAME_NOTE = ('The reference image is the very first frame of this whole film: keep the same person, clothing, '
                     'location, framing and colour tone as in that image throughout.')
 FIRST_FRAME_MAX_BYTES = 8 * 1024 * 1024
-FIRST_FRAME_MAX_SIDE = 4096
+FIRST_FRAME_MAX_SIDE = 16384  # geometry.LONGEST_SIDE
 FIRST_SOUND_MAX_BYTES = 4 * 1024 * 1024
 FIRST_SOUND_SECONDS = 6
 # The picture the model is given is half the side of the film's first frame, but not under this
@@ -197,7 +199,7 @@ def first_frame_png(video_path):
     import io
     import av
     with av.open(str(video_path)) as container:
-        image = next(container.decode(video=0)).to_image()
+        image = next(video_colour.frames(container)).to_image()
     target = io.BytesIO()
     image.convert('RGB').save(target, format='PNG')
     return target.getvalue()

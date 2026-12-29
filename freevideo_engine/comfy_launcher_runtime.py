@@ -25,6 +25,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+from .base_model import none_installed
 from .comfy_bridge import installation
 from . import disk_space, launch_view
 from .comfy_environment import isolated_environment
@@ -45,8 +46,9 @@ SHUTDOWN_CANCEL_SECONDS = 3.
 # What a task this launcher stopped says; failure_details shows it as a stop, not as an error.
 STOPPED = 'Stopped; files retained'
 SHUTDOWN_REQUEST_SECONDS = .5
-# After this long the card says ComfyUI is still loading; the wait goes on while the process lives, up to
-# the limit. The log is no signal: importing Torch and its libraries can print nothing for minutes.
+# After this long the card says ComfyUI is still loading; the wait goes on while the process lives, and past
+# the limit for as long as it works (start_steps.Working): a slow or busy drive has no longest time.
+# The log is no signal: importing Torch and its libraries can print nothing for minutes.
 START_WAIT_SECONDS = 180
 START_WAIT_LIMIT_SECONDS = 600
 # Each start of the page service carries a one-time token; its handshake (/freevideo/launcher) returns it, so the launcher
@@ -650,6 +652,30 @@ def _paused_queue(url, timeout):
         return running, pending, {row[1] for row in pending if row[1] in listed}
     except Exception:  # noqa: BLE001 - a question about the queue that raises is not asked; the busy one stays
         return None, [], set()
+
+
+def queued_graphs(url, timeout=3):
+    """The requests this service makes or holds; [] when none runs there. OSError or ValueError: it cannot be said."""
+    try:
+        value = get_json(loopback_url(url) + '/queue', timeout=timeout)
+        return [row[2] for part in ('queue_running', 'queue_pending') for row in value[part]]
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError('The queue could not be read') from error
+    except OSError as error:
+        if _refused(error):
+            return []
+        raise
+
+
+def models_let_go(url, timeout=30):
+    """Ask this service to end an engine that only keeps a model for the next video; False while one is at work. A service that is
+    not there, or of a version that does not know the question, holds nothing back: deleting looks at the engine's lock itself."""
+    try:
+        request = Request(loopback_url(url) + '/freevideo/launcher/let-go', data=b'{}', headers={'Content-Type': 'application/json'}, method='POST')
+        with build_opener(ProxyHandler({})).open(request, timeout=timeout) as reply:
+            return json.loads(reply.read(65536)).get('gone') is not False
+    except (OSError, ValueError, AttributeError, HTTPException):
+        return True
 
 
 def held_waiting(url, timeout=3):
@@ -1479,14 +1505,14 @@ class Controller:
                 _, machine = installation(source, {'FREEVIDEO_HOME': str(engine)})
                 # With every quality level requested, set up again only while some are missing.
                 from .sampling_assets import installed as sampling_installed
-                ready = (not values.get('sampling_caches') or machine.get('video_model') is False
+                ready = (not values.get('sampling_caches') or none_installed(machine)
                          or sampling_installed(machine))
                 # An installation without the video model sets up again when the video model is asked for.
-                if machine.get('video_model') is False and values.get('only') not in ('image', 'engine'):
+                if none_installed(machine) and values.get('only') not in ('image', 'engine'):
                     ready = False
                 # The same when the other image model is chosen and its files are not here yet.
                 choice = values.get('install_image')
-                if ready and machine.get('video_model') is False and choice:
+                if ready and none_installed(machine) and choice:
                     from .image_gen import image_pack
                     if choice != image_pack.first_choice(machine.get('image_group')):
                         try:
@@ -1607,7 +1633,7 @@ class Controller:
             machine = json.loads((io_path(engine) / 'machine.json').read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return False
-        if not isinstance(machine, dict) or machine.get('ready') is not True or machine.get('video_model') is False:
+        if not isinstance(machine, dict) or machine.get('ready') is not True or none_installed(machine):
             return False
         selected = dict(selected, ready=True, python=kept_python(selected['root'], engine, selected.get('python'), machine))
         selected.pop('page_only', None)
@@ -2150,6 +2176,7 @@ class Controller:
                                                  start_checks=summary))
             return summary
         extended = False
+        working = start_steps.Working(server)
         shown = 0.
         # Start-up has no countable steps. The bar creeps through the last section and stays below the
         # displayed 97%, so a long start never reads as nearly done and then waits there.
@@ -2224,7 +2251,9 @@ class Controller:
                 logging.getLogger(__name__).warning('[FreeVideo] The new process stands still; starting once more.')
                 return self._connect_pages(moved=moved, again=True)
             if now - waiting_since >= START_WAIT_SECONDS:
-                if now - waiting_since >= START_WAIT_LIMIT_SECONDS:
+                # One that answers, and not as this start, is loaded: waiting longer changes nothing.
+                works = not answered and working.look(now)
+                if now - waiting_since >= START_WAIT_LIMIT_SECONDS and not works:
                     break
                 if not extended:
                     extended = True

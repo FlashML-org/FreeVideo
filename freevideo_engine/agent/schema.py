@@ -12,6 +12,7 @@ import re
 from . import API_VERSION, device_routes
 from .. import tiers
 from ..chain_plan import MAX_PARTS, MAX_SECONDS, SHORTEST_BLOCK
+from ..geometry import LONGEST_SIDE
 
 S = 'https://json-schema.org/draft/2020-12/schema'
 PREFIX = '/freevideo/agent/v1'
@@ -31,20 +32,20 @@ ASPECTS = {'16:9': (16, 9), '9:16': (9, 16), '1:1': (1, 1), '4:3': (4, 3), '3:4'
 # The shapes a picture request names, each at Qwen-Image's size (image_model.size); the job sizes it again for its model.
 IMAGE_ASPECTS = {'1:1': (1024, 1024), '16:9': (1376, 768), '9:16': (768, 1376),
                  '4:3': (1184, 896), '3:4': (896, 1184)}
-MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 MAX_JSON_UPLOAD_BYTES = 96 * 1024 ** 2
 MAX_BODY_BYTES = 1024 * 1024
 MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 ** 2
 MAX_CHAT_ATTACHMENTS = 4
 # Jobs one submission may make, takes included: a whole batch of the creation panel.
-MAX_BATCH = 100
+MAX_BATCH = 10000               # jobs of one request: only so that a slip of a program (takes=10**9) does not fill the memory
+LISTED = 10000                  # films, or cards of the cast library, in one answer: whoever has more than the first page asks for all of them
 
 
 def _inputs():
     """What request schemas are built from besides their arguments and fixed module text: the levels of this
     platform and the limits a test may patch on this module. Part of every cache key, so a changed input builds anew."""
     return (repr(sorted(QUALITY.items())), FAST, STEP_CACHES, UPSCALE_FACTORS, UPSCALE_SIZES, MAX_BATCH,
-            MAX_SECONDS, MAX_PARTS, SHORTEST_BLOCK, MAX_UPLOAD_BYTES, MAX_JSON_UPLOAD_BYTES)
+            MAX_SECONDS, MAX_PARTS, SHORTEST_BLOCK, MAX_JSON_UPLOAD_BYTES)
 
 
 def cached(build):
@@ -98,7 +99,8 @@ def number(low, high=None, *, integer=False, **kw):
 
 
 def array(items, low=0, high=32, **kw):
-    return dict(type='array', items=items, minItems=low, maxItems=high, **kw)
+    """`high` None: as many as the request's text holds (MAX_BODY_BYTES)."""
+    return dict(type='array', items=items, minItems=low, **({} if high is None else {'maxItems': high}), **kw)
 
 
 def enum(values, **kw):
@@ -124,6 +126,7 @@ SLUG = string(64, pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 REF = string(128, pattern=r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
 FILE = string(1024, pattern=r'^(?!/)(?!.*(?:\\|:))(?!.*(?:^|/)\.\.(?:/|$)).+$')
 # Any MP4 in ComfyUI's output folder, relative to it (a video the library does not list, such as a part).
+LONGEST_FILE = 86400  # seconds into a file of the user's: a day, as for FRAME below
 OUTPUT_VIDEO = dict(FILE, pattern=FILE['pattern'][:-1] + r'\.[mM][pP]4$')
 FRAME = {'oneOf': [enum(('first', 'last')), number(0, 86400)]}  # Seconds into the video; the bound keeps it a float.
 WAIT = number(0, default=0, description='x-clamp caps accepted wait values at 25 seconds without rejecting larger values.', **{'x-clamp': 25})
@@ -219,7 +222,7 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
     if local:
         properties['path'] = string(4096)
     if early:
-        properties['early_steps'] = number(1, 32, integer=True, description=
+        properties['early_steps'] = number(1, integer=True, description=
             'A reference video only: it guides the first pass for this many steps, then is dropped '
             '(also from the second pass). Omitted: it guides every step.')
         properties['voice_only'] = {'type': 'boolean', 'description':
@@ -244,7 +247,7 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
     if clip:
         properties.pop('frame')
         properties.pop('edit')
-        properties.update(start=number(0, 3600), end=dict(number(0, 3600), type=['number', 'null']))
+        properties.update(start=number(0, LONGEST_FILE), end=dict(number(0, LONGEST_FILE), type=['number', 'null']))
     if video:
         properties.pop('frame')
         properties.pop('edit')
@@ -283,9 +286,8 @@ def generation_media(*, local=False, enhance=False):
     rules = [] if not enhance else [{'if': {'required': ['references'], 'properties': {'references': {'type': 'array', 'minItems': 1}}},
                                      'then': {'properties': {'first': {'type': 'null'}, 'last': {'type': 'null'}}}}]
     if not enhance:
-        from ..media_request import MAX_MIDDLE
-        properties['middle'] = nullable(array(media(True, local=local, timed=True), high=MAX_MIDDLE, description=
-            'Still pictures the video passes through between its first and last frame, each at a time in seconds. '
+        properties['middle'] = nullable(array(media(True, local=local, timed=True), high=None, description=
+            'Still pictures the video passes through between its first and last frame, each at a time in seconds and on a frame of its own. '
             'Needs first and last; references may be given too.'))
         present = {'required': ['middle'], 'properties': {'middle': {'type': 'array', 'minItems': 1}}}
         rules.append({'if': present, 'then': {'required': ['first', 'last'], 'properties': {
@@ -303,8 +305,8 @@ def generate(*, local=False):
     return obj(dict(kind={'const': 'generate', 'type': 'string', 'default': 'generate'},
         # The fields' meanings are in docs/AGENTS.md: the tool list every MCP request carries has no room for them.
         prompt={'oneOf': [string(None), PROMPT_JOB, {'const': ''}]},
-        width=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32; round others to the nearest (1000 -> 992).', default=1344),
-        height=number(256, 4096, integer=True, multipleOf=32, description='A multiple of 32; round others to the nearest (1000 -> 992).', default=768),
+        width=number(256, LONGEST_SIDE, integer=True, multipleOf=32, description='A multiple of 32; round others to the nearest (1000 -> 992).', default=1344),
+        height=number(256, LONGEST_SIDE, integer=True, multipleOf=32, description='A multiple of 32; round others to the nearest (1000 -> 992).', default=768),
         aspect=string(7, pattern=r'^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$', examples=sorted(ASPECTS)),
         megapixels=number(.1, 16, default=.98), seconds=number(1.625, MAX_SECONDS, default=10),
         single={'type': 'boolean', 'default': False},
@@ -313,13 +315,13 @@ def generate(*, local=False):
         quality=enum((*QUALITY, FAST), default='light'),
         allow_empty_prompt={'type': 'boolean', 'default': False},
         add_trigger_words={'type': 'boolean', 'default': True},
-        sampling=obj(dict(two_pass={'type': 'boolean'}, base_steps=number(1, 32, integer=True),
+        sampling=obj(dict(two_pass={'type': 'boolean'}, base_steps=number(1, integer=True),
                           refine_steps=number(1, 31, integer=True),
                           step_cache=enum(STEP_CACHES), upscale_factor={'enum': list(UPSCALE_FACTORS)})),
         media=nullable(generation_media(local=local)),
         loras=array({'oneOf': [string(512, pattern=r'^.+\.[sS][aA][fF][eE][tT][eE][nN][sS][oO][rR][sS]$'),
                     obj(dict(name=string(512, pattern=r'^.+\.[sS][aA][fF][eE][tT][eE][nN][sS][oO][rR][sS]$'),
-                             strength=number(-100, 100, default=1)), ('name',))]}, default=[]),
+                             strength=number(-100, 100, default=1)), ('name',))]}, high=None, default=[]),
         preview={'type': 'boolean', 'default': False},
         release_gpu_after={'type': 'boolean', 'default': False},
         refine_from=nullable({'oneOf': [JOB, SAVED]}), force_regenerate={'type': 'boolean', 'default': False},
@@ -374,9 +376,9 @@ def generate(*, local=False):
 @cached
 def assemble(*, local=False):
     return obj(dict(kind={'const': 'assemble', 'type': 'string'},
-        clips=array({'anyOf': [JOB, SAVED, media(local=local, clip=True)]}, 1, 200),
+        clips=array({'anyOf': [JOB, SAVED, media(local=local, clip=True)]}, 1, 100000),  # as many as a film has shots
         transition=enum(('cut', 'crossfade'), default='cut'), transition_seconds=number(1 / 24, 3, default=.5),
-        width=nullable(number(64, 4096, integer=True, multipleOf=2)), height=nullable(number(64, 4096, integer=True, multipleOf=2)),
+        width=nullable(number(64, LONGEST_SIDE, integer=True, multipleOf=2)), height=nullable(number(64, LONGEST_SIDE, integer=True, multipleOf=2)),
         audio={'type': 'boolean', 'default': True}, name=SLUG, **common()), ('kind', 'clips'),
         **{'x-job-kind': 'assemble'})
 
@@ -392,11 +394,11 @@ def vlm(*, local=False):
 
 
 def image_loras():
-    from ..image_gen.loras import MAX_LORAS, MAX_NAME, MIN_STRENGTH, MAX_STRENGTH
+    from ..image_gen.loras import MAX_NAME, MIN_STRENGTH, MAX_STRENGTH
     # The name's rules (extension, folders, control characters) are checked by validate_selection with its own messages.
-    return array(obj(dict(name=dict(type='string', minLength=1, maxLength=MAX_NAME), strength=number(MIN_STRENGTH, MAX_STRENGTH, default=1.),
-                          enabled=dict(type='boolean', default=True)), ('name',)), high=MAX_LORAS,
-                 **{'x-image-loras': True})
+    items = obj(dict(name=dict(type='string', minLength=1, maxLength=MAX_NAME), strength=number(MIN_STRENGTH, MAX_STRENGTH, default=1.),
+                     enabled=dict(type='boolean', default=True)), ('name',))
+    return {'type': 'array', 'items': items, 'minItems': 0, 'x-image-loras': True}
 
 
 # A picture's side has no largest of its own: more pixels than the model makes are made smaller, the same shape.
@@ -438,7 +440,7 @@ def image(*, local=False):
                    'not': {'anyOf': [{'required': ['people']}, {'required': ['scene_image']}]}}},
                # MOSS-Image reads words alone (image_gen/service.py).
                {'if': {'required': ['model'], 'properties': {'model': {'const': 'moss-image-sft'}}}, 'then': {
-                   'properties': {'images': {'maxItems': 0}, 'loras': {'maxItems': 0}},
+                   'properties': {'images': {'maxItems': 0}},
                    'not': {'anyOf': [{'required': ['mask']}, {'required': ['people']}, {'required': ['scene_image']}]}}},
                {'if': {'required': ['people']}, 'then': {'properties': {
                    key: number(256, ANY_SIDE, integer=True, multipleOf=32) for key in ('width', 'height')}}},
@@ -558,7 +560,7 @@ VOICE_LINE = obj(dict(id=string(16, pattern=r'^l[0-9]{3,5}$'), start=number(0, 3
 VOICE_REFERENCE = obj(dict(clip_id=string(64), start=number(0, 36000), end=number(0, 36000), text=string(1000)),
                       ('clip_id', 'start', 'text'), description='A stretch of a sound clip whose voice every line takes.')
 VOICE_SCRIPT = array(obj(dict(text=string(2000), speaker=string(64, description='Who says it; the same name is the same number in the result.')),
-                         ('text',)), 1, 400,
+                         ('text',)), 1, 99999,
                      description='What the selection is known to say, in order. A recognised line that is one of these says it as written, and the lines are numbered by who says them.')
 VOICE_LINES_FIELDS = dict(
     selection=VOICE_SELECTION, language=VOICE_LANGUAGE, script=VOICE_SCRIPT,
@@ -566,7 +568,7 @@ VOICE_LINES_FIELDS = dict(
                     'description': 'Separate the sound first and recognise on the dialogue alone.'})
 VOICE_FIELDS = dict(
     selection=VOICE_SELECTION, language=VOICE_LANGUAGE,
-    lines=array(VOICE_LINE, 1, 200, description='The lines voice_lines gave, with the edited ones changed; only those are made again.'),
+    lines=array(VOICE_LINE, 1, 99999, description='The lines voice_lines gave, with the edited ones changed; only those are made again.'),
     voice=obj(dict(preset=string(64), reference=VOICE_REFERENCE),
               description='Omit for each line to keep its own speaker\'s voice.'),
     recognition=string(64, description='The recognition voice_lines gave, or the one in the result of the change that made the sound now on the clip (required); the lines are checked against it. When it is no longer kept, run voice_lines again.'),
@@ -919,7 +921,7 @@ SCREENPLAY = {'type': 'object', 'description': (
 PLANNED = 'The screenplay as planned: the fields freevideo_drama_plan describes.'
 
 
-PIECES = dict(type='array', minItems=1, maxItems=24, description=(
+PIECES = dict(type='array', minItems=1, maxItems=1000, description=(
     'Parts of this shot\'s takes to join in order instead of one whole take: [{take, start, end}] in seconds, the last '
     'part from the chosen take. Read segments first; cut where the takes cut, never inside speech.'),
     items=dict(type='object', additionalProperties=False, required=['take', 'start', 'end'],
@@ -931,10 +933,10 @@ FINISH_PIECES = dict(type='object', description='Parts for some shots: {shot id:
 
 def drama_schema(name):
     if name in ('plan', 'start'):
-        return obj(dict(screenplay=SCREENPLAY, takes_per_shot=number(1, 8, integer=True, default=1),
+        return obj(dict(screenplay=SCREENPLAY, takes_per_shot=number(1, MAX_BATCH, integer=True, default=1),
                         director=enum(('agent', 'builtin'), default='agent'), ref=REF), ('screenplay',))
     if name == 'list':
-        return obj(dict(status=enum(('active', 'all'), default='all'), limit=number(1, 200, integer=True, default=50)))
+        return obj(dict(status=enum(('active', 'all'), default='all'), limit=number(1, LISTED, integer=True, default=50)))
     if name == 'get':
         return obj(dict(since=number(1, integer=True), wait=WAIT))
     if name == 'sheet':
@@ -948,7 +950,7 @@ def drama_schema(name):
         changes.update(seconds=number(1.625, MAX_SECONDS), lines=dict(type='array', items={'type': 'object'}),
                        **{'continue': dict(type='boolean', enum=[False], description='false makes a continuing shot a new '
                           'shot that starts from the last frame of the chosen take of the shot before')})
-        return obj(dict(note=string(None), changes=obj(changes), takes=number(1, 8, integer=True, default=1),
+        return obj(dict(note=string(None), changes=obj(changes), takes=number(1, MAX_BATCH, integer=True, default=1),
                         reason=string(20000), ref=REF))
     return obj(dict(ref=REF, **({'transition': enum(('cut', 'crossfade')), 'pieces': FINISH_PIECES} if name == 'finish' else {})))
 
@@ -974,7 +976,7 @@ def cast_schema(name, *, local=False):
     sound['oneOf'][1]['allOf'] = sound['oneOf'][1]['allOf'][:1]
     fields = dict(name=string(None), description=nullable(string(None)),
                   images=array(obj(dict(media=picture, label=enum(LABELS)), ('media',)), 0, 6),
-                  voice=nullable(obj(dict(media=sound, start=number(0, 3600, default=0), end=number(0, 3600)), ('media',))),
+                  voice=nullable(obj(dict(media=sound, start=number(0, LONGEST_FILE, default=0), end=number(0, LONGEST_FILE)), ('media',))),
                   loras=image_loras())
     if name == 'create':
         return obj(dict(kind=enum(('character', 'setting', 'prop', 'image'), default='character'), **fields, ref=REF), ('name',))
@@ -993,8 +995,11 @@ def cast_schema(name, *, local=False):
                         revision=number(1, integer=True), ref=REF))
     if name == 'list':
         return obj(dict(q=string(200), kind=enum(('character', 'setting', 'prop', 'image')), origin=enum(('user', 'agent', 'builtin')),
-                        production=PRODUCTION, limit=number(1, 200, integer=True, default=50)))
+                        production=PRODUCTION, limit=number(1, LISTED, integer=True, default=50)))
     return EMPTY
+
+
+CARD_PICTURES_READ = 256  # pictures a stored card may hold (cast.py MOST_READ)
 
 
 def cast_view():
@@ -1009,11 +1014,11 @@ def cast_view():
         ('job', 'face_job', 'seed', 'prompt_version'))
     return dict(obj(dict(id=CAST, kind=enum(('character', 'setting', 'prop', 'image')), name=string(None),
         description=nullable(string(None)), revision=number(1, integer=True),
-        images=array(picture, 0, 6), candidates=array(picture, 0, 6),
+        images=array(picture, 0, CARD_PICTURES_READ), candidates=array(picture, 0, CARD_PICTURES_READ),
         generating=nullable(generating), generated=nullable(generated),
         generate_error=nullable(obj(dict(code=string(), job=JOB, message=string(), error_zh=string(), error_en=string(),
             next_zh=string(), next_en=string()), ('code', 'job', 'message'))),
-        loras=array(obj(dict(name=string(512), strength=number(-100, 100), enabled={'type': 'boolean'}), ('name', 'strength', 'enabled')), 0, 32)),
+        loras=array(obj(dict(name=string(512), strength=number(-100, 100), enabled={'type': 'boolean'}), ('name', 'strength', 'enabled')), 0, None)),
         ('id', 'kind', 'name', 'revision', 'images', 'candidates', 'generating')), additionalProperties=True)
 
 
@@ -1127,7 +1132,7 @@ IMAGE_OPERATIONS = {
     'create': ('POST', '/images', 'Open a picture for editing as the image editor page does. Send source; the session keeps a frozen copy and a document of layers.'),
     'get': ('GET', '/images/{id}', 'Read an image session: its document of layers, selection and revision. Read the revision and layer IDs before editing.'),
     'write': ('PUT', '/images/{id}', 'Replace the whole document. First get the session and send its revision; on image_changed recompute from error.image.'),
-    'operations': ('POST', '/images/{id}/operations', 'Apply 1-64 image edits atomically and save once, with the page\'s own commands. First get revision and layer IDs; on image_changed recompute from error.image.'),
+    'operations': ('POST', '/images/{id}/operations', 'Apply 1-500 image edits atomically and save once, with the page\'s own commands. First get revision and layer IDs; on image_changed recompute from error.image.'),
     'render': ('POST', '/images/{id}/render', 'Render one saved revision to a PNG input file. Wait for the returned job, then use its result file as a picture source.'),
 }
 IMAGE_TOOLS = dict(create='freevideo_image_create', get='freevideo_image_read', write='freevideo_image_write',
@@ -1213,9 +1218,10 @@ def image_schema(name):
         return obj(dict(revision=revision, ref=REF), ('revision',))
     if name != 'operations':
         return EMPTY
+    from .edit import MAX_OPERATIONS
     operations = [obj(dict(op={'const': op}, **props), ('op', *required), description=description)
                   for op, (props, required, description) in image_operation_fields().items()]
-    return obj(dict(revision=revision, operations=array({'oneOf': operations, 'x-discriminator': 'op'}, 1, 64), ref=REF),
+    return obj(dict(revision=revision, operations=array({'oneOf': operations, 'x-discriminator': 'op'}, 1, MAX_OPERATIONS), ref=REF),
                ('revision', 'operations'), **{'x-json-bytes': 8 * 2**20})
 
 PROJECT_OPERATIONS = {
@@ -1223,7 +1229,7 @@ PROJECT_OPERATIONS = {
     'get': ('GET', '/projects/{id}', 'Read a timeline and authenticated source URLs. Read its revision and clip IDs before editing.'),
     'create': ('POST', '/projects', 'Create an editor timeline. Send {"project": {"name": "..."}}; the rest of an empty timeline is filled in.'),
     'write': ('PUT', '/projects/{id}', 'Replace the whole timeline. To remove, insert, move or trim clips use freevideo_editor_operations instead. First get the project and preserve its id and revision; recompute from error.project on project_changed.'),
-    'operations': ('POST', '/projects/{id}/operations', 'Apply 1-64 timeline edits atomically and save once. First get revision and clip IDs; on project_changed recompute from error.project, and on clip_busy wait for generation to finish.'),
+    'operations': ('POST', '/projects/{id}/operations', 'Apply 1-500 timeline edits atomically and save once. First get revision and clip IDs; on project_changed recompute from error.project, and on clip_busy wait for generation to finish.'),
     'generate': ('POST', '/projects/{id}/generate', 'Make new picture and sound for selected clips or a frame range, as the page Generate does. First get revision and clip IDs; the parts are reserved at once and fill in as the returned job finishes.'),
     'export': ('POST', '/projects/{id}/export', 'Render one saved revision to an MP4 in the saved videos. First get the revision; wait for the returned job, then read its result video.'),
     'listen': ('POST', '/projects/{id}/listen', 'Listen to the timeline sound for subtitles: mode align times lines you give, transcribe writes down what is said. First get the revision; wait for the returned job, then add the lines with the subtitles edit. Nothing is saved; with no speech model for the language the call fails with no_speech_model, so write the lines by hand.'),
@@ -1362,6 +1368,7 @@ def session_schema(name):
 
 
 def project_schema(name):
+    from .edit import MAX_OPERATIONS
     if name in ('create', 'write'):
         text = ('A new timeline: {"name": "..."} is enough (width and height if not 1344x768); the rest is filled in. Add clips with insert operations afterwards.'
                 if name == 'create' else 'The whole project record as you read it, with your changes; validated by the shared editor save.')
@@ -1421,7 +1428,7 @@ def project_schema(name):
     operations = [obj(dict(op={'const': op}, **props), ('op', *required), description=description)
                   for op, (props, required, description) in fields.items()]
     return obj(dict(revision=number(1, integer=True), operations=array(
-        {'oneOf': operations, 'x-discriminator': 'op'}, 1, 64), ref=REF), ('revision', 'operations'))
+        {'oneOf': operations, 'x-discriminator': 'op'}, 1, MAX_OPERATIONS), ref=REF), ('revision', 'operations'))
 
 
 LABELS = ('front', 'three_quarter', 'side', 'back', 'face', 'sheet', 'other')

@@ -42,6 +42,12 @@ def read_receipt(receipt):
 
 
 METAL_FAILURE = '[METAL] Command buffer execution failed'
+# Torch's MPS allocator puts each buffer of 10 to 512 MiB into a heap of 1 GiB unless the process is above its low
+# watermark, and that watermark (1.4 times Metal's recommendation) does not follow the allocator limit a stage sets.
+# A few long-lived buffers then hold whole GiB, and the heap that passes the limit fails every later allocation.
+# Any positive ratio below what the process holds makes each such heap the size of its buffer and returns cached
+# buffers sooner. Read once when the allocator starts, so only a fresh process can take it.
+EXACT_HEAPS = dict(PYTORCH_MPS_LOW_WATERMARK_RATIO='1e-6')
 
 
 def memory_exhausted(stage, observed):
@@ -220,7 +226,7 @@ def run(value):
             elif value.get('refine_from') and reuse_preview(value, artifacts, result):
                 stages = ['upscale', 'refinement', 'decode']
             joined = False
-            retry = metal_retry = avoid_mlx = False
+            retry = metal_retry = avoid_mlx = exact_heaps = False
             decode_retries = []
             for stage in stages:
                 if joined and stage in ('upscale', 'refinement'):
@@ -239,6 +245,9 @@ def run(value):
                     retry_options = {'memory_retry': True} if retry and stage in ('first-pass', 'refinement') else {}
                     if retry_options and avoid_mlx:
                         retry_options['avoid_mlx'] = True
+                    if retry_options and exact_heaps and value.get('fast_tier') is not None:
+                        # 2 GiB of the fastest mode's matrices, which the plan cannot make smaller.
+                        retry_options['stream_fast_matrices'] = True
                     if stage == 'decode' and decode_retries:
                         retry_options = {'decode_smaller': decode_retries[-1]['smaller']}
                     save(request, dict(value, phase=stage, report=str(receipt), **retry_options))
@@ -247,7 +256,10 @@ def run(value):
                         # Inherit stdout/stderr: progress and errors stay in the same
                         # engine log consumed by the existing UI and report exporter.
                         processes.run([sys.executable, '-m', __name__, '--request', str(request)],
-                            env=dict(os.environ, **{LOCK_ENV: str(descriptor)}),
+                            env=dict(os.environ, **{LOCK_ENV: str(descriptor)},
+                                     # Only a sampling pass after such a retry: a decode that is made again has
+                                     # its own options.
+                                     **(EXACT_HEAPS if exact_heaps and retry_options.get('memory_retry') else {})),
                             pass_fds=(descriptor,), check=True)
                     except subprocess.CalledProcessError as error:
                         failed = read_receipt(receipt)
@@ -293,6 +305,9 @@ def run(value):
                         # with those new partitions.
                         retry = pass_retried = True
                         metal_retry = metal
+                        # A pass that already ran with those partitions would only repeat itself: what the
+                        # retry can still give back is the memory the allocator holds beyond its buffers.
+                        exact_heaps = exact_heaps or not metal and (failed.get('compute') or {}).get('bounded_buffers') is True
                         rows = failed.get('sampling_passes')
                         if (stage == 'first-pass' and failed.get('joined_sampling') is True
                                 and failed.get('sampling_phase') in ('upscale', 'refinement')
@@ -307,7 +322,8 @@ def run(value):
                             kind='metal_command_buffer' if metal else 'unified_memory',
                             attention='torch' if avoid_mlx else 'mlx',
                             error_type=failed.get('error_type'), error_message=failed.get('error_message'),
-                            compute=failed.get('compute'), process_seconds=time.monotonic() - tick))
+                            compute=failed.get('compute'), process_seconds=time.monotonic() - tick,
+                            **(dict(exact_heaps=True) if exact_heaps else {})))
                         print(json.dumps(dict(event='resource_retry', retry=dict(
                             failed_phase='refinement' if stage == 'refinement' or retained_joined else 'sampling',
                             kind='metal_command_buffer' if metal else 'unified_memory',
@@ -599,6 +615,7 @@ def worker(value):
                         task=value.get('task', 't2va'), canvas=value['canvas'],
                         step_cache=None if refining else value.get('step_cache'),
                         **(dict(fast_tier=value['fast_tier']) if value.get('fast_tier') is not None else {}),
+                        **(dict(stream_fast_matrices=True) if value.get('stream_fast_matrices') is True else {}),
                         **(dict(adaln_task=value['task'] if original_audio is not None
                                 else chain.ANCHOR_ADALN_TASK if continuation.get('anchor') else chain.ADALN_TASK)
                            if continuation is not None else {})) as engine:

@@ -204,6 +204,7 @@ class TableCache:
         self.optional_download_bytes = 0
         self.fetch = fetch
         self.placeholders = set()
+        self.room_checked = False
         self.root = Path(root) / assets.directory(self.identity)
         self.producer = None
         self.shared = None
@@ -346,6 +347,27 @@ class TableCache:
         width = self.identity['channels'] * self.identity['components']
         return [torch.zeros(len(times) * self.identity['modality_rows'], width, dtype=torch.bfloat16,
                             device=self.device).chunk(6, dim=-1) for times in self.identity['timesteps']]
+
+    def check_room(self, manifest, count):
+        """Refuse a table the disk has no room for, once, before the first of its `count` blocks is computed.
+
+        A table grows with its steps (3000 steps: 54 GB). The request preflight (sampling_assets.prepare) looks at the
+        disk too, but the command line does not go through it and the disk can have filled since."""
+        if self.room_checked:
+            return
+        from . import disk_space
+        from .adaln_assets import asset_path, projection_groups
+        from .sampling_assets import NO_ROOM
+        value, folder = self.identity, self.root.parent
+        block = (sum(len(times) for times in value['timesteps']) * value['modality_rows'] * value['channels']
+                 * value['components'] * {'BF16': 2, 'F32': 4}[value['dtype']])
+        absent = sum(not (self.root / f'{index:02d}.json').is_file() for index in range(count))
+        # The original weights it is computed from, where they are still to be fetched.
+        weights = sum(row['bytes'] for row in projection_groups(manifest) if not asset_path(folder, row['file']).is_file())
+        needed, free = absent * block + weights + 1024**3, disk_space.free_bytes(folder)
+        if free < needed:
+            raise ValueError(NO_ROOM % (needed / 2**20, free / 2**20, folder))
+        self.room_checked = True
 
     def drop_stale_staging(self, age_seconds=3600):
         """Remove staging files a killed writer left here. A table takes seconds to write, so a staging file older

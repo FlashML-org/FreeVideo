@@ -21,6 +21,7 @@ import re
 import time
 
 from . import spec as specs
+from .schema import MAX_BATCH
 from ..chain_plan import CONTINUE_SECONDS, BLOCK_SECONDS, MAX_SECONDS
 from ..reference_words import told as described  # told() below is a whole shot in words
 
@@ -70,7 +71,6 @@ NO_SHORT_NAME = frozenset('a an the i he she it they we you his her its their an
 FACE_ORDER = ('face', 'front', 'three_quarter')  # the one picture standing for a person, then any other label, in card order
 MAX_VOICES = 3      # voice clips per shot, the model limit
 MAX_REFERENCES = 32
-MAX_BEATS = 24      # beats of a screenplay outline
 
 
 def as_is(ref):
@@ -102,8 +102,8 @@ def check(play, single_seconds=BLOCK_SECONDS, *, new=False):
         except (TypeError, ValueError, OverflowError):
             problem(args[1] if len(args) > 1 else '', 'must contain valid JSON field values')
 
-    if not isinstance(play, dict) or not isinstance(play.get('shots'), list) or not 1 <= len(play['shots']) <= 40:
-        problem('/shots', 'A screenplay needs 1 to 40 shots')
+    if not isinstance(play, dict) or not isinstance(play.get('shots'), list) or not play['shots']:
+        problem('/shots', 'A screenplay needs at least one shot')
     if not isinstance(play, dict):
         raise Screenplay(problems)
     characters = play.get('characters', {})
@@ -141,8 +141,8 @@ def check(play, single_seconds=BLOCK_SECONDS, *, new=False):
         # The story, posted in the chat before shooting: beats in order, each what happens and why.
         outline = play['outline']
         beats = outline.get('beats') if isinstance(outline, dict) else None
-        if not isinstance(beats, list) or not 1 <= len(beats) <= MAX_BEATS or set(outline) - {'beats'}:
-            problem('/outline', 'must be {"beats": [{"what", "why"}]} with 1 to %d beats' % MAX_BEATS)
+        if not isinstance(beats, list) or not beats or set(outline) - {'beats'}:
+            problem('/outline', 'must be {"beats": [{"what", "why"}]} with at least one beat')
         else:
             for j, beat in enumerate(beats):
                 path = '/outline/beats/%d' % j
@@ -205,7 +205,7 @@ def check(play, single_seconds=BLOCK_SECONDS, *, new=False):
             else:
                 for key, text in shot['continuity'].items():
                     validate(specs._text, text, path + '/continuity/' + str(key).replace('~', '~0').replace('/', '~1'), empty=True)
-        for field, low, high in (('takes', 1, 8), ('seed', 0, specs.MAX_SEED)):
+        for field, low, high in (('takes', 1, MAX_BATCH), ('seed', 0, specs.MAX_SEED)):
             if field in shot:
                 validate(specs._int, shot[field], path + '/' + field, low, high)
         if 'seconds' in shot:
@@ -281,8 +281,8 @@ def check(play, single_seconds=BLOCK_SECONDS, *, new=False):
 def _check_cuts(shot, path, characters, seconds, problem, validate):
     """Numbered cuts inside one generation: each starts at "at" seconds (the first at 0), strictly later than the one before."""
     cuts = shot['cuts']
-    if not isinstance(cuts, list) or not 1 <= len(cuts) <= 8:
-        problem(path + '/cuts', 'must be a list of 1 to 8 cuts')
+    if not isinstance(cuts, list) or not cuts:
+        problem(path + '/cuts', 'must be a list of at least one cut')
         return
     last = None
     for j, cut in enumerate(cuts):

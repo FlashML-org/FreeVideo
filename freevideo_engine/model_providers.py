@@ -289,7 +289,9 @@ class Beside(Provider):
     """The packages beside_models.json publishes, a row each: the base of a model, and what goes beside it, which needs the base.
 
     A row counts what is still to be fetched. What is made here from weights that are installed already counts as had: a person
-    with the earlier weights is told what is downloaded, not what is written."""
+    with the earlier weights is told what is downloaded, not what is written. `folder`: where it is saved; `away`: {path, name}
+    of a place with something it needs that is not connected: it is not here, and is not fetched again; `fresh`: what it takes
+    on a disk that has nothing of it."""
     kind = 'beside'
     LOOK_AGAIN = 20.            # seconds: a folder somebody removed by hand is noticed then; a hundred files are looked at each time
 
@@ -303,9 +305,9 @@ class Beside(Provider):
         return 'beside-%s-%s' % (model, package)
 
     def _stamp(self, models):
-        from . import beside_install
-        found = []
-        for path in (self.root / 'machine.json', *(beside_install.notes_file(self.root, model) for model in models)):
+        from . import beside_install, beside_places
+        found = [beside_places.away(self.root, place) for place in beside_places.others(self.root)]      # a disk that was connected or taken away, or a folder that was deleted
+        for path in (self.root / 'machine.json', self.root / beside_places.FILE, *(beside_install.notes_file(self.root, model) for model in models)):
             try:
                 said = io_path(path).stat()
                 found.append((said.st_mtime_ns, said.st_size))
@@ -340,6 +342,7 @@ class Beside(Provider):
             found.append(dict(id=self.row_id(model, package), kind=self.kind, bytes=total, 
                               # One that is here and is not named has something left to do, however little.
                               have_bytes=min(max(0, total - left), total if named and both['ready'] else total - 1), made=max(0, made),
+                              folder=both['folder'], away=both['away'], fresh=both['fresh_bytes'] - (0 if package == 'base' else base[model]['fresh_bytes']),
                               ready=bool(named and both['ready']),
                               unsupported='platform' if mac else None, needs=[] if package == 'base' else [self.row_id(model, 'base')]))
         return found
@@ -365,7 +368,9 @@ class Beside(Provider):
         # In the words of the queue's other rows (accel_page._short), which looks at the folder's drive again: one that has been
         # cleared since is no longer short.
         lacks = {name: details[key] for name, key in (('need', 'needed_bytes'), ('free', 'free_bytes')) if key in details}
-        return reason, dict(more, **lacks, **(dict(folder=str(self.root)) if 'need' in lacks else {}))
+        saved = next((row['folder'] for row in self.rows() if row['id'] == row_id), str(self.root)) if 'need' in lacks else None
+        return reason, dict(more, **lacks, **(dict(folder=details.get('folder') or saved, saved=saved) if saved else {}),
+                            **({key: details[key] for key in ('folder', 'name')} if reason == 'disk_away' and 'name' in details else {}))
 
     def remove(self, row_id):
         """Only what stands beside the base: other weights may be made of the base (shared_weights)."""

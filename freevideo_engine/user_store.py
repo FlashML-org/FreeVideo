@@ -90,7 +90,10 @@ KEYS = {
     'freevideo.canvas.notes': 1 * KB,
     # Set once the canvas has said how a box is drawn over several cards (app/src/multiselect/later.tsx): '1'.
     'freevideo.canvas.box-hint': 1 * KB,
-    # My nodes (app/src/nodes/store.ts): the kept nodes, a JSON list of {id, name, type, settings}, for every canvas.
+    # The saved workflows (app/src/flows/store.ts): a JSON list of {id, name, clip}, for every canvas. The words in one were kept there
+    # on request: deleting a creation leaves them.
+    'freevideo.canvas.workflows': 8 * MB,
+    # The settings of single cards kept by earlier versions ("My nodes"), listed with the workflows: {id, name, type, settings}.
     'freevideo.canvas.nodes': 64 * KB,
     # The before-generating clean hint's switch (app/src/queue/cleanHint.ts): 'on' or 'off' ("don't show again").
     'freevideo.cleanup.hint': 1 * KB,

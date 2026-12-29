@@ -22,7 +22,8 @@ NOT_HERE = tuple('tests.test_beside_places.Disks.' + name for name in (
 # A test file, or one group of its cases, that is to run, and the file and the words in it by which a source has what it is about.
 ALSO = (('test_card_room', 'card_room.py', ''), ('test_unreadable_local_files', 'compatibility.py', 'def set_aside('),
         ('test_windows_ssl.WindowsStore', '__init__.py', 'windows_ssl'), ('test_windows_ssl.EveryProcess', '__init__.py', 'windows_ssl'),
-        ('test_beside_places', 'beside_places.py', ''), ('test_accel_packages', 'beside_places.py', ''))
+        ('test_beside_places', 'beside_places.py', ''), ('test_accel_packages', 'beside_places.py', ''),
+        ('test_beside_download_cut', 'beside_places.py', ''))
 
 
 def has(source, name, words=''):

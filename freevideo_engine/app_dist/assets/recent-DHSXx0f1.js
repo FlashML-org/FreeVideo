@@ -1,1 +1,0 @@
-export{o as videoFile}from"./recent-DjLk6qv9.js";

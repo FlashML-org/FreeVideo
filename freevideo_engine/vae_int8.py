@@ -41,10 +41,10 @@ from .vae_tiles import TileDecoder
 SWITCH = 'FREEVIDEO_VAE_INT8'
 # The epsilon of every RMS normalization in the decoder; a decoder with another one is refused.
 EPS = 1e-5
-# Tiles computed together, most first. All 28 of a 1344x768 clip at once took as long as eight (0.58 s a clip) and kept 1.7 GB more
-# of the card, which other programs may need: on Windows a full card has part of its memory moved to the host, and clips take
-# several times as long.
-TOGETHER = (8, 4, 2, 1)
+# Tiles computed together, most first. Measured on the first clip of a finished 1344x768 video, 28 tiles, on an RTX PRO 6000: four take
+# 0.574 s and 0.50 GB beside the weights; five to 28 take 0.579 to 0.583 s and up to 1.66 GB, two 0.616 s, one 0.690 s. Every number
+# gave the same bytes.
+TOGETHER = (4, 2, 1)
 # Free memory loading needs beside the finished INT8 weights: what vae_weights.PLACED_BYTES lets wait in FP16, a group that is
 # not complete yet, and the FP32 planes of one conversion.
 LOAD_BYTES = 768 << 20

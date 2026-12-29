@@ -314,6 +314,7 @@ def load_video_encoder(base, *, before_upload=None, device='cuda'):
     `before_upload(model)` runs on the meta-parameter model, whose tensor sizes
     are final, before any weight reaches the device.
     """
+    import torch
     from diffusers import AutoencoderKLMiniMaxH3
     directory = Path(base) / 'vae'
     model = skeleton(AutoencoderKLMiniMaxH3, directory)
@@ -324,6 +325,9 @@ def load_video_encoder(base, *, before_upload=None, device='cuda'):
     metrics = load_state(model, checkpoint_files(directory), device_for_name=lambda name: device,
                          skip=('decoder.', 'post_quant_conv.'), mapped=_mapped())
     model.to(device).eval().requires_grad_(False)
+    if torch.device(device).type == 'cuda':
+        from .encoder_moves import install
+        install(model.encoder)
     return model, metrics
 
 

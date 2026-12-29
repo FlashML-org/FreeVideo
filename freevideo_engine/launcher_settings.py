@@ -104,7 +104,8 @@ def sanitize(value):
             if isinstance(row, dict) and isinstance(row.get('path'), str)
             and all(type(row.get(k)) is int for k in ('bytes', 'mtime_ns'))][-64:]
     record = value.get('installation')
-    if isinstance(record, dict) and all(isinstance(record.get(k), str) and record[k] for k in SELECTION):
+    # Its Python may not be known (comfy_launcher_runtime.kept_python): that is no reason to forget the installation.
+    if isinstance(record, dict) and all(isinstance(record.get(k), str) and (record[k] or k == 'python') for k in SELECTION):
         result['installation'] = {k: record[k] for k in SELECTION}
         result['installation']['separate'] = record.get('separate') is True
         result['installation']['lan_access'] = record.get('lan_access') is True

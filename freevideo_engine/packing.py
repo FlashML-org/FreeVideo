@@ -34,7 +34,10 @@ def install_streamed_forward(model, chunk=1024, residual_offload=False):
     # drops its input, in the first forward of each new length.
     collected = set()
 
-    def blocks(self, value, length, temb, adaln_indices, rotary):
+    def blocks(self, handed, length, temb, adaln_indices, rotary):
+        # The only name for the packed input: one that the caller kept would hold
+        # a whole sequence plane on the card until the last block is done.
+        value = handed.pop()
         first = length not in collected
         collected.add(length)
         cache = getattr(self, '_freevideo_step_cache', None)
@@ -108,13 +111,15 @@ def install_streamed_forward(model, chunk=1024, residual_offload=False):
             state = ResidualState(packed)
             del packed
             try:
-                state = blocks(self, state, length, temb, adaln_indices, rotary)
+                state = blocks(self, [state], length, temb, adaln_indices, rotary)
                 packed = state.take()
                 self._freevideo_residual_stats = state.stats()
             finally:
                 state.close()
         else:
-            packed = blocks(self, packed, length, temb, adaln_indices, rotary)
+            handed = [packed]
+            del packed
+            packed = blocks(self, handed, length, temb, adaln_indices, rotary)
         video_all = torch.empty((packed.shape[0], length, self.proj_out.out_features),
                                 dtype=self.proj_out.weight.dtype, device=packed.device)
         audio_all = torch.empty((packed.shape[0], length, self.audio_proj_out.out_features),

@@ -6,7 +6,7 @@ import QtQuick.Shapes
 // comes from `layers`; nothing here knows what a piece is. One that does nothing for the video asked for (`idle`) is an outline.
 Item {
     id: stage
-    property var layers: []             // [{key, title, note, busy, idle}], bottom first
+    property var layers: []             // [{key, title, note, busy, idle, lost}], bottom first
     property string at: ""              // the chosen layer's key
     property bool small: false
     property bool calm: false           // no motion
@@ -23,8 +23,9 @@ Item {
     readonly property real thick: .78 * Math.cos(Math.atan(.86 / Math.SQRT2)) * unit
     readonly property int most: 6        // pictures there are, less one
     FontMetrics { id: bold; font.family: backend.fontFamily; font.pixelSize: 18; font.weight: Font.Bold }
+    FontMetrics { id: slim; font.family: backend.fontFamily; font.pixelSize: 13; font.weight: Font.Bold }
     // For the names: the longest, bold, its line and what is said beside it. Long ones make the blocks a little smaller, never run under the pieces.
-    readonly property real words: small ? 118 : layers.reduce(function(most, row) { return Math.max(most, Math.ceil(bold.advanceWidth(row.title)) + 48) }, layers.some(function(row) { return row.note !== "" }) ? 226 : 200)
+    readonly property real words: small ? Math.max(118, Math.min(stage.width * .42, layers.reduce(function(most, row) { return Math.max(most, Math.ceil(slim.advanceWidth(row.title)) + 22 + (row.note ? Math.ceil(slim.advanceWidth(row.note)) + 8 : 0)) }, 0))) : layers.reduce(function(most, row) { return Math.max(most, Math.ceil(bold.advanceWidth(row.title)) + 48) }, layers.some(function(row) { return row.note !== "" }) ? 226 : 200)
     readonly property var keys: layers.map(function(row) { return row.key })
     function side(level) { return Math.max(base - shrink * level, .92) }
     function half(level) { return side(level) * Math.SQRT2 / 2 * unit }
@@ -56,13 +57,14 @@ Item {
     function sync() {
         var wanted = {}
         layers.forEach(function(row) { wanted[row.key] = row })
-        if (drag && !wanted[drag.key]) wanted[drag.key] = {key: drag.key, title: drag.title, note: "", busy: "", idle: false}
+        if (drag && !wanted[drag.key]) wanted[drag.key] = {key: drag.key, title: drag.title, note: "", busy: "", idle: false, lost: false}
         for (var i = 0; i < blocks.count; i++) if (!wanted[blocks.get(i).key] && !blocks.get(i).gone) blocks.setProperty(i, "gone", true)
         Object.keys(wanted).forEach(function(key, turn) {
             var row = wanted[key], found = find(key)
-            if (found < 0) blocks.append({key: key, title: row.title, note: row.note || "", busy: row.busy || "", idle: row.idle === true, gone: false, drop: opened ? 90 : 70 + turn * 46})
+            if (found < 0) blocks.append({key: key, title: row.title, note: row.note || "", busy: row.busy || "", idle: row.idle === true, lost: row.lost === true, gone: false, drop: opened ? 90 : 70 + turn * 46})
             else {
                 blocks.setProperty(found, "title", row.title); blocks.setProperty(found, "note", row.note || ""); blocks.setProperty(found, "busy", row.busy || ""); blocks.setProperty(found, "idle", row.idle === true)
+                blocks.setProperty(found, "lost", row.lost === true)
             }
         })
         if (layers.length) opened = true
@@ -105,6 +107,7 @@ Item {
             required property string note
             required property string busy
             required property bool idle
+            required property bool lost         // its file is not there any more
             required property bool gone
             required property real drop
             objectName: "accelLayer_" + key
@@ -197,9 +200,9 @@ Item {
                 id: tag
                 objectName: "accelName_" + block.key
                 x: stage.wordsAt + block.px + (stage.small ? 2 : 8); y: block.py - height / 2; opacity: block.seen
-                width: Math.min(line.implicitWidth + 24, stage.width - x); height: stage.small ? 26 : 44
+                width: Math.min(Math.max(line.implicitWidth, block.lost ? missing.implicitWidth : 0) + 24, stage.width - x); height: stage.small ? 26 : 44
                 activeFocusOnTab: !block.gone
-                Accessible.role: Accessible.RadioButton; Accessible.name: block.title + (block.note ? ", " + block.note : "") + (block.busy ? ", " + block.busy : ""); Accessible.checked: block.key === stage.at
+                Accessible.role: Accessible.RadioButton; Accessible.name: block.title + (block.note ? ", " + block.note : "") + (block.busy ? ", " + block.busy : "") + (block.lost ? ", " + missingWords.text : ""); Accessible.checked: block.key === stage.at
                 Accessible.onPressAction: stage.picked(block.key)
                 Keys.onSpacePressed: stage.picked(block.key)
                 Keys.onReturnPressed: stage.picked(block.key)
@@ -210,16 +213,26 @@ Item {
                 Rectangle { anchors.fill: parent; radius: 12; color: "transparent"; border.width: tag.activeFocus ? 2 : 0; border.color: theme.accentHover }
                 Row {
                     id: line
-                    x: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 12
+                    x: 12; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: !block.lost ? 0 : stage.small ? -8 : -9; spacing: stage.small ? 8 : 12
                     FText {
-                        text: block.title; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter
+                        // Which of two places it is in is always read whole.
+                        width: Math.min(implicitWidth, stage.width - tag.x - 12 - (beside.visible ? beside.implicitWidth + line.spacing : 0))
+                        text: block.title; wrapMode: Text.NoWrap; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
                         font.pixelSize: stage.small ? block.chosen ? 13 : 12 : block.chosen ? 18 : 16; font.weight: block.chosen ? Font.Bold : Font.Normal
                         color: block.chosen || hover.containsMouse ? stage.tone.bright : stage.tone.name
                     }
                     FText {
-                        visible: text !== "" && !stage.small; text: block.busy || block.note; wrapMode: Text.NoWrap; font.pixelSize: 13
+                        id: beside
+                        visible: text !== ""; text: block.busy || block.note; wrapMode: Text.NoWrap; font.pixelSize: stage.small ? 12 : 13
                         anchors.verticalCenter: parent.verticalCenter; color: block.busy || block.chosen ? theme.accent : stage.tone.faint
                     }
+                }
+                Row {       // below the name, and both together level with the line
+                    id: missing
+                    objectName: "accelMissing_" + block.key
+                    visible: block.lost; x: 12; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: stage.small ? 7 : 11; spacing: 5
+                    AccelGlyph { anchors.verticalCenter: parent.verticalCenter; path: "M12 4 21 20H3zM12 10v4M12 17.2v.1"; ink: theme.warning; size: 16 }
+                    FText { id: missingWords; anchors.verticalCenter: parent.verticalCenter; text: t("File missing", "文件不在了"); wrapMode: Text.NoWrap; font.pixelSize: 13; color: stage.tone.quiet }
                 }
                 MouseArea {
                     id: hover

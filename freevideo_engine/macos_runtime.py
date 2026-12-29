@@ -214,7 +214,7 @@ class Engine:
                  weight_decoder='cpu', budget_ceiling_bytes=None, attention_chunk=None, task='t2va', canvas=None,
                  head_chunk=4, window_batch=1, attention_impl='torch', fast_kernels=False,
                  resident_bytes=0, attention_batch_bytes=1 << 29, plan_compute=False, memory_retry=False,
-                 step_cache=None, adaln_task=None, fast_tier=None):
+                 step_cache=None, adaln_task=None, fast_tier=None, stream_fast_matrices=False):
         if step_cache not in (None, 'easycache-av'):
             raise ValueError('MPS supports the easycache-av step cache only')
         self.step_cache = step_cache
@@ -305,7 +305,8 @@ class Engine:
             from .fast_tier_runtime import REPLACED as FAST_REPLACED, Runtime
             if precision != 'int8' or steps != STEPS or step_cache is not None:
                 raise ValueError('The fastest mode runs two steps on the int8 model')
-            fast, self.raw_grid = Runtime('mps'), RAW_GRID
+            fast = Runtime('mps', stream_matrices=True) if stream_fast_matrices else Runtime('mps')
+            self.raw_grid = RAW_GRID
         self.fast = fast
         self.backend.prepare_linears(None, manifest, self.linear_compute, 'auto')
         groups = {row['group']: row for row in manifest['groups']}
@@ -377,7 +378,9 @@ class Engine:
                         layer.adaln_proj = fast.modulation(index)
                         # The request's own LoRAs first, as on CUDA: a matrix the adapter replaces takes its LoRA with it.
                         factors = attach_lora(layer, index, self.cache, manifest)
-                        replaced = fast.replace_matrices(index, layer, True)
+                        # A pass that is run again for want of memory reads them for each use instead.
+                        replaced = (fast.stream_block(index, layer) if stream_fast_matrices
+                                    else fast.replace_matrices(index, layer, True))
                         fast_replaced += replaced
                         files = [path(f'blocks/{index:02d}'), factors] if factors is not None else path(f'blocks/{index:02d}')
                         excluded = ('adaln_proj.',) + (tuple(module + '.' for _, module in FAST_REPLACED) if replaced else ())
@@ -395,6 +398,7 @@ class Engine:
                             if table is None:
                                 raise RuntimeError('Downloaded reference constants are incomplete; files retained')
                     if table is None:
+                        tables.check_room(manifest, count)
                         if manifest.get('format') in SLIM_FORMATS and f'adaln/{index:02d}' not in groups:
                             # Audio references add time zero; arbitrary step
                             # counts can also need constants absent from a slim
@@ -450,7 +454,8 @@ class Engine:
                 self._bind_attention(head_chunk=head_chunk, row_chunk=attention_chunk, ff_chunk=ff_chunk)
                 self.kernels['attention'] = attention_impl
                 if fast is not None:
-                    self.kernels['fast_tier'] = dict(mode=fast_tier, replaced_matrices=fast_replaced)
+                    self.kernels['fast_tier'] = dict(mode=fast_tier, replaced_matrices=fast_replaced,
+                                                     **(dict(streamed_matrices=True) if stream_fast_matrices else {}))
                 model.eval().requires_grad_(False)
                 self.backend.synchronize()
             self.load_seconds = time.monotonic() - started

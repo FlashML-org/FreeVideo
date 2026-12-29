@@ -20,8 +20,8 @@ export const RULES = Object.freeze({maxSeconds: 15, singleSeconds: 30, minSecond
 export const truncateText = (text, limit) => Array.from(text).slice(0, limit).join('');
 // A copy is always told apart from its original; a project name has no length limit.
 export const copyName = (name, suffix) => name + suffix;
-const validName = text => typeof text === 'string'
-    && !Array.from(text).some(c => c.length === 1 && c.charCodeAt(0) >= 0xd800 && c.charCodeAt(0) <= 0xdfff);
+const HALF = /[\ud800-\udfff]/u; // with u, a half of a pair that stands alone
+const validName = text => typeof text === 'string' && !HALF.test(text);
 // A description or a title is as long as the user writes it; withRoom() holds it to what the saved file can take.
 const validText = validName;
 export class EditError extends Error {
@@ -50,6 +50,18 @@ const busy = clips => check(!clips.some(clip => ['queued', 'running'].includes(c
 function frozen(value) {
     if (value && typeof value === 'object') { Object.values(value).forEach(frozen); Object.freeze(value); }
     return value;
+}
+// A project as JSON writes and reads it, to be changed: its long texts are shared, not copied.
+function plain(value) {
+    if (Array.isArray(value)) return value.map(plain);
+    if (value === null || typeof value !== 'object') return typeof value === 'number' ? value + 0 : value; // no -0 in JSON
+    const result = {};
+    for (const name of Object.keys(value)) {
+        if (value[name] === undefined) continue;
+        if (name === '__proto__') Object.defineProperty(result, name, {value: plain(value[name]), enumerable: true, writable: true, configurable: true});
+        else result[name] = plain(value[name]);
+    }
+    return result;
 }
 function jsonData(value, depth = 0) {
     check(depth <= 32, 'invalid', 'settings too deep');
@@ -142,7 +154,15 @@ export function removeAudioTrack(record) {
     for (const clip of all(next)) if (removed.has(clip.link)) clip.link = null;
     return parse(next);
 }
+// The projects read here. They are frozen all the way down, so one of them needs no second reading.
+const READ = new WeakSet();
 export function parse(value) {
+    if (READ.has(value)) return value;
+    const result = readProject(value);
+    READ.add(result);
+    return result;
+}
+function readProject(value) {
     check(object(value), 'invalid', 'not a project');
     if (hasTextData(value)) return readTextProject(value, parse);
     check(value.version === VERSION, 'version');
@@ -252,7 +272,7 @@ export function parse(value) {
     return frozen(result);
 }
 export function serialize(record) {
-    const value = JSON.parse(JSON.stringify(parse(record)));
+    const value = plain(parse(record));
     if (value.size_mode === 'first') delete value.size_mode;
     for (const tracks of [value.tracks, ...(value.replacements || []).flatMap(tx => [tx.originals, tx.clips])])
         for (const clip of tracks[0].clips) for (const item of [clip, ...clip.versions])
@@ -311,7 +331,7 @@ export const clipState = clip => ['queued', 'running'].includes(clip.pending) ? 
     : clip.pending === 'failed' ? 'failed' : clip.source || isText(clip) ? 'done' : 'planned';
 export const emptyFrames = record => duration(record) - trackBy(record, 'v1').clips.filter(clip => clip.source).reduce((sum, clip) => sum + clip.frames, 0);
 export const secondsLabel = frames => { check(whole(frames), 'range'); return String(Math.round(frames / FPS)); };
-const copy = record => JSON.parse(JSON.stringify(parse(record)));
+const copy = record => plain(parse(record));
 function finish(record) {
     normalizeAudioEdits(record);
     for (const track of record.tracks) track.clips.sort((a, b) => a.start - b.start);

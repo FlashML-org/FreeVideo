@@ -19,18 +19,26 @@ pieces/<slot>-<name>.json:
     where {name of the slot's by: values}: where it works.
     idle [{steps_below}]: when it does nothing; it stays and says so (no_effect).
     needs_machine {vendor, arch, installed}, installed_not_offered (true: setup does not offer it),
+    followed_by (the piece that takes its place in the list once that one is offered),
     needs_kernel, kernel_not_shipped (true: no installation brings that kernel by
     itself, so the piece is offered only where it was found), fits {model}, state ('planned'), fixed (cannot be taken off,
     and why), download (the kind of its own row in the download queue, for one that does not come with the model's files),
     package {model, name} (the same for one that beside_models.json lists: its files, sizes and hashes stand there alone; until
-    they are published the piece is as good as planned), faster, overlaps, value.
+    they are published the piece is as good as planned), faster, overlaps, value, references (false: accel_known says what it means).
     A piece a person added: id user/<first 12 of the file's sha256>, no code, and source {host: huggingface|modelscope,
     repo, revision, file, bytes, sha256, license} or {url, bytes, sha256, license}; license {name, url, base};
     made_from {sha256, converter} in source for a file converted here; target video|image; checked {at, engine, result},
     the trial run, which another engine version owes again. The shipped ones use the model's own files and have none of these.
     No multipliers and no memory numbers: those belong to measured whole stacks.
+loras.json: the acceleration LoRAs offered ready to use, a row each, in the order they are shown in: id, code, name, steps, shifts
+    (of the picture's and the sound's time), renoise, refine_steps, moves_times, references (accel_known says what these mean), state 'planned' while its sampling tables or its trial film are missing, source (as an added piece's:
+    the maker's own file at a fixed revision), also (the sha256 of the same LoRA in another format), package (its small difference
+    to the model's INT8 weights, taken instead of the maker's file once beside_models.json lists it, or the only one there is
+    where the maker publishes whole weights: no source then). Each becomes a piece
+    like the model's own way of sampling, with these steps (steps_piece): nothing else has to be written for one more.
 recommended.json: rows of {when {model, tier, ...machine}, stack {slot: [ids, the first usable is taken]},
     params {piece id: {name: value}}, evidence, since}; in a slot with `many` every id is put on."""
+import copy
 import json
 import re
 from pathlib import Path
@@ -47,10 +55,11 @@ TYPES = ('int', 'number', 'bool', 'choice')
 SPEC = ({'schema', 'id', 'kind', 'license', 'run', 'groups', 'stages', 'slots', 'compute', 'original'}, set())
 SLOT = ({'id', 'name', 'required', 'many', 'fallback', 'by', 'params'}, set())
 PIECE = ({'id', 'version', 'slots', 'layer', 'bind', 'picture', 'saves', 'show'},
-         {'value', 'where', 'params', 'rules', 'needs', 'excludes', 'suits', 'idle', 'needs_machine', 'needs_kernel', 'kernel_not_shipped', 'installed_not_offered', 'fits', 'state',
-          'faster', 'overlaps', 'download', 'package', 'source', 'target', 'checked', 'code'})
+         {'value', 'where', 'params', 'rules', 'needs', 'excludes', 'suits', 'idle', 'needs_machine', 'needs_kernel', 'kernel_not_shipped', 'installed_not_offered', 'followed_by', 'fits', 'state',
+          'faster', 'overlaps', 'download', 'package', 'source', 'target', 'checked', 'code', 'references'})
 ROW = ({'when', 'stack', 'params', 'evidence', 'since'}, set())
 PARAM = ({'type', 'default', 'ready'}, {'min', 'max', 'step', 'choices', 'ui_min', 'ui_max'})
+LORA = ({'id', 'code', 'name', 'steps', 'shifts'}, {'source', 'renoise', 'moves_times', 'passes', 'refine_steps', 'references', 'also', 'package', 'state'})
 SOURCE = ({'bytes', 'sha256', 'license'}, {'host', 'repo', 'revision', 'file', 'url', 'made_from'})
 # A file the person already had in a folder of this computer: nobody published it to us, so there is no address and no
 # licence to show. It never goes into a share code.
@@ -104,6 +113,16 @@ def check_params(params, where, problems):
             problems.append('%s: the default is out of range' % label)
 
 
+def two_passes(first, second):
+    """Why two passes cannot have these steps, or None. The rule and the words of the engine's two_pass.validate_steps, said here
+    again: the launcher has this folder without the engine."""
+    if type(first) is not int or first < 1:
+        return 'First-pass steps must be a whole number from 1'
+    if type(second) is not int or not 1 <= second <= 31:
+        return 'Second-pass steps must be an integer between 1 and 31'
+    return 'Second-pass steps must be fewer than first-pass steps' if second != 3 and second >= first else None
+
+
 def check_piece(piece, where, problems):
     """One piece by itself, shipped or added by a person."""
     if not _fields(piece, PIECE, where, problems):
@@ -120,10 +139,15 @@ def check_piece(piece, where, problems):
     problems.extend('%s: unknown saves %r' % (piece['id'], s) for s in piece['saves'] if s not in SAVES)
     problems.extend('%s: unknown machine field %s' % (piece['id'], k) for k in piece.get('needs_machine', {}) if k not in MACHINE)
     check_params(piece.get('params', {}), piece['id'], problems)
+    steps = [said.get('default') if isinstance(said := piece.get('params', {}).get(name), dict) else None for name in ('steps', 'refine_steps', 'two_pass')]
+    if steps[2] is True and None not in steps and (wrong := two_passes(*steps[:2])):        # what a piece starts with must run
+        problems.append('%s: %s' % (piece['id'], wrong))
     for key in ('needs', 'excludes'):
         for rule in piece.get(key, []):
             if set(rule.get('source', {})) != {'file', 'says'}:
                 problems.append('%s: every %s names where the engine refuses it' % (piece['id'], key))
+    if piece.get('references', False) is not False:         # one that takes them says nothing
+        problems.append('%s: references is false, or not there' % piece['id'])
     if 'package' in piece:
         package = piece['package']
         if added or 'download' in piece or not isinstance(package, dict) or set(package) != {'model', 'name'} \
@@ -133,8 +157,7 @@ def check_piece(piece, where, problems):
     if added and source is None:
         problems.append('%s: an added piece says where its file is from' % piece['id'])
     if not added:
-        problems.extend('%s: %s is only for an added piece' % (piece['id'], name) for name in ('source', 'target', 'checked')
-                        if name in piece)
+        problems.extend('%s: %s is only for an added piece' % (piece['id'], name) for name in ('target', 'checked') if name in piece)
     local = isinstance(source, dict) and set(source) == LOCAL_SOURCE[0]
     if local and added and piece['id'] != USER + str(source['sha256'])[:12]:
         problems.append('%s: the id of an added piece is user/ and the first 12 of its sha256' % piece['id'])
@@ -147,6 +170,8 @@ def check_piece(piece, where, problems):
             problems.append('%s source: bytes is a whole number above 0' % piece['id'])
         if 'sha256' in source and not (isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest)):
             problems.append('%s source: sha256 is 64 lowercase hexadecimal digits' % piece['id'])
+    if local and not added:
+        problems.append('%s source: a shipped piece says where its file can be fetched' % piece['id'])
     if source is not None and not local and _fields(source, SOURCE, piece['id'] + ' source', problems):
         if not ('url' in source or {'host', 'repo', 'revision', 'file'} <= set(source)):
             problems.append('%s source: a url, or host, repo, revision and file' % piece['id'])
@@ -172,8 +197,79 @@ def _file(path, problems):
         return None
 
 
+def loras(root=ROOT):
+    """The rows of loras.json; [] where there is none."""
+    try:
+        return json.loads((Path(root) / 'loras.json').read_text(encoding='utf-8'))['rows']
+    except FileNotFoundError:
+        return []
+
+
+SECOND = ('two_pass', 'refine_steps', 'upscale')      # what a sampler piece says of the second pass
+
+
+def steps_piece(own, steps, passes=2, refine=None):
+    """{layer, bind, picture, saves, fits, params, rules} of a LoRA that makes videos in `steps` steps: like the model's own way of
+    sampling (the piece `own`), where that has one count of its own. `refine`: the one count of its second pass, where it names one."""
+    params, rules = copy.deepcopy(own['params']), [copy.deepcopy(rule) for rule in own['rules'] if 'weights' not in rule]
+    if 'package' in own:
+        params['steps'].update(min=steps, max=steps)
+        for rule in rules:
+            if rule['rule'] == 'two_pass_needs_steps':
+                rule['steps'] = steps
+    if passes == 1:                     # nothing of a second pass is there to choose
+        params = {name: said for name, said in params.items() if name not in SECOND}
+        rules = [rule for rule in rules if rule['rule'] not in ('two_pass_needs_steps', 'second_fewer_than_first')]
+    elif refine is not None:
+        params['refine_steps'].update(min=refine, max=refine, default=refine)
+    params['steps']['default'] = min(params['steps']['max'], max(params['steps']['min'], steps))
+    return dict(layer=own['layer'], bind='weights', picture='changes', saves=['steps'], fits=copy.deepcopy(own['fits']), params=params, rules=rules)
+
+
+def _offered(root, specs, pieces, problems):
+    """{id: piece} of loras.json."""
+    out = {}
+    try:
+        rows = loras(root)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        problems.append('loras.json: %s' % type(error).__name__)
+        return out
+    model, own = next(((name, pieces.get(slot['fallback'][0])) for name, spec in specs.items() for slot in spec['slots']
+                       if slot['id'] == 'sampler' and slot['fallback'] and 'package' in pieces.get(slot['fallback'][0], {})), (None, None))
+    for row in rows:
+        where = 'loras.json %s' % (row.get('id') if isinstance(row, dict) else row)
+        if not _fields(row, LORA, where, problems):
+            continue
+        if own is None or not str(row['id']).startswith('sampler/'):
+            problems.append('%s: no model takes it' % where)
+            continue
+        piece = dict(steps_piece(own, row['steps'], row.get('passes', 2), row.get('refine_steps')), id=row['id'], code=row['code'], version=1, slots=['sampler'],
+                     show=dict(name=row['name'], line=dict(words='scheme.' + row['id'].replace('/', '.'))))
+        if 'source' in row:
+            piece['source'] = copy.deepcopy(row['source'])
+        elif 'package' not in row:
+            problems.append('%s: no file' % where)
+        if 'package' in row:
+            piece['package'] = dict(model=model, name=row['package'])
+        if 'references' in row:
+            piece['references'] = row['references']
+        if 'state' in row or row.get('moves_times'):        # without sampling tables of its own it is not offered
+            piece['state'] = 'planned'
+        if row['id'] in pieces or row['id'] in out:
+            problems.append('%s: twice' % where)
+        if check_piece(piece, where, problems):
+            out[row['id']] = piece
+    return out
+
+
+def of_file(data, sha256):
+    """The id of the piece an installation brings for the file with this sha256 (or its first digits); None: it has none."""
+    return next((identity for identity, piece in data['pieces'].items() if not identity.startswith(USER) and piece.get('state') != 'planned'
+                 and str((piece.get('source') or {}).get('sha256')).startswith(sha256)), None) if sha256 else None
+
+
 def load(root=ROOT):
-    """{specs: {id: spec}, pieces: {id: piece}, rows: [...]}; Invalid with every problem found."""
+    """{specs: {id: spec}, pieces: {id: piece}, rows: [...], order: [ids of loras.json]}; Invalid with every problem found."""
     root, problems = Path(root), []
     specs, pieces = {}, {}
     for path in sorted((root / 'specs').glob('*.json')):
@@ -193,6 +289,8 @@ def load(root=ROOT):
         if piece['id'].replace('/', '-') != path.stem:
             problems.append('%s: the id is %s' % (path.name, piece['id']))
         pieces[piece['id']] = piece
+    if not problems:
+        pieces.update(_offered(root, specs, pieces, problems))
     recommended = _file(root / 'recommended.json', problems) or {}
     rows = recommended.get('rows', [])
     if not rows:
@@ -201,7 +299,7 @@ def load(root=ROOT):
         _agree(specs, pieces, rows, problems)
     if problems:
         raise Invalid(problems)
-    return published(dict(specs=specs, pieces=pieces, rows=rows))
+    return published(dict(specs=specs, pieces=pieces, rows=rows, order=[row['id'] for row in loras(root)]))
 
 
 def packages():
@@ -213,13 +311,36 @@ def packages():
 
 
 def published(data):
-    """The data with every piece planned whose package cannot be fetched from anywhere yet."""
+    """The data with every piece planned whose package cannot be fetched from anywhere yet. One that names its maker's file too is
+    that file until then, and planned as long as there is no model it can stand on. Invalid: a piece and its package
+    do not name the same count of steps for the second pass (3 where the package names none)."""
     if not any('package' in piece for piece in data['pieces'].values()):
         return data
-    listed = packages()
+    listed, problems = packages(), []
+    for identity, piece in data['pieces'].items():
+        named = piece.get('package') or {}
+        lora = listed.get('models', {}).get(named.get('model'), {}).get('packages', {}).get(named.get('name'), {}).get('lora')
+        said = piece.get('params', {}).get('refine_steps')
+        if lora and said:
+            first, count = (default if lora.get(name) is None else lora[name] for name, default in (('steps', 8), ('refine_steps', 3)))
+            if wrong := two_passes(first, count):
+                problems.append('%s package: %s' % (identity, wrong))
+            elif said['default'] != count:
+                problems.append('%s: %r steps in the second pass, and %d in its package' % (identity, said['default'], count))
+    if problems:
+        raise Invalid(problems)
     models = listed.get('models', {}) if listed.get('repo') and listed.get('revision') else {}
-    pieces = {identity: piece if 'package' not in piece or piece['package']['name'] in models.get(piece['package']['model'], {}).get('packages', {})
-              else dict(piece, state='planned') for identity, piece in data['pieces'].items()}
+    def now(piece):
+        if 'package' not in piece:
+            return piece
+        there = piece['package']['name'] in models.get(piece['package']['model'], {}).get('packages', {})
+        if 'source' in piece:
+            return {name: value for name, value in piece.items() if name != ('source' if there else 'package')}
+        return piece if there else dict(piece, state='planned')
+    pieces = {identity: now(piece) for identity, piece in data['pieces'].items()}
+    models = {piece['value']['spec'] for piece in pieces.values() if 'model' in piece['slots'] and piece.get('state') != 'planned' and 'value' in piece}
+    pieces = {identity: dict(piece, state='planned') if 'source' in piece and not set(piece.get('fits', {}).get('model', models)) & models else piece
+              for identity, piece in pieces.items()}
     return dict(data, pieces=pieces)
 
 

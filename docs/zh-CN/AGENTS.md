@@ -129,7 +129,7 @@ print(done['result']['video']['path'])
 
 **显卡轮转。** 生成任务走 ComfyUI 自己的队列，和创作面板的生成排在一起。VLM 任务只在这个队列为空时才开始，生成任务也不会插到更早提交的 VLM 任务前面。所以可以一次提交全部任务，FreeVideo 会按安全的顺序执行。
 
-**批量提交。** `POST /jobs` 传 `{"jobs": [...]}` 可以一次提交最多 100 个任务。每一行可以用 `"ref": "s1"` 给自己命名，后面的行在需要任务编号的地方写 `"@s1"`。整批会先全部校验，校验通过才会记录。
+**批量提交。** `POST /jobs` 传 `{"jobs": [...]}` 可以一次提交最多 10,000 个任务。每一行可以用 `"ref": "s1"` 给自己命名，后面的行在需要任务编号的地方写 `"@s1"`。整批会先全部校验，校验通过才会记录。
 
 **多条备选。** 生成任务加上 `"takes": 3` 会用不同的种子生成三条（指定了种子时依次为 seed、seed+1、seed+2）。
 
@@ -155,7 +155,7 @@ print(done['result']['video']['path'])
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `prompt` | 必填 | H3 提示词，或某个 `enhance` 任务的 `{"from_job": id}`；再加 `"fallback": 文字` 时，改写失败就用这段文字生成（任务带 `prompt_fallback: true`）。格式见 `GET /guide`。 |
-| `width`、`height` | 1344 × 768 | 32 的倍数，256 到 4096。其他尺寸每边取最近的 32 倍数（1000 × 560 → 992 × 544 或 992 × 576）。 |
+| `width`、`height` | 1344 × 768 | 32 的倍数，256 到 16384（视频文件一边最多这么长）；这台电脑的内存够做多大，生成时才知道。其他尺寸每边取最近的 32 倍数（1000 × 560 → 992 × 544 或 992 × 576）。 |
 | `aspect`、`megapixels` | 16:9、0.98 | 代替宽高，算法与创作面板完全一致。9:16 对应 768 × 1344。 |
 | `seconds` | 10 | 1.625 到 7200，最多 8 段（见下）。小于 30 秒且设备支持当前尺寸、质量时默认单次生成；能力未知按 15 秒。其余自动分成尽量少的段，长度允许时接续的每段至少 10 秒，最短 5 秒（用 `continue_from` 接续已保存的视频时，最后一段可短至 2 秒），分几段取决于这台设备单次能生成多长，各段自动接续、拼接。单次保留 24 fps、17n+5 对齐画布；多段裁到规划时长。`POST /plan` 给出准确规划。 |
 | `single` | false | `true`：不论多长都单次生成，前提是这台设备能生成该尺寸和时长。 |
@@ -164,7 +164,7 @@ print(done['result']['video']['path'])
 | `quality` | `light` | `light` 为两遍采样 8 + 3 步，一采为一半尺寸（最快）；`medium` 为两遍采样 8 + 3 步，一采尺寸更大，细节更多；`high` 为单遍 16 步并使用步间缓存；`max` 为单遍 20 步并使用步间缓存；`fast` 为最快档，用额外的小模型采样两步，仅在 `GET /` 列出 `fast_mode` 时可用（不能预览、接续、自定 `sampling` 或分段，每种拒绝带 `reason`）。Mac 上相同。 |
 | `sampling` | | `{two_pass, base_steps, refine_steps}`，会覆盖 `quality`。只有 `base_steps` 为 8 时才走两遍；其他步数按该步数单遍生成，任务结果里的 `notice` 会说明。 |
 | `media.first`、`media.last` | | 关键帧（图片）。只有首帧为图生视频，只有尾帧为尾帧生视频，两者都有为首尾帧生视频。 |
-| `media.middle` | | 视频在首帧和尾帧之间经过的图片，最多 3 张，每张为 `{file, at}`，`at` 以秒计。需要同时有 `first` 和 `last`，可以同时给参考素材（Mac 上除外）；接续的视频不使用中间帧，分段生成的视频不能给中间帧和 `last`（`reason: parts_frames`）。 |
+| `media.middle` | | 视频在首帧和尾帧之间经过的图片，每张为 `{file, at}`，`at` 以秒计，各在不同的一帧上。需要同时有 `first` 和 `last`，可以同时给参考素材（Mac 上除外）；接续的视频不使用中间帧，分段生成的视频不能给中间帧和 `last`（`reason: parts_frames`）。 |
 | `media.references` | | 最多 32 个按顺序排列的图片、视频片段或音频（实验功能），可以和首帧、尾帧、中间帧同时使用（Mac 上除外）。视频片段可加 `depth: true`（只用它的深度引导前三步）、`lines: true`（只用它的轮廓）、`sound: false`（不用它的声音）或 `guide: true`（逐帧跟随，即换人；再加 `keep_source_audio: true` 时新视频保留它的声音）。图片可加 `cast: {id}`，场景加 `setting: true`、道具加 `prop: true`，表示它所属的卡片。参考视频和音频一次用到的长度等于生成的时长，最长 15 秒（模型本身的上限）：`start`（秒）指定从哪里开始取；之后剩下的不够时，起点往前移，让这一段落在文件末尾。任务结果里写明实际取了哪一段。 |
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`，名称来自 ComfyUI 的 `loras` 目录（`GET /` 会列出；LoRA 保存的触发词会加到提示词前，`add_trigger_words` 为 false 时不加）。强度 −100 到 100。 |
 | `allow_empty_prompt` | false | 为 `true` 且 `"prompt": ""` 时不写描述也生成。 |
@@ -338,7 +338,7 @@ for shot in report['shots']:
 ## 剪辑工程
 
 工程与剪辑页面共用时间线和保存规则。`GET P/projects` 列出工程；先
-`GET P/projects/{id}` 读取 `revision` 和 clip id，再把版本号与 1–64 个操作一起发到
+`GET P/projects/{id}` 读取 `revision` 和 clip id，再把版本号与 1–500 个操作一起发到
 `POST P/projects/{id}/operations`：整批成功只保存一次，失败则不改工程。
 位置是 24 fps 的整数帧（0–10,000,000）；`move.frames` 是可负的相对位移。
 插入素材用 `work:<day>/<32hex>`、`generated:<相对路径.mp4>` 或 `import:<id>`；
@@ -417,9 +417,8 @@ ffmpeg -i generated.mp4 \
 MCP 对应 `freevideo_import_media({path, ref?})` 和 `freevideo_imports({})`。
 HTTP 用 `POST P/imports`：JSON `{name, data_base64, ref?}`，或 multipart 的一个
 `file` 部分，后面可加一个 `ref` 部分。MCP/CLI 读取客户端文件并传内容，HTTP 不接收
-`{path}`。令牌和网络范围与 `/media` 一致。内容最多 2 GiB，整个 JSON 请求体最多
-96 MiB，较大的内容用 multipart；沿用 media 解码限制（一小时、216,000 个解码帧/音频帧、
-50 Mi 像素）。图片不能作为时间线导入素材。
+`{path}`。令牌和网络范围与 `/media` 一致。文件大小和时长不限，磁盘放得下即可；
+整个 JSON 请求体最多 96 MiB，较大的内容用 multipart；视频单帧最多 2.68 亿像素。图片不能作为时间线导入素材。
 
 创建返回 HTTP 201 和 `{import: {id, source: "import:<id>", state, fraction, ...}}`。
 像页面一样约每两秒读一次 `GET P/imports`，在 `items` 中按 `id` 找到这一项。
@@ -474,7 +473,7 @@ fv.download(finished['result']['video'], Path('final.mp4'))
 
 图片会话直接运行图片编辑页面自己的命令。`POST P/images` 传一个输入文件 `source`（以及它所属视频的
 `target: [宽, 高]`）即打开一个会话；会话保存一份自己的图片副本。`GET P/images/{id}` 返回文档（图层）、
-当前选区、`revision` 以及可撤销、可重做的步数。带上这个 revision，把 1–64 个操作发到
+当前选区、`revision` 以及可撤销、可重做的步数。带上这个 revision，把 1–500 个操作发到
 `POST P/images/{id}/operations`：整批保存一次，或者什么都不改；每个新图层的 ID 在
 `results[i].new_layer_ids` 里。坐标是文档像素，与图层 `cx`/`cy` 和选区相同：以旋转、翻转之前的图片为准，
 左上角为 `0,0`；画笔的点和大小是图层的比例。修补图片要在图片自己的图层上用修复或仿制，锁定的也一样：

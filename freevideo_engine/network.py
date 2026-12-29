@@ -14,6 +14,7 @@ import math
 import os
 import sys
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import re
 import shutil
 import subprocess
@@ -281,7 +282,92 @@ def curl_process(command, **kwargs):
 
 
 def sample(url, timeout=5, limit=SAMPLE_BYTES, *, ranged=True, env=None, headers=()):
-    """Read at most limit bytes; a hard curl deadline bounds DNS and slow reads."""
+    """Read at most limit bytes; a hard deadline bounds DNS and slow reads."""
+    try:
+        return _curl_sample(url, timeout, limit, ranged=ranged, env=env, headers=headers)
+    except CurlUnavailable:
+        prefix, result = _python_sample(url, timeout, limit, timeout, ranged=ranged, env=env, headers=headers)
+        if result['stop_reason'] == 'time-limit':
+            raise RuntimeError('HTTP probe failed (too slow)')
+        return prefix, result['seconds']
+
+
+def _python_sample(url, timeout, limit, whole, duration=None, *, ranged=True, env=None, headers=(), follow=True, kept=None):
+    """What a sample with curl gives, by Python's own HTTPS, where no curl starts: downloads come that way there too.
+    It takes `whole` seconds at most, its body `duration`. Python's own limit is for each address and each read, and none for
+    the name, so the request has a thread of its own, which is left alone once the time is over."""
+    from . import python_fetch
+    came, over, started = SimpleQueue(), threading.Event(), time.monotonic()
+
+    def look():
+        try:
+            with python_fetch.begin(url, env=proxy_environment(env), headers=headers, timeout=timeout,
+                                    limit=limit if ranged else None, follow=follow) as answer:
+                rest, size = limit, 1
+                while rest and not over.is_set():
+                    block = answer.read1(min(size, rest))
+                    came.put((time.monotonic(), block, None))
+                    if not block:
+                        break
+                    rest, size = rest - len(block), 64 * 1024
+        except Exception as error:
+            came.put((time.monotonic(), b'', error))
+    threading.Thread(target=look, name='freevideo-look-at-source', daemon=True).start()
+    prefix, count, first, body_started, last_body, ends, stopped = b'', 0, 0, started, started, started + whole, 'byte-limit'
+    try:
+        while count < limit:
+            left = ends - time.monotonic()
+            try:
+                if left <= 0:
+                    raise Empty
+                at, block, error = came.get(timeout=left)
+            except Empty:
+                stopped = 'time-limit'
+                break
+            if isinstance(error, TimeoutError) and count:
+                stopped = 'time-limit'
+                break
+            if error is not None:
+                raise RuntimeError('HTTP probe failed (%s)' % _why(error)) from error
+            if not block:
+                stopped = 'eof'
+                break
+            if not count:
+                first, body_started = len(block), at
+                ends = min(ends, at + duration) if duration else ends
+            count, last_body = count + len(block), at
+            if len(prefix) < (kept or limit):
+                prefix += block[:(kept or limit) - len(prefix)]
+    finally:
+        over.set()
+    if not prefix:
+        raise RuntimeError('HTTP probe failed (%s)' % ('too slow' if stopped == 'time-limit' else 'no answer'))
+    finished = time.monotonic()
+    return prefix, _speed(count, first, started, body_started, last_body, finished, finished, duration or whole, stopped)
+
+
+def _why(error):
+    """What went wrong, without an address: 'HTTP 404', 'SSLCertVerificationError 1'."""
+    cause = error.__cause__
+    if cause is None:
+        return str(error) if str(error).startswith('HTTP ') else type(error).__name__
+    cause = cause.reason if isinstance(getattr(cause, 'reason', None), Exception) else cause
+    return type(cause).__name__ + (' %s' % cause.errno if isinstance(getattr(cause, 'errno', None), int) else '')
+
+
+def _speed(count, first, started, body_started, last_body, ended, finished, duration, stopped):
+    seconds, measured = max(0., ended - body_started), count - first
+    # Tiny files/bursts establish connectivity but cannot rank bandwidth.
+    reliable = measured >= 256 * 1024 and (seconds >= .2 or measured >= 4 * 2**20)
+    return dict(bytes=count, startup_seconds=body_started-started, ttfb_seconds=body_started-started,
+        transfer_seconds=seconds, seconds=finished-started, measured_bytes=measured,
+        bytes_per_second=measured / max(.001, seconds) if reliable else None,
+        body_stalled=ended-last_body > max(.5, duration/2),
+        speed_measured=reliable, stop_reason=stopped,
+        scope='Bounded single-connection HTTP body transfer; startup excluded; SDK/Xet concurrency not measured')
+
+
+def _curl_sample(url, timeout, limit, *, ranged, env, headers):
     command = curl_command(timeout, env) + ['--max-time', str(timeout)]
     if url.startswith('https://'):
         command += ['--proto-redir', '=https']
@@ -321,6 +407,8 @@ def speed_sample(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE
         return _sample_speed(url, timeout, limit, duration, env=env, headers=headers, follow=follow)
     except _RevocationUnknown:
         return _sample_speed(url, timeout, limit, duration, env=env, headers=headers, follow=follow, revocation=True)
+    except CurlUnavailable:
+        return _python_sample(url, timeout, limit, timeout + duration, duration, env=env, headers=headers, follow=follow, kept=64 * 1024)
 
 
 def _sample_speed(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPLE_SECONDS, *, env=None, headers=(),
@@ -385,16 +473,8 @@ def _sample_speed(url, timeout=5, limit=SPEED_SAMPLE_BYTES, duration=SPEED_SAMPL
                 raise _RevocationUnknown('HTTP speed probe failed (curl 35, revocation status unavailable)')
             raise RuntimeError('HTTP speed probe failed (curl %s)' % code)
         ended = min(finished, stopped[0][1]) if stopped else finished
-        seconds = max(0., ended - body_started)
-        measured = count - len(first)
-        # Tiny files/bursts establish connectivity but cannot rank bandwidth.
-        reliable = measured >= 256 * 1024 and (seconds >= .2 or measured >= 4 * 2**20)
-        return prefix, dict(bytes=count, startup_seconds=body_started-started, ttfb_seconds=body_started-started,
-            transfer_seconds=seconds, seconds=finished-started, measured_bytes=measured,
-            bytes_per_second=measured / max(.001, seconds) if reliable else None,
-            body_stalled=ended-last_body > max(.5, duration/2),
-            speed_measured=reliable, stop_reason=stopped[0][0] if stopped else ('deadline' if code == 28 else 'eof'),
-            scope='Bounded single-connection HTTP body transfer; startup excluded; SDK/Xet concurrency not measured')
+        return prefix, _speed(count, len(first), started, body_started, last_body, ended, finished, duration,
+                              stopped[0][0] if stopped else ('deadline' if code == 28 else 'eof'))
     finally:
         if timer is not None:
             timer.cancel()

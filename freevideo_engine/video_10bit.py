@@ -7,6 +7,8 @@ picture: the 8-bit plane is never an input.
 """
 from pathlib import Path
 
+from . import video_colour
+
 MAXIMUM = 65535
 CODECS = {'h264': 'libx264', 'hevc': 'libx265'}
 # CRF 18 rather than the 8-bit file's 23: the file exists for grading and
@@ -64,7 +66,7 @@ def write(frames, output_path, *, fps, codec='h264', audio=None, audio_sample_ra
         raise ValueError('10-bit output needs 16-bit RGB frames')
     container = av.open(str(output_path), mode='w', format='mp4')
     try:
-        stream = container.add_stream(CODECS[codec], rate=int(fps))
+        stream = video_colour.written(container.add_stream(CODECS[codec], rate=int(fps)))
         stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p10le'
         stream.options = {'crf': CRF}
         if codec == 'h264':

@@ -347,3 +347,14 @@ def ensure(root, env=None, *, progress=None, cancelled=lambda: False):
         # The log still contains the diagnostic if the selected disk is unwritable.
         if progress:
             progress(dict(event='curl_diagnostic', **report))
+
+
+def ensure_or_none(root, env=None, *, progress=None, cancelled=lambda: False):
+    """ensure(), or None where no curl of this computer starts and one of our own cannot be made ready either, as where the name itself
+    is blocked: every download then goes through Python's own HTTPS (network.download), so that is no reason to stop here."""
+    try:
+        return ensure(root, env, progress=progress, cancelled=cancelled)
+    except RuntimeError:
+        if cancelled():
+            raise
+        return None         # why is in curl-diagnostic.json, which every report carries

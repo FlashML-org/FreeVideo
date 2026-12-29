@@ -70,6 +70,8 @@ def upgrade_here(rows, model_dir, free_bytes=None, upgrade=None, emit=None, remo
     left = {new['file'] for _, new in still}
     # Not converted (it failed, or the file did not check): the FP16 file comes by download.
     fallback = [new for _, new in pending if new['file'] in left]
+    if fallback and emit:
+        emit('vae_fp16_download', files=[Path(new['file']).name for new in fallback], bytes=sum(new['bytes'] for new in fallback))
     done = [(old, new) for old, new in pending if new['file'] not in left]
     return listed + fallback, done
 

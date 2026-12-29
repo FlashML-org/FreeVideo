@@ -128,7 +128,7 @@ def _reference_link(item):
             extra.update(_start(item))
         return 'sound', extra
     extra = {key: True for key in ('depth', 'lines') if item.get(key) is True}
-    if type(item.get('early_steps')) is int and 1 <= item['early_steps'] <= 32:
+    if type(item.get('early_steps')) is int and item['early_steps'] >= 1:
         extra['early_steps'] = item['early_steps']
     if item.get('sound') is False:
         extra['sound'] = False

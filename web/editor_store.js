@@ -638,6 +638,12 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
         async startEars(id, revision, language) { return (await json('/freevideo/editor/ears', post({kind: 'transcribe', id, revision, ...(language === 'zh-Hant' ? {script: 'hant'} : {})})))?.job || null; },
         watchEars(id, fn, lost) { return watch(async () => (await json('/freevideo/editor/ears?' + new URLSearchParams({id})))?.job || null, fn, lost); },
         cancelEars: id => json('/freevideo/editor/ears/cancel', post({id})),
+        // The saved edit's subtitles as an SRT file. The file as it was sent, not its text: read as text it loses the mark some players need.
+        async subtitleFile(id, revision) {
+            const path = '/freevideo/editor/subtitles?' + new URLSearchParams({id, revision, format: 'srt'}), response = await request(path, {cache: 'no-store'});
+            if (!response.ok) throw await requestFailure(response, path);
+            return response.blob();
+        },
         // What recognising speech needs is downloaded on first use; null where the server has no such download.
         earsPack: () => json('/freevideo/editor/subtitle-pack'),
         installEars: () => json('/freevideo/editor/subtitle-pack', post({action: 'install', language: true})),

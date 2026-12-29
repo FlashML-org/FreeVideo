@@ -8,7 +8,7 @@ bytes, as they do beside a weight change (weight_delta), and give the same numbe
 from pathlib import Path
 
 from .model_folder import shared, sources
-from .weight_delta import LayerChange, add, blocks, flat, layer_file
+from .weight_delta import ROOT, LayerChange, add, blocks, flat, layer_file
 from .weight_own import layout, own_changes
 
 LAYERS = 'transformer_blocks.', 'token_refiner.refiner_blocks.'
@@ -63,7 +63,7 @@ class Places:
         """Each layer of a model whose files lie in two gets its own part."""
         for name, layer in blocks(model):
             found = self.of(layer_file(name))
-            if len(found) == 2 and name != 'norm_out':
+            if len(found) == 2 and name not in ROOT:
                 layer._freevideo_own = Own(found[1], name + '.')
 
 

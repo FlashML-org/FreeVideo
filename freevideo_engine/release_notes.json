@@ -1,41 +1,78 @@
 {
   "schema": 1,
-  "product_version": "0.7.14",
+  "product_version": "0.7.15",
   "en": {
-    "summary": "The canvas has ready-made setups, and characters, scenes and images are together on one page; in the edit view you can change what is said, sentence by sentence; messages about problems say what to do next.",
+    "summary": "On the canvas you can start from a script, save cards as a workflow and upscale a finished video; installation is less trouble.",
     "changes": [
-      "Canvas: \"Add\" now has \"Ready-made setups\", such as \"Animate a photo\" and \"Make a long video\"; the cards arrive already linked. A file you choose or drop becomes a card at once, and you can cancel or retry while it uploads.",
-      "Canvas: characters, scenes, props and your own images are together on one page, \"Media\". Upload an image to make a new one, or choose one you saved before. \"Cast & sets\" in the library is now called \"Media\" too.",
-      "Editing: select a clip in which someone speaks, and the new \"Lines\" page on the right lists each sentence. Change one, and only that sentence is redubbed; the music and background sounds stay, and so do the lip movements in the picture.",
-      "Local network: programs on other computers can make images and videos with this one. Turn it on in the launcher; it is off by default. The guide explains how.",
-      "LoRA: more LoRA file formats can be used.",
-      "Canvas: a prompt you write or paste into a card is shown and copied exactly as it is. When you continue a video, a long one can have more parts. \"Run all\" makes cards again when their prompt or settings have changed, and leaves the others as they are.",
-      "Error messages: they say what to do next and no longer show the program's internal wording, in the launcher too. The reason is taken from the last error, so a model file is no longer named as damaged by mistake. If you choose \"Reload page\" after FreeVideo has stopped, the page stays and you can still export the report.",
-      "Launcher: it opens even when it was not closed properly and a local record file cannot be opened; your settings are kept. When the disk FreeVideo is on is not connected, it says which one, and FreeVideo opens by itself once it is connected. On Windows, FreeVideo also opens when the computer has a certificate that cannot be read.",
-      "Launcher: new \"Restart\". A video being generated starts over, and queued ones are kept. If downloads have to go through a proxy, enter its address in Settings, under \"Downloads\".",
-      "Graphics card: with less graphics memory, a video is tried first and no longer stopped only because of an estimate; if it really does not fit, you see the sizes and lengths that do. When graphics memory is short, images are more often made at the size you chose. Images and videos can also be made when the management component of the NVIDIA driver does not start.",
-      "Installation: when GitHub cannot be reached, setup moves on to other download sources sooner; on Linux, a missing compiler is added automatically. After the FreeVideo folder has been moved, installing again keeps using the models you have. On Windows, the launcher can also download a new version when the computer's download tool does not work.",
-      "Also: a video with a single audio channel no longer gets quieter after \"Separate tracks\" (for one separated before, delete its three separated parts and separate it again); shortcuts work as soon as the edit view is opened, without a click first; an image made smaller because graphics memory is short still shows its size after it is finished; on a phone or another device, a ready-made scene used through the AI assistant no longer stops while it is uploaded."
+      "Scripts: \"Add\" on the canvas can now make a script. Paste yours, break it into a table of shots, adjust it, then generate them together.",
+      "Workflows: select several cards on the canvas and save them as a workflow to put back in one step later. \"Workflows\" on the left also holds the built-in ones and your saved nodes.",
+      "Upscale: select a finished video on the canvas and choose \"Upscale\" on its right; a larger copy appears beside it.",
+      "Loop: when a video or image fails, the loop shows the reason and goes on to the next. When the disk is full or a file is missing, it pauses, and goes on by itself once that is resolved.",
+      "Video color: new videos state their color standard, so players and editing software show their colors more accurately. Earlier creations are not changed.",
+      "Creations: open a group of results in one window to play, select and compare them.",
+      "Images: LoRAs now work with Qwen-Image 2.1 and MOSS-Image too. Adding one usually switches to the image model it was made for.",
+      "Numbers and sizes: LoRAs, middle frames and videos to join are no longer limited in number, uploaded videos and sounds can be of any size, and sizes and steps have a wider range. How far you can go depends on your computer's memory and disk.",
+      "Edit: subtitles can be saved as an SRT file, and a video that is extended or made in parts can use Light or Medium. On a phone, slide one finger up or down on the track names to see the other tracks.",
+      "Memory: on Windows, when other programs take graphics memory, FreeVideo uses less partway through a video and goes back when there is room again. Reference videos are processed faster on NVIDIA graphics cards; with one, the same seed gives a different result than in earlier versions.",
+      "Installation: a component that used to be packaged on your computer now comes ready-made, so on Windows setup fails less often because another program is using a file. Setting up the environment again keeps the decoder files you have instead of downloading them. When an Install button cannot be pressed, it says why.",
+      "Other: decimals, prices and percentages are read aloud more accurately; the outline of a film is shown before it starts; changing the ratio or size of a video card on the canvas leaves the other as it is; keyboard shortcuts work right after you switch views; download messages fit a phone screen."
     ]
   },
   "zh": {
-    "summary": "画布上有了现成做法，角色、场景和图片合在一页；剪辑里可以逐句修改片中的台词；出错时会写明下一步怎么做。",
+    "summary": "画布上可以从剧本开始做，也可以把几张卡存为工作流；做好的视频可以直接放大；安装更省心。",
     "changes": [
-      "画布：“＋添加”里新增“现成做法”，例如“让照片动起来”“接成长片”，几张卡连好后一起放到画布上。选中或拖入的文件会立刻成为卡片，上传时可以取消或重试。",
-      "画布：角色、场景、道具和自己的图片合在一页“素材”里，可以直接上传图片新建，也可以选以前存好的。作品库里的“角色·场景”同样改名为“素材”。",
-      "剪辑：选中有人说话的片段，右侧新增的“台词”会列出每一句。改一句台词，只有这一句重新配音，配乐和环境声不变；画面中的口型不变。",
-      "局域网：可以允许其他电脑上的程序用这台电脑生成图片和视频。在启动器中开启，默认关闭；教程里有说明。",
-      "LoRA：支持更多写法的 LoRA 文件。",
-      "画布：写在或贴进卡片的提示词，会原样显示、原样复制。接着生成时，长视频可以接更多段。“运行全部”会重新生成提示词或设置改过的卡，没有改动的不重做。",
-      "出错提示：写明下一步怎么做，不再显示程序内部的说法，启动器里也一样。失败原因只按最后一条错误判断，不再误报模型文件损坏。FreeVideo 停止后点“刷新页面”，页面会留着，仍然可以导出报告。",
-      "启动器：没有正常关闭、本地记录文件打不开时，仍然可以打开，设置会保留。FreeVideo 所在的硬盘没有接上时，会写明是哪一块；接上后会自动打开。在 Windows 上，电脑里有读不出的证书时，FreeVideo 也可以打开。",
-      "启动器：新增“重新启动”，正在生成的视频会重新开始，排队的保留。下载要经过代理时，可以在“设置”的“下载”里填写代理地址。",
-      "显卡：显存较小时，会先尝试生成视频，不再只按预估停下；确实不够时，会给出放得下的尺寸和时长。显存紧张时，图片更多时候按所选尺寸生成。NVIDIA 驱动的管理组件不能启动时，也可以生成图片和视频。",
-      "安装：连接不上 GitHub 时，会更快换到其他下载来源；在 Linux 上缺少编译器时，会自动补上。移动过 FreeVideo 的文件夹后，再次安装会继续使用原来的模型。Windows 上的下载工具用不了时，启动器也能下载新版本。",
-      "其他：只有一个声道的视频，分离音轨后音量不再变小，以前分离过的，删除分出的三段声音后重新分离，就会恢复；打开剪辑后不用先点一下，快捷键就能用；因显存不足改小的图片，生成后仍会写明实际尺寸；在手机或其他设备上让 AI 助手使用现成场景时，不会再停在上传这一步。"
+      "剧本：在画布的“添加”里可以新建剧本，粘贴后拆成镜头表，改好再一起生成。",
+      "工作流：在画布上选中几张卡，可以存为工作流，以后一次放回来。左侧新增“工作流”，自带的做法和保存过的节点也在里面。",
+      "放大：在画布上选中做好的视频，点右侧的“放大”，原视频旁会出现放大后的新视频。",
+      "循环：有一条未能生成时，会写明原因，接着生成下一条；磁盘已满或缺少文件时先暂停，解决后自动继续。",
+      "视频颜色：新生成的视频会注明颜色标准，在播放器和剪辑软件里看到的颜色更准确。以前的作品不会改动。",
+      "作品：点开同一组结果，可以在一个窗口里播放、多选和对比。",
+      "图片：Qwen-Image 2.1 和 MOSS-Image 也可以使用 LoRA，添加后通常会自动选用对应的图像模型。",
+      "数量和尺寸：LoRA、中间帧、要拼接的视频不再限定个数，上传的视频和声音不再限定大小，尺寸和步数的可选范围也更大。能做多大，取决于电脑的显存、内存和磁盘。",
+      "剪辑：字幕可以存为 SRT 文件；接着生成或分段生成时，可以选择“轻量”或“标准”。在手机上，用一根手指上下滑动轨道名，可以查看其他轨道。",
+      "显存和内存：在 Windows 上，其他程序占用显存时，生成中途会减少用量，有空余后再恢复。使用 NVIDIA 显卡时，参考视频处理得更快；同一个种子的结果会和旧版不同。",
+      "安装：有一个组件以前要在电脑上现场打包，现在直接用做好的；在 Windows 上，文件被其他程序占用造成的安装失败会减少。重建环境时会沿用已有的解码器文件，不重新下载。安装按钮不能点时，会写明原因。",
+      "其他：朗读小数、价格和百分数更准确；开拍整部片前可以看到分镜提纲；给画布视频卡片换比例或尺寸时，另一项保持不变；切换视图后可以直接使用快捷键；下载提示在手机上完整显示。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.14",
+      "en": {
+        "summary": "The canvas has ready-made setups, and characters, scenes and images are together on one page; in the edit view you can change what is said, sentence by sentence; messages about problems say what to do next.",
+        "changes": [
+          "Canvas: \"Add\" now has \"Ready-made setups\", such as \"Animate a photo\" and \"Make a long video\"; the cards arrive already linked. A file you choose or drop becomes a card at once, and you can cancel or retry while it uploads.",
+          "Canvas: characters, scenes, props and your own images are together on one page, \"Media\". Upload an image to make a new one, or choose one you saved before. \"Cast & sets\" in the library is now called \"Media\" too.",
+          "Editing: select a clip in which someone speaks, and the new \"Lines\" page on the right lists each sentence. Change one, and only that sentence is redubbed; the music and background sounds stay, and so do the lip movements in the picture.",
+          "Local network: programs on other computers can make images and videos with this one. Turn it on in the launcher; it is off by default. The guide explains how.",
+          "LoRA: more LoRA file formats can be used.",
+          "Canvas: a prompt you write or paste into a card is shown and copied exactly as it is. When you continue a video, a long one can have more parts. \"Run all\" makes cards again when their prompt or settings have changed, and leaves the others as they are.",
+          "Error messages: they say what to do next and no longer show the program's internal wording, in the launcher too. The reason is taken from the last error, so a model file is no longer named as damaged by mistake. If you choose \"Reload page\" after FreeVideo has stopped, the page stays and you can still export the report.",
+          "Launcher: it opens even when it was not closed properly and a local record file cannot be opened; your settings are kept. When the disk FreeVideo is on is not connected, it says which one, and FreeVideo opens by itself once it is connected. On Windows, FreeVideo also opens when the computer has a certificate that cannot be read.",
+          "Launcher: new \"Restart\". A video being generated starts over, and queued ones are kept. If downloads have to go through a proxy, enter its address in Settings, under \"Downloads\".",
+          "Graphics card: with less graphics memory, a video is tried first and no longer stopped only because of an estimate; if it really does not fit, you see the sizes and lengths that do. When graphics memory is short, images are more often made at the size you chose. Images and videos can also be made when the management component of the NVIDIA driver does not start.",
+          "Installation: when GitHub cannot be reached, setup moves on to other download sources sooner; on Linux, a missing compiler is added automatically. After the FreeVideo folder has been moved, installing again keeps using the models you have. On Windows, the launcher can also download a new version when the computer's download tool does not work.",
+          "Also: a video with a single audio channel no longer gets quieter after \"Separate tracks\" (for one separated before, delete its three separated parts and separate it again); shortcuts work as soon as the edit view is opened, without a click first; an image made smaller because graphics memory is short still shows its size after it is finished; on a phone or another device, a ready-made scene used through the AI assistant no longer stops while it is uploaded."
+        ]
+      },
+      "zh": {
+        "summary": "画布上有了现成做法，角色、场景和图片合在一页；剪辑里可以逐句修改片中的台词；出错时会写明下一步怎么做。",
+        "changes": [
+          "画布：“＋添加”里新增“现成做法”，例如“让照片动起来”“接成长片”，几张卡连好后一起放到画布上。选中或拖入的文件会立刻成为卡片，上传时可以取消或重试。",
+          "画布：角色、场景、道具和自己的图片合在一页“素材”里，可以直接上传图片新建，也可以选以前存好的。作品库里的“角色·场景”同样改名为“素材”。",
+          "剪辑：选中有人说话的片段，右侧新增的“台词”会列出每一句。改一句台词，只有这一句重新配音，配乐和环境声不变；画面中的口型不变。",
+          "局域网：可以允许其他电脑上的程序用这台电脑生成图片和视频。在启动器中开启，默认关闭；教程里有说明。",
+          "LoRA：支持更多写法的 LoRA 文件。",
+          "画布：写在或贴进卡片的提示词，会原样显示、原样复制。接着生成时，长视频可以接更多段。“运行全部”会重新生成提示词或设置改过的卡，没有改动的不重做。",
+          "出错提示：写明下一步怎么做，不再显示程序内部的说法，启动器里也一样。失败原因只按最后一条错误判断，不再误报模型文件损坏。FreeVideo 停止后点“刷新页面”，页面会留着，仍然可以导出报告。",
+          "启动器：没有正常关闭、本地记录文件打不开时，仍然可以打开，设置会保留。FreeVideo 所在的硬盘没有接上时，会写明是哪一块；接上后会自动打开。在 Windows 上，电脑里有读不出的证书时，FreeVideo 也可以打开。",
+          "启动器：新增“重新启动”，正在生成的视频会重新开始，排队的保留。下载要经过代理时，可以在“设置”的“下载”里填写代理地址。",
+          "显卡：显存较小时，会先尝试生成视频，不再只按预估停下；确实不够时，会给出放得下的尺寸和时长。显存紧张时，图片更多时候按所选尺寸生成。NVIDIA 驱动的管理组件不能启动时，也可以生成图片和视频。",
+          "安装：连接不上 GitHub 时，会更快换到其他下载来源；在 Linux 上缺少编译器时，会自动补上。移动过 FreeVideo 的文件夹后，再次安装会继续使用原来的模型。Windows 上的下载工具用不了时，启动器也能下载新版本。",
+          "其他：只有一个声道的视频，分离音轨后音量不再变小，以前分离过的，删除分出的三段声音后重新分离，就会恢复；打开剪辑后不用先点一下，快捷键就能用；因显存不足改小的图片，生成后仍会写明实际尺寸；在手机或其他设备上让 AI 助手使用现成场景时，不会再停在上传这一步。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.13",
       "en": {
@@ -430,43 +467,6 @@
           "报错：新建对话、删除、开始拍摄或白模失败时，按原因说一句完整的话，不再显示原始错误；剪辑打不开时打开最新或空白的剪辑，原来的文件保留在电脑上；剪辑文件损坏时，不再挡住其他作品的删除；白模按钮、现成场景和 AI 全自动示例不再总是显示“白模未能生成”；尺寸超出这台电脑的显存或分页文件时，可以直接改用能生成的最大尺寸；诊断报告附上失败前的引擎日志。",
           "启动器：内存不够时说明需要多少、现在有多少；端口被别的程序占用时自动换下一个；离线安装包没有写明文件夹位置时也能正常导入；启动器状态更新稍晚时，“立即更新”仍会直接升级，不再只给出下载页。",
           "其他：Mac 上的配音改用处理器运行，不再失败，速度比显卡慢；生成完成后的报告邀请卡更简洁；提示词增强会丢掉写定的时间点时，保留原句并说明一句；在高级选项里改过步数后，“质量”处显示“自定义”和预计用时；手机上发出的话，在电脑上的助手还没有连接时会保留，连接后自动继续；作品库的“角色·场景”标签标明其中也有场景和道具；Mac 上快捷方式修复过一次后，不再每次都复制整个应用。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.7.2",
-      "en": {
-        "summary": "Manage characters right in the creation panel, select cards with a box and find your way with a minimap on the canvas; on Mac, video generation no longer fails while encoding the prompt; more problems are repaired automatically, and going back to the previous version is more reliable.",
-        "changes": [
-          "Characters: the Characters cell in the creation panel's media lets you add, use and delete characters; faces in the @ list are small and round again, and pictures in media tiles are shown whole instead of cropped; characters, scenes and props used in media are named, and leave the media when they are deleted from the library.",
-          "Infinite canvas: drag on empty space to box-select cards, hold Space or drag with the middle or right button to pan (Settings can switch back); a minimap in the lower left; @ in a text card reaches media connected through other cards; a card's prompt can be written in a large window; a generating video card loops what it has made so far, or shows four frames when set to do so in Settings; finished cards always show how long they took; files dragged in from a folder drop onto the canvas again; a picture card in Batch mode makes several pictures, each a version of the card.",
-          "Prompts: descriptions written in Chinese or another language in canvas shots and films are translated into English by the local text model, when it is installed, before generation; names are transliterated, and people keep their gender and identity.",
-          "Automatic repair: a local model file that fails its check is replaced with a checked copy; a failed sampling cache download continues from another source; when another task is using the image model, FreeVideo waits for it instead of failing; a missing built-in Python is set up again at start; a generation that fails for missing model files downloads them and runs once more; program files left incomplete by an update are repaired before start; a model download that cannot resume starts that file over.",
-          "Error messages: missing files are reported in one sentence, with Repair offered where it can run; when one setting of a request is not accepted, the message says the task did not start and which setting it was; a failed editor import says which step it stopped at; a request in the creation panel or image view whose connection dropped is sent again once FreeVideo answers, and can be cancelled while it waits.",
-          "Graphics: when the driver is too old, the driver download page opens directly and the check runs again by itself; when graphics memory is too small for video, the card says so; FreeVideo still uses the graphics card when a system setting hides every card. On Windows, encoding the prompt no longer fails for lack of graphics memory; on Mac, video generation no longer fails at the prompt-encoding step.",
-          "Downloads and installation: two more PyTorch download sources (Alibaba Cloud and Shanghai Jiao Tong University); repairs keep the PyTorch already downloaded instead of downloading it again; updates measure the download sources first and start with the fastest; an installation stopped by signing out, a restart or low memory continues by itself without downloading again what it already has; subtitle, dubbing and separation model downloads retry and resume by themselves when the connection drops.",
-          "Going back: going back opens the version used before the update, downloading it if needed, and cleanup keeps that version; going forward again after going back downloads the newer version if its files are gone.",
-          "LoRA: when models are on a FAT32/exFAT volume or another drive, LoRA files are copied and checked instead of the generation failing; the LoRA list shows that it is loading.",
-          "Music: a piece that fails is generated once more another way.",
-          "Autopilot: when rendering the white model or opening the canvas fails, it is tried once more automatically; if it still fails, the message gives the reason and offers Retry.",
-          "Details: the first page opens faster; the library grid can select, delete and undo too; download sizes are shown the same way everywhere; picture details can be copied in one click; an interrupted page load is retried automatically; on Windows, if the default browser opens no page, FreeVideo opens it in Edge or Chrome."
-        ]
-      },
-      "zh": {
-        "summary": "可以在创作面板里直接管理角色，画布支持框选和小地图；Mac 上生成视频不再在编码提示词时失败；遇到问题时更多情况会自动修复，回到上一版本更可靠。",
-        "changes": [
-          "角色：创作面板素材里的“角色”格可以直接新建、使用和删除角色；@ 列表里的头像恢复为小圆图，素材格里的图片完整显示、不再被裁掉；素材里用到的角色、场景和道具会标出名字，在角色库删除后也会从素材中移除。",
-          "无限画布：在空白处拖动框选卡片，按住空格或用中键、右键拖动平移，设置里可以改回平移；左下角加入小地图；文字卡里 @ 可以选到间接连接的素材；卡片上的提示词可以在大窗口里写；生成中的视频卡循环播放已生成的画面，也可在设置里改成四宫格；生成好的卡片下方始终显示用时；从文件夹拖进画布的图片、视频和声音可以正常放入；图片卡选“批量”时一次生成多张，每张成为这张卡的一个版本。",
-          "提示词：画布分镜和成片里用中文或其他语言写的描述，在装有本地文字模型时会自动译成英文再生成，人名按读音转写，人物保留性别和身份。",
-          "自动修复：本地模型文件核对不通过时，自动换成核对过的文件；采样缓存下载失败时，换一个下载源接着已下载的部分再试一次；图像模型正被另一个任务使用时，等它用完后继续，不再直接失败；启动时找不到自带的 Python，会自动重新准备后打开；生成因模型文件缺失失败时，自动补回缺的文件并重跑一次；更新后程序文件不完整时，启动前自动修复；安装时模型文件无法续传，会从头重新下载该文件。",
-          "报错：缺少所需文件时只给一句话，能修复的地方直接提供“修复”；请求里有一项设置不被接受时，说明任务没有开始、是哪一项；剪辑导入失败时说明停在哪一步；连接断开时，创作面板和图片页的请求会在 FreeVideo 恢复后自动重发，等待时可以取消。",
-          "显卡：驱动过旧时可以直接打开驱动下载页，装好后自动重新检查；显存不足以生成视频时直接说明；系统设置把显卡全部隐藏时，FreeVideo 仍能使用显卡。Windows 上编码提示词时不再因显存不足而失败；Mac 上生成视频时不再在编码提示词这一步失败。",
-          "下载和安装：PyTorch 增加阿里云和上海交通大学两个下载源；修复时保留已下载的 PyTorch，不再重新下载；更新时先测各下载源的速度，从最快的开始下载；安装因注销、重启或内存不足停下后，会自动继续安装，已下载的文件不会重新下载；字幕、配音和分离模型下载断开时自动重试并接着下载。",
-          "回到上一版本：回退打开的是更新前用的那个版本，需要时会重新下载；清理旧版本时会保留它；回退后再回到新版本时，文件不在也会重新下载。",
-          "LoRA：模型放在 FAT32/exFAT 或另一个磁盘上时，LoRA 会复制并核对文件，不再生成失败；LoRA 列表加载时显示加载中。",
-          "音乐：某一段生成失败时自动换一种方式再生成一次。",
-          "AI 全自动：白模渲染或打开画布失败时，先自动重试一次；仍然失败时，说明原因并提供“重试”。",
-          "细节：首次打开页面更快；作品库在网格里也能选中、删除和撤销；各处显示的下载大小保持一致；图片信息可以一键复制；页面加载中断时自动重试；Windows 上默认浏览器没有打开页面时，会改用 Edge 或 Chrome 打开。"
         ]
       }
     }

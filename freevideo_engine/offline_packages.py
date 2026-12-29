@@ -302,7 +302,23 @@ def inspect_archive(path):
     try:
         return _inspect_archive(path)
     except DAMAGED as error:
+        if not_an_archive(path):
+            raise ValueError('The file is not a FreeVideo offline package.') from error
         raise damaged(path) from error
+
+
+def not_an_archive(path):
+    """A picture, a program: neither named like a ZIP nor begun like one, so downloading it again would change nothing."""
+    if Path(path).suffix.lower() == '.zip':
+        return False
+    with open(io_path(path), 'rb') as stream:
+        return stream.read(2) != b'PK'
+
+
+def is_launcher(path):
+    """FreeVideo's own download (the Windows, Linux or Mac launcher), under the name a browser may have numbered."""
+    path = Path(path)
+    return path.name.lower().startswith('freevideo') and path.suffix.lower() in ('.exe', '.appimage', '.dmg')
 
 
 def _inspect_archive(path):

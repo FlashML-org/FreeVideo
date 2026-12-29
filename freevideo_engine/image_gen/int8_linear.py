@@ -24,6 +24,12 @@ def ops():
     return int8_ops
 
 
+def forget_activation():
+    """Let go of the last prepared input, which every ``Int8Linear`` shares and nothing else gives back: up to 0.7 GiB
+    after an H3 picture, 0.3 GiB after one of the others."""
+    ops().Int8Linear._last.clear()
+
+
 def hadamard16(device):
     """H4 (x) H4 / 4 with H4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (FP32), as in int8_ops."""
     key = str(device)

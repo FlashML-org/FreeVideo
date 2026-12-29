@@ -20,6 +20,7 @@ from pathlib import Path
 from . import file_memo, request_paths, shared_file
 from .agent import enabled as agent_enabled
 from .comfy_assets import output_summary
+from . import video_colour
 from .runtime_alias import is_junction, checked_real_path, AliasUnavailable
 from .long_paths import io_path, plain
 from .media_request import MAX_LISTED
@@ -441,8 +442,58 @@ def _warm_later(server, output_directory):
     return thread
 
 
+# How many videos in a row that belong to no task of the page end the look past its end; how far back a source is followed.
+_OTHERS, _SOURCES = 6, 64
+
+
+def _beyond(root, rows, facts, rest, read):
+    """The videos older than a page that belong to a task on it (see _tasks), as light rows; their facts are added to
+    `facts`. Without them a task that a page's end divides would have another name, and a number of videos of its own, on
+    each side of it. Read are the videos within a sitting of the page's end, until several others in a row, and those
+    the page's own started from. rest: (time in ns, id) of the older videos, newest first; read(id): its row and facts, or None."""
+    sitting, out, known, others = _SITTING_SECONDS * 10**9, [], {row['id'] for row in rows}, 0
+    oldest = {}                                             # the oldest video found so far of each prompt and Agent job
+
+    def tokens(row):
+        job = row.get('agent', {}).get('job')
+        return [token for token in (facts[row['id']][1], job and 'job:' + job) if token]
+    for row in rows:
+        for token in tokens(row):
+            oldest[token] = int(row['cursor'].split(':', 1)[0])        # newest first: the last one stays
+    for stamp, identity in rest:
+        if others >= _OTHERS or not oldest or stamp < min(oldest.values()) - sitting:
+            break
+        found = read(identity)
+        if found is None:
+            others += 1
+            continue
+        row, facts[identity] = found
+        if not any(token in oldest and stamp >= oldest[token] - sitting for token in tokens(row)):
+            del facts[identity]
+            others += 1
+            continue
+        oldest.update(dict.fromkeys(tokens(row), stamp))
+        out.append(row)
+        known.add(identity)
+        others = 0
+    for identity in list(known):                         # what each was made from, back to the first
+        for _ in range(_SOURCES):
+            path = facts[identity][0]
+            identity = _identity_of(root, path) if path else None
+            if identity is None or identity in known:
+                break
+            found = read(identity)
+            if found is None:
+                break
+            facts[identity] = found[1]
+            out.append(found[0])
+            known.add(identity)
+    return out
+
+
 def list_videos(output_directory, *, before=None, limit=24, favorite=None):
-    """Return a stable newest-first page, with only relative output paths."""
+    """Return a stable newest-first page, with only relative output paths. A row whose task has videos on later pages says
+    how many the task has (`together`)."""
     if not 1 <= limit <= 48:
         raise ValueError('Invalid page size')
     if favorite is not None and type(favorite) is not bool:
@@ -467,7 +518,8 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
     tokens = REPORTS.tokens(root)
     if tokens:
         REPORTS.roots.add(root / 'FreeVideo')  # a token of an earlier service stays readable
-    for key, path, info in sorted(candidates, key=lambda item: item[0], reverse=True):
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for at, (key, path, info) in enumerate(candidates):
         relative = Path('FreeVideo') / key[1] / 'video.mp4'
         if relative.as_posix() in hidden:
             continue
@@ -494,7 +546,29 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
             break
     more = len(rows) > limit
     rows = rows[:limit]
-    _tasks(root, rows, facts)
+    if more:
+        infos = {key[1]: (path, info) for key, path, info in candidates[at:]}
+
+        def read(identity):
+            if identity not in infos:
+                return None
+            relative = Path('FreeVideo') / identity / 'video.mp4'
+            path, info = infos[identity]
+            entry = None if relative.as_posix() in hidden else _library_entry(root, path, relative, context)
+            if entry is None or entry['state'] != 'listed' or favorite is not None and entry['favorite'] != favorite:
+                return None
+            row = dict(id=identity, created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat())
+            if entry['agent']:
+                row['agent'] = entry['agent']
+            return row, (entry['source'], entry['prompt'])
+        older = _beyond(root, rows, facts, [key for key, _, _ in candidates[at:]], read)
+        _tasks(root, [*rows, *older], facts)
+        beyond = {row['task'] for row in older}
+        for row in rows:
+            if row['task'] in beyond:
+                row['together'] = sum(other['task'] == row['task'] for other in [*rows, *older])
+    else:
+        _tasks(root, rows, facts)
     next_cursor = rows[-1]['cursor'] if more else None
     for row in rows:
         row.pop('cursor')
@@ -536,6 +610,68 @@ def library_video(output_directory, identity):
                created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat())
     _tasks(root, [row], {identity: (entry['source'], entry['prompt'])})
     return row
+
+
+def videos_together(output_directory, identity):
+    """The videos made together with this one (its task, _tasks), over the whole library and not one page, newest first; None
+    when the library does not list it. dict(items, earlier, prompt or prompts):
+
+    earlier: videos of the same prompt and inputs made before all of these, on another day or hours before. `prompt` when all of
+    the task have the same words; else no earlier ones, and `prompts` with the words of each by its id."""
+    root = Path(output_directory).resolve()
+    _video(root, identity)      # only a library id
+    from .comfy_chain import hidden_outputs
+    hidden = hidden_outputs(root)
+    context, found, facts, light = _list_context(), {}, {}, []
+    for one, path, info in _saved_videos(root):
+        relative = Path('FreeVideo') / one / 'video.mp4'
+        if not info.st_size or relative.as_posix() in hidden:
+            continue
+        entry = _library_entry(root, path, relative, context)
+        if entry['state'] != 'listed':
+            continue
+        found[one], facts[one] = (info, entry), (entry['source'], entry['prompt'])
+        light.append(dict(id=one, created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
+                          **(dict(agent=entry['agent']) if entry['agent'] else {})))
+    if identity not in found:
+        return None
+    _tasks(root, light, facts)
+    light.sort(key=lambda row: (found[row['id']][0].st_mtime_ns, row['id']), reverse=True)
+    named = {row['id']: row['task'] for row in light}
+    task = named[identity]
+    together = [row['id'] for row in light if row['task'] == task]
+    # prompt:<words>:<inputs>, see _prompt_token; a run that kept no prompt says nothing against the others' words.
+    tokens = {facts[one][1] for one in together} - {None}
+    same = len({token.rsplit(':', 1)[0] for token in tokens}) <= 1
+    oldest = min(found[one][0].st_mtime_ns for one in together)
+    earlier = [row['id'] for row in light if same and row['task'] != task and facts[row['id']][1] in tokens
+               and found[row['id']][0].st_mtime_ns < oldest]
+    from .comfy_progress import REPORTS
+    reports = REPORTS.tokens(root)
+    if reports:
+        REPORTS.roots.add(root / 'FreeVideo')
+
+    def full(one):
+        info, entry = found[one]
+        row = dict(copy.deepcopy(entry['summary']), id=one, bytes=info.st_size, favorite=entry['favorite'], task=named[one],
+                   created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat())
+        if entry['agent']:
+            row['agent'] = dict(entry['agent'])
+        if one + '/video.mp4' in reports:
+            row['report_id'] = reports[one + '/video.mp4']
+        return row
+
+    def words(one):
+        try:
+            return prompt_text(output_directory, one) or ''
+        except (OSError, ValueError):
+            return ''
+    result = dict(items=[full(one) for one in together], earlier=[full(one) for one in earlier])
+    if same:
+        result['prompt'] = next((text for text in map(words, together) if text), '')
+    else:
+        result['prompts'] = {one: words(one) for one in together}
+    return result
 
 
 def saved_work(output_directory, identity):
@@ -988,7 +1124,8 @@ def _engine_media(state, media, base, fps=24):
             rows.append(row(each['path'], 'reference', **{name: each[name] for name in _REFERENCE if name in each}))
     except (KeyError, TypeError, ValueError):
         return None
-    return [rows] if len(rows) <= 32 and all(_input_name(each['file']) for each in rows) else None
+    from .media_request import MAX_LISTED
+    return [rows] if len(rows) <= MAX_LISTED and all(_input_name(each['file']) for each in rows) else None
 
 
 def _input_name(name):
@@ -1113,9 +1250,9 @@ def run_settings(folder, root):
     elif actual is None and steps is not None:
         result['steps'] = steps
     if state.get('after_fast'):
-        from .fast_fallback import SET, SET_OFF, notes
+        from .fast_fallback import SET, SET_MISSING, SET_OFF, notes
         note = notes(state['after_fast'])[1]
-        if result.get('level') == 'light' or note in SET + SET_OFF:    # asked for as Fast, or with a chosen set (fast_fallback)
+        if result.get('level') == 'light' or note in SET + SET_OFF + SET_MISSING:    # asked for as Fast, or with a chosen set (fast_fallback)
             result['level_note'] = note
     # The run's own media.json only (the command names it): LoRAs by their file name, as the LoRA list writes them.
     if '--media' in arguments:
@@ -1144,7 +1281,7 @@ def _first_frame(path, size=(384, 256)):
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         stream.thread_count = 1
-        image = next(container.decode(stream)).to_image()
+        image = next(video_colour.frames(container, stream)).to_image()
     image.thumbnail(size, Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format='JPEG', quality=80)
@@ -2378,9 +2515,10 @@ def _forget_works(root, facts):
     from . import private_refs, private_store
     from .paths import data_root
     cache_root = data_root() / 'input-cache'
-    for fact in facts:
-        if re.fullmatch('[0-9a-f]{32}', fact['run'] or ''):
-            private_refs.release_owner('video:' + fact['run'])
+    # Together: every record is read once, however many videos go.
+    owners = ['video:' + fact['run'] for fact in facts if re.fullmatch('[0-9a-f]{32}', fact['run'] or '')]
+    if owners:
+        private_refs.release_owner(owners)
     for receipt in {row for fact in facts for row in fact['receipts']} - kept_receipts:
         try:
             private_store.evict(cache_root, receipt)
@@ -3417,12 +3555,15 @@ def register():
             # planner may not keep it on this card.
             share = {'fbcache': 1.}
             # A set in use that names a model: its own count of steps, timed by the runs with its LoRA alone.
-            from .accel_use import model_in_use
-            own = await asyncio.to_thread(model_in_use, root)
+            from .accel_use import model_in_use, own_in_use
+            from .chosen_model import usual_runs
+            own, usual = await asyncio.to_thread(model_in_use, root), await asyncio.to_thread(usual_runs, machine)
+            if usual and await asyncio.to_thread(own_in_use, root):
+                usual = {}
 
-            def one(steps, cache, enabled, factor, made_for=None, lora=None):
-                sampled = plan(canvas, enabled, task, base_steps=steps, scale=factor, made_for=made_for)
-                return estimate(rows, canvas, base_steps=steps, two_pass=sampled['enabled'], task=task,
+            def one(steps, cache, enabled, factor, made_for=usual.get('made_for'), lora=usual.get('lora'), refine=3):
+                sampled = plan(canvas, enabled, task, base_steps=steps, refine_steps=refine, scale=factor, made_for=made_for)
+                return estimate(rows, canvas, base_steps=steps, refine_steps=refine, two_pass=sampled['enabled'], task=task,
                                 adapters=adapters, step_cache=cache, cache_share=share.get(cache),
                                 upscale_factor=sampled.get('scale', 2), made_for=made_for, lora=lora)
 
@@ -3434,12 +3575,14 @@ def register():
                                                           ((8, None, 2), (12, None, 2), (16, None, 2), (20, None, 2),
                                                            (20, 'easycache-av', 2), (20, 'fbcache', 2)))}
                       for name, enabled in (('single', False), ('two_pass', True))}
-            if own and own['lora']:
+            if own:
                 steps, two = own['request']['base_steps'], own['request']['two_pass']
                 cache = own['request']['step_cache']
                 cache = None if cache == 'none' else cache
+                # The key names the first pass alone, and 8 is the Light level's there: always 8 + 3.
+                refine = own['request'].get('refine_steps', 3) if two and own['made_for'] is not None else 3
                 result['two_pass' if two else 'single'].update({
-                    key(steps, cache, factor): one(steps, cache, two, factor, own['made_for'], own['lora'])
+                    key(steps, cache, factor): one(steps, cache, two, factor, own['made_for'], own['lora'] or own['request']['model'], refine)
                     for factor in (SCALES if two else (2,))})
             return web.json_response(result, headers={'Cache-Control': 'no-store'})
         except (OSError, ValueError, TypeError, KeyError):
@@ -3457,7 +3600,7 @@ def register():
             value = dict(width=int(query['width']), height=int(query['height']), seconds=float(query['seconds']),
                          task=query.get('task', 't2va'), base_steps=int(query.get('base_steps', '8')),
                          refine_steps=int(query.get('refine_steps', '3')), two_pass=query.get('two_pass', '1') == '1',
-                         enhance=query.get('enhance') == '1', loras=query.getall('lora', [])[:32])
+                         enhance=query.get('enhance') == '1', loras=query.getall('lora', []))
             refs = []
             for item in query.getall('ref', [])[:32]:
                 kind, _, name = item.partition(':')
@@ -3467,10 +3610,13 @@ def register():
             if refs:
                 # The generation path's own classification decides the tables (audio track in a video).
                 value.update(references=refs, media_base=folder_paths.get_input_directory())
-            from .accel_use import model_in_use
+            from .accel_use import model_in_use, own_in_use
+            from .chosen_model import OWN
             own = await asyncio.to_thread(model_in_use, root, value)
             if own:
                 value.update(model=own['request']['model'], model_lora=own['request']['model_lora'])
+            elif await asyncio.to_thread(own_in_use, root):
+                value.update(model=OWN)
             names = await asyncio.to_thread(folder_paths.get_filename_list, 'loras') if value['loras'] else None
             result = await asyncio.to_thread(inspect, root, machine, value, lora_names=names)
             return web.json_response(result, headers={'Cache-Control': 'no-store'})
@@ -3509,6 +3655,19 @@ def register():
         if row is None:
             return web.json_response(dict(error='not_found'), status=404, headers={'Cache-Control': 'no-store'})
         return web.json_response(row, headers={'Cache-Control': 'no-store'})
+
+    @server.routes.get('/freevideo/library/together')
+    async def library_together(request):
+        # The videos made together with one, however many pages of the list they lie on (videos_together).
+        try:
+            value = await asyncio.to_thread(videos_together, folder_paths.get_output_directory(), request.query.get('id'))
+        except ValueError as error:
+            raise web.HTTPBadRequest(text=str(error)) from error
+        except OSError as error:
+            return web.json_response(dict(reason=file_reason(error, write=False)), status=500)
+        if value is None:
+            return web.json_response(dict(error='not_found'), status=404, headers={'Cache-Control': 'no-store'})
+        return web.json_response(value, headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/library/prompt')
     async def prompt(request):

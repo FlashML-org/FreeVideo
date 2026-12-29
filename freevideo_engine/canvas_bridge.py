@@ -26,7 +26,7 @@ from pathlib import Path
 import re
 import threading
 
-from . import canvas_cast, canvas_materials, canvas_origin, request_paths
+from . import canvas_cast, canvas_materials, canvas_origin, request_paths, video_colour
 from .agent import drama
 from .agent.jobs import JobError
 from .edit_names import edit_name
@@ -328,7 +328,7 @@ def read_frame(path, at=None):
             except av.FFmpegError:
                 container.seek(0)
         chosen, shown = None, 0.0
-        for frame in container.decode(stream):
+        for frame in video_colour.frames(container, stream):
             if frame.pts is None:
                 continue
             seconds = float(frame.pts * frame.time_base)

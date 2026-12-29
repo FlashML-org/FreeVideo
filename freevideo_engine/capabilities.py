@@ -11,10 +11,10 @@ from statistics import median
 from types import SimpleNamespace
 
 from .effort_forecast import positive, stage_forecast
-from .geometry import geometry
+from .geometry import LONGEST_SIDE, geometry
 from .hardware import GiB, Hardware
-from .media_encoding import reference_frames, reference_size
-from .media_request import TASKS
+from .media_encoding import SHORTEST_CLIP_FRAMES, reference_frames, reference_size
+from .media_request import MAX_REFERENCES, TASKS
 from .policy import (BLOCK_BYTES, ESTIMATED_GPU_REQUIREMENTS, TABLE_ROOM, ResourceBudgetError, adaln_extra_bytes, choose, fast_host_bytes,
                      residual_host_headroom, unified_memory)
 from .stage_estimate import STAGES, _params, gpu_key, predict_prior
@@ -105,7 +105,9 @@ def normalize_references(task, references=None):
         raise ValueError('Unsupported task.')
     if references is None:
         return None
-    if not isinstance(references, list) or len(references) > 32:
+    # The keyframes are not references: each only needs a frame of its own.
+    if not isinstance(references, list) or task != 'fl2va' and sum(
+            not (isinstance(row, dict) and row.get('kind') == 'image' and row.get('guide') is True) for row in references) > MAX_REFERENCES:
         raise ValueError('Use at most 32 reference items.')
     rows = []
     for row in references:
@@ -141,8 +143,6 @@ def normalize_references(task, references=None):
                 raise ValueError('Specify positive finite reference seconds.')
             if kind == 'audio' and seconds < 1 / 32000:
                 raise ValueError('Reference audio is empty after normalization.')
-            if kind == 'video' and math.ceil(min(seconds, 15.) * 24) < 22:
-                raise ValueError('The reference video needs at least 22 normalized frames.')
         if 'guide' in row:
             # A guide clip is packed as a silent video reference (same rows and
             # patches; only the time coordinates differ), so it keeps the plain
@@ -172,9 +172,8 @@ def normalize_references(task, references=None):
     expected = 'ref2va_av' if visual and audio else 'ref2va_audio' if audio else 'ref2va' if visual else None
     if task == 'fl2va' and rows:
         # Rows of a first/last-frame request describe its middle keyframes: stills of the canvas size.
-        from .media_request import MAX_MIDDLE
-        if len(rows) > MAX_MIDDLE or any(r[0] != 'image' for r in rows):
-            raise ValueError('A first and last frame request takes at most %d middle keyframe images.' % MAX_MIDDLE)
+        if any(r[0] != 'image' for r in rows):
+            raise ValueError('A first and last frame request takes middle keyframe images only.')
     elif (task.startswith('ref2va') and task != expected) or (not task.startswith('ref2va') and rows):
         raise ValueError('Reference modalities must match the task; keyframes and references cannot be mixed.')
     return tuple(rows)
@@ -238,7 +237,7 @@ def _material(canvas, task, references):
                 video_rows += patches
                 duration += 5.
             else:
-                frames = min(limit, math.ceil(min(seconds, 15.) * 24))
+                frames = max(SHORTEST_CLIP_FRAMES, min(limit, math.ceil(min(seconds, 15.) * 24)))
                 frames -= (frames - 5) % 17
                 video_rows += ((frames - 5) // 17 * 5 + 2) * patches
                 duration += frames / 24.
@@ -262,8 +261,8 @@ def content_revision(response):
 def sizes_for(aspect='16:9', size=None):
     if size is not None:
         width, height = size
-        if any(type(n) is not int or n > 4096 for n in size):
-            raise ValueError('Use integer dimensions up to 4096.')
+        if any(type(n) is not int for n in size):
+            raise ValueError('Use integer dimensions.')
         geometry(width, height)
         return [{'pixels': width * height / 1024**2, 'width': width, 'height': height}]
     try:
@@ -275,7 +274,7 @@ def sizes_for(aspect='16:9', size=None):
         for pixels in SIZE_PRESETS:
             width, height = (32 * math.floor(math.sqrt(pixels * 1024**2 * r) / 32 + .5)
                              for r in (ratio, 1 / ratio))
-            if not 256 <= width <= 4096 or not 256 <= height <= 4096:
+            if not 256 <= width <= LONGEST_SIDE or not 256 <= height <= LONGEST_SIDE:
                 raise ValueError
             if (width, height) not in seen:
                 result.append(dict(pixels=pixels, width=width, height=height))
@@ -336,7 +335,8 @@ def _machine(machine, in_use=None):
                 model_switch=None if mac or precision == 'int8' else _model_switch(machine.get('model_switch')),
                 # The first Fast request still prepares the adapter (comfy_capabilities reads it; fast_tier.setup_owed).
                 fast_setup_owed=machine.get('fast_setup_owed') is True,
-                other_weights=machine.get('other_weights') is True)
+                other_weights=machine.get('other_weights') is True,
+                **({'usual': machine['usual']} if isinstance(machine.get('usual'), dict) else {}))
 
 
 def _request(width, height, frames, steps, two_pass, task='t2va', refine=3,
@@ -410,15 +410,25 @@ def _place(hardware, *, trial=False, **options):
         return choose(hardware, **options, allow_capacity_trial=True)
 
 
+USUAL = object()        # `made_for` and `lora` of a request that names no model; None is said of the installation's own
+
+
 def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=3,
-           references=None, reference_rows=None, step_cache=None, upscale=2, fast_mode=None, made_for=None):
-    """Admission of one request; `step_cache` asks the planner for a first-pass cache.
+           references=None, reference_rows=None, step_cache=None, upscale=2, fast_mode=None, made_for=USUAL, lora=USUAL,
+           chunks=None):
+    """Admission of one request; `step_cache` asks the planner for a first-pass cache. `chunks`, a list, takes each pass's
+    sizes that decide the rounding of the finished video, and whether it reads its next block ahead.
 
     The request carries the cache the planner keeps (on Mac only the audio-video EasyCache), so its
-    estimate and history follow what the engine will actually run.
+    estimate and history follow what the engine will actually run. In the same way it carries the acceleration LoRA
+    of the usual model (chosen_model.usual_runs), which every mode but the fastest is made with, unless another is said.
     """
+    usual = machine.get('usual') or {} if fast_mode in (None, 'none') else {}
+    made_for, lora = (usual.get(key) if said is USUAL else said for key, said in (('made_for', made_for), ('lora', lora)))
     canvas, sampling, request = _request(width, height, frames, steps, two_pass, task, refine,
                                          references, reference_rows, upscale, fast_mode, made_for)
+    if lora:
+        request['lora'] = lora
     rows = dict(video=canvas.get('reference_video_tokens', 0), audio=canvas.get('reference_audio_tokens', 0))
     try:
         if machine['mac']:
@@ -461,6 +471,8 @@ def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=
                        pass2_resident_blocks=final.engine['resident_blocks'] if estimated[1] is None else estimated[1],
                        decoder_resident_blocks=final.decoder['resident_blocks'],
                        decoder_offload=final.decoder['offload'])
+        if chunks is not None:
+            chunks += [(engine.get('head_chunk'), engine.get('projection_chunk'), bool(engine.get('prefetch'))) for engine in engines]
         disk_risk = any(e['stream_weights'] and e['pin_host_gb'] * 1e9 + 1e6
                         < (50 - e['resident_blocks']) * BLOCK_BYTES
                         and not _file_cache_holds(hardware, final.ram_budget_bytes, e, canvas) for e in engines)
@@ -500,14 +512,19 @@ def _local_in_use(machine, records, version):
             for k in ('vram', 'ram')} if rows else None
 
 
-def _calibration(machine, hardware, records, params, version):
+def _calibration(machine, hardware, records, params, version, lora=USUAL, one_set=False, fast=None):
+    """How much longer than the model says this computer takes, by its own runs with this acceleration LoRA (the usual
+    model's unless another is said): the steps of another one cost something else. With `one_set` the runs are all of the set
+    that is asked about, which may be the fastest mode, and what they took counts however far it is from the model."""
+    lora = (machine.get('usual') or {}).get('lora') if lora is USUAL else lora
+    records = [row for row in records if row.get('lora') == lora]
     def ratios(rows):
         found = []
         for row in rows:
             try:
                 if row.get('flow', 'full') != 'full' or not positive(row.get('request_seconds')) or row['request_seconds'] > 1e6:
                     continue
-                if row.get('fast'):
+                if row.get('fast') != fast:
                     continue  # The prior below is a usual video's: beside it the fastest mode looks like a faster computer.
                 shape = row['shape']
                 canvas = geometry(**{k: shape[k] for k in ('width', 'height', 'frames')})
@@ -520,7 +537,7 @@ def _calibration(machine, hardware, records, params, version):
                                        row['base_steps'], row['two_pass'], row['task'],
                                        row['refine_steps'] if row['two_pass'] else 3,
                                        reference_rows=refs, step_cache=row.get('step_cache'),
-                                       upscale=row.get('upscale_factor', 2), made_for=row.get('made_for'))
+                                       upscale=row.get('upscale_factor', 2), made_for=row.get('made_for'), lora=lora, fast_mode=fast)
                 if request is None:
                     continue
                 request['lora_count'] = int(bool(row.get('adapters')))
@@ -535,7 +552,7 @@ def _calibration(machine, hardware, records, params, version):
                 continue
         return found
     values = ratios([r for r in records if version and r.get('version') == version]) or ratios(records)
-    return {'ratio': max(.5, min(2., median(values))), 'runs': len(values)} if values else None
+    return {'ratio': median(values) if one_set else max(.5, min(2., median(values))), 'runs': len(values)} if values else None
 
 
 def _whole_records(records, request, adapters):
@@ -573,19 +590,37 @@ def _own_seconds(request, records, adapters, prior, version):
     return stage_forecast(matches, request, TYPICAL_FLAGS, weights, version=version).get('seconds') if matches else None
 
 
-def made_here(machine, records, *, width, height, frames, steps, two_pass, step_cache=None, upscale=2, version=None, fast_mode=None):
-    """Whether request_seconds goes by this machine's own runs of exactly this request, not by the model."""
+def set_seconds(machine, records, *, width, height, frames, steps, two_pass, made_with, step_cache=None, upscale=2, version=None,
+                fast_mode=None, made_for=None, lora=None, refine_steps=3):
+    """(seconds, sure) of one text-to-video request by this computer's own runs of the same set, and of nothing else; None where
+    it cannot be made at once. `records`: local_records with `sets`; `made_with`: as those say it.
+
+    `sure`: a run was exactly this video. Runs of another size or length, or with material, tell how much longer than the model
+    says this set takes here; without any run of the set the seconds are None."""
     machine = _machine(machine)
     if machine is None:
-        return False
-    records = _recent(records)
-    _idle_from_records(machine, records, version)
-    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, step_cache=step_cache, upscale=upscale, fast_mode=fast_mode)
+        return None
+    _idle_from_records(machine, _recent(records), version)
+    request, _, _ = _admit(machine, width, height, frames, steps, two_pass, refine=refine_steps, step_cache=step_cache,
+                           upscale=upscale, fast_mode=fast_mode, made_for=made_for, lora=lora)
     if request is None:
-        return False
+        return None
+    same = [row for row in records if isinstance(row, dict) and row.get('made_with') == made_with and row.get('lora') == lora
+            and row.get('fast') == fast_mode and all(row.get(name, usual) == request.get(name, usual) for name, usual in (
+                ('two_pass', None), ('base_steps', None), ('refine_steps', None), ('step_cache', None), ('upscale_factor', 2)))]
+    same = _recent(same)                # of this set alone: the newest videos may all be of others
+    if not same:
+        return None, False
     request['lora_count'] = 0
-    prior = predict_prior(_forecast_hardware(machine), request, TYPICAL_FLAGS, _params(None))
-    return _own_seconds(request, records, False, prior, version) is not None
+    if fast_mode:
+        request['fast'] = fast_mode         # as the runs say it
+    params, hardware = _params(None), _forecast_hardware(machine)
+    prior = predict_prior(hardware, request, TYPICAL_FLAGS, params)
+    own = _own_seconds(request, same, False, prior, version)
+    if own is not None:
+        return own, True
+    ratio = _calibration(machine, hardware, same, params, version, lora, one_set=True, fast=fast_mode)
+    return prior['total']['seconds'] * ratio['ratio'] if ratio else None, False
 
 
 def _request_estimate(hardware, request, records, adapters, params, ratio, version):
@@ -597,7 +632,7 @@ def _request_estimate(hardware, request, records, adapters, params, ratio, versi
 
 
 def request_seconds(machine, records, *, width, height, frames, steps, two_pass, adapters=False,
-                    step_cache=None, upscale=2, version=None, fast_mode=None, made_for=None, lora=None, refine_steps=3):
+                    step_cache=None, upscale=2, version=None, fast_mode=None, made_for=USUAL, lora=USUAL, refine_steps=3):
     """The grid's time for one text-to-video request (the figure on Generate's key), or None where it has none."""
     machine = _machine(machine)
     if machine is None:
@@ -605,13 +640,11 @@ def request_seconds(machine, records, *, width, height, frames, steps, two_pass,
     records = _recent(records)
     _idle_from_records(machine, records, version)
     request, _, _ = _admit(machine, width, height, frames, steps, two_pass, refine=refine_steps, step_cache=step_cache,
-                             upscale=upscale, fast_mode=fast_mode, made_for=made_for)
+                             upscale=upscale, fast_mode=fast_mode, made_for=made_for, lora=lora)
     if request is None:
         return None
-    if lora:
-        request['lora'] = lora
     params, hardware = _params(None), _forecast_hardware(machine)
-    calibration = _calibration(machine, hardware, records, params, version)
+    calibration = _calibration(machine, hardware, records, params, version, request.get('lora'))
     return _request_estimate(hardware, request, records, adapters, params,
                              calibration['ratio'] if calibration else 1., version)
 

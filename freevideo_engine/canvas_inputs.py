@@ -29,7 +29,6 @@ TABLES = ('canvas_version_inputs', 'canvas_version_own')
 KEPT_ASIDE = {'aspect_before', 'aspect_drawn', 'aspect_free', 'drama', 'enhance', 'force_regenerate', 'freevideo_enhance', 'from', 'joined',
               'level_note', 'level_values', 'prompt_by', 'run', 'script', 'wants', 'wants_from'}
 # A card takes things from at most this many cards in one record (the store's own link limits are far lower per card).
-MAX_SOURCES = 64
 
 
 class VersionInputs:
@@ -84,8 +83,8 @@ class VersionInputs:
         its name in the prompt}), None where that is not known."""
         if not all(isinstance(value, str) and value for value in (canvas, card, version)):
             raise ValueError('canvas, card and version are ids')
-        if not isinstance(marks, dict) or len(marks) > MAX_SOURCES:
-            raise ValueError('marks are {card: mark} for up to %d cards' % MAX_SOURCES)
+        if not isinstance(marks, dict):
+            raise ValueError('marks are {card: mark}')
         clean = {str(source): (mark if isinstance(mark, str) else None) for source, mark in marks.items()}
         if own is not None:
             settings, names = own

@@ -11,19 +11,18 @@ UPSCALER = dict(
     role='latent_upscaler')
 
 
-# The step count the model is published with before a LoRA for fewer steps is merged into it. Only its unquantized
-# weights without such a LoRA run it, in one pass (generate.py); every other request ends at 32.
+# The step count the model is published with before a LoRA for fewer steps is merged into it.
 UNACCELERATED_STEPS = 50
 
 
-def validate_steps(base_steps=8, refine_steps=3, enabled=True, *, unaccelerated=False):
-    """`unaccelerated`: UNACCELERATED_STEPS in one pass is a count to accept too."""
+def validate_steps(base_steps=8, refine_steps=3, enabled=True):
+    """One pass takes any whole number of steps: a count without published sampling tables has them computed once
+    (sampling_assets.original_weights). The second pass has at most 31."""
     from .input_error import InputError
     if type(enabled) is not bool:
         raise ValueError('Two-pass generation must be a boolean')
-    most = unaccelerated and not enabled and type(base_steps) is int and base_steps == UNACCELERATED_STEPS
-    if not most and (type(base_steps) is not int or not 1 <= base_steps <= 32):
-        raise InputError('base_steps', 'First-pass steps must be an integer between 1 and 32')
+    if type(base_steps) is not int or base_steps < 1:
+        raise InputError('base_steps', 'First-pass steps must be a whole number from 1')
     if type(refine_steps) is not int or not 1 <= refine_steps <= 31:
         raise InputError('refine_steps', 'Second-pass steps must be an integer between 1 and 31')
     if enabled and refine_steps != 3 and refine_steps >= base_steps:
@@ -43,6 +42,18 @@ def first_pass_steps(made_for=None):
     if type(made_for) is not int or not 1 <= made_for <= 32:
         raise ValueError('The step count of an acceleration LoRA must be an integer between 1 and 32')
     return made_for
+
+
+def second_pass_steps(named=None, made_for=None):
+    """The second-pass count an acceleration LoRA is used with: the one it names, else 3. A request says its own beside it."""
+    if named is None:
+        return 3
+    try:
+        validate_steps(first_pass_steps(made_for), named)
+    except ValueError as error:
+        raise ValueError('The second-pass step count of an acceleration LoRA must be 3, or an integer from 1 to one less '
+                         'than its first-pass count') from error
+    return named
 
 
 def one_pass_note(base_steps, made_for=None):
@@ -138,7 +149,7 @@ def first_canvas(target, scale):
 
 
 def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, staged=False, scale=2,
-         schedule=None, made_for=None):
+         schedule=None, made_for=None, own_points=False):
     """Align the smaller canvas, lift, center-crop, then refine at the target.
 
     Odd multiples of 32 need up to 32 extra pixels before the latent crop.
@@ -152,10 +163,13 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
     clock (refine_schedule.SIGMAS); None is the community one. `made_for` is the
     step count of the request's acceleration LoRA (first_pass_steps), kept in the
     plan only when it is not 8, so that the plan replays from its own receipt.
+    `own_points`: three refinement steps are the last three of the first pass's own
+    noise levels, which its LoRA was made for, as two and one always are; it says
+    nothing where the first pass has no more than three.
     """
     from .geometry import geometry
     from .media_request import TASKS
-    validate_steps(base_steps, refine_steps, enabled, unaccelerated=True)
+    validate_steps(base_steps, refine_steps, enabled)
     if scale not in SCALES:
         raise ValueError('Two-pass upscale factor must be one of ' + ', '.join('%g' % value for value in SCALES))
     if task not in TASKS:
@@ -217,7 +231,9 @@ def plan(canvas, enabled=True, task='t2va', *, base_steps=8, refine_steps=3, sta
                   reason='%d steps on a smaller canvas, learned latent upscale, then the DMD schedule tail (%d steps).' % (base_steps, refine_steps))
     if default:
         result['reason'] = '8 steps on a smaller canvas, learned latent upscale, then the original DMD8 schedule tail (2 steps).'
-    if refine_steps == 3:
+    if own_points and refine_steps == 3 and base_steps > 3 and schedule is None:
+        result.update(own_points=True, reason='%d steps on a smaller canvas, learned latent upscale, then the last three of the same noise levels.' % base_steps)
+    elif refine_steps == 3:
         from .refine_schedule import COMMUNITY, sigmas
         result.update(version=3, mode='vdn%d-lbh-community3' % base_steps,
             refine_schedule=COMMUNITY, video_sigmas=list(sigmas(COMMUNITY)),
@@ -259,7 +275,7 @@ def steps(sampling_plan=None):
         return 8
     enabled = sampling_plan.get('enabled')
     base, refine = sampling_plan.get('base_steps'), sampling_plan.get('refine_steps')
-    validate_steps(base, refine if enabled else 2, enabled, unaccelerated=True)
+    validate_steps(base, refine if enabled else 2, enabled)
     expected = base + refine if enabled else base
     if enabled and sampling_plan.get('refine_schedule') == 'upscale-sigma3-v1':
         expected = refine   # a finished video is the first pass: only the refinement is sampled
@@ -298,7 +314,10 @@ def same_strategy(left, right):
     except (ValueError, AttributeError, TypeError):
         return False
     # Until a two-resolution cost model is calibrated, use exact-plan evidence.
-    return a == b if (a or {}).get('enabled') or (b or {}).get('enabled') else True
+    # At which noise levels the steps are changes no step's time.
+    levels = ('own_points', 'refine_schedule', 'video_sigmas', 'version', 'mode', 'reason')
+    timed = lambda value: {key: found for key, found in (value or {}).items() if key not in levels}
+    return timed(a) == timed(b) if (a or {}).get('enabled') or (b or {}).get('enabled') else True
 
 
 def stage_tokens(canvas):
@@ -340,7 +359,7 @@ def stage_tokens(canvas):
         # The receipt records a non-default upscale factor and a staged first pass; the check replays both.
         expected = plan(canvas, task=canvas.get('task', 't2va'), base_steps=sampling['base_steps'],
                         refine_steps=sampling['refine_steps'], staged=sampling.get('staged', False),
-                        scale=sampling.get('scale', 2), made_for=sampling.get('made_for'))
+                        scale=sampling.get('scale', 2), made_for=sampling.get('made_for'), own_points=sampling.get('own_points', False))
         if any(sampling.get(key) != expected[key] for key in ('first', 'second')):
             raise ValueError('Early reference sampling geometry disagrees with the request')
         from .geometry import geometry

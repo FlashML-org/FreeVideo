@@ -194,7 +194,9 @@ def fits_beside(machine, vram, ram, *, width, height, seconds, steps=8, two_pass
                 upscale=2, free=None):
     """Whether a text-to-video request is planned the same with ``vram`` card bytes and ``ram`` host bytes held by
     something that stays (the idle picture worker) as without: same admission, no fewer resident blocks, the same
-    decoder placement. False when the machine cannot be read or either plan is refused.
+    decoder placement, and the same chunks in both passes: with others the finished video has other pixels, and a pass in
+    smaller ones takes longer. Reading ahead must stay too: a pass without it is slower. False when the machine cannot
+    be read or either plan is refused.
 
     ``free`` is None to plan against the machine's totals. Otherwise it is (card bytes, host bytes) free right now
     with the staying worker in place: the plan beside it gets no more than that, the plan without it no more than
@@ -213,10 +215,11 @@ def fits_beside(machine, vram, ram, *, width, height, seconds, steps=8, two_pass
                     ram_available=min(idle['ram_available'], ram_now + ram))
     params = dict(width=width, height=height, frames=frames, steps=steps, two_pass=two_pass, task='t2va',
                   refine=refine, references=None, step_cache=step_cache, upscale=upscale)
-    base, occupied = _admit(idle, **params), _admit(current, **params)
+    alone, beside = [], []
+    base, occupied = _admit(idle, chunks=alone, **params), _admit(current, chunks=beside, **params)
     if base[0] is None or occupied[0] is None:
         return False
-    return not _worse(occupied, base)
+    return alone == beside and not _worse(occupied, base)
 
 
 def for_request(machine, usage, **request):

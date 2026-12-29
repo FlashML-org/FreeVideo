@@ -40,7 +40,7 @@ def clean_style(raw, kind='text'):
     for key, value in raw.items():
         _check(key in base)
         if key == 'font': _check(value in ('sans', 'serif', 'kai', 'mono'))
-        elif key == 'size': _check(type(value) in (int, float) and math.isfinite(value) and 16/1080 <= value <= 200/1080)
+        elif key == 'size': _check(type(value) in (int, float) and math.isfinite(value) and 16/1080 <= value <= 1)
         elif key == 'color':
             _check(isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value)); value = value.lower()
         elif key == 'backing': _check(value in ('none', 'outline', 'box'))

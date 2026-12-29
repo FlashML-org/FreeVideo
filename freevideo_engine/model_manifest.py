@@ -33,14 +33,20 @@ NOT_FOUND = re.compile(r"""\[(?:Errno 2|WinError [23])\][^\n'"]*?: (?P<quote>['"
 
 
 def prepared_files(cache):
-    """The catalog's files for `cache` when it is a prepared model's folder, else None."""
-    from . import prepared_model
+    """The catalog's files for `cache` when it is a prepared model's folder, else None.
+
+    A model beside the installation's own may be saved on another disk (beside_places). It counts while the note of its
+    folder is there: without that disk its path can lie on the system's, where nothing is to be downloaded."""
+    from . import beside_places, prepared_model
     value = prepared_model.catalog()
-    found = [os.path.normcase(part) for part in Path(cache).resolve().parts]
+    folders = Path(cache).resolve()
+    found = [os.path.normcase(part) for part in folders.parts]
     for variant in value['variants'].values():
         revision = variant.get('revision', value['revision'])
-        folder = ['prepared', prepared_model.folder_name(value, variant), *variant['cache_prefix'].split('/')]
-        if found[-len(folder):] == [os.path.normcase(part) for part in folder]:
+        folder = [prepared_model.folder_name(value, variant), *variant['cache_prefix'].split('/')]
+        if found[-len(folder):] == [os.path.normcase(part) for part in folder] and (
+                found[-len(folder) - 1] == 'prepared'
+                or variant.get('beside') and long_paths.io_path(folders.parents[len(folder) - 1] / beside_places.OWNER).is_file()):
             prefix = variant['cache_prefix'] + '/'
             return {row['file'][len(prefix):]: dict(row, repo=variant.get('repo', value['repo']), revision=revision, prepared=True,
                                                      official_only=bool(value.get('private')))

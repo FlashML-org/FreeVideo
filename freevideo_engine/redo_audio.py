@@ -17,6 +17,7 @@ from .continuation import validate_path
 from .continuation_tail import AUDIO_RATE, FPS, UNREADABLE, _fit, _picture, _rate
 from .editor_frames import shown_size
 from .geometry import aligned_frames
+from .video_colour import frames as frames_of
 
 MIN_FRAMES = 39          # the shortest video the model draws
 FRAME_STEP = 17          # the model draws 5 + 17k frames
@@ -77,7 +78,7 @@ def _passes(video_path, canvas, total, rate):
     held = {}                # 24 fps frame index -> picture at the canvas size
     try:
         with av.open(str(validate_path(video_path))) as container:
-            decoded, pixel = container.decode(video=0), container.streams.video[0].sample_aspect_ratio
+            decoded, pixel = frames_of(container), container.streams.video[0].sample_aspect_ratio
             number, picture, fitted = -1, None, None
             for start in starts:
                 held = {index: value for index, value in held.items() if index >= start}

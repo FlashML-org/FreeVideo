@@ -15,6 +15,7 @@ import time
 import uuid
 
 from . import device_rights, request_paths, windows_names
+from .base_model import none_installed
 from .log_tail import tail as log_tail
 from .long_paths import io_path, resolved, plain, plain_text, plain_errors
 from .comfy_bridge import installation, installation_root, source_root
@@ -102,8 +103,10 @@ class SetupRunner(Runner):
 
     def prepare(self, action, root, env, progress):
         if os.name == 'nt' and action in ('plan', 'setup'):
-            from .curl_windows import ensure
-            executable = ensure(root, env, progress=progress, cancelled=self.cancelled.is_set)
+            from .curl_windows import ensure_or_none
+            executable = ensure_or_none(root, env, progress=progress, cancelled=self.cancelled.is_set)
+            if executable is None:
+                return env
             env = dict(env, FREEVIDEO_CURL=executable)
             # The PowerShell bootstrap also needs curl before Python exists.
             env['PATH'] = str(Path(executable).parent) + os.pathsep + env.get('PATH', os.defpath)
@@ -192,7 +195,7 @@ class Setup:
         from .sampling_assets import total_bytes
         from .launcher_settings import extra_model_directories
         # Ready without the video model: a first installation puts in the engine alone, and an installation can be for images only.
-        return dict(root=str(root), ready=ready, detail=detail, video_installed=machine is not None and machine.get('video_model') is not False,
+        return dict(root=str(root), ready=ready, detail=detail, video_installed=machine is not None and not none_installed(machine),
                     libraries=discover_libraries(self.folder_paths), extra_libraries=extra_model_directories(), token=self.token,
                     environment='Managed FreeVideo environment; ComfyUI packages are kept',
                     restart_required=False, downloads=self.downloads(download_root or root),
@@ -206,7 +209,7 @@ class Setup:
         """About what the video model's first download takes; None where it is installed, or where other model folders were chosen
         and only the check can say what it finds in them. Some hundred files are looked at, so an answer is kept for a while."""
         from .launcher_settings import saved_model_libraries
-        if machine is not None and machine.get('video_model') is not False or saved_model_libraries():
+        if machine is not None and not none_installed(machine) or saved_model_libraries():
             return None
         kept, at, left = self._first_download
         if kept == str(root) and time.monotonic() - at < FIRST_DOWNLOAD_SECONDS:
@@ -224,7 +227,7 @@ class Setup:
         """The installed video model: its name and what it takes on disk — its base and checkpoint files, the text
         encoder it reads and the prepared cache generation runs from (each file once); None when there is none (an
         image-only installation) or the base and checkpoint cannot be read."""
-        if not isinstance(machine, dict) or machine.get('video_model') is False:
+        if not isinstance(machine, dict) or none_installed(machine):
             return None
         seen, total = set(), 0
 

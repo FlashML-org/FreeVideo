@@ -176,7 +176,9 @@ class ReplacedLinear(torch.nn.Module):
 
 
 class Runtime:
-    def __init__(self, device):
+    def __init__(self, device, *, stream_matrices=False):
+        """stream_matrices: the whole matrices are read from the adapter for each use of their block (stream_block) and
+        not held between, which replace_matrices then has none of."""
         # Resolved here so that requests and reports carry the mode and no local path.
         paths = files(installed_model_root())
         self.device, self.adapter = device, paths[ADAPTER]
@@ -192,8 +194,14 @@ class Runtime:
         names = {f'transformer_blocks.{index}.{name}.weight' for index in range(50) for name, _ in REPLACED}
         root = {'proj_out.weight', 'proj_out.bias', 'audio_proj_out.weight', 'audio_proj_out.bias', 'norm_out.norm.weight',
                 'norm_out.linear.weight', 'norm_out.linear.bias', 'dwd_norm_out.linear.weight', 'dwd_norm_out.linear.bias'}
-        wanted = lambda name: name in names or name in root or (
-            name.startswith('transformer_blocks.') and '.adaln_proj.linear.' in name)
+        self.streamed = set()
+
+        def wanted(name):
+            if stream_matrices and name in names:
+                self.streamed.add(name)
+                return False
+            return name in names or name in root or (
+                name.startswith('transformer_blocks.') and '.adaln_proj.linear.' in name)
         # The turned matrices are kept on disk after the first time (not on a Mac: that path is left as it was).
         use_cache = str(device).startswith('cuda')
         name_key = kept = None
@@ -251,6 +259,38 @@ class Runtime:
                 setattr(owner, leaf, layer)
             replaced += 1
         return replaced
+
+    def stream_block(self, index, block):
+        """replace_matrices for matrices that are only there while the block runs: read, turned and placed one after
+        the other as at the start of a run, so their values are the same, and let go when the block is done."""
+        layers = {}
+        for name, module_name in REPLACED:
+            name = f'transformer_blocks.{index}.{name}.weight'
+            if name not in self.streamed:
+                continue
+            parent, _, leaf = module_name.rpartition('.')
+            owner = block.get_submodule(parent)
+            old = owner.get_submodule(leaf)
+            layers[name] = ReplacedLinear(torch.empty(old.out_features, old.in_features, device='meta'))
+            if leaf.isdigit():
+                owner[int(leaf)] = layers[name]
+            else:
+                setattr(owner, leaf, layers[name])
+
+        def take(_module, _args):
+            for name, layer in layers.items():
+                weight = adapter_tensors(self.adapter, lambda key, name=name: key == name)[name]
+                if weight.shape != (layer.out_features, layer.in_features):
+                    raise ValueError('A matrix of the fastest mode has another shape: ' + name)
+                object.__setattr__(layer, 'held', weight.to(torch.bfloat16).to(self.device))
+
+        def let_go(_module, _args, _output):
+            for layer in layers.values():
+                object.__setattr__(layer, 'held', None)
+        if layers:
+            block.register_forward_pre_hook(take)
+            block.register_forward_hook(let_go)
+        return len(layers)
 
     def install_root(self, model):
         device = self.device

@@ -20,13 +20,36 @@ FONT_FAMILIES = {
 def ask_older_version(old, new):
     """What to do when an older version is opened while a newer one is ready: (answer, remember), where the answer is 'new',
     'old' (go back to it), 'cancel' (open nothing) or None: the window could not be shown."""
+    models, short = _models_there(old)
     return _ask_version(old, new, lambda say: dict(
         title=say('FreeVideo has been updated to {new}', 'FreeVideo 已更新到 {new}'),
-        text=say('You opened the older version {old}.\nGoing back keeps creations, models and settings.',
-                 '当前打开的是旧版本 {old}。\n退回后，作品、模型和设置都会保留。'),
+        text='\n'.join(filter(None, (
+            say('You opened the older version {old}.\nGoing back keeps creations, models and settings.',
+                '当前打开的是旧版本 {old}。\n退回后，作品、模型和设置都会保留。'),
+            models and say('To make videos, this version needs another download of about {size}.',
+                           '这个版本要另外下载约 {size}，才能生成视频。', size=models),
+            short and say('{short} more disk space is needed.', '磁盘还差 {short}。', short=short)))),
         check=say("Don't ask again", '不再提示'),
         accept=say('Continue with {new}', '继续使用 {new}'),
         reject=say('Go back to {old}', '退回到 {old}')))
+
+
+def _models_there(version):
+    """(size, what the disk lacks for it), in words or '', of the video model that this older version downloads before it can make
+    videos here. This program may be that older version: which models there are is read from the code the installation uses."""
+    try:
+        from . import installed_files, prepared_model
+        from .desktop_runtime import launcher_root
+        from .disk_space import size_text
+        from .launcher_settings import Store
+        chosen = Store(launcher_root()).read()['installation']
+        source = (installed_files.recorded(chosen['engine'], chosen['root']) or chosen)['source']
+        spec = json.loads(io_path(Path(source) / 'freevideo_engine/beside_models.json').read_text(encoding='utf-8'))
+        models = prepared_model.fetched_by(chosen['engine'], version, spec=spec)
+        short = prepared_model.short_of(chosen['engine'], models) if models else 0
+        return tuple(size_text(size).replace(' ', '\u00a0') if size else '' for size in (models, short))     # a number and its unit on one line
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return '', ''       # not known: asked as ever
 
 
 def ask_newer_version(old, new):
@@ -61,9 +84,10 @@ def _ask_version(old, new, write):
         from PySide6.QtQml import QQmlApplicationEngine
         from PySide6.QtWidgets import QApplication
         from .desktop_runtime import launcher_root
+        from .i18n import interface_language, tr
         from .launcher_settings import Store, default_language
-        zh = str(Store(launcher_root()).read().get('language') or default_language()).lower().startswith('zh')
-        words = write(lambda en, cn: (cn if zh else en).format(old=old, new=new))
+        language = interface_language(Store(launcher_root()).read().get('language'), default_language)
+        words = write(lambda en, cn, **sizes: tr(en, cn, language, dict(sizes, old=old, new=new)))
 
         class Older(QObject):
             result = None
@@ -1117,6 +1141,8 @@ def create_ui(session, *, show=True, instance=None, forward=True):
         from . import launcher_opens
         QTimer.singleShot(0, lambda: launcher_opens.note(result='window'))
         QTimer.singleShot(1500, window, lambda: launcher_opens.note(front=window.isActive()))
+        from . import window_cache
+        QTimer.singleShot(10000, window, lambda: window_cache.clear_soon(Path(__file__).parent / 'launcher'))
     app.aboutToQuit.connect(bridge.shutdown)
     # Keep Python-owned objects alive as long as the QML engine.
     engine.bridge = bridge

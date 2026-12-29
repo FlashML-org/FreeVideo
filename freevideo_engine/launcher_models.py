@@ -123,6 +123,9 @@ def model_list(session, image=None, prompt=None):
                      # Installed with the environment alone: Install plans the video model, as the Models page's methods do.
                      dict(ready=engine and not missing, busy=False, can_act=bool(engine and missing and session.can_add_video()), total_bytes=video_bytes,
                           detail='' if engine and not missing else session.t('Not installed', '未安装'))))
+    if engine and missing and session.video_queues():
+        # Another model downloads: Install takes its place behind it.
+        rows[0].update(can_act=True, queues=True, waiting=bool(session.video_waits))
     for key in ('qwen', 'h3'):
         group, model, icon = MODELS[key]
         view = image if image is not None and model == 'image' else session.image_pack_view(model, kept=True)
@@ -169,8 +172,14 @@ def model_action(session, key, action):
         session.prompt_model_action(action)
         return True
     if key == 'video':
+        if action == 'cancel':
+            session.video_waits = False
+            return True
         if action != 'install' or not session.video_missing():
             return False  # Added by the installer, never removed here.
+        if session.video_queues():
+            session.video_waits = True
+            return True
         session.action('install-models')   # planned and reviewed by the installer, as on the model step
         return True
     if action == 'remove' and not remove_preview(session, key)['removable']:

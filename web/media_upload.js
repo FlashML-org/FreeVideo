@@ -4,11 +4,8 @@ const cn = isChinese();
 const text = translator(cn);
 // The page's background loading of works (work_media.js) waits while an upload runs.
 const uploadRunning = active => { try { globalThis.dispatchEvent?.(new CustomEvent('freevideo-upload', {detail: {active}})); } catch { /* no page */ } };
-// The server's limit; a bigger file is turned away before a byte is sent.
-export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 // name: the user's own name for the file, so a refused one says which file it was and why.
 const failures = (name = '') => ({
-    too_large: text('This file is over 2 GB. Trim or compress it, then try again.', '文件超过 2 GB，请先剪短或压缩后再上传。'),
     empty: text('This file is empty. Choose another file.', '这个文件是空的，请换一个文件。'),
     // A file with no name of its own (a Blob) cannot be named: the plain request for a kind it takes.
     unsupported: name ? text('FreeVideo cannot use "{name}": this file type is not supported. Use a PNG, JPEG or WebP image, an MP4, MOV or WebM video, or WAV or MP3 audio.',
@@ -96,7 +93,6 @@ export function uploadFile(file) {
 }
 export async function uploadMedia(api, file, {onProgress = null, timeoutMs = uploadTimeoutMs(file.size)} = {}) {
     const name = typeof file?.name === 'string' ? file.name : '', found = failures(shortFileName(name));
-    if (file.size > MAX_UPLOAD_BYTES) throw new Error(found.too_large);
     if (file.size === 0) throw new Error(found.empty);
     const body = new FormData(); body.append('file', uploadFile(file));
     let response, result = {};

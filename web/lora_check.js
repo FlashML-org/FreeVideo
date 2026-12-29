@@ -1,6 +1,6 @@
 // What the LoRA check found, as words for the row; the check itself is /freevideo/lora/check.
 import { translatorFor } from './i18n.js';
-const FAMILIES = {wan: true, hunyuan: true, ltx: true, sd: true, llm: true};
+const FAMILIES = {wan: true, hunyuan: true, ltx: true, sd: true, llm: true, moss: true};
 const size = shape => Array.isArray(shape) ? shape.join('×') : '';
 
 /** Row notice: partial application has no details; unusable files keep their explanation. */

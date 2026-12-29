@@ -5,7 +5,6 @@ import math
 from pathlib import Path
 
 
-MAX_MIDDLE = 3
 MAX_REFERENCES = 32  # reference rows one request may hold
 MAX_LISTED = 256  # cards a media list may hold, those switched off included
 TASKS = ('t2va', 'i2va', 'l2va', 'fl2va', 'ref2va', 'ref2va_audio', 'ref2va_av')
@@ -33,7 +32,7 @@ def read(path):
     if set(value) - {'version', 'first', 'last', 'middle', 'references', 'loras', 'conditioning_info'}:
         raise ValueError('Unknown media request fields')
     result = {'version': 1}
-    def file_info(name):
+    def file_info(name, hashed=digest):
         if not isinstance(name, str) or not name:
             raise ValueError('Expected a media/LoRA file path')
         source = Path(name).expanduser()
@@ -42,17 +41,18 @@ def read(path):
         source = source.resolve(strict=True)
         if not source.is_file() or not source.stat().st_size:
             raise ValueError('Input file is empty or not a file: ' + str(source))
-        return {'path': str(source), 'sha256': digest(source), 'bytes': source.stat().st_size}
+        return {'path': str(source), 'sha256': hashed(source), 'bytes': source.stat().st_size}
     for anchor in ('first', 'last'):
         if value.get(anchor):
             result[anchor] = file_info(value[anchor])
     middle = value.get('middle')
     if middle:
-        # Still keyframes between the first and last frame, each at an in-clip frame number.
+        # Still keyframes between the first and last frame, each at an in-clip frame number of its own: that is the only
+        # end to how many there can be.
         if not (value.get('first') and value.get('last')):
             raise ValueError('Middle keyframes need both a first and a last frame')
-        if not isinstance(middle, list) or len(middle) > MAX_MIDDLE:
-            raise ValueError('Use at most %d middle keyframes' % MAX_MIDDLE)
+        if not isinstance(middle, list):
+            raise ValueError('Invalid middle')
         rows = []
         for entry in middle:
             if not isinstance(entry, dict) or set(entry) != {'path', 'frame'}:
@@ -68,7 +68,9 @@ def read(path):
         entries = value.get(field)
         if entries is None:
             entries = []
-        if not isinstance(entries, list) or len(entries) > MAX_REFERENCES:
+        if not isinstance(entries, list):
+            raise ValueError('Invalid ' + field)
+        if field == 'references' and len(entries) > MAX_REFERENCES:   # LoRAs have no limit of their own
             raise ValueError('At most %d %s per request' % (MAX_REFERENCES, field))
         result[field] = []
         for entry in entries:
@@ -80,7 +82,8 @@ def read(path):
                        else {'path', 'strength', 'alpha'})
             if set(entry) - allowed:
                 raise ValueError('Unknown ' + field + ' fields')
-            row = file_info(entry.get('path'))
+            # A LoRA is read whole once, not at every request that names it: a long list is many GB.
+            row = file_info(entry.get('path'), digest if field == 'references' else digest_receipt)
             if field == 'references':
                 if entry.get('kind') not in ('image', 'video', 'audio'):
                     raise ValueError('Reference kind must be image, video or audio')

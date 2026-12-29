@@ -6,8 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from . import build_temp, execution_paths, model_code
+from . import build_temp, execution_paths, model_code, prebuilt_wheels
 from .log_tail import tail as log_tail
+from .failure_details import file_in_use
 from .environments import uv_build_environment, uv_file_arguments
 from .long_paths import io_path
 from .paths import data_root, vdn_root
@@ -42,59 +43,29 @@ def install(root=None, *, packages=False):
         # Install Torch explicitly first; preserve that CUDA build here.
         if not os.environ.get('FREEVIDEO_UV') and importlib.util.find_spec('pip') is None:
             execution_paths.run([sys.executable, '-m', 'ensurepip', '--upgrade'], check=True)
-        def install_packages(env, source):
-            # The managed installer already has uv, including native SOCKS
-            # support; avoid pip's optional PySocks dependency during bootstrap.
-            command = ([env['FREEVIDEO_UV'], 'pip', 'install', '--python', sys.executable]
-                       if env.get('FREEVIDEO_UV') else [sys.executable, '-m', 'pip', 'install'])
-            # uv is a native program; pip runs in this interpreter's own Python.
-            run = subprocess_output.run_external if env.get('FREEVIDEO_UV') else subprocess_output.run_python
-            if pth_spellable(diffusers):
-                target = ['-e', str(diffusers)]
-            else:
-                # A regular copy carries no path; replace any copy from an older tree.
-                target = [str(diffusers), *(['--reinstall-package', 'diffusers'] if env.get('FREEVIDEO_UV')
-                                            else ['--force-reinstall'])]
-            command = [*command, *target, '--no-deps']
-            # Windows can hold a file the build has just written: the build runs again in a new temporary folder.
-            arguments, folder = uv_file_arguments(command)
-            for attempt in range(build_temp.TRIES):
-                result = run(arguments, cwd=folder, env=uv_build_environment(command, data_root(), env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                print(result.stdout, flush=True)
-                if not result.returncode:
-                    return
-                if attempt + 1 == build_temp.TRIES or not build_temp.cleanup_failure(result.stdout):
-                    raise RuntimeError(log_tail(result.stdout, 2500))
-                time.sleep(2 * (attempt + 1))
-                build_temp.sweep(data_root())
-                env, _ = build_temp.fresh(data_root(), env)
-        network.package_command(network.installed_plan(), 'pypi', install_packages)
-        # src is imported from this pinned checkout by paths.add_vdn(). Its
-        # training-package metadata unconditionally requires FA4, whereas the
-        # Engine also runs without that optional attention backend.
+        # The managed installer has uv; pip runs in this interpreter's own Python.
+        uv = os.environ.get('FREEVIDEO_UV')
+        command = [*([uv, 'pip', 'install', '--python', sys.executable] if uv else [sys.executable, '-m', 'pip', 'install']),
+                   *prebuilt_wheels.diffusers(data_root(), uv=bool(uv))]
+        run = subprocess_output.run_external if uv else subprocess_output.run_python
+        arguments, folder = uv_file_arguments(command)
+        env = dict(os.environ)
+        # Nothing is built or downloaded. Windows can still hold a file just written: once more in a new temporary folder.
+        for attempt in range(build_temp.TRIES):
+            result = run(arguments, cwd=folder, env=uv_build_environment(command, data_root(), env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            print(result.stdout, flush=True)
+            if not result.returncode:
+                break
+            if attempt + 1 == build_temp.TRIES or not (build_temp.cleanup_failure(result.stdout) or file_in_use(result.stdout)):
+                raise RuntimeError(log_tail(result.stdout, 2500))
+            time.sleep(2 * (attempt + 1))
+            build_temp.sweep(data_root())
+            env, _ = build_temp.fresh(data_root(), env)
+        # The wheel serves programs that look for the package by its name; the pinned source is imported from its own folder,
+        # which paths.add_vdn() puts first.
     print(json.dumps({'vdn_root': str(root), 'commit': head, 'packages_installed': packages,
                       'diffusers_tree': dependencies['diffusers']['patched_tree'],
                       'models_downloaded': False, 'environment_variable': 'FREEVIDEO_VDN_ROOT'}))
-
-
-def pth_spellable(path, *, windows=None, encoding=None):
-    """Whether an editable install may name this folder in a .pth file.
-
-    setuptools writes a src-layout folder into the .pth in the locale code page,
-    and Python 3.12 reads it the same way; UTF-8 mode changes neither. Where the
-    Windows code page cannot spell the folder, a regular copy is installed
-    instead: add_vdn() puts the pinned source first on sys.path either way.
-    """
-    if not (sys.platform == 'win32' if windows is None else windows):
-        return True
-    if encoding is None:
-        import locale
-        encoding = locale.getencoding() if hasattr(locale, 'getencoding') else locale.getpreferredencoding(False)
-    try:
-        str(path).encode(encoding)
-    except (UnicodeEncodeError, LookupError):
-        return False
-    return True
 
 
 # The launcher's folder-denied card reads the first line, and shows the folder named on the second.

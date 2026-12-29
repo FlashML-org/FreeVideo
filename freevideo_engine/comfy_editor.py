@@ -32,13 +32,12 @@ from .comfy_library import _ID, _plain, _video, finished
 from .system import windows
 from .editor_frames import frame_not_after, last_frame_end, picture_stream, sound_place
 from .editor_limits import PROJECT_BYTES
-from . import keep_awake
+from . import keep_awake, video_colour
 from .editor_speed import validate_clip, register_reverse
 from .editor_transport import marker_fields
 from .editor_audio import STEM_TRACKS, clip_fields, track_fields
 
 FPS = 24
-MAX_IMPORT_BYTES = 8 * 1024**3
 BODY_BYTES = 8 * 1024 * 1024
 _PROJECT = re.compile(r'e-[0-9a-f]{32}')
 _IMPORT = re.compile(r'[A-Za-z0-9_-]{1,80}')
@@ -887,7 +886,7 @@ def cleanup_projects(root, now=None):
 
 
 def cleanup_uploads(root, now=None):
-    """Remove what uploads cut off by a stop or a power cut left behind (up to 8 GB each, shown nowhere): folders with
+    """Remove what uploads cut off by a stop or a power cut left behind (as large as the file was, shown nowhere): folders with
     nothing but the unfinished file, not written to for an hour."""
     now = time.time() if now is None else now
     folder = _editor_path(root, 'imports')
@@ -1591,8 +1590,6 @@ def _display_name(value):
 
 
 async def receive(request, root, *, receipt=None):
-    if request.content_length is not None and request.content_length > MAX_IMPORT_BYTES:
-        raise TooLarge('Import exceeds 8 GiB')
     name = _display_name(request.headers.get('X-FreeVideo-Filename'))
     kind = 'audio' if PureWindowsPath(name).suffix.lower() in ('.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.aiff', '.aif') else 'video'
     identity = 'i-' + uuid.uuid4().hex
@@ -1606,8 +1603,6 @@ async def receive(request, root, *, receipt=None):
         size = 0
         async for chunk in request.content.iter_chunked(256 * 1024):
             size += len(chunk)
-            if size > MAX_IMPORT_BYTES:
-                raise TooLarge('Import exceeds 8 GiB')
             await asyncio.to_thread(stream.write, chunk)
         if not size:
             raise ValueError('Import is empty')
@@ -1671,7 +1666,7 @@ def transcode(root, identity):
                     step[0] = 'setup'
                     scale = min(1., 1920 / max(original_info['width'], original_info['height']))
                     width, height = (max(2, int(side * scale) // 2 * 2) for side in (original_info['width'], original_info['height']))
-                    vout = writer.add_stream('libx264', rate=FPS)
+                    vout = video_colour.written(writer.add_stream('libx264', rate=FPS))
                     vout.width, vout.height, vout.pix_fmt = width, height, 'yuv420p'
                     vout.options = {'crf': '20', 'preset': 'fast'}
                     from . import video_threads
@@ -1691,8 +1686,8 @@ def transcode(root, identity):
                     nonlocal next_video, scaled
                     while previous is not None and not frame_not_after(until, next_video):
                         if not scaled:  # Only what is written: a 60 fps source has more frames than that.
-                            scaled = display_frame(previous, vin.sample_aspect_ratio, size=(width, height)).reformat(
-                                width=width, height=height, format='yuv420p')
+                            scaled = video_colour.converted(display_frame(previous, vin.sample_aspect_ratio, size=(width, height)),
+                                                            'yuv420p', width=width, height=height)
                         frame = scaled.reformat(width=width, height=height, format='yuv420p')
                         frame.pts, frame.time_base = next_video, Fraction(1, FPS)
                         for packet in vout.encode(frame):
@@ -1755,6 +1750,7 @@ def transcode(root, identity):
                         frame_time = Fraction(frame.pts) * frame.time_base - origin if frame.pts is not None else 0.
                         if packet.stream == vin:
                             step[0] = 'video'
+                            video_colour.told(reader, frame)
                             if previous is not None:
                                 emit_video(max(previous_time, frame_time))
                             else:
@@ -1928,7 +1924,7 @@ def thumbnail(root, key):
         with av.logging.Capture(local=True), av.open(str(path)) as reader:
             stream = reader.streams.video[0]
             stream.thread_count = 1
-            _poster(next(reader.decode(stream)).to_image(), cached)
+            _poster(next(video_colour.frames(reader, stream)).to_image(), cached)
         trim_caches(root)
     return cached
 

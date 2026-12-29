@@ -42,8 +42,8 @@ function currentStudioWorkflow(saved, bundled) {
     const graph = structuredClone(bundled), node = graph.nodes.find(row => row.type === 'FreeVideoGenerate');
     const [text, width, height, seconds, seed] = Array.isArray(old.widgets_values) ? old.widgets_values : [];
     if (typeof text === 'string' && text.trim()) node.widgets_values[0] = text;
-    if (finite(width, 256, 4096) && Number.isInteger(width)) node.widgets_values[1] = width;
-    if (finite(height, 256, 4096) && Number.isInteger(height)) node.widgets_values[2] = height;
+    if (finite(width, 256, 16384) && Number.isInteger(width)) node.widgets_values[1] = width;
+    if (finite(height, 256, 16384) && Number.isInteger(height)) node.widgets_values[2] = height;
     // 7200 s: the longest the engine takes (chain_plan.MAX_SECONDS). Past 60 s the creation page keeps it in a property.
     if (finite(seconds, 1.625, 7200)) node.widgets_values[3] = seconds;
     const long = old.properties?.freevideo_seconds;

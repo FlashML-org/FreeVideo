@@ -2,14 +2,21 @@
 
 `ai` is what the assistant wrote last, `own` what the person wrote last with their own hand; a card whose words were an
 assistant's from the start has no `own`. The page shows both, and going back is a change of the prompt alone. Kept with
-the card, so a copy, an export and a reload have them too."""
+the card, so a copy, an export and a reload have them too. A prompt in the model's sections that a person changed keeps
+`ai` alone: by it the page goes on reading the description, without the sections around it (app/src/core/promptSides)."""
 import contextlib
 import contextvars
+import re
 
 FIELD = 'prompt_by'
 KINDS = ('shot', 'image', 'text')
 # Whose words are written now, when the one who writes them is not their author: a suggestion the person accepts.
 AUTHOR = contextvars.ContextVar('freevideo_canvas_author', default=None)
+
+
+# How a prompt in the sections the model is told begins (app/src/core/enginePrompt).
+SECTIONS = re.compile(r'\s*(?:[^\n]{1,400}?, )??(?:body_swap:\s*)?(?:subject_definitions|summary|retention_analysis|detailed_description|'
+                      r'integrated_multimodal_description|overall_soundscape|non_diegetic_music)[^\S\n]*:')
 
 
 @contextlib.contextmanager
@@ -42,7 +49,10 @@ def after(before, card, assistant, others=()):
     """What a card keeps once `before` (None: it is new) became `card`; `others`: the cards it may be a copy of."""
     now, row = words(card), kept(card)
     if not assistant:
-        return row if now in row.values() else {}            # typed by hand: these words are the person's
+        if now in row.values():
+            return row
+        # Typed by hand: these words are the person's. In sections, what the assistant wrote says how they are read.
+        return {'ai': row['ai']} if 'ai' in row and SECTIONS.match(now) and SECTIONS.match(row['ai']) else {}
     if before is None:
         copied = next((other for other in others if words(other) == now), None)
         if now in row.values() or not now.strip():

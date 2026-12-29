@@ -368,14 +368,20 @@ ApplicationWindow {
     readonly property var diskChoices: disk ? disk.others : []
     readonly property var bestDisk: diskChoices.filter(function(d) { return d.enough })[0] || null
     property bool diskDialogOpen: false
+    // Why a disk cannot be used, also for the models the acceleration page saves elsewhere; "" for a word it does not know.
+    function diskProblem(problem, name) {
+        var named = {name: name}
+        if (problem === "fat32") return t("This disk is formatted as FAT32, which cannot hold model files larger than 4 GB. Choose another disk.", "这块磁盘的格式是 FAT32，放不下 4 GB 以上的模型文件。请换一块磁盘。")
+        if (problem === "disconnected") return t("\"{name}\" is not connected. Connect it to continue.", "“{name}”没有连接，请接上这块硬盘。", named)
+        if (problem === "read-only") return t("\"{name}\" is read-only. Choose another disk.", "“{name}” 不能写入，请换一块硬盘。", named)
+        return ""
+    }
     function diskLine() {
         var d = disk
         if (!d) return ""
         var named = {name: d.name, free: d.free, need: d.need}
-        if (d.problem === "fat32") return t("This disk is formatted as FAT32, which cannot hold model files larger than 4 GB. Choose another disk.", "这块磁盘的格式是 FAT32，放不下 4 GB 以上的模型文件。请换一块磁盘。")
+        if (diskProblem(d.problem, d.name)) return diskProblem(d.problem, d.name)
         if (d.problem === "exfat") return t("\"{name}\" can't hold FreeVideo. Choose another disk.", "“{name}” 不能安装 FreeVideo，请换一块硬盘。", named)
-        if (d.problem === "disconnected") return t("\"{name}\" is not connected. Connect it to continue.", "“{name}”没有连接，请接上这块硬盘。", named)
-        if (d.problem === "read-only") return t("\"{name}\" is read-only. Choose another disk.", "“{name}” 不能写入，请换一块硬盘。", named)
         if (d.short) return t("\"{name}\" has {free} available; this installation needs about {need}.", "“{name}”可用 {free}，这次安装需要约 {need}。", named)
         return t("{name} · {free} available", "{name} · 可用 {free}", named)
             + (d.need ? t(" · about {size} needed", " · 需要约 {size}", {size: d.need}) : "")
@@ -439,7 +445,12 @@ ApplicationWindow {
     // That switch, not yet started, is an option like the image models: a quiet card (fastModelCard), never the
     // highlighted card at the top, which a fresh installation would otherwise open with. Once started it shows there.
     readonly property bool fastModelOffer: upgradeForFast && (upgrade.status === "available" || upgrade.status === "low-disk")
+    // A model that was installed beside the one in use, and that nothing uses, is only offered in Settings; with an old model
+    // beside it the words are those for any unused files.
+    readonly property bool unusedBeside: !!upgrade.beside && upgrade.beside.length > 0
+    readonly property bool oldModelOnly: upgrade.in_use === "int8_convrot" && !unusedBeside
     readonly property bool upgradeShown: !upgrade.dismissed && !fastModelOffer
+                                         && (!unusedBeside || upgrade.status === "failed" || !!upgrade.variants && upgrade.variants.length > 0)
                                          && ["available", "low-disk", "downloading", "downloaded", "switching", "releasing", "releasable", "complete", "failed"].indexOf(upgrade.status) >= 0
     function upgradeHeadline() {
         var u = upgrade
@@ -456,14 +467,16 @@ ApplicationWindow {
         if (upgradeForFast && (u.status === "downloaded" || u.status === "switching")) return t("Checking the new model", "正在检查新模型")
         if (u.status === "downloaded" || u.status === "switching") return upgradeForFast ? t("Switching models", "正在切换模型")
                                                                                          : t("Switching to the faster model", "正在切换到更快的模型")
+        if (u.status === "releasing" && unusedBeside) return t("Deleting…", "正在删除…")
         if (u.status === "releasing") return u.waiting ? (u.video_running ? t("Removing the old model after the current video", "当前视频完成后删除旧模型")
                                                                       : t("The old model is removed after your next video is done.", "旧模型会在下一个视频生成完成后删除。"))
                                                   : t("Removing the old model", "正在删除旧模型")
-        if (u.status === "releasable") return u.in_use === "int8_convrot" ? t("The old model is still on disk", "旧模型仍占用磁盘空间")
-                                                                           : t("Some model files are not in use", "有没在使用的模型文件")
-        if (u.status === "complete" && u.in_use) return u.in_use === "int8_convrot" ? t("The old model was removed", "旧模型已删除")
+        if (u.status === "releasable") return oldModelOnly ? t("The old model is still on disk", "旧模型仍占用磁盘空间")
+                                                                           : t("Some model files are not in use", "部分模型文件没在使用")
+        if (u.status === "complete" && u.in_use) return oldModelOnly ? t("The old model was removed", "旧模型已删除")
                                                                              : t("Unused model files were removed", "没在使用的模型文件已删除")
         if (u.status === "complete") return upgradeForFast ? t("Switched to the new model", "已换用新模型") : t("Upgraded to the faster model", "已升级到更快的模型")
+        if (u.status === "failed" && u.step === "release" && unusedBeside) return t("Could not delete. Try again.", "未能删除，请重试。")
         if (u.status === "failed") return u.step === "release" ? t("The old model could not be removed", "未能删除旧模型")
                                           : upgradeForFast ? t("The model switch stopped", "更换模型未完成") : t("The upgrade stopped", "升级未完成")
         return ""
@@ -528,7 +541,7 @@ ApplicationWindow {
                 + t("Generation is unavailable during the check.", "检查期间暂时不能生成。")
         if (u.status === "downloaded" || u.status === "switching")
             return t("Generation pauses for about 2 minutes during the switch; settings and videos are kept.", "切换期间暂停生成约 2 分钟，设置和视频会保留。")
-        if (u.status === "releasable" && u.in_use === "int8_convrot")
+        if (u.status === "releasable" && oldModelOnly)
             return upgradeForFast ? t("FreeVideo now uses the new model. Removing the old model frees about {size}; only its own files are removed.",
                                       "FreeVideo 已在使用新模型。删除旧模型可释放约 {size}，只删除旧模型自己的文件。", {size: bytes(u.release_bytes)})
                                   : t("FreeVideo now uses the faster model. Removing the old model frees about {size}; only its own files are removed.",
@@ -536,6 +549,7 @@ ApplicationWindow {
         if (u.status === "releasable")
             return t("Removing unused model files frees about {size}; the model in use is not touched.", "删除未使用的模型文件可释放约 {size}，正在使用的模型不受影响。",
                      {size: bytes(u.release_bytes)})
+        if (unusedBeside && (u.status === "releasing" || u.status === "failed")) return ""
         if (u.status === "releasing") return t("Only the old model's own files are removed.", "只删除旧模型自己的文件。")
         if (u.status === "complete")
             return (u.released_bytes ? t("Freed {size}.", "已释放 {size}。", {size: bytes(u.released_bytes)}) : "")
@@ -549,6 +563,20 @@ ApplicationWindow {
                    : u.step === "switch" && !u.kept ? t("The previous model's files are all kept. Try again on the Installation page; if it cannot finish, the previous model is restored.", "原来的模型文件均已保留，请到“安装”页重试；无法完成时会恢复原来的模型。")
                    : t("Your previous model is unchanged and still works. Select \"Try again\", or report a problem.", "原来的模型没有变化，可以继续使用。可以点“重试”，或提交问题。"))
         return ""
+    }
+    // Which sets would download it again: the ready-made ones by their word on the acceleration page, the saved ones by name.
+    function unusedModelText() {
+        var ready = {light: t("Recommended · Light", "推荐 · 轻量"), fast: t("Faster", "更快"), original: t("Original", "原版")}
+        var names = (upgrade.sets || []).map(function(set) { return set.name || ready[set.id] || "" }).filter(function(name) { return name })
+        var freed = t("Frees about {size}.", "可释放约 {size}。", {size: bytes(upgrade.release_bytes || 0)})
+        if (names.length === 0) return freed
+        // Chinese counts all of them, the other languages those beside the one that is named.
+        return freed + t(" ", "") + (names.length === 1
+            ? t("\"{name}\" uses it; choosing it later downloads it again.", "“{name}”要用到它，以后选用时会重新下载。", {name: names[0]})
+            : names.length === 2
+            ? t("\"{name}\" and \"{other}\" use it; choosing them later downloads it again.", "“{name}”和“{other}”要用到它，以后选用时会重新下载。", {name: names[0], other: names[1]})
+            : t("\"{name}\" and {n} more use it; choosing them later downloads it again.", "“{name}”等 {n} 套要用到它，以后选用时会重新下载。",
+                {name: names[0], n: names.length - (uiLanguage.indexOf("zh") === 0 ? 0 : 1)}))
     }
     // The update waits for the queue to empty, which a paused queue does only after a resume.
     function heldUpdateText() {
@@ -599,6 +627,36 @@ ApplicationWindow {
     }
     // A narrow window may wrap the waiting sentence; "自动继续" is not split in the middle.
     function keepTogether(text) { return String(text).replace("自动继续", "自\u2060动\u2060继\u2060续") }
+    // A fault from before (the browser did not open, a click that failed) is no fault of this plan: the key stays lit under its
+    // card. A plan's own faults make it "Check again". Without the agreement the key still takes a click: it leads to the box that has to be ticked.
+    readonly property bool consentMissing: !accepted && !s.busy && !s.setup_pending
+        && (s.page === "launcher" && !!s.needs_consent || s.page === "progress" && s.status === "review" && !s.retry_kind)
+    function showConsent() {
+        var box = s.page === "launcher" ? launchConsent : installConsent
+        bringIntoView(box, scroll)
+        box.forceActiveFocus(Qt.TabFocusReason)     // with its focus ring
+    }
+    // Once the page is laid out with the line in it.
+    Timer {
+        id: bringSoon; interval: 60
+        onTriggered: {
+            [runtimeImportNotice, offlineImportNotice].forEach(function(line) { bringIntoView(line, scroll) });
+            [modelsImportNotice, modelsImportFailure].forEach(function(line) { bringIntoView(line, modelsScroll) })
+        }
+    }
+    function bringIntoView(item, pane) {
+        if (!item.visible) return
+        var view = pane.contentItem, y = item.mapToItem(view.contentItem, 0, 0).y
+        if (y < view.contentY || y + item.height > view.contentY + view.height)
+            view.contentY = Math.max(0, Math.min(y - 24, view.contentHeight - view.height))
+    }
+    // Why the key that goes on is grey, beside it. A folder's fault stands under its field, a running operation in its own line.
+    // What an offline package box answers to what was dropped on it: under the box.
+    readonly property string importNotice: ["not_a_package", "drop_local_zip", "import_queued"].indexOf(s.action_notice_key) >= 0 ? s.action_notice : ""
+    readonly property string primaryReason: s.busy || s.setup_pending ? "" : needsRuntime ? t("Choose the environment package first.", "请先选择环境包。")
+        : consentMissing ? t("Tick the agreement first.", "请先勾选同意。") : ""
+    // The same for the Models page: what is running, or what "Check & continue" still needs there.
+    readonly property bool modelKeyHeld: modelRows.some(function(m) { return (m.state === "missing" || m.state === "paused") && m.can_act === false })
     function primaryText() {
         if (s.retry_kind) return retryText()
         if (s.offline.status === "review") return t("Confirm & continue", "确认并继续")
@@ -622,7 +680,17 @@ ApplicationWindow {
         if (s.failure.kind !== "unknown" && !(s.failure.kind === "download" && s.switch_failed.network)) return [s.failure.title || "", s.failure.detail || s.failure.action || ""].join("\n")
         return s.switch_failed.network ? t("{version} did not finish downloading. Check the network, then try again.", "{version} 没有下载完，请检查网络后重试。", {version: s.switch_failed.new}) : ""
     }
-    readonly property string failureText: s.switch_failed ? switchCause() : String(s.failure.detail || s.failure.action || "")
+    readonly property string failureText: withoutInvitation(s.switch_failed ? switchCause() : String(s.failure.detail || s.failure.action || ""))
+    readonly property bool reportInvited: !firstSwitchFailure && !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"
+    // The card says what the report is for in its own line over the keys: the same sentence at the end of the advice is left out.
+    function withoutInvitation(text) {
+        var ask = t("Send us the report and we'll tune FreeVideo for your device.", "把报告发给我们，我们会针对你的设备专门优化。")
+        if (!reportInvited) return text
+        return text.split("\n").map(function(line) {
+            var said = line.trim(), rest = said.slice(0, -ask.length).trim()
+            return said.slice(-ask.length) === ask && (!rest || /[.!?。！？]$/.test(rest)) ? rest : line
+        }).join("\n")
+    }
     function retryText() {
         // A cause that names the button by its usual name keeps that name.
         if (s.switch_failed && failureText.indexOf(t("Retry installation", "重试安装")) < 0) return t("Retry", "重试")
@@ -640,7 +708,11 @@ ApplicationWindow {
         if (s.retry_kind === "import" || s.retry_kind === "prepare") return t("Retry import", "重试导入")
         return t("Retry installation", "重试安装")
     }
+    // The video model's installation waited for another download: its plan is on the Installation page once it is its turn.
+    property bool videoWaited: false
     onSChanged: {
+        if (videoWaited && s.page === "progress" && pane === "models") pane = "page"
+        videoWaited = (s.model_list || []).some(function(m) { return m.waiting === true })
         if (s.page !== previousPage) {
             Qt.callLater(function() { scroll.contentItem.contentY = 0 })
             if (previousPage) pageEnter.restart()
@@ -944,7 +1016,7 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 8; Layout.bottomMargin: shortWindow ? 0 : 10
                     FText { objectName: "pageHeading"; horizontalAlignment: Text.AlignHCenter; text: s.page === "progress" && s.switch_failed ? t("Switch to FreeVideo {new}", "切换到 FreeVideo {new}", s.switch_failed) : s.page === "launcher" ? t("Launch", "启动") : low ? (lowMemory ? t("Not enough graphics memory", "显存不足") : t("Graphics card not supported", "显卡不受支持")) : s.disk_away ? t("The disk is not connected", "这块硬盘没有连接") : s.page === "comfy" ? t("Set up FreeVideo", "安装 FreeVideo") : s.page === "models" ? t("Set up your models", "准备模型") : s.status === "review" ? t("Ready to install", "确认安装") : s.busy ? t("Setting things up", "正在准备 FreeVideo") : (s.failure && (s.failure.kind === "permission" || s.failure.kind === "folder-denied" || s.failure.kind === "engine-folder-denied")) ? t("Set up FreeVideo", "安装 FreeVideo") : t("Continue your setup", "继续安装"); font.pixelSize: win.compact ? 26 : theme.hero; font.weight: Font.DemiBold; font.letterSpacing: -0.6; Layout.fillWidth: true }
-                    FText { objectName: "actionNotice"; visible: !!s.action_notice; text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
+                    FText { objectName: "actionNotice"; visible: !!s.action_notice && !(importNotice && (runtimeImportCard.visible || offlineImportCard.visible)); text: s.action_notice || ""; color: theme.muted; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
                     RowLayout {
                         objectName: "mainPageAddress"; visible: s.action_notice_key === "update_page_failed" && !!(s.update && s.update.release_page); Layout.fillWidth: true; spacing: 8
                         FText { text: (s.update && s.update.release_page) || ""; color: theme.text; elide: Text.ElideMiddle; Layout.fillWidth: true }
@@ -1005,7 +1077,7 @@ ApplicationWindow {
                                   link: true; flat: true; flushLeft: true; Layout.maximumWidth: parent.width
                                   text: t("Or install from an offline package", "也可以用离线包安装"); onClicked: backend.action("offline-packages", false) }
                         // Every failure that offers a report says what the report is for, in the words the web pages use.
-                        FText { objectName: "failureReportInvite"; visible: !firstSwitchFailure && !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; Layout.fillWidth: true
+                        FText { objectName: "failureReportInvite"; visible: reportInvited; Layout.fillWidth: true
                                 color: theme.muted; font.pixelSize: theme.micro
                                 text: t("Send us the report and we'll tune FreeVideo for your device.", "把报告发给我们，我们会针对你的设备专门优化。") }
                         Flow {
@@ -1050,7 +1122,7 @@ ApplicationWindow {
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
                                       text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
-                            FButton { objectName: "exportError"; visible: !firstSwitchFailure && !diskFailure && !notAFault && !driverCard && s.failure.kind !== "model-folder-crowded"; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
+                            FButton { objectName: "exportError"; visible: reportInvited; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
                             FButton { id: reportKey; objectName: "reportProblem"; visible: !firstSwitchFailure && s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && !driverCard && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
@@ -1192,7 +1264,7 @@ ApplicationWindow {
                         }
                     }
                     FCard {
-                        objectName: "runtimeImportCard"; visible: manualEnvironment; Layout.fillWidth: true; padding: shortWindow ? 16 : 20; spacing: 10
+                        id: runtimeImportCard; objectName: "runtimeImportCard"; visible: manualEnvironment; Layout.fillWidth: true; padding: shortWindow ? 16 : 20; spacing: 10
                         RowLayout {
                             Layout.fillWidth: true
                             FText { text: t("Import environment package", "导入运行环境包"); font.weight: Font.DemiBold; Layout.fillWidth: true }
@@ -1230,6 +1302,7 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        FText { id: runtimeImportNotice; objectName: "runtimeImportNotice"; visible: !!text; text: importNotice; onTextChanged: bringSoon.restart(); color: theme.muted; font.pixelSize: theme.micro + 1; Layout.fillWidth: true }
                         FMeter { visible: ["running", "preparing"].indexOf(s.offline.status) >= 0; Layout.fillWidth: true; fraction: win.fraction(s.offline); active: visible }
                         FText { visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                         FText { visible: s.offline.models > 0; text: t("Model packages also saved for the next step: {count}", "同时导入的模型包将在下一步使用：{count}", {count: s.offline.models}); color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
@@ -1380,7 +1453,7 @@ ApplicationWindow {
                         FText { visible: usingRuntime && s.offline.status === "downloading"; text: t("Downloading models", "下载模型") + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                     }
                     FCard {
-                        objectName: "offlineImportCard"; visible: offlineSelected; reveal: true; Layout.fillWidth: true; padding: 20; spacing: 14
+                        id: offlineImportCard; objectName: "offlineImportCard"; visible: offlineSelected; reveal: true; Layout.fillWidth: true; padding: 20; spacing: 14
                         GridLayout {
                             Layout.fillWidth: true; columns: win.compact ? 1 : 2; columnSpacing: 24; rowSpacing: 18
                             ColumnLayout {
@@ -1418,6 +1491,7 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        FText { id: offlineImportNotice; objectName: "offlineImportNotice"; visible: !!text; text: importNotice; onTextChanged: bringSoon.restart(); color: theme.muted; font.pixelSize: theme.micro + 1; Layout.fillWidth: true }
                         FMeter { visible: ["running", "preparing"].indexOf(s.offline.status) >= 0; Layout.fillWidth: true; fraction: win.fraction(s.offline); active: visible }
                         FText { visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                     }
@@ -1541,7 +1615,7 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        FCheck { objectName: "installConsent"; text: s.consent; checked: accepted; enabled: !s.setup_job_wait; onToggled: accepted = checked; Layout.fillWidth: true }
+                        FCheck { id: installConsent; objectName: "installConsent"; text: s.consent; checked: accepted; enabled: !s.setup_job_wait; onToggled: accepted = checked; Layout.fillWidth: true }
                         FButton { objectName: "planLicensesButton"; text: t("View licenses", "查看许可证"); flat: true; implicitHeight: theme.heightSm - 2; leftPadding: 32; font.pixelSize: theme.micro + 1; onClicked: licensesOpen = true }
                     }
                 }
@@ -1804,7 +1878,7 @@ ApplicationWindow {
                         FText { objectName: "oldVersions"; visible: !!s.old_versions; text: "✓  " + s.old_versions; color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
                         FText { objectName: "copiedModels"; visible: !!s.copied_models; text: s.copied_models || ""; color: theme.muted; font.pixelSize: theme.micro; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         FText { objectName: "archivesDone"; visible: !!s.archives_toast; text: s.archives_toast || ""; color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                        FCheck { visible: s.needs_consent; text: s.consent; checked: accepted; enabled: !s.setup_job_wait; onToggled: accepted = checked; Layout.fillWidth: true }
+                        FCheck { id: launchConsent; objectName: "launchConsent"; visible: s.needs_consent; text: s.consent; checked: accepted; enabled: !s.setup_job_wait; onToggled: accepted = checked; Layout.fillWidth: true }
                         FButton { objectName: "bundleLicensesButton"; visible: s.needs_consent; text: t("View licenses", "查看许可证"); flat: true; implicitHeight: theme.heightSm - 2; leftPadding: 32; font.pixelSize: theme.micro + 1; onClicked: licensesOpen = true }
                     }
                     FCard {
@@ -1954,7 +2028,9 @@ ApplicationWindow {
 
         Rectangle {
             id: footer; objectName: "footer"; visible: win.pane === "page" && (!low || !!low.back)
-            height: win.narrow ? (narrowActions.twoRows ? 112 : s.setup_job_wait ? 84 : 64) : shortWindow ? 64 : 76
+            // Narrow: the reason has a line of its own over the keys.
+            readonly property int reasonLine: win.narrow && narrowReason.visible ? narrowReason.implicitHeight + 10 : 0
+            height: (win.narrow ? (narrowActions.twoRows ? 112 : s.setup_job_wait ? 84 : 64) : shortWindow ? 64 : 76) + reasonLine
             anchors.bottom: parent.bottom; width: parent.width; color: s.first_start ? "transparent" : theme.canvas
             Rectangle { height: 1; width: parent.width; color: theme.border }
             RowLayout {
@@ -1962,20 +2038,29 @@ ApplicationWindow {
                 anchors.fill: parent; anchors.leftMargin: 24; anchors.rightMargin: 24; spacing: 10
                 FButton { objectName: win.narrow ? "" : "backButton"; text: t("Back", "上一步"); flat: true; visible: s.page === "models" || s.page === "progress" || (manualEnvironment && s.page === "comfy"); enabled: !s.busy; onClicked: backend.action("back", false) }
                 Item { Layout.fillWidth: true }
+                FText { objectName: win.narrow ? "" : "primaryReason"; visible: !!text && !noRetryCard && !low; text: primaryReason; color: theme.muted; font.pixelSize: theme.micro + 1
+                        // It gives way to the keys: two lines where they leave little room.
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: Math.ceil(implicitWidth); Layout.maximumWidth: Math.ceil(implicitWidth); horizontalAlignment: Text.AlignRight }
                 FButton { visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Cancel", "取消"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
                     objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard && !low; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
                     text: s.setup_pending ? s.setup_wait_text : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
-                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem && !(s.page === "launcher" && s.needs_consent && !accepted)
-                             && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
-                    onClicked: { if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
+                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem
+                    unavailable: consentMissing
+                    onClicked: { if (consentMissing) { showConsent(); return } if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
                 }
+            }
+            FText {
+                id: narrowReason; objectName: win.narrow ? "primaryReason" : ""
+                visible: win.narrow && !!text && !noRetryCard && !low; text: primaryReason; color: theme.muted; font.pixelSize: theme.micro + 1
+                anchors.top: parent.top; anchors.topMargin: 10; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: 12; anchors.rightMargin: 12
+                horizontalAlignment: Text.AlignRight
             }
             Item {
                 id: narrowActions
                 visible: win.narrow
-                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
+                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; anchors.topMargin: footer.reasonLine
                 // Reserve another row only when the optional launch action needs it.
                 readonly property bool twoRows: launchInstalled.visible &&
                     (backButton.visible ? backButton.width + 8 : 0) +
@@ -2010,9 +2095,9 @@ ApplicationWindow {
                         (backButton.visible ? backButton.width + 8 : 0) + (pauseButton.visible ? pauseButton.width + 8 : 0) +
                         (launchInstalled.visible ? launchInstalled.width + 8 : 0))))
                     text: s.setup_pending ? keepTogether(s.setup_wait_text) : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
-                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem && !(s.page === "launcher" && s.needs_consent && !accepted)
-                             && !(s.page === "progress" && s.status === "review" && !s.retry_kind && (!accepted || !!s.error))
-                    onClicked: { if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
+                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem
+                    unavailable: consentMissing
+                    onClicked: { if (consentMissing) { showConsent(); return } if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
                 }
             }
         }
@@ -2159,12 +2244,16 @@ ApplicationWindow {
                 FButton { visible: (rg.m.state === "downloading") && !rg.confirming; objectName: "modelCancel-" + rg.key; singleLine: true; font.weight: Font.Normal
                           leftPadding: 8; rightPadding: 8; Layout.preferredWidth: Math.max(72, contentItem.implicitWidth + 16); Layout.preferredHeight: 32
                           text: t("Cancel", "取消"); onClicked: win.modelConfirm = "cancel:" + rg.key }
-                FButton { visible: (rg.m.state === "missing" || rg.m.state === "paused"); objectName: "modelInstall-" + rg.key
+                FText { visible: rg.m.waiting === true; objectName: "modelWaits-" + rg.key; font.pixelSize: theme.micro; color: theme.muted; wrapMode: Text.NoWrap; text: t("Queued", "排队中") }
+                FButton { visible: rg.m.waiting === true; objectName: "modelUnqueue-" + rg.key; singleLine: true; font.weight: Font.Normal
+                          leftPadding: 8; rightPadding: 8; Layout.preferredWidth: Math.max(72, contentItem.implicitWidth + 16); Layout.preferredHeight: 32
+                          text: t("Cancel", "取消"); onClicked: backend.modelAction(rg.key, "cancel") }
+                FButton { visible: (rg.m.state === "missing" || rg.m.state === "paused") && rg.m.waiting !== true; objectName: "modelInstall-" + rg.key
                           outline: true; singleLine: true; leftPadding: 8; rightPadding: 8; Layout.preferredWidth: Math.max(72, contentItem.implicitWidth + 16); Layout.preferredHeight: 32
                           text: rg.m.state === "paused" ? t("Resume", "继续") : t("Install", "安装")
                           // The video model of an installation set up with the environment alone: its size comes from the plan.
-                          enabled: rg.m.can_act !== false && (rg.m.bytes > 0 || rg.key === "video") || rg.m.state === "paused"
-                          onClicked: { backend.modelAction(rg.key, "install"); if (rg.key === "video") win.pane = "page" } }
+                          enabled: rg.m.can_act !== false && (rg.m.bytes > 0 || rg.key === "video" || rg.m.state === "paused")
+                          onClicked: { var queues = rg.m.queues === true; backend.modelAction(rg.key, "install"); if (rg.key === "video" && !queues) win.pane = "page" } }
                 FIcon { kind: "chevron-down"; rotation: -90; Layout.preferredWidth: 16; Layout.preferredHeight: 16; weight: 2
                         ink: rowHover.containsMouse ? theme.text : theme.muted }
             }
@@ -2177,6 +2266,9 @@ ApplicationWindow {
             Item { Layout.preferredHeight: 16 }
             FText { objectName: "modelsTitle"; Layout.rightMargin: modelsScroll.ScrollBar.vertical.width; text: t("Models", "模型"); horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true
                     font.pixelSize: win.compact ? 26 : theme.hero; font.weight: Font.DemiBold }
+            // Why an Install key below is grey: what is running now.
+            FText { objectName: "modelsReason"; visible: !!text && (modelKeyHeld || modelsPane.method !== "auto" && !s.can_manage); text: s.models_reason || ""
+                    Layout.rightMargin: modelsScroll.ScrollBar.vertical.width; color: theme.muted; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
             ScrollView {
                 id: modelsScroll
                 ScrollBar.vertical: FScrollBar {}
@@ -2235,6 +2327,11 @@ ApplicationWindow {
                                     }
                                 }
                             }
+                            // What was dropped and is no package, and an import that failed: the Installation page has them over its own cards.
+                            FText { id: modelsImportNotice; objectName: "modelsImportNotice"; visible: !!text; onTextChanged: bringSoon.restart(); color: theme.muted; font.pixelSize: theme.micro + 1; Layout.fillWidth: true
+                                    text: importNotice }
+                            FText { id: modelsImportFailure; objectName: "modelsImportFailure"; visible: s.offline.status === "error" && !!s.error; onTextChanged: bringSoon.restart(); color: theme.danger; font.pixelSize: theme.micro + 1; Layout.fillWidth: true
+                                    text: visible ? [s.failure.kind === "unknown" ? t("The offline package was not imported", "离线包未能导入") : s.failure.title || "", win.failureText].filter(function(line) { return line.trim() }).join("\n") : "" }
                             FMeter { visible: ["running", "preparing"].indexOf(s.offline.status) >= 0; Layout.fillWidth: true; fraction: win.fraction(s.offline); active: visible }
                             FText { visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             FText { visible: s.offline.models > 0; text: "✓  " + t("Model packages: {count}", "已导入模型包：{count}", {count: s.offline.models}); color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
@@ -2267,9 +2364,11 @@ ApplicationWindow {
                         }
                         // Offline packages and folders are checked as the model step checks them; the plan is reviewed before anything downloads.
                         RowLayout {
-                            visible: modelsPane.method !== "auto"; Layout.fillWidth: true
+                            visible: modelsPane.method !== "auto"; Layout.fillWidth: true; spacing: 12
                             Item { Layout.fillWidth: true }
-                            FButton { objectName: "modelsCheckInstall"; primary: true; text: t("Check & continue", "检查并继续")
+                            FText { objectName: "modelsCheckReason"; visible: s.can_manage && !s.busy && !modelsCheckKey.enabled; color: theme.muted; font.pixelSize: theme.micro + 1
+                                    text: modelsPane.method === "folders" ? t("Add a model folder first.", "请先添加模型目录。") : t("Choose model packages first.", "请先选择模型包。") }
+                            FButton { id: modelsCheckKey; objectName: "modelsCheckInstall"; primary: true; text: t("Check & continue", "检查并继续")
                                       enabled: s.can_manage && !s.busy && (modelsPane.method === "folders" ? reuseSelected : s.offline.models > 0 || reuseSelected)
                                       onClicked: { backend.action("install-models", false); win.pane = "page" } }
                         }
@@ -2606,6 +2705,11 @@ ApplicationWindow {
                                     // FreeVideo is open now and the older version opens it again by itself.
                                     readonly property bool starts: !!s.update.rollback && s.update.rollback[modelData + "_starts"] === true
                                     readonly property real download: s.update.rollback && s.update.rollback[modelData + "_download"] ? s.update.rollback[modelData + "_download_bytes"] || 0 : 0
+                                    // Of the video model, which that version does not find here; and what the disk lacks for all of it.
+                                    readonly property real models: s.update.rollback ? s.update.rollback[modelData + "_model_bytes"] || 0 : 0
+                                    readonly property real shortOf: s.update.rollback ? s.update.rollback[modelData + "_short_bytes"] || 0 : 0
+                                    readonly property string modelsNote: models > 0 ? [t("To make videos, this version needs another download of about {size}.", "这个版本要另外下载约 {size}，才能生成视频。", {size: bytes(download + models)}),
+                                        shortOf > 0 ? t("{short} more disk space is needed.", "磁盘还差 {short}。", {short: bytes(shortOf)}) : ""].filter(Boolean).map(line => (uiLanguage.indexOf("zh") === 0 ? "" : " ") + line).join("") : ""
                                     function go() {
                                         confirmingWay = ""; askedWay = modelData
                                         backend.action(first ? "previous-version" : "earlier-version", false)
@@ -2628,8 +2732,8 @@ ApplicationWindow {
                                                     : wayBack.refused && !wayBack.confirming ? wayBack.refused
                                                     : wayBack.failure ? wayBack.failure.text
                                                     : wayBack.confirming ? (wayBack.starts ? t("Models and videos are kept. FreeVideo restarts on its own afterwards.", "模型和视频都会保留。退回后 FreeVideo 会自动重启。")
-                                                        : t("Models and videos are kept. Afterwards, start FreeVideo from the launcher.", "模型和视频都会保留。退回后请在启动器中启动 FreeVideo。"))
-                                                    : wayBack.download > 0 ? t("Download about\u00a0{size}", "需下载约\u00a0{size}", {size: bytes(wayBack.download)})
+                                                        : t("Models and videos are kept. Afterwards, start FreeVideo from the launcher.", "模型和视频都会保留。退回后请在启动器中启动 FreeVideo。")) + wayBack.modelsNote
+                                                    : wayBack.download + wayBack.models > 0 ? t("Download about\u00a0{size}", "需下载约\u00a0{size}", {size: bytes(wayBack.download + wayBack.models)})
                                                     : t("Go back to the version you used before. Models and videos are kept.", "回到之前使用的版本。模型和视频都会保留。")
                                                 font.pixelSize: theme.micro; color: wayBack.failure ? theme.danger : theme.muted; Layout.fillWidth: true
                                             }
@@ -2756,9 +2860,9 @@ ApplicationWindow {
                                                     ? t("A faster model is available: about {size} to download, about {freed} freed afterwards.", "有更快的模型：下载约 {size}，完成后删除旧模型，释放约 {freed}。",
                                                         {size: bytes(upgrade.download_bytes), freed: bytes(upgrade.release_bytes)})
                                                     : t("A faster model is available: about {size} to download.", "有更快的模型：下载约 {size}。", {size: bytes(upgrade.download_bytes)}))
-                                            : upgrade.status === "releasable" ? (upgrade.in_use === "int8_convrot"
+                                            : upgrade.status === "releasable" ? (oldModelOnly
                                                     ? t("The old model is no longer used; about {size} can be freed.", "旧模型已不再使用，删除可释放约 {size}。", {size: bytes(upgrade.release_bytes)})
-                                                    : t("Model files not in use; about {size} can be freed.", "有没在使用的模型文件，删除可释放约 {size}。", {size: bytes(upgrade.release_bytes)}))
+                                                    : t("Unused model files: about {size}", "没在使用的模型文件约 {size}", {size: bytes(upgrade.release_bytes)}))
                                             : upgradeHeadline()
                                     }
                                 }
@@ -3609,10 +3713,10 @@ ApplicationWindow {
     }
     FDialog {
         objectName: "releaseConfirmation"; visible: releaseConfirm
-        title: upgrade.in_use === "int8_convrot" ? t("Remove the old model?", "删除旧模型？") : t("Remove unused model files?", "删除没在使用的模型文件？")
-        text: (upgrade.in_use === "int8_convrot" ? t("Removes the old model files FreeVideo no longer uses, about ", "将删除不再使用的旧模型文件，释放约 ")
+        title: oldModelOnly ? t("Remove the old model?", "删除旧模型？") : t("Remove unused model files?", "删除没在使用的模型文件？")
+        text: unusedBeside ? unusedModelText() : (oldModelOnly ? t("Removes the old model files FreeVideo no longer uses, about ", "将删除不再使用的旧模型文件，释放约 ")
                                                  : t("The model files FreeVideo does not use are removed, about ", "将删除 FreeVideo 没在使用的模型文件，释放约 ")) + bytes(upgrade.release_bytes || 0)
-              + (upgrade.in_use === "int8_convrot" ? t(". The model in use, your videos and settings are not touched.", "。现在用的模型、视频和设置都不受影响。")
+              + (oldModelOnly ? t(". The model in use, your videos and settings are not touched.", "。现在用的模型、视频和设置都不受影响。")
                                                    : t(". The model in use, your videos and settings are not touched.", "。正在使用的模型、视频和设置都不受影响。"))
         acceptText: t("Remove", "删除"); rejectText: t("Cancel", "取消"); destructive: true
         onAccepted: { releaseConfirm = false; backend.upgradeModel() }

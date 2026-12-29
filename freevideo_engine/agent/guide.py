@@ -160,7 +160,7 @@ GUIDE = {
         EDIT_HOW,
         'GET /projects lists timelines shared with the editor page. First GET /projects/{id} to read revision and clip IDs.',
         'For a new timeline POST /projects with {"project": {"name": "..."}} (width and height too if not 1344x768); it comes back empty at revision 1. Then add each clip with an insert operation.',
-        'POST /projects/{id}/operations sends revision and 1-64 operations, using whole frames at 24 fps. The batch saves once or changes nothing.',
+        'POST /projects/{id}/operations sends revision and 1-500 operations, using whole frames at 24 fps. The batch saves once or changes nothing.',
         'On 409 project_changed, recompute edits from error.project and its current_revision, then send a new request. On clip_busy wait for generation to finish.',
         'POST /projects/{id}/generate reserves pending parts for clip_ids or a start/frames range and fills them as the returned job finishes. POST /projects/{id}/export renders the revision you read; wait for its job.',
         'Music: POST /projects/{id}/music with the revision you read and a caption; wait for the job, then read the project: result.clip_ids are the new clips on a2. Run it after the cut is joined; a second run needs the earlier score removed from a2.',
@@ -176,14 +176,14 @@ GUIDE = {
     'bring_your_own_footage': [
         'Render complete clips with ffmpeg/Canvas on your computer; bake overlays into their pixels. FreeVideo receives media, not your code. Use the project dimensions (even pixels), 24 fps and integer frame positions; seconds = frames / 24.',
         'Download generated shots using result.video.url, library video.url, or sources[key].video/audio from GET /projects/{id}, with the same Authorization: Bearer token (Range supported). These URLs are relative to the server origin. Render your changes locally.',
-        'POST /imports accepts multipart file then optional ref, or JSON {name, data_base64, ref?}; HTTP never reads a local path. MCP freevideo_import_media and CLI imports add read a local path and upload content, like media upload. Limits: 2 GiB content, 96 MiB JSON body, and the same media decode limits.',
+        'POST /imports accepts multipart file then optional ref, or JSON {name, data_base64, ref?}; HTTP never reads a local path. MCP freevideo_import_media and CLI imports add read a local path and upload content, like media upload. A file may have any size the disk has room for; a JSON body, 96 MiB. The same media decode limits apply.',
         'The answer is {import: {id, source: "import:<id>", state, fraction, ...}}. As on the page, poll GET /imports (MCP freevideo_imports, CLI imports list) about every two seconds. Match id in items; preparing is not insertable, ready is usable, failed is terminal with reason. Same ref or Idempotency-Key and filename/content reuses one import for that X-FreeVideo-Client, including after restart; changed content conflicts.',
         'The page receiver and transcode queue create an upright 24 fps H.264 preview by dropping/duplicating timestamped frames, with even dimensions and longest side at most 1920; preview audio is 32 kHz stereo AAC. Original dimensions are retained. Inserting the first video follows its original size by default (up to 8192 pixels); set project size_mode="fixed" to keep a chosen canvas. Later clips fit the canvas (cover by default). Export reads the original when available at the project output size/rate (preview fallback if missing).',
         'Insert with {op:"insert", source:"import:<id>", at:48} in POST /projects/{id}/operations using the current revision. Add subtitles/text and audio through project operations, then POST /projects/{id}/export and wait for the job. There is one video track; effects are baked into complete clips, not separate overlay tracks or blend modes.',
     ],
     'editing_images': [
         'POST /images opens a picture as the image editor does; GET /images/{id} reads its document (layers), selection and revision.',
-        'POST /images/{id}/operations sends revision and 1-64 operations run with the page\'s own commands; the batch saves once or changes nothing. Layer IDs of new layers are in results[i].new_layer_ids.',
+        'POST /images/{id}/operations sends revision and 1-500 operations run with the page\'s own commands; the batch saves once or changes nothing. Layer IDs of new layers are in results[i].new_layer_ids.',
         'Positions and sizes are document pixels; brush points and sizes are fractions of the layer. Repair a picture with heal or clone on its own layer, even when it is locked: each stroke is a step of that layer that undo removes, and the source file never changes. '
         'A new paint layer is empty, so heal and clone there have nothing to work from; paint and gradients go on a paint layer above a locked picture.',
         'On 409 image_changed, recompute from error.image and its current_revision. POST /images/{id}/render makes a PNG input file from the revision you read; use the job result file as a picture source.',
@@ -430,7 +430,7 @@ CAPABILITIES_ZH = {
     ('POST', '/projects'): '创建剪辑时间线；提交有效的剪辑项目，id 为 null，revision 为 0',
     ('PUT', '/projects/{id}'): '替换时间线；先读取项目，保留 id 和 revision。'
         '遇到 project_changed 时，根据 error.project 重新计算修改',
-    ('POST', '/projects/{id}/operations'): '一次应用 1–64 项时间线编辑，全部成功才保存一次。'
+    ('POST', '/projects/{id}/operations'): '一次应用 1–500 项时间线编辑，全部成功才保存一次。'
         '先读取 revision 和片段标识；遇到 project_changed 时根据 error.project 重新计算，'
         '遇到 clip_busy 时等待生成完成',
     ('POST', '/projects/{id}/generate'): '为指定片段或帧范围生成新的画面和声音，效果与页面的“生成”相同。'
@@ -456,7 +456,7 @@ CAPABILITIES_ZH = {
     ('GET', '/images/{id}'): '读取图片编辑会话的图层文档、选区和 revision；编辑前先读取 revision 和图层标识',
     ('PUT', '/images/{id}'): '替换整个图片文档；先读取会话并提交其 revision。'
         '遇到 image_changed 时根据 error.image 重新计算修改',
-    ('POST', '/images/{id}/operations'): '使用页面相同的命令，一次应用 1–64 项图片编辑，全部成功才保存一次。'
+    ('POST', '/images/{id}/operations'): '使用页面相同的命令，一次应用 1–500 项图片编辑，全部成功才保存一次。'
         '先读取 revision 和图层标识；遇到 image_changed 时根据 error.image 重新计算',
     ('POST', '/images/{id}/render'): '将保存的某个版本渲染为 PNG 输入文件；等待返回的任务完成，'
         '再使用结果文件作为图片素材',

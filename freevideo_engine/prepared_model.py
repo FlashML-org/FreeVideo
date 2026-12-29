@@ -48,17 +48,16 @@ def catalog():
     return value
 
 
-def _beside():
+def _beside(spec=None):
     """The models of beside_models.json as variants, once they are published: a first installation takes the usual one of
     them for its own, and a file of it that went missing comes back as any other model file does."""
     from . import beside_install
-    spec, found = beside_install.catalog(), {}
+    spec, found = spec or beside_install.catalog(), {}
     there = beside_install.copied(spec)
     if spec.get('repo') and spec.get('revision'):
         for name, model in spec['models'].items():
             base = model['packages']['base']
-            place = beside_install.place('', spec, name, 'base')
-            found[name] = dict(repo=spec['repo'], revision=spec['revision'], beside=True, folder=place.parents[len(PurePosixPath(base['folder']).parts) - 1].name,
+            found[name] = dict(repo=spec['repo'], revision=spec['revision'], beside=True, folder=beside_install.folder_name(spec, name, 'base'),
                                cache_prefix='%s/%s' % (base['folder'], model['cache']),
                                files=[dict(row, file=file, **({'modelscope': dict(there, file=file)} if there else {})) for row in base['files']
                                       for file in ['%s/%s' % (base['folder'], row['file'])]])
@@ -91,6 +90,45 @@ def _bytes_in(folder):
         except OSError:         # taken away just now
             continue
     return total
+
+
+def fetched_by(root, version, *, spec=None):
+    """Bytes of the video model that an earlier product version downloads by itself once this installation went back to it, or 0.
+
+    A first installation may have a model of beside_models.json as its own (int8_variant). A version from before `since` does
+    not know that one: its setup takes the INT8 model it does know, in the folder where that always was, and leaves out the
+    files that are whole there. Any other installation has the model every version knows (shared_weights.before_going_back
+    makes its files whole again, which downloads nothing). `spec`: beside_models.json of the version being left, where an
+    older one asks. By names and sizes only."""
+    from . import beside_install
+    from .release_notes import older
+    from .variant_cleanup import active_variant, variant_folder
+    spec = spec or beside_install.catalog()
+    since = spec.get('since')
+    if not spec.get('repo') or not spec.get('revision'):
+        return 0            # not published: no installation has it
+    if version and since and not older(dict(product_version=version), dict(product_version=since)):
+        return 0
+    value = catalog()
+    value['variants'].update(_beside(spec))
+    active = active_variant(root, value)[0]
+    if active is None or not value['variants'][active].get('beside'):
+        return 0
+    folder, missing = variant_folder(io_path(root), value, 'int8_convrot'), 0
+    for row in value['variants']['int8_convrot']['files']:
+        try:
+            missing += 0 if (folder / row['file']).stat().st_size == row['bytes'] else row['bytes']
+        except OSError:
+            missing += row['bytes']
+    return missing
+
+
+def short_of(root, models, package=0, downloads=None):
+    """How many bytes the disk of the prepared models lacks for `models` more of them, and for a program's `package` where that
+    goes to the same disk (`downloads`: its folder); 0 when all fit."""
+    from .disk_space import disk_key, free_bytes
+    folder = Path(root) / 'prepared'
+    return max(0, models + (package if package and disk_key(folder) == disk_key(downloads) else 0) - free_bytes(folder))
 
 
 def preferred_format(hardware):
