@@ -18,6 +18,7 @@ COMMUNITY_PREFIX = 'community-sigma3-'
 UPSCALE_PREFIX = 'upscale-sigma3-'
 WORKERS = 6
 UNAVAILABLE = 'SAMPLING_TABLE_UNAVAILABLE: '
+NO_ROOM = 'Not enough disk space for sampling caches: %.0f MiB needed, %.0f MiB free in %s. Free space and retry.'
 # A file every source failed for is tried once more, starting from another source, before the card (12-19 #29).
 RETRIES = 1
 # FreeVideo's own ModelScope copy of a sampling table the model's ModelScope mirror does not hold (the HF path under
@@ -102,9 +103,7 @@ def tables():
     seen, result = set(), []
     for bank in banks:
         for table in bank.get('tables', []):
-            count = len(table['identity']['timesteps'])
-            # Every first-pass count a request accepts (two_pass.validate_steps).
-            if not 1 <= count <= 32 or table['directory'] in seen:
+            if table['directory'] in seen:
                 continue
             seen.add(table['directory'])
             # The tables for other step counts (about 54 GB) are fetched only
@@ -253,25 +252,95 @@ def shifts(table):
     return tuple(ratio * (1 - time) / time for time in times[1][:2])
 
 
+def _at(table, both, points):
+    """Whether this table is for these unshifted noise levels (step_grid.points) at these time shifts. The first step begins at
+    time 0 with all of them: its row holds that time once."""
+    times = table['identity']['timesteps']
+    return len(times) == len(points) - 1 and all(abs(found - (1 - level) / (1 - level + shift * level)) < 1e-5
+        for row, level in zip(times[1:], points[1:]) for found, shift in zip(row, both))
+
+
+def _for_steps(table, sampling):
+    """Whether this table is one of a first pass at the request's step count, time shifts and noise levels."""
+    both, points = sampling.get('shifts') or (12., 3.), sampling.get('points')
+    return len(table['identity']['timesteps']) == sampling['base_steps'] and (
+        _at(table, both, points) if points else all(abs(found - given) < .01 * given for found, given in zip(shifts(table), both)))
+
+
+def _kind(task):
+    return 'i2va' if task in ('i2va', 'l2va', 'fl2va', 'ref2va') else task
+
+
+def _kind_of(rows):
+    """The kind of request a computed table is for, read from its times (adaln.modality_timesteps): pictures add a time
+    just below 1, reference sound the time 1."""
+    last = rows[0][-1]
+    pictures = any(.99 < time < 1. for time in rows[0])
+    return ('ref2va_av' if pictures else 'ref2va_audio') if last == 1. else 'i2va' if pictures else 't2va'
+
+
+def original_weights(cache, manifest, sampling, task):
+    """What a request needs whose step count (or time shifts) no table was published for: the original modulation
+    weights of the model, which the engine downloads once and computes the table from
+    (adaln_assets.restore_projections). {} when there is a table or nothing to compute one from, else {missing: [rows],
+    download, table_bytes}: `missing` is empty when the weights are here, the table takes its room all the same."""
+    from . import adaln_assets as assets
+    from .policy import adaln_extra_bytes
+    from .refine_schedule import UPSCALE
+    source = (manifest.get('adaln_sources') or {}).get('download') or {}
+    # A finished video made larger has no first pass; a LoRA with a modulation of its own brings its tables or none.
+    groups = assets.projection_groups(manifest)
+    if not groups or sampling.get('refine_schedule') == UPSCALE or sampling.get('modulation'):
+        return {}
+    kind, weights, cache = _kind(task), assets.weight_identity(manifest), Path(cache)
+    if any(t.get('task', kind) == kind and _kind_of(t['identity']['timesteps']) == kind and _for_steps(t, sampling)
+           for t in manifest.get('adaln_tables', [])):
+        return {}
+    computed = 0
+    for marker in io_path(cache).glob('adaln-tables-v2-*/identity.json'):
+        try:
+            identity = json.loads(marker.read_text(encoding='utf-8'))
+            if (identity['weights'] == weights and _kind_of(identity['timesteps']) == kind and _for_steps(dict(identity=identity), sampling)):
+                computed = max(computed, sum((marker.parent / ('%02d.json' % index)).is_file() for index in range(len(groups))))
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            continue
+    if computed == len(groups):
+        return {}
+    missing = []
+    for row in groups:
+        try:
+            if io_path(assets.asset_path(cache, row['file'])).stat().st_size == row['bytes']:
+                continue
+        except OSError:
+            pass
+        missing.append(row)
+    if missing and not source:
+        return {}
+    # Counted as beyond eight steps: the first eight of these are the table's own. A table begun and not finished goes on.
+    size = adaln_extra_bytes(dict(steps=sampling['base_steps'] + 8, task=task)) * (len(groups) - computed) // len(groups)
+    return dict(missing=missing, download=dict(source, prefix=source.get('prefix', 'cache')), table_bytes=size)
+
+
 def select(manifest, sampling, task, catalog=None, cache=None):
     """The published tables one request samples with; the single selection rule.
 
     prepare() fetches exactly these and pending() reports them without touching disk. A cache that holds the original
     projections computes the upscale clock's table from them, as before it was published (TableCache does the same).
-    `sampling` names the time shifts (video, audio) only where an acceleration LoRA has its own.
+    `sampling` names the time shifts (video, audio), the noise levels (points) and the modulation only where an
+    acceleration LoRA has its own; with a modulation of its own its tables are those of other weights (weight_delta).
     """
     from . import adaln_assets as assets
     from .refine_schedule import COMMUNITY, UPSCALE
-    weights = assets.weight_identity(manifest)
-    kind = 'i2va' if task in ('i2va', 'l2va', 'fl2va', 'ref2va') else task
+    from .weight_delta import tables_manifest
+    weights = assets.weight_identity(tables_manifest(manifest, sampling))
+    kind = _kind(task)
     def needed(table):
         count = len(table['identity']['timesteps'])
         if upscale(table):
             return (count == 3 and sampling.get('refine_schedule') == UPSCALE
                     and not (cache is not None and assets.sources_present(cache, manifest)))
         return (count == 3 and sampling.get('refine_schedule') == COMMUNITY if refinement(table)
-                else count == sampling['base_steps'] and all(abs(found - given) < .01 * given for found, given
-                                                             in zip(shifts(table), sampling.get('shifts') or (12., 3.))))
+                else _for_steps(table, sampling))
     return kind, [t for t in (tables() if catalog is None else catalog) if t.get('task') == kind
                   and needed(t) and t['identity']['weights'] == weights]
 
@@ -300,6 +369,9 @@ def pending(root, machine, sampling, task):
                     pass
             else:
                 missing.append(dict(table=table, row=row))
+    if not any(not refinement(table) and not upscale(table) for table in selected):
+        weights = original_weights(cache, manifest, sampling, task)
+        missing += [dict(table=dict(download=weights['download']), row=row) for row in weights.get('missing', [])]
     return missing
 
 
@@ -333,6 +405,14 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
     kind, selected = select(manifest, sampling, task, catalog, cache=cache)
     root = Path(root)
     shared = cache_root(machine['model_root'])
+    if not any(not refinement(table) and not upscale(table) for table in selected):
+        # Said before anything is started, not after the text was read and the model half loaded.
+        weights = original_weights(cache, manifest, sampling, task)
+        if weights:
+            needed = sum(row['bytes'] for row in weights['missing']) + weights['table_bytes'] + 1024**3
+            free = disk_space.free_bytes(cache)
+            if free < needed:
+                raise ValueError(NO_ROOM % (needed / 2**20, free / 2**20, cache))
     ledger = root / 'verified-models.json'
     stamps = load_ledger(ledger)
     stop = threading.Event()
@@ -370,8 +450,7 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
     shared.mkdir(parents=True, exist_ok=True)
     free = disk_space.free_bytes(shared)
     if free < total + 256 * 2**20:
-        raise ValueError('Not enough disk space for sampling caches: %.0f MiB needed, %.0f MiB free in %s. '
-                         'Free space and retry.' % ((total + 256 * 2**20) / 2**20, free / 2**20, shared))
+        raise ValueError(NO_ROOM % ((total + 256 * 2**20) / 2**20, free / 2**20, shared))
     lock = threading.Lock()
     done, speeds, shown = [0] * len(missing), [0.] * len(missing), [0.]
     def emit(stage='download', force=False):

@@ -79,7 +79,8 @@ def generate(request, resident=None):
                             staged=request['sampling_plan'].get('staged', False),
                             scale=request['sampling_plan'].get('scale', 2),
                             schedule=request['sampling_plan'].get('refine_schedule') if request.get('upscale_source') else None,
-                            made_for=request['sampling_plan'].get('made_for'))
+                            made_for=request['sampling_plan'].get('made_for'),
+                            own_points=request['sampling_plan'].get('own_points', False))
             if request['sampling_plan'] != expected:
                 raise ValueError('Sampling plan does not match the requested canvas and task')
             metrics['sampling_plan'] = expected
@@ -190,7 +191,8 @@ def generate(request, resident=None):
             # Read between layers: a cut inside a step is answered there, not at the next step.
             from types import SimpleNamespace
             refresh_budget.pressure = SimpleNamespace(local=live_budget.local_memory, release=release_idle,
-                                                      limit=lambda: live_budget.limit)
+                                                      limit=lambda: live_budget.limit, held=torch.cuda.memory_reserved,
+                                                      trial=request.get('group_trial'))
         if resident is not None:
             # Idle models stay beside sampling only where the device holds both,
             # with this request's growth reserve left over.
@@ -550,7 +552,7 @@ def generate(request, resident=None):
                                                refine_source_attempt=reused['first_pass_source_attempt'])
                             except OSError as error:
                                 metrics['refine_checkpoint_error'] = str(error)
-                        if request['resume_refine'].get('progress') and sampling_plan.get('refine_schedule'):
+                        if request['resume_refine'].get('progress') and sampling_plan['refine_steps'] == 3:
                             # The failed attempt had finished some refinement steps: continue after them.
                             from .decode_resume import load_refine_progress
                             _, channels, frames_, rows_h, rows_w = latents.shape
@@ -785,7 +787,7 @@ def generate(request, resident=None):
                                     allocator_limit_bytes=limit, head4_need_bytes=head_need)
                                 save(request['metrics'], metrics)
                         refine_options = {}
-                        if sampling_plan.get('refine_schedule'):
+                        if sampling_plan['refine_steps'] == 3:
                             if resumed_progress is not None:
                                 refine_options['refine_resume'] = dict(step=resumed_progress[0], rows=resumed_progress[1])
                                 metrics['refine_resume'] = dict(steps_reused=resumed_progress[0], source='progress',

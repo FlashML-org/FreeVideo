@@ -110,6 +110,7 @@ class Engine:
     model_kind = base_model.HYBRID   # base_model.describe of the prepared weights
     shifts = base_model.shifts(base_model.HYBRID)
     renoise = None
+    interval_heads = None   # those of an acceleration LoRA that has output heads for parts of the sampling time
 
     @torch.no_grad()
     def __init__(self, cache, *, base=None, checkpoint=None,
@@ -199,7 +200,7 @@ class Engine:
         self.refined_text_memo = {}
         self.refined_text_memo_capacity = refined_text_memo_capacity(self.canvas)
         started = time.perf_counter()
-        from .weight_delta import WeightDelta, on_card
+        from .weight_delta import ROOT, WeightDelta, on_card
         # Read beside everything below: a layer that comes to the card waits for its own part only.
         change = WeightDelta(weight_delta['path'], ahead=True) if weight_delta is not None else None
         manifest = json.loads((self.cache / 'manifest.json').read_text(encoding='utf-8'))
@@ -350,7 +351,8 @@ class Engine:
         weight_places.bind(model)
         if change is not None:
             change.bind(model)
-        on_card(model.norm_out)
+        for name in ROOT:
+            on_card(model.get_submodule(name))
         for block in () if offload_refiner else model.token_refiner.refiner_blocks:
             shared_reading.on_card(block)
             on_card(block)
@@ -364,6 +366,8 @@ class Engine:
             from .lora_online import attach_block
             attach_block(model, 'root', self.cache, manifest, _load_safetensors,
                          device='cpu' if offload_refiner else self.device_backend.device)
+            from .interval_heads import load as load_heads
+            self.interval_heads = load_heads(self.cache, manifest, _load_safetensors)
         if streamed_source is not None and streamed_refiner_count:
             # Refiner weights live in root.safetensors and otherwise remain a
             # second large CPU allocation until LayerOffloader is constructed.
@@ -425,6 +429,8 @@ class Engine:
                 else:
                     if (weight_delta or {}).get('modulation'):
                         raise LookupError(NO_TABLE)
+                    if table_cache is not None:
+                        table_cache.check_room(manifest, len(block_order))
                     if not (self.model_folder / f'adaln/{index:02d}.safetensors').is_file():
                         restore_projections(self.model_folder, manifest)
                     adaln = {name.removeprefix(prefix): value for name, value in
@@ -693,12 +699,13 @@ class Engine:
             return 0
         return max(0, self.gpu_allocation_bytes - torch.cuda.memory_reserved())
 
-    def rebind(self, cache, resident_blocks=None):
+    def rebind(self, cache, resident_blocks=None, pin_host_gb=None):
         """Take the LoRAs of another prepared folder of the same model, and keep another number of blocks on the card.
+        `pin_host_gb`: what may be locked in host memory from now on.
 
         Raises when it cannot: the caller loads a new engine (engine_rebind.rebind)."""
         from .engine_rebind import rebind
-        return rebind(self, cache, resident_blocks)
+        return rebind(self, cache, resident_blocks, pin_host_gb)
 
     def set_weight_delta(self, settings):
         """Take another acceleration LoRA, or none, without loading the model again (engine_rebind.change_weights)."""
@@ -718,7 +725,8 @@ class Engine:
             raise RuntimeError('This engine keeps the sampling settings it was loaded with')
         from .step_grid import points
         settings, asked, grid = {}, base_model.shifts(self.model_kind, shifts), points(step_points, steps)
-        task = task or self.task
+        if task is None:        # both stay: a part that goes on from another video has the table of its own clock
+            task, adaln_task = self.task, self.adaln_task
         table_task = modulation_task(task, adaln_task)
         if (steps != self.config.get('steps') or asked != self.shifts or grid != self.raw_grid or table_task != self.adaln_task) and self.cursor is not None:
             manifest = json.loads((self.cache / 'manifest.json').read_text(encoding='utf-8'))
@@ -789,6 +797,7 @@ class Engine:
 
     @torch.no_grad()
     def sample(self, *args, compute_options=None, **kwargs):
+        from .interval_heads import sampling as heads_of_steps
         from .pass_configuration import configuration
         from .refine_schedule import modulation
         from .step_grid import renoising, using
@@ -801,10 +810,13 @@ class Engine:
             self.fast.features.begin((canvas['latent_frames'], canvas['height'] // 32, canvas['width'] // 32))
         second = kwargs.get('refine_steps') is not None or kwargs.get('refine_schedule') is not None
         seed = kwargs.get('seed', args[1] if len(args) > 1 else 0) if self.renoise and not (second and self.renoise == 'first') else None
-        # The second pass has a schedule of its own.
-        grid = None if second and vars(self).get('fast') is None else self.raw_grid
-        with using(grid), renoising(seed), configuration(self, compute_options), modulation(self, kwargs.get('refine_schedule')) as prepared:
+        # A second pass has a schedule of its own, or the last levels of the first pass's.
+        grid = None if kwargs.get('refine_schedule') is not None and vars(self).get('fast') is None else self.raw_grid
+        with using(grid), renoising(seed), heads_of_steps(self, kwargs.get('refine_schedule')) as headed, \
+                configuration(self, compute_options), modulation(self, kwargs.get('refine_schedule')) as prepared:
             result = self._sample(*args, **kwargs)
+            if headed is not None:
+                result[2]['interval_heads'] = headed
             if prepared is not None:
                 result[2]['refinement_schedule_preparation'] = prepared
             return result
@@ -842,8 +854,8 @@ class Engine:
                 validate_tail(self.steps, refine_steps)
         resumed = 0
         if refine_resume is not None or refine_checkpoint is not None:
-            if not refining or refine_schedule is None:
-                raise ValueError('Only the independent three-step refinement saves or resumes its steps')
+            if not refining:
+                raise ValueError('Only a refinement saves or resumes its steps this way')
             if refine_resume is not None:
                 resumed = refine_resume['step']
                 if type(resumed) is not int or not 0 < resumed < refine_steps:
@@ -971,7 +983,7 @@ class Engine:
             from .mid_keyframes import install_for
             install_for(conditions)
         if self.cursor is not None:
-            self.cursor.reset(self.steps - refine_steps if refining and refine_schedule is None else resumed)
+            self.cursor.reset((self.steps - refine_steps if refining and refine_schedule is None else 0) + resumed)
         # DecoderReadAhead is CPU/file-cache only, so start it while the last
         # two denoising steps are still running. Starting at the final step
         # left slow SSDs with too little overlap to hide a cold VAE load;
@@ -1075,7 +1087,12 @@ class Engine:
                         headroom = room() if callable(room) else None
                         if type(headroom) is not int:
                             headroom = None
-                        allowance = pass_cache_allowance(live_budget, base_peak, free + held,
+                        # The budget read here is the one of a nearly empty card.
+                        # What the last steps ran under bounds the cache too.
+                        lowest = getattr(watch, 'room', lambda: None)()
+                        cache_budget = (max(0, min(live_budget, lowest - gpu_reserve_bytes))
+                                        if type(lowest) is int and type(live_budget) is int else live_budget)
+                        allowance = pass_cache_allowance(cache_budget, base_peak, free + held,
                             gpu_reserve_bytes, None if commit is None else commit + held,
                             device_free=None if headroom is None else headroom + held)
                         pass_cache.update(gpu_budget_bytes=live_budget, measured_peak_reserved_bytes=peak,
@@ -1176,7 +1193,11 @@ class Engine:
         source = getattr(budget_refresh, 'pressure', None)
         if source is not None:
             from .step_pressure import LayerWatch
-            watch = LayerWatch(self, source, pass_cache=pass_cache)
+            trial = getattr(source, 'trial', None)
+            if type(trial) is not dict or (refining or trial['frames'] != canvas.get('frames') or trial['video_tokens'] != canvas.get('video_tokens')):
+                trial = None        # another pass than the one it was planned for
+            watch = LayerWatch(self, source, pass_cache=pass_cache, **({'trial': trial} if trial else {}))
+            watch.steps = active_steps
         try:
             if self.cache_refined_text:
                 if condition_schedule:
@@ -1213,6 +1234,11 @@ class Engine:
                                             frame_w=width // 32, step_offset=progress_offset,
                                             total=progress_total if progress_total is not None else active_steps,
                                             seconds=canvas.get('seconds')):
+                if watch is not None:
+                    from .step_pressure import drive_seconds
+                    watch.waited = lambda: drive_seconds(offloader)
+                    if sparse is not None:
+                        watch.kind = lambda layer: bool(sparse.wants(layer - 1))
                 from .step_cache import begin_pass, end_pass
                 from .progressive import Residency, target_bytes
                 # Layers adopted by an earlier pass or request stay pinned (their parameters keep the planes) and count

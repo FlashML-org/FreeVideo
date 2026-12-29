@@ -5,6 +5,8 @@ Every block modulates its rows through ``adaln_proj`` from a small time table (o
 curve), with one set of six vectors per modality tag (0 image, 1 text, 2 audio, unused here). The six PDD output heads
 are stored as one full head followed by offsets from it.
 """
+from contextlib import contextmanager
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -23,6 +25,22 @@ REFERENCE_TIME = 0.999
 # streamed weights, and the card ran out at 9 of 12 GiB with 2.5 GiB held free in pieces. Every slice is the same
 # arithmetic on the same rows (int8 activations carry one scale per row), so the result does not change.
 ROW_SLICE = 16384
+# The same where the card is nearly full: a 4 MP picture is 4096 rows, so it was never sliced at all.
+SMALL_ROW_SLICE = 2048
+# The words' own layers are plain floating-point ones, where another number of rows at a time is another rounding and
+# so, some steps later, another picture. They keep these slices however little room there is.
+WORDS_ROW_SLICE = ROW_SLICE
+
+
+@contextmanager
+def row_slices(rows):
+    """Row-wise work in slices of ``rows`` rows while this is open."""
+    global ROW_SLICE
+    before, ROW_SLICE = ROW_SLICE, rows
+    try:
+        yield
+    finally:
+        ROW_SLICE = before
 
 
 def rms(x, weight, eps=EPS):
@@ -183,6 +201,28 @@ class Final(nn.Module):
         self.video_out = nn.Linear(HIDDEN, PATCH_DIM * 6)
 
 
+# What only the words go through, once a picture: 1.49 GiB of the released file. Left in host memory they are lent to the
+# card one at a time (``embed_text``).
+TEXT_PARTS = ('condition_proj', 'token_refiner')
+
+
+def same_device(first, second):
+    return first.device == second.device
+
+
+@contextmanager
+def lent(module, device):
+    """``module``'s weights on ``device`` while this is open; afterwards the host's own copies again, not new ones."""
+    host = [(parameter, parameter.data) for parameter in module.parameters()]
+    try:
+        for parameter, data in host:
+            parameter.data = data.to(device)
+        yield module
+    finally:
+        for parameter, data in host:
+            parameter.data = data
+
+
 class H3Dit(nn.Module):
     def __init__(self):
         super().__init__()
@@ -201,9 +241,20 @@ class H3Dit(nn.Module):
         low = position.floor().long().clamp(max=table.shape[0] - 2)
         return torch.lerp(table[low], table[low + 1], (position - low).unsqueeze(1))
 
+    @row_slices(WORDS_ROW_SLICE)
     def embed_text(self, features):
         """[L, 5120] hidden states of the text encoder -> [L, 5376] refined text rows."""
-        return self.token_refiner(self.condition_proj(features.to(self.condition_proj.weight.dtype)))
+        weight = self.condition_proj.weight
+        features = features.to(weight.dtype)
+        if same_device(weight, features):
+            return self.token_refiner(self.condition_proj(features))
+        with lent(self.condition_proj, features.device) as part:
+            x = part(features)
+        for block in self.token_refiner.blocks:
+            with lent(block, x.device) as part:
+                x = part(x)
+        with lent(self.token_refiner.final_norm, x.device) as part:
+            return rms(x, part.weight)
 
     def rotation(self, positions, dtype):
         angles = positions.float()[:, :, None] * self.rope.inv_freq.float().view(1, 1, -1)

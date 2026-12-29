@@ -97,10 +97,11 @@ class RealServiceTests(unittest.TestCase):
                 time.sleep(.6)
 
     def until(self, check, seconds=20):
-        deadline = time.monotonic() + seconds
+        began = time.monotonic()
         while not check():
-            self.assertLess(time.monotonic(), deadline, (self.root / 'service.log').read_text('utf-8', 'replace')[-3000:])
+            self.assertLess(time.monotonic(), began + seconds, (self.root / 'service.log').read_text('utf-8', 'replace')[-3000:])
             time.sleep(.05)
+        print('waited %.1f s of the %d s it may take ...' % (time.monotonic() - began, seconds), end=' ', flush=True)
 
     def line(self):
         value = self.ask('/queue')

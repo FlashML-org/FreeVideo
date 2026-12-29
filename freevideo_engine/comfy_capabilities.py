@@ -15,6 +15,7 @@ from . import __version__
 from .capabilities import (UNAVAILABLE, build, content_revision, normalize_references,
                            reference_parameters, sizes_for)
 from .effort_forecast import local_records, same_device
+from .geometry import LONGEST_SIDE
 from .media_request import TASKS
 
 COMPUTING = {'version': 1, 'status': 'computing', 'retry_after_seconds': 1}
@@ -50,8 +51,12 @@ def _machine_context():
     if isinstance(machine.get('hardware'), dict):
         observed.update(machine['hardware'])
     machine['hardware'] = observed
-    from .chosen_model import is_own
+    from .accel_use import own_in_use
+    from .chosen_model import is_own, usual_runs
     machine['other_weights'] = is_own(machine)
+    usual = usual_runs(machine)
+    if usual and not own_in_use(root):        # what every time of a request that names no model goes by (capabilities._admit)
+        machine['usual'] = usual
     # Receipt read only: tells the page the first run still compiles.
     machine['compile_owed'] = compile_owed(root)
     try:
@@ -375,7 +380,7 @@ def _usage_query(query):
     cache = query.get('step_cache', defaults['step_cache'])
     cache = None if cache in (None, 'none', '') else cache
     upscale = float(query.get('upscale_factor', defaults['upscale']))
-    if not 1 <= steps <= 32 or not 0 <= refine <= 31 or cache not in STEP_CACHES or upscale not in (1.2, 1.5, 2):
+    if steps < 1 or not 0 <= refine <= 31 or cache not in STEP_CACHES or upscale not in (1.2, 1.5, 2):
         raise ValueError('Unsupported sampling profile.')
     if 'frames' in query and 'seconds' in query:
         raise ValueError('Specify frames or seconds, not both.')
@@ -476,7 +481,7 @@ def custom_estimate(snapshot, query):
     seconds = request_seconds(machine, records, width=query['width'], height=query['height'], frames=frames,
                               steps=query['steps'], two_pass=query['two_pass'], adapters=query['adapters'],
                               step_cache=query['step_cache'], upscale=query['upscale'], version=__version__,
-                              made_for=query.get('made_for'), lora=query.get('lora'))
+                              **{key: query[key] for key in ('made_for', 'lora') if key in query})
     return max(1, int(seconds + .5)) if seconds is not None and seconds > 0 else None
 
 
@@ -498,18 +503,19 @@ def _custom_query(query):
     cache = query.get('step_cache') or None
     if cache not in STEP_CACHES:
         raise ValueError('Unknown step cache.')
-    upscale = query.get('upscale', '2')
-    if upscale not in ('1.5', '2'):
-        raise ValueError('Use 1.5 or 2 for upscale.')
+    from .two_pass import SCALES
+    upscale = {'%g' % scale: scale for scale in SCALES}.get(query.get('upscale', '2'))
+    if upscale is None:
+        raise ValueError('Use 1.2, 1.5 or 2 for upscale.')
     # A length may have a fraction (a length typed in, or a source's own): up to three decimals, more than 0 s.
     text = str(query.get('seconds') or '').strip()
-    if not re.fullmatch(r'[0-9]{1,4}(\.[0-9]{1,3})?', text) or not 0 < float(text) <= 3600:
-        raise ValueError('Use a number of seconds above 0 and up to 3600 for seconds.')
-    return dict(width=whole('width', 64, 8192), height=whole('height', 64, 8192), seconds=float(text),
-                steps=whole('steps', 1, 32), step_cache=cache, upscale=1.5 if upscale == '1.5' else 2, **flags)
+    if not re.fullmatch(r'[0-9]{1,5}(\.[0-9]{1,3})?', text) or not 0 < float(text) <= 86400:
+        raise ValueError('Use a number of seconds above 0 and up to 86400 for seconds.')
+    return dict(width=whole('width', 64, LONGEST_SIDE), height=whole('height', 64, LONGEST_SIDE), seconds=float(text),
+                steps=whole('steps', 1, 99999), step_cache=cache, upscale=upscale, **flags)
 
 
-UPSCALE_QUERY_LIMITS = (('width', 16384), ('height', 16384), ('frames', 24 * 3600))
+UPSCALE_QUERY_LIMITS = (('width', 16384), ('height', 16384), ('frames', 24 * 86400))
 
 
 def _upscale_query(query):
@@ -587,7 +593,7 @@ def register():
                 own = await asyncio.to_thread(model_in_use, installation_root(), dict(base_steps=query['steps'],
                     two_pass=query['two_pass'], step_cache=query['step_cache'], upscale_factor=query['upscale']))
                 if own:     # made with that model: planned with its steps, timed by its own runs
-                    query.update(made_for=own['made_for'], lora=own['lora'])
+                    query.update(made_for=own['made_for'], lora=own['lora'] or own['request']['model'])     # without a LoRA: no run is found for the name
                 seconds = await asyncio.to_thread(custom_estimate, snapshot, query)
             except Exception:
                 logging.debug('[FreeVideo] A custom step count could not be timed.', exc_info=True)

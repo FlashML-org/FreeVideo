@@ -53,7 +53,7 @@ export const TIPS = Object.freeze({
     dropPicture: {name: ['Remove', '移除'], use: ['Take this image out of the message', '从这条消息里拿掉这张图']},
     uploadAgain: {name: ['Upload again', '重新上传'], use: ['Try sending this image again', '再上传一次这张图片']},
     seek: {name: ['Position', '播放位置'], use: ['Drag to move through the video', '拖动以跳到视频的任意位置']},
-    more8: {name: ['More beats', '更多节拍'], use: ['Show the rest of the outline', '展开剩下的分镜']},
+    more8: {name: ['More beats', '更多分镜'], use: ['Show the rest of the outline', '展开剩下的分镜']},
     whiteboxGo: {name: ['Generate video', '生成视频'], use: ['Make the video from this white model', '按这个白模生成视频']},
     whiteboxEdit: {name: ['Edit prompt', '修改提示词'], use: ['Put the prompt in the box to change', '把提示词放进输入框修改']},
     whiteboxSkip: {name: ['Skip', '跳过'], use: ['Go on without this preview', '不用这个预览，继续']},

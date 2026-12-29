@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 
-from . import picture_size
+from . import picture_size, video_colour
 from .continuation import (LATENT_FRAMES, MISSING, OVERLAP_FRAMES, SIZE_MISMATCH, audio_origin, validate_frames,
                            validate_path)
 from .editor_frames import orientation, shown_size, turned
@@ -139,7 +139,7 @@ def read(video_path, canvas, first, directory):
             rate = _rate(container.streams.video[0])
             kept, count = deque(maxlen=math.ceil(OVERLAP_FRAMES * rate / FPS) + 2), 0
             pixel = container.streams.video[0].sample_aspect_ratio
-            for frame in container.decode(video=0):
+            for frame in video_colour.frames(container):
                 kept.append(frame)
                 count += 1
             if not count:

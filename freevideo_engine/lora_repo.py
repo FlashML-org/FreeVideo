@@ -392,7 +392,9 @@ def judge(text, size, targets=None):
     skipped = []
     problem = lora_check.assess(shapes, int8_targets=targets, skipped=skipped, metadata=metadata)
     if problem is None:
-        return dict(kind='lora', usable=True, reason=None, partial=len(skipped), base=lora_check.summarize(shapes, metadata)['base'])
+        from .accel_known import told
+        said = told(metadata)
+        return dict(kind='lora', usable=True, reason=None, partial=len(skipped), base=lora_check.summarize(shapes, metadata)['base'], **(dict(sampling=said) if said else {}))
     if problem['reason'] != 'format':
         return dict(kind='other' if problem['reason'] == 'other-model' and not _factors(shapes) else 'lora', usable=False, **problem)
     if _own_layers(shapes) >= 40:

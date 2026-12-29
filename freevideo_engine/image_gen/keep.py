@@ -1,7 +1,9 @@
 """How long an idle image worker keeps the model on the card.
 
-A worker that made a picture keeps the model for the next one, and lets go at once when another program starts
-taking card memory or the host runs short of memory; the next job that needs the room stops it as well. Where
+A worker that made a picture keeps the model for the next one. When another program takes card memory and little is
+left free, or the host runs short, it gives back what is lacking and keeps the rest (``Crowding.needs`` and the
+runners' ``give_back``): blocks leave the card for host memory first, and the worker leaves only when that is not
+enough. The next job that needs the room stops it as well. Where
 ``server_mode.keeps_idle`` (Linux and Windows, unless keeping models is off) there is no time limit. Elsewhere
 KEEP_SECONDS is a long safety limit for a model whole on the card, and other models wait IDLE_SECONDS.
 """
@@ -35,6 +37,8 @@ HOST_YIELD_BYTES = 1 << 30
 RESERVE_BYTES = 8 << 30
 RESERVE_FRACTION = .15
 HOST_LEAST_BYTES = 3 << 30
+# Host memory left beyond the least at which what other programs take is no reason to let go.
+HOST_EASY_BYTES = 8 << 30
 # Host memory the request takes beyond the locked weights: the read-ahead staging, the unlocked layers' direct-read
 # buffers and the encoder worker. Measured on a 31.7 GiB Windows machine under an 8 GiB card limit at 3.9-4.8 GiB
 # outside the locked weights, on top of the 8 GiB working headroom the lock capacity already keeps.
@@ -112,6 +116,12 @@ def card_has_room(device):
         pass
     memory = card_memory(device)
     return memory is not None and memory[0] >= max(RESERVE_BYTES, memory[1] * RESERVE_FRACTION)
+
+
+def card_reserve(device):
+    """Card bytes that stay free for other programs before the worker gives any of its own back."""
+    memory = card_memory(device)
+    return None if memory is None else int(max(RESERVE_BYTES, memory[1] * RESERVE_FRACTION))
 
 
 def own_process_ids():
@@ -223,46 +233,73 @@ def host_available_bytes():
 
 class Crowding:
     """True once other programs have taken YIELD_BYTES of card memory, or HOST_YIELD_BYTES of host memory, since
-    the wait began, or the host has less than HOST_LEAST_BYTES left.
+    the wait began and little is left, or the host has less than HOST_LEAST_BYTES left; ``needs`` says how much.
 
     The worker's own memory does not change while it waits, so a drop in free memory is theirs; and where the driver
     reports memory per program, the growth of each other program is added up as well, so one program giving memory
-    back does not hide another taking it. Less than ``least`` free on the card also ends the wait."""
+    back does not hide another taking it. Less than ``least`` free on the card also ends the wait.
+
+    ``card_least`` with ``free`` (a reader of the card's free bytes): what other programs take does not matter while
+    that much stays free. ``host_easy``: the same for host memory, beyond ``host_least``."""
 
     def __init__(self, read, limit=YIELD_BYTES, host=None, host_limit=HOST_YIELD_BYTES, host_least=HOST_LEAST_BYTES,
-                 host_after=0., clock=time.monotonic, others=None, least=0):
+                 host_after=0., clock=time.monotonic, others=None, least=0, free=None, card_least=None, host_easy=None):
         self.read = read
         self.least = least
         self.others = others
         self.others_start = others() if others is not None else None
         self.limit = limit
         self.start = read()
+        self.free = free
+        self.card_least = card_least
         self.host = host
         self.host_limit = host_limit
         self.host_least = host_least
+        self.host_easy = host_easy
         self.host_start = host() if host is not None else None
         # Host memory only ends the wait once the ordinary idle time is over, so it never ends it earlier than before.
         self.host_from = clock() + host_after
         self.clock = clock
 
-    def __bool__(self):
+    def card_need(self):
+        """Card bytes to give back: what other programs took, no more than what is missing from ``card_least``."""
+        taken = 0
         if self.others_start is not None:
             # Per program: what each other program has added counts, what another one gave back does not hide it.
             now = self.others()
-            if now is not None and sum(max(0, use - self.others_start.get(pid, 0)) for pid, use in now.items()) >= self.limit:
-                return True
+            if now is not None:
+                taken = sum(max(0, use - self.others_start.get(pid, 0)) for pid, use in now.items())
         # The whole card as well, always: it also sees what the per-program list does not (some graphics programs,
         # a reading that failed for a while).
         now = self.read()
-        if self.start is not None and now is not None and self.start - now >= self.limit:
-            return True
-        if now is not None and now < self.least:
-            return True
+        short = 0 if now is None else max(0, self.least - now)
+        if self.start is not None and now is not None:
+            taken = max(taken, self.start - now)
+        if taken < self.limit:
+            return short
+        free = self.free() if self.free is not None and self.card_least is not None else None
+        return max(short, taken if free is None else min(taken, self.card_least - free))
+
+    def host_need(self):
+        """Host bytes to give back: what is missing from ``host_least``, or what other programs took."""
         if self.host is None or self.clock() < self.host_from:
-            return False
+            return 0
         host = self.host()
-        return host is not None and (host < self.host_least
-                                     or (self.host_start is not None and self.host_start - host >= self.host_limit))
+        if host is None:
+            return 0
+        if host < self.host_least:
+            return self.host_least - host
+        taken = 0 if self.host_start is None else self.host_start - host
+        if taken < self.host_limit:
+            return 0
+        return taken if self.host_easy is None else max(0, min(taken, self.host_least + self.host_easy - host))
+
+    def needs(self):
+        """(card, host) bytes other programs need back from the waiting worker; zeros while there is no need."""
+        return self.card_need(), self.host_need()
+
+    def __bool__(self):
+        return any(self.needs())
 
 
 def stays(environ=None):

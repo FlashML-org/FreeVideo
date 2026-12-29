@@ -12,8 +12,8 @@ import uuid
 
 from . import canvas_origin
 from .comfy_assets import media_kind
+from .disk_space import Received
 
-MAX_BYTES = 2 * 1024 ** 3
 CHUNK_BYTES = 256 * 1024
 # The folder a page names for a file it is about to send (receive's `into`): random, so a canvas can name the file while
 # it is still on its way.
@@ -66,15 +66,14 @@ async def receive(reader, input_directory, *, store_root=None, into=None):
     try:
         temporary = staging / ('media' + suffix + '.partial')
         digest = private_store.hasher('upload' + suffix, root=store_root)
-        size = 0
+        size, room = 0, Received(staging)
         with temporary.open('xb') as output:
             while True:
                 chunk = await part.read_chunk(size=CHUNK_BYTES)
                 if not chunk:
                     break
                 size += len(chunk)
-                if size > MAX_BYTES:
-                    raise UploadError('Media file exceeds 2 GiB; trim the clip before uploading', 'too_large')
+                room.add(len(chunk))
                 output.write(chunk)
                 digest.update(chunk)
         if size == 0:
@@ -87,7 +86,7 @@ async def receive(reader, input_directory, *, store_root=None, into=None):
         checked = into is None
         while True:
             if not checked and os.path.lexists(folder):
-                # Read outside the lock: a clip may be 2 GB.
+                # Read outside the lock: a clip may be many GB.
                 if not (private_store.check(base, destination.relative_to(base).as_posix())[0] and await asyncio.to_thread(
                         _same, destination, size, digest.hexdigest(), private_store.hasher('upload' + suffix, root=store_root))):
                     raise UploadError('That upload folder is taken', 'taken')

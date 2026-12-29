@@ -333,7 +333,7 @@ def check_build(root):
                 return 'stale_build', name
         for path in sorted(own.rglob('*')):
             name = path.relative_to(tree).as_posix()
-            if path.is_file() and not name.endswith('.test.ts') and name not in sources:
+            if path.is_file() and not name.endswith(('.test.ts', '.test.tsx')) and name not in sources:
                 return 'stale_build', name
     return None, ''
 

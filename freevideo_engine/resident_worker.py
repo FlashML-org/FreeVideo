@@ -103,10 +103,11 @@ def preload(request, bank, torch):
         result = dict(state='cancelled', reason=str(error))
     if stopped is not None:
         import gc
-        from .failure_cleanup import release_exception_frames
+        from .failure_cleanup import forget_shared_input, release_exception_frames
         from .torch_compat import empty_host_cache
         release_exception_frames(stopped)
         del stopped
+        forget_shared_input()
         gc.collect()
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
@@ -285,11 +286,12 @@ def main():
             # Leave the handler first, save diagnostics above, then destroy
             # failed frames before clearing models and allocator caches. Doing
             # this inside except left the old weights alive for the next job.
-            from .failure_cleanup import release_exception_frames
+            from .failure_cleanup import forget_shared_input, left_on_card, release_exception_frames
             cleanup = {}
             try:
                 cleanup['frames_cleared'] = release_exception_frames(failed_error)
                 del failed_error
+                forget_shared_input()
                 if bank is not None:
                     bank.clear()
                 gc.collect()
@@ -304,6 +306,7 @@ def main():
                     empty_host_cache(torch)
                     cleanup['after'] = memory_snapshot(torch, windows_memory=True)
                 cleanup['complete'] = True
+                cleanup['left_on_card'] = left_on_card(cleanup.get('after'))
             except Exception as cleanup_error:
                 from .diagnostic_resources import exception_details
                 cleanup.update(complete=False, errors=exception_details(cleanup_error))
@@ -312,9 +315,10 @@ def main():
                 metrics['failure_cleanup'] = cleanup
                 save(path, metrics)
             print(json.dumps(dict(event='resident_failure_cleanup', **cleanup)), flush=True)
-            if not cleanup['complete']:
+            if not cleanup['complete'] or cleanup['left_on_card']:
                 # A failed cleanup must not admit another model over whatever
-                # remains. The controller may start a fresh worker on retry.
+                # remains, nor may tensors nothing here can name any more. No
+                # model is loaded at this point, so a fresh worker loses none.
                 log.flush()
                 os._exit(75)
             return 1

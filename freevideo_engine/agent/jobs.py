@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import copy_context
 import errno
+from fnmatch import fnmatch
 import hashlib
 from copy import deepcopy
 import json
@@ -706,6 +707,10 @@ class _ReceiptWrites:
                 self.registered = False
 
 
+# The text of every record file as load() last read it, so a start opens only the files that changed.
+# No .json ending: private_refs reads such files as records, and the kept text would hold a deleted conversation's files.
+RECORDS_CACHE = '.records-cache'
+
 # Turn order: foreground (what the person just asked for) before background (batches) before draft. A job
 # without a priority (every Agent job, every job stored before priorities) is foreground, so on its own the
 # queue is first come, first served exactly as before. Within a tier, the stored order key, else the time.
@@ -887,11 +892,36 @@ class Jobs:
                     and (self._receipts is None or (type(row.get('_receipt_revision', 0)) is int
                          and row.get('_receipt_revision', 0) >= 0)))
 
-        for path in sorted(self.directory.glob('b*.json')):
+        try:
+            with os.scandir(self.directory) as entries:
+                listed = list(entries)
+        except OSError:
+            listed = []
+        paths, stamps = [], {}
+        for entry in listed:
+            paths.append(self.directory / entry.name)
+            try:
+                found = entry.stat()    # taken before the file is read
+                stamps[entry.name] = [found.st_mtime_ns, found.st_size]
+            except OSError:
+                pass
+        cached, kept = self._read_record_cache(), {}
+
+        def matching(pattern):
+            return sorted(path for path in paths if fnmatch(path.name, pattern))
+
+        def read(path):
+            stamp, old = stamps.get(path.name), cached.get(path.name)
+            text = old[2] if stamp and old and old[:2] == stamp else shared_file.read_text(path)
+            if stamp:
+                kept[path.name] = [*stamp, text]
+            return text
+
+        for path in matching('b*.json'):
             if not re.fullmatch(r'b[0-9a-f]{32}', path.stem):
                 continue
             try:
-                batch = json.loads(shared_file.read_text(path))
+                batch = json.loads(read(path))
                 if not isinstance(batch, dict) or not isinstance(batch.get('jobs'), list):
                     raise ValueError
             except FileNotFoundError:
@@ -915,11 +945,11 @@ class Jobs:
             if bad:
                 logging.getLogger(__name__).warning('Skipped an unreadable batch file')
         records, own, beside = list(initial.values()), {}, set()      # own: the row its own file holds; beside: ids with a .pending
-        for path in sorted(self.directory.glob('j*.json')):
+        for path in matching('j*.json'):
             if not specs.JOB_ID.fullmatch(path.stem):
                 continue
             try:
-                row = json.loads(shared_file.read_text(path))
+                row = json.loads(read(path))
                 if not readable(row) or row['id'] != path.stem:
                     raise ValueError
                 records.append(row)
@@ -932,10 +962,10 @@ class Jobs:
                     self.unopened.add(path.stem)
                 logging.getLogger(__name__).warning('Skipped an unreadable job file')
         if self._receipts is not None:
-            for path in sorted(self.directory.glob('j*.pending')):
+            for path in matching('j*.pending'):
                 beside.add(path.name.partition('.')[0])
                 try:
-                    row = json.loads(shared_file.read_text(path))
+                    row = json.loads(read(path))
                     if readable(row) and path.name.startswith(str(row.get('id')) + '.'):
                         records.append(row)
                 except (FileNotFoundError, ValueError):
@@ -987,7 +1017,8 @@ class Jobs:
                         row['spec']['sampling_note'] = note
                 self.jobs[row['id']] = row
         self.unreadable = len(unreadable_batches) + len(unreadable_ids - self.jobs.keys())
-        for identity in self.purge_records(most=FORGET_AT_ONCE):
+        purged = self.purge_records(most=FORGET_AT_ONCE)
+        for identity in purged:
             as_filed(self.jobs[identity])       # that wrote it
         # Videos made, or waiting in their executor, when the process stopped: below they are read back, and the
         # ones this restart interrupted continue by themselves afterwards.
@@ -1075,6 +1106,59 @@ class Jobs:
                     self.release_run(row)
                 except Exception as error:  # the executor may be unreachable now; the next start tries again
                     self.log_poll_failure(row, error)
+        # The text of what was just cut down is not kept, nor of a pending receipt that is gone.
+        kept = {name: value for name, value in kept.items()
+                if not any(identity in name or name.startswith('b') and identity in value[2] for identity in purged)
+                and (not name.endswith('.pending') or (self.directory / name).exists())}
+        if purged or kept != cached:
+            self._write_record_cache(kept)
+
+    def _read_record_cache(self):
+        """{name: [st_mtime_ns, st_size, text]}; empty when the cache is missing or not one."""
+        try:
+            value = json.loads((self.directory / RECORDS_CACHE).read_text(encoding='utf-8'))
+            if value['schema'] != 1:
+                return {}
+            return {name: entry for name, entry in value['files'].items()
+                    if isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], str)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return {}
+
+    def _write_record_cache(self, files):
+        temporary = self.directory / (RECORDS_CACHE + '.' + uuid.uuid4().hex[:8] + '.tmp')
+        try:
+            with temporary.open('x', encoding='utf-8') as stream:
+                json.dump(dict(schema=1, files=files), stream)
+            shared_file.replace(temporary, self.directory / RECORDS_CACHE)
+            return True
+        except OSError:
+            logging.getLogger(__name__).warning('Could not keep the job records for the next start')
+            return False
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _drop_record_cache(self, identities):
+        """The cache holds the records' text: what names a record that was removed or cut down leaves it (and any
+        half-written copy goes). The rest stays, so the next start is as quick. A cache that cannot be rewritten is removed."""
+        gone = set(identities)
+        cached = self._read_record_cache()
+        kept = {name: value for name, value in cached.items()
+                if name.partition('.')[0] not in gone
+                and not (name.startswith('b') and any(identity in value[2] for identity in gone))}
+        stale = list(self.directory.glob(RECORDS_CACHE + '.*.tmp'))
+        if kept != cached or not kept:
+            if not kept or not self._write_record_cache(kept):
+                stale.append(self.directory / RECORDS_CACHE)
+        for path in stale:
+            try:
+                shared_file.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logging.getLogger(__name__).warning('Could not remove the kept job records')
 
     def _go_on(self, stopped, asked=False):
         """Videos a restart cut off continue ({id: since when each was made}). `asked`: the person asked for it. Such a restart
@@ -1427,6 +1511,7 @@ class Jobs:
             if changed:
                 wanted = set(changed)
                 self._rewrite_batches(lambda row: forget_record(row) if row.get('id') in wanted else row)
+                self._drop_record_cache(wanted)
         return changed
 
     def forget_children_of(self, parent_key, parent_value):
@@ -1472,6 +1557,7 @@ class Jobs:
                         pass
             if gone:
                 self._rewrite_batches(lambda row: None if row.get('id') in gone else row)
+                self._drop_record_cache(gone)
         return sorted(gone)
 
     def forget_works(self, names):
@@ -1484,7 +1570,7 @@ class Jobs:
         with self.lock:
             hit = [identity for identity, row in self.jobs.items()
                    if row['status'] in DONE and not row.get('work_deleted')
-                   and any(name in json.dumps(row.get('result'), default=str) for name in names)]
+                   and (text := json.dumps(row.get('result'), default=str)) and any(name in text for name in names)]
             return self.forget_rows(hit)
 
     def save_batch(self, rows):
@@ -1494,7 +1580,7 @@ class Jobs:
         temporary = path.with_suffix('.tmp')
         try:
             with temporary.open('x', encoding='utf-8') as stream:
-                json.dump(dict(jobs=rows), stream, allow_nan=False)
+                stream.write(json.dumps(dict(jobs=rows), allow_nan=False))
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, path)
@@ -3187,6 +3273,18 @@ class Jobs:
         waiting = scheduler.snapshot()[1]
         return bool(waiting) and any(block.get('prompt_id') in waiting for block in chain['blocks'])
 
+    def memory_wait(self, row):
+        """{short_bytes, cards} of a video that waits for memory beside the ones being made, a graphics card being free."""
+        scheduler = self.scheduler()
+        waits = scheduler.memory_waits() if scheduler is not None else None
+        if not waits:
+            return None
+        handle = self.run_handle(row) or {}
+        ids = {handle.get('run_id'), handle.get('prompt_id')}
+        if row.get('chain_id'):
+            ids |= {block.get('prompt_id') for block in self.chain(row['chain_id'])['blocks']}
+        return next((dict(short_bytes=short, cards=len(scheduler.cards)) for key, short in waits.items() if key in ids), None)
+
     def _poll_chain(self, row):
         try:
             chain = self.chain(row['chain_id'])
@@ -3617,12 +3715,17 @@ class Jobs:
 
     def made_with(self, spec, count):
         """The picture model an image request with `count` pictures is made with (JobError when it is one to install)."""
-        # People are placed by the Qwen composer when it is installed, and masks and LoRAs are Qwen-Image's; every other
-        # request goes to the installed or chosen model. A shape without width and height is sized for the model (H3
-        # Image starts at 4 MP).
-        prefer = 'qwen-image-2.1-turbo' if spec.get('people') or spec.get('mask') or spec.get('loras') else None
+        # People are placed by the Qwen composer when it is installed, masks are Qwen-Image's, and a LoRA needs the model
+        # it was made for; every other request goes to the installed or chosen model. A shape without width and height is
+        # sized for the model (H3 Image starts at 4 MP).
         from ..image_gen import image_model
         from ..image_gen.service import MAX_IMAGES
+        # The words of a picture card say only that it has LoRAs (picture_made), and name their model when it is known.
+        loras = spec.get('loras')
+        needed = self.port.lora_model(loras) if isinstance(loras, list) and loras and not spec.get('model') else None
+        if loras and not needed or spec.get('people') or spec.get('mask'):
+            needed = image_model.QWEN   # LoRAs of another model beside these are named by the picture service
+        prefer = needed
         # More pictures or more pixels than Qwen-Image takes goes to H3 Image when it is installed.
         width, height = spec.get('width') or 0, spec.get('height') or 0
         if not prefer and (count > MAX_IMAGES
@@ -3630,18 +3733,18 @@ class Jobs:
             prefer = 'minimax-h3-image'
         model = self.port.image_model(spec.get('model'), prefer=prefer)
         if model == 'moss-image-sft' and not spec.get('model'):
-            # MOSS-Image makes pictures from words alone: pictures, people and LoRAs go to another installed model.
-            only_qwen = spec.get('people') or spec.get('mask') or spec.get('loras')
-            if only_qwen or count:
+            # MOSS-Image makes pictures from words alone: pictures and people go to another installed model.
+            only_qwen = needed == image_model.QWEN
+            if needed != model and (only_qwen or count):
                 for other in ('qwen-image-2.1-turbo',) if only_qwen else ('minimax-h3-image', 'qwen-image-2.1-turbo'):
                     model = self.port.image_model(None, prefer=other)
                     if model != 'moss-image-sft':
                         break
                 else:
                     raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
-        if (spec.get('mask') or spec.get('loras') and not spec.get('model')) and model != 'qwen-image-2.1-turbo':
-            # Changing a part of a picture and LoRAs are Qwen-Image's alone: without it installed, it is the model to
-            # install.
+        if (spec.get('mask') or loras and not spec.get('model')) and model != needed:
+            # Changing a part of a picture is Qwen-Image's alone, a LoRA its own model's: without that model installed,
+            # it is the one to install.
             raise JobError('pack_missing', IMAGE_ERRORS['pack_missing'])
         return model
 

@@ -274,14 +274,16 @@ def _fits(values, found):
 
 def _with(root, using, said):
     """What model_in_use says of a set's request; None: its files are not on this computer."""
-    from .chosen_model import lora_file, made_for
+    from .chosen_model import lora_file, made_for, second_pass
     found = _installed(_record(root), said['model'], said['model_lora'])
-    return found and dict(at=str(using.get('at') or ''), request=said, machine=found[0], made_for=made_for(found[1]), lora=lora_file(found[1]))
+    return found and dict(at=str(using.get('at') or ''), request=said, machine=found[0], made_for=made_for(found[1]), lora=lora_file(found[1]),
+                           second=second_pass(found[0], said['model'], said['model_lora']))
 
 
 def model_in_use(root, values=None):
     """The model of the set in use, for what is worked out before a request is queued: {at, request, machine, made_for,
-    lora}, `machine` the record with its weights and `lora` its LoRA's file (chosen_model.lora_file). With `values`, only
+    lora, second}, `machine` the record with its weights, `lora` its LoRA's file (chosen_model.lora_file) and `second` the
+    second-pass count that LoRA names, or None. With `values`, only
     when a request with those steps is made with it. None: the installation's own model."""
     try:
         using = _in_use(root)
@@ -299,10 +301,12 @@ def model_in_use(root, values=None):
 
 def chosen(root, data=None, facts=None):
     """The chosen set as Create shows it: {at, name, original, request}; None: the recommended one. `at` changes with every
-    choice, `name` is the person's own ('' when it was never saved). NotKnown when neither can be said now."""
+    choice, `name` is the person's own ('' when it was never saved). `references` False is there only where a piece of it is not
+    made for requests with references: such a request is made with the set all the same. NotKnown when neither can be said now."""
     if not shown():
         return None
     from .accel_bench import Bench
+    from .accel_known import for_references
     kept = _read(root)
     using = kept['using']
     if not using:
@@ -315,7 +319,8 @@ def chosen(root, data=None, facts=None):
     original = bench.ready_made('original')
     # `timed` is false where the expected times say nothing about this set: a piece of it was never measured.
     return dict(at=str(using.get('at') or ''), request=said, timed=not bench.unlike(using['stack']), original=bool(original) and bench.alike(original, using['stack']),
-                name=next((row['name'] for row in kept['sets'] if bench.alike(row['stack'], using['stack'])), ''))
+                name=next((row['name'] for row in kept['sets'] if bench.alike(row['stack'], using['stack'])), ''),
+                **({} if all(for_references(data['pieces'].get(entry['id'], {})) for entry in using['stack']) else dict(references=False)))
 
 
 def first_word(root):
@@ -471,11 +476,36 @@ def stamp(prompt, node, root):
             inputs[LORA_KEY] = said['model_lora']
         if not said['model_sparse']:
             inputs[SPARSE_KEY] = False
+    elif said and not said.get('model') and _own_name(folder):
+        inputs[MODEL_KEY] = _own_name(folder)
     elif _left_over(inputs, requested_level(prompt, node) or level, inputs.get(SET_KEY) or seen, folder):
         if requested_level(prompt, node) == LEVEL:      # else a card's own steps: the attention goes with every level
             for key in (ATTENTION_KEY, SET_KEY, REQUESTED_LEVEL_KEY):
                 inputs.pop(key, None)
         inputs.update(RECOMMENDED)
+
+
+def own_in_use(root):
+    """Whether requests that name no model are made with the installation's own weights now, though the usual model is another
+    one: the set in use has them (stamp). Their times and files are those of its own weights then."""
+    try:
+        using = _in_use(root)
+        said = request(root, using=using) if using else None
+        return bool(said) and not said.get('model') and bool(_own_name(root))
+    except NotKnown:
+        return False                        # it is asked again with the next question
+    except Exception:                       # noqa: BLE001 - worked out as recommended
+        logging.exception('[FreeVideo] The chosen acceleration could not be read')
+        return False
+
+
+def _own_name(root):
+    """chosen_model.own_name; '' where that cannot be read now, as for a computer with one model."""
+    from .chosen_model import own_name
+    try:
+        return own_name(_record(root))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ''
 
 
 def _names_of(root, at, names):
@@ -485,17 +515,22 @@ def _names_of(root, at, names):
 
 
 def _made_with(video, output_root):
-    """((model, lora), sparse, gone) a finished video was made with, by the request saved beside it; ('', '') for the
+    """((model, lora), sparse, gone, second) a finished video was made with, by the request saved beside it; ('', '') for the
     installation's own, also when there is none or that model is `gone`. `sparse`: False when it left the sparse attention of
-    its model out, else None. A video joined from parts is asked for its first one."""
-    from . import chosen_model, comfy_bridge, comfy_chain
+    its model out, else None. `second`: the steps of its second pass, None where it had none. A video joined from parts is
+    asked for its first one, a larger copy for the video it was made from."""
+    from . import chosen_model, comfy_bridge, comfy_chain, moved_works
     from .long_paths import io_path
     folder = Path(video).parent
-    for _ in range(2):
+    for _ in range(8):
         try:
             state = json.loads(io_path(folder / 'comfy-request.json').read_text(encoding='utf-8'))
         except (OSError, ValueError):
             state = None
+        larger = moved_works.work(state.get('upscaled_work'), output_root) if isinstance(state, dict) else None
+        if larger is not None and io_path(larger.parent / 'comfy-request.json').is_file():
+            folder = larger.parent              # enlarging takes no model, or the installation's own
+            continue
         command = state.get('command') if isinstance(state, dict) else None
         if isinstance(command, list):
             names, gone = ('', ''), False
@@ -506,59 +541,91 @@ def _made_with(video, output_root):
                 gone = True
             except (OSError, ValueError, KeyError):
                 pass
-            return names, False if state.get('model_sparse') is False else None, gone
+            count = comfy_bridge.argument(command, '--refine-steps') if '--two-pass' in command else None
+            return names, False if state.get('model_sparse') is False else None, gone, int(count) if str(count).isdigit() else None
         root = Path(output_root).resolve() / 'FreeVideo'
         first = comfy_chain.first_part(folder.relative_to(root).as_posix()) if folder.is_relative_to(root) else None
         if not first:
             break
         folder = root / first
-    return ('', ''), None, False
+    return ('', ''), None, False, None
 
 
 def settle(inputs, output_root):
-    """(inputs, made_for, gone) of a request whose turn it is, with the model it is made with: the one it was queued with, for a
+    """(inputs, made_for, gone, second) of a request whose turn it is, with the model it is made with: the one it was queued with, for a
     continued part the one of the video it goes on from, at that one's steps. A model that is no longer there takes the
     steps of its set with it. `made_for`: the count its LoRA was made for, None for the usual one. `gone`: whether files of
-    the model it was queued with, or its film was begun with, are not on this computer any more, which is said to the person. A second pass and an
-    upscale read theirs from the finished video themselves (comfy_bridge.generate)."""
+    the model it was queued with, or its film was begun with, are not on this computer any more, which is said to the person.
+    `second`: the second-pass count its LoRA names, or None. A second pass and an upscale read theirs from the finished video themselves (comfy_bridge.generate)."""
+    from . import comfy_bridge
+    from .chosen_model import OWN
     from .comfy_continuation import optional_text
     names = inputs.get('model') or '', inputs.get('model_lora') or ''
-    named, gone = bool(names[0]), False
+    if names[0] == OWN:
+        names = '', ''
+    named, gone, own = bool(names[0]), False, ''
     others = any(optional_text(inputs.get(key)) for key in ('refine_from', 'upscale_from', 'region_edit'))
-    previous, sparse = None if others else optional_text(inputs.get('continue_from')), None
+    previous, sparse, film = None if others else optional_text(inputs.get('continue_from')), None, None
     if previous:
         from .generation import request_options
-        names, sparse, gone = _made_with(request_options(previous).get('continue_from') or '', output_root())
+        names, sparse, gone, film = _made_with(request_options(previous).get('continue_from') or '', output_root())
+        if not names[0] and not gone:           # begun with the installation's own weights: it goes on with them
+            own = _own_name(comfy_bridge.installation()[0])
+            inputs = dict(inputs, model=own) if own and not named else inputs
         gone = gone and shown()
     elif not named:
-        return inputs, None, False
+        return inputs, None, False, None
     if names[0] and not others:
-        from . import comfy_bridge
-        from .chosen_model import made_for
-        from .two_pass import first_pass_steps
+        from .chosen_model import lora_file, made_for, second_pass
+        from .two_pass import first_pass_steps, second_pass_steps
         root, machine = comfy_bridge.installation()
         # Without the page no set counts, nor its model; a film keeps the model it was begun with.
         found = _installed(machine, *names) if previous or shown() else None
         gone = found is None and shown()
+        if found and lora_file(found[1]) is None and (previous or (inputs.get('chain') or {}).get('count', 1) > 1):
+            # A model as published has no LoRA for the few steps of the two passes a film in parts is made in: the
+            # installation's own makes it, and the steps stay as they were asked for, so that the change is said (part_steps).
+            if named:
+                inputs = dict(inputs, model='', model_lora='', model_sparse=None, attention='', chosen_set='',
+                              requested_level=None if inputs.get('requested_level') == LEVEL else inputs.get('requested_level'))
+            return inputs, None, False, None
         if found:
             count, values = made_for(found[1]), dict(inputs, model=names[0], model_lora=names[1])
+            second = second_pass(found[0], *names)
+            # Where its LoRA names a count, a film goes on with the one it has: a page extends every video with the
+            # recommended steps, which nobody chose.
+            theirs = second_pass_steps() if second is None else film or second
             if previous:
                 values['model_sparse'] = sparse         # as the film has it so far, whichever set is in use
                 if inputs.get('base_steps') != first_pass_steps(count):
-                    values.update(two_pass=True, base_steps=first_pass_steps(count), refine_steps=3, step_cache='none')
+                    values.update(two_pass=True, base_steps=first_pass_steps(count), refine_steps=theirs, step_cache='none')
+                elif second is not None and inputs.get('refine_steps') == RECOMMENDED['refine_steps']:
+                    values['refine_steps'] = theirs
                 if inputs.get('chosen_set') and (given_up(root, inputs['chosen_set'])
                                                  or not _names_of(root, inputs['chosen_set'], names)):
                     # The set is not tried again, or it is about another model than the film's: how this part ends says
                     # nothing about it.
                     values.update(attention='', chosen_set='')
             if _fits(values, found):
-                return values, count, False
+                return values, count, False, second
     if not named:
-        return inputs, None, gone
-    values = dict(inputs, model='', model_lora='', model_sparse=None, attention='', chosen_set='')
+        return inputs, None, gone, None
+    values = dict(inputs, model=own, model_lora='', model_sparse=None, attention='', chosen_set='')
     if inputs.get('requested_level') == LEVEL or inputs.get('base_steps') != RECOMMENDED['base_steps']:
         values.update(RECOMMENDED, requested_level=None)
-    return values, None, gone
+    return values, None, gone, None
+
+
+def own_points(model, lora):
+    """Whether a video with these names (settle) has the last noise levels of its first pass in the second one too."""
+    from . import chosen_model, comfy_bridge
+    try:
+        machine = comfy_bridge.installation()[1]
+    except (OSError, ValueError, RuntimeError):         # the video itself says so
+        return False
+    # Without a name it is made with the usual model, which may have an acceleration LoRA of its own.
+    found = _installed(machine, model, lora or '') if model and model != chosen_model.OWN else chosen_model.for_usual(machine, own=bool(model))
+    return bool(found) and chosen_model.own_points(found[1])
 
 
 def queued(level, attention, at):
@@ -678,10 +745,31 @@ def last_given_up(root):
         return ''
 
 
+def _lacks(root, using, queue):
+    """{id: its row in the download queue} of what the set in use lacks."""
+    from .accel_page import rows_of
+    rows = rows_of(_data(_sets(root).read()), queue.table()['models'])
+    return {rows[entry['id']]['id']: rows[entry['id']] for entry in using['stack'] if entry['id'] in rows and rows[entry['id']]['state'] != 'ready'}
+
+
+def gone(root, queue=None):
+    """{download, local}: what the set in use lacks, by name: what again() downloads, and the files of this computer that only
+    the person can bring back."""
+    from .accel_link import Links, local, loras
+    using = _in_use(root)
+    if not using:
+        return dict(download=[], local=[])
+    if queue is None:
+        from .model_routes import build
+        queue, _ = build(engine_root=root)
+    links, on = Links(root, queue, lambda: loras(root)), {entry['id'] for entry in using['stack']}
+    return dict(download=sorted(_lacks(root, using, queue)),
+                local=sorted(row['piece']['id'] for row in added(root) if row['piece']['id'] in on and local(row['piece']) and not links.has(row)))
+
+
 def again(root, queue=None, wake=None):
     """Download the files of the set in use that are not here any more; how many downloads that is. ModelError: one cannot
     begin. The set stays the one in use, and the videos after the last file are made with it."""
-    from .accel_page import rows_of
     using = _in_use(root)
     if not using:
         return 0
@@ -691,8 +779,7 @@ def again(root, queue=None, wake=None):
         queue, base = build(engine_root=root)
         wake = lambda: model_downloader.ensure_running(queue.folder, base)
     from .model_store import LIVE
-    rows = rows_of(_data(_sets(root).read()), queue.table()['models'])
-    lacks = {rows[entry['id']]['id']: rows[entry['id']] for entry in using['stack'] if entry['id'] in rows and rows[entry['id']]['state'] != 'ready'}
+    lacks = _lacks(root, using, queue)
     for identity, row in lacks.items():
         if row['state'] not in LIVE:
             queue.act(identity, 'install' if 'install' in row['can'] else 'resume')
@@ -711,6 +798,16 @@ def register_routes(server, web, root):
             logging.warning('[FreeVideo] The files of the chosen acceleration could not be asked for', exc_info=True)
             return web.json_response(dict(reason=getattr(error, 'reason', None) or 'failed'), status=409, headers={'Cache-Control': 'no-store'})
         return web.json_response(dict(started=count), headers={'Cache-Control': 'no-store'})
+
+    @server.routes.get('/freevideo/acceleration/gone')
+    async def what_is_gone(_request):
+        import asyncio
+        try:
+            said = await asyncio.to_thread(lambda: gone(root()))
+        except Exception as error:              # noqa: BLE001 - the page then offers no download
+            logging.warning('[FreeVideo] What the chosen acceleration lacks could not be read: %s', type(error).__name__)
+            return web.json_response(dict(reason='failed'), status=409, headers={'Cache-Control': 'no-store'})
+        return web.json_response(said, headers={'Cache-Control': 'no-store'})
 
     @server.routes.get('/freevideo/acceleration')
     async def acceleration(_request):

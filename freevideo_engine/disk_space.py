@@ -239,6 +239,25 @@ def free_bytes(path):
         return shutil.disk_usage(io_path(existing(path))).free
 
 
+STEP = 64 * 2**20        # received between two looks at the room; a smaller file is taken as long as it fits
+LEFT_FREE = 2**30        # what a large file being received leaves of a disk: a full one stops the system and what is being made
+
+
+class Received:
+    """Bytes of a file of any length being received below `path`: `add` raises OSError (ENOSPC) before a
+    large one has filled the disk. A small one is only stopped by the disk itself."""
+    def __init__(self, path):
+        self.path, self.size, self.look = path, 0, STEP
+
+    def add(self, count):
+        self.size += count
+        if self.size >= self.look:
+            room = free_bytes(self.path) - LEFT_FREE
+            if room < count:
+                raise OSError(errno.ENOSPC, 'The disk is almost full')
+            self.look = self.size + min(STEP, room // 4)
+
+
 def ran_out(error):
     """Whether a write failed because the disk (or the user's quota) is full, through wrapper exceptions."""
     seen = set()
@@ -311,6 +330,12 @@ DATA_FOLDER_PROBLEMS = ('fat32', 'read-only', 'disconnected')
 
 
 NOT_CONNECTED = 'The installation folder is on a disk that is not connected. Connect it, or choose another folder: %s'
+
+
+def data_problem(disk):
+    """Why no model files can be saved on this disk (one of DATA_FOLDER_PROBLEMS), or ''."""
+    issue = install_problem(disk)
+    return issue if issue in DATA_FOLDER_PROBLEMS else ''
 
 
 def problem_messages(paths, data_paths=()):
@@ -426,6 +451,96 @@ def disks():
         if previous is None or system:
             found[disk['key']] = dict(disk, system=system)
     return sorted(found.values(), key=lambda d: (not d['system'], d['name'].lower()))
+
+
+def _windows_drive(root):
+    """What Windows says of the drive or network share `root` (with its last backslash), or None where it gives no answer."""
+    import ctypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.SetThreadErrorMode(1, None)          # an empty drive is no reason for a window that asks for a disk
+    name, kind, flags = ctypes.create_unicode_buffer(261), ctypes.create_unicode_buffer(261), ctypes.c_uint32()
+    if not kernel.GetVolumeInformationW(ctypes.c_wchar_p(root), name, 261, None, None, ctypes.byref(flags), kind, 261):
+        return None
+    letter = root.rstrip('\\')
+    return dict(name='%s (%s)' % (name.value, letter) if name.value else letter, read_only=bool(flags.value & 0x80000),
+                filesystem={'FAT': 'msdos', 'FAT32': 'msdos', 'EXFAT': 'exfat'}.get(kind.value.upper(), kind.value.lower() or None))
+
+
+def _windows_volumes():
+    """(name, root, whether it is on the network) of the fixed, removable and network drives."""
+    import ctypes
+    kernel = ctypes.WinDLL('kernel32')
+    letters = kernel.GetLogicalDrives()
+    for number in range(26):
+        root = '%s:\\' % chr(65 + number)
+        kind = kernel.GetDriveTypeW(ctypes.c_wchar_p(root)) if letters >> number & 1 else 0
+        if kind in (2, 3, 4):       # removable, fixed, network
+            yield root[:2], root, kind == 4
+
+
+# Where programs of the system and of others mount things that are no disk to a person.
+_LINUX_SYSTEM = ('/boot', '/efi', '/snap', '/proc', '/sys', '/dev', '/run', '/var/lib', '/var/snap', '/tmp', '/usr', '/etc')
+_LINUX_NETWORK = ('nfs', 'nfs4', 'cifs', 'smb3', 'fuse.sshfs')
+
+
+def _linux_volumes():
+    seen = {}
+    with open('/proc/self/mountinfo', encoding='utf-8', errors='replace') as handle:
+        for line in handle:
+            head, _, tail = line.partition(' - ')
+            fields, rest = head.split(), tail.split()
+            if len(fields) < 6 or len(rest) < 2:
+                continue
+            mount = re.sub(r'\\([0-7]{3})', lambda found: chr(int(found[1], 8)), fields[4])
+            network = rest[0] in _LINUX_NETWORK
+            if not network and (not rest[1].startswith('/dev/') and rest[0] != 'zfs' or rest[0] in ('squashfs', 'iso9660')):
+                continue
+            if not mount.startswith('/run/media/') and any(mount == each or mount.startswith(each + '/') for each in _LINUX_SYSTEM):
+                continue
+            if not network and not os.path.isdir(mount):
+                continue                # one file, as a container has
+            if fields[2] not in seen or len(mount) < len(seen[fields[2]][1]):      # a disk that is mounted twice is one
+                seen[fields[2]] = (Path(mount).name if mount.startswith(('/media/', '/run/media/')) else mount, mount, network)
+    return list(seen.values())
+
+
+def _in_time(work, seconds):
+    """What `work` returns, or None when it fails or takes longer: a network drive that is gone answers after minutes."""
+    found = []
+
+    def run():
+        try:
+            found.append(work())
+        except Exception:               # noqa: BLE001 - a disk that cannot be looked at
+            pass
+    thread = threading.Thread(target=run, daemon=True, name='freevideo-disk')
+    thread.start()
+    thread.join(seconds)
+    return found[0] if found else None
+
+
+def volumes(seconds=3.):
+    """The disks and network drives a person could save files on, whatever their format, each as `volume` tells it with its `name`
+    and `mount`; `disconnected` where a network drive does not answer. A folder that is only linked is none."""
+    if sys.platform == 'darwin':
+        return disks()
+    found = []
+    for name, mount, network in list(_windows_volumes() if sys.platform == 'win32' else _linux_volumes()):
+        disk = _in_time(lambda: dict(holding(mount), key=disk_key(mount)), seconds)
+        if disk is not None:
+            found.append(dict(disk, name=disk['name'] or name, mount=mount))
+        elif network:
+            found.append(dict(key=None, name=name, mount=mount, filesystem=None, free_bytes=None, read_only=False, disconnected=True))
+    return found
+
+
+def holding(path):
+    """`volume`, on Windows too with the format of the disk and whether it can be written to."""
+    value = volume(path)
+    if sys.platform == 'win32':
+        drive = os.path.splitdrive(plain(value['path']))[0]
+        value.update(_windows_drive(drive + os.sep) or {})
+    return value
 
 
 def size_text(n):

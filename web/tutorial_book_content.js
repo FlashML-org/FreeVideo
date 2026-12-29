@@ -136,15 +136,15 @@ export const TUTORIAL_CHAPTERS = [
     {
         id: 'middle-frames',
         title: {zh: '中间帧', en: 'Middle frames'},
-        summary: {zh: '在首帧和尾帧之间再指定最多 3 张画面，并设定各自出现的时间。', en: 'Add up to 3 pictures between the first and last frames, each at a time you choose.'},
+        summary: {zh: '在首帧和尾帧之间再指定若干张画面，并设定各自出现的时间。', en: 'Add more pictures between the first and last frames, each at a time you choose.'},
         media: {
             type: 'image',
             src: {zh: 'middle-frames-1.webp', en: 'middle-frames-2.webp'},
             alt: {zh: '创作面板：素材中一张图片的用途已选为“中间帧”，用途下拉框和时间输入框已用红框标出。', en: 'The creation panel, with an image in Media set to "Middle frame". The role dropdown and the time field are outlined in red.'},
         },
         steps: {
-            zh: ['在“素材”中添加首帧和尾帧两张图片，做法见“首帧和尾帧”一章。', '再点“添加”选一张图片，将它的用途下拉框选为“中间帧”。', '在“时间”中填写这张图出现在第几秒；默认值位于前后两帧的正中，可直接修改。', '需要更多中间画面时重复上两步，最多 3 张，各张时间不能相同。', '在描述中写明画面如何变化，点“生成视频”。'],
-            en: ['Under "Media", add a first frame and a last frame, as in the chapter "First and last frames".', 'Choose "Add" again, pick an image and set its role dropdown to "Middle frame".', 'Under "At", enter the second at which this image appears. The default lies halfway between its neighbors and can be changed.', 'Repeat the last two steps for more pictures, up to 3, each at a different time.', 'Describe how the picture changes, then choose "Generate video".'],
+            zh: ['在“素材”中添加首帧和尾帧两张图片，做法见“首帧和尾帧”一章。', '再点“添加”选一张图片，将它的用途下拉框选为“中间帧”。', '在“时间”中填写这张图出现在第几秒；默认值位于前后两帧的正中，可直接修改。', '需要更多中间画面时重复上两步，各张时间不能相同。', '在描述中写明画面如何变化，点“生成视频”。'],
+            en: ['Under "Media", add a first frame and a last frame, as in the chapter "First and last frames".', 'Choose "Add" again, pick an image and set its role dropdown to "Middle frame".', 'Under "At", enter the second at which this image appears. The default lies halfway between its neighbors and can be changed.', 'Repeat the last two steps for more pictures, each at a different time.', 'Describe how the picture changes, then choose "Generate video".'],
         },
         limits: {
             zh: ['中间帧需要同时有首帧和尾帧，时间需在视频时长以内。', '30 秒及以上的视频分段生成，中间帧只用于第一段。', '接着生成时不使用中间帧，首尾帧会用作参考图。'],
@@ -322,8 +322,8 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Choose "Add LoRA" under "LoRA" in the creation panel.', 'Pick the file from the list. With no LoRA yet, choose "Choose from this computer" or "Download from a link"; to add more later, choose "New" under the list.', 'Change the strength on the right if needed; the default is 1. Clear the checkbox at the start of the row to switch the LoRA off for now. With more than one LoRA, drag the handle on the left to change the order.', 'If the LoRA asks for trigger words, enter them in "Trigger words". They are added to the prompt, and removed again with the LoRA.', 'Choose "Generate video".'],
         },
         limits: {
-            zh: ['一次最多使用 32 个 LoRA。', '只列出 .safetensors 格式的文件。', 'FreeVideo 无需添加加速 LoRA。'],
-            en: ['Up to 32 LoRAs can be used at a time.', 'Only .safetensors files are listed.', 'FreeVideo needs no acceleration LoRA.'],
+            zh: ['只列出 .safetensors 格式的文件。', 'FreeVideo 无需添加加速 LoRA。'],
+            en: ['Only .safetensors files are listed.', 'FreeVideo needs no acceleration LoRA.'],
         },
     },
     {
@@ -719,8 +719,8 @@ export const TUTORIAL_CHAPTERS = [
             en: ['Connect an assistant in Autopilot and describe the short drama, for example "Make a 1-minute vertical short drama: a lighthouse keeper gets a letter from her sister asking for help".', 'The assistant first writes a one-page outline, one line per beat. It then sets the staging of each scene, that is where each person is in the picture, sitting or standing, which way they face and where the camera is, and uses it in every shot of that scene.', 'The outline appears in the chat when it is written, and the assistant starts shooting without waiting for a confirmation.', 'To change it, say in the chat which beat to change. To pause first, choose "Stop".'],
         },
         limits: {
-            zh: ['希望开拍前先看大纲再决定，可在“设置”的“助手”中打开“助手开拍整部片前先询问”：开拍前会出现确认卡片，列出大纲、尺寸、时长和预计用时。超过 8 拍时只显示前 7 拍，点“另外 N 拍”可展开。', '助手没有写大纲时，卡片上只有尺寸、时长和预计用时。'],
-            en: ['To check the outline before shooting, turn on "Ask before the assistant starts a film" under "Assistant" in Settings: a card then lists the outline, size, length and estimated time before it starts. With more than 8 beats only the first 7 are shown; choose "N more" to see the rest.', 'When the assistant wrote no outline, the card shows only the size, length and estimated time.'],
+            zh: ['希望开拍前先看大纲再决定，可在“设置”的“助手”中打开“助手开拍整部片前先询问”：开拍前会出现确认卡片，列出大纲、尺寸、时长和预计用时。超过 16 条时先列前 12 条，点“另外 N 条”可展开。', '助手没有写大纲时，卡片上只有尺寸、时长和预计用时。'],
+            en: ['To check the outline before shooting, turn on "Ask before the assistant starts a film" under "Assistant" in Settings: a card then lists the outline, size, length and estimated time before it starts. With more than 16 lines only the first 12 are shown; choose "N more" to see the rest.', 'When the assistant wrote no outline, the card shows only the size, length and estimated time.'],
         },
     },
     {

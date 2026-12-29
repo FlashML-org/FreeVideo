@@ -3,11 +3,13 @@
 The model code is the file the model's repository ships (``pipeline_moss_image.py``, pinned by hash in the
 install pack); this module only places the weights. Placement follows the card:
 
-* DiT: kept on the card when it fits (``DIT_RESIDENT_GIB``), else its 42 layers are read from the files per use
+* DiT: Comfy-Org's int8 ConvRot file where it is installed (``moss_int8``), else the repository's BF16 files. Kept
+  on the card when it fits (``plan``), else its 42 layers are read from the files per use
   (``layer_stream.DiskLayerStream``) and each layer serves the positive and the negative branch at once, so a
   guided step reads the weights once. Card use stays near 4 GiB, host memory near 4 GiB.
-* Text encoder: loaded to the card for the prompt and dropped after it; read from disk per layer below
-  ``ENCODER_RESIDENT_GIB``. (Keeping it between requests on a very large card is not done yet.)
+* Text encoder: the int8 file where it is installed, else the BF16 ones; loaded to the card for the prompt and dropped after it; read from disk per layer below
+  ``ENCODER_RESIDENT_GIB``. (Keeping it between requests on a very large card is not done yet.) What it made of the
+  last ``PROMPTS_KEPT`` prompts stays, so making more pictures of one prompt loads it once.
 * VAE: float32, tiled decode.
 
 Both placements give the same picture (layer streaming only changes where a layer lives while it runs).
@@ -17,6 +19,7 @@ import json
 import math
 import sys
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 DIT_RESIDENT_GIB = 16.
@@ -26,7 +29,12 @@ GUIDANCE = 3.
 SKIP_LAYERS = (22,)
 LAYERS = 42
 LAYER_GIB = 0.225   # one bf16 DiT layer
+INT8_LAYER_GIB = 0.106
+INT8_GIB = 5.05     # the whole int8 DiT, its bf16 parts included
+INT8_ENCODER_GIB = 6.5   # the int8 encoder's layers; its vocabulary stays in the file
+ENCODING_GIB = 1.5       # beside them while a prompt is encoded (an estimate, not measured)
 KEEP_MARGIN_GIB = 1.5
+PROMPTS_KEPT = 16   # encoded prompts a worker holds in host memory (a few MB each)
 SIDE_MULTIPLE = 16
 MIN_SIDE = 256
 
@@ -62,11 +70,15 @@ def folder_key(folder):
     return tuple(parts)
 
 
+def working_gib(width, height):
+    """Card memory a picture's own values take beside the weights (measured with the BF16 files)."""
+    return 0.3 + 2.4 * width * height / 1e6
+
+
 def keep_layers(vram_gib, width, height, layers=LAYERS, layer_gib=LAYER_GIB):
     """How many DiT layers a streamed run keeps on the card: what the budget leaves after the picture's own working
-    memory (measured about 0.3 GiB plus 2.4 GiB per megapixel, streaming alone) and a margin for the driver."""
-    working = 0.3 + 2.4 * width * height / 1e6
-    spare = float(vram_gib or 0) - working - KEEP_MARGIN_GIB
+    memory and a margin for the driver."""
+    spare = float(vram_gib or 0) - working_gib(width, height) - KEEP_MARGIN_GIB
     return max(0, min(layers - 1, int(spare / layer_gib)))
 
 
@@ -77,12 +89,23 @@ def kept_indices(count, layers=LAYERS):
     return tuple(sorted({int((k + 0.5) * layers / count) for k in range(count)}))
 
 
-def plan(vram_gib, width=1024, height=1024):
-    """Where each part goes for a card budget in GiB: {'dit': 'resident'|'stream', 'encoder': ..., 'keep': n}."""
-    vram = float(vram_gib or 0)
-    dit = 'resident' if vram >= DIT_RESIDENT_GIB else 'stream'
-    return dict(dit=dit, encoder='resident' if vram >= ENCODER_RESIDENT_GIB else 'stream',
-                keep=0 if dit == 'resident' else keep_layers(vram, width, height))
+def encoder_place(vram_gib, int8=False, held=0.):
+    """'resident' or 'stream' for a card budget in GiB; ``held`` is what a waiting transformer keeps of it. The BF16
+    rule already leaves room for one."""
+    if int8:
+        return 'resident' if vram_gib - held >= INT8_ENCODER_GIB + ENCODING_GIB + KEEP_MARGIN_GIB else 'stream'
+    return 'resident' if vram_gib >= ENCODER_RESIDENT_GIB else 'stream'
+
+
+def plan(vram_gib, width=1024, height=1024, int8=False, beside=0., int8_encoder=False, held=0.):
+    """Where each part goes for a card budget in GiB: {'dit': 'resident'|'stream', 'encoder': ..., 'keep': n}.
+    ``beside`` is what LoRAs take on the card next to the transformer, ``held`` what is on it while the encoder runs."""
+    card = float(vram_gib or 0)
+    vram = card - beside
+    whole = vram >= DIT_RESIDENT_GIB or int8 and vram >= INT8_GIB + working_gib(width, height) + KEEP_MARGIN_GIB
+    dit = 'resident' if whole else 'stream'
+    return dict(dit=dit, encoder=encoder_place(card, int8_encoder, held),
+                keep=0 if whole else keep_layers(vram, width, height, layer_gib=INT8_LAYER_GIB if int8 else LAYER_GIB))
 
 
 class PairedForward:
@@ -92,7 +115,6 @@ class PairedForward:
 
     def __init__(self, transformer, negative, negative_mask, skip, device):
         self.tr, self.neg, self.nmask, self.skip, self.device = transformer, negative, negative_mask, skip, device
-        self.original = transformer.forward
         self.pending = None
         transformer.forward = self.forward
 
@@ -136,7 +158,9 @@ class PairedForward:
         return Transformer2DModelOutput(sample=self._finish(xp, hp, h, w))
 
     def close(self):
-        self.tr.forward = self.original
+        # The model's own forward shows again. Written back onto the model it would hold the model itself: let go of, the
+        # gigabytes it keeps on the card would then stay until Python next looks for such rings.
+        self.tr.__dict__.pop('forward', None)
 
 
 class Kept:
@@ -144,12 +168,52 @@ class Kept:
 
     def __init__(self):
         self.key = None
-        self.dit = None          # transformer on the card (resident placement only)
+        self.dit = None          # the transformer: whole on the card (or parked in host memory), or streamed
+        self.stream = None       # its DiskLayerStream when it is streamed
+        self.layers = 0          # how many layers the stream keeps on the card
+        self.loras = None        # (key, MossLoras) of the last picture that used any, beside the transformer
+        self.parked = False      # a whole transformer another program made leave the card, in host memory
         self.vae = None
         self.negative = None     # (embeds, mask) of the empty prompt, cached on the card
+        self.prompts = OrderedDict()   # prompt -> (embeds, mask, cut) on the CPU, the latest last
+
+    def remember(self, prompt, embeds, mask, cut):
+        self.prompts[prompt] = embeds, mask, cut
+        self.prompts.move_to_end(prompt)
+        while len(self.prompts) > PROMPTS_KEPT:
+            self.prompts.popitem(last=False)
+
+    def lora_gib(self):
+        return self.loras[1].bytes / 2**30 if self.loras is not None else 0.
+
+    def drop_dit(self):
+        """Let the transformer go; the decoder and the encoded prompts stay."""
+        stream, self.dit, self.stream, self.layers, self.parked = self.stream, None, None, 0, False
+        self.loras = None
+        if stream is not None:
+            stream.close()
+
+    def give_back(self, card=0, host=0):
+        """Give other programs the transformer's room: a whole one waits in host memory where that has room for it,
+        a streamed one closes (it is read from its files anyway). False when there is nothing of it to give."""
+        if self.dit is None or (host <= 0 and self.parked):
+            return False
+        if card > 0 and host <= 0 and self.stream is None:
+            from . import keep
+            size = sum(t.numel() * t.element_size() for part in (self.dit.parameters(), self.dit.buffers()) for t in part)
+            free = keep.host_available_bytes()
+            if free is not None and free >= size + keep.HOST_LEAST_BYTES + keep.HOST_EASY_BYTES:
+                self.dit.to('cpu')
+                self.loras = None
+                self.parked = True
+                return True
+        self.drop_dit()
+        return True
 
     def close(self):
-        self.dit = self.vae = self.negative = None
+        self.drop_dit()
+        self.vae = self.negative = None
+        self.prompts.clear()
         try:
             import torch
             torch.cuda.empty_cache()
@@ -167,8 +231,27 @@ def _encode(module, folder, prompts, device, placement, stats, progress=None):
     folder = Path(folder)
     encoder_dir = folder / 'text_encoder'
     tokenizer = AutoTokenizer.from_pretrained(str(folder / 'tokenizer'), local_files_only=True)
+    from . import moss_int8
+    int8 = moss_int8.find_encoder(folder)
     stream = None
-    if placement == 'resident':
+    if int8 is not None:
+        if progress and placement == 'resident':
+            progress('text_load', 0, 1)
+        config = AutoConfig.from_pretrained(str(encoder_dir), local_files_only=True)
+        with torch.device('meta'):
+            text_encoder = AutoModel.from_config(config, dtype=torch.bfloat16).eval()
+        text_encoder.visual = None
+        language = text_encoder.language_model
+        index = moss_int8.prepare_encoder(language, int8, device)
+        moss_int8.load_small(language, index, device)
+        language.rotary_emb = type(language.rotary_emb)(config=language.config, device=device)
+        if placement == 'resident':
+            moss_int8.load_layers(language, index, device)
+            if progress:
+                progress('encode', 0, 1)
+        else:
+            stream = DiskLayerStream(language.layers, index, layer_key(''), device)
+    elif placement == 'resident':
         # Loaded whole before the first prompt; a streamed encoder reads its layers while it encodes.
         if progress:
             progress('text_load', 0, 1)
@@ -205,6 +288,8 @@ def _encode(module, folder, prompts, device, placement, stats, progress=None):
         stats['encoder_read_gib'] = round(stream.bytes_read / 2**30, 2)
         stats['encoder_pinned'] = stream.pinned
         stream.close()
+    if int8 is not None:
+        moss_int8.forget_activation()
     return out
 
 
@@ -219,7 +304,20 @@ def _build_dit(module, folder, device, placement, keep=0):
     import torch
     from .layer_stream import DiskLayerStream
     from .staged_weights import layer_key, open_index
+    from . import moss_int8
+    int8 = moss_int8.find(folder)
     folder = Path(folder) / 'transformer'
+    if int8 is not None:
+        with torch.device('meta'):
+            transformer = module.MOSSImageTransformer.from_config(
+                module.MOSSImageTransformer.load_config(str(folder))).to(torch.bfloat16).eval()
+        index = moss_int8.prepare(transformer, int8)
+        moss_int8.load_small(transformer, index, device)
+        if placement == 'resident':
+            moss_int8.load_layers(transformer, index, device)
+            return transformer, None
+        return transformer, DiskLayerStream(transformer.layers, index, layer_key(''), device,
+                                             keep=kept_indices(keep, len(transformer.layers)))
     if placement == 'resident':
         transformer = module.MOSSImageTransformer.from_pretrained(
             str(folder), torch_dtype=torch.bfloat16, local_files_only=True).eval().to(device)
@@ -237,10 +335,26 @@ def _build_dit(module, folder, device, placement, keep=0):
                                          keep=kept_indices(keep, len(transformer.layers)))
 
 
+def use_sigmas(scheduler, sigmas):
+    """Have ``scheduler`` walk these noise levels (the last, 0, left out) instead of the model's own table."""
+    from diffusers import FlowMatchEulerDiscreteScheduler
+
+    def set_timesteps(num_inference_steps=None, device=None):
+        scheduler._shift = 1.0   # the levels are final: no shift on top
+        FlowMatchEulerDiscreteScheduler.set_timesteps(scheduler, device=device, sigmas=list(sigmas))
+    scheduler.set_timesteps = set_timesteps
+
+
 def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder, vram_gib=None, kept=None,
-             stats=None, steps=STEPS, guidance=GUIDANCE, enter=None):
-    """Return a PIL image. ``progress(stage, done, total)`` stages are encode, load, denoise, decode."""
+             stats=None, steps=STEPS, guidance=GUIDANCE, enter=None, loras=(), sigmas=None):
+    """Return a PIL image. ``progress(stage, done, total)`` stages are encode, load, denoise, decode.
+
+    ``loras`` are ``{'path', 'strength'}`` entries; a few-step one comes with its ``steps``, ``guidance`` 1 (one pass a
+    step, the empty prompt unused) and, where it was trained on fixed noise levels, ``sigmas`` (one per step)."""
     import torch
+    from . import moss_lora
+    if sigmas is not None:
+        steps = len(sigmas)
     progress = progress or (lambda *a: None)
     stats = stats if stats is not None else {}
     kept = kept if kept is not None else Kept()
@@ -252,6 +366,8 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
         if cancel is not None and cancel():
             raise Cancelled()
 
+    if loras:
+        moss_lora.check(loras, folder)
     module = load_module(folder)
     key = folder_key(folder)
     if kept.key != key:
@@ -261,7 +377,14 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     room, ceiling = card_room.readings(torch)
     free_gib = room / 2**30
     budget = min(float(vram_gib), free_gib) if vram_gib else free_gib
-    placement = plan(budget, width, height)
+    from . import moss_int8
+    int8 = moss_int8.find(folder) is not None
+    int8_encoder = moss_int8.find_encoder(folder) is not None
+    waiting = kept.dit is not None and kept.stream is None and not kept.parked
+    held = (INT8_GIB if int8 else LAYERS * LAYER_GIB) + kept.lora_gib() if waiting else 0.
+    placement = plan(budget, width, height, int8, moss_lora.card_gib(loras), int8_encoder, held)
+    stats['weights'] = 'int8' if int8 else 'bf16'
+    stats['encoder_weights'] = 'int8' if int8_encoder else 'bf16'
     if ceiling is not None:
         # Windows. A shortage makes the next try keep fewer layers on the card. With none kept and no smaller size there is
         # nothing to try next: a limit would only fail a picture that can be made. Set either way: another model's picture
@@ -273,39 +396,74 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     progress('encode', 0, 1)
     if enter is not None:
         enter('encode')
-    prompts = [prompt] + ([] if kept.negative is not None else [''])
-    encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress)
-    embeds, mask = (e.to(device) for e in encoded[0])
-    if kept.negative is None:
-        kept.negative = tuple(t.to(device) for t in encoded[1])
-    negative, negative_mask = kept.negative
+    known = kept.prompts.get(prompt)
+    guided = guidance != 1.
+    prompts = ([] if known is not None else [prompt]) + ([''] if guided and kept.negative is None else [])
+    if prompts:
+        if kept.stream is not None:
+            # The layers it keeps on the card were planned for the picture alone, not beside the encoder.
+            kept.drop_dit()
+            torch.cuda.empty_cache()
+        encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress)
+        if guided and kept.negative is None:
+            kept.negative = tuple(t.to(device) for t in encoded.pop())
+        if known is None:
+            known = (*encoded[0], stats.get('prompt_cut'))
+    kept.remember(prompt, *known)
+    if known[2]:
+        stats['prompt_cut'] = known[2]
+    stats['prompt_kept'] = not prompts
+    embeds, mask = (e.to(device) for e in known[:2])
+    negative, negative_mask = kept.negative if guided else (None, None)
     torch.cuda.empty_cache()
     progress('encode', 1, 1)
     check()
     started = time.time()
     resident = placement['dit'] == 'resident'
-    if resident and kept.dit is not None:
-        if enter is not None:
+    layers = placement.get('keep', 0)
+    # A streamed one is used again when it keeps no more layers on the card than this picture leaves room for.
+    if kept.dit is not None and (kept.stream is None) != resident or kept.stream is not None and not layers - 2 <= kept.layers <= layers:
+        kept.drop_dit()
+        torch.cuda.empty_cache()
+    stats['dit_kept'] = kept.dit is not None and not kept.parked
+    if kept.dit is not None:
+        if kept.parked:
+            progress('load', 0, 1)
+            kept.dit.to(device)
+            kept.parked = False
+        elif enter is not None:
             enter('denoise')
-        transformer, stream = kept.dit, None
     else:
         progress('load', 0, 1)  # a stage of its own, not part of the text
-        transformer, stream = _build_dit(module, folder, device, placement['dit'], placement.get('keep', 0))
-        if resident:
-            kept.dit = transformer
+        kept.dit, kept.stream = _build_dit(module, folder, device, placement['dit'], layers)
+        kept.layers = layers
+    transformer, stream = kept.dit, kept.stream
+    read_before = stream.bytes_read if stats['dit_kept'] and stream is not None else 0
     stats['dit_load_s'] = round(time.time() - started, 2)
     if kept.vae is None:
         from diffusers import AutoencoderKLFlux2
         kept.vae = AutoencoderKLFlux2.from_pretrained(str(Path(folder) / 'vae'), torch_dtype=torch.float32,
                                                       local_files_only=True).eval().to(device)
         kept.vae.enable_tiling()
+    branches = None
+    if loras:
+        chosen = moss_lora.key(loras)
+        if kept.loras is None or kept.loras[0] != chosen:
+            kept.loras = None
+            kept.loras = chosen, moss_lora.MossLoras(loras, transformer, device)
+        branches = kept.loras[1]
+        stats['lora_mib'] = round(branches.bytes / 2**20)
+    else:
+        kept.loras = None
     scheduler = module.MOSSImageScheduler()  # the repository's scheduler_config.json holds exactly these defaults
     pipe = module.MOSSImagePipeline(transformer, scheduler, None, None, kept.vae)
     pipe.__class__._execution_device = property(lambda self: device)
     pipe.set_progress_bar_config(disable=True)
     paired = None
-    if stream is not None and guidance != 1.0:
+    if stream is not None and guided:
         paired = PairedForward(transformer, negative, negative_mask, SKIP_LAYERS, device)
+    if sigmas is not None:
+        use_sigmas(scheduler, sigmas)
     done = [0]
     original_step = scheduler.step
 
@@ -317,7 +475,10 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
         return result
     scheduler.step = step
     progress('denoise', 0, steps)
+    made = False
     try:
+        if branches is not None:
+            branches.attach(transformer)
         generator = torch.Generator(device=device).manual_seed(int(seed))
         started = time.time()
         torch.cuda.reset_peak_memory_stats()
@@ -326,14 +487,20 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
                       num_inference_steps=steps, generator=generator, output_type='pil', guidance_scale=guidance)
         stats['denoise_decode_s'] = round(time.time() - started, 1)
         stats['peak_gib'] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+        made = True
     finally:
+        if branches is not None:
+            branches.detach()
         if paired is not None:
             paired.close()
         if stream is not None:
-            stats['dit_read_gib'] = round(stream.bytes_read / 2**30, 2)
+            stats['dit_read_gib'] = round((stream.bytes_read - read_before) / 2**30, 2)
             stats['dit_pinned'] = stream.pinned
-            stream.close()
+            if not made:
+                kept.drop_dit()   # stopped inside a pass: its reader is part-way through the layers
         scheduler.step = original_step
+        if int8:
+            moss_int8.forget_activation()
         torch.cuda.empty_cache()
     progress('decode', 1, 1)
     return result.images[0]

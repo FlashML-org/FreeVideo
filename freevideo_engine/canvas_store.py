@@ -30,6 +30,7 @@ import threading
 import time
 
 from . import canvas_origin, canvas_prompts
+from .geometry import LONGEST_SIDE
 
 SCHEMA_VERSION = 1
 # 'join' joins the videos linked into it ('clip' links, in their order) into one new video (video_concat).
@@ -462,8 +463,8 @@ def _link_fields(link, values, path):
             link['mode'] = value
         elif name == 'early_steps':
             # A reference video guides only this many first steps; absent, all of them.
-            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 32:
-                raise _invalid(f'{path}/early_steps', 'a whole number of steps from 1 to 32')
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise _invalid(f'{path}/early_steps', 'a whole number of steps from 1')
             link['early_steps'] = value
         elif name == 'start':
             # Seconds into a longer reference where the part used begins; from the beginning is not stored.
@@ -1033,8 +1034,24 @@ def _pixels(settings):
 def _sized(settings, over):
     """{width, height} of that shape at the size the settings have (web/studio_size.js canvasDimensions)."""
     total = _pixels(settings) * 1024 ** 2
-    side = lambda value: min(4096, max(256, round(math.sqrt(value) / 32) * 32))
+    side = lambda value: min(LONGEST_SIDE, max(256, round(math.sqrt(value) / 32) * 32))
     return dict(width=side(total * over), height=side(total / over))
+
+
+def _named_shape(size):
+    """The width over the height of the frame a size is: the named one it reads as (a side is rounded to 32, so another number of
+    pixels worked out in the rounded shape could end in no named one), else its own."""
+    from .recipe import aspect_of
+    width, height = aspect_of(*(round(side) for side in size)).split(':')
+    return int(width) / int(height)
+
+
+def in_frame(settings, aspect):
+    """The settings a shot has with that frame named and no size: the pixels it asks for stay (page: core/aspect.ts sizeIn)."""
+    width, height = (int(side) for side in aspect.split(':'))
+    kept, sized = {key: value for key, value in settings.items() if key not in ('width', 'height', 'megapixels')}, _sized(settings, width / height)
+    usual = sized == _sized({}, width / height)          # the usual size: the frame's name alone says it
+    return dict(kept, aspect=aspect, **({} if usual else sized))
 
 
 def _shape(change, card, measure):
@@ -1101,7 +1118,7 @@ def _followed(change, card, links, measure):
     if exact:
         old = dict(width=int(exact[1]), height=int(exact[2]))
         same = abs(_pixels(old) - _pixels(settings)) < 0.03 * _pixels(old)
-        return dict(kept, **(old if same else _sized(settings, old['width'] / old['height'])))
+        return dict(kept, **(old if same else _sized(settings, _named_shape((old['width'], old['height'])))))
     named = before if FRAME.fullmatch(before) else None
     a, b = (int(side) for side in (named or DEFAULT_FRAME).split(':'))
     if _sized(settings, a / b) == _sized({}, a / b):     # the usual size: the frame's name alone says it
@@ -1131,7 +1148,7 @@ def _chosen(change, card, links, measure):
             settings.update(width=before_size[0], height=before_size[1])
     if settings.get('megapixels') and settings.get('megapixels') != was.get('megapixels') and size and size == before_size \
             and (aspect == FOLLOWS or settings.get('aspect_free') is True):
-        shape = size[0] / size[1]                        # another number of pixels in the shape it has
+        shape = size[0] / size[1] if aspect == FOLLOWS else _named_shape(size)      # another number of pixels in the shape it has
         settings = {key: value for key, value in settings.items() if key not in ('width', 'height')}
         return dict(settings, **_sized(settings, shape))
     if aspect and aspect != old:

@@ -31,7 +31,9 @@ LABELS = schema.LABELS
 EDITABLE = ('name', 'description', 'images', 'voice')
 MAX_IMAGES = 6
 MAX_CANDIDATES = 6
-MAX_LORAS = 32
+# What a card read from the disk may hold of each: more than is written, so a card a later version keeps more pictures on
+# is still read after going back to this one, not set aside as damaged.
+MOST_READ = schema.CARD_PICTURES_READ
 MAX_RECEIPTS = 64
 # The FreeVideo input files that cards the user deleted named, by private_store token, with the time noted.
 RELEASED = 'released.json'
@@ -311,15 +313,15 @@ def _check(record, stem):
         logging.getLogger(__name__).warning('Normalized edit marks on a readable cast card')
     card['edited_by_user'] = normalized
     unknown_labels = False
-    for key, limit in (('images', MAX_IMAGES), ('candidates', MAX_CANDIDATES)):
-        if not isinstance(card[key], list) or len(card[key]) > limit:
+    for key in ('images', 'candidates'):
+        if not isinstance(card[key], list) or len(card[key]) > MOST_READ:
             raise ValueError('Invalid pictures')
         for row in card[key]:
             if not isinstance(row['label'], str) or not isinstance(row['media']['file'], str):
                 raise ValueError('Invalid picture')
             unknown_labels |= row['label'] not in LABELS
     loras = card.setdefault('loras', [])
-    if not isinstance(loras, list) or len(loras) > MAX_LORAS or not all(
+    if not isinstance(loras, list) or not all(
             isinstance(row, dict) and isinstance(row.get('name'), str) for row in loras):
         raise ValueError('Invalid LoRAs')
     if card['voice'] is not None:
@@ -356,6 +358,7 @@ class Cast:
         self.deleted = {}
         self._unreadable = set()  # Cards that could not be read, or bad ones whose quarantine rename failed.
         self.changed = threading.Condition(jobs.lock)
+        self._smalls = {}  # Cards a list was shown without their small picture, while a thread makes these.
         self.landing = set()  # Cards whose reference pictures a tick is landing now (under the lock).
         self.load()
 
@@ -630,6 +633,7 @@ class Cast:
         for index, row in enumerate(value.get('images', [])):
             entry = self._picture_at(identity, row['media'], by, index)
             images.append(dict(entry, label=row.get('label', 'other')))
+        self.small(dict(id=identity, kind=value['kind'], images=images))   # here, where nobody waits for it
         voice = self._voice(identity, value['voice']) if value.get('voice') else None
         loras = _loras(value.get('loras'))
         with self.changed:
@@ -669,7 +673,7 @@ class Cast:
         lock: what a list of cards shows beside its rows, without reading each card whole (get() also builds a
         character's sheet of views)."""
         with self.changed:
-            cards = [self._shown(self.records[i]['card']) for i in identities if isinstance(i, str) and i in self.records]
+            cards = [self._listed(self.records[i]['card']) for i in identities if isinstance(i, str) and i in self.records]
             return {card['id']: dict(full=full_view(card), face=face_view(card)) for card in cards}
 
     def list(self, *, q=None, kind=None, origin=None, production=None, limit=50):
@@ -684,7 +688,7 @@ class Cast:
             if production is None:
                 quarantined = {path for path in self.directory.glob('*.json.bad-*') if path.is_file()}
                 unreadable = len(quarantined | {path for path in self._unreadable if path.exists()})
-            return dict(cards=[row_view(self._shown(c)) for c in rows[:limit]], total=len(rows), unreadable=unreadable)
+            return dict(cards=[row_view(self._listed(c)) for c in rows[:limit]], total=len(rows), unreadable=unreadable)
 
     def update(self, identity, value, *, by='builtin', ref=None, revision=None, local=False, client=None, device=False):
         shape = schema.cast_schema('update', local=local)
@@ -692,6 +696,8 @@ class Cast:
         checked = deepcopy(value)
         with self.changed:
             record = self.records.get(identity) if isinstance(identity, str) else None
+            if record is not None:      # a card a later version put more pictures on can be changed here without losing any
+                shape['properties']['images']['maxItems'] = max(MAX_IMAGES, len(record['card']['images']))
             if record is not None and isinstance(checked, dict) and isinstance(checked.get('images'), list):
                 known = {(row['media']['file'], row['label']) for key in ('images', 'candidates')
                          for row in record['card'][key] if row['label'] not in LABELS}
@@ -913,10 +919,35 @@ class Cast:
         small = self.small(card)
         return dict(card, _small=small) if small is not None else card
 
-    def small(self, card):
+    def _listed(self, card):
+        """_shown for a list, read under the lock all jobs share: a small picture not made yet is made by a thread of its
+        own, and until then the sheet itself is shown."""
+        small = self.small(card, make=False)
+        if small is None or small['file']:
+            return dict(card, _small=small) if small is not None else card
+        if not self._smalls:
+            threading.Thread(target=self._make_smalls, name='freevideo-cast-small', daemon=True).start()
+        self._smalls[card['id']] = card
+        return card
+
+    def _make_smalls(self):
+        while True:
+            with self.changed:
+                if not self._smalls:
+                    return
+                identity, card = next(iter(self._smalls.items()))
+            self.small(card)
+            with self.changed:
+                if self._smalls.get(identity) is card:      # else its pictures changed meanwhile: once more
+                    del self._smalls[identity]
+                if not self._smalls:
+                    return      # under the lock, so the next list starts a thread again
+
+    def small(self, card, *, make=True):
         """The picture that stands for this character's close-up, as a media item, or None when the card has a close-up or
         a front of its own, or no sheet. Cut to a small box a sheet shows half of two people; this one is the whole
-        sheet on a clear ground. Named by the sheet's file, which is never written again under its name."""
+        sheet on a clear ground. Named by the sheet's file, which is never written again under its name. Without `make`, one
+        not made yet is {'file': None}."""
         images = card.get('images') or []
         labels = [row['label'] for row in images]
         if card.get('kind') != 'character' or 'sheet' not in labels or 'face' in labels or 'front' in labels:
@@ -931,6 +962,8 @@ class Cast:
                 return None
             target = port.input_path(relative, create=True)
             if not target.is_file():
+                if not make:
+                    return dict(file=None)
                 temporary = target.with_name(target.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
                 try:
                     compose_small(port.input_path(source), temporary)
@@ -992,6 +1025,12 @@ class Cast:
             source = value.get('source', 'image' if ready or loras else 'video')
             if loras and source != 'image':
                 spec.fail('/loras', 'LoRAs for reference pictures require source=image')
+            if loras:
+                # The other views are drawn from the first: a LoRA whose model reads words alone would fail after it.
+                from ..image_gen import image_model
+                needed = getattr(self.jobs.port, 'lora_model', lambda rows: None)(loras)
+                if needed not in (None, image_model.QWEN):
+                    spec.fail('/loras', 'LoRAs made for Qwen-Image 2.1, which draws the views of a card')
             # An explicit image request goes through the image service even when
             # its pack is absent: that failure owns a diagnostic report and a
             # durable job/card, just like a picture requested directly.
@@ -1250,10 +1289,10 @@ class Cast:
                 images, spare = card['images'], pictures
             elif generating['replace']:
                 kept = [r for r in card['images'] if r.get('by') == 'user' and not r.get('generated')]
-                room = MAX_IMAGES - len(kept)
+                room = max(0, MAX_IMAGES - len(kept))
                 images, spare = kept + pictures[:room], pictures[room:]
             else:
-                room = MAX_IMAGES - len(card['images'])
+                room = max(0, MAX_IMAGES - len(card['images']))
                 images, spare = card['images'] + pictures[:room], pictures[room:]
             files = {r['media']['file'] for r in images}
             candidates, seen = [], set()

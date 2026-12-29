@@ -552,6 +552,18 @@ def _whole(staging):
     return size == 8 + length + end
 
 
+def for_pictures_too(path):
+    """The check of a file that may be meant for videos or for pictures: usable when either can use it. What is refused by both
+    keeps the video check's reason. Before the engine is there only the layers' names say which model a file is for."""
+    from .image_gen.loras import check_file
+    from .lora_check import check_installed_file
+    found = check_installed_file(path)
+    if found['usable']:
+        return found
+    picture = check_file(path)
+    return picture if picture['usable'] and (picture.get('model') or found.get('family') == 'moss') else found
+
+
 def finish(staging, name, folder, *, checker=None):
     """Check the staged file; move it into the LoRA folder if it can be used. Returns the name it got (the host lists it
     by that name). A file already called that is never replaced: the new one gets -2, -3 … after its name."""
@@ -602,7 +614,7 @@ class Adder:
         with self.lock:
             self.value.update(kwargs)
 
-    def start(self, url):
+    def start(self, url, checker=None):
         """Raises AddError for a link that is not acceptable, and `busy` while another one is being added; the same link
         asked for again is answered with how far it is."""
         check_url(url)
@@ -614,7 +626,7 @@ class Adder:
             self.stop, self.url = threading.Event(), url.strip()
             self.value = dict(state='running', done=0, total=0, name=None, started=time.time())
             # In this context: whether another device asked for it goes with it (canvas_origin.named).
-            self.thread = threading.Thread(target=contextvars.copy_context().run, args=(awake_for('download', self._run), url.strip(), self.stop), name='freevideo-lora-add', daemon=True)
+            self.thread = threading.Thread(target=contextvars.copy_context().run, args=(awake_for('download', self._run), url.strip(), self.stop, checker or self.checker), name='freevideo-lora-add', daemon=True)
             self.thread.start()
             return dict(self.value)
 
@@ -630,7 +642,7 @@ class Adder:
         if self.stop.is_set():       # pressed between the check and the connection being made
             abort(link)
 
-    def _run(self, url, stop):
+    def _run(self, url, stop, checker):
         def check():
             if stop.is_set():
                 raise InterruptedError('cancelled')
@@ -642,7 +654,7 @@ class Adder:
             try:
                 self._set(state='checking')
                 check()
-                given = finish(staging, name, folder, checker=self.checker)
+                given = finish(staging, name, folder, checker=checker)
             except BaseException:
                 _drop(staging)
                 raise
@@ -695,7 +707,8 @@ async def receive(reader, folder, *, checker=None):
 
 
 def add_routes(routes, adder, folder):
-    """The three routes on an aiohttp route table; `folder()` is the LoRA folder (read off the event loop)."""
+    """The three routes on an aiohttp route table; `folder()` is the LoRA folder (read off the event loop). A page says
+    `pictures` where a LoRA of a picture model has a use too; the video page does not."""
     import asyncio
     from aiohttp import web
 
@@ -721,7 +734,7 @@ def add_routes(routes, adder, folder):
             if body['action'] == 'cancel':
                 return reply(adder.cancel())
             with canvas_origin.asked_by(request):
-                return reply(adder.start(body.get('url')))
+                return reply(adder.start(body.get('url'), for_pictures_too if body.get('pictures') is True else None))
         except AddError as error:
             return reply({'state': 'failed', 'reason': error.reason}, 409 if error.reason == 'busy' else 400)
         except (ValueError, TypeError):
@@ -733,7 +746,8 @@ def add_routes(routes, adder, folder):
             raise web.HTTPForbidden(text='Add LoRA files from the FreeVideo page')
         try:
             where = await asyncio.to_thread(folder)
-            value = await receive(await request.multipart(), where, checker=adder.checker)
+            value = await receive(await request.multipart(), where,
+                                  checker=for_pictures_too if request.query.get('pictures') == '1' else adder.checker)
             with canvas_origin.asked_by(request):
                 await asyncio.to_thread(canvas_origin.named, value['file'])
             return reply(value)
@@ -744,8 +758,8 @@ def add_routes(routes, adder, folder):
 
 
 def register():
-    """GET /freevideo/lora/add: the state of the link being added; POST {action: url, url} or {action: cancel};
-    POST /freevideo/lora/upload: one .safetensors file as multipart."""
+    """GET /freevideo/lora/add: the state of the link being added; POST {action: url, url, pictures} or
+    {action: cancel}; POST /freevideo/lora/upload[?pictures=1]: one .safetensors file as multipart."""
     from . import host
     from .comfy_library import lora_folder
     folders = host.folders()

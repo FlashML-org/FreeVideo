@@ -10,8 +10,9 @@
   "saves": [
     "steps"
   ],
+  "followed_by": "sampler/h3-lightx2v-8",
   "show": {
-    "name": "Turbo",
+    "name": "lightx2v",
     "line": {
       "words": "scheme.sampler.h3-turbo"
     }

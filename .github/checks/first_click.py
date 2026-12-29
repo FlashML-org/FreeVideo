@@ -118,6 +118,14 @@ def programs(began):
     return sorted(rows)
 
 
+def compiled(own):
+    """The compiled forms of the window's files that Qt keeps under FreeVideo's name, all openings together: whether each adds some more.
+    Windows tells Qt where they go, whatever the environment says, so the real folder is looked at beside this check's own."""
+    found = [path.stat().st_size for folder in dict.fromkeys((os.environ['LOCALAPPDATA'], own)) for path in (Path(folder) / 'FreeVideo').rglob('*')
+             if path.parent.name == 'qmlcache' and path.suffix in ('.qmlc', '.jsc')]
+    return '%d compiled window files are kept, %.1f MB' % (len(found), sum(found) / 1e6)
+
+
 class Meanwhile:
     """What there is to see between a click and its window, looked at ten times a second. It decides nothing."""
     def __init__(self, began):
@@ -167,6 +175,7 @@ class Walk:
                 print('    until then:', aside(meanwhile.said), flush=True)
                 time.sleep(1)
                 front = in_front() in new
+                print('    after it:', aside(compiled, self.evidence.computer.env['LOCALAPPDATA']), flush=True)
                 return self.row(how, took, front)
             time.sleep(.1)
         print('    all that time:', aside(meanwhile.said), flush=True)

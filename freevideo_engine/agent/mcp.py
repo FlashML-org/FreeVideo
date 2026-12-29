@@ -31,6 +31,8 @@ LONG_WAIT = 600.
 TOGETHER = 1.       # calls answered less than this before the wait began are of the same message (its next one takes longer)
 SETTLE = 1.5        # how long a wait looks out for the calls sent right after it
 TOLD = ('freevideo_session_post',)      # answers with nothing to act on: "say it, then wait" goes on waiting
+# The name this server goes by until the program that started it has said its own.
+UNNAMED = 'freevideo-mcp'
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 # What session and ref mean, said once for every tool: in the MCP instructions and in the /connect text (guide.py) that
 # an HTTP agent reads. The tool schemas carry no line of their own for them: every client sends the whole list with
@@ -63,7 +65,7 @@ with freevideo_assemble. For durable filming, use freevideo_drama_plan → start
 Cast first: search freevideo_cast_list, reuse the card the user named or one that fits, create a card only if none does.
 If paused is set, wait for the user using get with since and wait=25. Only the user may pause/resume.
 Bring your own footage: render complete video clips on your computer with ffmpeg/Canvas, baking effects into pixels.
-freevideo_import_media reads your local file and uploads content (up to 2 GiB); reuse ref for safe retries.
+freevideo_import_media reads your local file and uploads content; reuse ref for safe retries.
 Poll freevideo_imports about every two seconds until state=ready (failed is terminal), then insert its source=import:<id>
 at an integer frame in a 24 fps project, add subtitles/audio, and export. GET /guide bring_your_own_footage explains
 authenticated source downloads, dimensions and audio. No second video track or blend mode is needed.
@@ -683,7 +685,7 @@ def main(argv=None):
     parser.add_argument('--url', help='FreeVideo address (default: from the installation, else http://127.0.0.1:8188)')
     parser.add_argument('--print-config', action='store_true', help='Print client configuration and exit')
     args = parser.parse_args(argv)
-    client = Client(args.url, root=args.root, name='freevideo-mcp')
+    client = Client(args.url, root=args.root, name=UNNAMED)
     if args.print_config:
         print_config(client.root)
         return 0

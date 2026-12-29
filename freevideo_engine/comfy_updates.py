@@ -68,6 +68,9 @@ def launcher_view(status):
         view['rollback'] = {k: status['rollback'].get(k) for k in (
             'back', 'earlier', 'forward', 'skipped', 'bytes', 'switching', 'refused', 'back_download', 'back_download_bytes',
             'earlier_download', 'earlier_download_bytes', 'forward_download', 'forward_download_bytes', 'offline', 'back_starts', 'earlier_starts')}
+        # What the earlier version downloads of the video model, and what the disk lacks for all of it: only when there is any.
+        view['rollback'].update({k: status['rollback'][k] for k in ('back_model_bytes', 'back_short_bytes', 'earlier_model_bytes', 'earlier_short_bytes')
+                                 if type(status['rollback'].get(k)) is int and status['rollback'][k] > 0})
         view['skipped'] = status.get('skipped') if isinstance(status.get('skipped'), str) else ''
     auto = status.get('auto_update')
     if isinstance(auto, dict):

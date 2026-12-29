@@ -1,3 +1,4 @@
+import {LONGEST_SIDE} from './model_limits.js';
 export function canvasDimensions(pixels, ratio) {
     const total = pixels * 1024 ** 2;
     return [Math.round(Math.sqrt(total * ratio) / 32) * 32, Math.round(Math.sqrt(total / ratio) / 32) * 32];
@@ -18,7 +19,7 @@ export function imageSizeSelection(pixels, ratio, width, height) {
 
 // A shape and resolution the node cannot take is brought to the nearest size it can, never refused.
 export function fittedDimensions(pixels, ratio) {
-    const [w, h] = canvasDimensions(pixels, ratio), fit = n => Math.min(4096, Math.max(256, n));
+    const [w, h] = canvasDimensions(pixels, ratio), fit = n => Math.min(LONGEST_SIDE, Math.max(256, n));
     return {width: fit(w), height: fit(h), clamped: fit(w) !== w || fit(h) !== h};
 }
 

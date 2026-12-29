@@ -33,6 +33,9 @@ Item {
     readonly property var kinds: (ready ? view.groups : []).map(function(group) { return Object.assign({id: group.slots[0]}, group) })
         .filter(function(group) { return kindWords[group.id] !== undefined })
         .sort(function(a, b) { return kindOrder.indexOf(a.id) - kindOrder.indexOf(b.id) })
+    // Every kind keeps its tab: what the chosen model has no place for is greyed there, and no tab moves.
+    readonly property var tabKinds: !kinds.length ? [] : kindOrder.map(function(id) { for (var i = 0; i < kinds.length; i++) if (kinds[i].id === id) return {id: id, there: true}; return {id: id, there: false} })
+    onKindsChanged: if (kinds.length && !kindOf(tab)) choose("sampler")
     function kindOf(slot) { for (var i = 0; i < kinds.length; i++) if (kinds[i].slots.indexOf(slot) >= 0) return kinds[i]; return null }
     property string tab: "attention_global"
     property string at: ""
@@ -44,23 +47,30 @@ Item {
         var seen = {}, rows = view.layers.map(function(row) {
             seen[row.id] = (seen[row.id] || 0) + 1
             var kind = kindOf(row.slots[0])
-            return Object.assign({key: row.id + (seen[row.id] > 1 ? "#" + seen[row.id] : ""), kind: kind ? kind.id : "", title: page.small ? shortOf(row) : titleOf(row), note: placeOf(row), busy: busyOf(row)}, row)
+            return Object.assign({key: row.id + (seen[row.id] > 1 ? "#" + seen[row.id] : ""), kind: kind ? kind.id : "", title: page.small ? shortOf(row) : titleOf(row), note: placeOf(row), busy: busyOf(row), lost: isLost(row.id)}, row)
         })
         function rank(row) { var i = kindOrder.indexOf(row.kind); return i < 0 ? kindOrder.length : i }
         rows.sort(function(a, b) { return rank(a) - rank(b) })
         return rows
     }
     readonly property var chosen: { for (var i = 0; i < layers.length; i++) if (layers[i].key === at) return layers[i]; return null }
+    function isLost(id) { return ready && !!view.lost && view.lost.indexOf(id) >= 0 }      // a file of this computer that is not there any more
     function layerOf(id) { for (var i = 0; i < layers.length; i++) if (layers[i].id === id) return layers[i]; return null }
     onLayersChanged: if (!chosen || chosen.kind !== tab) choose(tab)
     // What the choices depend on. How far a download is changes none of them, so they are not asked for every second of one.
-    readonly property string subject: !ready ? "" : JSON.stringify([view.layers.map(function(row) { return Object.assign({}, row, {bytes: row.bytes > 0}) }), view.estimate, view.ask, view.known, view.added, view.checking, view.measured, loading ? loading.state : ""])
+    readonly property string subject: !ready ? "" : JSON.stringify([view.layers.map(function(row) { return Object.assign({}, row, {bytes: row.bytes > 0}) }), view.estimate, view.ask, view.known, view.added, view.lost, view.checking, view.measured, loading ? loading.state : ""])
     onSubjectChanged: fetch()
     readonly property string open: kind ? kind.id : ""      // `kind` itself is made anew with every view
     onOpenChanged: fetch()
     onTabChanged: if (!chosen || chosen.kind !== tab) choose(tab)      // the lit layer is always one of the open kind
-    function choose(kind) { if (kind !== tab) leaveLink(); tab = kind; for (var i = 0; i < layers.length; i++) if (layers[i].kind === kind) { at = layers[i].key; return } at = "" }
-    function pick(key) { for (var i = 0; i < layers.length; i++) if (layers[i].key === key) { if (layers[i].kind) { if (layers[i].kind !== tab) leaveLink(); tab = layers[i].kind } at = key; return } }
+    // Attention is worked out in two places. Which of them the next piece is for is said first, and changes nothing by itself.
+    property string place: ""           // "": both
+    readonly property var places: kind && kind.id === "attention_global" && kind.slots.length > 1 ? kind.slots : []
+    readonly property string spot: places.indexOf(place) >= 0 ? place : ""
+    readonly property bool split: layers.some(function(row) { return row.kind === tab && row.note !== "" })
+    onSpotChanged: { fetch(); if (spot !== "" && !(chosen && chosen.slots.indexOf(spot) >= 0)) choose(tab) }
+    function choose(kind) { if (kind !== tab) leaveLink(); tab = kind; for (var i = 0; i < layers.length; i++) if (layers[i].kind === kind && (spot === "" || layers[i].slots.indexOf(spot) >= 0)) { at = layers[i].key; return } at = "" }
+    function pick(key) { for (var i = 0; i < layers.length; i++) if (layers[i].key === key) { if (layers[i].kind) { if (layers[i].kind !== tab) leaveLink(); tab = layers[i].kind } at = key; if (layers[i].note) place = layers[i].slots[0]; return } }
     // What a link holds belongs to the kind it was found in. A file that is being added is not left with it: it was asked for.
     function leaveLink() { address.text = ""; if (link && !placing) accel.closeLink() }
     readonly property bool placing: !!link && link.state === "placing"
@@ -93,30 +103,43 @@ Item {
     }
 
     // ---- words -------------------------------------------------------------------------------------------------
+    // Where times are measured here they alone say what is faster: `timed` leaves that half of a line out.
+    readonly property bool timed: ready && view.measured === true
     function lineOf(line) {
         if (!line) return ""
         if (line.text !== undefined) return line.text
         switch (line.words) {
-        case "scheme.model.vdn": return t("Changed attention, much faster", "改过注意力，快得多")
-        case "scheme.model.h3": return t("The original, unchanged. Slower", "官方原版，没有改过，慢一些")
-        case "scheme.precision.int8": return t("Fast, works on every card", "快，所有显卡可用")
+        case "scheme.model.h3": return t("The original, unchanged", "官方原版，没有改过")
+        case "scheme.precision.int8": return timed ? t("Works on every card", "所有显卡可用") : t("Fast, works on every card", "快，所有显卡可用")
         case "scheme.precision.fp8": return t("Close to full precision", "接近原始精度")
         case "scheme.precision.bf16": return t("Full precision, steadiest picture", "原始精度，画面最稳")
-        case "scheme.attention.sage2": return t("The fastest", "最快")
-        case "scheme.attention.torch-flash": return t("Works almost everywhere, a little slower", "兼容性最好，慢一些")
+        case "scheme.attention.sage2": return timed ? "" : t("The fastest", "最快")
+        case "scheme.attention.torch-flash": return timed ? t("Works almost everywhere", "兼容性最好") : t("Works almost everywhere, a little slower", "兼容性最好，慢一些")
         case "scheme.attention.sparse": return t("Only works on videos of 9–10 s with a second pass", "只对 9–10 秒、打开二采的视频起作用")
         case "scheme.attention.cudnn": return t("Comes with NVIDIA cards", "N 卡自带")
         case "scheme.attention.fa2": case "scheme.attention.fa4": return t("Closest to the original picture", "画面最接近原版")
-        case "scheme.sampler.turbo": return t("Small first, then full detail", "先小后大，补足细节")
-        case "scheme.sampler.h3-turbo": return t("First pass small, second pass larger with more detail", "一采先做小的，二采放大补细节")
-        case "scheme.sampler.h3-pika": return t("Same steps, trained by another team, so pictures differ a little", "步数一样，另一家训练的，画面会有些不同")
-        case "scheme.sampler.pi-h3": return t("Fastest, slightly less detail", "出片最快，细节略少")
-        case "scheme.sampler.plain": return t("No LoRA, slowest", "不加 LoRA，最慢")
+        // Nothing is said of how a maker's steps look: that is for the films to show.
+        case "scheme.sampler.plain": case "scheme.sampler.h3-plain": return t("Without acceleration", "不加速")
         case "scheme.added": return t("Added by you", "自己添加的")
         case "scheme.step_cache.easycache-av": return t("Takes almost no memory", "几乎不占内存")
         case "scheme.step_cache.fbcache": return t("Works out a little, then decides what to skip", "先算一段再定跳不跳")
         }
         return ""
+    }
+    readonly property var model: { for (var i = 0; i < layers.length; i++) if (layers[i].kind === "model") return layers[i]; return null }
+    // The one line about the chosen piece, below the list: a way of sampling is made for one model, which comes with it.
+    function sayOf(row) {
+        var own = lineOf(row.line)
+        if (row.kind !== "sampler" || !model || !model.name) return own
+        var with_ = !small && fetched(model.bytes) > 0 ? t("Uses the {model} model, downloaded with it", "和 {model} 模型一起用，会一起下载", {model: model.name}) : t("Uses the {model} model", "和 {model} 模型一起用", {model: model.name})
+        return [own, with_].filter(Boolean).join(" · ")
+    }
+    // What choosing it fetches, the model it needs with it: the newer figures are the pyramid's. What is made here from files of
+    // this computer counts as a byte short until then (model_providers.Beside): no size is said of that, and it is not a download.
+    function fetched(bytes) { return bytes < 8 ? 0 : bytes }
+    function toFetch(row) {
+        var on = layerOf(row.id)
+        return fetched(on ? on.bytes : row.bytes) + (tab === "sampler" && !row.with_model && model ? fetched(model.bytes) : 0)
     }
     function why(code) {
         switch (code) {
@@ -134,7 +157,8 @@ Item {
         return n === 1 ? t("1 piece needs a newer FreeVideo and was left out", "1 件需要更新 FreeVideo 才能用，没有带上")
                        : t("{n} pieces need a newer FreeVideo and were left out", "{n} 件需要更新 FreeVideo 才能用，没有带上", {n: n})
     }
-    function linkWhy(code, steps) {
+    function siteOf(host) { return host === "modelscope" ? t("ModelScope", "魔搭") : "Hugging Face" }
+    function linkWhy(code) {
         switch (code) {
         case "gone": return t("The file is no longer there", "找不到这个文件")
         case "disk_space": return t("Not enough disk space to add it", "磁盘空间不够，未能添加")
@@ -145,7 +169,7 @@ Item {
         case "image": return t("This LoRA is for images", "这是做图片用的 LoRA")
         case "other-model": return t("This LoRA was made for another model", "这个 LoRA 是给别的模型做的")
         case "whole": case "packed": return t("A whole model. Only LoRA files can be added", "这是整套模型，目前只能添加 LoRA")
-        case "steps": return t("This is a {n}-step LoRA. Only 8 steps are supported for now.", "这是 {n} 步的 LoRA，目前只支持 8 步", {n: steps})
+        case "steps": case "unsupported": return t("This LoRA is not supported yet", "暂时不支持这个 LoRA")
         case "layers": return t("This LoRA can't be used with INT8.", "这个 LoRA 不能和 INT8 一起用")
         case "acceleration": return t("Only works with its own model weights", "要配它自己的模型权重才能使用")
         case "sign_in": return t("This repository can only be downloaded after a sign-in", "这个仓库要登录后才能下载")
@@ -161,6 +185,7 @@ Item {
     readonly property bool linkAgain: !!link && link.state === "failed" && !!link.address && ["unreachable", "connection", "server", "certificate", "busy", "failed"].indexOf(link.reason) >= 0
     function together(names) { return names.length === 2 ? t("{a} and {b}", "{a}、{b}", {a: names[0], b: names[1]}) : names.join(t(", ", "、")) }
     function whyNot(row) {
+        if (row.why === "against") return t("Not together with {piece}", "不能和 {piece} 一起用", {piece: row.against})
         if (row.why === "planned" && row.lacks) return t("{set} uses {piece}, which cannot be installed yet", "{set}用 {piece}，暂时还不能安装", {"set": nameOfSet(row), piece: row.lacks})
         return row.why === "not_installed" && row.lacks ? t("{set} uses {piece}, which cannot be changed yet", "{set}用 {piece}，暂时还不能更换", {"set": nameOfSet(row), piece: row.lacks}) : why(row.why)
     }
@@ -172,12 +197,49 @@ Item {
         if (s || !parts.length) parts.push(t("{n} s", "{n} 秒", {n: s}))
         return parts.slice(0, 2).join(" ")
     }
+    // How long a video is, to the second, as the Create page writes it; `span` is about waiting and rounds.
+    function lasting(n) {
+        var h = Math.floor(n / 3600), m = Math.floor(n % 3600 / 60), s = n % 60, parts = h ? [t("{n} h", "{n} 小时", {n: h})] : []
+        if (m && s) parts.push(t("{minutes} min {seconds} s", "{minutes} 分 {seconds} 秒", {minutes: m, seconds: s}))
+        else if (m) parts.push(t("{minutes} min", "{minutes} 分钟", {minutes: m}))
+        else if (s || !h) parts.push(t("{n} s", "{n} 秒", {n: s}))
+        return parts.join(" ")
+    }
+    // Beside the name of the disk or folder it is about.
+    function placeProblem(problem) {
+        switch (problem) {
+        case "fat32": return t("Can't store files over 4 GB", "不能存放 4 GB 以上的文件")
+        case "disconnected": return t("Not connected", "没有连接")
+        case "missing": return t("Folder missing", "文件夹不在了")
+        case "read-only": return t("Read-only", "不能写入")
+        }
+        return ""
+    }
+    // One row for each maker, with every number of steps of theirs: the recommended one first, the many steps of the original last.
+    function makersOf(rows) {
+        var found = [], named = {}
+        rows.forEach(function(row, i) {
+            var key = row.own || row.steps === undefined || row.steps === null ? row.id : "name:" + row.name
+            if (!named[key]) { named[key] = {rows: [], at: i}; found.push(named[key]) }
+            named[key].rows.push(row)
+        })
+        function rank(one) { var most = one.rows[0].steps || 0; return one.rows.some(function(row) { return row.recommended }) ? -1 : most > 12 ? 100 : 12 - most }
+        found.forEach(function(one) { one.rows.sort(function(a, b) { return b.steps - a.steps }) })
+        if (tab === "sampler") found.sort(function(a, b) { return rank(a) - rank(b) || a.at - b.at })
+        return found.map(function(one) { return one.rows })
+    }
+    // Beside others with other steps, how long a video takes with it says more than by how much it is faster: by this computer's own videos made with it, else nothing.
+    function lasts(row) {
+        if (!view.measured || row.seconds === undefined || row.seconds === null) return ""
+        var time = span(Math.max(1, row.seconds))
+        return row.sure === true ? time : t("about {time}", "约 {time}", {time: time})
+    }
     function apart(row) {
         if (row.delta == null || !view.measured) return ""
         var by = Math.abs(row.delta) < 1 ? "" : span(Math.abs(row.delta))
-        if (row.instead) return by ? row.delta < 0 ? t("Switches to {piece}, {time} faster", "换成 {piece}，快 {time}", {piece: row.instead, time: by}) : t("Switches to {piece}, {time} slower", "换成 {piece}，慢 {time}", {piece: row.instead, time: by})
-            : t("Switches to {piece}, same speed", "换成 {piece}，一样快", {piece: row.instead})
-        return !by ? t("Same speed", "一样快") : row.delta < 0 ? t("{time} faster", "快 {time}", {time: by}) : t("{time} slower", "慢 {time}", {time: by})
+        // As fast as the present set only where videos made here with either say so: nothing is said of what was worked out.
+        if (!by) return row.sure === true && view.sure === true ? t("Same speed", "一样快") : ""
+        return row.delta < 0 ? t("{time} faster", "快 {time}", {time: by}) : t("{time} slower", "慢 {time}", {time: by})
     }
     function sayItem(item) {
         var name = item.name || "", other = item.other_name || ""
@@ -187,7 +249,10 @@ Item {
         case "came_along": return t("{piece} comes with {cause}", "{piece} 跟着 {cause} 一起换上", {piece: name, cause: other})
         case "went_along": if (item.instead) return t("{cause} cannot be used with {piece}. Switched to {new}", "{cause} 不能和 {piece} 一起用，已换成 {new}", {piece: name, cause: other, "new": item.instead})
             return t("{piece} does not go with {cause} and was taken off", "{piece} 和 {cause} 不能一起用，已拿掉", {piece: name, cause: other})
+        case "against": return t("Not together with {piece}", "不能和 {piece} 一起用", {piece: name})
         case "changed": return t("{piece} was set to match {cause}", "{piece} 按 {cause} 调好了", {piece: name, cause: other})
+        case "placed": return item.slot === "attention_window" ? t("{piece} is used for Local; Global still uses {other}.", "{piece} 用在局部，全局仍用 {other}。", {piece: name, other: other})
+            : t("{piece} is used for Global; Local still uses {other}.", "{piece} 用在全局，局部仍用 {other}。", {piece: name, other: other})
         case "required": return t("One of these has to stay. Choose another to replace it", "这一类要留一件，点别的就会替换")
         case "taken": return t("{piece} was taken off", "已拿掉 {piece}", {piece: name})
         case "dropped": return t("Taken off the list", "已从列表移除")
@@ -209,18 +274,19 @@ Item {
 
     // ---- what the wardrobe shows -------------------------------------------------------------------------------
     property var lists: ({})
-    function fetch() { if (ready && kind) accel.options(kind.id) }
+    function fetch() { if (ready && kind) accel.options(kind.id, false, spot ? [spot] : []) }
     // A way of working this computer has not got is no choice; one its card cannot run is shown last, and says so.
     function rowsOf(kind) { var rows = (lists[kind] || []).filter(function(row) { return row.why !== "kernel" || row.here.length }); return rows.filter(function(row) { return row.can || row.here.length }).concat(rows.filter(function(row) { return !row.can && !row.here.length })) }
     Connections {
         target: accel
         function onOptionsReady(slot, list) { var next = Object.assign({}, page.lists); next[slot] = list; page.lists = next }
         function onLinkAdded(id) { address.text = ""; if (page.tab === page.kindOf("sampler").id) page.at = id }      // another kind was opened meanwhile: that stays
-        function onRefused() { page.asked = page.waiting = false; if (page.apply.short > 0) blink.restart() }
+        function onRefused() { page.asked = page.waiting = saving.going = false; if (page.apply.short > 0) blink.restart() }
         function onCodeReady(uid, code) {
             if (!code.text) return
             backend.copy(code.text)
-            toast.say(code.left_out.length ? t("Copied. Left out: {names}", "已复制。带不走：{names}", {names: code.left_out.join(t(", ", "、"))}) : t("Copied {code}", "已复制 {code}", {code: code.text}))
+            toast.say(code.left_out.length === 1 ? t("Code copied, without {name}: it is only on this computer.", "分享码已复制，不包括 {name}：它只在这台电脑上。", {name: code.left_out[0]})
+                : code.left_out.length ? t("Code copied, without {n} files that are only on this computer.", "分享码已复制，不包括 {n} 个只在这台电脑上的文件。", {n: code.left_out.length}) : t("Copied {code}", "已复制 {code}", {code: code.text}))
         }
     }
     property int heard: -1
@@ -235,7 +301,7 @@ Item {
                 toast.say(view.said.items.map(sayItem).filter(function(text, i, all) { return all.indexOf(text) === i }).slice(0, 2).join(t("; ", "；")), !whole && view.can_undo && !code.match(/^(code_(?!worn)|not_|required|added_in_use|set_)/), whole)
             } else if (!first) toast.opacity = 0          // something else was done: what was said of the change before is over
         }
-        if (pasting.opened && pasting.hurried && view.code) pasting.wear(view.code)
+        if (pasting.opened && pasting.hurried && view.code && !view.code.waits) pasting.wear(view.code)
         if (naming !== null && view.sets.length > naming.count) { renaming = view.sets[view.sets.length - 1].id; naming = null }
         if (couldRestore && !view.can_restore && toast.restore) toast.opacity = 0      // the set is back: nothing is left to undo there
         couldRestore = view.can_restore
@@ -273,7 +339,7 @@ Item {
         }
         function cancel() { held = null; stage.drag = null }
     }
-    function putOn(id) { at = id; accel.put(tab, id) }
+    function putOn(id) { at = id; if (spot) accel.put(spot, id, [spot]); else accel.put(tab, id) }
     function takeOff(key) { for (var i = 0; i < layers.length; i++) if (layers[i].key === key) { accel.take(layers[i].slots[0], layers[i].id); return } }
 
     // ---- the page ----------------------------------------------------------------------------------------------
@@ -285,7 +351,7 @@ Item {
         tabOn: "#ffffff", field: "#f5f4f2", fieldEdge: "#dddcd7", mark: "#e6e5e1", markOver: "#dad9d4", waits: "#e6e5e1", load: "#d5e2f6",
         loaded: "#9dbff0", choice: "#ecebe8", choiceOver: "#dfded9", veil: "#661d1d1f", good: "#17734f", used: "#17734f", list: "#f3f2ef", listOver: "#e9e8e4",
         listLine: "#dddcd7", toast: "#ffffff", pieceOn: "#e3edfa", pieceOver: "#e3e2dd", take: "#ffffff", takeOver: "#c43a4a", edge: "#a3a3a8",
-        wire: "#8a8a90"
+        wire: "#8a8a90", stepWell: "#ffffff", wellOver: "#f2f6fc"
     }) : ({
         bright: "#ffffff", quiet: "#a3aebc", faint: "#7b8796", off: "#828994", soft: "#c4d4e6", plain: "#dbe3ec", name: "#c5ced9", ground: "#18212c",
         key: "#1a232f", keyIn: "#1a232f", keyOver: "#243040", over: "#1c2531", goOff: "#2a394c", goOver: "#8cc6ff", goInk: "#0b1622", line: "#3a4a5e", well: "#243142", wellUp: "#243142",
@@ -293,7 +359,7 @@ Item {
         tabOn: "#2a394c", field: "#111923", fieldEdge: "#263344", mark: "#243142", markOver: "#2f4057", waits: "#1d2632", load: "#24344a",
         loaded: "#3a6ea5", choice: "#263140", choiceOver: "#2f3c4e", veil: "#b8070a0f", good: "#72dcaa", used: "#76d9b3", list: "#19212c", listOver: "#212c3a",
         listLine: "#273240", toast: "#263241", pieceOn: "#203850", pieceOver: "#2c3849", take: "#0f1a27", takeOver: "#ff6b7a", edge: "#7b8796",
-        wire: "#5b6c80"
+        wire: "#5b6c80", stepWell: "#0f1620", wellOver: "#1a2636"
     })
     readonly property color cardInk: theme.raised         // a small key of the launcher; under the pointer one step brighter
     readonly property color quietInk: page.tone.quiet
@@ -322,6 +388,12 @@ Item {
         FToolTip { visible: round.hovered && round.tip !== "" && !win.dialogShown; text: round.tip }
     }
     readonly property color ground: page.tone.ground
+    // A key of the list says "8 steps" where that is short enough in the page's language, else the number: its tab names what it counts.
+    FontMetrics { id: stepFont; font.family: backend.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+    FontMetrics { id: usualFont; font.family: backend.fontFamily; font.pixelSize: 12 }
+    // Where the column of steps begins: after a short name with the word for the recommended one.
+    readonly property int stepsAt: small ? 88 : Math.max(143, Math.min(158, Math.ceil(usualFont.advanceWidth(t("Recommended", "推荐"))) + 64))
+    readonly property bool stepWords: !small && stepFont.advanceWidth(t("{a} steps", "{a} 步", {a: 20})) <= 38
     component Fade: Rectangle {     // what runs on under an edge fades there instead of being cut
         id: fade
         property color from
@@ -363,14 +435,61 @@ Item {
         property int high: 100
         property string shown: String(value)
         property string what: ""
+        property bool compact: false
         property color ground: page.tone.well
+        // Its number can be typed as well: a click on it opens the field, and every way out of the field but Escape takes what is there.
+        property bool typed: false
+        property bool typing: false
+        property int given: -1          // typed just now, until the page has it: − and + go on from there
+        readonly property int now: given < 0 ? value : given
+        // What the field says as it is typed: null while it is no number.
+        readonly property var written: { var n = parseFloat(field.text.replace(",", ".")); return typing && field.text.trim() !== "" && isFinite(n) ? Math.round(n) : null }
         signal wanted(int value)
-        implicitWidth: row.implicitWidth; implicitHeight: 36; radius: 18; color: ground
+        signal brought(string end)      // "low" or "high": what was typed lay beyond it
+        onValueChanged: given = -1
+        function finish(keep) {
+            if (!typing) return
+            var n = written
+            typing = false
+            if (!keep || n === null) return
+            given = Math.max(low, Math.min(high, n))
+            if (given !== n) brought(n > high ? "high" : "low")
+            if (given !== value) wanted(given)
+            else given = -1
+        }
+        implicitWidth: row.implicitWidth; implicitHeight: compact ? 32 : 36; radius: 18; color: ground
         Row {
             id: row
-            RoundKey { path: "M6 12h12"; enabled: stepper.value > stepper.low; Accessible.name: stepper.what + " −"; onClicked: stepper.wanted(stepper.value - 1) }
-            FText { text: stepper.shown; height: 36; lineHeight: 1; width: Math.max(40, implicitWidth + 8); wrapMode: Text.NoWrap; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-            RoundKey { path: "M12 6v12M6 12h12"; enabled: stepper.value < stepper.high; Accessible.name: stepper.what + " +"; onClicked: stepper.wanted(stepper.value + 1) }
+            RoundKey { implicitWidth: stepper.compact ? 30 : 36; implicitHeight: stepper.height; objectName: stepper.objectName + "Less"; path: "M6 12h12"; enabled: stepper.value > stepper.low; Accessible.name: stepper.what + " −"; onClicked: { stepper.finish(true); if (stepper.now > stepper.low) stepper.wanted(stepper.now - 1) } }
+            Item {
+                height: stepper.height; width: stepper.typing ? Math.max(58, field.implicitWidth + unit.implicitWidth + 26) : Math.max(stepper.compact ? 28 : 40, number.implicitWidth + 8)
+                AbstractButton {
+                    id: opener
+                    objectName: stepper.objectName + "Value"; visible: stepper.typed && !stepper.typing; anchors.fill: parent; hoverEnabled: true
+                    background: Rectangle { anchors.fill: parent; anchors.topMargin: 3; anchors.bottomMargin: 3; radius: 10; color: opener.hovered ? page.tone.over : "transparent"; border.width: opener.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    Accessible.name: stepper.what + " " + stepper.shown; Accessible.description: t("Click to type an exact length", "点击输入精确时长")
+                    onClicked: { stepper.given = -1; field.text = stepper.value; stepper.typing = true; field.forceActiveFocus(); field.selectAll() }
+                }
+                FText { id: number; objectName: stepper.objectName + "Shown"; visible: !stepper.typing; text: stepper.shown; anchors.fill: parent; lineHeight: 1; wrapMode: Text.NoWrap; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                Rectangle {
+                    visible: stepper.typing; anchors.fill: parent; anchors.topMargin: 3; anchors.bottomMargin: 3; radius: 10; color: page.tone.sheet; border.width: 2; border.color: theme.accent
+                    Row {
+                        anchors.centerIn: parent; spacing: 5
+                        TextInput {
+                            id: field
+                            objectName: stepper.objectName + "Field"; anchors.verticalCenter: parent.verticalCenter; maximumLength: 7; selectByMouse: true
+                            font.family: backend.fontFamily; font.pixelSize: 15; color: theme.text; selectionColor: Qt.alpha(theme.accent, .35); selectedTextColor: theme.text
+                            onAccepted: { stepper.finish(true); opener.forceActiveFocus() }
+                            onActiveFocusChanged: if (!activeFocus) stepper.finish(true)
+                            Keys.onEscapePressed: function(event) { stepper.finish(false); opener.forceActiveFocus(); event.accepted = true }
+                            Accessible.name: stepper.what
+                        }
+                        FText { id: unit; anchors.baseline: field.baseline; wrapMode: Text.NoWrap; color: page.quietInk; text: t("{n} s", "{n} 秒", {n: ""}).trim() }
+                    }
+                }
+            }
+            RoundKey { implicitWidth: stepper.compact ? 30 : 36; implicitHeight: stepper.height; objectName: stepper.objectName + "More"; path: "M12 6v12M6 12h12"; enabled: stepper.value < stepper.high; Accessible.name: stepper.what + " +"; onClicked: { stepper.finish(true); if (stepper.now < stepper.high) stepper.wanted(stepper.now + 1) } }
         }
     }
     component Choices: Rectangle {
@@ -389,9 +508,10 @@ Item {
                     required property int index
                     readonly property var modelData: choices.rows[index] || ({id: "", text: ""})
                     readonly property bool on: modelData.id === choices.value
-                    implicitHeight: 30; leftPadding: 12; rightPadding: 12; hoverEnabled: true
+                    objectName: choices.objectName ? choices.objectName + "_" + modelData.id : ""
+                    implicitHeight: 30; leftPadding: page.small ? 7 : 12; rightPadding: leftPadding; hoverEnabled: true
                     background: Rectangle { radius: 15; color: key.on ? page.tone.wellOn : "transparent"; border.width: key.visualFocus ? 2 : 0; border.color: theme.accentHover }
-                    contentItem: FText { text: key.modelData.text; wrapMode: Text.NoWrap; font.pixelSize: 13; verticalAlignment: Text.AlignVCenter; color: key.on || key.hovered ? page.tone.bright : page.quietInk }
+                    contentItem: FText { text: key.modelData.text; wrapMode: Text.NoWrap; font.pixelSize: page.small ? 12 : 13; verticalAlignment: Text.AlignVCenter; color: key.on || key.hovered ? page.tone.bright : page.quietInk }
                     Accessible.role: Accessible.RadioButton; Accessible.name: modelData.text; Accessible.checked: on
                     Accessible.description: modelData.tip || ""
                     onClicked: choices.wanted(modelData.id)
@@ -556,7 +676,10 @@ Item {
         objectName: "accelWardrobe"
         width: page.small ? 250 : 352; radius: 20; color: theme.surface; border.color: theme.border; visible: page.ready
         anchors.right: parent.right; anchors.rightMargin: 20; anchors.top: parent.top; anchors.topMargin: 20
-        height: Math.min(tabs.height + 20 + inside.implicitHeight + 22, foot.y - 20)
+        height: foot.y - 20         // as high as the page allows: what stands at its foot does not move from one kind to another
+        // What belongs to the chosen piece, and the field for a link, stay in sight under a long list, which keeps the height of two of its rows, in a small window of three.
+        readonly property real free: height - tabs.height - 28
+        readonly property real under: Math.min(below.implicitHeight, Math.max(100, free - 8 - Math.min(inside.implicitHeight, page.small ? 154 : 122)))
         Rectangle {
             id: tabs
             x: 10; y: 10; width: parent.width - 20; height: tabRow.implicitHeight + 6; radius: 14; color: page.tone.tabs
@@ -564,28 +687,31 @@ Item {
                 id: tabRow
                 x: 3; y: 3; width: parent.width - 6
                 // A long word gets more of the line than a short one.
-                readonly property var wide: page.kinds.map(function(kind) { return Math.ceil(tabFont.advanceWidth(page.kindWords[kind.id] || "")) })
+                readonly property var wide: page.tabKinds.map(function(kind) { return Math.ceil(tabFont.advanceWidth(page.kindWords[kind.id] || "")) })
                 readonly property int needed: wide.reduce(function(sum, one) { return sum + one }, 0)
                 readonly property bool oneLine: needed + 6 * wide.length <= width
                 readonly property int spare: Math.max(0, Math.floor((width - needed) / Math.max(1, wide.length)))
                 Repeater {
                     id: tabKeys
-                    model: page.kinds.length
+                    model: page.tabKinds.length
                     Button {
                         id: tabKey
                         required property int index
-                        readonly property var modelData: page.kinds[index] || ({id: ""})
+                        readonly property var modelData: page.tabKinds[index] || ({id: "", there: false})
                         readonly property bool on: modelData.id === page.tab
                         objectName: "accelTab_" + modelData.id
                         implicitHeight: 38; padding: 0; hoverEnabled: true
                         width: tabRow.oneLine ? (tabRow.wide[index] || 0) + tabRow.spare : Math.floor(tabRow.width / 3)
                         background: Rectangle { radius: 11; color: tabKey.on ? page.tone.tabOn : "transparent"; border.width: tabKey.visualFocus ? 2 : 0; border.color: theme.accentHover }
                         contentItem: FText { text: page.kindWords[tabKey.modelData.id] || ""; wrapMode: Text.NoWrap; elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                            font.pixelSize: 14; font.weight: tabKey.on ? Font.DemiBold : Font.Normal; color: tabKey.on || tabKey.hovered ? page.tone.bright : page.quietInk }
-                        Accessible.role: Accessible.PageTab; Accessible.name: page.kindWords[modelData.id] || ""; Accessible.checked: on
-                        onClicked: page.choose(modelData.id)
-                        Keys.onLeftPressed: if (index > 0) { tabKeys.itemAt(index - 1).forceActiveFocus(); page.choose(page.kinds[index - 1].id) }
-                        Keys.onRightPressed: if (index < page.kinds.length - 1) { tabKeys.itemAt(index + 1).forceActiveFocus(); page.choose(page.kinds[index + 1].id) }
+                            font.pixelSize: 14; font.weight: tabKey.on ? Font.DemiBold : Font.Normal; color: !tabKey.modelData.there ? page.offInk : tabKey.on || tabKey.hovered ? page.tone.bright : page.quietInk }
+                        readonly property string reason: modelData.there ? "" : t("Not used with this model", "这个模型用不上")
+                        Accessible.role: Accessible.PageTab; Accessible.name: page.kindWords[modelData.id] || ""; Accessible.checked: on; Accessible.description: reason
+                        FToolTip { visible: tabKey.reason !== "" && (tabKey.hovered || tabKey.visualFocus); text: tabKey.reason }
+                        onClicked: if (modelData.there) page.choose(modelData.id)
+                        function go(by) { for (var i = index + by; i >= 0 && i < page.tabKinds.length; i += by) if (page.tabKinds[i].there) { tabKeys.itemAt(i).forceActiveFocus(); page.choose(page.tabKinds[i].id); return } }
+                        Keys.onLeftPressed: go(-1)
+                        Keys.onRightPressed: go(1)
                     }
                 }
             }
@@ -593,87 +719,146 @@ Item {
         }
         Flickable {
             id: scroll
-            anchors.left: parent.left; anchors.right: parent.right; anchors.top: tabs.bottom; anchors.bottom: parent.bottom
-            anchors.margins: 10; anchors.topMargin: 12; clip: true; contentHeight: inside.implicitHeight; boundsBehavior: Flickable.StopAtBounds
+            objectName: "accelStepsList"
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: tabs.bottom
+            anchors.margins: 10; anchors.topMargin: 8; height: wardrobe.free - wardrobe.under - 8; clip: true; contentHeight: inside.implicitHeight; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
             ScrollBar.vertical: FScrollBar { }
-            ColumnLayout {
+            Column {
                 id: inside
-                width: scroll.width; spacing: 10
-                GridLayout {
-                    Layout.fillWidth: true; columns: page.small ? 1 : 2; columnSpacing: 8; rowSpacing: 8; uniformCellWidths: true
-                    Repeater {
-                        id: cards
-                        readonly property var rows: page.rowsOf(page.tab)
-                        model: rows.length
-                        AccelCard {
-                            required property int index
-                            row: cards.rows[index] || ({id: "", name: "", here: [], places: [], can: false, bytes: 0}); host: page
-                            Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
-                        }
+                width: scroll.width; spacing: 8      // no room is made for the bar only when it scrolls: other widths wrap other words, and it would never settle
+                Repeater {
+                    id: cards
+                    readonly property var rows: page.rowsOf(page.tab)
+                    readonly property var makers: page.makersOf(rows)
+                    model: makers.length
+                    AccelCard {
+                        required property int index
+                        rows: cards.makers[index] || []; host: page; width: inside.width
                     }
                 }
-                FText {
-                    objectName: "accelNoEffect"
-                    readonly property var steps: { for (var i = 0; i < page.layers.length; i++) if (page.layers[i].kind === "sampler") return page.setting(page.layers[i], "steps"); return 0 }
-                    Layout.fillWidth: true; Layout.leftMargin: 8; Layout.rightMargin: 8; font.pixelSize: 13; color: page.quietInk
-                    visible: page.tab === "step_cache" && !!page.chosen && page.chosen.notes.indexOf("no_effect") >= 0
-                    text: t("With {n} steps {cache} hardly ever skips one", "{n} 步时 {cache} 几乎跳不到", {n: steps, cache: page.chosen ? page.chosen.name : ""})
-                }
-                FText {
-                    objectName: "accelOnePass"
-                    Layout.fillWidth: true; Layout.leftMargin: 8; Layout.rightMargin: 8; font.pixelSize: 13; color: page.quietInk
-                    visible: page.tab === "sampler" && !!page.chosen && page.onePass(page.chosen)
-                    text: t("Only an 8-step first pass has a second pass", "只有一采为 8 步时才有二采")
-                }
+            }
+        }
+        Rectangle {     // and there is more of it above
+            anchors.left: scroll.left; anchors.right: scroll.right; anchors.top: scroll.top; height: page.small ? 12 : 24; visible: scroll.interactive && !scroll.atYBeginning
+            gradient: Gradient { GradientStop { position: 0; color: theme.surface } GradientStop { position: 1; color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0) } }
+        }
+        Rectangle {     // the list goes on below
+            objectName: "accelMore"
+            anchors.left: scroll.left; anchors.right: scroll.right; anchors.bottom: scroll.bottom; height: page.small ? 12 : 24; visible: scroll.interactive && !scroll.atYEnd
+            gradient: Gradient { GradientStop { position: 0; color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0) } GradientStop { position: 1; color: theme.surface } }
+        }
+        Flickable {
+            id: lower
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            anchors.margins: 10; height: wardrobe.under; clip: true; contentHeight: below.implicitHeight; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
+            ScrollBar.vertical: FScrollBar { }
+            ColumnLayout {
+                id: below
+                width: lower.width; spacing: 8
                 Rectangle {
-                    Layout.fillWidth: true; implicitHeight: tune.implicitHeight + 20; radius: 16; color: page.cardInk
-                    visible: tune.rows.length > 0 || tune.split
+                    objectName: "accelAbout"
+                    Layout.fillWidth: true; implicitHeight: tune.implicitHeight + 24; radius: 14; color: page.cardInk
+                    visible: tune.about !== "" || tune.rows.length > 0 || tune.placed || tune.against !== "" || tune.unfit
                     ColumnLayout {
                         id: tune
-                        x: 14; y: 10; width: parent.width - 28; spacing: 4
-                        readonly property bool split: !!page.chosen && page.chosen.places.length > 1 && page.layers.filter(function(row) { return row.kind === page.tab }).length > 1
+                        x: 14; y: 12; width: parent.width - 28; spacing: 8
+                        // All that is said of the chosen piece stands here, once.
+                        readonly property string about: page.spot !== "" || !page.chosen || page.chosen.kind !== page.tab ? "" : page.sayOf(page.chosen)
+                        // Why some of the list cannot be chosen now is said once, not in each row: a small window has no room beside a name.
+                        readonly property string against: { for (var i = 0; i < cards.rows.length; i++) if (cards.rows[i].why === "against") return page.whyNot(cards.rows[i]); return "" }
+                        readonly property bool placed: page.places.length > 1 && cards.rows.filter(function(row) { return row.can || row.here.length > 0 }).length > 1
                         readonly property var rows: !page.chosen ? [] : page.chosen.params.filter(function(p) {
                             return p.ready && p.name !== "two_pass" && p.name !== "upscale" })
-                        RowLayout {
-                            visible: tune.split; Layout.fillWidth: true; Layout.preferredHeight: 44
-                            FText { text: t("Used for", "用在"); color: page.quietInk; Layout.fillWidth: true }
+                        FText {      // one line in a small window: what does not fit is read under the pointer
+                            id: says
+                            objectName: "accelSays"; visible: tune.about !== ""; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk; text: tune.about
+                            wrapMode: page.small ? Text.NoWrap : Text.Wrap; elide: page.small ? Text.ElideRight : Text.ElideNone
+                            HoverHandler { id: overSays }
+                            FToolTip { visible: overSays.hovered && says.truncated && !win.dialogShown; text: tune.about }
+                        }
+                        FText {
+                            objectName: "accelSpotSays"; visible: tune.placed && page.spot !== ""; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk
+                            text: page.spot === "attention_window" ? t("Each frame looks at the frames next to it. A choice now changes only Local.", "每一帧看前后相邻的画面。现在选的只换局部。")
+                                                                   : t("Text and sound look at the whole video. A choice now changes only Global.", "文字和声音看整段视频。现在选的只换全局。")
+                        }
+                        // Not made for requests with references: it is used for them all the same, and what is recommended is said here.
+                        readonly property bool unfit: page.tab === "sampler" && !!page.chosen && page.chosen.references === false
+                        FText { objectName: "accelUnfit"; visible: tune.unfit; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk; text: t("With reference media, the default acceleration is recommended.", "带参考素材时推荐用默认方案。") }
+                        FText { objectName: "accelAgainst"; visible: tune.against !== ""; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk; text: tune.against }
+                        FText {
+                            objectName: "accelNoEffect"
+                            readonly property var steps: { for (var i = 0; i < page.layers.length; i++) if (page.layers[i].kind === "sampler") return page.setting(page.layers[i], "steps"); return 0 }
+                            Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk
+                            visible: page.tab === "step_cache" && !!page.chosen && page.chosen.notes.indexOf("no_effect") >= 0
+                            text: t("With {n} steps {cache} hardly ever skips one", "{n} 步时 {cache} 几乎跳不到", {n: steps, cache: page.chosen ? page.chosen.name : ""})
+                        }
+                        FText {
+                            objectName: "accelOnePass"
+                            Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk
+                            visible: page.tab === "sampler" && !!page.chosen && page.onePass(page.chosen)
+                            text: t("Only an 8-step first pass has a second pass", "只有一采为 8 步时才有二采")
+                        }
+                        Rectangle { visible: (tune.rows.length > 0 || tune.placed) && (tune.about !== "" || page.spot !== "" || tune.against !== "" || tune.unfit); Layout.fillWidth: true; implicitHeight: 1; color: page.tone.listLine }
+                        GridLayout {      // the choice stands below its name where they do not fit side by side
+                            visible: tune.placed; Layout.fillWidth: true; rowSpacing: 6
+                            columns: usedFor.implicitWidth + spots.implicitWidth + 12 <= tune.width ? 2 : 1
+                            FText { id: usedFor; text: t("Used for", "用在"); wrapMode: Text.NoWrap; color: page.quietInk; Layout.fillWidth: true }
                             Choices {
-                                rows: [{id: "attention_global", text: t("Global", "全局"), tip: t("Looks at the whole video and keeps it consistent", "看整段视频，管前后一致")},
-                                       {id: "attention_window", text: t("Local", "局部"), tip: t("Looks only nearby and takes care of detail", "只看附近，管细节")}, {id: "both", text: t("Both", "都用")}]
-                                value: page.chosen && page.chosen.slots.length === 1 ? page.chosen.slots[0] : "both"
-                                onWanted: function(id) {
-                                    var me = page.chosen, other = page.layers.filter(function(row) { return row.kind === page.tab && row.key !== me.key })[0]
-                                    if (id === "both") accel.put(me.places[0], me.id)
-                                    else if (other) { var rest = me.places.filter(function(place) { return place !== id }); accel.put(id, me.id, [id]); accel.put(rest[0], other.id, rest) }
+                                id: spots
+                                objectName: "accelSpot"
+                                rows: [{id: "both", text: t("Both", "两处")}, {id: "attention_global", text: t("Global", "全局")}, {id: "attention_window", text: t("Local", "局部")}]
+                                value: page.spot || "both"
+                                onWanted: function(id) { page.place = id === "both" ? "" : id }
+                            }
+                        }
+                        GridLayout {      // two counts stand beside each other where their names are short enough: the list above gets the room
+                            id: counts
+                            visible: tune.rows.length > 0; Layout.fillWidth: true; rowSpacing: 4; columnSpacing: 12; uniformCellWidths: true
+                            readonly property bool both: tune.rows.length === 2 && tune.rows.every(function(p) { return p.type === "int" })
+                            columns: both && !page.small && Math.max(countFont.advanceWidth(t("First pass", "一采")), countFont.advanceWidth(t("Second pass", "二采"))) + 6 + 112 <= (tune.width - 12) / 2 ? 2 : 1
+                            FontMetrics { id: countFont; font.family: backend.fontFamily; font.pixelSize: 13 }
+                            Repeater {
+                                model: tune.rows.length
+                                RowLayout {
+                                    id: line
+                                    required property int index
+                                    readonly property var modelData: tune.rows[index] || ({name: "", type: ""})
+                                    readonly property var words: ({steps: t("First pass", "一采"), refine_steps: t("Second pass", "二采"), strength: t("Strength", "强度")})
+                                    // No steps in the second pass is one pass.
+                                    readonly property bool second: modelData.name === "refine_steps"
+                                    readonly property bool twice: second && page.twice(page.chosen)
+                                    readonly property bool none: second && page.onePass(page.chosen)      // no count of its own changes that
+                                    Layout.fillWidth: true; Layout.preferredHeight: Math.max(page.small ? 32 : 36, countName.implicitHeight + 6); Layout.preferredWidth: 1; spacing: page.small ? 4 : counts.columns > 1 ? 6 : 12
+                                    // A second pass has as many steps as its piece allows: below the fewest it is off, and from there it comes back with those.
+                                    function pass2(value) { return value >= modelData.min ? value : twice ? 0 : modelData.min }
+                                    function tell(value) { if (second) accel.adjust(page.chosen.slots[0], page.chosen.id, value > 0 ? {two_pass: true, refine_steps: value} : {two_pass: false}); else accel.tune(page.chosen.slots[0], page.chosen.id, modelData.name, value) }
+                                    FText { id: countName; text: line.words[line.modelData.name] || line.modelData.name; color: page.quietInk; Layout.fillWidth: true; wrapMode: counts.columns > 1 ? Text.NoWrap : Text.Wrap; font.pixelSize: page.small ? 12 : counts.columns > 1 ? 13 : 15 }
+                                    Stepper { objectName: "accelSteps"; compact: page.small; visible: line.modelData.type === "int"; what: line.words[line.modelData.name] || ""; value: !visible || line.second && !line.twice ? 0 : line.modelData.value; low: !visible || line.second ? 0 : line.modelData.min; high: visible && !line.none ? line.modelData.max : 0; onWanted: function(value) { line.tell(line.second && value > 0 ? line.pass2(value) : value) } }
+                                    Choices { visible: line.modelData.type === "choice"; rows: visible ? line.modelData.choices.map(function(value) { return {id: value, text: value + "×"} }) : []; value: line.modelData.value; onWanted: function(value) { line.tell(value) } }
                                 }
                             }
                         }
-                        Repeater {
-                            model: tune.rows.length
-                            RowLayout {
-                                id: line
-                                required property int index
-                                readonly property var modelData: tune.rows[index] || ({name: "", type: ""})
-                                readonly property var words: ({steps: t("First pass", "一采"), refine_steps: t("Second pass", "二采"), strength: t("Strength", "强度")})
-                                // No steps in the second pass is one pass.
-                                readonly property bool second: modelData.name === "refine_steps"
-                                readonly property bool twice: second && page.twice(page.chosen)
-                                readonly property bool none: second && page.onePass(page.chosen)      // no count of its own changes that
-                                Layout.fillWidth: true; Layout.preferredHeight: 44; spacing: 12
-                                function tell(value) { if (second) accel.adjust(page.chosen.slots[0], page.chosen.id, value > 0 ? {two_pass: true, refine_steps: value} : {two_pass: false}); else accel.tune(page.chosen.slots[0], page.chosen.id, modelData.name, value) }
-                                FText { text: line.words[line.modelData.name] || line.modelData.name; color: page.quietInk; Layout.fillWidth: true }
-                                Stepper { objectName: "accelSteps"; visible: line.modelData.type === "int"; what: line.words[line.modelData.name] || ""; value: !visible || line.second && !line.twice ? 0 : line.modelData.value; low: !visible || line.second ? 0 : line.modelData.min; high: visible && !line.none ? line.modelData.max : 0; onWanted: function(value) { line.tell(value) } }
-                                Choices { visible: line.modelData.type === "choice"; rows: visible ? line.modelData.choices.map(function(value) { return {id: value, text: value + "×"} }) : []; value: line.modelData.value; onWanted: function(value) { line.tell(value) } }
-                            }
-                        }
                     }
+                }
+                Button {
+                    id: openLink
+                    objectName: "accelLinkOpen"
+                    visible: page.view.links === true && !linkBox.visible
+                    Layout.fillWidth: true; implicitHeight: 36; padding: 0; hoverEnabled: true
+                    background: Rectangle { radius: 14; color: openLink.hovered ? page.tone.pieceOver : page.cardInk; border.width: openLink.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                    contentItem: Item { Row { anchors.centerIn: parent; spacing: 8
+                        AccelGlyph { anchors.verticalCenter: parent.verticalCenter; path: "M12 5v14M5 12h14"; size: 16; ink: page.quietInk }
+                        FText { anchors.verticalCenter: parent.verticalCenter; text: t("Paste link", "粘贴链接"); wrapMode: Text.NoWrap; font.pixelSize: 13; color: openLink.hovered ? page.tone.bright : page.quietInk } } }
+                    Accessible.name: address.Accessible.name
+                    onClicked: { linkBox.opened = true; address.forceActiveFocus() }
                 }
                 // A piece of one's own, at the foot of every kind: a link, what it holds, and one key to add it.
                 Rectangle {
                     id: linkBox
                     objectName: "accelLinkBox"
-                    Layout.fillWidth: true; implicitHeight: 48; radius: 16; color: page.tone.field; visible: page.view.links === true
-                    border.width: address.activeFocus ? 2 : 1; border.color: address.activeFocus ? theme.accent : page.tone.fieldEdge
+                    Layout.fillWidth: true; implicitHeight: 52; radius: 14; color: page.cardInk; visible: page.view.links === true && (!page.small || opened || !!page.link || address.text !== "")
+                    property bool opened: false          // in a small window it is a key until it is asked for: the list above gets the room
+                    border.width: address.activeFocus ? 2 : 0; border.color: theme.accent
                     AccelGlyph { id: chain; x: 14; anchors.verticalCenter: parent.verticalCenter; size: 18; ink: address.activeFocus ? theme.accent : page.faintInk
                         path: "M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 6 6l1-1" }
                     TextField {
@@ -682,15 +867,17 @@ Item {
                         anchors.left: chain.right; anchors.leftMargin: 10; anchors.right: fileKey.left; anchors.rightMargin: 6; height: parent.height
                         padding: 0; verticalAlignment: Text.AlignVCenter; background: null; selectByMouse: true; font.family: backend.fontFamily; font.pixelSize: 14; color: page.tone.bright
                         placeholderTextColor: page.faintInk; selectionColor: theme.accentDim; selectedTextColor: theme.text; maximumLength: 2000
-                        placeholderText: page.small || longHint.width > width ? t("Paste link", "粘贴链接") : longHint.text        // cut words say nothing
+                        placeholderText: page.small || longHint.advanceWidth + 8 > width ? t("Paste link", "粘贴链接") : longHint.text        // cut words say nothing
                         TextMetrics { id: longHint; font: address.font
                             text: page.tab === "sampler" ? t("Paste a LoRA link to add steps", "粘贴 LoRA 链接，添加新步数")
                                 : t("Paste a link to add a piece", "粘贴链接，添加{kind}", {kind: page.kindWords[page.tab] || ""}) }
                         Accessible.name: t("Paste a link to add a piece", "粘贴链接，添加{kind}", {kind: page.kindWords[page.tab] || ""})
                         readOnly: page.placing          // the file on its way ends first; Escape gives it up
                         onTextEdited: if (page.link) accel.closeLink()
+                        onActiveFocusChanged: if (!activeFocus && page.small) left.restart()
+                        Timer { id: left; interval: 300; onTriggered: if (!address.activeFocus && !fileKey.activeFocus && !lookKey.activeFocus && !fileKey.hovered && !lookKey.hovered && !win.dialogShown) linkBox.opened = false }
                         onAccepted: linkBox.look()
-                        Keys.onEscapePressed: { text = ""; accel.closeLink() }
+                        Keys.onEscapePressed: { text = ""; accel.closeLink(); if (page.small) { linkBox.opened = false; openLink.forceActiveFocus() } }
                         // One that was read already is over: a pasted address takes its place.
                         Keys.onPressed: function(event) { if (page.link && !page.placing && event.matches(StandardKey.Paste)) text = "" }
                     }
@@ -699,19 +886,19 @@ Item {
                         id: fileKey
                         objectName: "accelLinkFile"
                         enabled: !page.placing
-                        width: 36; height: 36; padding: 0; hoverEnabled: true; anchors.right: lookKey.left; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                        background: Rectangle { radius: 12; color: fileKey.hovered ? page.tone.markOver : page.tone.mark; border.width: fileKey.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                        width: 36; height: 36; padding: 0; hoverEnabled: true; anchors.right: lookKey.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                        background: Rectangle { radius: 12; color: fileKey.hovered ? page.tone.wellOver : page.tone.stepWell; border.width: fileKey.visualFocus ? 2 : 0; border.color: theme.accentHover }
                         contentItem: Item { AccelGlyph { anchors.centerIn: parent; path: "M4 7a2 2 0 0 1 2-2h3.5l2 2.5H18a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"; size: 18; ink: page.tone.soft } }
                         Accessible.name: t("Choose a LoRA file on this computer", "选择电脑里的 LoRA 文件")
                         FToolTip { visible: (fileKey.hovered || fileKey.visualFocus) && !win.dialogShown; text: fileKey.Accessible.name }
-                        onClicked: { address.text = ""; accel.pickFile(t("Choose a LoRA file", "选择 LoRA 文件"), t("LoRA files", "LoRA 文件")) }
+                        onClicked: page.pickFile(false)
                     }
                     Button {
                         id: lookKey
                         objectName: "accelLinkLook"
                         enabled: !page.placing
-                        width: 36; height: 36; padding: 0; hoverEnabled: true; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                        background: Rectangle { radius: 12; color: lookKey.hovered ? page.tone.markOver : page.tone.mark; border.width: lookKey.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                        width: 36; height: 36; padding: 0; hoverEnabled: true; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                        background: Rectangle { radius: 12; color: lookKey.hovered ? page.tone.wellOver : page.tone.stepWell; border.width: lookKey.visualFocus ? 2 : 0; border.color: theme.accentHover }
                         contentItem: Item { AccelGlyph { anchors.centerIn: parent; path: "M5 12h14M13 6l6 6-6 6"; size: 18; ink: page.tone.soft } }
                         Accessible.name: t("See what it is", "看看是什么")
                         onClicked: linkBox.look()
@@ -737,7 +924,7 @@ Item {
                 Rectangle {
                     objectName: "accelFound"
                     visible: !!page.link && page.link.state === "found"
-                    Layout.fillWidth: true; implicitHeight: offer.implicitHeight + 28; radius: 16; color: page.cardInk
+                    Layout.fillWidth: true; implicitHeight: offer.implicitHeight + 28; radius: 14; color: page.cardInk
                     ColumnLayout {
                         id: offer
                         x: 14; y: 14; width: parent.width - 28; spacing: 10
@@ -774,20 +961,22 @@ Item {
                                                     text: file.row.name + (file.row.kind === "lora" && file.row.told ? " " + t("{a} steps", "{a} 步", {a: file.row.steps}) : "") }
                                                 FText { visible: file.row.can; width: parent.width; font.pixelSize: 13; color: page.quietInk
                                                     text: [page.small ? "" : page.kindWords.sampler, win.gb(file.row.bytes), file.row.had === "used" && !page.toCome ? t("In use", "正在使用") : file.row.had === "on" || file.row.had === "used" ? t("Chosen", "已选") : file.row.had ? t("On the list already", "已在列表中") : t("Can be used", "可以使用")].filter(Boolean).join(" · ") }
+                                                FText { objectName: "accelFileUnsure_" + file.index; visible: file.row.can && file.row.sure === false; width: parent.width; font.pixelSize: 13; color: page.quietInk
+                                                    text: t("No settings from the author were found. Common settings are used, and results may be poor.", "未找到作者的设置，按常用设置生成，效果可能不理想") }
                                                 Row { visible: !file.row.can; width: parent.width; spacing: 6
                                                     AccelGlyph { y: 2; path: "M12 4 21 20H3zM12 10v4M12 17.2v.1"; ink: theme.warning; size: 16 }
-                                                    FText { width: parent.width - 22; font.pixelSize: 13; color: page.quietInk; text: page.linkWhy(file.row.why, file.row.steps) } }
+                                                    FText { objectName: "accelFileWhy_" + file.index; width: parent.width - 22; font.pixelSize: 13; color: page.quietInk; text: page.linkWhy(file.row.why) } }
                                             }
                                         }
                                         Accessible.role: Accessible.RadioButton; Accessible.name: fileName.text; Accessible.checked: on
-                                        Accessible.description: row.can ? "" : page.linkWhy(row.why, row.steps)
+                                        Accessible.description: !row.can ? page.linkWhy(row.why) : row.sure === false ? t("No settings from the author were found. Common settings are used, and results may be poor.", "未找到作者的设置，按常用设置生成，效果可能不理想") : ""
                                         onClicked: if (row.can) accel.chooseLink(row.file)
                                         FToolTip { visible: (file.hovered || file.visualFocus) && fileName.truncated && !win.dialogShown; text: fileName.text }
                                     }
                                 }
                             }
                         }
-                        FText { objectName: "accelLinkSteps"; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk; visible: !!offer.picked && !offer.picked.told && !offer.picked.had
+                        FText { objectName: "accelLinkSteps"; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk; visible: !!offer.picked && !offer.picked.told && !offer.picked.had && offer.picked.sure !== false
                             text: offer.picked ? t("No steps are named, so it starts with {n}. A LoRA for a style is chosen in Create", "没有写步数，先按 {n} 步，添加后可以改。画风 LoRA 请在创作页里添加", {n: offer.picked.steps}) : "" }
                         GridLayout {      // the two keys stand below each other where they do not fit side by side
                             Layout.fillWidth: true; Layout.topMargin: 2; columnSpacing: 8; rowSpacing: 8; layoutDirection: Qt.RightToLeft
@@ -802,6 +991,21 @@ Item {
             }
         }
     }
+    // The chosen one of a long list is in sight, also when it was chosen on the pyramid.
+    property var shownCard: null
+    function reveal(card) {
+        if (!card || !card.lit) return
+        shownCard = card
+        toSight()
+        settled.restart()           // the list may be made anew with it: where the card stands is known a moment later
+    }
+    function toSight() {
+        if (!shownCard || !shownCard.lit) return
+        var y = shownCard.mapToItem(inside, 0, 0).y, most = Math.max(0, scroll.contentHeight - scroll.height), edge = small ? 6 : 24
+        if (y + shownCard.height + edge > scroll.contentY + scroll.height) scroll.contentY = Math.min(most, y + shownCard.height + edge - scroll.height)
+        else if (y - 8 < scroll.contentY) scroll.contentY = Math.max(0, y - 8)
+    }
+    Timer { id: settled; interval: 80; onTriggered: page.toSight() }
     // What was found is shown where it will stand, and in sight.
     readonly property string linkState: link ? link.state : ""
     onLinkStateChanged: {
@@ -809,13 +1013,14 @@ Item {
         if (linkState === "found" || linkState === "failed") address.selectAll()        // the next one written or pasted takes its place
         if (linkState) toFound.restart()
     }
-    Timer { id: toFound; interval: 30; onTriggered: scroll.contentY = Math.max(0, scroll.contentHeight - scroll.height) }
+    Timer { id: toFound; interval: 30; onTriggered: lower.contentY = Math.max(0, lower.contentHeight - lower.height) }
 
     // ---- the foot: how long, what for, and the one key ---------------------------------------------------------
     readonly property string line: {
         if (!installed) return t("Available after FreeVideo is installed", "安装 FreeVideo 后可以更换")
         if (!ready) return ""
         if (apply.state === "changing") return ""
+        if (apply.state === "away") return unstopped(apply.missing ? t("The folder \"{name}\" is missing", "文件夹“{name}”不在了", {name: apply.away}) : win.diskProblem("disconnected", diskName(apply.away)))
         if (apply.short > 0) return t("The disk is {size} short", "磁盘空间还差 {size}", {size: win.gb(apply.short < 1e9 ? apply.short : Math.ceil(apply.short / 1e8) * 1e8)})
         if (loading && loading.reason === "disk_space") return t("Not enough disk space", "磁盘空间不足")
         if (loading && loading.reason === "offline") return t("No network. The download continues when it is back", "没有网络，恢复后自动继续下载")
@@ -824,10 +1029,12 @@ Item {
         if (loading && loading.state === "downloading") {
             var left = loading.speed > 0 ? Math.max(1, Math.ceil((loading.bytes - loading.done) / loading.speed / 60)) : 0
             var used = page.sets.filter(function(row) { return row.id === view.in_use })[0]
-            var words = used ? t("\"{name}\" is used until the download ends, then it changes by itself", "下载期间使用“{name}”，完成后自动更换", {name: nameOfSet(used)})
+            var words = apply.instead ? insteadWords : used ? t("\"{name}\" is used until the download ends, then it changes by itself", "下载期间使用“{name}”，完成后自动更换", {name: nameOfSet(used)})
                              : t("The present set is used until the download ends, then it changes by itself", "下载期间使用现在这一套，完成后自动更换")
             return left ? words + " · " + t("about {n} min left", "剩余约 {n} 分钟", {n: left}) : words
         }
+        if (apply.instead) return insteadWords
+        if (apply.state === "lost") return ""
         if (making && (apply.state !== "same" || waiting)) return unstopped(t("The video being made and those queued are not affected.", "正在生成和已排队的视频不受影响。"))
         if (reading) return slow ? checkWords : ""
         if (unread) return unreadWords
@@ -837,35 +1044,41 @@ Item {
         return ""
     }
     function unstopped(words) { return words.replace(/[.。]$/, "") }           // one short line beside a key ends without a full stop, like the others there
+    readonly property string insteadWords: t("Using the recommended set for now", "暂时用推荐的加速生成视频")     // a file of the set in use is gone
     readonly property string unreadWords: t("No time estimate yet", "暂时无法给出预计时间")
+    readonly property string firstWords: t("The time shows after the first video", "用时在第一次生成后显示")      // a time is only that of this set's own videos here
     readonly property string checkWords: t("Checking this computer…", "正在检查这台电脑…")
     // Pressed while a video was being made: the next one uses the set, and until then one may think again.
     property bool waiting: false
     readonly property bool toCome: waiting && apply.state === "same"        // on the page already, not yet in use
     onMakingChanged: if (!making) waiting = false
-    readonly property bool troubled: ready && !!loading && (loading.state === "failed" || loading.reason === "disk_space" || loading.reason === "offline") || apply.short > 0
-    readonly property string keyWords: !installed ? t("Install", "安装") : !ready ? "" : ({same: waiting ? t("Changes after this video", "当前视频完成后更换") : t("In use", "正在使用"), ready: t("Use this set", "使用这一套"),
-        download: apply.same ? t("Download again · {size}", "重新下载 · {size}", {size: win.gb(apply.bytes)}) : t("Download and use · {size}", "下载并使用 · {size}", {size: win.gb(apply.bytes)}), paused: t("Continue download", "继续下载"), failed: t("Continue download", "继续下载"),
-        downloading: loading && loading.reason === "offline" ? t("{n}% downloaded", "已下载 {n}%", {n: percent}) : t("Downloading {n}%", "下载中 {n}%", {n: percent}), cannot: t("Not available", "无法使用"), changing: t("Changing…", "正在更换…")})[apply.state] || ""
+    readonly property bool troubled: ready && !!loading && (loading.state === "failed" || loading.reason === "disk_space" || loading.reason === "offline") || apply.short > 0 || apply.state === "away"
+    function diskName(name) { return /^[A-Z]:$/.test(name) ? t("Drive {letter}", "{letter} 盘", {letter: name[0]}) : name }      // a drive of Windows without a name of its own
+    readonly property string fetchWords: !fetched(apply.bytes) ? t("Use this set", "使用这一套") : apply.same ? t("Download again · {size}", "重新下载 · {size}", {size: win.gb(apply.bytes)}) : t("Download and use · {size}", "下载并使用 · {size}", {size: win.gb(apply.bytes)})
+    readonly property string keyWords: !installed ? t("Install", "安装") : !ready ? "" : ({same: waiting ? t("Changes after this video", "当前视频完成后更换") : t("In use", "正在使用"), ready: t("Use this set", "使用这一套"), lost: t("Add again", "重新添加"),
+        download: fetchWords, paused: t("Continue download", "继续下载"), failed: t("Continue download", "继续下载"),
+        downloading: loading && loading.reason === "offline" ? t("{n}% downloaded", "已下载 {n}%", {n: percent}) : t("Downloading {n}%", "下载中 {n}%", {n: percent}), cannot: t("Not available", "无法使用"), away: t("Not available", "无法使用"), changing: t("Changing…", "正在更换…")})[apply.state] || ""
+    function pickFile(again) { address.text = ""; accel.pickFile(t("Choose a LoRA file", "选择 LoRA 文件"), t("LoRA files", "LoRA 文件"), again) }
+    // The topmost piece whose file is gone, and then the next one: its kind is opened, and its file is asked for.
+    function addAgain() { for (var i = layers.length - 1; i >= 0; i--) if (layers[i].lost) { pick(layers[i].key); break } pickFile(true) }
     Item {
         id: foot
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-        anchors.leftMargin: page.small ? 20 : 36; anchors.rightMargin: 28; anchors.bottomMargin: 28
+        anchors.leftMargin: page.small ? 20 : 36; anchors.rightMargin: 20; anchors.bottomMargin: 28
         // Its height does not follow what is said in it: nothing around it moves when the time comes. A second line of words grows upwards.
         height: 80 + Math.max(0, right.implicitHeight - 92)
         Item {
             id: eta
-            anchors.left: parent.left; anchors.bottom: parent.bottom; visible: page.ready; height: 74; implicitWidth: Math.max(about.implicitWidth, figure.implicitWidth); width: implicitWidth
+            anchors.left: parent.left; anchors.bottom: parent.bottom; visible: page.ready; height: 74; implicitWidth: Math.max(about.width, figure.implicitWidth); width: implicitWidth
             readonly property int asked: page.view.ask ? page.view.ask.seconds : 0       // the view is empty for a moment as the page is left
             readonly property bool awaited: seconds == null && page.reading && page.view.state !== "cannot_run"
             readonly property bool none: seconds == null && !awaited
             readonly property var seconds: page.ready && page.view.estimate ? page.view.estimate.seconds : null
-            readonly property bool sure: seconds != null && page.view.made_here === true      // this very set made such a video here
-            FText { id: about; objectName: "accelTimeOf"; anchors.bottom: parent.bottom; anchors.bottomMargin: eta.none ? 13 : 54; wrapMode: Text.NoWrap; font.pixelSize: 13; color: page.quietInk
-                text: !eta.none ? t("A {n} s video on this computer", "这台电脑做 {n} 秒视频，预计", {n: eta.asked})
-                    : page.view.state === "cannot_run" || page.unread ? "" : page.view.estimate && page.view.estimate.left_out.length ? page.unreadWords : t("After one video, the expected time is shown here", "生成过一条视频后，这里显示预计时间") }
+            FText { id: about; objectName: "accelTimeOf"; anchors.bottom: parent.bottom; anchors.bottomMargin: !eta.none ? 54 : lineCount > 1 ? 2 : 13; width: Math.min(implicitWidth, foot.width - keys.implicitWidth - 16); font.pixelSize: 13; color: page.quietInk
+                text: !eta.none ? t("A {length} video on this computer", "这台电脑做 {length}视频，预计", {length: page.lasting(eta.asked)})
+                    : page.view.state === "cannot_run" || page.unread ? "" : page.view.first_use ? page.firstWords : page.unreadWords }
             Row { id: figure; visible: !eta.none; spacing: 6; anchors.bottom: parent.bottom; height: 50
-            FText { objectName: "accelTimeAbout"; visible: eta.seconds != null && !eta.sure; text: t("about", "约"); wrapMode: Text.NoWrap; font.pixelSize: 20; anchors.baseline: time.baseline }
+            FText { objectName: "accelTimeAbout"; visible: eta.seconds != null && page.view.sure !== true; text: t("about", "约"); wrapMode: Text.NoWrap; font.pixelSize: 20; anchors.baseline: time.baseline }      // worked out from this set's videos of another size or length
             FText { id: time; objectName: "accelTime"; wrapMode: Text.NoWrap; font.pixelSize: page.small ? 30 : 40; font.weight: Font.Bold; height: 50; lineHeight: 1; verticalAlignment: Text.AlignVCenter
                 property real shown: eta.seconds == null ? 0 : eta.seconds
                 Behavior on shown { enabled: !page.calm; NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
@@ -880,7 +1093,7 @@ Item {
                 FText { id: said; objectName: "accelLine"; text: page.line; font.pixelSize: 13; color: page.quietInk; horizontalAlignment: Text.AlignRight
                     property real first: 0          // how long the first line is: the mark goes with it, also when the words need two
                     onLineLaidOut: function(line) { if (line.number === 0) first = line.implicitWidth }
-                    width: Math.min(implicitWidth, right.width - (page.troubled ? 22 : 0) - (again.visible ? again.implicitWidth + 6 : 0)); Accessible.role: Accessible.AlertMessage; Accessible.name: text
+                    width: Math.min(implicitWidth, right.width - (page.troubled ? 22 : 0) - (again.visible ? again.implicitWidth + 6 : 0) - (elsewhere.visible ? elsewhere.implicitWidth + 10 : 0)); Accessible.role: Accessible.AlertMessage; Accessible.name: text
                     AccelGlyph { objectName: "accelMark"; visible: page.troubled; path: "M12 4 21 20H3zM12 10v4M12 17.2v.1"; ink: theme.warning; size: 16
                         x: parent.width - Math.min(parent.first, parent.width) - 22; y: Math.round((parent.height / Math.max(1, parent.lineCount) - height) / 2) + 2 }
                     SequentialAnimation { id: blink; loops: page.calm ? 1 : 2; NumberAnimation { target: said; property: "opacity"; to: .25; duration: 110 } NumberAnimation { target: said; property: "opacity"; to: 1; duration: 190 } }
@@ -892,37 +1105,46 @@ Item {
                     contentItem: FText { id: againWord; text: t("Retry", "重试"); wrapMode: Text.NoWrap; font.pixelSize: 13; font.weight: Font.DemiBold; color: again.hovered ? theme.accentHover : theme.accent }
                     onClicked: accel.check()
                 }
+                Button {
+                    id: elsewhere
+                    objectName: "accelElsewhere"; anchors.baseline: said.baseline; visible: page.apply.elsewhere === true; leftPadding: 4; rightPadding: 0; topPadding: 0; bottomPadding: 0; implicitHeight: elsewhereWord.implicitHeight; hoverEnabled: true
+                    background: Rectangle { color: "transparent"; radius: 4; border.width: elsewhere.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                    contentItem: FText { id: elsewhereWord; text: t("Save elsewhere", "换个位置"); wrapMode: Text.NoWrap; font.pixelSize: 13; font.weight: Font.DemiBold; color: elsewhere.hovered ? theme.accentHover : theme.accent }
+                    onClicked: saving.open()
+                }
             }
-            Row {
+            RowLayout {      // as wide as the wardrobe above, wherever the keys leave room
                 id: keys
-                anchors.right: parent.right; spacing: 10
-                Pill { id: size; objectName: "accelSize"; visible: page.ready
-                    text: page.ready ? t("{n} s · {ratio} · {size}", "{n} 秒 · {ratio} · {size}", {n: page.view.ask.seconds, ratio: page.view.ask.ratio, size: page.sizeName(page.view.ask.pixels)}) : ""
+                anchors.right: parent.right; spacing: 8; width: Math.max(wardrobe.width, implicitWidth)
+                Pill { id: size; objectName: "accelSize"; visible: page.ready; Layout.fillWidth: !go.visible
+                    text: page.ready ? [page.lasting(page.view.ask.seconds), page.view.ask.ratio, page.sizeName(page.view.ask.pixels)].join(" · ") : ""
                     onClicked: asking.opened ? asking.close() : asking.open() }
                 RoundKey { filled: true; visible: page.apply.state === "downloading" && !!page.loading && page.loading.ours === true; objectName: "accelPause"; width: 44; height: 44; path: "M9 6v12M15 6v12"; tip: t("Pause", "暂停"); onClicked: accel.pause() }
                 // Paused, stopped, or another set is looked at meanwhile: the download is given up, and what is in use stays.
-                Pill { visible: !!page.loading && ["paused", "failed", "same"].indexOf(page.apply.state) >= 0; objectName: "accelStop"; text: t("Cancel download", "取消下载"); onClicked: accel.stop() }
+                Pill { visible: !!page.loading && ["paused", "failed", "same", "lost"].indexOf(page.apply.state) >= 0; objectName: "accelStop"; text: t("Cancel download", "取消下载"); onClicked: accel.stop() }
                 Pill { visible: page.waiting && page.apply.state === "same" && !page.loading; objectName: "accelTakeBack"; text: t("Cancel", "取消"); onClicked: { page.waiting = false; page.asked = false; accel.takeBack() } }
                 Pill {
                     id: go
                     objectName: "accelGo"
-                    strong: true; text: page.keyWords; visible: text !== ""; width: Math.max(140, implicitWidth)
-                    readonly property bool quiet: page.installed && ["same", "downloading", "cannot", "changing"].indexOf(page.apply.state) >= 0
+                    // What is in use says so in its row: no key is there for what is done already.
+                    strong: true; text: page.keyWords; visible: text !== "" && !(page.installed && page.apply.state === "same" && !page.waiting); Layout.fillWidth: true; Layout.minimumWidth: Math.max(140, implicitWidth)
+                    readonly property bool quiet: page.installed && ["same", "downloading", "cannot", "away", "changing"].indexOf(page.apply.state) >= 0
                     readonly property bool waits: page.installed && page.reading && !page.known && !quiet
-                    enabled: !quiet && !waits
-                    opacity: waits ? .45 : 1
+                    readonly property bool adding: page.apply.state === "lost" && page.placing       // the file is on its way
+                    enabled: !quiet && !waits && !adding
+                    opacity: waits || adding ? .45 : 1
                     HoverHandler { id: over }
                     FToolTip { visible: go.waits && over.hovered && !win.dialogShown; text: page.checkWords }
-                    onClicked: { if (!page.installed) page.installAsked(); else { page.asked = !page.making; page.waiting = page.making && page.apply.state === "ready"; accel.use() } }
+                    onClicked: { if (!page.installed) page.installAsked(); else if (page.apply.state === "lost") page.addAgain(); else { page.asked = !page.making; page.waiting = page.making && page.apply.state === "ready"; accel.use() } }
                     background: Rectangle {
-                        radius: 22; color: page.installed && (page.apply.state === "same" || page.apply.state === "cannot") ? "transparent" : page.apply.state === "downloading" ? page.tone.load : page.apply.state === "changing" ? page.tone.loaded : go.hovered ? page.tone.goOver : theme.accent
+                        radius: 22; color: page.installed && ["same", "cannot", "away"].indexOf(page.apply.state) >= 0 ? "transparent" : page.apply.state === "downloading" ? page.tone.load : page.apply.state === "changing" ? page.tone.loaded : go.hovered ? page.tone.goOver : theme.accent
                         border.width: go.visualFocus ? 2 : page.waiting && page.apply.state === "same" ? 1.5 : 0; border.color: theme.accentHover
                         Rectangle {      // the key is the bar
                             visible: page.apply.state === "downloading"; radius: 22; height: parent.height; width: Math.max(44, parent.width * page.percent / 100); color: page.tone.loaded
                         }
                     }
                     contentItem: FText { text: go.text; wrapMode: Text.NoWrap; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 15; font.weight: Font.Bold
-                        color: !page.installed ? page.tone.goInk : page.apply.state === "same" ? page.waiting ? page.tone.bright : page.tone.used : page.apply.state === "cannot" ? page.quietInk : page.apply.state === "downloading" || page.apply.state === "changing" ? page.tone.bright : page.tone.goInk }
+                        color: !page.installed ? page.tone.goInk : page.apply.state === "same" ? page.waiting ? page.tone.bright : page.tone.used : page.apply.state === "cannot" || page.apply.state === "away" ? page.quietInk : page.apply.state === "downloading" || page.apply.state === "changing" ? page.tone.bright : page.tone.goInk }
                 }
             }
         }
@@ -936,13 +1158,35 @@ Item {
         objectName: "accelAsking"
         parent: size; width: 320; padding: 18; x: keys.width - size.x - width; y: keys.height - right.height - 10 - height; focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-        background: Sheet { }
+        background: Sheet { MouseArea { anchors.fill: parent; onPressed: forceActiveFocus() } }      // a press beside the field is done with it too
+        onAboutToHide: length.finish(true)
         readonly property var ask: page.ready ? page.view.ask : ({seconds: 5, ratio: "16:9", pixels: .98})
         contentItem: ColumnLayout {
             spacing: 14
             RowLayout {
-                FText { text: t("Length", "时长"); color: page.quietInk; Layout.fillWidth: true }
-                Stepper { ground: page.tone.wellUp; what: t("Length", "时长"); value: asking.ask.seconds; low: 2; high: 7200; shown: t("{n} s", "{n} 秒", {n: value}); onWanted: function(value) { accel.setAsk(value, asking.ask.ratio, asking.ask.pixels) } }
+                spacing: 10
+                Item {
+                Layout.fillWidth: true; implicitHeight: 36
+                // It makes way where what is said beside it needs its room.
+                FText { id: lengthWord; objectName: "accelLengthWord"; text: t("Length", "时长"); color: page.quietInk; wrapMode: Text.NoWrap; anchors.verticalCenter: parent.verticalCenter; visible: !lasts.text || implicitWidth + 10 + lasts.implicitWidth <= parent.width }
+                // From a minute up the seconds are read as minutes too, while they are typed as well.
+                FText {
+                    id: lasts
+                    objectName: "accelLengthSays"; x: lengthWord.visible ? lengthWord.implicitWidth + 10 : 0; width: parent.width - x; anchors.baseline: lengthWord.baseline; color: page.quietInk; font.pixelSize: 13; wrapMode: Text.NoWrap; elide: Text.ElideRight
+                    property string end: ""
+                    readonly property int seconds: length.typing ? length.written === null ? 0 : length.written : length.now
+                    text: end === "high" ? t("Up to 2 hours", "最长 2 小时") : end === "low" ? t("At least 2 s", "最短 2 秒")
+                        : seconds >= 60 && seconds <= length.high ? page.lasting(seconds) : ""
+                    Timer { id: soon; interval: 4000; onTriggered: lasts.end = "" }
+                }
+                }
+                Stepper {
+                    id: length
+                    objectName: "accelLength"; typed: true; ground: page.tone.wellUp; what: t("Length", "时长"); value: asking.ask.seconds; low: 2; high: 7200; shown: t("{n} s", "{n} 秒", {n: now})
+                    onWanted: function(value) { accel.setAsk(value, asking.ask.ratio, asking.ask.pixels) }
+                    onBrought: function(end) { lasts.end = end; soon.restart() }
+                    onTypingChanged: if (typing) lasts.end = ""
+                }
             }
             FText { text: t("Aspect ratio", "比例"); color: page.quietInk }
             GridLayout {
@@ -952,6 +1196,7 @@ Item {
                     Button {
                         id: ratio
                         required property string modelData
+                        objectName: "accelRatio_" + modelData
                         readonly property bool on: modelData === asking.ask.ratio
                         readonly property var sides: modelData.split(":").map(Number)
                         Layout.fillWidth: true; implicitHeight: 58; padding: 0; hoverEnabled: true
@@ -961,7 +1206,7 @@ Item {
                                 Rectangle { anchors.centerIn: parent; width: ratio.sides[0] * 20 / Math.max(ratio.sides[0], ratio.sides[1]); height: ratio.sides[1] * 20 / Math.max(ratio.sides[0], ratio.sides[1]); radius: 3; color: "transparent"; border.width: 1.6; border.color: ratio.on ? page.tone.goInk : page.tone.plain } }
                             FText { text: ratio.modelData; font.pixelSize: 12; font.weight: ratio.on ? Font.Bold : Font.Normal; color: ratio.on ? page.tone.goInk : page.tone.plain; anchors.horizontalCenter: parent.horizontalCenter } } }
                         Accessible.role: Accessible.RadioButton; Accessible.name: modelData; Accessible.checked: on
-                        onClicked: accel.setAsk(asking.ask.seconds, modelData, asking.ask.pixels)
+                        onClicked: { length.finish(true); accel.setAsk(length.now, modelData, asking.ask.pixels) }
                     }
                 }
             }
@@ -978,7 +1223,7 @@ Item {
                         background: Rectangle { radius: 10; color: pixels.on ? theme.accent : pixels.hovered ? page.tone.choiceOver : page.tone.choice; border.width: pixels.visualFocus ? 2 : 0; border.color: page.tone.bright }
                         contentItem: FText { text: page.sizeName(pixels.modelData); font.pixelSize: 13; font.weight: pixels.on ? Font.Bold : Font.Normal; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; color: pixels.on ? page.tone.goInk : page.tone.plain }
                         Accessible.role: Accessible.RadioButton; Accessible.name: page.sizeName(modelData); Accessible.checked: on
-                        onClicked: accel.setAsk(asking.ask.seconds, asking.ask.ratio, modelData)
+                        onClicked: { length.finish(true); accel.setAsk(length.now, asking.ask.ratio, modelData) }
                     }
                 }
             }
@@ -997,12 +1242,15 @@ Item {
         property bool hurried: false             // the key was pressed before the code was read: put it on as it comes
         readonly property var found: page.ready && page.view.code ? page.view.code : null
         readonly property var rows: found ? found.rows : []
-        readonly property bool alike: !!found && !rows.length
+        // What is not in the code, or is still looked for in its repository: that kind stays as it is on the page.
+        readonly property var missing: !found ? [] : (found.waits ? [Object.assign({waits: true}, found.waits)] : []).concat(found.left)
+        readonly property bool alike: !!found && !rows.length && !missing.length
         onAboutToShow: { toast.opacity = 0; wrong = ""; hurried = false }
         onOpened: { code.text = ""; code.forceActiveFocus() }
         onClosed: { reads.stop(); hurried = false; accel.closeCode() }
         function put() {
             if (alike) close()
+            else if (found && !reads.running && found.waits) hurried = true
             else if (found && !reads.running) { if (found.picked) { accel.wearCode(); close() } }
             else if (code.text.trim()) { reads.stop(); hurried = true; accel.readCode(code.text) }
         }
@@ -1019,18 +1267,18 @@ Item {
                 text: pasting.found ? page.newerWords(pasting.found.newer) : "" }
             GridLayout {
                 id: sums
-                visible: pasting.rows.length > 0; columns: 2; rowSpacing: 4; columnSpacing: 12
-                readonly property var made: pasting.found ? pasting.found.made : ({seconds: null, delta: null, bytes: 0, left_out: []})
-                readonly property bool timed: made.seconds != null && made.left_out.length === 0 && page.view.measured === true
+                visible: pasting.rows.length + pasting.missing.length > 0; columns: 2; rowSpacing: 4; columnSpacing: 12
+                readonly property var made: pasting.found ? pasting.found.made : ({seconds: null, delta: null, bytes: 0, first_use: false, sure: false})
+                readonly property bool timed: made.seconds != null
                 readonly property real gap: made.delta == null ? 0 : made.delta
                 FText { objectName: "accelCodeName"; Layout.fillWidth: true; text: pasting.found && pasting.found.name ? pasting.found.name : t("Shared set", "分享来的一套"); wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: 15; font.weight: Font.DemiBold }
-                FText { objectName: "accelCodeTime"; text: !sums.timed ? "" : (sums.made.made_here ? "" : t("about", "约") + " ") + page.span(sums.made.seconds); wrapMode: Text.NoWrap; font.pixelSize: 15; font.weight: Font.DemiBold; Layout.alignment: Qt.AlignRight }
+                FText { objectName: "accelCodeTime"; text: sums.timed ? (sums.made.sure ? "" : t("about", "约") + " ") + page.span(sums.made.seconds) : sums.made.first_use ? page.firstWords : ""; wrapMode: Text.NoWrap; font.pixelSize: 15; font.weight: Font.DemiBold; Layout.alignment: Qt.AlignRight }
                 FText { objectName: "accelCodeBytes"; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk; text: sums.made.bytes > 0 ? t("Download {size} more", "还要下载 {size}", {size: win.gb(sums.made.bytes)}) : t("Nothing to download", "不用下载") }
                 FText { wrapMode: Text.NoWrap; font.pixelSize: 13; Layout.alignment: Qt.AlignRight; color: sums.gap < -1 ? page.tone.good : page.quietInk
                     text: !sums.timed || sums.made.delta == null ? "" : Math.abs(sums.gap) < 1 ? t("As fast as now", "和现在一样快") : sums.gap < 0 ? t("{time} faster than now", "比现在快 {time}", {time: page.span(-sums.gap)}) : t("{time} slower than now", "比现在慢 {time}", {time: page.span(sums.gap)}) }
             }
             Rectangle {
-                visible: pasting.rows.length > 0
+                visible: pasting.rows.length + pasting.missing.length > 0
                 Layout.fillWidth: true; radius: 12; color: page.tone.list; implicitHeight: list.height + (sameWords.visible ? sameWords.height : 0)
                 Flickable {
                     id: list
@@ -1048,7 +1296,7 @@ Item {
                                 id: piece
                                 required property int index
                                 readonly property var row: pasting.rows[index] || ({name: "", params: [], places: [], slots: [], can: false, gone: false, ticked: false, bytes: 0, why: ""})
-                                readonly property string gains: !row.can ? page.whyNot(row) : row.against ? t("Not together with {piece}", "不能和 {piece} 一起用", {piece: row.against}) : [page.apart(row), row.bytes > 0 ? win.gb(row.bytes) : ""].filter(Boolean).join(" · ") || (row.gone ? "" : page.lineOf(row.line))
+                                readonly property string gains: !row.can ? page.whyNot(row) : row.against ? t("Not together with {piece}", "不能和 {piece} 一起用", {piece: row.against}) : [row.instead || Math.abs(row.delta || 0) >= 1 ? page.apart(row) : "", row.host && row.bytes > 0 ? page.siteOf(row.host) : "", row.bytes > 0 ? win.gb(row.bytes) : ""].filter(Boolean).join(" · ") || (row.gone ? "" : page.lineOf(row.line))
                                 objectName: "accelCodeRow_" + index
                                 width: lines.width; height: 44; padding: 0; hoverEnabled: true; enabled: row.can; focusPolicy: Qt.StrongFocus
                                 background: Rectangle { color: piece.hovered ? page.tone.listOver : "transparent"; radius: 12; border.width: piece.visualFocus ? 2 : 0; border.color: theme.accentHover
@@ -1059,7 +1307,7 @@ Item {
                                         AccelGlyph { visible: piece.row.ticked; anchors.centerIn: parent; size: 14; path: "M5 12.5l4.5 4.5L19 7.5"; ink: page.tone.goInk } }
                                     FText { id: pieceName; anchors.left: tick.right; anchors.leftMargin: 12; anchors.right: gain.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; elide: Text.ElideRight
                                         text: piece.row.gone ? t("Without {piece}", "不用 {piece}", {piece: piece.row.name}) : [page.titleOf(piece.row), page.placeOf(piece.row)].filter(Boolean).join(" · "); color: !piece.row.can ? page.offInk : piece.row.ticked ? theme.text : page.quietInk }
-                                    FText { id: gain; anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, piece.width * .55); wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: 13
+                                    FText { id: gain; anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - pieceName.x - 14 - 10 - Math.min(pieceName.implicitWidth, 60)); wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: 13
                                         text: piece.gains; color: !piece.row.can ? page.offInk : !piece.row.against && page.view.measured && piece.row.delta < -1 ? page.tone.good : page.quietInk }
                                 }
                                 Accessible.role: Accessible.CheckBox; Accessible.name: pieceName.text; Accessible.checked: row.ticked; Accessible.description: gains
@@ -1071,6 +1319,24 @@ Item {
                                 Keys.onReturnPressed: pasting.put()
                             }
                         }
+                        Repeater {      // no tick: there is nothing to choose
+                            model: pasting.missing.length
+                            Item {
+                                id: absent
+                                required property int index
+                                readonly property var row: pasting.missing[index] || ({slot: ""})
+                                readonly property var kind: page.kindOf(row.slot)
+                                objectName: "accelCodeMissing_" + index
+                                property string words: [absentName.text, absentWhy.text].join(" ")
+                                width: lines.width; height: Math.max(44, absentWhy.implicitHeight + 20)
+                                Rectangle { visible: absent.index > 0 || pasting.rows.length > 0; x: 14; width: parent.width - 28; height: 1; color: page.tone.listLine }
+                                FText { id: absentName; x: 46; width: Math.min(implicitWidth, parent.width * .42); anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; elide: Text.ElideRight; color: page.quietInk
+                                    text: absent.row.name || (absent.kind ? page.kindWords[absent.kind.id] : t("Unknown", "认不出的配件")) }
+                                FText { id: absentWhy; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - 58 - absentName.width - 10); horizontalAlignment: Text.AlignRight; font.pixelSize: 13; color: page.quietInk
+                                    text: absent.row.waits ? t("Reading the link…", "正在读取…") : absent.row.why ? page.linkWhy(absent.row.why) : t("Not included; yours is kept", "未包含，沿用现在的") }
+                                Accessible.role: Accessible.StaticText; Accessible.name: words
+                            }
+                        }
                     }
                 }
                 FText { id: sameWords; objectName: "accelCodeStays"; anchors.top: list.bottom; x: 14; width: parent.width - 28; height: implicitHeight + 24; verticalAlignment: Text.AlignVCenter; visible: !!pasting.found && pasting.found.same.length > 0; font.pixelSize: 13; color: page.faintInk
@@ -1079,7 +1345,101 @@ Item {
             RowLayout {
                 spacing: 10; Item { Layout.fillWidth: true }
                 Pill { objectName: "accelCodeClose"; text: pasting.alike ? t("Close", "关闭") : t("Cancel", "取消"); onClicked: pasting.close() }
-                Pill { objectName: "accelCodeUse"; visible: !pasting.alike; strong: true; text: t("Try it on", "换上看看"); enabled: pasting.found ? pasting.found.picked > 0 : code.text.trim() !== ""; onClicked: pasting.put() }
+                Pill { objectName: "accelCodeUse"; visible: !pasting.alike; strong: true; text: t("Try it on", "换上看看"); enabled: pasting.found ? pasting.found.picked > 0 && !pasting.found.waits : code.text.trim() !== ""; onClicked: pasting.put() }
+            }
+        }
+    }
+
+    // Where new models are saved: the disks of this computer, or a folder. What is here already stays where it is.
+    Popup {
+        id: saving
+        objectName: "accelPlaces"
+        parent: Overlay.overlay; x: Math.round((parent.width - width) / 2); y: Math.round((parent.height - height) / 2)
+        modal: true; focus: true; padding: 24
+        width: Math.min(Math.max(460, savingKeys.implicitWidth + 48), page.width - 32, (parent ? parent.width : 500) - 32)      // wide enough for its keys in every language
+        background: Sheet { radius: 20 }
+        Overlay.modal: Rectangle { color: page.tone.veil }
+        property bool going: false               // the key was pressed: it closes once the place is taken
+        readonly property var where: page.ready && page.view.where ? page.view.where : null
+        readonly property var rows: where ? where.rows : []
+        readonly property var picked: { for (var i = 0; where && i < rows.length; i++) if (rows[i].path === where.chosen) return rows[i]; return null }
+        readonly property bool listed: rows.some(function(row) { return row.other })
+        onWhereChanged: if (going && !where) close()
+        onListedChanged: if (listed) Qt.callLater(function() { disks.contentY = Math.max(0, disks.contentHeight - disks.height) })       // the folder just chosen
+        onAboutToShow: { toast.opacity = 0; going = false; accel.lookPlaces() }
+        onClosed: { going = false; accel.closePlaces() }
+        // The question about the unused files is the settings' own; when they are gone there is more room.
+        readonly property bool spare: win.upgrade.status === "releasable" && win.upgrade.release_bytes > 0
+        readonly property bool freed: win.upgrade.status === "complete"
+        onFreedChanged: if (freed && opened) accel.lookPlaces()
+        component Place: Button {
+            id: place
+            property var row: ({name: "", here: false, free: null, problem: "", enough: false, path: null})
+            property bool folder: false          // the row that opens the system's window
+            readonly property bool on: !!saving.picked && saving.picked.path === row.path
+            readonly property bool can: folder || !row.problem
+            Layout.fillWidth: true; implicitHeight: Math.max(56, placeWords.implicitHeight + 24); padding: 0; hoverEnabled: true; enabled: can
+            background: Rectangle { radius: 12; color: place.on ? page.tone.pieceOn : place.hovered ? page.tone.listOver : page.tone.list
+                border.width: place.on || place.visualFocus ? 2 : 0; border.color: place.visualFocus && !place.on ? theme.accentHover : theme.accent }
+            contentItem: Item {
+                Rectangle { id: dot; x: 16; anchors.verticalCenter: parent.verticalCenter; width: 18; height: 18; radius: 9; color: place.on ? theme.accent : "transparent"; opacity: place.can ? 1 : .5; border.width: place.on ? 0 : 1.5; border.color: page.faintInk
+                    Rectangle { visible: place.on; anchors.centerIn: parent; width: 8; height: 8; radius: 4; color: page.tone.pieceOn } }
+                Column {
+                    id: placeWords
+                    anchors.left: dot.right; anchors.leftMargin: 12; anchors.right: free.visible ? free.left : parent.right; anchors.rightMargin: free.visible ? 10 : 16; anchors.verticalCenter: parent.verticalCenter; spacing: 2
+                    Row {
+                        width: parent.width; spacing: 8
+                        FText { id: placeName; text: place.row.name ? page.diskName(place.row.name) : t("Other folder…", "其他文件夹…"); font.pixelSize: 15; wrapMode: Text.NoWrap; elide: Text.ElideMiddle
+                            width: Math.min(implicitWidth, parent.width - (present.visible ? present.implicitWidth + 8 : 0)); color: place.can ? theme.text : page.offInk }
+                        FText { id: present; visible: place.row.here; text: t("Current place", "现在的位置"); font.pixelSize: 13; wrapMode: Text.NoWrap; anchors.baseline: placeName.baseline; color: place.can ? page.quietInk : page.offInk }
+                    }
+                    FText { id: reason; visible: text !== ""; width: parent.width; font.pixelSize: 13; color: page.offInk; text: page.placeProblem(place.row.problem) }
+                }
+                FText { id: free; visible: place.can && place.row.free != null; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; font.pixelSize: 13
+                    text: visible ? t("{free} available", "可用 {free}", {free: win.bytes(place.row.free)}) : ""; color: place.row.enough ? page.quietInk : theme.warning }
+            }
+            Accessible.role: Accessible.RadioButton; Accessible.name: placeName.text; Accessible.checked: on; Accessible.description: [present.visible ? present.text : "", free.text, reason.text].filter(Boolean).join(" ")
+            onClicked: folder ? accel.otherPlace(t("Choose folder", "选择文件夹")) : accel.choosePlace(row.path)
+        }
+        contentItem: ColumnLayout {
+            spacing: 14
+            ColumnLayout {
+                spacing: 6; Layout.fillWidth: true
+                FText { text: t("Where to save", "保存位置"); font.pixelSize: theme.section; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                FText { objectName: "accelPlacesSay"; Layout.fillWidth: true; color: page.quietInk; text: t("New downloads are saved here. The models already on this computer stay where they are and keep working.", "新下载的模型保存在这里。已有的模型不移动，照常使用。") }
+            }
+            Flickable {
+                id: disks
+                Layout.fillWidth: true; contentHeight: diskRows.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
+                Layout.preferredHeight: Math.min(contentHeight, Math.max(120, (saving.parent ? saving.parent.height : 600) - 48 - 270))
+                ScrollBar.vertical: FScrollBar { }
+                ColumnLayout {
+                    id: diskRows
+                    width: disks.width; spacing: 8
+                    FText { objectName: "accelPlacesLook"; visible: !!saving.where && saving.where.looking && !saving.rows.length; text: page.checkWords; font.pixelSize: 13; color: page.quietInk; Layout.fillWidth: true }
+                    Repeater {
+                        model: saving.rows.length
+                        Place { required property int index; objectName: "accelPlace_" + index; row: saving.rows[index] || ({name: "", here: false, free: null, problem: "", enough: false, path: null}) }
+                    }
+                    Place { objectName: "accelPlaceOther"; folder: true }
+                }
+            }
+            RowLayout {
+                visible: saving.spare; spacing: 10; Layout.fillWidth: true
+                FText { objectName: "accelPlacesSpare"; Layout.fillWidth: true; font.pixelSize: 13; color: page.quietInk; text: t("Unused model files: about {size}", "没在使用的模型文件约 {size}", {size: win.bytes(win.upgrade.release_bytes || 0)}) }
+                Button {
+                    id: spareKey
+                    objectName: "accelPlacesDelete"; enabled: win.s.can_manage && !win.upgrade.busy; padding: 0; implicitHeight: spareWord.implicitHeight; hoverEnabled: true; opacity: enabled ? 1 : .5
+                    background: Rectangle { color: "transparent"; radius: 4; border.width: spareKey.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                    contentItem: FText { id: spareWord; text: t("Delete…", "删除…"); wrapMode: Text.NoWrap; font.pixelSize: 13; font.weight: Font.DemiBold; color: spareKey.hovered ? theme.accentHover : theme.accent }
+                    onClicked: win.releaseConfirm = true
+                }
+            }
+            RowLayout {
+                id: savingKeys
+                spacing: 10; Layout.topMargin: 2; Item { Layout.fillWidth: true }
+                Pill { objectName: "accelPlacesClose"; text: t("Cancel", "取消"); onClicked: saving.close() }
+                Pill { objectName: "accelPlacesUse"; strong: true; text: page.fetchWords; enabled: !!saving.picked && saving.picked.enough && !saving.going; onClicked: { saving.going = true; page.asked = !page.making; accel.saveThere() } }
             }
         }
     }
@@ -1107,9 +1467,9 @@ Item {
         }
     }
 
-    Shortcut { sequences: [StandardKey.Undo]; enabled: page.visible && !page.renaming && !pasting.opened; onActivated: accel.undo() }
-    Shortcut { sequences: [StandardKey.Redo]; enabled: page.visible && !page.renaming && !pasting.opened; onActivated: accel.redo() }
-    Shortcut { sequences: [StandardKey.Paste]; enabled: page.visible && !page.renaming && !pasting.opened; onActivated: page.pasted() }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: page.visible && !page.renaming && !pasting.opened && !saving.opened; onActivated: accel.undo() }
+    Shortcut { sequences: [StandardKey.Redo]; enabled: page.visible && !page.renaming && !pasting.opened && !saving.opened; onActivated: accel.redo() }
+    Shortcut { sequences: [StandardKey.Paste]; enabled: page.visible && !page.renaming && !pasting.opened && !saving.opened; onActivated: page.pasted() }
     TextEdit { id: clip; visible: false }       // what is on the clipboard: a code goes to its sheet, an address to the field for one
     function pasted() {
         clip.clear(); clip.paste()

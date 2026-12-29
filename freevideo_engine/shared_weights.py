@@ -106,9 +106,15 @@ def due(root, *, spec=None):
             return None         # minutes of reading would find the same again; what held a file, or a folder that was elsewhere, may be different tomorrow
         have = {row['file']: row['sha256'] for row in _groups(folder)}
         return next(((name, package) for package, row in spec['models'][name]['packages'].items()
-                     if (row.get('own') or {}).get('whole') == have and io_path(beside_install.place(root, spec, name, package)).is_dir()), None)
+                     if (row.get('own') or {}).get('whole') == have and io_path(beside_install.place(root, spec, name, package)).is_dir()
+                     and all(_within(root, beside_install.place(root, spec, name, each)) for each in ('base', package))), None)
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _within(root, folder):
+    """Whether it is saved in the installation itself, not on another disk (beside_places)."""
+    return (Path(root) / 'prepared') in Path(folder).parents
 
 
 def _kept(root):
@@ -289,7 +295,8 @@ def collect(root, name, package, *, spec=None, check=lambda: None, progress=lamb
     read and right, and an idle engine has to let go of the model now, or this raises too.
 
     Stopped: not_supported (this version's engine reads whole files only), elsewhere (the weights are not in this
-    installation's own folder, so another program may read them), not_published (these weights were made on this
+    installation's own folder, so another program may read them, or the base is saved on another disk: these videos would
+    need that one connected as well), not_published (these weights were made on this
     computer, or `path` is damaged), linked (another folder has the same files: nothing would be free), lent (another
     installation is set to use them), unreachable (the base or the small files, from the model's folder), disk_space (no room
     for the note itself), came_back (whole files that had gone are here again: a program of an earlier version uses them and
@@ -308,6 +315,8 @@ def collect(root, name, package, *, spec=None, check=lambda: None, progress=lamb
         raise Stopped('not_published')
     base = beside_install.place(root, spec, name, 'base') / model['cache']
     own = beside_install.place(root, spec, name, package)
+    if not all(_within(root, place) for place in (base, own)):
+        raise Stopped('elsewhere')
     under = {row['file'][len(model['cache']) + 1:]: row for row in model['packages']['base']['files']}
     try:
         _leases(root).close()       # not minutes of reading for nothing

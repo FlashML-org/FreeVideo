@@ -7,6 +7,8 @@ What the recording says is not asked for: the model then takes the voice from it
 """
 import re
 
+from .numbers_said import said
+
 SENTENCE = 0.3          # seconds of quiet after a sentence, and after a paragraph
 PARAGRAPH = 0.6
 CLAUSE = 0.12           # and inside a sentence too long to be read in one go
@@ -197,7 +199,7 @@ def read(text, voice, out, *, backend, tone='', speed=1., progress=lambda index,
     import os
     import secrets
     from . import wavio
-    rows = sentences(text)
+    rows = sentences(said(text))
     seed = secrets.randbelow(2 ** 31 - TRIES * len(rows)) if seed is None else seed      # each press reads it a little differently
     parts, rate = [], backend.sample_rate
     for index, (one, quiet) in enumerate(rows):

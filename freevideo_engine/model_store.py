@@ -179,7 +179,8 @@ class Store:
         return dict(id=row['id'], kind=row['kind'], bytes=total, have_bytes=row.get('have_bytes', 0), state=state,
                     done=done, total=kept.get('total', total) if state != 'ready' else total,
                     speed=kept.get('speed', 0) if state == 'downloading' else 0, reason=kept.get('reason'),
-                    needs=list(row.get('needs', ())), can=self.can(state, reused), reused=reused, made=row.get('made', 0))
+                    needs=list(row.get('needs', ())), can=self.can(state, reused), reused=reused, made=row.get('made', 0),
+                    **{key: row[key] for key in ('folder', 'away', 'fresh') if key in row})        # of a kind that can be saved elsewhere
 
     @staticmethod
     def can(state, reused=False):

@@ -23,15 +23,15 @@ import uuid
 from . import LINE_LIMIT, image_download, image_model, image_pack, keep, progress_model, reference_fit
 from .. import model_repair, server_mode, slept
 from ..log_tail import last_error, tail as log_tail
-from .loras import ERRORS as LORA_ERRORS, resolve_selection
 from ..disk_space import file_reason, ran_out
+from .loras import ERRORS as LORA_ERRORS, NEEDS, resolve_selection
 
 
 from .. import shared_file
 from ..download_settings import observed_speed
 from ..exit_diagnostics import clean_reading
 from ..monitoring import save
-from .failure import (Context, classify_exception, HOST_MESSAGE, host_memory_shortage, ERRORS, FailureError, KINDS, MESSAGE_ZH, MESSAGES, NO_REPORT, STAGES, UNIFIED_MESSAGES,
+from .failure import (Context, classify_exception, HOST_MESSAGE, host_memory_shortage, ERRORS, FailureError, KINDS, LASTING, MESSAGE_ZH, MESSAGES, NO_REPORT, STAGES, UNIFIED_MESSAGES,
                       classify_exception)
 from ..picture_open import open_picture, shown_size
 
@@ -106,7 +106,6 @@ PURPOSES = ('cast-draft', 'edit')
 PURPOSE_ORIGIN = {'cast-draft': 'cast', 'edit': 'edit'}
 PAGE_UPLOAD = re.compile(r'freevideo-image-ref/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:png|jpg|webp)'
                          r'|freevideo-image-(?:reference|mask)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png')
-HISTORY_LIMIT = 500  # most names one trash or delete request carries
 HISTORY_PAGE = 200  # default page of the history
 # Where a picture came from (editor saves, and generations that name a source), beside image-models.json.
 RECORDS_FILE = 'image-records.json'
@@ -118,8 +117,9 @@ REPORT_NAME = re.compile(r'(.+)\.([0-9a-f]{32})\.json')
 FAILED_FOLDER = 'image-failure-reports'
 FAILED_NAME = re.compile(r'[0-9a-f]{32}\.(?:json|part)')
 FAILED_KEPT, FAILED_SECONDS = 50, 30 * 24 * 3600
-# The longest prompt a picture's record keeps, as long as a video's prompt.txt can be (prompt_vlm.rules.PROMPT_CHARS).
-RECORD_PROMPT_CHARS = 12000
+# The longest prompt a picture's record keeps: more than any picture model reads (MOSS-Image, 11664 tokens: moss_layout), so
+# "Use prompt" brings back all of it.
+RECORD_PROMPT_CHARS = 80000
 # How old a staging copy of the records must be to count as left by a write that failed (drop_staging).
 STAGING_LEFT = 10
 WORK_SOURCE = re.compile(r'freevideo-image/image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{64}')
@@ -160,7 +160,7 @@ CARD_POLL = 1.
 CARD_LOOKS = 60
 # A picture batch is named by the page (an id, the picture's place in it, the size of the batch).
 BATCH_ID = re.compile(r'[A-Za-z0-9_-]{8,64}')
-# The first pictures of a batch that fail for one reason stop the rest: the reason is not going to change.
+# The first pictures of a batch that fail for one lasting reason (failure.LASTING) stop the rest; after any other the batch goes on.
 BATCH_PROBE = 2
 INVALID_ERRORS = frozenset(('invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                             'invalid_media', 'invalid_points', 'too_many_images',
@@ -560,6 +560,8 @@ class Service:
         self.loading_asked = 0.
         # A picture worker that was told to end and had not when its session closed: the next one waits for it.
         self.leaving = None
+        # The worker's answer to make_room, and the last question's number.
+        self.room_answered, self.room_answer, self.room_asked = threading.Event(), None, 0
         self.worker_restarts = 0
         # The last memory_budget reading of each calling thread, for the report.
         self.budget_reading = threading.local()
@@ -990,7 +992,7 @@ class Service:
         root = machine['model_root']
         if self.remove_blocked(root, engine_root) is None:
             # The same hand-back the prompt model uses: a picture being made is never cut off.
-            self.stop_for_generation(only_idle=True)
+            self.stop_for_generation(only_idle=True, reason='model_removed')
             with self.mutex:
                 if self.remove_blocked(root, engine_root) is None:
                     group = self.model_group(model)
@@ -1530,7 +1532,7 @@ class Service:
             for name in names:
                 # What the engine made of the picture (its small copy for the grids) goes with what it held.
                 work_thumbnails.release('image:' + name.rpartition('/')[2], input_root)
-                private_refs.release_owner('image:' + name.rpartition('/')[2], input_root=input_root)
+            private_refs.release_owner(['image:' + name.rpartition('/')[2] for name in names], input_root=input_root)
         except (OSError, ValueError):
             logging.warning('[FreeVideo] Could not release what a deleted picture held.', exc_info=True)
         from .. import work_tags
@@ -1539,7 +1541,7 @@ class Service:
         leaves = [name.rpartition('/')[2] for name in names]
         with self.mutex:
             for report_id in [key for key, report in self.reports.items()
-                              if any(leaf in json.dumps(report, default=str) for leaf in leaves)]:
+                              if (text := json.dumps(report, default=str)) and any(leaf in text for leaf in leaves)]:
                 self.reports.pop(report_id, None)
         hook = getattr(self, 'on_works_deleted', None)
         if hook is not None:
@@ -1623,7 +1625,7 @@ class Service:
                 logging.warning('[FreeVideo] Could not write back what a restored picture was made with.', exc_info=True)
 
     def history_trash(self, names, keep=False):
-        if not isinstance(names, list) or not names or len(names) > HISTORY_LIMIT:
+        if not isinstance(names, list) or not names:
             raise ValueError('invalid_request')
         with self.trash_mutex:
             trash = self.trash_directory(KEPT if keep else TRASH)
@@ -1871,7 +1873,7 @@ class Service:
         """Give the chosen pictures of each kept batch a record of their own with ``changes``; returns (batch names,
         chosen names found). The new record is written first, so a stop in between names a picture twice, never not
         at all."""
-        if (not isinstance(names, list) or len(names) > HISTORY_LIMIT
+        if (not isinstance(names, list)
                 or not all(isinstance(name, str) and name.startswith('freevideo-image/')
                            and (HISTORY_NAME.fullmatch(name[16:]) or LEGACY_NAME.fullmatch(name[16:])) for name in names)):
             raise ValueError('invalid_request')
@@ -1921,7 +1923,7 @@ class Service:
 
     def history_delete_many(self, names):
         """Delete each picture on its own; the ones that stay are listed with why (busy, missing, invalid)."""
-        if not isinstance(names, list) or len(names) > HISTORY_LIMIT:
+        if not isinstance(names, list):
             raise ValueError('invalid_request')
         failed, deleted = [], []
         kept = self.used_by_cards([name for name in names if isinstance(name, str)])
@@ -2166,6 +2168,14 @@ class Service:
         if model == image_model.H3 and value.get('cast_view') == 'back':
             # A character's back is looked at and drawn again for Qwen-Image only (back_view.py): H3 Image makes it once.
             value = {name: item for name, item in value.items() if name != 'cast_view'}
+        loras = []
+        if 'loras' in value and model != image_model.H3:
+            # A LoRA works with the model it was made for; a request that names none is Qwen-Image's.
+            loras, needed = resolve_selection(value['loras'], folders=self.folders)
+            if needed and (model or image_model.QWEN) != needed:
+                raise ValueError(NEEDS[needed])
+            if needed == image_model.MOSS and any(value.get(name) for name in ('images', 'mask', 'cast_view')):
+                raise ValueError('lora_words_only')
         asked = [value.get(name) for name in ('width', 'height')]
         dimensions, smaller = list(asked), False
         if model == image_model.H3:
@@ -2181,7 +2191,7 @@ class Service:
             if any(type(size) is not int or size < 256 for size in dimensions):
                 raise ValueError('invalid_dimensions')
             if model == image_model.MOSS and (value.get('images')
-                    or any(value.get(name) is not None for name in ('mask', 'cast_view', 'loras'))):
+                    or any(value.get(name) is not None for name in ('mask', 'cast_view'))):
                 raise ValueError('invalid_request')
             smaller = dimensions[0] * dimensions[1] > image_model.MOST_PIXELS[model or image_model.QWEN]
         if smaller:
@@ -2221,7 +2231,6 @@ class Service:
         cast_view = value.get('cast_view')
         if cast_view is not None and (cast_view != 'back' or len(paths) != 1 or mask_path is not None):
             raise ValueError('invalid_request')
-        loras = resolve_selection(value.get('loras', []), folders=self.folders)
         if loras:
             from ..lora_triggers import apply_triggers
             prompt = apply_triggers(prompt, loras, folders=self.folders)
@@ -2491,6 +2500,9 @@ class Service:
                 return
             if session.owed and session.settle(row):
                 continue
+            if isinstance(row, dict) and row.get('phase') == 'room':
+                self.room_answer = row
+                self.room_answered.set()
             if isinstance(row, dict) and row.get('phase') == 'warmed':
                 self.warm_facts = row
                 if row.get('level') == 'full':
@@ -2608,8 +2620,8 @@ class Service:
         return (batch['id'], batch['index'], batch['total'])
 
     def batch_ended(self, key, state):
-        """One picture of a batch ended. When the first two failed for the same reason the rest of the batch
-        is not run: the page shows the reason once, not for every picture. Called with the lock held."""
+        """One picture of a batch ended. When the first two failed for the same reason, one every other picture would meet
+        too, the rest of the batch is not run: the page shows the reason once. Called with the lock held."""
         info = self.batch_of.get(key)
         if info is None or not isinstance(state, dict) or state.get('phase') != 'failed':
             return
@@ -2618,7 +2630,7 @@ class Service:
         if index < BATCH_PROBE:
             record[index] = state.get('error')
         code = record.get(0)
-        if code is None or any(record.get(place) != code for place in range(BATCH_PROBE)) or record.get('halted'):
+        if code not in LASTING or any(record.get(place) != code for place in range(BATCH_PROBE)) or record.get('halted'):
             return
         record['halted'] = True
         for waiting in [w for w in self.pending if self.batch_of.get(w['key'], (None,))[0] == name]:
@@ -3179,14 +3191,80 @@ class Service:
             self.state['phase'] = 'cancelling'
             return dict(phase='cancelling')
 
-    def stop_for_generation(self, only_idle=False, video=None, reason='lease_needed'):
+    # How long other work waits for the idle worker to take its model off the card. Ending the worker takes about as long.
+    ROOM_SECONDS = 3.
+
+    def ask_room(self, card=0, slim=False):
+        """Ask the idle worker to take ``card`` bytes of its model off the card and keep the
+        weights in host memory, or with ``slim`` to leave its model as far as it can be loaded again. True when it did and is still there. Never called under the mutex: the session's own
+        loop reads the answer."""
+        with self.mutex:
+            if not self.keeps_through_video():
+                return False
+            session = self.worker
+            self.room_asked += 1
+            asked = self.room_asked
+            self.room_answered.clear()
+            self.room_answer = None
+            try:
+                session.send(action='make_room', id=asked, card=card, **({'slim': True} if slim else {}))
+            except (OSError, ValueError):
+                return False
+        if not self.room_answered.wait(self.ROOM_SECONDS):
+            return False
+        answer = self.room_answer or {}
+        return answer.get('id') == asked and answer.get('stays') is True and session.process.poll() is None
+
+    def stays_beside(self, card, host):
+        """Whether the idle worker may stay while other work of this installation runs: ``card`` and ``host`` bytes are
+        free beside it, after it gave back the part of the card that is missing."""
+        from ..background_room import available_memory
+        from ..resident_process import gpu_memory
+        with self.mutex:
+            if not self.keeps_through_video():
+                return False
+        try:
+            uuid = self.installation()[1].get('gpu_uuid')
+            def short():
+                memory = gpu_memory(uuid)
+                return None if not memory else max(0, card - (memory[1] - memory[0]))
+            missing = short()
+            if missing is None or available_memory() < host:
+                return False
+            if missing and not (self.ask_room(missing) and short() == 0):
+                return False
+        except Exception:  # an unreadable card keeps the earlier behaviour: the worker goes
+            logging.warning('[FreeVideo] Could not read the room beside the picture model', exc_info=True)
+            return False
+        with self.mutex:
+            return self.keeps_through_video()
+
+    def slim_for(self, video):
+        """Before a video that is not planned the same beside the whole waiting model: the model goes and the worker stays
+        to be judged again. A worker whose process, card context and decoder fit beside the video is not started anew
+        for the picture after it."""
+        with self.mutex:
+            if not self.keeps_through_video() or self.video_fits(video):
+                return
+        self.ask_room(slim=True)
+
+    def stop_for_generation(self, only_idle=False, video=None, room=None, reason=None):
         """Reap even an in-flight spawn before video acquires the runtime lease.
 
         ``only_idle`` is for other users of the lease (the prompt model): they get it
-        back from an idle worker but never cut off an image that is being made; ``reason`` is what is noted then.
+        back from an idle worker but never cut off an image that is being made.
         ``video`` (width, height, seconds, steps, two_pass, refine, step_cache, upscale of a text-to-video request)
-        lets an idle picture worker stay when the planner places that video the same beside it.
+        lets an idle picture worker stay when the planner places that video the same beside it, as it is or without its
+        model (``slim_for``). Otherwise it goes whole and at once: weights left in host memory take the room the video's own files are cached in, so its models load
+        from the disk again, and the smaller host budget changes the finished video. It comes back afterwards (``rewarm``).
+        ``room`` (card, host bytes; with ``only_idle``) lets it stay when that much is free beside it, without its
+        card memory if need be. ``reason`` is recorded with the release in place of the usual one.
         """
+        if only_idle and room is not None and self.stays_beside(*room):
+            server_mode.note_keep('image', True, reason='other_work')
+            return False
+        if not only_idle and video is not None:
+            self.slim_for(video)
         with self.mutex:
             if only_idle and (self.busy() or (self.segment_worker is None and
                     (self.thread is None or not self.thread.is_alive()))):
@@ -3196,11 +3274,11 @@ class Service:
                 server_mode.note_keep('image', True, reason='video_start')
                 return False
             # Asked for the lease (the prompt model), something does come next, and the line would lose the race for it.
-            self.yielding, self.yielding_idle = True, only_idle and reason != 'lease_needed'
+            self.yielding, self.yielding_idle = True, only_idle and reason not in (None, 'lease_needed')
             if self.thread is not None and self.thread.is_alive():
                 # Only a session that is running ends for this; with none, a reason left here would be given to the
                 # next session's end, whatever ended it.
-                self.end_reason = 'video_start' if not only_idle else reason
+                self.end_reason = reason or ('video_start' if not only_idle else 'lease_needed')
             self.segment_stop.set()
             self.stop.set()
             self.session_stop.set()
@@ -3786,12 +3864,16 @@ class Service:
         # Read at a smaller size, references need less both where they are encoded and beside the picture.
         smaller = (value.get('model') == image_model.H3 and bool(value.get('images')) and isinstance(value.get('h3'), dict)
                    and (value['h3'].get('reference_edge') or reference_fit.EDGES[0]) > reference_fit.EDGES[-1])
+        spare = self.can_spare(value, row, context)
         if (value.get('model') == image_model.MOSS or row.get('code') != 'no_memory'
-                or row.get('stage') in ('load', 'text') or row.get('stage') == 'encode' and not smaller
+                or row.get('stage') == 'text' or row.get('stage') == 'load' and not spare or row.get('stage') == 'encode' and not smaller
                 or self.stop.is_set() or self.session_stop.is_set()):
             return False
         width, height = value['width'], value['height']
         if value.get('model') == image_model.H3:
+            if spare:
+                # The same picture once more, held to the least it can be made in, before anything of it gets smaller.
+                return self.least_way(value, row, context)
             if smaller:
                 # The picture stays the size asked for: nothing is said of another one.
                 value['h3']['reference_edge'] = reference_fit.EDGES[-1]
@@ -3821,6 +3903,26 @@ class Service:
                 return False
         other = fitted(side)
         return self.step_down(value, *((side, other) if width >= height else (other, side)), context)
+
+    @staticmethod
+    def can_spare(value, row, context):
+        """Whether H3 Image has not yet tried this picture in the least room it can be made in.
+
+        It puts its words' layers on the card and runs them before the first step: a card that is short there is short in
+        the stage 'load', and the least way needs a gigabyte and a half less of it."""
+        return (row.get('code') == 'no_memory' and value.get('model') == image_model.H3 and row.get('stage') not in ('text', 'encode')
+                and isinstance(value.get('h3'), dict) and not value['h3'].get('sparing')
+                and (getattr(context, 'h3_plan', None) or {}).get('sparing') is not True
+                and not (row.get('stage') == 'load' and row.get('memory') in ('host', 'ram')))
+
+    def least_way(self, value, row, context):
+        """The same picture once more, held to the least it can be made in; False when that was tried or is no help."""
+        if not self.can_spare(value, row, context) or self.stop.is_set() or self.session_stop.is_set():
+            return False
+        value['h3']['sparing'] = True
+        with self.mutex:
+            self.state.update(phase='progress', stage='start', fraction=0)
+        return True
 
     @staticmethod
     def nothing_smaller(value):
@@ -3875,6 +3977,8 @@ class Service:
             return
         if worked['reference_edge'] is not None and isinstance(value.get('h3'), dict):
             value['h3']['reference_edge'] = worked['reference_edge']
+        if worked['sparing'] and isinstance(value.get('h3'), dict):
+            value['h3']['sparing'] = True
         if worked['size'] != (value['width'], value['height']):
             self.step_down(value, *worked['size'], context)
         value['without_limit'] = True
@@ -4170,7 +4274,7 @@ class Service:
             phase = row.get('phase')
             # The end of a warm-up sent before this picture is no answer to it: a worker that leaves at its idle limit
             # right after one never read the picture, which then goes to a fresh worker.
-            heard = heard or not waits and phase != 'warmed'
+            heard = heard or not waits and phase not in ('warmed', 'room')
             if phase == 'progress':
                 stage, fraction = row.get('stage'), row.get('fraction')
                 loading = loading and stage in ('start', 'load', 'text_load')
@@ -4209,8 +4313,9 @@ class Service:
                         self.state.update(phase='cancelling' if self.stop.is_set() else 'progress',
                                           stage=stage, fraction=fraction)
                         self.update_run_record(context, stage)
-            elif phase == 'warmed':
-                # The end of a warm-up the queue sent before this picture; the picture's own rows follow.
+            elif phase in ('warmed', 'room'):
+                # The end of a warm-up the queue sent before this picture, or an answer to other work that came first;
+                # the picture's own rows follow.
                 pass
             elif phase == 'preview':
                 self.keep_preview(row)
@@ -4219,9 +4324,10 @@ class Service:
             elif phase in ('result', 'error'):
                 if phase == 'error' and row.get('code') == 'no_memory':
                     context.note_shortage(value, row)
-                # Where there is no smaller size to try, the try with the card to itself is the last one too.
+                # Where there is no smaller size to try, the try with the card to itself is also made in the least room, or,
+                # after that, held to no limit of ours.
                 last = (phase == 'error' and not exclusive_done and self.nothing_smaller(value)
-                        and self.past_the_limit(value, row))
+                        and (self.least_way(value, row, context) or self.past_the_limit(value, row)))
                 if self.stop.is_set() or row.get('code') == 'cancelled':
                     result = dict(phase='cancelled')
                 elif phase == 'error' and row.get('code') == 'no_memory' and not exclusive_done \
@@ -4258,7 +4364,7 @@ class Service:
                         h3 = value['h3'] if isinstance(value.get('h3'), dict) else {}
                         self.worked[context.asked[0]] = dict(
                             size=(value['width'], value['height']), reference_edge=h3.get('reference_edge'),
-                            free=context.asked[1], at=time.monotonic())
+                            sparing=h3.get('sparing') is True, free=context.asked[1], at=time.monotonic())
                     self.keep_forecast(context)
                     self.note_model(path, value.get('model') or image_model.QWEN)
                     # How long this computer took to make it, kept with the picture: its card says it wherever it is put.
@@ -4337,11 +4443,12 @@ def get_service(server=None):
     return getattr(server, '_freevideo_image_gen', None)
 
 
-def release_idle_worker(server):
-    """Hand engine.lock back from a worker that is only waiting for its idle exit."""
+def release_idle_worker(server, room=None):
+    """Hand engine.lock back from a worker that is only waiting for its idle exit. ``room`` (card, host bytes) is what
+    the work needs: a worker that holds no lease stays where that much is free beside it."""
     service = getattr(server, '_freevideo_image_gen', None)
     if service is not None:
-        service.stop_for_generation(only_idle=True)
+        service.stop_for_generation(only_idle=True, **(dict(room=room) if room is not None else {}))
 
 
 def register():

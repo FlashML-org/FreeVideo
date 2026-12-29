@@ -1,1 +1,0 @@
-export{co as goTo,lo as placeOf,uo as placeWord}from"./opening-HN8MoHfw.js";

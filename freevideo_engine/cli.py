@@ -17,6 +17,13 @@ def write_json(value, path=None):
     print(text, end='')
 
 
+def whole_steps(text):
+    """--base-steps: any whole number from 1."""
+    if not text.isascii() or not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError('must be a whole number from 1')
+    return int(text)
+
+
 def resource_arguments(parser):
     parser.add_argument('--vram-gib', type=float, help='Nominal capacity, bounded by detected VRAM')
     parser.add_argument('--ram-gib', type=float, help='Nominal system RAM, bounded by detected RAM')
@@ -150,6 +157,8 @@ def main():
                           help='Unshifted noise levels of the first pass a LoRA was distilled at, one more than there are steps (default: evenly spaced)')
     generate.add_argument('--made-for-steps', type=int, choices=range(1, 33), metavar='1..32',
                           help='First-pass steps an acceleration LoRA was made for: with that count two passes run (default: 8)')
+    generate.add_argument('--own-points', action='store_true',
+                          help='Three second-pass steps are the last three noise levels of the first pass, which its LoRA was made for (default: levels of their own)')
     generate.add_argument('--model-lora', type=Path, metavar='FILE',
                           help='Acceleration LoRA of the model itself, put on before the LoRAs of --media')
     generate.add_argument('--sparse-attention', type=Path, metavar='FILE',
@@ -160,9 +169,9 @@ def main():
                           help='Other sampling tables to run that change with, such as those of a mix of two sets of weights')
     generate.add_argument('--fast-mode', choices=('fast2',),
                           help='Fastest mode: two steps with an additional adapter, pixels without the video VAE')
-    generate.add_argument('--base-steps', type=int, choices=(*range(1, 33), 50), metavar='1..32',
-                          help='First-pass steps (default: 8, or explicit profile). Changes may reduce quality. '
-                               '50 only with unquantized weights without a merged LoRA for fewer steps, and --no-two-pass.')
+    generate.add_argument('--base-steps', type=whole_steps, metavar='STEPS',
+                          help='First-pass steps, from 1 (default: 8, or explicit profile). Changes may reduce quality. '
+                               'Above 32 the sampling tables are computed the first time, from 26 GB of weights downloaded for it.')
     generate.add_argument('--refine-steps', type=int, choices=range(1, 32), default=3, metavar='1..31',
                           help='Second-pass steps (default: 3, independent schedule). Other counts use the original tail.')
     generate.add_argument('--upscale-factor', type=float, choices=(2., 1.5, 1.2), default=2., metavar='{2,1.5,1.2}',
@@ -237,6 +246,8 @@ def main():
         raise ValueError('Steps with new noise are not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.step_points:
         raise ValueError('Noise levels of its own are not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.own_points:
+        raise ValueError('A second pass at the noise levels of the first is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.sparse_attention is not None:
         raise ValueError('Sparse attention is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.weight_delta is not None:

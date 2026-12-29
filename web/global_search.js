@@ -237,7 +237,7 @@ async function browserSearch() {
             if (!await agentInterfaceEnabled(api)) return [];
             const kinds = ['character', 'setting', 'prop'];
             const lists = await Promise.all(kinds.map(async kind => {
-                const response = await agentGet(api, `/freevideo/agent/cast?kind=${kind}&limit=200`);
+                const response = await agentGet(api, `/freevideo/agent/cast?kind=${kind}&limit=10000`);
                 return response.ok ? ((await response.json()).cards || []).map(card => ({...card, kind})) : [];
             }));
             return lists.flat();

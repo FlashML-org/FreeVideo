@@ -4,8 +4,9 @@ Every other task is a stored row and comes back by itself (agent/restart.py). A 
 memory of the page service only, and would go with it. So the queue is written to a small file beside the task store
 whenever it changes, and read again at the next start when the launcher left its mark there: "Restart" was pressed. Written
 all along and not as the restart is asked for, it is there also when FreeVideo no longer answers. The mark stays until the
-queue is back, so a start that fails loses nothing: the next one that succeeds goes on. Without the mark (Stop, Exit, a
-crash) the file is thrown away, and those videos are gone as they always were.
+queue is back, so a start that fails loses nothing: the next one that succeeds goes on, for a week. Nobody waits any more
+for what was sent weeks ago, and it would keep the graphics card busy unasked. Without the mark (Stop, Exit, a crash)
+the file is thrown away, and those videos are gone as they always were.
 
     ask(root), withdraw(root)          the launcher: the videos are to be there again, or not after all
     give_up(root)                      the launcher: Stop or Exit was pressed before a restart had come to its end
@@ -23,6 +24,7 @@ from .long_paths import io_path
 
 FILE, MARK = 'queue-kept.json', 'queue-restart.json'      # queue.json there is whether the queue is paused (tasks/feed.py)
 VERSION = 1
+MARK_SECONDS = 7 * 24 * 3600
 LEAVING_SECONDS = 120       # the service is ended within some 20 s of the mark; one still here after this is not being restarted
 _LOG = logging.getLogger(__name__)
 
@@ -70,7 +72,14 @@ def give_up(root):
 
 
 def asked(where):
-    return (where / MARK).is_file()
+    """Whether a restart was asked for, in the last week. A mark whose time cannot be read counts."""
+    try:
+        at = json.loads((where / MARK).read_text(encoding='utf-8'))['at']
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return (where / MARK).is_file()
+    return not isinstance(at, (int, float)) or time.time() - at < MARK_SECONDS
 
 
 class Keeper:

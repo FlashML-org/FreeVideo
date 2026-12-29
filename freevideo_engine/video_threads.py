@@ -15,6 +15,8 @@ import importlib
 import sys
 import threading
 
+from . import video_colour
+
 X264_THREADS = 12
 
 # libx264's instruction sets up to AVX2. Every processor with AVX-512 (as libx264 requires it: F, CD, BW, DQ, VL) has
@@ -74,7 +76,7 @@ def pin(stream, count=X264_THREADS):
 
 
 class _Container:
-    """An output container whose libx264 streams are pinned (thread count, instruction set cap)."""
+    """An output container whose libx264 streams are pinned (thread count, instruction set cap) and written in BT.709."""
 
     def __init__(self, container, count):
         self._container = container
@@ -83,7 +85,7 @@ class _Container:
     def add_stream(self, codec, *args, **kwargs):
         stream = self._container.add_stream(codec, *args, **kwargs)
         if codec == 'libx264':
-            pin(stream, self._count)
+            return video_colour.written(pin(stream, self._count))
         return stream
 
     def __getattr__(self, name):
@@ -106,7 +108,7 @@ class _Av:
 
 
 def encode_video(*args, count=X264_THREADS, **kwargs):
-    """diffusers' encode_video with the libx264 thread count fixed; its arguments and result are unchanged."""
+    """diffusers' encode_video with the libx264 thread count fixed and the colours written and marked as BT.709."""
     export = importlib.import_module('diffusers.utils.export_utils')
     if getattr(export, '_import_av', None) is None:  # a library version (or a test double) that does not open the file through av
         return export.encode_video(*args, **kwargs)

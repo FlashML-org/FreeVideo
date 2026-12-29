@@ -12,6 +12,9 @@ import uuid
 from . import shared_file
 from .progress_timeline import Timeline
 
+# Last parsed report index per path: (file key, tokens by video). Callers must not change the dict.
+_TOKENS = {}
+
 
 class ProgressState:
     def __init__(self, clock=time.monotonic):
@@ -406,11 +409,20 @@ class ReportDownloads:
     @staticmethod
     def tokens(output_directory):
         """Report token of each saved video, keyed by its path below <output>/FreeVideo; the newest run wins."""
+        index = Path(output_directory) / 'FreeVideo' / '.agent' / 'report-ids.json'
         try:
-            rows = json.loads(shared_file.read_text(Path(output_directory) / 'FreeVideo' / '.agent' / 'report-ids.json'))
+            stat = index.stat()
+            key = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            kept = _TOKENS.get(index)
+            if kept is not None and kept[0] == key:
+                return kept[1]
+            rows = json.loads(shared_file.read_text(index))
         except (OSError, ValueError):
+            _TOKENS.pop(index, None)
             return {}
-        return ReportDownloads._tokens(rows)
+        found = ReportDownloads._tokens(rows)
+        _TOKENS[index] = (key, found)
+        return found
 
     @staticmethod
     def _tokens(rows):

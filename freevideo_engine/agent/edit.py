@@ -10,6 +10,7 @@ the same saved from either side; text uses the editor's bundled fonts.
 import functools
 import itertools
 import math
+import threading
 from pathlib import Path
 import time
 import unicodedata
@@ -43,7 +44,7 @@ RATIOS = {'16:9': 16 / 9, '9:16': 9 / 16, '1:1': 1., '4:3': 4 / 3, '3:4': 3 / 4}
 RATIO_IDS = ('video', 'original', 'free', *RATIOS)
 ANCHORS = ('center', 'top-left', 'top', 'top-right', 'left', 'right', 'bottom-left', 'bottom', 'bottom-right')
 MAX_PIXELS = 64 * 2**20
-MAX_OPERATIONS = 64
+MAX_OPERATIONS = 500    # of a picture recipe, an image session and a timeline; 500 on 400 clips take a minute
 MAX_NESTED = 64     # deleted layers kept within one another (copies of copies): at most as many as a document has layers
 TOOLS = ('paint', 'erase', 'clone', 'heal', 'blur', 'hide', 'reveal')
 OPS = ('stroke', 'fill', 'clear', 'gradient', 'fromSelection')
@@ -812,10 +813,21 @@ def _ink(font, ch):
     return image.tobytes()
 
 
-def _covers(font, text):
-    """Whether the font has every character: a missing one draws .notdef."""
-    missing = _ink(font, '\U0010FFFD')
-    return all(ch.isspace() or _ink(font, ch) != missing for ch in set(text))
+_HAS, _HAS_LOCK = {}, threading.Lock()      # font file -> {character: whether it has it}; opening the file is what takes the time
+
+
+def _covers(path, text):
+    """Whether the font file has every character: a missing one draws .notdef."""
+    with _HAS_LOCK:
+        known, new = _HAS.setdefault(path, {}), []
+        for ch in set(text):
+            if not ch.isspace() and ch not in known:
+                new.append(ch)
+        if new:
+            font = ImageFont.truetype(path, 32)
+            missing = _ink(font, '\U0010FFFD')
+            known.update((ch, _ink(font, ch) != missing) for ch in new)
+        return all(ch.isspace() or known[ch] for ch in set(text))
 
 
 _CHOSEN = {}
@@ -883,6 +895,12 @@ def _draw_line(draw, xy, line, font, anchor, **options):
         draw.text(xy, line, font=font, anchor=anchor, **options)
 
 
+@functools.lru_cache(maxsize=4)
+def _face(path, pixels, thread):
+    """An opened font, kept for the thread that opened it: a request with many texts would open it for each."""
+    return ImageFont.truetype(path, pixels)
+
+
 def font_for(key, weight, size, text=''):
     """The bundled font that draws this text, and its file.
 
@@ -892,13 +910,12 @@ def font_for(key, weight, size, text=''):
     single file has the whole line, the box font draws the whole text (runs would come out in the wrong order)."""
     stack = font_stack(key, weight)
     if (tuple(stack), text) not in _CHOSEN:
-        whole = next((path for path in stack[:-1] if _covers(ImageFont.truetype(path, 32), text)), None)
+        whole = next((path for path in stack[:-1] if _covers(path, text)), None)
         if whole is None:
-            probes = [(path, ImageFont.truetype(path, 32)) for path in stack[:-1]]
             owners = {}
             for ch in set(text):
                 if ch != '\n':
-                    owners[ch] = next((path for path, probe in probes if _covers(probe, ch)), stack[-1])
+                    owners[ch] = next((path for path in stack[:-1] if _covers(path, ch)), stack[-1])
             # A character no file has keeps the old result: the box draws the whole text. So does a line with a letter
             # written right to left: its runs would be put in order from the left.
             right_to_left = any(unicodedata.bidirectional(ch) in ('R', 'AL') for ch in text)
@@ -909,11 +926,11 @@ def font_for(key, weight, size, text=''):
     if isinstance(chosen, tuple):
         faces = {}
         for path in set(owner for _, owner in chosen) | {stack[-1]}:
-            faces[path] = ImageFont.truetype(path, pixels)
+            faces[path] = _face(path, pixels, threading.get_ident())
         fonts = {ch: faces[owner] for ch, owner in chosen}
         fonts[None] = faces[stack[-1]]
         return _Runs(fonts), stack[0]
-    return ImageFont.truetype(chosen, pixels), chosen
+    return _face(chosen, pixels, threading.get_ident()), chosen
 
 
 def _top_ascent(size):

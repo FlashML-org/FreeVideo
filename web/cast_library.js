@@ -136,7 +136,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
     async function refresh() {
         if (disposed || !await probe) return rows;
         const serial = ++request;
-        const data = await value(await agentGet(api, `/freevideo/agent/cast?kind=${kind}&limit=200`));
+        const data = await value(await agentGet(api, `/freevideo/agent/cast?kind=${kind}&limit=10000`));
         if (!disposed && serial === request) {
             rows = data.cards; unreadable = Number.isSafeInteger(data.unreadable) && data.unreadable > 0 ? data.unreadable : 0;
             render(); onChange(rows);
@@ -303,7 +303,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
         // The voice: null (none), {saved} (the card's own clip), or {file, preview, start, duration, media} for a file chosen
         // here (duration null while unknown or unreadable by the browser: the server then keeps up to 15 s from the start;
         // media once uploaded, so a refused save does not upload it again). Save sends it only when it changed.
-        const VOICE_MIN = 2, VOICE_MAX = 15, START_MAX = 3600;
+        const VOICE_MIN = 2, VOICE_MAX = 15, START_MAX = 86400;
         let voice = null, savedVoice = null, voiceMedia = null, voiceBar = null;
         const seconds = value => String(Math.round(value * 10) / 10);
         const voiceEnd = () => voice?.saved ? voice.saved.end : voice?.duration == null ? null : Math.min(voice.duration, voice.start + VOICE_MAX);
@@ -525,7 +525,7 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
                 // saving does not ask for a front; the front slot is only reserved while there is a front to keep first.
                 frontless = scene || card.images.length > 0 && card.images[0].label !== 'front';
                 card.images.slice(0, SLOTS).forEach((picture, index) => { slots[index] = {...picture}; });
-                // The API allows six pictures on a scene card but the dialog shows three: the rest stay as they are.
+                // A card can hold more pictures than the dialog shows (a scene three, a character six): the rest stay as they are.
                 beyond = card.images.slice(SLOTS).map(picture => ({media: picture.media, label: picture.label}));
                 savedLoras = scene && Array.isArray(card.loras) ? card.loras : []; pickedLoras = null;
                 savedVoice = !scene && card.voice ? card.voice : null;
@@ -579,7 +579,8 @@ export function createCastLibrary({api, text, viewURL, uploadOne, onChange = () 
                     if (picture.file && !picture.media) picture.media = (await uploadOne(picture.file)).file;
                     images.push({media: picture.media, label: picture.label});
                 }
-                if (id && scene) images.push(...beyond);
+                // A character made anew here is made whole: pictures of the earlier look do not stay behind it.
+                if (id && (scene || !maker && active === 'upload')) images.push(...beyond);
                 if (closed) return;
                 const sound = await voiceBody();
                 if (closed) return;

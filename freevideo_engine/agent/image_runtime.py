@@ -11,7 +11,7 @@ import json
 import threading
 
 from . import edit
-from .editor_runtime import WEB, ScriptRuntime, bundle
+from .editor_runtime import SLICE, WEB, ScriptRuntime, bundle
 
 MODULES = ('fonts', 'image_editor_engine', 'image_commands')
 # The undo steps a batch may build before the caller trims them (images.MAX_HISTORY).
@@ -90,7 +90,7 @@ class DOMMatrix {
 _ENTRY = r'''
 const measureKey = text => JSON.stringify([String(text.content ?? ''), text.font ?? null, text.weight ?? null, text.size, text.lineHeight ?? null]);
 globalThis.__image_batch = text => {
-    const request = JSON.parse(text), c = __load('image_commands'), engine = __load('image_editor_engine');
+    const request = JSON.parse(text), began = Date.now(), c = __load('image_commands'), engine = __load('image_editor_engine');
     // Canvas points (after turns and flips) to document pixels and back, as the page's toD / fromD.
     const toD = (d, [x, y]) => { const p = engine.orientMatrix(d).inverse().transformPoint(new DOMPoint(x, y)); return [p.x, p.y]; };
     const fromD = (d, [x, y]) => { const p = engine.orientMatrix(d).transformPoint(new DOMPoint(x, y)); return [p.x, p.y]; };
@@ -230,6 +230,7 @@ globalThis.__image_batch = text => {
         const added = doc.layers.filter(l => !before.has(l.id)).map(l => l.id);
         if (added.length) result.new_layer_ids = added;
         results.push(result);
+        if (Date.now() - began >= request.slice) break;       // as the timeline's batch (editor_runtime.py)
     }
     if (Object.keys(missing).length) return JSON.stringify({ok: false, measure: missing});
     return JSON.stringify({ok: true, document: doc, selection, history: history.slice(0, -1), future, results});
@@ -247,7 +248,17 @@ class ImageRuntime(ScriptRuntime):
 
     def batch(self, **request):
         """Apply operations to a session's document; see _ENTRY for the reply."""
-        measures = {}
+        measures, results, operations = {}, [], request['operations']
+        while True:
+            reply = self._slice(dict(request, operations=operations[len(results):], slice=SLICE * 1000), measures)
+            if not reply['ok']:
+                return reply if reply['index'] is None else dict(reply, index=reply['index'] + len(results))
+            results += reply['results']
+            if len(results) >= len(operations):
+                return dict(reply, results=results)
+            request.update({key: reply[key] for key in ('document', 'selection', 'history', 'future')})
+
+    def _slice(self, request, measures):
         for _ in range(MEASURE_ROUNDS):
             reply = self._entry('__image_batch', dict(request, measures=measures))
             if 'measure' not in reply:

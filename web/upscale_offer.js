@@ -141,11 +141,13 @@ export function createUpscaleOffer(read, readTimes = null) {
         const frames = size && answers.get(key(size))?.value;
         return size && Number.isSafeInteger(frames) && size.frames <= frames ? {width: size.width, height: size.height} : null;
     }
+    // Whether this computer has answered for this work's detailed step (what it said last stands while it is asked again).
+    const known = row => { const size = upscaleSource(row); return !size || answers.has(key(size)); };
     // A change of free memory or engine state can change every answer, and a finished upscale every time.
     const forget = () => { answers.clear(); times.clear(); old.clear(); };
     // The same, for where the rows are read before the new answers are here: what was said last stands until then.
     const renew = () => { for (const kept of [...answers.values(), ...times.values()]) old.add(kept); };
-    return {prepare, offer, forget, renew, seconds};
+    return {prepare, offer, known, forget, renew, seconds};
 }
 
 // The upscale rows of one finished video, the same wherever they are offered (the library's right-click menu, the

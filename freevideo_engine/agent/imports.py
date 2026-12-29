@@ -8,7 +8,7 @@ import tempfile
 from types import SimpleNamespace
 from urllib.parse import quote, urlencode
 
-from .. import comfy_editor as editor
+from .. import comfy_editor as editor, disk_space
 from . import media, schema, spec
 from .jobs import JobError
 
@@ -60,6 +60,14 @@ class Content:
                 yield chunk
 
 
+class Room(disk_space.Received):
+    def add(self, count):
+        try:
+            super().add(count)
+        except OSError as error:
+            raise JobError('storage_unavailable', 'The disk is almost full') from error
+
+
 async def upload(request, value, root, manager, lock, decoders, allowed):
     if manager is None:
         raise JobError('not_ready', 'Editor import queue unavailable')
@@ -79,13 +87,12 @@ async def upload(request, value, root, manager, lock, decoders, allowed):
         spec.import_name(name)
         target = Path(temporary) / ('media' + Path(name).suffix.lower())
         digest = hashlib.sha256()
-        size = 0
+        size, room = 0, Room(temporary)
         with target.open('xb') as stream:
             if multipart:
                 while chunk := await part.read_chunk(size=256 * 1024):
                     size += len(chunk)
-                    if size > schema.MAX_UPLOAD_BYTES:
-                        raise JobError('too_large', 'Upload exceeds limit', limit_bytes=schema.MAX_UPLOAD_BYTES)
+                    room.add(len(chunk))
                     digest.update(chunk)
                     await asyncio.to_thread(stream.write, chunk)
                 extra = await reader.next()
@@ -109,8 +116,7 @@ async def upload(request, value, root, manager, lock, decoders, allowed):
                 except (binascii.Error, ValueError):
                     invalid(field, 'valid base64-encoded video or audio content')
                 size = len(data)
-                if size > schema.MAX_UPLOAD_BYTES:
-                    raise JobError('too_large', 'Upload exceeds limit', limit_bytes=schema.MAX_UPLOAD_BYTES)
+                room.add(size)
                 digest.update(data)
                 await asyncio.to_thread(stream.write, data)
         if not size:

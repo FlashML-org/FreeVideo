@@ -98,7 +98,6 @@ MANIFEST_DOMAIN = b'FreeVideo update manifest v1\x00'
 MIRROR_CHANNELS = CHANNELS
 RETRY_SECONDS = 60
 MAX_RETRY_SECONDS = 15 * 60
-MAX_DOWNLOAD_RETRIES = 3
 # No answer may postpone the next attempt beyond the service's own hourly window.
 MAX_SERVER_WAIT_SECONDS = 3600
 # Every released launcher stops reading update metadata at this size.
@@ -204,8 +203,10 @@ def mac_install_failure(reason, zh=False):
 UNEXPLAINED = ('write', 'unexpected')
 
 
-def error_text(row, zh=False):
-    """Product copy stays separate from raw exceptions, URLs and credentials."""
+def error_sentences(row):
+    """What the interface says about a failed update: [(English, Chinese, values)], one for each part that is translated
+    by itself (a language file holds the parts, not every way they are put together). None for an error that brings
+    its own words. Product copy stays separate from raw exceptions, URLs and credentials."""
     from .failure_details import PERMISSION_ACTION_OTHER, PLAIN_CAUSES, UPDATE_START_BLOCKED
     messages = {
         'denied': PLAIN_CAUSES['denied'][0],
@@ -213,7 +214,7 @@ def error_text(row, zh=False):
         'missing': ('The files for the new version are still being published.', '新版本的文件还在发布中。'),
         'blocked': ('The update service could not be reached.', '无法访问更新服务。'),
         'connection': ('Could not connect to the download server.', '无法连接下载服务器。'),
-        'tool': tuple(text + stop for text, stop in zip(('The download tool is unavailable', '下载工具不可用'), '.。')),
+        'tool': ('The download tool is unavailable.', '下载工具不可用。'),
         'invalid': ('The downloaded update files are incomplete or damaged.', '下载的更新文件不完整或已损坏。'),
         'disk': ('There is not enough disk space to download the update.', '磁盘空间不足，无法下载更新。'),
         'in-use': PLAIN_CAUSES['in-use'][0],
@@ -226,23 +227,35 @@ def error_text(row, zh=False):
     }
     message = messages.get(row.get('error_code'))
     if message is None:
-        return row.get('error', '')  # Other frontend errors retain their own copy.
-    text = message[bool(zh)]
+        return None
+    parts = [(*message, None)]
     if row.get('error_code') == 'denied':       # what to do, not that it is tried again: nobody else can allow it
-        return text + ('' if zh else ' ') + PERMISSION_ACTION_OTHER[bool(zh)]
-    if row.get('retry_at'):
-        return text + ('稍后会自动重试，当前版本可以照常使用。' if zh else
-                       ' FreeVideo will try again later. You can keep using the current version.')
+        parts.append((*PERMISSION_ACTION_OTHER, None))
+    elif row.get('retry_at'):
+        parts.append(('FreeVideo will try again later. You can keep using the current version.',
+                      '稍后会自动重试，当前版本可以照常使用。', None))
     # The buttons beside the reason already offer retrying and the release page; only a full disk needs a step first.
-    if row.get('error_code') == 'disk':
+    elif row.get('error_code') == 'disk':
         need = int(row.get('need_bytes') or 0)
         if need > 0:
             from .launcher_copy import size_text
             amount = size_text(need + 2**20 - 1 - (need + 2**20 - 1) % 2**20)  # rounded up to whole MiB
-            return text + ('还需要释放约 %s，腾出后点击“重试更新”，下载会从中断处继续。',
-                           ' About %s more is needed. Free up that much, then retry; the download continues where it stopped.')[not zh] % amount
-        return text + ('请清理磁盘空间后重试。' if zh else ' Free up disk space, then try again.')
-    return text
+            parts.append(('About {size} more is needed. Free up that much, then retry; the download continues where it stopped.',
+                          '还需要释放约 {size}，腾出后点击“重试更新”，下载会从中断处继续。', dict(size=amount)))
+        else:
+            parts.append(('Free up disk space, then try again.', '请清理磁盘空间后重试。', None))
+    return parts
+
+
+def error_text(row, zh=False, say=None):
+    """error_sentences as one text. `say(English, Chinese, values)` gives a part in another language than the code's two;
+    zh then says whether that language puts no space between sentences."""
+    from .i18n import fill
+    parts = error_sentences(row)
+    if parts is None:
+        return row.get('error', '')  # Other frontend errors retain their own copy.
+    say = say or (lambda en, cn, values: fill(cn if zh else en, values) if values else cn if zh else en)
+    return ('' if zh else ' ').join(say(*part) for part in parts)
 
 
 # One line per failed update source, kept beside the update cache and added to
@@ -1728,7 +1741,7 @@ class UpdateClient:
             self.run(operation, candidate, background=operation == 'check', _retry=True)
 
     def run(self, operation, candidate=None, *, background=False, chosen=False, _retry=False):
-        """Only an explicit download, or its bounded retry, fetches a package. `background`: nobody asked for it, so a
+        """Only an explicit download, or its retry, fetches a package. `background`: nobody asked for it, so a
         version that was taken back is dropped without a word. `chosen`: a version the person picked (Versions), which is
         fetched whether or not it is still the one offered."""
         if self.busy:
@@ -1842,8 +1855,9 @@ class UpdateClient:
                         row['exception'] = known_reasons.exception_name(error)
                     if row['error_code'] == 'unexpected':
                         log.exception('Launcher update %s stopped unexpectedly', operation)
-                if (not stopped and row['error_code'] not in ('invalid', 'disk', 'withdrawn', 'threat', *(() if operation == 'check' else ('write',)))
-                        and (operation == 'check' or self.failures <= MAX_DOWNLOAD_RETRIES)):
+                # It goes on by itself until it is there or the person says Later: what was fetched is kept, and the wait
+                # grows to MAX_RETRY_SECONDS. What waiting cannot change is left to the person.
+                if not stopped and row['error_code'] not in ('invalid', 'disk', 'withdrawn', 'threat', *(() if operation == 'check' else ('write',))):
                     delay = max(min(MAX_RETRY_SECONDS, RETRY_SECONDS * 2**min(self.failures - 1, 4)),
                                 retry_after(error))
                     row['retry_at'] = time.time() + delay

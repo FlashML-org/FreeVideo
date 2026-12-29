@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 
-from . import card_room, card_steps, h3_dit, reference_fit
+from . import card_room, card_steps, h3_dit, int8_linear, reference_fit
 from .. import picture_size
 from ..resident_process import placed_encoder_bytes  # noqa: F401  (kept here: this module's callers and tests use the name)
 from ..log_tail import tail as log_tail
@@ -46,13 +46,17 @@ class KeptModels:
     Keeping them saves loading the 21 GB of weights and the pinned planes again, so the next request starts
     sampling after its encoding. A model is kept only while the host can still hold it without squeezing the
     shared encoder and the video model: the cgroup (or the machine) must keep ``HOST_MARGIN`` free after the
-    weights, and at least the floor the next picture asks for (``host_floor``), and a card below ``MIN_KEEP_VRAM`` gives its resident blocks back to the shared GPU (the host copy
-    stays). Anything that does not fit is closed, which is what every request did before.
+    weights, and at least the floor the next picture asks for (``host_floor``). A host short of that gets back as
+    many locked blocks as it lacks (``ease_host``), not the whole model: blocks on the card stay there, and the ones
+    given back are read from the file again when they are used. On the card the blocks stay too, on a small one as
+    well: what needs their room takes it (an encoding, ``make_card_room``; another program, ``give_back``). A card
+    below ``MIN_KEEP_VRAM`` does not keep the decoder.
     """
     HOST_MARGIN = 10 * 2**30
     MIN_KEEP_VRAM = 12 * 2**30
     budget = None
     held_to_free = False    # this process's allocator limit is what was free, not the card
+    small = False   # the last picture's card, as ``keep`` judged it
 
     def __init__(self):
         self.items = {}
@@ -61,8 +65,8 @@ class KeptModels:
         """The kept model of ``role`` for this request, or None (it is closed when it does not match).
 
         ``host_free`` is the host memory available now, with the kept planes still locked. When it no longer covers
-        the working headroom and the staging reserve, the locked planes are given back and the caller loads again:
-        that load re-decides how many layers to lock from what the host has now, not what it had at the first image.
+        the working headroom and the staging reserve, the locked planes it lacks are given back (``ease_host``); the
+        model is closed, and the caller loads again, only where that is not possible.
         """
         entry = self.items.pop(role, None)
         if entry is None:
@@ -70,10 +74,27 @@ class KeptModels:
         if entry[0] != key:
             self.close_entry(entry)
             return None
-        if role == 'dit' and host_free is not None and host_free < host_floor():
+        if role == 'dit' and host_free is not None and not self.ease_host(entry[2], host_floor(), host_free):
             self.close_entry(entry)
             return None
         return entry[1]
+
+    @staticmethod
+    def ease_host(stack, floor, free):
+        """Bring the host's ``free`` memory up to ``floor`` by giving locked blocks of ``stack`` back, no more than it
+        lacks; False when the model has to go instead: its locked copies cannot be read again from the file, or the
+        host is short even of what an idle picture worker needs (``keep.HOST_LEAST_BYTES``)."""
+        short = floor - free
+        if short <= 0:
+            return True
+        stack.eased = True   # ``slim``
+        try:
+            freed = stack.release_host(short) if getattr(stack, 'pinned_bytes', 0) else 0
+        except (RuntimeError, MemoryError):
+            return False        # not even a staging block: the model goes, a picture just sampled does not
+        if freed:
+            free_host_memory()
+        return (freed >= short or not getattr(stack, 'pinned_bytes', 0)) and free + freed >= HOST_LEAST_BYTES
 
     @staticmethod
     def close_entry(entry):
@@ -94,25 +115,67 @@ class KeptModels:
 
     def keep(self, role, key, value, stack):
         """Hold ``value`` for the next request; False when it does not fit (the caller closes it)."""
-        held = stack.pinned_bytes if stack is not None else 0
         total = torch.cuda.get_device_properties(0).total_memory
-        # A card that is small, or has only a small part free to this request, keeps nothing on the device.
-        small = min(total, self.budget or total) < self.MIN_KEEP_VRAM
+        # A card that is small, or has only a small part free to this request, does not keep the decoder.
+        small = self.small = min(total, self.budget or total) < self.MIN_KEEP_VRAM
         if role == 'vae' and small:
             return False
         # The same floor take() applies: a model the next picture would give back anyway is not kept.
-        if role == 'dit' and self.host_room() < max(self.HOST_MARGIN, host_floor()):
+        if role == 'dit' and not self.ease_host(stack, max(self.HOST_MARGIN, host_floor()), self.host_room()):
             return False
-        if role == 'dit':
-            if small:
-                stack.set_resident(0)
-                # The embedders and tables are about 1 GiB on the card; the next encode needs that room.
-                small_parts_to_host(value[0])
         old = self.items.pop(role, None)
         if old is not None:
             self.close_entry(old)
         self.items[role] = (key, value, stack)
         return True
+
+    def give_back(self, card=0, host=0):
+        """Give other programs about ``card`` and ``host`` bytes and keep the rest: blocks first, then the decoder,
+        then the small parts. False when there is not enough to give and the whole model has to go."""
+        dit, given = self.items.get('dit'), 0
+        if card > 0:
+            if dit is not None:
+                given += dit[2].release_card(card)
+            if given < card and 'vae' in self.items:
+                entry = self.items.pop('vae')
+                given += _tensor_bytes(entry[1])
+                self.close_entry(entry)
+            if given < card and dit is not None:
+                before = torch.cuda.memory_allocated()
+                small_parts_to_host(dit[1][0])
+                given += max(0, before - torch.cuda.memory_allocated())
+            torch.cuda.empty_cache()
+            if not given:
+                return False
+        if host > 0:
+            free = self.host_room()
+            return dit is not None and bool(getattr(dit[2], 'pinned_bytes', 0)) and self.ease_host(dit[2], free + host, free)
+        return True
+
+    def slim(self):
+        """Leave only what fits beside a video more often: a stack that had to give locked blocks back goes whole, one
+        on a small card keeps its host copy alone. Anything else is held as it is."""
+        dit = self.items.get('dit')
+        if dit is None:
+            return
+        if getattr(dit[2], 'eased', False):
+            self.close_entry(self.items.pop('dit'))
+        elif self.small:
+            dit[2].set_resident(0)
+            small_parts_to_host(dit[1][0])
+
+    def card_bytes(self):
+        """What the kept blocks and decoder hold on the card and can leave (``make_card_room``)."""
+        dit, vae = self.items.get('dit'), self.items.get('vae')
+        blocks = getattr(getattr(dit[2], 'offloader', None), 'cached_bytes', None) if dit is not None else None
+        return (blocks() if blocks is not None else 0) + (_tensor_bytes(vae[1]) if vae is not None else 0)
+
+    def make_card_room(self, wanted, free):
+        """Take as many kept blocks off the card as leave ``wanted`` bytes free where ``free`` are free now, and no
+        more: those the encoding does not need stay for the picture after it."""
+        short = wanted - free
+        if short > 0:
+            self.give_back(card=short)
 
     def give_back_device(self):
         """Hand the card back before a stage that was not planned beside the kept models (the reference encoder):
@@ -268,18 +331,18 @@ class ReferencesTooLarge(MemoryError):
     """The card had no room to read the references with the words."""
 
 
-def plan_facts(plan, stack, *, budget, total, shared_card, capped, canvas, sequence_rows):
+def plan_facts(plan, stack, *, budget, total, shared_card, capped, canvas, sequence_rows, sparing=False, resident=None):
     """Numbers and fixed words of the placement this request was planned with, for the worker's ``plan`` row.
 
     The row reaches the service before the first step, so a report keeps it when the worker ends without
     answering (a native abort leaves nothing else).
     """
-    facts = dict(canvas=[int(canvas[0]), int(canvas[1])], resident_layers=int(plan.dit_resident_layers),
+    facts = dict(canvas=[int(canvas[0]), int(canvas[1])], resident_layers=int(plan.dit_resident_layers if resident is None else resident),
                  kept_layers=None if plan.dit_kept_layers is None else int(plan.dit_kept_layers),
                  vae_tiling=bool(plan.vae_tiling), vae_tile_size=int(plan.vae_tile_size), host_mode=plan.host_mode,
                  feasible=bool(plan.feasible), planned_peak_bytes=int(plan.peak_allocated_bytes),
                  budget_bytes=int(budget), card_total_bytes=int(total), shared_card=bool(shared_card),
-                 capped=bool(capped), sequence_rows=int(sequence_rows))
+                 capped=bool(capped), sequence_rows=int(sequence_rows), sparing=bool(sparing))
     try:
         facts['card_free_bytes'] = int(torch.cuda.mem_get_info()[0])
     except Exception:
@@ -309,7 +372,7 @@ def denoise_floor_bytes(copies, width, height):
 
 
 # The staging reserve and the floor beside a kept DiT live in keep.py, which the page's process (no torch) reads too.
-from .keep import HOST_STAGING_RESERVE, host_floor  # noqa: E402,F401
+from .keep import HOST_LEAST_BYTES, HOST_STAGING_RESERVE, host_floor  # noqa: E402,F401
 
 
 def host_free_bytes():
@@ -511,15 +574,20 @@ def reference_moments(copies, vae_path, device, *, cache=True, cache_root=None, 
     return out
 
 
-def load_dit(dit_path, device, host_free, *, mapped=True):
-    """(model, stack): the DiT with its small parts on the card and its blocks in a streamed stack that locks as
-    much of the host as ``host_free`` allows; no block is on the card yet."""
-    from .image_stream import StreamedStack, checkpoint_layer_source
-    model = load_h3_dit(str(dit_path), 'cpu', mapped=mapped)
+def small_parts_to_card(model, device, *, sparing=False):
+    """The embedders and tables on the card; ``sparing`` leaves those of the words in host memory (``h3_dit.TEXT_PARTS``)."""
     for name, child in model.named_children():
         if name != 'blocks':
-            child.to(device)
+            child.to('cpu' if sparing and name in h3_dit.TEXT_PARTS else device)
     model.adaln_t_table = model.adaln_t_table.to(device)
+
+
+def load_dit(dit_path, device, host_free, *, mapped=True, sparing=False):
+    """(model, stack): the DiT with its small parts on the card (``small_parts_to_card``) and its blocks in a streamed
+    stack that locks as much of the host as ``host_free`` allows; no block is on the card yet."""
+    from .image_stream import StreamedStack, checkpoint_layer_source
+    model = load_h3_dit(str(dit_path), 'cpu', mapped=mapped)
+    small_parts_to_card(model, device, sparing=sparing)
     source = checkpoint_layer_source(str(dit_path), list(model.blocks)) if mapped else None
     # Layers the host cannot keep locked are read from the file ahead of their
     # use through the staging buffer, one device slot (see LayerOffloader).
@@ -531,13 +599,20 @@ def load_dit(dit_path, device, host_free, *, mapped=True):
     return model, stack
 
 
+# H3 Image's decoder works in small tiles, one row at a time, whatever the picture's size: 1.17 GiB at 4 MP with its own
+# 0.75 GiB of weights, where the Qwen-Image decoder the plan is made for takes 18 GiB. Planned as that one, a 24 GB card
+# gave back 41 of its 46 blocks before every decode and the next picture read them again.
+DECODE_BASE, DECODE_PER_MP = int(1.6 * 2**30), int(.06 * 2**30)
+
+
 def picture_shape(model, stack):
     from .image_policy import ImageShape
     shape = ImageShape.measure(list(model.blocks), None)
     # Blocks the host did not keep read from the checkpoint file when used and hold no bytes between calls, so a
     # measure of the modules alone gives 0 for them and the plan puts every block on the card. The stack's layout
     # keeps their real sizes.
-    return ImageShape(**{**shape.__dict__, 'steps': 6,
+    return ImageShape(**{**shape.__dict__, 'steps': 6, 'te_layers': 0,
+                         'decode_base_bytes': DECODE_BASE, 'decode_mp_bytes': DECODE_PER_MP,
                          'dit_block_bytes': max(shape.dit_block_bytes, int(getattr(stack, 'layer_bytes', 0) or 0))})
 
 
@@ -583,10 +658,7 @@ def prepare(dit_path, vae_path, *, kept, resident_endpoint=None, should_stop=lam
                           shape=picture_shape(model, stack), sequence_rows=0)
         before = getattr(stack, 'resident', 0)
         if not should_stop() and (plan.dit_kept_layers or 0) > before:
-            for name, child in model.named_children():
-                if name != 'blocks':
-                    child.to(device)
-            model.adaln_t_table = model.adaln_t_table.to(device)
+            small_parts_to_card(model, device)
             stack.set_resident(plan.dit_kept_layers)
         stats.update(prepare_kept_before=before)
         state = 'kept' if getattr(stack, 'resident', 0) == before else 'returned'
@@ -638,7 +710,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
              encoder='qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', comfy_root=None, comfy_python=None,
              model_paths=None, vram_gib=None, ram_gib=None, resident=None, cpu_noise=False, stats=None, mapped=True,
              preview=None, enter=None, reference_cache=True, reference_cache_root=None, resident_endpoint=None, kept=None,
-             note=None, reference_edge=None):
+             note=None, reference_edge=None, sparing=False, loras=()):
     """Return a PIL image for the prompt.
 
     ``progress_cb(stage, done, total)`` is called with stage in encode, denoise, decode;
@@ -652,8 +724,11 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     ``resident_endpoint`` is the video worker whose resident encoder does the text encoding. ``kept`` (a
     ``KeptModels``) holds the DiT stack and the decoder between requests. ``note(facts)`` receives the planned
     placement once, before the first step (see ``plan_facts``); it never changes the picture.
-    ``reference_edge`` is the most the references' short edge may be, after a try that ran out of memory. Nothing is refused by
+    ``reference_edge`` is the most the references' short edge may be, after a try that ran out of memory. ``sparing``, after such
+    a try too: nothing is kept on the card and the work is done in small pieces, which a card with little free does from the
+    start; slower, the same picture. Nothing is refused by
     an estimate: estimates choose what stays on the card and the references' size, and only a real shortage ends a picture.
+    ``loras`` are ``{'path', 'strength'}`` entries, on the card for this picture's steps only.
     """
     references = list(references or [])
     if len(references) > MAX_REFERENCES:
@@ -666,13 +741,18 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
             raise Cancelled()
 
     check()
+    lora_bytes = 0
+    if loras:
+        from . import h3_lora
+        h3_lora.check(loras)
+        lora_bytes = int(h3_lora.card_gib(loras) * 2**30)
     report('encode', 0, 1)
     # The largest the references fit at beside the resident encoder's worker, whose context is on the same card; where they
     # fit at no size, the worker leaves once the words are encoded and they are sized by what is then free.
     edges = [edge for edge in reference_fit.EDGES if reference_edge is None or edge <= reference_edge] or reference_fit.EDGES[-1:]
     sizes = [upright_size(image) for image in references]
     floor = lambda edge: reference_fit.floor_bytes(reference_fit.sequence_rows(
-        [(reference_fit.vae_size(*size, edge), reference_fit.vision_size(*size)) for size in sizes]), width, height)
+        [(reference_fit.vae_size(*size, edge), reference_fit.vision_size(*size)) for size in sizes]), width, height) + lora_bytes
     room = usable_bytes(vram_gib) - (reference_fit.BESIDE_ENCODER if resident_endpoint else 0) if references else 0
     fits = [edge for edge in edges if not references or floor(edge) + FIT_ALLOWANCE <= room]
     leave_encoder = bool(resident_endpoint) and not fits
@@ -692,7 +772,9 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
             leave_encoder = (floor(edge) + reference_fit.BESIDE_ENCODER - RESIDENT_CONTEXT
                              > free_now + placed + held)
         shared_card = not leave_encoder
-        use_resident, why = resident_encode_decision(free_now, placed)
+        # Blocks kept from the last picture make room for the encoder when it runs, so they count as free here.
+        held_card = kept.card_bytes() if kept is not None else 0
+        use_resident, why = resident_encode_decision(None if free_now is None else free_now + held_card, placed)
         stats['encode_resident_decision'] = why
         if not use_resident:
             stats['encode_resident'] = False
@@ -721,22 +803,41 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     # and the model gets the card it would have had.
     # (Where its worker leaves anyway, a saved one is as good.)
     encoder_on_card = bool(resident_endpoint) and placed > 0 and not keep_encoder and not leave_encoder
-    tick = time.perf_counter()
-    from . import prompt_cache
+
+    def make_encoder_room():
+        """Only when an encoding really runs: a saved one leaves the kept blocks where they are."""
+        if kept is None or not kept.items:
+            return
+        if not resident_endpoint:
+            # A short process on a card too small for the resident encoder takes what it finds free.
+            kept.give_back_device()
+            if 'dit' in kept.items:
+                small_parts_to_host(kept.items['dit'][1][0])
+                torch.cuda.empty_cache()
+        elif free_now is not None:
+            kept.make_card_room((ENCODER_CARD_ESTIMATE + RESIDENT_CONTEXT + PICTURE_SHARE if keep_encoder
+                                 else RESIDENT_ENCODE_MIN_FREE) - placed, free_now)
+
     from .colour_words import spelled
     words = spelled(prompt)  # the model's copy only: records and the page keep what was typed
-    encode_words = lambda: prompt_cache.encode(
-        words, [vision for _, vision in copies], stats=stats, encoder=encoder, use_saved=not encoder_on_card,
-        cache=prompt_cache.open_cache(encoder=encoder, comfy_root=comfy_root, comfy_python=comfy_python or sys.executable,
-                                      model_paths=model_paths),
-        compute=lambda: _encode(words, encoder=encoder, comfy_root=comfy_root, model_paths=model_paths,
-                                comfy_python=comfy_python, vram_gib=vram_gib, ram_gib=ram_gib,
-                                vision_images=[vision for _, vision in copies], resident_endpoint=resident_endpoint,
-                                release_gpu=not keep_encoder,
-                                # An encoder already on the card has nothing to load.
-                                loading=None if placed else report))
+
+    def compute():
+        make_encoder_room()
+        return _encode(words, encoder=encoder, comfy_root=comfy_root, model_paths=model_paths,
+                       comfy_python=comfy_python, vram_gib=vram_gib, ram_gib=ram_gib,
+                       vision_images=[vision for _, vision in copies], resident_endpoint=resident_endpoint,
+                       release_gpu=not keep_encoder,
+                       # An encoder already on the card has nothing to load.
+                       loading=None if placed else report)
+
+    tick = time.perf_counter()
+    from . import prompt_cache
     try:
-        cond = encode_words()
+        cond = prompt_cache.encode(
+            words, [vision for _, vision in copies], stats=stats, encoder=encoder, use_saved=not encoder_on_card,
+            cache=prompt_cache.open_cache(encoder=encoder, comfy_root=comfy_root, comfy_python=comfy_python or sys.executable,
+                                          model_paths=model_paths),
+            compute=compute)
     except ValueError as error:
         # With references, no room on the card for the text encoder is answered as too many of them, not as a fault.
         from ..policy import ResourceBudgetError
@@ -803,6 +904,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     if kept is not None and 'vae' in kept.items:
         vae_held = _tensor_bytes(kept.items['vae'][1])
         budget -= vae_held
+    budget -= lora_bytes
     # budget = min(limit, free at plan time + this process's cached memory (reserved)) - the kept decoder
     stats['budget_parts_gib'] = dict(free=round(free / 2**30, 2), reserved=round(reserved / 2**30, 2),
                                      kept_vae=round(vae_held / 2**30, 2),
@@ -817,9 +919,14 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         # The allocator limit is the caller's limit; the plan above already keeps inside the smaller budget, and a
         # limit that also left out the kept decoder would count it twice.
         torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
+    least_only = sparing
     if hold_to_free(denoise_floor_bytes(copies, width, height), budget=budget, free=room,
                     limit=card_budget(vram_gib), total=total, kept=kept):
-        stats['held_to_free'] = True
+        stats['held_to_free'] = sparing = True
+    # Held to no limit because everything else fell short: what goes over the card is in the computer's memory, so little of it.
+    sparing = sparing or card_room.lifted()
+    if sparing:
+        stats['sparing'] = True
     canvas_h, canvas_w = h3_dit.canvas_size(height, width)
     # A stage of its own: the picture model often loads longer than the text takes, and the page, the time estimate
     # and the diagnostic report all read these rows.
@@ -836,17 +943,16 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     if held is not None:
         model, stack = held
         stats['dit_kept'] = True
-        # A small card gave the non-block parts back to the host after the last picture.
-        for name, child in model.named_children():
-            if name != 'blocks':
-                child.to(device)
-        model.adaln_t_table = model.adaln_t_table.to(device)
+        # The encoder's or another program's need, or a small card, may have sent the non-block parts to the host.
+        small_parts_to_card(model, device, sparing=sparing)
     else:
-        model, stack = load_dit(dit_path, device, host_free, mapped=mapped)
+        model, stack = load_dit(dit_path, device, host_free, mapped=mapped, sparing=sparing)
     shape = picture_shape(model, stack)
     _SHAPES[str(dit_path)] = shape
     plan = plan_image(gpu_budget_bytes=budget, host_available_bytes=host_free, width=canvas_w, height=canvas_h,
                       shape=shape, sequence_rows=reference_sequence_rows(copies))
+    if least_only and resident is None:
+        resident = 0
     stack.set_resident(plan.dit_resident_layers if resident is None else resident)
     if ceiling is not None:
         # Past this Windows goes on in system memory, many times slower, and says nothing.
@@ -857,7 +963,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     if note is not None:
         try:
             note(plan_facts(plan, stack, budget=budget, total=total, shared_card=shared_card, capped=bool(vram_gib),
-                            canvas=(canvas_h, canvas_w), sequence_rows=reference_sequence_rows(copies)))
+                            canvas=(canvas_h, canvas_w), sequence_rows=reference_sequence_rows(copies), sparing=sparing,
+                            resident=resident))
         except Exception:
             pass
     generator = torch.Generator('cpu' if cpu_noise else device).manual_seed(seed)
@@ -874,10 +981,16 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         report('denoise', i, n)
 
     tick = time.perf_counter()
+    branches = None
     try:
-        latents = h3_dit.sample(model, cond['prompt_embeds'], cond['text_token_tags'], canvas_h // 16, canvas_w // 16,
-                                generator, noise_device='cpu' if cpu_noise else None, step_callback=step,
-                                preview_callback=preview, references=ref_latents)
+        if loras:
+            branches = h3_lora.H3Loras(loras, device)
+            stats['lora_mib'] = round(branches.bytes / 2**20)
+            branches.attach(model)
+        with h3_dit.row_slices(h3_dit.SMALL_ROW_SLICE if sparing else h3_dit.ROW_SLICE):
+            latents = h3_dit.sample(model, cond['prompt_embeds'], cond['text_token_tags'], canvas_h // 16, canvas_w // 16,
+                                    generator, noise_device='cpu' if cpu_noise else None, step_callback=step,
+                                    preview_callback=preview, references=ref_latents)
         torch.cuda.synchronize()
         stats['sample_s'] = round(time.perf_counter() - tick, 2)
         peak = max(torch.cuda.max_memory_allocated(), giving.peak if giving is not None else 0)
@@ -885,6 +998,11 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     finally:
         if giving is not None:
             giving.close()
+        if branches is not None:
+            branches.detach()
+            branches = None
+        # The decoder, a waiting model's blocks and other programs have this room.
+        int8_linear.forget_activation()
         if kept is not None and resident is None and plan.dit_kept_layers is not None and stack.offloader.at_boundary:
             # The decode stage was planned with this many blocks on the card.
             stack.set_resident(plan.dit_kept_layers if giving is None else giving.most(plan.dit_kept_layers))

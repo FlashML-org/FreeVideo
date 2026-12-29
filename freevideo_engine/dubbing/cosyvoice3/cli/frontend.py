@@ -27,6 +27,7 @@ from freevideo_engine.dubbing.cosyvoice3.utils.frontend_utils import (
     contains_chinese, is_only_punctuation, remove_bracket, replace_blank, replace_corner_mark,
     spell_out_number, split_paragraph)
 from freevideo_engine.dubbing.cosyvoice3.utils.mel import log_mel_spectrogram
+from ...numbers_said import said
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,7 @@ class CosyVoiceFrontEnd:
             return [text] if split is True else text
         text = text.strip()
         if contains_chinese(text):
+            text = said(text)
             if self.zh_tn_model is not None:
                 text = self.zh_tn_model.normalize(text)
             text = text.replace("\n", "")
@@ -118,6 +120,7 @@ class CosyVoiceFrontEnd:
             text = re.sub(r'[，,、]+$', '。', text)
             lang = 'zh'
         else:
+            text = said(text)
             if self.en_tn_model is not None:
                 text = self.en_tn_model.normalize(text)
             if self.inflect_parser is not None:

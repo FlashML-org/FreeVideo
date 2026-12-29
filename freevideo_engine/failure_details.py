@@ -410,7 +410,7 @@ def sampling_table_details(value):
                              str(value)[:65536], re.M):
         try:
             details = json.loads(match[1])
-            if (type(details['base_steps']) is int and (1 <= details['base_steps'] <= 32 or details['base_steps'] == 50)
+            if (type(details['base_steps']) is int and details['base_steps'] >= 1
                     and type(details['two_pass']) is bool
                     and type(details['refine_steps']) is int and 0 <= details['refine_steps'] <= 31
                     and type(details['missing_bytes']) is int and details['missing_bytes'] > 0

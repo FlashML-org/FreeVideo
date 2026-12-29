@@ -1,4 +1,5 @@
 """Launcher handshake, the bundled default workflow, and the page check result."""
+import asyncio
 import json
 import logging
 import os
@@ -94,7 +95,8 @@ def video_model_installed(engine_root):
         machine = json.loads((Path(engine_root) / 'machine.json').read_text(encoding='utf-8'))
     except (OSError, ValueError, TypeError):
         return True
-    return not (isinstance(machine, dict) and machine.get('video_model') is False)
+    from .base_model import none_installed
+    return not (isinstance(machine, dict) and none_installed(machine))
 
 
 def video_model_there(engine_root):
@@ -202,6 +204,17 @@ def register():
             reason = None
         server.send_sync('freevideo_launcher_stopping', {'reason': reason} if reason in ('back', 'forward', 'update') else {})
         return web.json_response(dict(ok=True))
+
+    @server.routes.post('/freevideo/launcher/let-go')
+    async def let_go(request):
+        """The launcher is about to delete a model nothing uses: an engine that only keeps one for the next video ends, as it
+        would read the files again at the path it knows. A video being made goes on, and is said."""
+        from .service_work import _asked_here
+        if not _asked_here(request):
+            return web.json_response(dict(error='Only the launcher on this computer asks this'), status=403)
+        from .tasks.engine_executor import release_idle
+        answer = await asyncio.to_thread(release_idle, 'clean')
+        return web.json_response(dict(gone=bool(answer.get('released')) or answer.get('reason') == 'nothing_held'))
 
     @server.routes.post('/freevideo/launcher/ui')
     async def page_check(request):

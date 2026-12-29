@@ -34,6 +34,12 @@ STEPS = dict(
     setup=('compile', 'image_worker'),
 )
 
+# (card, host) bytes free beside a kept picture model with which each kind of work runs exactly as on an empty card: the
+# prompt model whole in its stored precision with pictures or frames to read, music with every part resident. With less,
+# the picture model goes first, as before. An install needs neither.
+GiB = 2 ** 30
+ROOM = dict(vlm=(14 * GiB, 14 * GiB), audio=(21 * GiB, 16 * GiB), setup=(0, 2 * GiB))
+
 
 class Steward:
     def __init__(self):
@@ -62,6 +68,8 @@ class Steward:
                     raise BlockingIOError(busy)
             elif step == 'video_warm':
                 self._video_warm(server, video, join=join, cancelled=cancelled, on_wait=on_wait)
+            elif step == 'image_worker':
+                self._image_worker(server, video, room=ROOM.get(kind))
             else:
                 getattr(self, '_' + step)(server, video)
 
@@ -287,11 +295,12 @@ class Steward:
         IDLE.stop()
 
     @staticmethod
-    def _image_worker(server, video):
-        # An image worker that is only waiting out its idle time still holds the engine lease.
+    def _image_worker(server, video, room=None):
+        # An image worker that is only waiting out its idle time still holds the engine lease, except with
+        # co-residency: there it stays where ``room`` is free beside it.
         try:
             from .image_gen.service import release_idle_worker
-            release_idle_worker(server)
+            release_idle_worker(server, **(dict(room=room) if room is not None else {}))
         except Exception:  # noqa: BLE001 - the work runs whether or not the image option is installed
             pass
 

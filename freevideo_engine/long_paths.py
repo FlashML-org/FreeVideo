@@ -263,7 +263,7 @@ FIELD_NAMES = tuple('''
     imports inbox index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key
     kind l label lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines
     link links list locate locked loras margin mask mask_of material max_tokens media megapixels message metadata mid
-    middle missing mode model music name near new next nh noise note notes now nw offset op opacity operations ops order
+    middle missing mode model music name near new next nh noise note notes now nw objects offset op opacity operations ops order
     origin original_name original_text other outline output part part_prompts parts password patch path people pieces
     pixel_op place plan playhead port position poster prefix preset presets preview production project projects prompt
     prop proposal pts q quality query question questions queue quiet r radius range rate ratio reason recipe recognition

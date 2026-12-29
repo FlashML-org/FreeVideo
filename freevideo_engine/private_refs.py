@@ -912,7 +912,7 @@ def hold(owner_id, values=(), *, receipts=(), input_root=None):
 def release_owner(owner_id, context=None, *, input_root=None):
     """The user deleted what ``owner_id`` made: remove the input files and cached encodings only it used. A file any
     record, queued job or open page still names stays. When a record cannot be read nothing is released now, and the next
-    cleanup tries again."""
+    cleanup tries again. ``owner_id`` may be a list: every record is then read once, not once for each of them."""
     from . import private_store
     try:
         try:
@@ -932,8 +932,9 @@ def release_owner(owner_id, context=None, *, input_root=None):
 def _release(owner_id, context, *, root=None):
     from . import private_store
     from .paths import data_root
-    held = private_store.owner(owner_id, root=root, strict=True)
-    if not held['refs'] and not held['derived']:
+    names = [owner_id] if isinstance(owner_id, str) else list(owner_id)
+    held = [private_store.owner(name, root=root, strict=True) for name in names]
+    if not any(row['refs'] or row['derived'] for row in held):
         return None
     since = private_store.mark()
     # Records and pages only: release itself leaves what another owner holds, and this owner is the one going.

@@ -1,7 +1,7 @@
 // Reference pictures for a new part, kept small inside the generation bar: thumbnails and one "+".
 // A part that continues the one before keeps its reference pictures (people stay the same) but not its first or last frame.
 // `source` is the media rows of the creative panel (editor_media_references.js); `size()` is the video's shape.
-import {MAX_MIDDLE, middleInfo, secondsOf, defaultTime, timeProblems, timeRange, problemText, labels as middleLabels, shown as shownTime} from './middle_frames.js';
+import {middleInfo, secondsOf, defaultTime, timeProblems, timeRange, problemText, labels as middleLabels, shown as shownTime} from './middle_frames.js';
 import {tip} from './editor_tips.js';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const IMAGE = /\.(png|jpe?g|webp|bmp|tiff?)$/i;
@@ -157,7 +157,6 @@ export function createEditorReferences({t, source, size = () => null, seconds = 
             if (rows[entry.index]?.file === entry.row.file) { rows[entry.index] = {...rows[entry.index], enabled: false}; write(rows); }
         });
         if (continuing) return [remove()];
-        const full = middles().length >= MAX_MIDDLE && entry.row.role !== 'middle';
         const roles = ['reference', 'first', 'middle', 'last'].map(role => {
             const apply = () => {
                 const rows = source.rows();
@@ -176,10 +175,8 @@ export function createEditorReferences({t, source, size = () => null, seconds = 
             let b;
             if (role === 'middle') {
                 // The menu stays open: the time of the picture is set under the roles.
-                b = el('button', null, full ? middleLabels.roleFull(t) : middleLabels.role(t)); b.type = 'button'; b.setAttribute('role', 'menuitemradio');
-                b.disabled = full;
+                b = el('button', null, middleLabels.role(t)); b.type = 'button'; b.setAttribute('role', 'menuitemradio');
                 b.onclick = () => {
-                    if (full) return;
                     const row = apply();
                     const at = Array.from(chips.children).findIndex((_, i) => active()[i]?.index === entry.index || false);
                     const target = chips.children[at] || chips.children[Math.min(entry.index, chips.children.length - 1)] || add;

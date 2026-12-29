@@ -30,7 +30,6 @@ WEIGHTS_SHA256 = 'ee0a3035c5cbfc9484a31332223c9fd9c0ddcdb7c46b6a19e558ed393b6f2c
 SEARCH_SIDE = 800
 # The network needs at least this many pixels on each side.
 MIN_SIDE = 64
-MAX_PIXELS = 4096 * 4096
 CONFIDENCE = 0.6
 NMS_IOU = 0.3
 MAX_FACES = 16
@@ -225,8 +224,6 @@ def detect(path):
     from PIL import Image, ImageOps
     try:
         with open_picture(path) as opened:
-            if opened.width * opened.height > MAX_PIXELS:
-                raise ValueError('invalid_media')
             image = ImageOps.exif_transpose(opened).convert('RGB')
     except (OSError, ValueError, Image.DecompressionBombError) as error:
         raise ValueError('invalid_media') from error

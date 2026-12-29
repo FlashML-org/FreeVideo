@@ -18,6 +18,7 @@ from collections import deque
 
 from .long_paths import io_path, resolved, plain, plain_data, plain_errors
 from . import processes
+from .base_model import none_installed
 from .geometry import geometry
 from .input_error import InputError
 from .comfy_environment import isolated_environment
@@ -627,7 +628,7 @@ class WholeVideoProgress:
                 frames=request['frames'], steps=request['base_steps'], two_pass=request['two_pass'],
                 adapters=bool(request.get('lora_count')), step_cache=request.get('step_cache'),
                 upscale=request.get('upscale_factor') or 2, version=_engine_version(), made_for=request.get('made_for'),
-                lora=request.get('lora'))
+                lora=request.get('lora'), refine_steps=request.get('refine_steps') or 3)
             plain = {k: v for k, v in dict(request, task='t2va').items() if not k.startswith('reference_')}
             typical = predict_prior(self.hardware, plain, capabilities.TYPICAL_FLAGS, self.params)['stages']
             model = sum(typical[k]['seconds'] * (self.decode_scale if k == 'decode_save' else 1.) for k in STAGES)
@@ -1239,7 +1240,7 @@ def installation(source=None, environ=None):
                          'A prepared engine installation is required.') from error
     required = ('root', 'python', 'cache', 'base', 'checkpoint', 'comfy_python',
                 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder')
-    if isinstance(machine, dict) and machine.get('video_model') is False:
+    if isinstance(machine, dict) and none_installed(machine):
         # An image-only installation has no prepared video model, so no sampling cache.
         required = tuple(k for k in required if k != 'cache')
     if not isinstance(machine, dict) or not machine.get('ready') or any(not machine.get(k) for k in required):
@@ -2101,7 +2102,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     elif not model or model == chosen_model.OWN:                # the fastest mode and an upscale keep to its own weights
         model, model_lora = chosen_model.usual(machine, own=bool(model or fast_mode or work))
     machine, model_arguments = chosen_model.choose(machine, model, model_lora)
-    made_for = chosen_model.made_for(model_arguments)
+    made_for, own_points = chosen_model.made_for(model_arguments), chosen_model.own_points(model_arguments)
     validate_flags(preview, upscale, two_pass, base_steps, made_for)
     if model_arguments and fast_mode is not None:
         raise ValueError('The fastest mode was trained for other weights than these')
@@ -2301,7 +2302,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             base_steps=base_steps, refine_steps=refine_steps, two_pass=two_pass,
             preview=preview, upscale=bool(upscale) and first_pass_kept, encoder_prewarm=state['encoder_prewarm'],
             step_cache=None if upscale else step_cache, upscale_factor=upscale_factor, fast=fast_mode,
-            made_for=made_for, lora=chosen_model.lora_file(model_arguments))
+            made_for=made_for, lora=chosen_model.lora_file(model_arguments) or model or None)    # a model as published: its name, which no run is found for
     except Exception:
         # A progress estimate cannot prevent generation, even without its parameters.
         try:
@@ -2479,7 +2480,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                                                conditioned=bool(extra.get('conditioning')))
         planned = plan(sampled, two_pass, 'ref2va' if anchored or pictured else task_for(extra.get('media', {})),
                        base_steps=base_steps, refine_steps=refine_steps, staged=staged,
-                       scale=upscale_factor, schedule=schedule, made_for=made_for)
+                       scale=upscale_factor, schedule=schedule, made_for=made_for, own_points=own_points)
         # By the frames that are sampled: a sound used as is sets the length, and a hidden tail adds to it.
         sparse_used = upscale is None and chosen_model.sparse_for(sparse, sampled['frames'], two_pass)
         if sparse_used:
@@ -2508,7 +2509,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                         anchored = False
                         planned = plan(sampled, two_pass, task_for(extra.get('media', {})),
                                        base_steps=base_steps, refine_steps=refine_steps, staged=staged,
-                                       scale=upscale_factor, made_for=made_for)
+                                       scale=upscale_factor, made_for=made_for, own_points=own_points)
             if continuation is None:
                 from .continuation import OVERLAP_FRAMES
                 state['continuation'] = dict(overlap_frames=OVERLAP_FRAMES,
@@ -2727,7 +2728,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         completed_steps = steps(report.get('sampling_plan'))
         expected_plan = plan(sampled, two_pass, report.get('profile', {}).get('engine', {}).get('task', 't2va'),
                              base_steps=base_steps, refine_steps=refine_steps, staged=staged,
-                             scale=upscale_factor, schedule=schedule, made_for=made_for)
+                             scale=upscale_factor, schedule=schedule, made_for=made_for, own_points=own_points)
         shown = sampled
         if preview:
             # A preview decodes its first pass at the planned smaller canvas.

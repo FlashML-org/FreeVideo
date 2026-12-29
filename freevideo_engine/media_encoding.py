@@ -13,12 +13,14 @@ import math
 import re
 from contextlib import nullcontext
 from pathlib import Path
+from . import video_colour
 from .checkpoint_files import checkpoint_files
 from . import picture_size
 from .picture_open import open_picture
 
 
 REFERENCE_FRAMES = 360  # 15 s at 24 fps, the longest H3 generation
+SHORTEST_CLIP_FRAMES = 22  # the video VAE's shortest clip; a shorter reference video holds its last picture this far
 
 
 def reference_frames(canvas):
@@ -82,7 +84,7 @@ def video_frames(path, start=0.):
             if first is not None and first.time is not None:
                 try:
                     container.seek(int((float(first.time) + start) / stream.time_base), stream=stream)
-                    sought = container.decode(video=0)
+                    sought = video_colour.frames(container)
                     landed = next(sought, None)
                 except av.error.FFmpegError:
                     landed = None
@@ -94,7 +96,7 @@ def video_frames(path, start=0.):
                     return
             yield from video_frames(path)
             return
-        for index, frame in enumerate(container.decode(video=0)):
+        for index, frame in enumerate(video_colour.frames(container)):
             timestamp = float(frame.time) if frame.time is not None else index / fps
             if origin is None:
                 origin = timestamp
@@ -106,8 +108,34 @@ def reference_size(width, height, canvas):
     return max(32, round(width * scale / 32) * 32), max(32, round(height * scale / 32) * 32)
 
 
-def encode_visual(vae, pixels, *, device='cuda', posterior='sample', progress=None):
+HALF_SWITCH = 'FREEVIDEO_REFERENCE_FP16'
+
+
+def half_precision(row, device):
+    """Is this reference encoded in FP16: a clip, on an NVIDIA card. FREEVIDEO_REFERENCE_FP16=off keeps FP32."""
+    import os
+    import torch
+    return (row.get('frames', 1) > 1 and torch.device(device).type == 'cuda' and not torch.version.hip     # AMD: not measured
+            and os.environ.get(HALF_SWITCH, '').strip().lower() not in ('off', '0', 'false'))
+
+
+def in_half_precision(vae):
+    """`vae` with an FP16 copy of its encoder; `vae` itself, which may stay loaded for pictures, keeps its FP32 weights."""
+    import copy
+    twin = copy.copy(vae)
+    twin._modules = dict(vae._modules)
+    for name in ('encoder', 'quant_conv'):
+        twin._modules[name] = copy.deepcopy(vae._modules[name]).half()
+    return twin
+
+
+def encode_visual(vae, pixels, *, device='cuda', posterior='sample', progress=None, half=False, record=None):
     """The pinned VAE chunk/padding/posterior recipe with one live pixel chunk.
+
+    `half`: the convolutions in FP16, 1.7 times as fast on an RTX PRO 6000 with a third less memory. On a filmed clip the
+    result moved by 7% of the noise that is drawn below, as much as FP32 itself moves with another memory layout; BF16, no
+    faster, moved by 45%. A chunk whose result is not finite, and every one after it, is computed in FP32; `record` counts
+    the chunks and those.
 
     Posterior sampling still occurs once on the original device with seed 42;
     sampling separately per chunk would change the conditioning noise.
@@ -121,15 +149,27 @@ def encode_visual(vae, pixels, *, device='cuda', posterior='sample', progress=No
     std = torch.tensor(PIXEL_STD, device=device).view(1, -1, 1, 1, 1)
     clip = vae.config.clip_length
     moments = []
+    encoder = in_half_precision(vae) if half else vae
     for begin in range(0, len(pixels), clip):
         current = torch.from_numpy(np.array(pixels[begin:begin + clip])).to(device).permute(3, 0, 1, 2)[None]
         current = (current.float().div(255.) - mean) / std
         if len(pixels) != 1 and current.shape[2] < clip:
             current = torch.cat([current, current[:, :, -1:].repeat(1, 1, clip - current.shape[2], 1, 1)], dim=2)
-        moments.append(vae._encode_clip(current).cpu())
+        chunk = encoder._encode_clip(current if encoder is vae else current.half()).float().cpu()
+        if encoder is not vae and not bool(torch.isfinite(chunk).all()):
+            encoder = vae
+            print(json.dumps({'event': 'media_encode_full_precision', 'frame': begin}), flush=True)
+            chunk = vae._encode_clip(current).cpu()
+            if record is not None:
+                record['not_finite'] = record.get('not_finite', 0) + 1
+        moments.append(chunk)
+        if record is not None:
+            name = 'full_precision_chunks' if encoder is vae else 'half_precision_chunks'
+            record[name] = record.get(name, 0) + 1
         del current
         if progress is not None:
             progress(min(len(pixels), begin + clip))
+    del encoder
     moments = torch.cat(moments, dim=2).to(device)
     if len(pixels) > 1 and vae.config.token_drop:
         moments = moments[:, :, :-vae.config.token_drop]
@@ -380,10 +420,13 @@ def prepare(media, canvas, directory):
                         pixels[count] = image if previous is None or abs(count / 24. - timestamp) < .5 / fps else previous
                         count += 1
                     previous = image
+                if not count:
+                    raise ValueError('Reference video has no video stream')
+                if count < SHORTEST_CLIP_FRAMES:
+                    pixels[count:SHORTEST_CLIP_FRAMES] = previous  # Its last picture stays; its sound keeps its own length.
+                    count = SHORTEST_CLIP_FRAMES
                 del previous, held
                 count = count - (count - 5) % 17
-                if count < 22:
-                    raise ValueError('The reference video is too short; it needs to be at least about 1 s long.')
                 pixels.flush()
                 ref.update(pixels=str(target), frames=count, normalized_fps=24, width=width, height=height, crop_mode='video_24fps')
                 used = count / 24.
@@ -718,8 +761,11 @@ def _with_first_pass(normalized, size):
     return rows
 
 
-def encode_latents(normalized, value, base, canvas, *, resident=None, device='cuda', cache_root=None, first_pass=None):
+def encode_latents(normalized, value, base, canvas, *, resident=None, device='cuda', cache_root=None, first_pass=None,
+                   record=None):
+    """`record`, a dict, is told what the clips took: clips, frames, seconds and what encode_visual counts."""
     import gc
+    import time
     import numpy as np
     import torch
     from .paths import data_root
@@ -748,11 +794,11 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
                         start=row.get('start', 0),
                         base=base,
                         device=device,
-                        dtype='float32',
+                        dtype='float16' if half_precision(row, device) else 'float32',
                     )
                 else:
                     mapped = np.load(row['pixels'], mmap_mode='r', allow_pickle=False)
-                    keys[index] = _pixels_key(mapped[:row['frames']])
+                    keys[index] = _pixels_key(mapped[:row['frames']]) + ('-float16' if half_precision(row, device) else '')
                     del mapped
                 latent = _cached_latent(cache, keys[index], Path(row['pixels']).parent)
                 if latent is not None:
@@ -794,9 +840,13 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
                         del pixels
                         report(1)
                     else:
+                        began = time.perf_counter()
                         ref['latent'] = _retry_in_host_memory(
                             memory, lambda: encode_visual(vae, mapped[:row['frames']], device=device,
-                                                          progress=report))
+                                                          progress=report, half=half_precision(row, device), record=record))
+                        if record is not None:
+                            for name, spent in (('clips', 1), ('frames', int(row['frames'])), ('seconds', time.perf_counter() - began)):
+                                record[name] = record.get(name, 0) + spent
                     report.finish(row['frames'])
                     del mapped
                     if cache is not None and index in keys:

@@ -16,7 +16,8 @@ previous one succeeded:
 Model files no longer in use - the old model left after the switch (the
 launcher closed before the release, or a file was in use), or an int8 download
 the GPU then failed to run - are offered for removal, and removed only on
-request.
+request. So is a model that was installed beside the installation's own once
+nothing is made with it any more (beside_use).
 """
 from contextlib import suppress
 import errno
@@ -47,9 +48,9 @@ def failure_cause(error):
 
 
 @plain_errors
-def offer(root):
+def offer(root, graphs=None):
     """Whether this installation should move to int8 and what that costs, or which
-    model files it no longer uses. Reads only."""
+    model files it no longer uses. Reads only. `graphs`: beside_use.spare."""
     from .hardware import Hardware
     from .kernel_capabilities import readiness
     from .prepared_model import catalog as load_catalog, files, preferred_format, select
@@ -66,7 +67,7 @@ def offer(root):
         return dict(status='unavailable', reason='not-applicable')
     catalog = load_catalog()
     if machine.get('prepared_format') == TARGET:
-        return unused(root, catalog, TARGET) or dict(status='unavailable', reason='current')
+        return unused(root, catalog, TARGET, graphs) or dict(status='unavailable', reason='current')
     current, _ = variant_cleanup.active_variant(root, catalog)
     if current is None or current == TARGET:
         # A reused or custom cache outside the prepared folders: never offered.
@@ -87,7 +88,7 @@ def offer(root):
     reason = 'int8-kernels' if checked and not int8_ready else None
     if reason:
         # For example an int8 download this GPU then failed to run.
-        return unused(root, catalog, current) or dict(status='unavailable', reason=reason, receipt=stamp)
+        return unused(root, catalog, current, graphs) or dict(status='unavailable', reason=reason, receipt=stamp)
     selection = select(hardware.capability, root, scale_granularity=TARGET)
     download = setup_download(root, machine, selection)
     fused = variant_cleanup.fused_lora_variants(root, catalog, current)
@@ -157,19 +158,28 @@ def kernel_receipt(root):
         return None
 
 
-def unused(root, catalog, in_use):
+def unused(root, catalog, in_use, graphs=None):
     """Prepared variants on disk beside the one in use, removed only when the user asks; or None.
 
     The same scan and blockers as the release: the variant in use must be
-    complete, and fused LoRA variants keep theirs whole.
+    complete, and fused LoRA variants keep theirs whole. A model installed
+    beside the installation's own that nothing uses counts with them: `beside`
+    names it, and `sets` the sets that would download it again; both only when
+    there is one.
     """
-    from . import variant_cleanup
+    from . import beside_use, variant_cleanup
     plan = variant_cleanup.scan(root, catalog, expect_active=in_use)
-    if plan['blockers'] or not plan['bytes']:
+    if plan['blockers']:
         return None
-    return dict(status='releasable', in_use=in_use, release_bytes=plan['bytes'],
+    others = beside_use.spare(root, graphs)
+    if not plan['bytes'] and not others:
+        return None
+    sets = [each for row in others for each in row['sets']]
+    return dict(status='releasable', in_use=in_use, release_bytes=plan['bytes'] + sum(row['bytes'] for row in others),
                 variants=[retired['variant'] for retired in plan['retired']],
-                lora_variants=[path for kept in plan['kept_variants'] for path in kept['lora_variants']])
+                lora_variants=[path for kept in plan['kept_variants'] for path in kept['lora_variants']],
+                **(dict(beside=[row['model'] for row in others],
+                        sets=[each for at, each in enumerate(sets) if each not in sets[:at]]) if others else {}))
 
 
 def default_runner(source, logs):
@@ -179,8 +189,9 @@ def default_runner(source, logs):
 
 
 class ModelUpgrade:
-    def __init__(self, source, runner_factory=default_runner):
-        self.source = Path(source)
+    def __init__(self, source, runner_factory=default_runner, address=None):
+        """`address()`: where this installation's service answers while it runs."""
+        self.source, self.address = Path(source), address
         self.runner_factory = runner_factory
         self.state = dict(status='idle')
         self.thread = None
@@ -205,11 +216,24 @@ class ModelUpgrade:
 
     def inspect(self, root):
         def work():
+            before = self.state
             try:
-                self.state = offer(root)
+                found = offer(root, self.graphs)
+                # Put away with "Later": looked at again, it stays away.
+                self.state = dict(found, dismissed=True) if before.get('dismissed') and before.get('status') == found['status'] else found
             except Exception as error:
                 self.state = dict(status='unavailable', reason='error', error=str(error))
         return self._start(work)
+
+    def graphs(self):
+        """What the running service has in its queue; [] when none runs."""
+        from .comfy_launcher_runtime import queued_graphs
+        return queued_graphs(self.address()) if self.address else []
+
+    def let_go(self):
+        """Whether no engine of the running service holds a model any more."""
+        from .comfy_launcher_runtime import models_let_go
+        return models_let_go(self.address()) if self.address else True
 
     @staticmethod
     def progress(snapshot, phase):
@@ -311,12 +335,14 @@ class ModelUpgrade:
         """kept: machine.json still describes the previous model, which keeps working."""
         self.state = dict(self.state, status='failed', step='switch', error=error, cause='', kept=kept, waiting=None)
 
-    def release(self, root, expect=TARGET):
-        """Remove the variants not in use once `expect` is in use and complete, waiting out running requests."""
+    def release(self, root, expect=TARGET, beside=()):
+        """Remove the variants not in use once `expect` is in use and complete, and the models `beside` it that the user was
+        shown, waiting out running requests."""
         from . import variant_cleanup
         root = Path(root)
         def work():
             self.state = dict(self.state, status='releasing', waiting=False)
+            left, freed = list(beside), 0
             while not self.closing.is_set():
                 try:
                     plan = variant_cleanup.scan(root, expect_active=expect)
@@ -325,9 +351,21 @@ class ModelUpgrade:
                         self.state = dict(self.state, status='failed', step='release', blockers=plan['blockers'],
                                           error='', waiting=False)
                         return
+                    while left:
+                        gone = self._remove_beside(root, left[0])
+                        if gone is None:
+                            # A set or a video took it into use since: what is left to remove is offered again.
+                            self.state = offer(root, self.graphs)
+                            return
+                        freed += gone
+                        left.pop(0)
+                    if beside and not plan['bytes']:
+                        self.state = dict(self.state, status='complete', released_bytes=freed, kept_bytes=0, skipped=0,
+                                          lora_variants=[], waiting=False)
+                        return
                     receipt = root / 'logs' / ('retired-models-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '.json')
                     result = variant_cleanup.clean(plan, receipt=receipt)
-                    self.state = dict(self.state, status='complete', released_bytes=result['released_bytes'],
+                    self.state = dict(self.state, status='complete', released_bytes=result['released_bytes'] + freed,
                                       kept_bytes=result['kept_bytes'], skipped=len(result['skipped']),
                                       lora_variants=[path for kept in plan['kept_variants'] for path in kept['lora_variants']],
                                       receipt=str(receipt), waiting=False)
@@ -340,6 +378,19 @@ class ModelUpgrade:
                     self.state = dict(self.state, status='failed', step='release', error=str(error), cause=failure_cause(error), waiting=False)
                     return
         return self._start(work)
+
+    def _remove_beside(self, root, name):
+        """The bytes that deleting this model gave back; None when it is in use by now. BlockingIOError: a video is being made, or
+        a program holds a file of it."""
+        from . import beside_install, beside_use
+        row = next((row for row in beside_use.spare(root, self.graphs) if row['model'] == name), None)
+        if row is None:
+            return None
+        try:
+            beside_install.remove_model(root, name, let_go=self.let_go, unused=lambda: not beside_use.used(root, name, self.graphs))
+        except beside_install.Stopped as error:
+            raise BlockingIOError(error.reason) from error
+        return row['bytes']
 
     def close(self):
         self.closing.set()

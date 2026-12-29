@@ -21,7 +21,7 @@ const OUTBOX = 'freevideo.prompt-pending';
 const SWAP_LORA = 'alissonerdx-v1.1.safetensors', SWAP_KEY = 'freevideo_replace_person';
 const swapLoraNames = names => (Array.isArray(names) ? names : []).filter(name => typeof name === 'string'
     && String(name).split(/[\\/]/).pop().toLowerCase() === SWAP_LORA);
-const LORA_LIMIT = 100, LIST_MAX = 32;
+const LORA_LIMIT = 100;
 const finiteNumber = value => typeof value === 'number' && Number.isFinite(value);
 function cleanLoras(value) {
     let rows = value;
@@ -30,7 +30,7 @@ function cleanLoras(value) {
     const names = new Set(swapLoraNames(rows.map(row => row?.name)));
     return rows.filter(row => row && typeof row === 'object' && typeof row.name === 'string' && row.name && !names.has(row.name)
         && (row.strength === undefined || (finiteNumber(row.strength) && Math.abs(row.strength) <= LORA_LIMIT))
-        && (row.enabled === undefined || typeof row.enabled === 'boolean')).slice(0, LIST_MAX)
+        && (row.enabled === undefined || typeof row.enabled === 'boolean'))
         .map(row => ({name: row.name, ...(row.strength === undefined ? {} : {strength: row.strength}),
             ...(row.enabled === undefined ? {} : {enabled: row.enabled})}));
 }

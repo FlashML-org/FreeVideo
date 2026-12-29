@@ -8,6 +8,8 @@ import av
 import numpy as np
 from PIL import Image
 
+from . import video_colour
+
 
 def inspect(path, *, width=1344, height=768, frames=243, fps=24):
     selected = {}
@@ -21,7 +23,7 @@ def inspect(path, *, width=1344, height=768, frames=243, fps=24):
                       'start_time': float((stream.start_time or 0) * stream.time_base),
                       'duration': float(stream.duration * stream.time_base), 'codec': stream.codec_context.name}
         stream.codec_context.thread_count = 2
-        for frame in container.decode(stream):
+        for frame in video_colour.frames(container, stream):
             if count in indices:
                 selected[count] = frame.to_image().resize((448, thumb_height))
             count += 1

@@ -58,7 +58,11 @@ def _built(steps, index, extra):
     return spent if spent > 0 else None
 
 
-def timing_record(report, gpu_uuid, system, *, stage_details=True):
+def timing_record(report, gpu_uuid, system, *, stage_details=True, sets=False):
+    """What one finished run says of the time a video takes, or None where it says nothing.
+
+    With `sets` a run also says what it was made with (`made_with`: the folder of its model and the attention asked for by
+    name), and so one with another model or another attention counts too: only for who compares the same with the same."""
     if not isinstance(report, dict) or report.get('success') is not True:
         return None
     video = report.get('video') or {}
@@ -66,13 +70,14 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
             or video.get('first_pass_reused') or video.get('phase') != 'complete'):
         return None
     lora = report.get('weight_delta') or (report.get('model_lora') or {}).get('sha256')
-    if (video.get('config') or {}).get('model') is not None and not lora:
+    if (video.get('config') or {}).get('model') is not None and not lora and not sets:
         # Another model than the one these records predict: its steps cost something else. With an acceleration LoRA the
         # record says so below, and answers for that one alone.
         return None
     command = report.get('command')
-    if (isinstance(command, list) and '--attention' in command[:-1] and command[command.index('--attention') + 1] != 'auto'
-            or (video.get('config') or {}).get('sparse_attention') is not None):
+    said = {name: command[command.index(name) + 1] for name in ('--cache', '--attention') if isinstance(command, list) and name in command[:-1]}
+    attention = None if said.get('--attention') == 'auto' else said.get('--attention')
+    if attention is not None and not sets or (video.get('config') or {}).get('sparse_attention') is not None:
         # Made with an attention chosen by name: another speed per step than the engine's own choice, which every figure is for.
         return None
     hardware = report.get('profile', {}).get('policy', {}).get('hardware', {})
@@ -105,12 +110,14 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
     offset = 0
     for part in passes:
         times = part.get('step_seconds')
-        if not isinstance(times, list) or len(times) < 2 or not all(positive(v) for v in times):
+        # A second pass may be one step; a warm step of it was then not measured (`incremental` None), and the run tells
+        # nothing about more steps.
+        if not isinstance(times, list) or len(times) < (2 if not measured else 1) or not all(positive(v) for v in times):
             return None
-        measured.append(dict(steps=len(times), seconds=sum(times), incremental=median(times[1:])))
+        measured.append(dict(steps=len(times), seconds=sum(times), incremental=median(times[1:]) if len(times) > 1 else None))
         if stage_details:
             measured[-1]['first'] = times[0]
-            built = _built(memory, offset, times[0] - median(times[1:]))
+            built = _built(memory, offset, times[0] - median(times[1:])) if len(times) > 1 else None
             if built:
                 measured[-1]['built'] = built
         offset += len(times)
@@ -144,6 +151,8 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True):
     if plan.get('enabled') and plan.get('made_for') is not None:
         # The first-pass count its acceleration LoRA was made for: the run is planned again with it (capabilities).
         record['made_for'] = plan['made_for']
+    if sets:
+        record['made_with'] = dict(cache=said.get('--cache'), attention=attention or '')
     if lora:
         # The acceleration LoRA of another model, by its file (chosen_model.lora_file): its times are its own.
         record['lora'] = lora
@@ -267,6 +276,8 @@ def estimate(records, canvas, *, base_steps=8, refine_steps=3, two_pass=True, ta
         # entire generation by a step ratio or confuse eight low-res steps
         # with eight full-res steps. Existing first-step warmup stays intact.
         switched = row['two_pass'] != two_pass
+        if row['two_pass'] and row['passes'][1]['incremental'] is None and (switched or refine_steps != row['refine_steps']):
+            continue        # a second pass of one step: only for the same
         if switched:
             # An observed refinement supplies full-resolution step costs. We
             # cannot infer the reverse (low-resolution cost) from one pass.
@@ -282,7 +293,7 @@ def estimate(records, canvas, *, base_steps=8, refine_steps=3, two_pass=True, ta
                 seconds -= (1 - share) * first
                 switched = True
         if two_pass and row['two_pass'] == two_pass:
-            seconds += (refine_steps - row['refine_steps']) * row['passes'][1]['incremental']
+            seconds += (refine_steps - row['refine_steps']) * (row['passes'][1]['incremental'] or 0.)
             factor = row.get('upscale_factor', 2)
             if factor != upscale_factor:
                 sampled = sum(part['seconds'] for part in row['passes'])
@@ -524,10 +535,15 @@ def _stage_forecast(records, request, cold_flags, prior, version=None):
                         and (same_cache or i == 2)):
                     continue
                 part = row['passes'][i-1]
+                if part['incremental'] is None and count != part['steps']:
+                    similar_passes = False      # one step says nothing about more
+                    continue
                 # Programs a run of this version built for the first time are in the cache now: they load, not build.
                 built = (part.get('built') or 0.) if version and row.get('version') == version else 0.
-                seconds = part['seconds'] - built + (count-part['steps']) * part['incremental']
-                if model_other and model_cold is False:
+                seconds = part['seconds'] - built + (count-part['steps']) * (part['incremental'] or 0.)
+                if model_other and part['incremental'] is None:
+                    seconds = None
+                elif model_other and model_cold is False:
                     # A model loaded for that run prepared its kernels in its first steps; a model kept in memory
                     # has them, so every step costs a warm step (the median one).
                     seconds = count * part['incremental']
@@ -550,7 +566,7 @@ def _stage_forecast(records, request, cold_flags, prior, version=None):
                     and not other(row, 'encoder_resident', encoder_cold) and not other(row, 'decoder_resident', decoder_cold)):
                 total = row['request_seconds'] + (counts[0] - row['base_steps']) * row['passes'][0]['incremental']
                 if counts[1]:
-                    total += (counts[1] - row['refine_steps']) * row['passes'][1]['incremental']
+                    total += (counts[1] - row['refine_steps']) * (row['passes'][1]['incremental'] or 0.)
                 # Reusing the prompt cache removes the first stage and little
                 # else, so a run in the other state can still describe this
                 # request: without its first stage, or with one added below.
@@ -728,7 +744,7 @@ def history_read_at(output_directory, machine):
 _ROWS = file_memo.Memo(4096)
 
 
-def _timing_row(path, key, gpu_uuid, system, stage_details):
+def _timing_row(path, key, gpu_uuid, system, stage_details, sets=False):
     """timing_record of one saved summary for this device, system and detail (local_records' key), or None."""
     signature = file_memo.stamp(path)
     memo = (str(path),) + key[1:]
@@ -743,7 +759,7 @@ def _timing_row(path, key, gpu_uuid, system, stage_details):
         return None  # not kept: the next refresh tries again
     try:
         row = None if len(data) > 4 * 1024 * 1024 else timing_record(
-            json.loads(data), gpu_uuid, system, stage_details=stage_details)
+            json.loads(data), gpu_uuid, system, stage_details=stage_details, sets=sets)
     except (ValueError, TypeError, AttributeError, KeyError):
         row = None
     if signature is not None:
@@ -751,13 +767,26 @@ def _timing_row(path, key, gpu_uuid, system, stage_details):
     return row
 
 
-def local_records(output_directory, gpu_uuid, *, system=None, stage_details=False, refresh=False):
-    """Bounded recent JSON reads, cached between slider changes; never open MP4s."""
+SET_FILES, SET_RUNS = 500, 8            # how far back a set's own runs are looked for, and how many of each are enough
+
+
+def set_of(row):
+    """What tells the runs of one set from those of another."""
+    return json.dumps([row.get(name) for name in ('made_with', 'lora', 'fast', 'two_pass', 'base_steps', 'refine_steps', 'step_cache', 'upscale_factor')],
+                      sort_keys=True, default=str)
+
+
+def local_records(output_directory, gpu_uuid, *, system=None, stage_details=False, refresh=False, sets=False):
+    """Bounded recent JSON reads, cached between slider changes; never open MP4s. `sets`: as timing_record takes it, and the 48
+    newest rows are followed by older ones of the sets that have fewer than SET_RUNS: a set that was used stays known as used
+    however many videos were made with others since."""
     system = system or platform.system()
     root = Path(output_directory).resolve() / 'FreeVideo'
     key = (str(root), json.dumps(gpu_uuid, sort_keys=True), system)
     if stage_details:
         key += (True,)
+    if sets:
+        key += ('sets',)
     now = time.monotonic()
     cached = _CACHE.get(key)
     if cached and not refresh and now - cached[0] < 15:
@@ -769,13 +798,18 @@ def local_records(output_directory, gpu_uuid, *, system=None, stage_details=Fals
                 paths.append((path.stat().st_mtime_ns, path))
         except OSError:
             continue
-    records = []
+    records, runs = [], {}
     # Slider estimates keep their original window of the 48 newest files; the
     # progress history reads on until it has 48 usable rows.
     candidates = sorted(paths, reverse=True)
-    for _, path in (candidates if stage_details else candidates[:48]):
-        row = _timing_row(path, key, gpu_uuid, system, stage_details)
-        if row:
+    for _, path in (candidates[:SET_FILES] if stage_details and sets else candidates if stage_details else candidates[:48]):
+        row = _timing_row(path, key, gpu_uuid, system, stage_details, sets)
+        if row and sets:
+            one = set_of(row)
+            if len(records) < 48 or runs.get(one, 0) < SET_RUNS:
+                records.append(row)
+                runs[one] = runs.get(one, 0) + 1
+        elif row:
             records.append(row)
             if stage_details and len(records) == 48:
                 break

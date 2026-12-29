@@ -1,0 +1,33 @@
+{
+  "id": "sampler/h3-plain",
+  "version": 1,
+  "slots": [
+    "sampler"
+  ],
+  "layer": "steps",
+  "bind": "weights",
+  "picture": "changes",
+  "saves": [],
+  "show": {
+    "name": "Original",
+    "line": {
+      "words": "scheme.sampler.plain"
+    }
+  },
+  "fits": {
+    "model": [
+      "h3"
+    ]
+  },
+  "params": {
+    "steps": {
+      "type": "int",
+      "min": 20,
+      "max": 20,
+      "step": 1,
+      "default": 20,
+      "ready": true
+    }
+  },
+  "code": 26
+}

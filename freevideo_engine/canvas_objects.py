@@ -21,10 +21,10 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import canvas_cast, canvas_origin, canvas_sent, canvas_words, request_paths
+from . import canvas_cast, canvas_origin, canvas_sent, canvas_words, request_paths, video_colour
 from .canvas_box import DEFAULT_FRAME, card_size
 from .canvas_store import ENHANCED_KEY, TURN, TURN_NAME, CanvasError
-from .media_request import MAX_MIDDLE
+from .geometry import LONGEST_SIDE
 from .picture_open import open_picture, shown_size
 from .run_still import TOLD
 from .tasks.service import stopping
@@ -137,7 +137,7 @@ def first_frame_poster(path, edge=None):
     with av.logging.Capture(local=True), av.open(str(path)) as reader:
         stream = reader.streams.video[0]
         stream.thread_count = 1
-        image = display_frame(next(reader.decode(stream)), stream.sample_aspect_ratio).to_image()
+        image = display_frame(next(video_colour.frames(reader, stream)), stream.sample_aspect_ratio).to_image()
     image.thumbnail((edge, edge) if edge else POSTER_SIZE, Image.Resampling.LANCZOS)
     target = io.BytesIO()
     image.convert('RGB').save(target, format='JPEG', quality=80)
@@ -1096,14 +1096,15 @@ def enhance_request(info, canvas, ref, pictures_of):
 
 def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, shot_prompt=None, versions=None,
                   mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, starts=None, without_words=(),
-                  many_to_h3=None, picture_room=None, lost=(), unmade=()):
+                  many_to_h3=None, picture_room=None, lost=(), unmade=(), made_for=None):
     """(requests, rows, skipped). requests is the batch for Jobs; rows says which card and new version each request
     is (with the link problems found); skipped lists cards left out with a stable reason. `explicit` are the cards
     the person named. A locked card never runs, named or not (canvas item 23): it is skipped as locked. A card whose links ask what a request cannot take
     is skipped as invalid_links, unless `keep_problems` (plan shows them on the card's row instead). `cast_card(id)` reads a cast card; `shot_prompt(document, card, cast)` builds a
     script shot's prompt. `one_run(request)` says whether a request is made in one generation (one_generation).
     `many_to_h3()` says whether more pictures than Qwen-Image takes go to H3 Image here (most_pictures).
-    `picture_room(request)` says how many of a picture request's pictures this computer can use, None when all or unknown.
+    `picture_room(request)` says how many of a picture request's pictures this computer can use, None when all or unknown;
+    `made_for(name)` the picture model a LoRA file was made for (picture_lora_models).
     `without_words` are the shots the person agreed to make with an empty prompt, for this run alone. `lost` are the cards whose own file is
     not there any more (lost_files): what takes one waits for it to be chosen again (missing_file, with its `source`). `unmade` are the versions
     known to have no result (Runner.unmade)."""
@@ -1131,7 +1132,7 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
         if gone is not None and reason in (None, 'missing_upstream'):
             reason = 'missing_file'
         picture = card['type'] == 'image'
-        problems = ((image_link_problems(document, card, links, many_to_h3=many_to_h3) if picture
+        problems = ((image_link_problems(document, card, links, many_to_h3=many_to_h3, made_for=made_for) if picture
                      else link_problems(document, card, links, mac=mac)) if reason is None else [])
         if problems and not keep_problems:
             reason = 'invalid_links'
@@ -1237,7 +1238,8 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                          **(dict(enhance=written_first) if written_first else {})))
         for info in written_first:  # the longest of the videos written for sets how long the rewrite is
             if picture:
-                info['picture'] = info.get('picture') or picture_made(request, len(request.get('images') or ()), bool(request.get('mask')), bool(request.get('loras')))
+                info['picture'] = info.get('picture') or picture_made(dict(lora_maker(document, links, card.get('settings') or {}, made_for), **request),
+                                                                      len(request.get('images') or ()), bool(request.get('mask')), bool(request.get('loras')))
             else:
                 info['seconds'] = max(info['seconds'] or 0, request.get('seconds') or DEFAULT_SECONDS)
     return requests, rows, skipped
@@ -1597,6 +1599,31 @@ def linked_loras(document, links, kind=None):
     return list(rows.values())
 
 
+LORA_MODELS = ('qwen-image-2.1-turbo', 'moss-image-sft')  # the picture models that take LoRAs
+
+
+def picture_lora_models(document, links, settings, made_for=None):
+    """The picture models the LoRAs on a picture card were made for, in order: what the file says (`made_for(name)`), else
+    Qwen-Image for the rows a card keeps itself, and for a linked LoRA card what it kept when its file was chosen
+    (`image_model`; a card made before that was kept says nothing). None for one nobody can tell, which the picture
+    service names when it reads the file."""
+    told = lambda name: made_for(name) if made_for is not None else None
+    own = loras_on(settings) or []      # malformed rows stay as they are, for the request's checks to name
+    table, found = card_table(document), [isinstance(row, dict) and isinstance(row.get('name'), str) and told(row['name']) or MASK_MODEL
+                                          for row in (own if isinstance(own, list) else [own])]
+    for link, row in lora_cards(document, links, 'image'):
+        if row is not None:
+            said = told(row['name']) or (table[link['from']['card']].get('settings') or {}).get('image_model')
+            found.append(said if said in LORA_MODELS else None)
+    return list(dict.fromkeys(found))
+
+
+def lora_maker(document, links, settings, made_for=None):
+    """{model} of the picture model a card's LoRAs were made for, which makes its picture when the card names none."""
+    known = [maker for maker in picture_lora_models(document, links, settings, made_for) if maker]
+    return dict(model=known[0]) if known else {}
+
+
 def lora_left_out(document, links, kind):
     """The linked LoRAs not sent because their file is for the other kind of card: [{link, name}]."""
     return [dict(link=link['id'], name=lora_row(card_table(document)[link['from']['card']])['name'])
@@ -1649,8 +1676,6 @@ def link_problems(document, card, links, *, mac=False):
             problems.append(dict(code='wrong_kind', link=link['id'], use=link['use'], kind=source_kind(source)))
     if counted.get('reference', 0) + counted.get('sound', 0) > reference_limit():
         problems.append(dict(code='too_many_references'))
-    if counted.get('middle', 0) > MAX_MIDDLE:
-        problems.append(dict(code='too_many_middle'))
     if counted.get('middle') and not (counted.get('first') and counted.get('last')):
         problems.append(dict(code='middle_needs_first_last'))
     if sum(1 for link in links if link['use'] == 'sound' and link.get('mode') == 'original') > 1:
@@ -1693,7 +1718,7 @@ def loras_on(settings):
 
 def most_pictures(model, masked, loras, count=0, many_to_h3=None):
     """How many pictures a picture card's request takes, by the model that will make it (`model`: the one the card
-    names). An area to change is Qwen-Image's, and so are LoRAs, the card's own rows and the LoRA cards linked in; a
+    names, or the one its LoRAs were made for). An area to change is Qwen-Image's, and so are LoRAs that do not say; a
     card that names no model goes to H3 Image when it has more pictures than Qwen-Image takes (agent jobs
     made_with), where that can be (`many_to_h3()`, asked only when `count` needs it). MOSS-Image reads none, which
     image_link_problems names on its own."""
@@ -1711,7 +1736,7 @@ def room_problem(most):
                 if most == 1 else 'This computer can use up to %d reference images at a time.' % most)
 
 
-def image_link_problems(document, card, links, *, many_to_h3=None):
+def image_link_problems(document, card, links, *, many_to_h3=None, made_for=None):
     """What the links into a picture card ask that an image request cannot take (codes as link_problems)."""
     table = card_table(document)
     problems, pictures, refines = [], 0, 0
@@ -1741,13 +1766,21 @@ def image_link_problems(document, card, links, *, many_to_h3=None):
     settings = card.get('settings') or {}
     # An area to change goes to Qwen-Image whatever the card names (image_request).
     masked = any(link.get('mask') and link['use'] == 'refine' and link.get('enabled') is not False for link in links)
-    if pictures and settings.get('model') == WORDS_ONLY_MODEL and not masked:
-        problems.append(dict(code='model_takes_no_pictures'))
-    # LoRAs are Qwen-Image's alone: another model named on the card would make the picture without them.
-    loras = loras_on(settings) or linked_loras(document, links, 'image')
-    if loras and settings.get('model') not in (None, MASK_MODEL) and not masked:
-        problems.append(dict(code='model_takes_no_loras'))
-    most = most_pictures(settings.get('model'), masked, loras, pictures, many_to_h3)
+    # A LoRA works with the model it was made for: that one makes the picture, or the model that will is named.
+    makers = picture_lora_models(document, links, settings, made_for)
+    known = [maker for maker in makers if maker]
+    model = MASK_MODEL if masked else settings.get('model') or (known[0] if known else MASK_MODEL if makers else None)
+    # One made for the model that reads words alone cannot go with a picture, whichever model is chosen.
+    if pictures and known == [WORDS_ONLY_MODEL]:
+        problems.append(dict(code='lora_words_only'))
+    else:
+        if pictures and model == WORDS_ONLY_MODEL:
+            problems.append(dict(code='model_takes_no_pictures'))
+        if len(known) > 1:
+            problems.append(dict(code='mixed_lora_models'))
+        elif known and known[0] != model or makers and model not in LORA_MODELS:
+            problems.append(dict(code='model_takes_no_loras', model=(known or [MASK_MODEL])[0]))
+    most = most_pictures(model, masked, makers, pictures, many_to_h3)
     if pictures > most:
         problems.append(dict(code='too_many_references', most=most))
     if refines > 1:
@@ -2634,7 +2667,7 @@ class Runner:
                              one_run=lambda request: one_generation(request, getattr(self.jobs, 'port', None)),
                              without_words=frozenset(without_words or ()), many_to_h3=self.many_to_h3(),
                              picture_room=self.picture_room,
-                             lost=self.lost_files(document, order, arriving), unmade=self.unmade(document, order))
+                             lost=self.lost_files(document, order, arriving), unmade=self.unmade(document, order), made_for=self.made_for())
         for request, row in zip(*compiled[:2]):
             inside(request.get('media'), self.objects.input_root)
             eased = in_two_passes(request, getattr(self.jobs, 'port', None), self.objects.input_root)
@@ -2671,6 +2704,11 @@ class Runner:
                     if not refused or any('most' in problem for problem in refused):
                         request['first_frame_reference'], spec = True, seen
             rows.append(dict(id='@' + str(request.get('ref')), status='queued', spec=spec))
+
+    def made_for(self):
+        """For one reading of the cards: the picture model a LoRA file was made for, by its name; None when it cannot be told."""
+        ask = getattr(getattr(self.jobs, 'port', None), 'image_lora_model', None)
+        return functools.cache(ask) if ask is not None else None
 
     def many_to_h3(self):
         """For one reading of the cards: whether many pictures go to H3 Image here, asked once and only when a card has them."""
@@ -3162,7 +3200,8 @@ class Runner:
             target = table.get(link['to']['card'])
             if link['from']['card'] == identity and link['use'] == 'prompt' and target is not None and target['type'] == 'image':
                 settings, links = target.get('settings') or {}, [row for row in into.get(target['id'], ()) if row.get('enabled') is not False]
-                made = picture_made(settings, sum(row['use'] in ('refine', 'reference') for row in links),
+                made = picture_made(dict(lora_maker(document, links, settings, self.made_for()), **{k: v for k, v in settings.items() if v is not None}),
+                                    sum(row['use'] in ('refine', 'reference') for row in links),
                                     any(row['use'] == 'refine' and row.get('mask') for row in links),
                                     bool(loras_on(settings) or linked_loras(document, links, 'image')))
                 return made if 'aspect' in made or 'width' in made and 'height' in made else dict(made, aspect=DEFAULT_FRAME['image'])
@@ -4070,18 +4109,21 @@ SHOWCASE_WIDTH = 1800      # a row's most: a 1280 px window shows 1824 at half s
 SHOWCASE_GAP = 48          # between neighbours and between rows, as "tidy" leaves (arrange.ts GAP)
 
 
-SIZE_STEP, SIZE_LEAST, SIZE_MOST = 32, 256, 4096
+SIZE_STEP, SIZE_LEAST, SIZE_MOST = 32, 256, LONGEST_SIDE
 SHAPE_SLACK = 0.02   # within 2 % of the work's shape counts as its shape
 AREA_SAME = 0.01     # areas within 1 % of the work's are as near as each other
 
 
 def request_size(width, height):
-    """The nearest size a generate request takes (each side a multiple of 32 from 256 to 4096) to a work's own (the
+    """The nearest size a generate request takes (each side a multiple of 32 from 256 to SIZE_MOST) to a work's own (the
     rule, the generation panel's too): among those within 2 % of its shape, the one closest in area, areas within 1 %
     counting as equally close, then the one closest in shape by tenths of a percent, then the smaller (lighter) one;
     with none that close, the one closest in shape. A saved work can be another size (an imported or trimmed video, an
     upscaled one), and a card set to it could never run. Both sides together, so the picture keeps its shape: 320x180
     is 448x256, not 320x256."""
+    # A size a request takes stays as it is: from about 6000 pixels a side the next lighter one can lie within the 1 %.
+    if all(SIZE_LEAST <= side <= SIZE_MOST and side % SIZE_STEP == 0 for side in (width, height)):
+        return int(width), int(height)
     ratio, area, best = width / height, width * height, None
     for w in range(SIZE_LEAST, SIZE_MOST + 1, SIZE_STEP):
         near = round(w / ratio / SIZE_STEP) * SIZE_STEP

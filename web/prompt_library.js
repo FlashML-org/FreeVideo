@@ -8,7 +8,7 @@ import {privacyOffered} from './private_offers.js';
 const proofHeader = () => { const proof = globalThis.__freevideoProof?.(); return proof ? {'X-FreeVideo-CSRF': proof} : {}; };
 
 export const HISTORY_KEY = 'freevideo.prompts.history', PRESET_KEY = 'freevideo.prompts.presets';
-export const HISTORY_MAX = 60, PRESET_MAX = 30;
+export const HISTORY_MAX = 1000;
 
 const read = (key, storage) => {
     try { const value = JSON.parse((storage ?? globalThis.localStorage).getItem(key) || '[]'); return Array.isArray(value) ? value : []; }
@@ -64,7 +64,7 @@ export function savePreset(name, settings, storage, now = Date.now()) {
     const clean = String(name || '').trim();
     if (!clean) return null;
     const row = {id: `p${now.toString(36)}`, name: clean, at: now, settings};
-    const rows = [row, ...presets(storage).filter(item => item.name !== clean)].slice(0, PRESET_MAX);
+    const rows = [row, ...presets(storage).filter(item => item.name !== clean)];
     return write(PRESET_KEY, rows, storage) ? row : null;
 }
 export function removePreset(id, storage) {

@@ -1,7 +1,7 @@
 """Separate subtitle file (SRT or WebVTT) of a saved project's subtitle track.
 
 Pure text out of the saved record; nothing is written to disk. The page offers
-the reply as a download next to the export that burns the subtitles in.
+the reply as a download next to Import subtitle file (app/src/edit/text).
 """
 from . import editor_export as export
 from . import subtitle_cues

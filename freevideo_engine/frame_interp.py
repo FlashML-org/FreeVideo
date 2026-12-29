@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from . import processes, video_threads
+from . import processes, video_colour, video_threads
 from .paths import data_root
 
 STAGE = 'frame_interp'
@@ -160,7 +160,7 @@ def write(source, target, *, fps, video_options, cuts, between, emit, check):
         sound = sound_reader.streams.audio[0] if sound_reader.streams.audio else None
         with av.open(str(target), 'w', format='mp4',
                      options={'movflags': 'use_metadata_tags+faststart', 'movie_timescale': '48000'}) as output:
-            video = output.add_stream('libx264', rate=fps)
+            video = video_colour.written(output.add_stream('libx264', rate=fps))
             video.width, video.height, video.pix_fmt = stream.codec_context.width, stream.codec_context.height, 'yuv420p'
             video.options = dict(video_options)
             video_threads.pin(video, 4)
@@ -185,7 +185,7 @@ def write(source, target, *, fps, video_options, cuts, between, emit, check):
                     output.mux(pending)
                     pending = None
 
-            decoded = reader.decode(stream)
+            decoded = video_colour.frames(reader, stream)
             window = {}
             next_number = 0
 

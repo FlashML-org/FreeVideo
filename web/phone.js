@@ -1,5 +1,6 @@
 import {chatData, chatPoller, chatDelay, chatReadRequest, emptyChat, chatMerge, chatEntries, newId, messageTooLong, notDelivered} from './chat_data.js';
 import {phoneText, phoneFailure, failureReport, notConnected, notAllowed, allowWords, jobGroups, mergePhoneJobs, retryWords, queueWords, remainingWords, mediaPath, jobTime, saveVideo, applyPhoneChain, phonePartWords, phoneJobKey} from './phone_model.js';
+import {askedWords} from './asked_words.js';
 import {wordmark} from './wordmark.js';
 import {applyPreviewStyle, previewStyle, hintWanted, markHintSeen, onPreviewStyle} from './preview_style.js';
 import { skin } from './glass/library.js';
@@ -234,7 +235,7 @@ function renderChat() {
         if (entry.type === 'message') { row.className = 'phone-message ' + (entry.role === 'user' ? 'user' : 'agent'); row.textContent = entry.text; if (gone) { const said = el('p', row.className, entry.text); row.className = 'phone-gone'; row.replaceChildren(said, el('span', '', gone)); } }
         else if (entry.type === 'job' && job) row.append(mini(job));
         else if (entry.type === 'confirm') {
-            row.className = 'phone-confirm'; row.append(el('p', '', entry.question));
+            row.className = 'phone-confirm'; row.append(el('p', '', askedWords(entry.question, t)));
             const state = chat.confirms[entry.id] || entry.state;
             if (state === 'approved' || state === 'declined') row.append(el('span', '', state === 'approved' ? t('Approved', '已同意') : t('Declined', '已拒绝')));
             else for (const approve of [true, false]) {

@@ -25,6 +25,7 @@ from .tiers import on_mac
 PREFIX = '/freevideo/canvas/v1'
 WRITE_HEADER = 'X-FreeVideo-Canvas'
 MAX_BODY = canvas_store.STORED_MOST            # a change or an import carries at most what a canvas can store
+MOST_REFS = 2000
 AT_WORK = ('waiting', 'queued', 'running')    # an object view's states before its end
 MAX_SOCKETS = 256
 STATUS = {'not_found': 404, 'stale_revision': 409, 'idempotency_conflict': 409, 'nothing_to_undo': 409, 'invalid': 400,
@@ -444,6 +445,16 @@ def register(server=None, *, path=None, held_dir=None):
 
     routes.post(PREFIX + '/canvases/{id}/undo')(guarded(True)(step('undo')))
     routes.post(PREFIX + '/canvases/{id}/redo')(guarded(True)(step('redo')))
+
+    @routes.post(PREFIX + '/objects/missing')
+    @guarded(True)
+    async def gone(request, body):
+        # Which of what a saved workflow names (its media) are not there any more, asked before its cards are put down.
+        refs = body.get('refs')
+        if not isinstance(refs, list) or len(refs) > MOST_REFS or not all(isinstance(ref, str) for ref in refs):
+            raise CanvasError('invalid', 'Send the references as a list.')
+        views = await asyncio.to_thread(canvases.resolve, sorted(set(refs))) if refs else {}
+        return reply(dict(missing=[ref for ref in refs if ((views or {}).get(ref) or {}).get('state') == 'missing']))
 
     @routes.get(PREFIX + '/canvases/{id}/history')
     @guarded(False)

@@ -1,4 +1,5 @@
-const valid = size => [size?.width, size?.height].every(side => Number.isSafeInteger(side) && side >= 256 && side <= 4096 && side % 32 === 0);
+import {LONGEST_SIDE} from './model_limits.js';
+const valid = size => [size?.width, size?.height].every(side => Number.isSafeInteger(side) && side >= 256 && side <= LONGEST_SIDE && side % 32 === 0);
 // Keep editing/export dimensions independent of the creation panel's preset
 // range (up to 2 MP). Capability estimates must use the same size as the request.
 export function generationSize(project, sizes = []) {
@@ -6,8 +7,8 @@ export function generationSize(project, sizes = []) {
     if (valid(project) && area <= 2 * 1024 ** 2) return {width, height};
     let candidates = (sizes || []).filter(valid);
     if (!candidates.length) {
-        for (let w = 256; w <= 4096; w += 32)
-            for (let h = 256; h <= 4096 && w * h <= 2 * 1024 ** 2; h += 32) candidates.push({width: w, height: h});
+        for (let w = 256; w <= LONGEST_SIDE; w += 32)
+            for (let h = 256; h <= LONGEST_SIDE && w * h <= 2 * 1024 ** 2; h += 32) candidates.push({width: w, height: h});
     }
     candidates = [...candidates].sort((a, b) => Math.abs(Math.log(a.width / a.height / ratio)) - Math.abs(Math.log(b.width / b.height / ratio))
         || Math.abs(a.width * a.height - area) - Math.abs(b.width * b.height - area));

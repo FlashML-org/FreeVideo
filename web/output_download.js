@@ -137,7 +137,8 @@ export function anchoredNotice(anchor, message, {below = false, ms = 5000} = {})
     const root = anchor.closest?.('dialog') || document.body, gap = 6, margin = 8;
     const note = document.createElement('span'); note.className = 'fv-download-notice'; note.setAttribute('role', 'status');
     note.setAttribute('aria-live', 'polite'); note.textContent = message;
-    Object.assign(note.style, {position: 'fixed', zIndex: '2147483000', padding: '6px 11px', borderRadius: '8px', whiteSpace: 'nowrap',
+    Object.assign(note.style, {position: 'fixed', zIndex: '2147483000', padding: '6px 11px', borderRadius: '8px', boxSizing: 'border-box',
+        width: 'max-content', maxWidth: 'min(480px, calc(100vw - 16px))',   // a longer sentence takes more lines instead of leaving a phone's screen
         fontSize: '12px', fontWeight: '500', lineHeight: '1.3', color: 'var(--fv-ink, #eee)', background: 'var(--fv-raised, #2a2f3a)',
         border: '1px solid color-mix(in srgb, var(--fv-ink, #eee) 16%, transparent)', boxShadow: '0 4px 14px rgba(0, 0, 0, .35)'});
     root.append(note);

@@ -17,6 +17,41 @@ def describe(manifest):
     return dict(said, video_shift=float(said['video_shift']), audio_shift=float(said['audio_shift']))
 
 
+def name(manifest):
+    """What beside_models.json calls these weights: '' for the hybrid ones, None for others it does not list.
+
+    By the weights its sampling tables are for, as the tables of a request are found."""
+    if describe(manifest)['attention'] == 'hybrid':
+        return ''
+    from .adaln_assets import weight_identity
+    from .beside_install import catalog
+    try:
+        weights = weight_identity(manifest)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return next((model for model, said in catalog()['models'].items()
+                 if any(table['identity']['weights'] == weights for table in (said.get('tables') or {}).get('sets', []))), None)
+
+
+def own_record(root, cache):
+    """What machine.json says of an installation whose own weights are a model of beside_models.json; {} for any other.
+
+    A version from before that model takes every INT8 cache for the one it knows, and would load these weights as that.
+    So the record reads there as that of an engine without a video model yet: it opens, and downloads its own before the
+    first video. `own_model` is what this version goes by (`none_installed`)."""
+    from .prepared_model import catalog
+    from .variant_cleanup import variant_at
+    known = catalog()
+    model = variant_at(Path(root), known, cache)[0] if cache else None
+    if model is None or not known['variants'][model].get('beside'):
+        return {}
+    return dict(video_model=False, engine_only=True, own_model=model, model_revision='beside/' + model)
+
+
+def none_installed(machine):
+    """Whether a machine.json says that this installation has no video model: the image model alone, or the engine alone."""
+    return machine.get('video_model') is False and not machine.get('own_model')
+
 
 def check_request(manifest, fast_mode=None, mac=False):
     """Refuse, before anything is loaded, what these weights cannot do. The hybrid ones do all of it."""

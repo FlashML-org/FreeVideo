@@ -7,7 +7,7 @@ import {loraMenu} from './lora_menu.js';
 import {userMessage} from './user_message.js';
 import {fieldNote} from './field_note.js';
 
-export const IMAGE_LORA_LIMIT = 32, IMAGE_LORA_STRENGTH = 100;
+export const IMAGE_LORA_STRENGTH = 100;
 const STORE = 'freevideo_image_loras';
 const domEl = (tag, label, cls) => { const e = document.createElement(tag); if (label != null) e.textContent = label; if (cls) e.className = cls; return e; };
 
@@ -24,7 +24,7 @@ export function createImageLoras({t, fetchApi, el = domEl, getPrompt = () => '',
     const verdicts = createVerdicts(fetchApi, {kind: 'image'});
     try {
         const saved = JSON.parse(storage?.getItem(STORE) || 'null');
-        if (Array.isArray(saved?.rows)) rows = saved.rows.filter(r => r && typeof r.name === 'string').slice(0, IMAGE_LORA_LIMIT)
+        if (Array.isArray(saved?.rows)) rows = saved.rows.filter(r => r && typeof r.name === 'string')
             .map(r => ({name: r.name, strength: Number.isFinite(Number(r.strength)) ? Number(r.strength) : 1, enabled: r.enabled !== false}));
         // Which trigger words this panel put into a prompt is not carried over: a new description box starts unowned.
     } catch { /* an unreadable saved list starts empty */ }
@@ -147,7 +147,6 @@ export function createImageLoras({t, fetchApi, el = domEl, getPrompt = () => '',
                 syncPrompt(); save(); drawSummary(); onChange();
             }, error => { note.textContent = userMessage(error, t, t('Could not read the trigger words. Try again.', '未能读取触发词，请重试。')); });
         });
-        add.disabled = rows.length >= IMAGE_LORA_LIMIT;
         if (!note.textContent || !rows.some(r => drafts.has(r.name))) note.textContent = skipped
             ? (skipped === 1 ? t('1 other LoRA file in the folder is not in .safetensors format and not listed.', '文件夹中另有 1 个 LoRA 文件不是 .safetensors 格式，未列出。')
                 : t('{count} other LoRA files in the folder are not in .safetensors format and not listed.', '文件夹中另有 {count} 个 LoRA 文件不是 .safetensors 格式，未列出。', { count: skipped })) : '';
@@ -171,7 +170,6 @@ export function createImageLoras({t, fetchApi, el = domEl, getPrompt = () => '',
     }
     add.onclick = async () => {
         await refresh();
-        if (rows.length >= IMAGE_LORA_LIMIT) { note.textContent = t('Use at most {IMAGE_LORA_LIMIT} LoRAs', '最多使用 {IMAGE_LORA_LIMIT} 个 LoRA', { IMAGE_LORA_LIMIT }); return; }
         if (!names?.length) { note.textContent = t('Put LoRA files (.safetensors) in the models/loras folder, then choose "Add".', '把 LoRA 文件（.safetensors）放进 models/loras 文件夹，再点“添加”。'); return; }
         rows.push({name: names.find(n => !rows.some(r => r.name === n)) ?? names[0], strength: 1, enabled: true});
         render(); changed();
@@ -190,7 +188,7 @@ export function createImageLoras({t, fetchApi, el = domEl, getPrompt = () => '',
          *  empty row stays. */
         async load(saved) {
             const wanted = (Array.isArray(saved) ? saved : []).filter(r => r && typeof r.name === 'string')
-                .slice(0, IMAGE_LORA_LIMIT).map(r => ({name: r.name, strength: Number.isFinite(Number(r.strength)) ? Number(r.strength) : 1, enabled: r.enabled !== false}));
+                .map(r => ({name: r.name, strength: Number.isFinite(Number(r.strength)) ? Number(r.strength) : 1, enabled: r.enabled !== false}));
             if (!wanted.length) return;
             try { await readNames(); } catch { /* The folder cannot be read now: the rows are kept as they were saved. */ }
             if (disposed) return;

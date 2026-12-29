@@ -1,0 +1,1 @@
+export{sa as goTo,ca as placeOf,la as placeWord}from"./opening-C3UQgmi4.js";

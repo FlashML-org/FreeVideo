@@ -41,8 +41,6 @@ def generate_latents(transformer, prompt_embeds, text_token_tags, num_frames, nu
             raise ValueError('Independent refinement requires the exact three-step schedule')
     else:
         validate_tail(num_steps, refine_steps)
-        if resume is not None:
-            raise ValueError('Only the independent three-step refinement resumes')
     if resume is not None:
         done = resume.get('step') if isinstance(resume, dict) else None
         if type(done) is not int or not 0 < done < refine_steps:

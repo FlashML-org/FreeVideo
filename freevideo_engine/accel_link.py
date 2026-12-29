@@ -4,7 +4,6 @@ nothing is downloaded by looking. Codes and names only: the page says them in wo
 
 A LoRA that makes a video in fewer steps is one more way of sampling, with the steps its name says.
 """
-import copy
 from pathlib import Path
 import re
 
@@ -25,8 +24,11 @@ def base(data):
 
 def _model(data):
     """(the model an added piece goes with, that model's own way of sampling)."""
-    model = base(data) or min((piece for piece in data['pieces'].values() if 'model' in piece['slots']
-                               and data['specs'][piece['value']['spec']]['kind'].startswith('video')), key=lambda piece: piece['code'])
+    model = base(data)
+    if model:       # the acceleration it comes with, which the added one takes the place of: its original set has none
+        return model, next(data['pieces'][slot['fallback'][0]] for slot in data['specs'][model['value']['spec']]['slots'] if slot['id'] == SLOT)
+    model = min((piece for piece in data['pieces'].values() if 'model' in piece['slots']
+                 and data['specs'][piece['value']['spec']]['kind'].startswith('video')), key=lambda piece: piece['code'])
     return model, next(data['pieces'][i] for i in data['specs'][model['value']['spec']]['original'] if SLOT in data['pieces'][i]['slots'])
 
 
@@ -60,8 +62,11 @@ def name_of(file, repo):
 
 
 def rows(found, data=None):
-    """The page's rows of a look: the files that could be read, the one chosen first and then those that can be used."""
-    out, only = [], _model(data)[1]['params']['steps'] if data and base(data) else None
+    """The page's rows of a look: the files that could be read, the one chosen first and then those that can be used. `sure` is
+    False for a file nobody says the settings of: it is used with the usual ones, and the page says so."""
+    from .accel_known import Unsupported, settings, tables
+    out, only = [], bool(data and base(data))
+    there = tables() if only else None
     for row in found['files']:
         if row.get('reason') == 'many':
             continue                    # more files than are read in one look
@@ -70,11 +75,17 @@ def rows(found, data=None):
             can, why = False, 'image'
         elif can and only and row.get('partial'):
             can, why = False, 'layers'      # the INT8 weights would leave a part of its training out and say nothing
-        steps = steps_of(row['file'], found['repo'])
-        if can and only and steps is not None and not only['min'] <= steps <= only['max']:
-            can, why = False, 'steps'       # this model has no table of times for them
-        out.append(dict(id=read.USER + str(row.get('sha256'))[:12], file=row['file'], name=name_of(row['file'], found['repo']), kind=row['kind'], bytes=row['bytes'], can=can,
-                        why=None if can else why or 'unknown', steps=steps or USUAL, told=steps is not None))
+        steps, sure, passes, refine = steps_of(row['file'], found['repo']), True, 2, None
+        if can and only:
+            try:
+                known = settings(row.get('sha256'), row.get('sampling'), steps, there)
+                steps, sure, passes, refine = known['steps'], known['sure'], known['passes'], known.get('refine_steps')
+            except Unsupported as error:
+                can, why = False, str(error)
+        # One of this computer's own files is put into the LoRA folder; from a link, a file that is offered ready to use is that piece.
+        offered = read.of_file(data, str(row.get('sha256') or '')) if data and found.get('host') else None
+        out.append(dict(id=offered or read.USER + str(row.get('sha256'))[:12], file=row['file'], name=name_of(row['file'], found['repo']), kind=row['kind'], bytes=row['bytes'], can=can,
+                        why=None if can else why or 'unknown', steps=steps or USUAL, told=steps is not None, sure=sure, passes=passes, refine=refine))
     return sorted(out, key=lambda row: (row['file'] != found['chosen'], not row['can']))
 
 
@@ -85,16 +96,13 @@ def piece(data, found, file):
     shown = next(row for row in rows(found, data) if row['file'] == file)
     if not shown['can']:
         raise ValueError(shown['why'])
-    # It works like the model's own way of sampling, with other steps.
+    # It works like the model's own way of sampling, with other steps: those it was made for, where the model's own has one count.
     _, own = _model(data)
-    params = copy.deepcopy(own['params'])
-    params['steps']['default'] = min(params['steps']['max'], max(params['steps']['min'], shown['steps']))
     source = {name: row[name] for name in ('file', 'bytes', 'sha256')}
     if found['host']:               # a file of this computer (accel_file) has no address and no licence to show
         source.update({name: found[name] for name in ('host', 'repo', 'revision')}, license={name: found['license'].get(name) for name in ('name', 'url', 'base')})
-    made = dict(id=read.USER + row['sha256'][:12], version=1, slots=[SLOT], layer=own['layer'], bind='weights', picture='changes',
-                saves=['steps'], show=dict(name=named(shown['name']), line=dict(words='scheme.added')), fits=copy.deepcopy(own['fits']), params=params,
-                rules=[copy.deepcopy(rule) for rule in own['rules'] if 'weights' not in rule], source=source, target='video')
+    made = dict(id=read.USER + row['sha256'][:12], version=1, slots=[SLOT], show=dict(name=named(shown['name']), line=dict(words='scheme.added')), source=source, target='video',
+                **read.steps_piece(own, shown['steps'], shown['passes'], shown['refine']))
     problems = []
     if not read.check_piece(made, made['id'], problems) or problems:
         raise ValueError('; '.join(problems))
@@ -106,14 +114,14 @@ def local(made):
     return 'source' in made and set(made['source']) == read.LOCAL_SOURCE[0]
 
 
-def readable(data, kept, has=lambda row: True):
-    """The added pieces a file on the disk names, without those that are not whole, and without a file of this computer that is
-    not in the LoRA folder now (`has(row)`): put back there, it is on the list again."""
+def readable(data, kept):
+    """The added pieces a file on the disk names, without those that are not whole. A file of this computer that is not there
+    now is one of them: it keeps its name, and whoever shows it says that it is gone (accel_page.Page.lost)."""
     out = {}
     for row in kept if isinstance(kept, list) else []:
         made, problems = row.get('piece') if isinstance(row, dict) else None, []
         try:
-            if read.check_piece(made, 'added', problems) and not problems and made['id'].startswith(read.USER) and made['slots'] == [SLOT] and (not local(made) or has(row)):
+            if read.check_piece(made, 'added', problems) and not problems and made['id'].startswith(read.USER) and made['slots'] == [SLOT]:
                 out[made['id']] = made
         except (AttributeError, KeyError, TypeError):
             continue

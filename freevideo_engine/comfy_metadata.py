@@ -17,6 +17,7 @@ import uuid
 from . import disk_space, shared_file
 
 BACKFILL_MARKER = '.workflow-backfill.json'
+BACKFILL_SEEN = '.workflow-backfill-seen.json'
 BACKUP_NAME = 'video.before-workflow.mp4'
 
 
@@ -441,26 +442,80 @@ _job = {'state': 'idle', 'result': None}
 _job_lock = threading.Lock()
 
 
+def _listed(path):
+    with os.scandir(path) as entries:
+        return [entry for entry in entries if not entry.name.startswith('.')]
+
+
 def candidates(output_directory):
-    """Earlier videos the backfill would rewrite, and their total size (the backups take as much)."""
+    """Earlier videos the backfill would rewrite, and their total size (the backups take as much).
+    A day folder with nothing to offer is remembered and not opened again until its time changes."""
     root = Path(output_directory).resolve() / 'FreeVideo'
     found = dict(count=0, bytes=0)
-    if not root.is_dir() or (root / BACKFILL_MARKER).is_file():
+    try:
+        if (root / BACKFILL_MARKER).is_file():
+            return found
+        days = _listed(root)
+    except OSError:
         return found
-    for video in root.glob('*/*/video.mp4'):
-        run = video.parent
+    try:
+        seen = json.loads((root / BACKFILL_SEEN).read_text(encoding='utf-8'))
+        seen = dict(seen['folders']) if seen['schema'] == 1 else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        seen = {}
+    folders = {}
+    for day in days:
         try:
-            state = json.loads((run / 'comfy-request.json').read_text(encoding='utf-8')).get('status')
-        except (OSError, ValueError, AttributeError):
-            state = None
-        try:
-            if (state in ('starting', 'running') or (run / BACKUP_NAME).exists()
-                    or saved_workflow(run / 'workflow.json') is None or has_workflow(video)):
+            if not day.is_dir():
                 continue
-            found['count'] += 1
-            found['bytes'] += video.stat().st_size
-        except Exception:
+            # Taken before the listing, so that a run added during the scan changes it again.
+            modified = os.stat(day.path).st_mtime_ns
+            if seen.get(day.name) == modified:
+                folders[day.name] = modified
+                continue
+            runs = _listed(day.path)
+        except OSError:
             continue
+        settled = True
+        for entry in runs:
+            try:
+                if not entry.is_dir():
+                    continue
+                run = Path(entry.path)
+                try:
+                    state = json.loads((run / 'comfy-request.json').read_text(encoding='utf-8')).get('status')
+                except FileNotFoundError:
+                    state = None
+                if state in ('starting', 'running'):
+                    settled = False
+                    continue
+                video = run / 'video.mp4'
+                try:
+                    size = video.stat().st_size
+                except FileNotFoundError:
+                    continue
+                if (run / BACKUP_NAME).exists():
+                    continue
+                if saved_workflow(run / 'workflow.json') is None:
+                    # An unreadable file also reads as no workflow, and that decides nothing.
+                    if (run / 'workflow.json').exists():
+                        (run / 'workflow.json').read_bytes()
+                    continue
+                if has_workflow(video):
+                    continue
+                found['count'] += 1
+                found['bytes'] += size
+                settled = False
+            except Exception:
+                settled = False
+        if settled:
+            folders[day.name] = modified
+    if folders != seen:
+        from .monitoring import save
+        try:
+            save(root / BACKFILL_SEEN, dict(schema=1, folders=folders))
+        except Exception:
+            logging.warning('FreeVideo could not record which folders need no workflow.', exc_info=True)
     return found
 
 

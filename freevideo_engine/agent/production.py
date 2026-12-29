@@ -12,9 +12,11 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import pickle
 import re
 
 from . import drama, spec
+from .schema import MAX_BATCH
 
 ACTIVE = ('waiting', 'queued', 'running', 'cancelling')
 TERMINAL = ('succeeded', 'failed', 'cancelled', 'interrupted')
@@ -46,6 +48,12 @@ class ProductionError(ValueError):
         super().__init__(message)
 
 
+def copied(value):
+    """A deep copy of a film's record, which is plain data: over four times as fast as deepcopy, and every step of a film
+    copies the whole of it several times."""
+    return pickle.loads(pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
+
+
 def _invalid(problems):
     if problems:
         raise ProductionError('invalid_screenplay', problems[0]['message'], problems=problems,
@@ -53,8 +61,8 @@ def _invalid(problems):
 
 
 def _count(value, path, problems):
-    if type(value) is not int or not 1 <= value <= 8:
-        problems.append(dict(path=path, message='must be an integer from 1 to 8'))
+    if type(value) is not int or not 1 <= value <= MAX_BATCH:
+        problems.append(dict(path=path, message='must be an integer from 1 to %d' % MAX_BATCH))
         return False
     return True
 
@@ -141,13 +149,13 @@ def plan(request, *, fields=True, single_seconds=drama.BLOCK_SECONDS):
             if not isinstance(shot, dict):
                 continue
             n = shot.get('takes', count if count_ok else 0)
-            if type(n) is int and 1 <= n <= 8:
+            if type(n) is int and 1 <= n <= MAX_BATCH:
                 total += n
                 if type(shot.get('seed')) is int and shot['seed'] + n > spec.MAX_SEED:
                     problems.append(dict(path='/screenplay/shots/%d/seed' % i,
                                          message='seed plus the take number exceeds the maximum seed'))
-    if total > 120:
-        problems.append(dict(path='/screenplay/shots', message='The total number of takes must be at most 120'))
+    if total > MAX_BATCH:
+        problems.append(dict(path='/screenplay/shots', message='The total number of takes must be at most %d' % MAX_BATCH))
     preview = []
     if play_ok:
         for i, shot in enumerate(rows):
@@ -518,7 +526,7 @@ def _settle(state, now):
 
 def advance(state, children, *, now):
     """Observe children, update the receipt, and return replayable executor actions."""
-    draft = deepcopy(state)
+    draft = copied(state)
     for shot in draft['shots']:
         for take in shot['takes']:
             for stopped in take.get('stopped', []):
@@ -570,7 +578,7 @@ def pause(state, *, by, now):
     _pause_guard(state, by)
     if state.get('paused'):
         return
-    draft = deepcopy(state)
+    draft = copied(state)
     draft['paused'] = dict(at=now, by=by)
     for shot in draft['shots']:
         for take in shot['takes']:
@@ -590,7 +598,7 @@ def resume(state, *, by, now):
     _pause_guard(state, by)
     if not state.get('paused'):
         return
-    draft = deepcopy(state)
+    draft = copied(state)
     draft['paused'] = None
     _refresh(draft)
     for shot in draft['shots']:
@@ -652,7 +660,7 @@ def choose(state, shot, take, *, by, reason=None, cascade=True, pieces=None, now
     `pieces` is [{take, start, end}] to join from several takes of this shot; the last one comes from `take`."""
     _editable(state, by)
     _optional_text(reason, '/reason')
-    draft = deepcopy(state)
+    draft = copied(state)
     row = _shot(draft, shot)
     if row['chosen'] != take:
         _guard(row, by)
@@ -695,7 +703,7 @@ def choose(state, shot, take, *, by, reason=None, cascade=True, pieces=None, now
 def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, now, single_seconds=drama.BLOCK_SECONDS):
     """Reserve a fresh generation; keep all previous non-stale takes selectable."""
     _editable(state, by)
-    draft = deepcopy(state)
+    draft = copied(state)
     row = _shot(draft, shot)
     _guard(row, by)
     problems = []
@@ -925,7 +933,7 @@ def finish(state, *, by, transition=None, pieces=None, name=None, like=None, now
     current = next((j for j in state['joins'] if j['ref'] == state['current_join']), None)
     if current and current['state'] in ACTIVE and current['takes'] == refs and current['transition'] == transition and current.get('pieces') == parts:
         return
-    draft = deepcopy(state)
+    draft = copied(state)
     ref = '%s:join%d' % (state['id'], len(state['joins']) + 1)
     for shot in draft['shots']:
         if shot['id'] in (pieces or {}):
@@ -940,7 +948,7 @@ def finish(state, *, by, transition=None, pieces=None, name=None, like=None, now
 def cancel(state, *, by, now):
     """Stop unstarted generations and request cancellation of unfinished takes and joins."""
     _actor(by)
-    draft = deepcopy(state)
+    draft = copied(state)
     found = bool(draft.get('paused'))
     for shot in draft['shots']:
         if shot['pending']:
@@ -1069,7 +1077,7 @@ def _public(value):
 
 def view(state):
     """Return the path-free public board; internal job templates stay private."""
-    result = {key: deepcopy(state[key]) for key in ('id', 'title', 'revision', 'status', 'director', 'created_at',
+    result = {key: copied(state[key]) for key in ('id', 'title', 'revision', 'status', 'director', 'created_at',
                                                    'updated_at', 'screenplay', 'decisions', 'outputs')}
     result['paused'] = deepcopy(state.get('paused'))
     public_states = {'waiting': 'queued', 'cancelling': 'running', 'interrupted': 'failed'}

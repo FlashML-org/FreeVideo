@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 import time
 
-from . import processes, video_threads
+from . import processes, video_colour, video_threads
 from .moved_works import same_work
 from .request_paths import on_network
 
@@ -404,9 +404,9 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                      options={'movflags': 'use_metadata_tags+faststart', 'movie_timescale': '48000'}) as output:
             exact = video.get('exact24', True)
             if exact:
-                picture_stream = output.add_stream('libx264', rate=24)
+                picture_stream = video_colour.written(output.add_stream('libx264', rate=24))
             else:
-                picture_stream = output.add_stream('libx264', rate=_average(video))
+                picture_stream = video_colour.written(output.add_stream('libx264', rate=_average(video)))
                 picture_stream.codec_context.time_base = TIME_BASE
             picture_stream.width, picture_stream.height, picture_stream.pix_fmt = width, height, 'yuv420p'
             picture_stream.options = {'crf': '18', 'preset': 'fast'}
@@ -432,7 +432,7 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                     pending = None
 
             count = 0
-            for decoded in reader.decode(stream):
+            for decoded in video_colour.frames(reader, stream):
                 check()
                 if count >= video['frames']:
                     raise ValueError('The source video changed while it was being upscaled')

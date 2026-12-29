@@ -267,9 +267,12 @@ export function imageGenError(code, info, t) {
         invalid_loras: ['The LoRA selection is invalid. Choose the files again.', 'LoRA 设置有误，请重新选择文件。'],
         invalid_lora_strength: ['LoRA strength must be between -100 and 100.', 'LoRA 强度必须在 -100 到 100 之间。'],
         duplicate_lora: ['Select each LoRA only once. Remove the duplicate.', '同一个 LoRA 只能选择一次，请移除重复项。'],
-        too_many_loras: ['Use at most 32 LoRAs per image.', '一张图片最多使用 32 个 LoRA，请减少数量。'],
         lora_not_found: ['The LoRA file could not be found. Choose it again.', 'LoRA 文件找不到，请重新选择。'],
         invalid_lora_model: ['This LoRA cannot be used for images. Choose another one.', '此 LoRA 不适用于图片生成，请换一个。'],
+        lora_needs_qwen: ['LoRA works with Qwen-Image 2.1. Choose that model, or turn the LoRA off.', 'LoRA 用于 Qwen-Image 2.1。请选用该模型，或关闭 LoRA。'],
+        lora_needs_moss: ['LoRA works with MOSS-Image. Choose that model, or turn the LoRA off.', 'LoRA 用于 MOSS-Image。请选用该模型，或关闭 LoRA。'],
+        mixed_lora_models: ['These LoRAs were made for different image models. Keep only those for one model.', '这些 LoRA 用于不同的图像模型，请只保留同一个模型的。'],
+        lora_words_only: ['The image model this LoRA was made for works from text alone. Remove the images, or turn the LoRA off.', '此 LoRA 用于只能按文字生成的图像模型。请移除图片，或关闭 LoRA。'],
         no_memory: ['Not enough GPU memory to generate this image. Try again.',
             '显存不足，无法生成这张图。请重试。'],
         busy_video: ['A video is generating. Try again when it finishes.', '视频正在生成，完成后再试。'],
@@ -293,7 +296,7 @@ export function imageGenError(code, info, t) {
         too_many_images: ['There are more reference images than the chosen model supports. Remove some and try again.', '参考图超过所选模型支持的数量。请减少参考图后重试。'],
         output_unwritable: ['FreeVideo could not save this image. Try again.', 'FreeVideo 未能保存这张图片，请重试。'],
         invalid_layout: ['A layout box cannot be used. Draw it larger or change its words, then generate again.', '有一个布局框无法使用。请把它画大一些或修改文字，再生成。'],
-        invalid_media: ['This image cannot be read or is larger than 4096×4096 pixels. Choose another image.', '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'],
+        invalid_media: ['This image could not be read. Choose another image.', '这张图无法读取。请重新选择一张。'],
         invalid_points: ['Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
             '请在图片内选 1 到 16 个点，其中至少一个是选中点（1 表示选中，0 表示排除）。'],
         segment_not_installed: ['The click-select model is not installed. Download it first.', '点选模型尚未安装，请先下载点选模型。'],
@@ -510,8 +513,9 @@ export function pageImageReport({error, stage, step, memory, error_type} = {}, v
 export const NO_REPORT = new Set([
     'busy', 'cancelled', 'disk_full', 'duplicate_lora', 'invalid_dimensions', 'invalid_layout', 'invalid_lora_model',
     'invalid_lora_strength', 'invalid_loras', 'invalid_media', 'invalid_points', 'invalid_prompt', 'invalid_request',
-    'invalid_seed', 'lora_not_found', 'segment_not_installed', 'small_memory',
-    'too_many_images', 'too_many_loras'
+    'invalid_seed', 'lora_needs_moss', 'lora_needs_qwen', 'lora_not_found', 'lora_words_only', 'mixed_lora_models',
+    'segment_not_installed', 'small_memory',
+    'too_many_images'
 ]);
 
 // A figure and its unit stay on one line. The sentence is plain text in the catalogue (ordinary spaces), so the page keeps them together.

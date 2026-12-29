@@ -1,6 +1,7 @@
 """Atomic host-memory admission for the central, in-process GPU queue."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Lock
+import time
 
 
 def _bytes(value):
@@ -18,11 +19,15 @@ class Envelope:
     host_ram_bytes: int
     commit_bytes: int
     pinned_bytes: int
+    # Of the pinned storage, what a run that starts with less memory free does without. 0: it is not tried on less.
+    flexible_bytes: int = 0
 
     def __post_init__(self):
         if not all(_bytes(value) for value in
-                   (self.host_ram_bytes, self.commit_bytes, self.pinned_bytes)):
+                   (self.host_ram_bytes, self.commit_bytes, self.pinned_bytes, self.flexible_bytes)):
             raise ValueError('Envelope sizes must be nonnegative integer bytes')
+        if self.flexible_bytes > self.pinned_bytes:
+            raise ValueError('Only pinned storage is flexible')
         if self.pinned_bytes > self.host_ram_bytes:
             raise ValueError('Pinned storage must be included in the host RAM peak')
 
@@ -38,6 +43,11 @@ class HostMemory:
     """
     free_ram_bytes: int
     commit_headroom_bytes: int
+    # What is available before the reserves are taken off, and the reserve: how far into it a run has gone.
+    available_bytes: int | None = field(default=None, compare=False)
+    reserve_bytes: int | None = field(default=None, compare=False)
+    # Whether the system counts commit apart (Windows); elsewhere the figure above only repeats the memory's.
+    commit_measured: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -47,6 +57,13 @@ class Held:
     ram_bytes: int
     commit_bytes: int
     mapped_bytes: int = 0
+
+
+# The estimate of what a video holds chooses when it starts; it does not keep a card idle. A video whose own working
+# memory fits beside the others is tried although the locked weights do not: its planner locks what is free by then.
+TRY_AT_ONCE_BYTES = 4 << 30       # short by no more: at once (what an estimate has over a measured run)
+SETTLED_SECONDS = 60.             # short by more: once the others have run this long, so that what they hold is seen
+TIGHT_SECONDS = 2.                # below the system's reserve for this long, or below half of it at all, is short of memory
 
 
 class AdmissionLedger:
@@ -59,10 +76,14 @@ class AdmissionLedger:
     this lock is not a cross-process or cross-installation resource lease.
     """
 
-    def __init__(self, probe, held=None):
-        self._probe, self._held = probe, held
+    def __init__(self, probe, held=None, clock=time.monotonic):
+        self._probe, self._held, self._clock = probe, held, clock
         self._lock = Lock()
         self._reservations = {}
+        self._since = {}        # task id -> when it was reserved
+        self._tried = None      # the task that runs on less than its estimate, one at a time
+        self._low_since = None  # since when the system's reserve is being used
+        self._short = {}        # task id -> what it needs and what is free, when memory alone keeps it waiting
 
     def _measure(self):
         """The headroom, and what each owner held both before and after it was read: memory given back or taken in between
@@ -88,6 +109,7 @@ class AdmissionLedger:
                 if previous[0] != envelope:
                     raise ValueError('Release a task before changing its envelope')
                 return True
+            self._short.pop(task_id, None)
             if measured.get('failed'):
                 return False
             try:
@@ -108,11 +130,61 @@ class AdmissionLedger:
                 commit_need += max(0, reserved.commit_bytes + reserved.pinned_bytes - has.commit_bytes)
             # Two workers can map the same file: its pages are free once.
             free += max((row.mapped_bytes for row in held.values()), default=0)
-            if ram_need > free or commit_need > commit:
-                return False
+            short = max(ram_need - free, commit_need - commit)
+            if short > 0:
+                if not self._may_try(envelope, short):
+                    by_commit = commit_need - commit > ram_need - free
+                    self._short[task_id] = dict(needed_bytes=commit_need if by_commit else ram_need,
+                                                free_bytes=commit if by_commit else free)
+                    return False
+                self._tried, self._low_since = task_id, None
             self._reservations[task_id] = envelope, owner
+            self._since[task_id] = self._clock()
             return True
+
+    def _may_try(self, envelope, short):
+        """Beside others only, and one at a time: with nothing beside it a run is planned for the whole computer anyway."""
+        if not self._reservations or self._tried is not None or short > envelope.flexible_bytes:
+            return False
+        now = self._clock()
+        return short <= TRY_AT_ONCE_BYTES or all(now - since >= SETTLED_SECONDS for since in self._since.values())
+
+    def give_way(self):
+        """The task that was tried on less than its estimate, once the computer is really short of memory while others
+        run beside it: they were there first, and it is the one to stop. None otherwise."""
+        with self._lock:
+            if self._tried is None or len(self._reservations) < 2:
+                self._low_since = None
+                return None
+            try:
+                memory = self._probe()
+                available, reserve = memory.available_bytes, memory.reserve_bytes
+                commit_gone = memory.commit_measured and memory.commit_headroom_bytes <= 0
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                return None
+            if not _bytes(available) or not _bytes(reserve):
+                return None
+            if available >= reserve and not commit_gone:
+                self._low_since = None
+                return None
+            now = self._clock()
+            self._low_since = now if self._low_since is None else self._low_since
+            # Reading files fills memory that the system takes back in a moment; half of the reserve gone is no such thing.
+            if commit_gone or available < reserve // 2 or now - self._low_since >= TIGHT_SECONDS:
+                return self._tried
+            return None
+
+    def short(self, task_id):
+        """What a waiting task needs and what is free, when memory alone keeps it waiting; else None."""
+        with self._lock:
+            row = self._short.get(task_id)
+            return dict(row) if row else None
 
     def release(self, task_id) -> None:
         with self._lock:
             self._reservations.pop(task_id, None)
+            self._since.pop(task_id, None)
+            self._short.pop(task_id, None)
+            # The one that is left was there first for whatever starts next.
+            if self._tried == task_id or len(self._reservations) < 2:
+                self._tried = self._low_since = None

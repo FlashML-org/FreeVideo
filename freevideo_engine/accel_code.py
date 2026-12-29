@@ -11,15 +11,22 @@ its name and its value.
 The three bytes only catch a mistake in copying; they say nothing about who made the text. A piece's `code`, the order of its
 `slots` and the order of its settings are therefore never changed, only added to (tests/test_accel_code.py keeps the list).
 
-Never in it: who chose a piece, a path, a file's name, anything about the computer. A piece that did not come with FreeVideo
-has no code and is left out, by name, for the page to say.
+A piece that did not come with FreeVideo has no code. Behind the name, and then with version 2, each of them has a byte for its
+slot. For one from a repository that is open to all, the top bit is set and what follows says where it is: the site, the
+repository, the file, the first 8 bytes of its SHA-256, and its details as above. Of any other only the slot is said, for the
+page to say that something is not in the code.
+
+Never in it: who chose a piece, a path or a file's name of this computer, a token, anything about the computer.
 """
 import hashlib
+import re
 
 from .accel_sets import named
 from .schemes import read
 
-VERSION = 1
+VERSION, OPEN = 1, 2          # the second: with pieces that did not come with FreeVideo
+SLOTS = ('model', 'precision', 'attention_global', 'attention_window', 'attention_view', 'sampler', 'step_cache')      # only added to
+SITES = ('huggingface', 'modelscope')                                                                              # this one too
 HEAD = 'FV'
 LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 ALSO = str.maketrans('OIL', '011')
@@ -27,6 +34,9 @@ MOST_BYTES, MOST_PIECES = 4096, 32
 PLACES, SETTINGS, OFF = 1, 2, 4
 LONGEST = 31        # bytes the details of one piece may take
 FINE = 10000        # settings are kept to four decimals
+
+
+REPO = re.compile(r'[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}', re.ASCII)
 
 
 class Bad(ValueError):
@@ -143,13 +153,46 @@ def _raw(text):
     return (bits >> spare).to_bytes(count, 'big')
 
 
-def write(data, stack, name=''):
-    """(text, names or ids of what could not go along)."""
-    rows, left = [], []
+def _details(data, row):
+    """(flags, bytes) of what a piece's row says beside its code."""
+    piece, rules = data['pieces'][row['id']], _rules(data, row['id'])
+    order, flags, more = list(rules), 0, bytearray()
+    if set(row['slots']) != set(piece['slots']):
+        flags |= PLACES
+        more.append(sum(1 << piece['slots'].index(slot) for slot in row['slots']))
+    moved = {key: value for key, value in row['details']['params'].items() if value != rules[key]['default']}
+    if moved:
+        flags |= SETTINGS
+        for setting, value in moved.items():
+            more += bytes([order.index(setting)]) + _write(rules[setting], value)
+    if not row['details']['on']:
+        flags |= OFF
+    if len(more) > LONGEST:
+        raise Bad('long')
+    return flags, more
+
+
+def _elsewhere(data, entry):
+    """The bytes that say where a piece from a repository is; None when it cannot be said so."""
+    source = data['pieces'][entry['id']].get('source') or {}
+    repo, file = str(source.get('repo') or '').encode('utf-8'), str(source.get('file') or '').encode('utf-8')
+    if source.get('host') not in SITES or not 0 < len(repo) < 256 or not 0 < len(file) < 256:
+        return None
+    flags, more = _details(data, dict(id=entry['id'], slots=data['pieces'][entry['id']]['slots'], details=dict(params=entry.get('params', {}), on=entry.get('on', True))))
+    return bytes([SITES.index(source['host']), len(repo)]) + repo + bytes([len(file)]) + file + bytes.fromhex(source['sha256'][:16]) + bytes([len(more) << 3 | flags]) + more
+
+
+def write(data, stack, name='', shared=()):
+    """(text, names or ids of what could not go along). `shared`: the pieces that anyone can fetch from where they came from."""
+    rows, left, beside = [], [], bytearray()
     for entry in stack:
         piece = data['pieces'].get(entry['id'])
         if piece is None or 'code' not in piece:
-            left.append(piece['show']['name'] if piece else entry['id'])
+            where = _elsewhere(data, entry) if piece is not None and entry['id'] in shared else None
+            if where is None:
+                left.append(piece['show']['name'] if piece else entry['id'])
+            if entry['slot'] in SLOTS:
+                beside += bytes([SLOTS.index(entry['slot']) | (128 if where else 0)]) + (where or b'')
             continue
         details = dict(params=entry.get('params', {}), on=entry.get('on', True))
         same = next((row for row in rows if row['id'] == entry['id'] and row['details'] == details), None)
@@ -157,36 +200,28 @@ def write(data, stack, name=''):
             rows.append(dict(id=entry['id'], details=details, slots=[entry['slot']]))
         else:
             same['slots'].append(entry['slot'])
-    out = bytearray([VERSION])
+    out = bytearray([OPEN if beside else VERSION])
     for row in rows:
-        piece, rules = data['pieces'][row['id']], _rules(data, row['id'])
-        order, flags, more = list(rules), 0, bytearray()
-        if set(row['slots']) != set(piece['slots']):
-            flags |= PLACES
-            more.append(sum(1 << piece['slots'].index(slot) for slot in row['slots']))
-        moved = {key: value for key, value in row['details']['params'].items() if value != rules[key]['default']}
-        if moved:
-            flags |= SETTINGS
-            for setting, value in moved.items():
-                more += bytes([order.index(setting)]) + _write(rules[setting], value)
-        if not row['details']['on']:
-            flags |= OFF
-        if len(more) > LONGEST or len(rows) > MOST_PIECES:
+        piece, (flags, more) = data['pieces'][row['id']], _details(data, row)
+        if len(rows) > MOST_PIECES:
             raise Bad('long')
         out += bytes([piece['code'] | 128, len(more) << 3 | flags]) + more if flags else bytes([piece['code']])
     words = named(name).encode('utf-8')
     out += bytes([128, len(words)]) + words if words else b'\0'
+    out += beside
     return _text(bytes(out) + hashlib.sha256(out).digest()[:3]), left
 
 
 def scan(data, text):
-    """{stack, name, newer}: what a text says, checked by itself only; the engine still decides what runs here. `newer`: how many
-    pieces this FreeVideo does not know. Bad when it is not such a text."""
+    """{stack, name, newer, beside, left}: what a text says, checked by itself only; the engine still decides what runs here.
+    `newer`: how many pieces this FreeVideo does not know; `beside`: those to be looked for elsewhere (entries_of says what they
+    become once they are found); `left`: the slots of those that are not in it. Bad when it is not such a text."""
     raw = _raw(text)
     if len(raw) < 5 or hashlib.sha256(raw[:-3]).digest()[:3] != raw[-3:]:
         raise Bad('bad')
     source = _Bytes(raw[:-3])
-    if source.byte() != VERSION:
+    version = source.byte()
+    if version not in (VERSION, OPEN):
         raise Bad('newer')
     known = {piece['code']: identity for identity, piece in data['pieces'].items() if 'code' in piece}
     stack, newer, count = [], 0, 0
@@ -209,9 +244,45 @@ def scan(data, text):
         name = named(source.take(source.byte()).decode('utf-8')) if mark else ''
     except UnicodeDecodeError:
         raise Bad('bad') from None
+    beside, left = [], []
+    while version == OPEN and not source.over():
+        mark = source.byte()
+        if mark & 127 >= len(SLOTS) or len(beside) + len(left) > MOST_PIECES:
+            raise Bad('newer')
+        if mark < 128:
+            left.append(SLOTS[mark])
+            continue
+        site = source.byte()
+        try:
+            repo, file = (source.take(source.byte()).decode('utf-8') for _ in range(2))
+        except UnicodeDecodeError:
+            raise Bad('bad') from None
+        sha256, said = source.take(8).hex(), source.byte()
+        details = source.take(said >> 3)
+        if site >= len(SITES):
+            raise Bad('newer')
+        if not REPO.fullmatch(repo) or not file.isprintable() or any(part in ('', '.', '..') for part in file.split('/')) or '\\' in file or not file.lower().endswith('.safetensors'):
+            raise Bad('bad')
+        beside.append(dict(slot=SLOTS[mark & 127], host=SITES[site], repo=repo, file=file, sha256=sha256, details=(said & 7, details)))
     if not source.over():
         raise Bad('bad')
-    return dict(stack=stack, name=name, newer=newer)
+    return dict(stack=stack, name=name, newer=newer, beside=beside, left=left)
+
+
+def address_of(row):
+    """The link of one of scan()'s `beside`, as a person would paste it."""
+    from urllib.parse import quote
+    site = 'https://huggingface.co/%s/blob/main/%s' if row['host'] == 'huggingface' else 'https://modelscope.cn/models/%s/resolve/master/%s'
+    return site % (row['repo'], quote(row['file']))
+
+
+def entries_of(data, row, identity):
+    """The entries of one of scan()'s `beside`, now that it is the piece `identity` of the data; None when its settings do not fit."""
+    flags, details = row['details']
+    try:
+        return _piece(data, identity, flags, _Bytes(details))
+    except Bad:
+        return None
 
 
 def _piece(data, identity, flags, more):

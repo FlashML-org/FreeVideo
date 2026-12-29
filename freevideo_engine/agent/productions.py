@@ -29,13 +29,12 @@ from .. import chain_plan, shared_file
 
 SHEET_LEAST, SHEET_MOST = 6, 24  # frames per take when the caller gives no count: one per second
 
-MAX_GENERATION = 4  # Generations are zero-based: original 0, reshoots 1 through 4.
-MAX_CHILDREN = 60   # Includes assembly, rejected submissions and resumed attempts.
 # The longest a film's start (or a reshoot's changes) waits for the English of its prompt texts (prompt_english), and
 # the whole call at most: well under an agent client's 60 s answer time. Less than ENGLISH_LEAST left: asked behind.
 ENGLISH_WAIT = 40
 CALL_SECONDS = 50
 ENGLISH_LEAST = 10
+SUBMIT_SECONDS = 2.  # one film's takes are handed to the queue for this long at a time: others, and the caller, go on
 MAX_WAITERS = 32    # Long GET waits served at once; more callers receive the current state.
 MAX_WAIT = 25
 QUIET_SECONDS = 30  # A film with every take chosen and nothing done to it for this long: nobody else is about to join it.
@@ -200,6 +199,7 @@ class Productions:
         self.jobs = jobs
         self.directory = jobs.directory / 'productions'
         self.records = {}
+        self._shapes = {}  # _take_shape: what a take asks for, worked out once
         self.changed = threading.Condition(jobs.lock)
         self._waiters = {}
         self._waiter_lock = threading.Lock()
@@ -254,7 +254,7 @@ class Productions:
                     checked = production.plan(request, fields=False, single_seconds=math.inf)  # saved: the limit held when it was accepted
                     if [s['id'] for s in state['shots']] != [s['id'] for s in checked['preview']['shots']]:
                         raise JobError('internal_error', 'Saved shots differ from the current plan')
-                    production.advance(deepcopy(state), deepcopy(record['children']), now=state['updated_at'])
+                    production.advance(production.copied(state), deepcopy(record['children']), now=state['updated_at'])
                 except (production.ProductionError, JobError) as error:
                     # A readable record that cannot advance yet is kept, never renamed away.
                     record['stalled'] = self._stalled(error)
@@ -283,7 +283,7 @@ class Productions:
         temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
         try:
             with temporary.open('x', encoding='utf-8') as stream:
-                json.dump(record, stream, ensure_ascii=False, allow_nan=False)
+                stream.write(json.dumps(record, ensure_ascii=False, allow_nan=False))       # at once: json.dump takes ten times as long
                 stream.flush()
                 os.fsync(stream.fileno())
             from .. import private_store
@@ -332,27 +332,13 @@ class Productions:
                 if row.get('parent', {}).get('production') == identity}
 
     def _children(self, record):
-        children = deepcopy(record['children'])
+        children = production.copied(record['children'])
         for ref, row in self._jobs(record['state']['id']).items():
             # Authoritative jobs override tombstones: a success may win a cancel race.
             children[ref] = dict(status=row['status'], result=deepcopy(row.get('result')),
                                  error=_safe_error(row.get('error')),
                                  **({'by': 'user'} if row.get('cancelled_by') == 'user' else {}))
         return children
-
-    def _count(self, record):
-        state = record['state']
-        refs = set(record['children']) | set(self._jobs(state['id']))
-        unreserved = 0
-        for shot in state['shots']:
-            for take in shot['takes'] + [t for group in shot['pending'] for t in group]:
-                if take['job']:
-                    refs.add(take['job'])
-                else:
-                    unreserved += 1
-                refs.update(row['job'] for row in take.get('stopped', []))
-        refs.update(row['ref'] for row in state['joins'])
-        return len(refs) + unreserved
 
     def allows(self, parent):
         """May Jobs still run the child that carries this parent? Registered as Jobs.parent_allowed."""
@@ -540,7 +526,7 @@ class Productions:
         if not changes or not isinstance(changes, dict):
             return math.inf
         with self.changed:
-            state = deepcopy(self._record(identity)['state'])
+            state = production.copied(self._record(identity)['state'])
         try:
             state['screenplay']['shots'][production._shot(state, shot)['index'] - 1].update(changes)
         except production.ProductionError:  # production.reshoot reports it.
@@ -551,7 +537,7 @@ class Productions:
         """(shortest, longest) whole seconds a shot can be with these changes."""
         single_seconds = self._reshoot_seconds(identity, shot, changes)
         with self.changed:
-            state = deepcopy(self._record(identity)['state'])
+            state = production.copied(self._record(identity)['state'])
         source = state['screenplay']['shots'][_domain(production._shot, state, shot)['index'] - 1]
         # As a new shot it starts from a picture (production._open_from_previous).
         source.update(changes, **({'first': True} if (changes or {}).get('continue') is False else {}))
@@ -632,6 +618,18 @@ class Productions:
         except Exception:  # The card is complete without it; a failure here must not reject a film.
             return {}
 
+    def _take_shape(self, asked):
+        """[width, height, frames] of what this take asks for. Kept: each step of a film asks it of every shot."""
+        key = json.dumps(asked, sort_keys=True)
+        found = self._shapes.get(key)
+        if found is None:
+            item = {k: deepcopy(v) for k, v in asked.items() if k != 'continue_from'}
+            normalized = spec.normalize(item, port=self.jobs.port)
+            if len(self._shapes) > 4096:
+                self._shapes.clear()
+            found = self._shapes[key] = [normalized[k] for k in ('width', 'height', 'frames')]
+        return list(found)
+
     def _join_estimate(self, state, previous=None):
         """Use only successful local joins with the same input geometry and transition."""
         shapes = []
@@ -640,10 +638,7 @@ class Productions:
                 if s is shot and not t['stale'] and t['state'] != 'cancelled' and not t['cancel_requested']), None)
             if take is None:
                 return dict(seconds=None, basis=None, reason='no_matching_estimate')
-            item = deepcopy(take['spec'])
-            item.pop('continue_from', None)
-            normalized = spec.normalize(item, port=self.jobs.port)
-            shapes.append([normalized[k] for k in ('width', 'height', 'frames')])
+            shapes.append(self._take_shape(take['spec']))
         current = next((j for j in state['joins'] if j['ref'] == state['current_join']), None)
         transition = current['transition'] if current else state['screenplay'].get('transition', 'cut')
         seconds = state['screenplay'].get('transition_seconds', .5)
@@ -767,20 +762,10 @@ class Productions:
                 'A character names a card that is not in the cast library.', problems=rows, details={'problems': rows}))
         return cards
 
-    def _preflight(self, before, draft):
-        """Run the next advance on a copy: a failure, or a new generation over the limit, rejects the whole operation."""
-        preview = deepcopy(draft)
+    def _preflight(self, draft):
+        """Run the next advance on a copy: a failure rejects the whole operation."""
+        preview = production.copied(draft)
         _domain(production.advance, preview['state'], self._children(preview), now=iso(self.jobs.clock()))
-        for old, new in zip(before['state']['shots'] if before else [], preview['state']['shots']):
-            if self._generations(new) > MAX_GENERATION and self._generations(new) > self._generations(old):
-                raise JobError('reshoot_limit', 'Too many generations')
-        if self._count(preview) > max(MAX_CHILDREN, self._count(before) if before else 0):
-            raise JobError('production_limit', 'Too many child jobs')
-
-    @staticmethod
-    def _generations(shot):
-        # Reconnects waiting for a pause to end already own their next generation.
-        return shot['generation'] + sum(1 for group in shot['pending'] if group and group[0]['job'] is None)
 
     def start(self, request, *, by='agent', ref=None, local=True, client=None):
         _domain(production._actor, by)
@@ -812,13 +797,11 @@ class Productions:
                 record['session'] = errors.SESSION.get()
                 if self.jobs.for_device(record['session']):
                     record['for_device'] = True
-            if self._count(record) > MAX_CHILDREN:
-                raise JobError('production_limit', 'Too many child jobs')
             cards = self._cards(state['screenplay'])
             if not local:
                 self._material(state, local=False)
             self._chain_parts(state)
-            self._preflight(None, record)
+            self._preflight(record)
             self._prepare_estimates(record)
             if self.gate is not None:
                 self.gate('start', by=by, estimate_seconds=self._progress(record)['estimate_seconds'],
@@ -1049,7 +1032,7 @@ class Productions:
             digest, replay = self._receipt(identity + ':' + action, dict(by=by, **values), ref, client)
             if replay is not None:
                 return replay
-            draft = deepcopy(record)
+            draft = production.copied(record)
             state = draft['state']
             if owner is not None and state.get('paused'):      # a paused film belongs to the one who goes on with it
                 draft.pop('for_device', None)
@@ -1066,7 +1049,7 @@ class Productions:
                 if added:
                     _domain(production._invalid, added)
             # The next advance is part of this operation: if it cannot run, nothing changes.
-            self._preflight(record, draft)
+            self._preflight(draft)
             self._prepare_estimates(draft)
             result = self._view(draft)
             if action == 'reshoot':
@@ -1275,14 +1258,14 @@ class Productions:
             stalled = self._stalled(error)
             record = self._record(identity)
             if (record.get('stalled') or {}).get('code') != stalled['code']:
-                draft = deepcopy(record)
+                draft = production.copied(record)
                 draft['stalled'] = stalled
                 self._bump(draft)
                 self._save(draft)
         else:
             record = self._record(identity)
             if record.get('stalled'):
-                draft = deepcopy(record)
+                draft = production.copied(record)
                 del draft['stalled']
                 self._bump(draft)
                 self._save(draft)
@@ -1302,7 +1285,7 @@ class Productions:
         lost = [r for r in record.get('submitting', []) if r not in children and r not in record['children']]
         if not lost:
             return
-        draft = deepcopy(record)
+        draft = production.copied(record)
         for ref in lost:
             draft['children'][ref] = dict(status='failed', result=None, error=errors.build('submit_interrupted'))
         marked = [r for r in draft['submitting'] if r not in lost]
@@ -1315,16 +1298,19 @@ class Productions:
     def _advance(self, identity):
         self._interrupted(identity)
         record = self._record(identity)
-        draft = deepcopy(record)
+        draft = production.copied(record)
         actions = production.advance(draft['state'], self._children(record), now=iso(self.jobs.clock()))
         self._prepare_estimates(draft)
         if draft != record:
             self._save(draft)
         # Terminal films may still have unacknowledged cancels or older joins.
+        began = time.monotonic()
         for action in actions:
             self._execute(identity, action)
+            if time.monotonic() - began > SUBMIT_SECONDS:
+                break               # a film of many shots: the rest at the next ticks, which are told the same actions again
         record = self._record(identity)
-        draft = deepcopy(record)
+        draft = production.copied(record)
         tasks = {ref: row['id'] for ref, row in self._jobs(identity).items()}
         if tasks != record.get('tasks', {}):
             draft['tasks'] = tasks
@@ -1363,7 +1349,7 @@ class Productions:
                 logging.getLogger(__name__).warning('A finished film was not opened as a project (%s)',
                                                     getattr(error, 'code', type(error).__name__))
                 saved = dict(id=None, done=True)
-            draft = deepcopy(self._record(identity))
+            draft = production.copied(self._record(identity))
             draft.setdefault('projects', {})[join] = saved
             self._bump(draft)
             self._save(draft)
@@ -1441,7 +1427,7 @@ class Productions:
                     continue
                 if not take['library_id']:
                     # Nothing to open: pass it as unchecked, or the judge would wait on it forever.
-                    draft = deepcopy(self._record(identity))
+                    draft = production.copied(self._record(identity))
                     draft.setdefault('qa', {})[job] = dict(error='NoVideo', problems=[], notes=[], ok=True)
                     self._bump(draft)
                     self._save(draft)
@@ -1479,7 +1465,7 @@ class Productions:
             self._inspecting.discard((identity, job))
             if identity not in self.records:
                 return
-            draft = deepcopy(self._record(identity))
+            draft = production.copied(self._record(identity))
             draft.setdefault('qa', {})[job] = result
             self._bump(draft)
             self._save(draft)
@@ -1492,7 +1478,7 @@ class Productions:
             ref = action['cancel']
             changed = False
             if ref not in record['children']:
-                draft = deepcopy(record)
+                draft = production.copied(record)
                 draft['children'][ref] = dict(status='cancelled', result=None, error=None)
                 self._save(draft)  # tombstone before calling Jobs, even with no child
                 changed = True
@@ -1511,8 +1497,6 @@ class Productions:
             failure = errors.build('submit_interrupted')
         else:
             try:
-                if len(set(children) | set(record['children'])) >= MAX_CHILDREN:
-                    raise JobError('production_limit', 'Too many child jobs')
                 if 'join' in action:
                     parts = item.get('pieces') or {}
                     shots = {t['job']: s['id'] for s in record['state']['shots'] for t in s['takes']}
@@ -1531,14 +1515,12 @@ class Productions:
                         item['label'] = label
                 else:
                     take = next(t for s in record['state']['shots'] for t in s['takes'] if t['job'] == ref)
-                    if take['generation'] > MAX_GENERATION:
-                        raise JobError('reshoot_limit', 'Too many generations')
                     if item.get('continue_from'):
                         source = children[item['continue_from']['ref']]
                         item['continue_from'] = dict(from_job=source['id'])
                     resolved = self._cast(record['state'], take, item)
                 spec.check(item, local=True)  # The same policy as Jobs.submit for in-process callers.
-                marker = deepcopy(self._record(identity))
+                marker = production.copied(self._record(identity))
                 marker['submitting'] = list(marker.get('submitting', [])) + [ref]
                 if 'submit' in action:
                     shot = next(s for s in marker['state']['shots'] if any(t['job'] == ref for t in s['takes']))
@@ -1564,7 +1546,7 @@ class Productions:
                 failure = error.view()
             else:
                 return True
-        draft = deepcopy(self._record(identity))
+        draft = production.copied(self._record(identity))
         draft['children'][ref] = dict(status='failed', result=None, error=failure)
         marked = [r for r in draft.get('submitting', []) if r != ref]
         if marked:

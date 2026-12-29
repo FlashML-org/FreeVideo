@@ -29,11 +29,12 @@ T1 supplies qwen_weights.load_dit and qwen_weights.load_vae; injected components
 allow orchestration to be tested independently of those implementations.
 """
 
+import hashlib
 import json
 import math
 import sys
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Protocol
 
@@ -52,6 +53,10 @@ LORA_GPU_MARGIN = 2 << 30
 # once fell by 8 to 47 percent, for 256- and 512-pixel tiles, and the thin lines at the tiles' ends were gone; more gave nothing further.
 TILE_SPARE = 32
 TURBO_SIGMAS = (1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0)
+
+
+def _pixels_key(image):
+    return image.size, image.mode, hashlib.sha256(image.tobytes()).digest()
 
 
 class ImagePlacement(Protocol):
@@ -166,6 +171,8 @@ class QwenImageGenerator:
         self._closed = False
         self.vae_tile = vae_tile
         self.vae_tile_size = None   # None: the decoder's own profile
+        # What the last request's words and reference pictures were encoded to, on the host: (key, tensors), {key: latents}.
+        self._kept_text, self._kept_latents = None, {}
         if not isinstance(reference_resolution, int) or reference_resolution < 32:
             raise ValueError("reference_resolution must be at least 32")
         self.reference_resolution = reference_resolution
@@ -295,12 +302,17 @@ class QwenImageGenerator:
         if hasattr(self.text_encoder, "fit"):
             prompt, self.prompt_cut = self.text_encoder.fit(prompt)
         images, vae_images, sizes = self._reference_inputs(reference_images)
-        if hasattr(self.text_encoder, "prepare_images"):
+        # The next picture of a batch asks with the same words and pictures: what was read from them is used again.
+        text_key = (prompt, tuple(_pixels_key(image) for image in images or ()))
+        kept_text = self._kept_text[1] if self._kept_text is not None and self._kept_text[0] == text_key else None
+        if kept_text is None and hasattr(self.text_encoder, "prepare_images"):
             self.text_encoder.prepare_images(images)
         check_cancel()
-        with self._stage("text"):
+        with nullcontext() if kept_text is not None else self._stage("text"):
             report("text", 0.0)
-            if hasattr(self.text_encoder, "encode_prompt_with_image_mask"):
+            if kept_text is not None:
+                embeds, mask, image_mask = kept_text
+            elif hasattr(self.text_encoder, "encode_prompt_with_image_mask"):
                 embeds, mask, image_mask = self.text_encoder.encode_prompt_with_image_mask(
                     prompt, images, device=self.device
                 )
@@ -312,13 +324,19 @@ class QwenImageGenerator:
             embeds = embeds.to(self.device)
             mask = mask.to(self.device) if mask is not None else None
             image_mask = image_mask.to(device=self.device, dtype=torch.bool)
+            if kept_text is None:
+                self._kept_text = text_key, tuple(None if value is None else value.to("cpu", copy=True)
+                                                  for value in (embeds, mask, image_mask))
             report("text", 1.0)
 
         channels = _config(self.transformer, "in_channels")
         if channels != _config(self.vae, "z_dim"):
             raise ValueError("DiT in_channels must equal VAE z_dim (2.1 latents are unpatched)")
-        ref_latents = []
-        if vae_images:
+        ref_latents, latent_keys = [], text_key[1]
+        if vae_images and all(key in self._kept_latents for key in latent_keys):
+            report("encode", 1.0)
+            ref_latents = [self._kept_latents[key].to(device=self.device, dtype=embeds.dtype) for key in latent_keys]
+        elif vae_images:
             with self._stage("encode"):
                 for index, image in enumerate(vae_images):
                     report("encode", index / len(vae_images))
@@ -330,6 +348,7 @@ class QwenImageGenerator:
                     encoded = (encoded - mean) / std
                     ref_latents.append(self._pack_latents(encoded, 1, channels, *encoded.shape[-2:]).to(embeds.dtype))
                 report("encode", 1.0)
+        self._kept_latents = {key: value.to("cpu", copy=True) for key, value in zip(latent_keys, ref_latents)}
         keep_latents = cell_mask = None
         if edit_mask is not None:
             from . import region_edit
@@ -431,9 +450,7 @@ class QwenImageGenerator:
     def close(self) -> None:
         """Release owned model references; all active stages have already left."""
         self.text_encoder = self.transformer = self.vae = None
+        self._kept_text, self._kept_latents = None, {}
         self._closed = True
-        # Int8Linear keeps the last activation alive for Q/K/V sharing.
-        for name in ("freevideo_engine.int8_ops", "freevideo_engine.image_gen.int8_linear"):
-            module = sys.modules.get(name)
-            if module is not None:
-                module.Int8Linear._last.clear()
+        from ..failure_cleanup import forget_shared_input
+        forget_shared_input()

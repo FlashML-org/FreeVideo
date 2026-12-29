@@ -120,7 +120,7 @@ def canvas_schema(name):
     title = text = {'type': 'string'}
     ids = string(13000, pattern=IDS_PATTERN)
     scope = enum(('card', 'segment', 'downstream'), default='card')
-    cards = array(identity, 1, 200)
+    cards = array(identity, 1, canvas_more.CARDS_MOST)
     say = dict(text, **({'description': 'What you chose, on one of the cards: a plain statement in the user\'s language, at most 70 characters (30 in Chinese).'}
                         if name == 'add_cards' else {}))      # any length is taken and cut (said)
     link_fields = dict(use=enum(LINK_USES), order=number(-1e7, 1e7), at=number(0, 3600),
@@ -150,7 +150,7 @@ def canvas_schema(name):
             link = dict(link, required=['from', 'use'], description='from: a key of this request or a card id',
                         properties={'from': identity, 'use': link_fields['use']})
             row = obj(dict(key=string(40, pattern=r'^\S+$'), card=card, links={'type': 'array', 'items': link, 'maxItems': 64}, say=say), ('key', 'card'))
-            return obj(dict(revision=revision, cards=array(row, 1, 64), next=enum(NEXT), ref=key), ('revision', 'cards'))
+            return obj(dict(revision=revision, cards=array(row, 1, canvas_more.CARDS_MOST), next=enum(NEXT), ref=key), ('revision', 'cards'))
         return obj(dict(revision=revision, card=card, links={'type': 'array', 'items': link, 'maxItems': 64}, near=identity, segment=identity, say=say, ref=key),
                    ('revision', 'card'))
     if name == 'link':

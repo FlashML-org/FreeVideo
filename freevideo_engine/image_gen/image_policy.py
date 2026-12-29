@@ -28,6 +28,10 @@ class ImageShape:
     # DiT + text encoder + embedding table as the engine pins them for full streaming.
     host_weights_bytes: int = round(14.14 * GiB)
     steps: int = 8
+    # A model with a decoder of its own (H3 Image): the decode's peak beside the resident weights, as a fixed part and
+    # a part per megapixel. None: the Qwen-Image decoder's (_DECODE_BASE and below), whole or in tiles.
+    decode_base_bytes: int = None
+    decode_mp_bytes: int = 0
 
     @classmethod
     def measure(cls, dit_blocks, te_layers, *, total_weight_bytes=None):
@@ -166,11 +170,14 @@ def stage_peaks(shape, dit_resident, te_resident, *, width, height, reference_pi
                + _DENOISE_LARGE_PER_MP * max(0.0, mp - _DENOISE_FIT_MP)
                + min(_SEQUENCE_ROW * sequence_rows, _SLICED_BASE + _SLICED_ROW * sequence_rows)
                + resident + (dit_resident - kept) * shape.dit_block_bytes)
-    decode = _DECODE_BASE + _DECODE_PER_MP * mp + resident
-    if not vae_tiling:
-        decode += _UNTILED_DECODE_PER_MP * mp
-    elif vae_tile_size > SMALL_VAE_TILE:
-        decode += _LARGE_TILE_DECODE_EXTRA
+    if shape.decode_base_bytes is not None:   # its tiles do not follow the plan's
+        decode = shape.decode_base_bytes + shape.decode_mp_bytes * mp + resident
+    else:
+        decode = _DECODE_BASE + _DECODE_PER_MP * mp + resident
+        if not vae_tiling:
+            decode += _UNTILED_DECODE_PER_MP * mp
+        elif vae_tile_size > SMALL_VAE_TILE:
+            decode += _LARGE_TILE_DECODE_EXTRA
     if ref_mp:
         encode += max(_REF_ENCODE_FLOOR, _REF_ENCODE_PER_MP * ref_mp - _REF_ENCODE_OFFSET)
         denoise += _REF_DENOISE_PER_MP * ref_mp

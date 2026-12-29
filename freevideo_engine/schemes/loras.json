@@ -1,0 +1,226 @@
+{
+ "schema": 1,
+ "rows": [
+  {
+   "id": "sampler/h3-pika",
+   "code": 24,
+   "name": "Pika",
+   "steps": 8,
+   "shifts": [
+    6,
+    3
+   ],
+   "references": false,
+   "package": "pika-8step",
+   "source": {
+    "host": "huggingface",
+    "repo": "Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+    "revision": "dcacd93a50f714ba1cd61c7ca2cc5f65e9a1ec60",
+    "file": "pika_h3_flex_turbo_8step_hd_fl2va.safetensors",
+    "bytes": 3912311400,
+    "sha256": "32b768283ff3e0e1a195dca6537774e71f7cc376ef7116962f40b7a7af2d2ce2",
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-lightx2v-8",
+   "code": 27,
+   "name": "lightx2v",
+   "steps": 8,
+   "shifts": [
+    12,
+    3
+   ],
+   "also": [
+    "2d8e2235c2f24c44507ab762f7b48e6f80dcd6cca3d304b9eb80212be2d93fd2"
+   ],
+   "source": {
+    "host": "huggingface",
+    "repo": "lightx2v/Minimax-h3-Turbo",
+    "revision": "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e",
+    "file": "minimax_h3_fl2v_turbo_8step_v1.2_768p_bf16.safetensors",
+    "bytes": 1543291302,
+    "sha256": "4c94278f9207209c193efd489e89c992d225e3fb3986c3658cf992c1e51f7b39",
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-dmad-8",
+   "code": 28,
+   "name": "DMAD",
+   "steps": 8,
+   "shifts": [
+    12,
+    2
+   ],
+   "references": false,
+   "renoise": "both",
+   "also": [
+    "acb2c015ca171eb175165fca962ba29e2ace8a78f6ce015017561c4b78474933"
+   ],
+   "source": {
+    "host": "huggingface",
+    "repo": "ZhengmingYu/DMAD",
+    "revision": "17c0d9cf1f271105d0a9b91551ebef44d5837a8a",
+    "file": "minimax_h3/dmad_minimax_h3_8step_full_critic.safetensors",
+    "bytes": 1383674424,
+    "sha256": "3cc176f1defbb70d14fec2a7e27d397f60279d0239656c0b11d1697705462395",
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/ZhengmingYu/DMAD",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-larryvrh",
+   "code": 29,
+   "name": "larryvrh",
+   "steps": 8,
+   "shifts": [
+    12,
+    3
+   ],
+   "source": {
+    "host": "huggingface",
+    "repo": "larryvrh/MiniMax-H3-Turbo-Lora",
+    "revision": "43a74557ac3f6539db8e0f2a959d03feb7a81480",
+    "file": "minimax_h3_turbo_v4_step600_ema.safetensors",
+    "bytes": 779849816,
+    "sha256": "5f3a626cd72c93a8b9318d6760c510bc5092d2ab13aaba1f932c5bab07a416d3",
+    "license": {
+     "name": "apache-2.0",
+     "url": "https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-lightx2v-4",
+   "code": 30,
+   "name": "lightx2v",
+   "steps": 4,
+   "shifts": [
+    6,
+    3
+   ],
+   "references": false,
+   "also": [
+    "c396a9a06f58399e9df9754b18299818d84a2ddd371724ba48fe4a41221437dc"
+   ],
+   "source": {
+    "host": "huggingface",
+    "repo": "lightx2v/Minimax-h3-Turbo",
+    "revision": "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e",
+    "file": "minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors",
+    "bytes": 1383677808,
+    "sha256": "1bdabc2e9fce20b1db563b96bcf6e46adcad4c1964f423676436bf266cc7416c",
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-dmad-4",
+   "code": 31,
+   "name": "DMAD",
+   "steps": 4,
+   "shifts": [
+    12,
+    2
+   ],
+   "references": false,
+   "renoise": "both",
+   "also": [
+    "d3ee9f599ef1ac2d76850e90372ce9064fdc2c16e7f3de6a7ba9bc90cb91eb1b"
+   ],
+   "source": {
+    "host": "huggingface",
+    "repo": "ZhengmingYu/DMAD",
+    "revision": "17c0d9cf1f271105d0a9b91551ebef44d5837a8a",
+    "file": "minimax_h3/dmad_minimax_h3_4step_full_critic.safetensors",
+    "bytes": 1383674320,
+    "sha256": "ac23eaef3a359666610769e4ef5f8af9530262c265f25ac211b0b54e51efc91e",
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/ZhengmingYu/DMAD",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-alibaba-pai",
+   "code": 34,
+   "name": "Alibaba PAI",
+   "steps": 8,
+   "shifts": [
+    12,
+    3
+   ],
+   "references": false,
+   "source": {
+    "host": "huggingface",
+    "repo": "alibaba-pai/MiniMax-H3-Acc-LoRAs",
+    "revision": "335001fb9e5455d68a0caa18ec2e319072150328",
+    "file": "MiniMax-H3-FL2VA-Acc-8Step.safetensors",
+    "bytes": 1372450680,
+    "sha256": "0b29be7042d883970eb0c20774a9ba03d95669ed80a721bb4d21be8ea0d0a196",
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/alibaba-pai/MiniMax-H3-Acc-LoRAs",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-fasth3",
+   "code": 35,
+   "name": "FastVideo",
+   "steps": 8,
+   "shifts": [
+    10,
+    3
+   ],
+   "references": false,
+   "package": "fasth3-8step"
+  }
+ ]
+}

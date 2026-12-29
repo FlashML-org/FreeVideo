@@ -2,6 +2,7 @@
 from fractions import Fraction
 import struct
 
+from . import video_colour
 from .hdr_frames import is_hdr, sdr
 
 
@@ -35,7 +36,8 @@ def shown_size(frame, pixel=None):
 
 
 def shown_mark(path):
-    """What a player changes in a video's saved pictures (turned, mirrored, pixels made square, HDR), or None for a video
+    """What a player changes in a video's saved pictures (turned, mirrored, pixels made square, HDR, read as
+    BT.709 without a mark), or None for a video
     shown as it is saved, or one that cannot be read. For keys of what was made from the pictures."""
     import av
     try:
@@ -43,10 +45,12 @@ def shown_mark(path):
             stream = container.streams.video[0]
             frame = next(container.decode(stream))
             turn, pixel, hdr = orientation(frame), stream.sample_aspect_ratio, is_hdr(frame)
+            read = frame.colorspace != video_colour.told(container, frame).colorspace     # an unmarked file read as BT.709
     except (av.FFmpegError, IndexError, StopIteration, OSError):
         return None
     square = not pixel or pixel == 1
-    return None if square and not any(turn) and not hdr else [*map(int, turn), '1' if square else str(pixel), *['hdr'] * hdr]
+    return None if square and not any(turn) and not hdr and not read else [
+        *map(int, turn), '1' if square else str(pixel), *['hdr'] * hdr, *['bt709'] * read]
 
 
 def turned(pixels, frame):

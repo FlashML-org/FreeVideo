@@ -36,7 +36,7 @@ FINISHED_EVERY = 1.0                # seconds between two looks of finished()
 PRESENCE_SECONDS = 10.0
 RUN_SCOPES = ('card', 'segment', 'downstream')
 DIGEST = 16                         # hex digits of a request's digest in the store key of a worked-out write
-ADD_MOST = 64                       # cards one request adds together (add_cards)
+ADD_MOST = 1000                     # cards one request names or adds together: 1000 are added in .7 s
 FOLLOW_TRIES = 12                   # a write that keeps meeting others tries again on the newest revision this often (follow)
 RUN_ATTEMPTS = 3                    # an accepted run retried on a newer revision when someone wrote in between
 FINISHED = ('done', 'failed', 'cancelled', 'missing')   # object states after which a job uses no more time
@@ -240,27 +240,45 @@ def rewrite_of(card):
     return 'job:' + job if isinstance(job, str) else None
 
 
-def merged(now, settings):
-    """A card's settings with those named changed; null takes one away."""
+def merged(now, settings, kind=None):
+    """A card's settings with those named changed; null takes one away. kind: the card's type."""
     value = {name: item for name, item in dict(now or {}, **settings).items() if item is not None}
     if settings.get('aspect', 'input') != 'input' or settings.get('width') or settings.get('height'):
         value.pop('aspect_free', None)      # a frame named here is chosen (canvas_store._chosen)
+    if isinstance(now, dict) and settings.get('name') and settings['name'] != now.get('name'):
+        for noted in ('fits', 'image_model'):  # what a LoRA card kept of its file: another file has its own
+            if settings.get(noted) is None:
+                value.pop(noted, None)
+    if kind != 'shot':
+        return value
+    aspect, size = settings.get('aspect'), canvas_store._size(now or {})
+    named = isinstance(aspect, str) and canvas_store.FRAME.fullmatch(aspect)
+    if named and size and not {'width', 'height', 'megapixels'} & settings.keys():
+        # A request takes a size over a frame: left as it was, the frame named here would change nothing. Its pixels stay.
+        from .recipe import aspect_of
+        if aspect_of(*(round(side) for side in size)) == aspect:          # the size it has is that frame already, and stays (page: draft.ts)
+            value = {name: item for name, item in value.items() if name not in ('aspect', 'aspect_before', 'aspect_drawn')}
+        else:
+            value = canvas_store.in_frame(value, aspect)
+    elif canvas_store._size(settings) and aspect is None and value.get('aspect') != canvas_store.FOLLOWS:
+        value.pop('aspect', None)           # a size named here is not of the frame it had
     return value
 
 
 def merged_settings(document, operations):
     """The operations with every update's settings put into those the card has by then, the operations before it included: one
     that names a length alone does not take the words away. What is no such update stays as it is, for the store to judge."""
-    found, now = [], {}
+    found, now, types = [], {}, {}
     for operation in operations if isinstance(operations, list) else ():
         kind, identity = (operation.get('op'), operation.get('id')) if isinstance(operation, dict) else (None, None)
         card = operation.get('card') if kind == 'add' else None
         if isinstance(card, dict) and isinstance(card.get('id'), str):
-            now[card['id']] = card.get('settings')
+            now[card['id']], types[card['id']] = card.get('settings'), card.get('type')
         fields = operation.get('set') if kind == 'update' and isinstance(identity, str) else None
         if isinstance(fields, dict) and isinstance(fields.get('settings'), dict):
-            before = now[identity] if identity in now else (document['cards'].get(identity) or {}).get('settings')
-            now[identity] = merged(before if isinstance(before, dict) else None, fields['settings'])
+            stored = document['cards'].get(identity) or {}
+            before = now[identity] if identity in now else stored.get('settings')
+            now[identity] = merged(before if isinstance(before, dict) else None, fields['settings'], types.get(identity, stored.get('type')))
             operation = dict(operation, set=dict(fields, settings=now[identity]))
         found.append(operation)
     return found
@@ -726,8 +744,8 @@ class CanvasOps:
         settings = fields.get('settings')
 
         def build(document):
-            now = (document['cards'].get(card) or {}).get('settings') if isinstance(card, str) else None
-            return [dict(op='update', id=card, set=dict(fields, settings=merged(now, settings)))]
+            now = (document['cards'].get(card) or {}) if isinstance(card, str) else {}
+            return [dict(op='update', id=card, set=dict(fields, settings=merged(now.get('settings'), settings, now.get('type'))))]
         try:
             if not isinstance(settings, dict):
                 return self.change_worked(canvas, base_revision, key, [dict(op='update', id=card, set=fields)], by=by)

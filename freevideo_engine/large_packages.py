@@ -31,6 +31,7 @@ from urllib.parse import quote, unquote, urlsplit
 from . import disk_space, network, processes, torch_download
 from .environments import linux_machine, uv_file_arguments
 from .long_paths import plain
+from .prebuilt_wheels import ONLY_WHEELS
 from .runtime_libraries import normalize_name, site_for
 
 LIST = Path(__file__).with_name('large_packages.json')
@@ -201,7 +202,7 @@ class Installer:
 
     def run(self, arguments, env):
         """A short uv command; its words go to the log file of this step. The exit code."""
-        command, cwd = uv_file_arguments([self.uv, 'pip', 'install', *arguments])
+        command, cwd = uv_file_arguments([self.uv, 'pip', 'install', *ONLY_WHEELS, *arguments])
         with open(self.log, 'ab') as stream:
             stream.write(('$ ' + ' '.join(command) + '\n').encode('utf-8', 'replace'))
             stream.flush()

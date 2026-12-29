@@ -12,7 +12,9 @@ import time
 from pathlib import Path
 
 NAME = 'file-hash-receipts.json'
-KEEP = 256
+# More than one request can name (its text holds about 1500 LoRAs): with fewer, a longer list would push out its own
+# first files each time and be hashed whole at every request.
+KEEP = 2048
 # A file modified this recently may share a filesystem clock tick with a later write: it is hashed, not receipted.
 SETTLE_NS = 2 * 10**9
 

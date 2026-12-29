@@ -25,6 +25,10 @@ ERRORS = frozenset(('no_memory', 'small_memory', 'busy_video', 'busy', 'pack_mis
                     'device_unavailable', 'gpu_kernels_failed', 'worker_exit', 'worker_stuck', 'timeout', 'cancelled', 'disk_full',
                     'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed', 'too_many_images', 'output_unwritable',
                     'invalid_media', 'invalid_points', 'segment_not_installed', 'generation_failed')) | LORA_ERRORS
+# Causes the next picture meets too, whatever its seed: no room on the disk, a model that is missing or damaged, a graphics
+# card that is gone, a reference picture or a LoRA that cannot be used. Only for these is the rest of a batch taken out (service.batch_ended).
+LASTING = frozenset(('disk_full', 'output_unwritable', 'pack_missing', 'model_unavailable', 'model_unreadable', 'device_unavailable',
+                     'gpu_kernels_failed', 'small_memory', 'invalid_media', 'invalid_dimensions', 'too_many_images')) | LORA_ERRORS
 NO_REPORT = frozenset(('small_memory', 'busy', 'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                        'too_many_images', 'invalid_media', 'invalid_points', 'segment_not_installed', 'cancelled',
                        'disk_full', 'invalid_layout')) | LORA_ERRORS
@@ -74,8 +78,8 @@ MESSAGES = {
                        '参考图超过所选模型支持的数量。请减少参考图后重试。'),
     # The engine's sentence names no key: the image view's card, which has Retry and Report a problem, says its own.
     'output_unwritable': ('FreeVideo could not save this image. Try again.', 'FreeVideo 未能保存这张图片，请重试。'),
-    'invalid_media': ('This image cannot be read or is larger than 4096×4096 pixels. Choose another image.',
-                     '这张图片无法读取，或超过 4096×4096 像素。请换一张图片。'),
+    'invalid_media': ('This image could not be read. Choose another image.',
+                     '这张图无法读取。请重新选择一张。'),
     'invalid_points': ('Choose 1 to 16 points inside the image, with at least one to select (1 selects, 0 excludes).',
                       '请在图片内选 1 到 16 个点，其中至少一个是选中点（1 表示选中，0 表示排除）。'),
     'segment_not_installed': ('The click-select model is not installed. Download it first.',
@@ -307,7 +311,7 @@ class StageTimes:
 
 _H3_PLAN_INTS = ('resident_layers', 'kept_layers', 'vae_tile_size', 'planned_peak_bytes', 'budget_bytes', 'card_total_bytes',
                  'card_free_bytes', 'sequence_rows', 'pinned_layers', 'pinned_bytes')
-_H3_PLAN_FLAGS = ('vae_tiling', 'feasible', 'shared_card', 'capped')
+_H3_PLAN_FLAGS = ('vae_tiling', 'feasible', 'shared_card', 'capped', 'sparing')
 # The last steps of a picture whose seconds its report gives.
 SHORTAGES_KEPT = 16
 STEPS_KEPT = 32

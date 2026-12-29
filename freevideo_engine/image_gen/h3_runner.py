@@ -57,9 +57,20 @@ class H3Runner:
 
     @property
     def host_least_bytes(self):
-        """Host memory below which the kept DiT would be dropped at the next picture anyway."""
-        from .h3_pipeline import host_floor
-        return host_floor()
+        """Host memory the wait leaves free: what the next picture asks for while the kept DiT has locked blocks to
+        give back for it, else only what any idle picture worker leaves."""
+        from .h3_pipeline import HOST_LEAST_BYTES, host_floor
+        items = (self.kept.items if self.kept is not None else None) or {}
+        stack = items['dit'][2] if 'dit' in items else None
+        return host_floor() if getattr(stack, 'pinned_bytes', 0) else HOST_LEAST_BYTES
+
+    def slim(self):
+        if self.kept is not None:
+            self.kept.slim()
+
+    def give_back(self, card=0, host=0):
+        """Give other programs that much of the waiting model; False when it has to go whole."""
+        return self.kept is not None and self.kept.give_back(card, host)
 
     @property
     def full_card(self):
@@ -84,7 +95,7 @@ class H3Runner:
         self.kept = None
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, progress=None, cancel=None,
-                 setup=None, preview=None, stage=None, note=None, **_):
+                 setup=None, preview=None, stage=None, note=None, loras=None, **_):
         """`setup` is what the service read from the installation: the shared encoder's runtime and the card budget.
 
         `preview(step=, total=, width=, height=, jpeg=)` receives a small picture after each sampling step."""
@@ -122,7 +133,7 @@ class H3Runner:
                 model_paths=setup.get('model_paths'), vram_gib=setup.get('vram_gib'), ram_gib=setup.get('ram_gib'),
                 stats=stats, preview=_previewer(preview), enter=stage, note=note,
                 resident_endpoint=setup.get('resident_endpoint'), kept=self.kept,
-                reference_edge=setup.get('reference_edge'))
+                reference_edge=setup.get('reference_edge'), sparing=setup.get('sparing') is True, loras=loras or ())
         except h3_pipeline.Cancelled:
             raise InterruptedError('cancelled') from None
         finally:

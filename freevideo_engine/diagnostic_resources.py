@@ -401,6 +401,8 @@ def failure_cleanup(value):
     result = numbers(value, ('frames_cleared',))
     if type(value.get('complete')) is bool:
         result['complete'] = value['complete']
+    if value.get('left_on_card') is True:
+        result['left_on_card'] = True
     for key in ('before', 'after'):
         if isinstance(value.get(key), dict):
             result[key] = gpu_snapshot(value[key])
@@ -887,9 +889,18 @@ def sampling_passes(value):
                 'over_polls', 'held_up_layers', 'wide_peak_reserved_bytes')),
                 narrowed_at_end=pressure.get('narrowed_at_end') is True,
                 actions=[dict(action=row['action'], **numbers(row, ('step', 'layer', 'budget_bytes', 'usage_bytes',
-                    'freed_bytes', 'head_chunk_from', 'head_chunk_to', 'layer_seconds')))
+                    'freed_bytes', 'head_chunk_from', 'head_chunk_to', 'layer_seconds', 'layer_seconds_before')))
                     for row in map(mapping, sequence(pressure.get('actions'))[:32])
-                    if row.get('action') in ('release_idle', 'narrow', 'restore', 'nothing_left')])
+                    if row.get('action') in ('release_idle', 'narrow', 'undo', 'restore', 'nothing_left')],
+                # What each step ran under: the group, the budget's ends, and how many reads were over it.
+                steps=[numbers(row, ('step', 'seconds', 'head_chunk', 'polls', 'unread', 'over_polls', 'low_budget_bytes',
+                    'high_budget_bytes', 'usage_bytes', 'room_bytes')) for row in map(mapping, sequence(pressure.get('steps'))[:64])])
+            trial = mapping(pressure.get('trial'))
+            if trial.get('result') in ('kept', 'over_budget', 'slower', 'four_no_faster', 'four_from_start'):
+                # A head group that is new for this size: held against four heads on this computer (group_trial).
+                item['step_pressure']['trial'] = dict(numbers(trial, ('head_chunk', 'four_head_seconds', 'narrowed_after_step', 'wide_seconds')),
+                    result=trial['result'],
+                    step_seconds=[value for value in sequence(trial.get('step_seconds'))[:32] if type(value) in (int, float) and math.isfinite(value) and value >= 0])
         item['step_seconds'] = [duration for duration in sequence(row.get('step_seconds'))[:32]
                                 if type(duration) in (int, float) and math.isfinite(duration) and duration >= 0]
         if row.get('device_backend') == 'mps':

@@ -4,12 +4,15 @@ Pillow knows some forty formats; a file in any other one is refused as a file th
 order they are tried in."""
 
 FORMATS = ('PNG', 'JPEG', 'WEBP', 'BMP', 'TIFF', 'GIF', 'AVIF')     # a phone's MPO is opened as JPEG
+MOST_PIXELS = 2**28      # 268 million: a small file can unfold into any size; the photos of today's phones have 200 million
 _SCALED = (0xC0, 0xC1, 0xC2)                                         # the JPEG kinds that decode at a reduced scale
 
 
 def open_picture(source):
     """`PIL.Image.open` for the formats above: a path or a binary stream in, the same lazy picture out."""
     from PIL import Image
+    if Image.MAX_IMAGE_PIXELS == 89478485:        # Pillow's own number; it refuses a picture of twice as many
+        Image.MAX_IMAGE_PIXELS = MOST_PIXELS // 2
     image = Image.open(source, formats=FORMATS)
     if image.format in ('JPEG', 'MPO') and not _scales(image.fp):
         # Every other kind decodes at its own size only: asking for a smaller one is not taken.

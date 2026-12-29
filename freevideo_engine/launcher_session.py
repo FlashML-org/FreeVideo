@@ -14,6 +14,7 @@ import time
 import uuid
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from .base_model import none_installed
 from . import __version__
 from . import disk_space, installed_files, lan_page, windows_names
 from .comfy_launcher_runtime import (ENGINE_UPDATE_WAITS, announce_stop, SETUP_WAITS_FOR_JOB, Controller, local_url, network_access,
@@ -226,6 +227,7 @@ class Session:
     version_switch = None
     weights_stay = None     # what keeps the whole weight files an earlier version needs, while going back to it
     version_switch_cancel = None
+    models_there = None      # {(engine, version, package): (when, _models_there)}
     version_refused = None   # {direction, reason} of a switch that something running held back, until that has ended
     version_stay = False     # that switch turns updating by itself off (change_version)
     version_waiting = None   # (direction, deadline, revision) of a switch asked for before the queue was known
@@ -272,7 +274,8 @@ class Session:
     # Setup that stopped for a running job and continues by itself once the queue is empty.
     setup_job_wait, setup_job_tries = False, 0
     foreign_state = foreign_thread = None
-    clients_polled = queue_polled = foreign_polled = receipt_polled = resume_until = resume_polled = bridge_polled = 0.
+    clients_polled = queue_polled = foreign_polled = receipt_polled = beside_polled = resume_until = resume_polled = bridge_polled = 0.
+    beside_seen = None
     bridge_pending = False
     update_moved = False   # Update was pressed in a Mac app that was moved while it runs: the window says what to do
     bridge_written = (0., None)
@@ -307,6 +310,8 @@ class Session:
     # Raised when the app asks for the launcher (adding the video model); the window comes to the front once per raise.
     attention = 0
     add_video_seen = None
+    not_packages = ()          # (file name, kind) of what was dropped as an offline package and is none
+    video_waits = False        # the video model's installation was pressed while another model downloads: it is planned after that
 
     def __init__(self, source=None, *, controller=None, store=None, updater=None, smoke=False, unattended=False):
         from .offline_packages import Importer
@@ -320,7 +325,7 @@ class Session:
         self.offline_review_page = None
         self.source = Path(source or materialize_source())
         self.controller = controller or Controller(self.source)
-        self.upgrade = ModelUpgrade(self.source)
+        self.upgrade = ModelUpgrade(self.source, address=self.service_address)
         self.model_switch = None
         self.package_count = (None, 0)
         self.store = store or Store(launcher_root())
@@ -421,7 +426,9 @@ class Session:
         elif self.selected and self.away(True):
             self.disk_is_away()
         elif self.saved_setup.get('status') in ('running', 'failed', 'cancelled'):
-            self.page = 'progress'
+            self.page = 'progress'      # also of one that goes into another folder, the old one being gone
+        elif self.selected and not io_path(self.selected['engine']).is_dir():
+            self.disk_is_away()
         self.updater = updater
         if updater is None and not smoke:
             from .launcher_update import current_build, UpdateClient
@@ -702,7 +709,7 @@ class Session:
                     or self.background_download_busy(downloads))
 
     def can_manage(self):
-        return not (self.task_busy() or self.update_intent)
+        return not (self.task_busy() or self.update_holds())
 
     def update_working(self):
         """An update is being fetched or put in. Only looking whether there is one touches no file here: it holds nothing back."""
@@ -1098,10 +1105,42 @@ class Session:
         self.edit('model_method', 'auto')
 
 
+    @staticmethod
+    def _no_package(path):
+        """'launcher' for FreeVideo's own download, 'file' for anything else that is no ZIP, '' for what the import reads."""
+        from .offline_packages import is_launcher, not_an_archive
+        if is_launcher(path):
+            return 'launcher'
+        try:
+            return 'file' if not_an_archive(path) else ''
+        except OSError:
+            return ''       # the import says why it cannot be read
+
+    def not_packages_text(self):
+        def line(name, kind):
+            name = name if len(name) <= 48 else name[:30] + '…' + name[-17:]
+            if kind == 'launcher' and self.page == 'comfy':
+                # The environment's own page: the choice is on the one before it.
+                return self.t('{name} is the FreeVideo installer, not an offline package, and is not needed here. To install online, choose "Back", then "Automatic install".',
+                              '{name} 是 FreeVideo 的安装程序，不是离线包，这里用不到。要联网安装，请点“上一步”，再选“自动安装”。', {'name': name})
+            if kind == 'launcher':
+                return self.t('{name} is the FreeVideo installer, not an offline package, and is not needed here. To install online, choose "Automatic install".',
+                              '{name} 是 FreeVideo 的安装程序，不是离线包，这里用不到。要联网安装，请选“自动安装”。', {'name': name})
+            return self.t('{name} is not an offline package. Choose the .zip file you downloaded.',
+                          '{name} 不是离线包。请选择下载好的 .zip 文件。', {'name': name})
+        return '\n'.join(line(*row) for row in self.not_packages)
+
     def import_packages(self, paths):
+        # What is no package is named in a hint, not a failure: the card stays as it was, and packages chosen along with
+        # it are imported.
+        other = [(path, kind) for path, kind in ((path, self._no_package(path)) for path in paths) if kind]
+        self.not_packages = [(Path(path).name, kind) for path, kind in other]
+        paths = [path for path in paths if path not in dict(other)]
+        if other or self.action_notice == 'not_a_package':
+            self.action_notice = 'not_a_package' if other else ''
         if not paths:
             return
-        if self.task_busy() or self.update_intent or self.pending_update:
+        if self.task_busy() or self.update_holds() or self.pending_update:
             self.pending_imports = list(dict.fromkeys(self.pending_imports + list(paths)))
             self.action_notice = 'import_queued'
             return
@@ -1167,18 +1206,18 @@ class Session:
             value = json.loads((Path(engine) / 'machine.json').read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError):
             return False
-        return isinstance(value, dict) and value.get('ready') is True and value.get('video_model') is False
+        return isinstance(value, dict) and value.get('ready') is True and none_installed(value)
 
     def adding_video(self):
         """The model step of an installation with MiniMax H3 Image alone, now with MiniMax H3 Video chosen:
         "Check & continue" plans that installation even while its ComfyUI is open (setup stops it first)."""
         return (self.page == 'models' and self.form.get('install_model') == 'video'
-                and self.installed_machine().get('video_model') is False)
+                and none_installed(self.installed_machine()))
 
     def adding_image(self):
         """The same for the other image model: chosen on the model step of an image-only installation while its
         files are not here. With the files here there is nothing to plan, and the open page is just shown."""
-        if self.page != 'models' or not self.image_only_choice() or self.installed_machine().get('video_model') is not False:
+        if self.page != 'models' or not self.image_only_choice() or not none_installed(self.installed_machine()):
             return False
         from .image_gen import image_pack
         choice = self.form.get('install_image')
@@ -1190,7 +1229,7 @@ class Session:
         model and an engine without a model stays one, whatever the model step says now (it defaults to the video model,
         and a card can be clicked without going on)."""
         machine = self.installed_machine()
-        if machine.get('video_model') is not False:
+        if not none_installed(machine):
             return form
         from .image_gen import image_pack
         kept = dict(form, install_model='image', install_image=image_pack.first_choice(machine.get('image_group')))
@@ -1221,7 +1260,7 @@ class Session:
         if sys.platform == 'darwin' or form.get('offline_runtime'):
             return False
         machine = self.installed_machine()
-        return not machine or machine.get('video_model') is False
+        return not machine or none_installed(machine)
 
     def image_only_choice(self, form=None):
         form = self.form if form is None else form
@@ -1273,7 +1312,7 @@ class Session:
 
     def image_models_installed(self):
         """Which of the two image models the model step can mark as installed: only an image-only installation asks."""
-        if self.page != 'models' or self.installed_machine().get('video_model') is not False:
+        if self.page != 'models' or not none_installed(self.installed_machine()):
             return {}
         from .image_gen import image_pack
         found = {}
@@ -1454,7 +1493,7 @@ class Session:
             if self.open_offline_models() or not self.can_repair():
                 return
             self.remember(self.selected, persist=False)
-            if self.installed_machine().get('video_model') is not False:
+            if not none_installed(self.installed_machine()):
                 return
             self.form['install_model'] = 'video'
             self.repair_request = None
@@ -1475,7 +1514,7 @@ class Session:
                 self.explain_busy()
                 return
             self.remember(self.selected, persist=False)
-            if self.installed_machine().get('video_model') is False:
+            if none_installed(self.installed_machine()):
                 self.form['install_model'] = 'video'
             self.repair_request = None
             self.persist()
@@ -1966,9 +2005,7 @@ class Session:
             if installer:
                 installer.cancel()
             return
-        if (self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy
-                or self.closing or self.engine_updating or self.update_intent or self.upgrade.active or self.model_switch
-                or self.updater and self.updater.busy):
+        if self.model_actions_blocked():
             return
         root, engine = self._image_location()
         # Repair and Remove need the engine lease, which a task (or the idle image session) holds; say why instead of failing a second later.
@@ -2013,6 +2050,10 @@ class Session:
             return bool(get_json(loopback_url(url) + '/queue', timeout=3).get('queue_pending'))
         except (OSError, ValueError, AttributeError):
             return False
+
+    def service_address(self):
+        """Where this installation's service answers while it runs (read from the model upgrade's thread)."""
+        return (self.controller.selection or self.selected or {}).get('url') or self.form['url']
 
     close_waiting = 0   # the videos the last close_choice() found waiting in a paused queue, or all that is unfinished
     close_pictures = 0  # the pictures among them
@@ -2258,8 +2299,36 @@ class Session:
     def model_actions_blocked(self):
         """Installation work that is running: no model is installed, repaired or removed meanwhile."""
         return bool(self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy
-                    or self.closing or self.engine_updating or self.update_intent or self.upgrade.active or self.model_switch
-                    or self.updater and self.updater.busy)
+                    or self.closing or self.engine_updating or self.upgrade.active or self.model_switch or self.update_holds())
+
+    def video_queues(self):
+        """Only another model's download is in the way of the video model's installation, which then waits for it."""
+        return bool(self.background_download_busy() and not self.model_actions_blocked() and self.selected
+                    and getattr(self.controller, 'fixed_environment', False) is not True)
+
+    def _install_waiting_video(self):
+        if not self.video_waits:
+            return
+        if not self.video_missing():
+            self.video_waits = False
+        elif self.can_add_video() and not self.update_holds() and self.page != 'progress':
+            self.video_waits = False
+            self.action('install-models')
+
+    def update_holds(self):
+        """An update that was asked for or is being put in. Looking for one, and fetching one for the next start, touch no
+        file of the installation, and either can go on for long on a slow network: the installation stays usable meanwhile.
+        So can one that was asked for while it waits to be fetched again."""
+        if self.update_background and self.update_intent != 'engine' or (self.update_intent == 'launcher' and self.updater and not self.updater.busy
+                                      and self.updater.state.get('retry_at')):
+            return False
+        return self.update_intent not in (None, 'check') or self.update_working()
+
+    def models_reason(self):
+        """Why the Models page can start no installation now; '' when nothing that runs is in the way."""
+        if not (self.model_actions_blocked() or self.busy_with_files() or self.first_use_installing()):
+            return ''
+        return self.t(*ACTION_COPY[self.busy_key()])
 
     def prompt_model_action(self, action):
         from .prompt_vlm import installer as prompt_installer
@@ -2356,7 +2425,7 @@ class Session:
         if state.get('status') == 'releasable' or state.get('status') == 'failed' and state.get('step') == 'release':
             # After the switch the int8 model must be in use; files offered on
             # their own name the variant they keep.
-            self.upgrade.release(root, state.get('in_use') or TARGET)
+            self.upgrade.release(root, state.get('in_use') or TARGET, *([state['beside']] if state.get('beside') else []))
             return
         if state.get('status') == 'failed':
             # A switch that failed after setup started leaves the installation
@@ -2380,6 +2449,20 @@ class Session:
         if not self.upgrade.busy and not self.model_switch:
             self.upgrade.state = dict(self.upgrade.state, dismissed=True)
 
+    def _beside_changed(self, status):
+        """Whether a model beside the installation's own may have come into use or gone out of it since this was found: another
+        set was chosen, a video was added or is done."""
+        if status not in ('unavailable', 'releasable', 'complete') or time.monotonic() - self.beside_polled < RECEIPT_POLL_SECONDS:
+            return False
+        self.beside_polled = time.monotonic()
+        from .beside_use import stamp
+        try:
+            now = status, stamp(self.engine_root())
+        except (OSError, ValueError):
+            return False
+        before, self.beside_seen = self.beside_seen, now
+        return before is not None and before[0] == status and now[1] is not None and before[1] != now[1]
+
     def _tick_model_upgrade(self, row, busy):
         upgrade = self.upgrade
         state = upgrade.state
@@ -2391,6 +2474,9 @@ class Session:
                 upgrade.inspect(self.engine_root())
             except ValueError:
                 pass
+            return
+        if self.page == 'launcher' and not busy and self._beside_changed(state.get('status')):
+            upgrade.inspect(self.engine_root())
             return
         if (state.get('status') == 'unavailable' and state.get('reason') == 'int8-kernels'
                 and self.page == 'launcher' and not busy):
@@ -2486,6 +2572,11 @@ class Session:
         """`text` in the interface language with an error's name in it (known_reasons.with_error_name)."""
         from .known_reasons import with_error_name
         return with_error_name(text, exception, zh=self.ui_language().startswith('zh'))
+
+    def update_error(self, row):
+        """Why an update failed, in the interface language: each part is looked up by itself."""
+        from .launcher_update import error_text
+        return error_text(row, zh=self.ui_language().startswith('zh'), say=self.t)
 
     def _paired(self, en, zh, where):
         if isinstance(en, dict) and isinstance(zh, dict):
@@ -3578,14 +3669,14 @@ class Session:
             view['background'] = True
         if self.update_after_failure and row.get('status') in ('downloading', 'error'):
             view['after_failure'] = True
-        from .launcher_update import error_text, manual_install, release_page
+        from .launcher_update import manual_install, release_page
         if row.get('error_code'):
             # The name goes in after the translation: with it no language file would hold the sentence.
-            view['error'] = self.named(self.both(lambda zh: error_text(row, zh)), row.get('exception'))
+            view['error'] = self.named(self.update_error(row), row.get('exception'))
             if view.get('after_failure') and row['error_code'] not in ('connection', 'blocked'):
                 # The start failed and so did the new version: only a lost network is one to check. No word of a later
                 # retry: the person is at this page to start FreeVideo now.
-                view['after_failure_reason'] = self.named(self.both(lambda zh: error_text(dict(row, retry_at=None), zh)), row.get('exception'))
+                view['after_failure_reason'] = self.named(self.update_error(dict(row, retry_at=None)), row.get('exception'))
                 if row['error_code'] in ('withdrawn', 'denied'):
                     # The first alone: withdrawn's second sentence says the installed version works, and that is the one that did
                     # not start; what follows the reason here already says to try again.
@@ -3657,9 +3748,34 @@ class Session:
                 view.update(offline=True)
             if not self._open_now():
                 view.update(back_starts=False, earlier_starts=False)
+            for way in ('back', 'earlier'):
+                if view.get(way):
+                    view.update({way + '_' + key: size for key, size in self._models_there(view[way], view.get(way + '_download_bytes') or 0).items()})
             return view
         except (TypeError, ValueError, KeyError, OSError):
             return None  # an unreadable ledger offers no way back and never breaks the launcher's view
+
+    def _models_there(self, version, package):
+        """What an earlier version downloads beside its own `package` before it can make videos: {model_bytes, and short_bytes when
+        the disk lacks room for all of it}, or {} when nothing. Looked at once a minute: the view is made
+        many times a second, and reading the lists of files takes a twentieth of one."""
+        engine = (getattr(self, 'selected', None) or {}).get('engine')
+        if not engine:
+            return {}
+        key, now = (engine, version, package), time.monotonic()
+        seen = self.models_there or {}
+        if key not in seen or now - seen[key][0] >= 60:
+            from . import prepared_model
+            found = {}
+            try:
+                models = prepared_model.fetched_by(engine, version)
+                if models:
+                    short = prepared_model.short_of(engine, models, package, Path(self.updater.root) / 'updates')
+                    found = dict(model_bytes=models, **({'short_bytes': short} if short else {}))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass            # not known now: the way back is offered as ever
+            self.models_there = seen = {**{each: row for each, row in seen.items() if now - row[0] < 60}, key: (now, found)}
+        return seen[key][1]
 
     def _open_now(self):
         """Whether this launcher has FreeVideo open: it opens again after a switch of versions only then."""
@@ -4044,9 +4160,8 @@ class Session:
         move = self.version_switch
         if not move or move.get('phase') != 'failed' or move.get('reason') in SWITCH_WORDED:
             return move
-        from .launcher_update import error_text
         if move.get('reason') in ('in-use', 'denied'):
-            return dict(move, text=self.both(lambda zh: error_text(dict(error_code=move['reason']), zh)))
+            return dict(move, text=self.update_error(dict(error_code=move['reason'])))
         if not move.get('exception'):
             return move
         current = (self.updater.current if self.updater else {}).get('product_version')
@@ -4585,14 +4700,15 @@ class Session:
             self.tail.select(selected)
             self.tail.read(final=not self.controller.terminal_running(selected))
         self._tick_updates()
+        self._install_waiting_video()
         if self.action_notice in ('busy', 'first_use') + BUSY_KEYS and self.can_manage() and not self.update_working():
             self.action_notice = ''
-        if self.pending_imports and not self.task_busy() and not self.update_intent and not self.pending_update:
+        if self.pending_imports and not self.task_busy() and not self.update_holds() and not self.pending_update:
             paths, self.pending_imports = self.pending_imports, []
             if self.action_notice == 'import_queued':
                 self.action_notice = ''
             self.import_packages(paths)
-        if self.pending_action and not self.task_busy() and not self.update_intent and not self.pending_update:
+        if self.pending_action and not self.task_busy() and not self.update_holds() and not self.pending_update:
             name, accepted, page, retry = self.pending_action
             self.pending_action = None
             if self.action_notice == 'setup_queued':
@@ -5387,18 +5503,19 @@ class Session:
             disk=disk, decimal_sizes=True, zh=self.chinese(), ui_language=self.ui_language(), **self.language_view(),
             form=dict(self.form), offline_way=self.offline_way(), start_mode=self.start_mode(), first_start=self.first_start(), install_continues=self.install_continues(), first_models=self.first_start('models'), environment_alone=self.page == 'comfy' and self.environment_alone(), env_only_steps=bool((self.page == 'comfy' and self.environment_alone()) or self.first_use_run or self.first_use_installing() or self.first_use_failure()),
             model_choice=self.model_choice(), image_only=self.image_only_choice(),
-            image_installed=self.installed_machine().get('video_model') is False,
+            image_installed=none_installed(self.installed_machine()),
             image_models_installed=self.image_models_installed(),
             video_missing=self.page == 'launcher' and self.video_missing(), can_add_video=self.can_add_video(),
             page=self.page, status=('review' if offline_review else self.importer.state['status'] if offline_progress
                                     else row.get('status', 'idle')), busy=busy, working=working,
             action_notice=(self.t('"{name}" is not connected. Connect it, or choose another folder.', '“{name}”没有连接。请接上这块硬盘，或选择其他文件夹。',
                                   {'name': self.away_disk}) if disk_away else
+                           self.not_packages_text() if self.action_notice == 'not_a_package' else
                            self.t(*ACTION_COPY[self.action_notice], {'old': self.back_version}) if self.action_notice else ''), disk_away=disk_away,
             action_notice_key=self.action_notice or '',
             setup_pending=bool(self.pending_action) or self.setup_job_wait, setup_job_wait=self.setup_job_wait,
             setup_wait_text=self.t(*ACTION_COPY['setup_job' if self.setup_job_wait else 'setup_queued']),
-            can_manage=self.can_manage(), busy_reason=self.t(*ACTION_COPY[self.busy_key()]),
+            can_manage=self.can_manage(), busy_reason=self.t(*ACTION_COPY[self.busy_key()]), models_reason=self.models_reason(),
             first_use_installing=first_use, first_use_failed=bool(self.first_use_failure()),
             cleanup=cleanup,
             can_cleanup=self.can_manage() and not self.update_working(),

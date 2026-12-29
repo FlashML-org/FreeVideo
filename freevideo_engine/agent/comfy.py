@@ -400,6 +400,24 @@ class ComfyPort:
         except Exception:  # noqa: BLE001 - as said above
             return None
 
+    def lora_model(self, rows):
+        """The picture model these LoRAs were made for, or None when that is not known."""
+        from ..image_gen.loras import model_for
+        try:
+            return model_for(rows, folders=getattr(self._image(), 'folders', None))
+        except ValueError as error:
+            from .jobs import IMAGE_ERRORS
+            code = str(error) if str(error) in IMAGE_ERRORS else 'invalid_loras'
+            raise JobError(code, IMAGE_ERRORS[code], kind='image') from None
+
+    def image_lora_model(self, name):
+        """The picture model one LoRA file was made for, by its name; None when the file cannot say (gone, for video, no engine yet)."""
+        from ..image_gen.loras import file_model
+        try:
+            return file_model(name, folders=getattr(self._image(), 'folders', None))
+        except Exception:  # noqa: BLE001 - what is wrong with the file is said where it is used
+            return None
+
     def image_start(self, action, value):
         try:
             return self.image.start(action, value)['job']
@@ -424,8 +442,6 @@ class ComfyPort:
     def import_file(self, source, target):
         from ..comfy_assets import media_kind
         media_kind(source.name)
-        if source.stat().st_size > 2 * 1024 ** 3:
-            raise JobError('invalid_media', 'Media files are limited to 2 GiB')
         try:
             os.link(source, target)
         except OSError:

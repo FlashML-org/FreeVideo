@@ -18,12 +18,12 @@ import {setAttr, setData, setHidden, setText} from './dom_quiet.js';
 const SPEECH_ISSUE = ['Auto subtitles', '自动字幕'], FONT_ISSUE = ['Editor text fonts', '剪辑器文字字体'];
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;};
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
-const PRESET_KEY='freevideo.subtitle-presets',PRESET_LIMIT=6;
+const PRESET_KEY='freevideo.subtitle-presets';
 // Saved subtitle looks live in this browser, so any project can reuse them; a bad or missing store is an empty list.
 function readPresets(){
     let saved;try{saved=JSON.parse(localStorage.getItem(PRESET_KEY));}catch{return [];}
     if(!Array.isArray(saved))return [];
-    return saved.flatMap(value=>{try{return [cleanStyle(value,'subtitle')];}catch{return [];}}).slice(0,PRESET_LIMIT);
+    return saved.flatMap(value=>{try{return [cleanStyle(value,'subtitle')];}catch{return [];}});
 }
 function writePresets(list){try{localStorage.setItem(PRESET_KEY,JSON.stringify(list));}catch{/* The look still applies without storage. */}}
 const sameStyle=(a,b)=>JSON.stringify(Object.entries(cleanStyle(a,'subtitle')).sort())===JSON.stringify(Object.entries(cleanStyle(b,'subtitle')).sort());
@@ -209,13 +209,13 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
     }
     // One press saves the subtitle look as a preset; one press on a preset sets it on every subtitle.
     const presetShapes=new WeakMap();
-    function renderPresets(host,current,replaced=false){
+    function renderPresets(host,current){
         const list=readPresets(),found=list.findIndex(value=>sameStyle(value,current));
         // A change that leaves the saved looks and the look in use as they were (a save of the edit landing, a seek)
-        // keeps the row: its note, the focus and the key under the pointer stay. A rebuilt row keeps the focus on the
+        // keeps the row: the focus and the key under the pointer stay. A rebuilt row keeps the focus on the
         // same key (the look pressed, or the one now in its place), else on Save style or the first look.
         const shape=JSON.stringify([list,current]);
-        if(!replaced&&presetShapes.get(host)===shape)return;
+        if(presetShapes.get(host)===shape)return;
         presetShapes.set(host,shape);
         const had=host.contains(document.activeElement)?document.activeElement:null,chip=had?.closest('.fv-ed-preset');
         const slot=had&&[chip?[...host.children].indexOf(chip):-1,had.classList.contains('fv-ed-preset-remove')?'.fv-ed-preset-remove':'.fv-ed-preset-apply'];
@@ -237,16 +237,10 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
             chip.append(apply_,remove);host.append(chip);
         });
         const save=button(t('Save style','保存样式'),{onClick:()=>{
-            // A full list gives up its oldest look for the new one, and says so for a moment.
-            const next=readPresets(),full=next.length>=PRESET_LIMIT;if(full)next.shift();
-            next.push(cleanStyle(current,'subtitle'));writePresets(next);renderPresets(host,current,full);}});
+            writePresets([...readPresets(),cleanStyle(current,'subtitle')]);renderPresets(host,current);}});
         save.classList.add('fv-ed-preset-save');
         if(found>=0){save.disabled=true;save.title=t('Already saved','已保存过');}
         host.append(save);
-        if(replaced){
-            const note=el('span','fv-ed-preset-note',t('Replaced the oldest','已替换最早的一套'));note.setAttribute('role','status');host.append(note);
-            setTimeout(()=>note.remove(),2000);
-        }
         if(slot)(slot[0]>=0&&host.children[slot[0]]?.querySelector(slot[1])||(!save.disabled&&save)||host.querySelector('.fv-ed-preset-apply'))?.focus();
     }
     function updatePanel(kind){

@@ -159,7 +159,7 @@ Even a single block is a chain. Agent jobs and takes wait in FIFO order until th
 previous chain finishes; a studio chain already in progress finishes first. A VLM
 job waits for generation and the ComfyUI queue, and generation waits for the VLM.
 
-**Batches.** `POST /jobs` with `{"jobs": [...]}` submits up to 100 jobs in one
+**Batches.** `POST /jobs` with `{"jobs": [...]}` submits up to 10,000 jobs in one
 call. A row can name itself with `"ref": "s1"`, and later rows write `"@s1"`
 wherever a job id goes. The whole batch is validated before anything is recorded.
 
@@ -199,7 +199,7 @@ released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` re
 | Field | Default | Notes |
 |---|---|---|
 | `prompt` | required | H3 prompt text, or `{"from_job": id}` of an `enhance` job; add `"fallback": text` to generate from that text when the rewrite fails (the job then has `prompt_fallback: true`). `GET /guide` explains the format. |
-| `width`, `height` | 1344 × 768 | Multiples of 32, 256 to 4096. For another size, use the nearest multiple on each side (1000 × 560 → 992 × 544 or 992 × 576). |
+| `width`, `height` | 1344 × 768 | Multiples of 32, 256 to 16384 (the most a side of a video file has); how large a video this computer has the memory for shows when it is made. For another size, use the nearest multiple on each side (1000 × 560 → 992 × 544 or 992 × 576). |
 | `aspect`, `megapixels` | 16:9, 0.98 | Instead of width/height, computed exactly as the studio does. 9:16 gives 768 × 1344. |
 | `seconds` | 10 | 1.625 to 7200, at most 8 parts (see below). Under 30 s defaults to one generation when the device supports the size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s (the last part can be 2 s when `continue_from` continues a saved video), and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Single-block output keeps its 17n+5 canvas; multi-block output is cut to the planned duration. `POST /plan` shows the plan. |
 | `single` | false | `true`: one generation however long, when this device fits the size and length. |
@@ -208,7 +208,7 @@ released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` re
 | `quality` | `light` | `light` = two passes of 8 + 3 steps, the first at half size (fastest); `medium` = two passes of 8 + 3 steps with a larger first pass, for more detail; `high` = one pass of 16 steps with a step cache; `max` = one pass of 20 steps with a step cache; `fast` = the fastest level, two steps with an additional small model, where `GET /` lists `fast_mode` (no preview, continuation, `sampling` or video in parts; each refusal names its `reason`). The same on a Mac. |
 | `sampling` | | `{two_pass, base_steps, refine_steps}` overrides `quality`. Two passes run only with `base_steps` 8; any other count runs in one pass of that many steps, and the job result carries a `notice` saying so. |
 | `media.first`, `media.last` | | Keyframes (images). First only = image to video; last only = last frame; both = first and last frames. |
-| `media.middle` | | Up to 3 pictures the video passes through between its first and last frame, each `{file, at}` with `at` in seconds. Needs both `first` and `last`; references may be given too (not on a Mac). A continued video does not use them, and a video made in parts takes neither these nor `last`: `reason: parts_frames`. |
+| `media.middle` | | Pictures the video passes through between its first and last frame, each `{file, at}` with `at` in seconds, each on a frame of its own. Needs both `first` and `last`; references may be given too (not on a Mac). A continued video does not use them, and a video made in parts takes neither these nor `last`: `reason: parts_frames`. |
 | `media.references` | | Up to 32 ordered images, video clips or audio (experimental). May be combined with first, last and middle frames, except on a Mac. A video clip may add `depth: true` (only its depth guides the first three steps), `lines: true` (only its outlines), `sound: false` (its sound is not used), or `guide: true` (followed frame for frame, as in Replace person; with `keep_source_audio: true` the new video keeps its sound). A picture may add `cast: {id}` with `setting: true` or `prop: true` for the card it shows. A generation uses as much of a reference clip or audio as it makes, at most 15 s (the model's budget): `start` (seconds) picks where that stretch begins; if less is left after it, the stretch moves earlier to end with the file. The job result lists what was used. |
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`, names from ComfyUI's `loras` folders (listed in `GET /`; trigger words saved for a LoRA are in `lora_trigger_words` and are added to the prompt unless `add_trigger_words` is false). Strength −100 to 100. |
 | `allow_empty_prompt` | false | `true` with `"prompt": ""` generates without a description. |
@@ -580,7 +580,7 @@ as `{card: revision}`. A card that is not in the library is a plan problem.
 
 Projects use the editor page's timeline and save rules. `GET P/projects` lists them;
 first `GET P/projects/{id}` to read `revision` and clip IDs. Send that revision with
-1–64 operations to `POST P/projects/{id}/operations`: the batch saves once or changes
+1–500 operations to `POST P/projects/{id}/operations`: the batch saves once or changes
 nothing. Positions are whole frames at 24 fps (0–10,000,000); `move.frames` is a signed
 relative offset. Insert sources are `work:<day>/<32hex>`, `generated:<relative.mp4>` or
 `import:<id>`; omitting `insert.at` appends at the end. On `409 project_changed`,
@@ -667,10 +667,10 @@ MCP equivalents are `freevideo_import_media({path, ref?})` and
 `freevideo_imports({})`. HTTP uses `POST P/imports` with JSON
 `{name, data_base64, ref?}`, or multipart with one `file` part followed by an
 optional `ref` part. MCP/CLI read the client file and transmit content; HTTP
-accepts no `{path}`. The same token and network rules as `/media` apply. Limits
-are 2 GiB of content and 96 MiB for the entire JSON body; larger content must use
-multipart. The existing media decoder limits also apply (one hour, 216,000
-decoded video/audio frames and 50 Mi pixels). Images are not timeline imports.
+accepts no `{path}`. The same token and network rules as `/media` apply. A
+file may have any size and length the disk has room for; a JSON body is limited to
+96 MiB, so larger content must use multipart. A video frame may have up to 268
+million pixels. Images are not timeline imports.
 
 Creation returns HTTP 201 and `{import: {id, source: "import:<id>", state,
 fraction, ...}}`. As on the page, poll `GET P/imports` about every two seconds,
@@ -736,7 +736,7 @@ Image sessions run the image editor page's own commands. `POST P/images` with an
 `source` (and `target: [width, height]` of the video it is for) opens one; the session keeps
 its own copy of the picture. `GET P/images/{id}` returns the document (layers), the current
 selection, `revision` and how many steps can be undone or redone. Send that revision with
-1–64 operations to `POST P/images/{id}/operations`: the batch saves once or changes nothing,
+1–500 operations to `POST P/images/{id}/operations`: the batch saves once or changes nothing,
 and each new layer's ID is in `results[i].new_layer_ids`. Points are document pixels, as layer
 `cx`/`cy` and selections: the picture before turns and flips, its top left `0,0`; brush points
 and sizes are fractions of the layer. Repair a picture with heal or clone on its own layer,
@@ -904,7 +904,7 @@ against the complete rules. Unknown fields are
 rejected. Validation reports every invalid field in `error.details`; the entire
 batch (including takes, dependencies and media checks) must pass before any
 receipt is committed. Batch dependencies reference earlier rows; a row with
-multiple takes names its first take. At most 100 expanded jobs are accepted.
+multiple takes names its first take. At most 10,000 expanded jobs are accepted.
 
 Submit or resume with `Idempotency-Key`, or with the equivalent body `ref`.
 When both are present, they must match. The same key and request returns the
@@ -916,8 +916,8 @@ dependency name. Use a new key for an intentional new take or later resume.
 
 HTTP media imports accept uploaded content only (`{name, data_base64}` or one
 multipart `file`), never `{path}`. MCP `freevideo_add_media(path)` and CLI
-`upload path` read on the client and upload the bytes (large files stream as multipart). Media uploads are limited
-to 2147483648 bytes; JSON upload bodies to 100663296 bytes. Use multipart for
+`upload path` read on the client and upload the bytes (large files stream as multipart). A media upload may have
+any size the disk has room for; JSON upload bodies are limited to 100663296 bytes. Use multipart for
 larger files. Every upload is inspected before it becomes visible.
 
 Requests must come from loopback, or a private network address when the existing

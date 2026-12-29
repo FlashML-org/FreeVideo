@@ -119,8 +119,20 @@ WINDOWS_SMALL_HEAD8_FRAMES = 243
 # an 8 GB laptop's 6.96 GB budget, 3.50 and 3.87 GiB reserved, no allocator
 # retry, all without LoRA. Requests with LoRA, Ampere FP8 and the two Windows
 # int8 paths above the small canvas (windows_int8_full, windows_int8_staged_head8)
-# keep 243.
+# keep 243, but for the interval below.
 WINDOWS_SMALL_HEAD8_LONG_FRAMES = 294
+# Int8 without LoRA reaches 15 s, up to the rows measured there. One pass of 384x672 with three picture references on an
+# RTX PRO 6000 whose allocator was held to an 8 GB laptop's 7.04 GB, seconds per warm step and GB reserved, five or six
+# blocks on the card in each:
+#
+#   328 frames, 25214 rows   head 4   8.61   5.30        head 8   6.63   5.71       head 8, second slot   5.61   5.71
+#   362 frames, 27734 rows   head 4   9.35   5.06        head 8   6.82   5.59
+#
+# Eight heads held .53 GB more at 362 frames, .06 more than their row share of WINDOWS_INT8_HEAD8_EXTRA; the four-head
+# reserve it is added to covers that many times over at these rows. The second slot changed no bit of the video. Half of the weights were read from a fast drive there, with either slot
+# count; a slow drive was not measured, so the slot is given only where host memory holds what is copied.
+WINDOWS_INT8_HEAD8_LONG_FRAMES = 362
+WINDOWS_INT8_HEAD8_LONG_ROWS = 24444 + 2520 + 770
 # Int8 without LoRA reaches full resolution at the same frame count. With the
 # Windows allocator (no expandable segments; its four-head workspace measured
 # 6.15 GiB against 6.18 natively on Windows at the same placement),
@@ -729,7 +741,7 @@ def feasible_alternatives(hardware, canvas, **options):
     """Smaller requests this machine can plan now, for a refusal to name.
 
     The longest video at the requested size, and the requested length at the
-    largest of the smaller pixel targets (1.5, 1.0, 0.75 and 0.5 megapixels)
+    largest of the smaller pixel targets (from 24 megapixels down to 0.5)
     that fits; each one admitted by this same planner, never estimated
     separately.
     """
@@ -748,7 +760,7 @@ def feasible_alternatives(hardware, canvas, **options):
                 candidate['sampling_plan'] = plan(candidate, sampling['enabled'], canvas.get('task', 't2va'),
                     base_steps=sampling['base_steps'], refine_steps=sampling['refine_steps'] or 3,
                     staged=sampling.get('staged', False), scale=sampling.get('scale', 2),
-                    made_for=sampling.get('made_for'))
+                    made_for=sampling.get('made_for'), own_points=sampling.get('own_points', False))
             choose(hardware, **dict(options, canvas=candidate))
             return True
         except (ResourceBudgetError, ValueError):
@@ -777,7 +789,7 @@ def smaller_requests(width, height, frames, fits):
     if best is not None:
         result.append(dict(kind='shorter', width=width, height=height, frames=best, seconds=offered(best)))
     ratio = width / height
-    for megapixels in (1.5, 1., .75, .5):
+    for megapixels in (24., 16., 12., 8., 6., 4., 3., 2., 1.5, 1., .75, .5):
         area = megapixels * 1024 * 1024
         smaller_width = max(256, int(round((area * ratio) ** .5 / 32)) * 32)
         smaller_height = max(256, int(round((area / ratio) ** .5 / 32)) * 32)
@@ -1182,10 +1194,9 @@ def adaln_extra_bytes(canvas=None):
     an activation estimate or a reason to change the requested step count.
     """
     from .media_request import TASKS
-    from .two_pass import UNACCELERATED_STEPS
     canvas = canvas or {}
     steps, task = canvas.get('steps', 8), canvas.get('task', 't2va')
-    if type(steps) is not int or not (1 <= steps <= 32 or steps == UNACCELERATED_STEPS) or task not in TASKS:
+    if type(steps) is not int or steps < 1 or task not in TASKS:
         raise ValueError('Resource policy requires a supported sampling schedule')
     times_per_step = (2 + int(task in ('i2va', 'l2va', 'fl2va', 'ref2va', 'ref2va_av'))
                       + int(task in ('ref2va_audio', 'ref2va_av')))
@@ -1772,14 +1783,19 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
         # path. Small canvases can use the wider measured group, paying its
         # larger allowance out of residency, never out of system reserves or
         # by moving attention outputs to the host just to widen the group.
+        windows_int8_long_small = (desktop and int8 and not lora and legs == ['sage2', 'sage2']
+                                   and effective_tokens is not None
+                                   and WINDOWS_SMALL_HEAD8_FRAMES < canvas['frames'] <= WINDOWS_INT8_HEAD8_LONG_FRAMES
+                                   and effective_tokens <= WINDOWS_INT8_HEAD8_LONG_ROWS)
         windows_small_head8 = (desktop and not ampere and legs == ['sage2', 'sage2']
                               and effective_tokens is not None
                               and (canvas['frames'] <= WINDOWS_SMALL_HEAD8_FRAMES
-                                   or (not lora and canvas['frames'] <= WINDOWS_SMALL_HEAD8_LONG_FRAMES))
+                                   or (not lora and canvas['frames'] <= WINDOWS_SMALL_HEAD8_LONG_FRAMES)
+                                   or windows_int8_long_small)
                               and effective_tokens <= WINDOWS_SMALL_HEAD8_TOKENS)
         windows_int8_full = (desktop and not lora and legs == ['sage2', 'sage2']
                              and effective_tokens is not None
-                             and canvas['frames'] <= WINDOWS_SMALL_HEAD8_FRAMES
+                             and (canvas['frames'] <= WINDOWS_SMALL_HEAD8_FRAMES or windows_int8_long_small)
                              and WINDOWS_SMALL_HEAD8_TOKENS < effective_tokens
                              <= (WINDOWS_INT8_HEAD8_TOKENS if int8 else 0 if ampere else WINDOWS_FP8_HEAD8_TOKENS))
         windows_int8_staged_head8 = (desktop and int8 and not lora and legs == ['sage2', 'sage2']
@@ -2055,7 +2071,7 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
         # host memory cannot hold every block that is copied: one slot reads the next of those from the drive beside the
         # compute (offload.LayerOffloader, host prefetch), two do not, and which is faster there is not measured.
         swap_held = (50 - max(0, resident - 1)) * block_bytes + int(2.5 * GiB) <= ram_budget
-        if ((windows_int8_full or (windows_int8_small and new_slot_rules and swap_held and not reference_rows)) and not residual_offload
+        if (((windows_int8_full and (swap_held or not windows_int8_long_small)) or (windows_int8_small and new_slot_rules and swap_held and not reference_rows)) and not residual_offload
                 and not prefetch and resident >= 1):
             # The second transfer slot in place of one resident block. A two-pass request's first pass needs it more than
             # its second: the fewer the tokens, the larger the share of a step the copies take. Measured 960x544 int8,

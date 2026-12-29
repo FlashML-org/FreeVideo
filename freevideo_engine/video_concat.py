@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 
-from . import video_threads
+from . import video_colour, video_threads
 from .editor_frames import orientation, shown_size
 from .editor_picture import BED_BLUR, BED_LIGHT, BED_PART
 from .hdr_frames import is_hdr, sdr
@@ -39,7 +39,6 @@ from .keep_awake import awake_for
 from .request_paths import on_network
 
 MIN_SOURCES = 2
-MAX_SOURCES = 64
 MIN_SIDE, MAX_SIDE = 16, 8192
 MAX_FPS = 120
 # The page's own id of a join (register: its progress and its stop).
@@ -194,20 +193,19 @@ def _bed(picture, width, height, level):
 
 def _letterbox(frame, width, height, pixel=None):
     """`frame`, upright and with square pixels (`pixel`: the width of one to its height), fitted inside width x height,
-    proportions kept, the rest filled by its own bed (yuv420p)."""
+    proportions kept, the rest filled by its own bed (yuv420p, in the colours every video here is saved in)."""
     import av
     import numpy as np
     lying, upside, mirrored = turned = orientation(frame)
     own_w, own_h = shown_size(frame, pixel)
-    # Full-range colour (some phones and cameras) is brought to the range every video here is saved in.
-    levels = dict(src_color_range=2, dst_color_range=1) if frame.color_range == 2 and not is_hdr(frame) else {}
     scale = min(width / own_w, height / own_h)
     inner_w, inner_h = min(_even(round(own_w * scale)), width), min(_even(round(own_h * scale)), height)
     if (inner_w, inner_h) == (width, height) and not any(turned):
-        return sdr(frame, width, height).reformat(width=width, height=height, format='yuv420p', **levels)
+        return video_colour.converted(sdr(frame, width, height), 'yuv420p', width=width, height=height)
     size = (inner_h, inner_w) if lying else (inner_w, inner_h)
-    small = sdr(frame, *size).reformat(width=size[0], height=size[1], format='yuv420p', **levels)
+    small = video_colour.converted(sdr(frame, *size), 'yuv420p', width=size[0], height=size[1])
     whole = av.VideoFrame(width, height, 'yuv420p')
+    whole.colorspace, whole.color_range = video_colour.BT709, video_colour.LIMITED
     left, top = (width - inner_w) // 2 // 2 * 2, (height - inner_h) // 2 // 2 * 2
     # Each plane by its own rows and row length: U and V are half as wide and half as high as Y, and FFmpeg pads the rows.
     for source, target, part, level in zip(small.planes, whole.planes, (1, 2, 2), (16, 128, 128)):
@@ -233,7 +231,7 @@ def _pictures(path, width, height, rate, seconds, cancelled):
         source_step = 1 / float(stream.average_rate or stream.guessed_rate or rate)
         start = float(stream.start_time * stream.time_base) if stream.start_time else 0.0
         held, next_out, previous = None, 0, None
-        for frame in container.decode(stream):
+        for frame in video_colour.frames(container, stream):
             _check(cancelled)
             moment = float(frame.pts * stream.time_base) - start if frame.pts is not None else (
                 previous + source_step if previous is not None else 0.0)
@@ -349,8 +347,8 @@ def concat_videos(sources, *, output_root=None, input_root=None, width=None, hei
         output_root = folders.get_output_directory() if output_root is None else output_root
         input_root = folders.get_input_directory() if input_root is None else input_root
     output_root, input_root = Path(output_root).resolve(), Path(input_root).resolve()
-    if not isinstance(sources, (list, tuple)) or not MIN_SOURCES <= len(sources) <= MAX_SOURCES:
-        raise ConcatError('Give from %d to %d videos' % (MIN_SOURCES, MAX_SOURCES), 'count')
+    if not isinstance(sources, (list, tuple)) or len(sources) < MIN_SOURCES:
+        raise ConcatError('Give at least %d videos' % MIN_SOURCES, 'count')
     found = [_resolve(index, source, output_root, input_root) for index, source in enumerate(sources)]
     infos = [_probe(index, item[0]) for index, item in enumerate(found)]
     out_width, out_height, rate = _target(infos, width, height, fps)
@@ -413,7 +411,7 @@ def _write(found, infos, target, width, height, rate, with_sound, cancelled, pro
                 picture = output.add_stream_from_template(first)
                 picture.time_base = first.time_base
         else:
-            picture = video_threads.pin(output.add_stream('libx264', rate=rate))
+            picture = video_colour.written(video_threads.pin(output.add_stream('libx264', rate=rate)))
             picture.width, picture.height, picture.pix_fmt = width, height, 'yuv420p'
             picture.time_base = 1 / rate
         audio = None

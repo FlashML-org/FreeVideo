@@ -13,8 +13,9 @@ import struct
 
 from .admission import Envelope, Held, HostMemory
 from .hardware import Hardware, cgroup_memory
+from . import model_folder
 from .media_request import MAX_LISTED
-from .policy import (BLOCK_BYTES, ENCODER_HOST_BYTES, adaln_extra_bytes, decoder_workspace,
+from .policy import (BLOCK_BYTES, ENCODER_HOST_BYTES, STEP_CACHES, adaln_extra_bytes, decoder_workspace,
                      resource_budget)
 from .preparation import expected_groups
 from .system import (HOST_WEIGHT_HEADROOM, residual_host_headroom,
@@ -51,7 +52,7 @@ def probe_host_memory():
                         system='Windows' if windows() else 'Linux')
     reserve = resource_budget(hardware)['ram_system_reserve_bytes']
     return HostMemory(max(0, physical - reserve),
-                      max(0, (commit if commit is not None else physical) - reserve))
+                      max(0, (commit if commit is not None else physical) - reserve), physical, reserve, commit is not None)
 
 
 class WorkerMemory:
@@ -248,8 +249,12 @@ class PromptEnvelope:
                    'voice_reference', 'hide_tail', 'allow_empty_prompt', 'upscale_from'}
         if (set(inputs) - allowed or any(isinstance(v, (list, dict)) for v in inputs.values())
                 or inputs.get('refine_from') or inputs.get('upscale_from')
-                or inputs.get('step_cache', 'none') != 'none'):
+                or inputs.get('step_cache', 'none') not in ('none', *STEP_CACHES)):
             return None
+        # What a step cache keeps is as large as the latents, or lies on the card (policy.choose reserves it there).
+        step_cache = inputs.get('step_cache', 'none')
+        # A run sent again goes on from its finished steps (stopped_run), except these, which would start over.
+        goes_on = not any(inputs.get(name) for name in ('preview', 'force_regenerate', 'continue_from'))
         from .geometry import geometry
         canvas = geometry(inputs.get('width', 1344), inputs.get('height', 768),
                           frames=inputs['frames'] if inputs.get('frames') else None,
@@ -285,9 +290,13 @@ class PromptEnvelope:
                 return None
             groups += [row for row, _ in validate_catalog(prepared_manifest,
                        len(projection_groups(prepared_manifest)))]
-        files = [(cache / row['file'], row['bytes']) for row in groups]
+        # A weight file that is made of two others when it is read (model_folder) counts as those two.
+        known = model_folder.shared(cache)
+        two = {row['file']: model_folder.held(cache, row['file'], known) for row in groups} if known else {}
+        files = [(cache / row['file'], row['bytes']) for row in groups if not two.get(row['file'])]
         if any(not path.resolve().is_relative_to(cache.resolve()) for path, _ in files):
             return None
+        files += [(path, size) for rows in two.values() for path, size, _ in rows]
         for row in manifest:
             name = Path(row['file'])
             if row['file'] == encoder:
@@ -352,7 +361,8 @@ class PromptEnvelope:
             workspace -= stills * int((output + residual) * (1 - min(1, 8 / canvas['frames'])))
             clips = len(assets) - stills + bool(inputs.get('continue_from'))
             return multi_gpu_envelope(self.devices, gpu_commit, max(0, workspace - reference_workspace),
-                planned_pinned_bytes(self.devices, canvas, prepared_manifest.get('precision'), stills, clips))
+                planned_pinned_bytes(self.devices, dict(canvas, step_cache=step_cache) if step_cache != 'none' else canvas,
+                                     prepared_manifest.get('precision'), stills, clips), goes_on)
         return Envelope(host, host - pinned + gpu_commit, pinned)
 
 
@@ -399,10 +409,11 @@ def planned_pinned_bytes(devices, canvas, precision, stills=0, clips=0):
     return most
 
 
-def multi_gpu_envelope(devices, gpu_commit, extra_private=0, planned_pinned=0):
+def multi_gpu_envelope(devices, gpu_commit, extra_private=0, planned_pinned=0, goes_on=False):
+    """goes_on: a run that is stopped goes on where it was, so it may be tried with fewer weights locked."""
     global multi_gpu_calls
     multi_gpu_calls += 1
     smallest = min(device.total_bytes for device in devices)
     pinned = max(planned_pinned, PINNED_SMALL_CARD_BYTES if smallest < SMALL_CARD_LIMIT_BYTES else PINNED_LARGE_CARD_BYTES)
     host = PRIVATE_TASK_BYTES + extra_private + MAPPED_ONCE_BYTES + pinned
-    return Envelope(host, host - pinned + gpu_commit, pinned)
+    return Envelope(host, host - pinned + gpu_commit, pinned, pinned if goes_on else 0)

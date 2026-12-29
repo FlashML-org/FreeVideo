@@ -21,6 +21,22 @@ def _label(value):
     return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9 _().+-]{1,96}', value) else None
 
 
+def _first_pass_of_another_request(report, engine):
+    """'preview' or 'stopped_run' when an earlier request sampled the first pass and the time was that request's, else None.
+    One kept from a failed attempt of this same request is part of this request's time."""
+    if engine.get('first_pass_reused') is not True:
+        return None
+    request = report.get('request')
+    request = request if isinstance(request, dict) else {}
+    preview = request.get('upscaled_preview')
+    # Said by the request too: a second try after a failure names the first try as its source, not the preview.
+    if engine.get('first_pass_source') == 'preview' or isinstance(preview, dict) and preview.get('first_pass_reused') is True:
+        return 'preview'
+    attempts, source = request.get('resource_attempts'), engine.get('first_pass_source_attempt')
+    own = [row.get('id') for row in attempts if isinstance(row, dict)] if isinstance(attempts, list) else []
+    return 'stopped_run' if source and own and source not in own else None
+
+
 def summary_report(report):
     """Fresh structure, not a redacted copy of arbitrary diagnostic text."""
     from . import diagnostic_resources as diagnostic
@@ -49,6 +65,9 @@ def summary_report(report):
     result['hardware'].update(_measurements(hardware, ('vram_total','vram_free','ram_total','ram_available')))
     result['offload'] = diagnostic.weight_placement(summary.get('weight_placement'))
     result['sampling_passes'] = diagnostic.sampling_passes(summary.get('sampling_passes') or engine.get('sampling_passes'))
+    earlier = _first_pass_of_another_request(report, engine) if len(result['sampling_passes']) > 1 else None
+    if earlier:
+        result['sampling_passes'][0]['from_earlier_request'] = earlier
     if engine.get('device_backend') == 'mps':
         conditions = diagnostic.mac_conditions_summary(result['sampling_passes'])
         decode = diagnostic.mapping(engine.get('decode'))
@@ -223,6 +242,11 @@ def summary_report(report):
                 diagnostic.numbers(checkpoint, ('bytes', 'expected_bytes')), state=checkpoint['state'])
             if type(checkpoint.get('tested_size')) is bool:
                 result['encoder_resources']['checkpoint']['tested_size'] = checkpoint['tested_size']
+        # Reference videos: how long the encoder took, and whether a part had to be computed again in full precision.
+        clips = diagnostic.numbers(diagnostic.mapping(encoding.get('reference_clips')), (
+            'clips', 'frames', 'seconds', 'half_precision_chunks', 'full_precision_chunks', 'not_finite'))
+        if clips:
+            result['encoder_resources']['reference_clips'] = clips
         result['encoder_resources']['load_stages'] = []
         result['encoder_resources']['gpu'] = dict(result['encoder_resources'].get('gpu', {}),
             **diagnostic.gpu_snapshot(encoding.get('gpu')))

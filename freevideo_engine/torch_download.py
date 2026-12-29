@@ -9,6 +9,7 @@ import time
 from . import network, windows_blocked
 from .environments import uv_build_environment
 from .long_paths import io_path, plain_errors
+from .prebuilt_wheels import ONLY_WHEELS
 
 
 @plain_errors
@@ -180,7 +181,7 @@ def install(uv, python, pins, cuda, *, root, networking, env, ui, run, constrain
             if wheels:
                 record(root, dict(at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), reason=reason,
                                   repaired=sorted(fresh), wheels=wheels))
-        command = [uv, 'pip', 'install', '--python', python, *reinstall_arguments(fresh), *requirements, *constraints]
+        command = [uv, 'pip', 'install', '--python', python, *reinstall_arguments(fresh), *requirements, *constraints, *ONLY_WHEELS]
         # The large CUDA wheels are now local. Small ordinary dependencies use the
         # measured PyPI mirrors, without accidentally selecting a different torch.
         # Security software still examining a wheel's files can refuse uv the rename into its own cache:

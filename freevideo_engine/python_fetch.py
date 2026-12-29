@@ -85,13 +85,7 @@ def fetch(url, partial, *, size=None, env, check=None, progress=None, validate=N
     """Append the rest of `url` to the file `partial`. Raises Failed when it cannot be had; the bytes stay. `validate(address)`
     raises ValueError for one that must not be asked, the first and every one it leads to."""
     _allowed(validate, url)
-    found, context = proxies(env, url), ssl.create_default_context()
-    if found.get('https', '').lower().startswith('socks'):
-        from .socks_proxy import Handler
-        found, handler = {}, Handler(found['https'], context)
-    else:
-        handler = urllib.request.HTTPSHandler(context=context)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(found), _Redirects(validate), handler)
+    opener = _opener(env, url, validate)
     failures, first = 0, partial.stat().st_size if partial.exists() else 0
     while True:
         before = partial.stat().st_size if partial.exists() else 0
@@ -110,6 +104,29 @@ def fetch(url, partial, *, size=None, env, check=None, progress=None, validate=N
             if check:
                 check()     # the person may have stopped it
             wait(1)
+
+
+def _opener(env, url, validate=None):
+    found, context = proxies(env, url), ssl.create_default_context()
+    if found.get('https', '').lower().startswith('socks'):
+        from .socks_proxy import Handler
+        found, handler = {}, Handler(found['https'], context)
+    else:
+        handler = urllib.request.HTTPSHandler(context=context)
+    return urllib.request.build_opener(urllib.request.ProxyHandler(found), _Redirects(validate), handler)
+
+
+def begin(url, *, env, headers=(), timeout=5, limit=None, follow=True):
+    """The open answer to one request, to look at its first bytes: at most `limit` are asked for. `headers` are not sent on to
+    where it leads, as with curl."""
+    request = urllib.request.Request(url, headers={'User-Agent': 'FreeVideo', 'Accept-Encoding': 'identity',
+                                                   **({'Range': 'bytes=0-%d' % (limit - 1)} if limit else {})})
+    for line in headers:
+        name, _, value = line.partition(':')
+        request.add_unredirected_header(name.strip(), value.strip())
+    def no_other(address):
+        raise ValueError('it leads somewhere else')
+    return _connection(_opener(env, url, None if follow else no_other).open, request, timeout=timeout)
 
 
 def _once(opener, url, partial, before, size, check, progress):

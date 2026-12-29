@@ -59,6 +59,8 @@ LENT_FILE = 'lent-cards.json'
 USED_JOBS = 64                     # jobs whose cards are remembered (release_gpu_after)
 DISPATCH_SECONDS = .5              # Front's poll
 EVENT_SECONDS = 1.                 # a lost event poll is asked again after this
+# That a run waits for memory is told once it has for this long; the figure then moves this seldom, by this much.
+MEMORY_WAIT_SECONDS, MEMORY_FIGURE_SECONDS, MEMORY_FIGURE_BYTES = 2, 5, 214748364      # 0.2 GiB
 UNANSWERED_SECONDS = 60            # /freevideo/pool marks a card unanswering after this long without an answer
 NUMBERS = ('text', 'width', 'height', 'seconds', 'seed', 'two_pass', 'base_steps', 'refine_steps', 'force_regenerate',
            'preview', 'frames', 'step_cache', 'upscale_factor', 'refine_from', 'continue_from', 'first_frame_reference',
@@ -250,6 +252,7 @@ class PooledEngineExecutor(EngineExecutor):
         # A batch of queued prompt rewrites holds dispatch (queued_rewrite.QueuedRewrites.holding), when there is one.
         self.holding = holding or self._rewrites_holding
         self.running = []                 # run ids on a card, oldest first
+        self._memory_wait = None          # what memory_waits() last told
         self.unavailable = set()          # cards whose worker exited (until the page service restarts)
         self.exits = {}                   # run id -> how its card's worker exits ended it
         self.closed = False
@@ -344,10 +347,25 @@ class PooledEngineExecutor(EngineExecutor):
                 if told:
                     record['cancel_told'] = run_id
 
+    def _give_way(self):
+        """Memory is short with a run on it that was tried on less than its estimate: that one stops and waits for a turn
+        with nothing beside it (_once_more_alone); the ones that were there first go on."""
+        run_id = self.scheduler.give_way()
+        if run_id is None:
+            return
+        with self.lock:
+            record = self.records.get(run_id)
+            if record is None or record.get('pool') != 'running' or record.get('chain_reported') or record['cancel'].is_set() \
+                    or record.get('giving_way') == record.get('worker_run'):
+                return
+            record['giving_way'] = record['worker_run']     # _repeat_cancels tells its worker
+        _LOG.warning('[FreeVideo] Memory is short: run %s stops, and goes on once the other video is done', run_id)
+
     def _repeat_cancels(self):
         with self.lock:
             left = [(record, self.cards.get(record.get('card'))) for record in (self.records[key] for key in self.running)
-                    if record.get('pool') == 'running' and record['cancel'].is_set() and record.get('cancel_sending') is None
+                    if record.get('pool') == 'running' and record.get('cancel_sending') is None
+                    and (record['cancel'].is_set() or record.get('giving_way') == record.get('worker_run'))
                     and record.get('cancel_told') != record.get('worker_run')]
         for record, card in left:
             if card is not None and not card.exited():
@@ -636,6 +654,7 @@ class PooledEngineExecutor(EngineExecutor):
             self._reconcile(run_id)
         self._reap_exited()
         self._fail_unplaceable()
+        self._give_way()
         self._repeat_cancels()
         self._tell_queued()
         self._empty_lent()
@@ -877,7 +896,8 @@ class PooledEngineExecutor(EngineExecutor):
     def _finished(self, record, event, *, attempt=None):
         state = event.get('state')
         reason = None
-        if state == 'failed' and not record['cancel'].is_set():
+        if state != 'succeeded' and not record['cancel'].is_set() \
+                and (state == 'failed' or record.get('giving_way') == record.get('worker_run')):
             reason = self._failure(record, RuntimeError(event.get('text') or 'The generation did not finish'))
             if self._once_more_alone(record, reason, attempt):
                 self._tell(record, 'requeued')
@@ -908,7 +928,8 @@ class PooledEngineExecutor(EngineExecutor):
     def _once_more_alone(self, record, reason, attempt):
         """A run the computer's memory did not reach for beside another card's waits again, once, for a turn with nothing
         beside it: the estimate that let it start was too low, and the other run goes on as it is."""
-        short = reason.get('system_memory') or reason.get('paging_stop')
+        short = (reason.get('system_memory') or reason.get('paging_stop')
+                 or record.get('giving_way') is not None and record['giving_way'] == record.get('worker_run'))
         if not short and record.get('report') is not None:
             try:
                 left = json.loads(Path(record['report']).with_suffix('.engine.json').read_text('utf-8'))
@@ -996,6 +1017,26 @@ class PooledEngineExecutor(EngineExecutor):
             self._tell(record, 'ended')
 
     # /freevideo/pool ---------------------------------------------------------------------------------------
+    def memory_waits(self, now=None):
+        """{run id: how much memory the first in line is short of} while a card is free and memory alone holds it: a
+        figure to be read, so it comes after a moment and does not follow every small change."""
+        with self.lock:
+            first, out = self.waiting[0] if self.waiting else None, self.unavailable | set(self._aside())
+            busy = {self.records[key].get('card') for key in self.running}
+            free = any(uuid not in busy and uuid not in out for uuid in self.cards)
+        row = self.scheduler.short_of_memory(first) if first and busy and free and not self.holding() else None
+        now, shown = time.monotonic() if now is None else now, self._memory_wait
+        if row is None:
+            self._memory_wait = None
+            return {}
+        short = max(0, row['needed_bytes'] - row['free_bytes'])
+        if shown is None or shown['run_id'] != first:
+            shown = self._memory_wait = dict(run_id=first, since=now, at=now, short=short)
+        elif now - shown['since'] < MEMORY_WAIT_SECONDS or (
+                now - shown['at'] >= MEMORY_FIGURE_SECONDS and abs(short - shown['short']) >= MEMORY_FIGURE_BYTES):
+            shown = self._memory_wait = dict(shown, at=now, short=short)
+        return {first: shown['short']} if now - shown['since'] >= MEMORY_WAIT_SECONDS else {}
+
     def status(self):
         now = time.monotonic()
         with self.lock:
@@ -1009,7 +1050,10 @@ class PooledEngineExecutor(EngineExecutor):
             for row in rows:
                 if row['state'] == 'idle' and row['device'] in self._aside():
                     row['state'] = 'lent'
-        return dict(confirmed=True, busy=busy, workers=rows, dispatch='pool')
+            # Why a run waits although a card is free: what it needs of the computer's memory, and what is free of it.
+            short = [dict(run_id=key, reason='memory', **row) for key in self.waiting
+                     if (row := self.scheduler.short_of_memory(key))]
+        return dict(confirmed=True, busy=busy, workers=rows, dispatch='pool', **({'waiting': short} if short else {}))
 
 
 def read_devices(sleep=time.sleep):

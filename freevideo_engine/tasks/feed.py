@@ -72,6 +72,7 @@ class Feed:
         # Where ComfyUI's own queue is read (tasks/comfy_waiting.py): the job store's port unless given.
         self.comfy = comfy if comfy is not None else getattr(tasks.jobs, 'port', None)
         self._comfy_seen = None
+        self._memory_seen = {}
         self.path = Path(path) if path is not None else None
         self.clock = clock
         self.lock = threading.Lock()
@@ -105,6 +106,7 @@ class Feed:
         while not self._closed:
             revision = self.wait(seen, COMFY_SECONDS)
             self.comfy_changed()
+            self.memory_changed()
             if revision == seen or self._closed:
                 continue
             seen = revision
@@ -123,6 +125,19 @@ class Feed:
             return False
         before, self._comfy_seen = self._comfy_seen, now
         if before is None or before == now:
+            return False
+        self._heard()
+        return True
+
+    def memory_changed(self):
+        """Hear that a video began or stopped waiting for memory, or that the figure moved: no job is saved then."""
+        try:
+            scheduler = self.jobs.scheduler()
+            now = scheduler.memory_waits() if scheduler is not None else {}
+        except Exception:  # noqa: BLE001 - read again next time
+            return False
+        before, self._memory_seen = self._memory_seen, now
+        if before == now:
             return False
         self._heard()
         return True
@@ -263,6 +278,13 @@ class Feed:
                 entry['model_wait'] = ask() if ask is not None else None
             except Exception:  # noqa: BLE001 - an unreadable table leaves the entry as any waiting one
                 entry['model_wait'] = None
+        if waiting:
+            try:
+                short = self.jobs.memory_wait(row)
+            except Exception:  # noqa: BLE001 - it waits, whatever for
+                short = None
+            if short:
+                entry['memory_wait'] = short
         estimate_range, wait_range = self.tasks.ranges.get(row['id'], (None, None))
         if estimate_range and waiting:
             entry['estimate_range'] = [round(estimate_range[0], 1), round(estimate_range[1], 1)]

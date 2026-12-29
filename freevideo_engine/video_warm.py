@@ -152,7 +152,7 @@ def video_used_last():
     return not ops or ops[-1] == 'video'
 
 
-def request_geometry(width, height, seconds, *, two_pass, base_steps, refine_steps, scale=2, frames=None, made_for=None):
+def request_geometry(width, height, seconds, *, two_pass, base_steps, refine_steps, scale=2, frames=None, made_for=None, own_points=False):
     """The geometry a plain text-to-video request builds its video model with, as the video's own process works it
     out (sampling_canvas, then two_pass.plan) and engine_preload keeps it; None when it cannot be worked out. Asked as
     a video starts, it never fails that video: anything it cannot work out only means the video does not wait.
@@ -164,7 +164,7 @@ def request_geometry(width, height, seconds, *, two_pass, base_steps, refine_ste
         canvas = sampling_canvas(geometry(width, height, frames=frames, seconds=None if frames else seconds),
                                  conditioned=False)[0]
         sampling = plan(canvas, bool(two_pass), 't2va', base_steps=base_steps, refine_steps=refine_steps,
-                        staged=False, scale=scale, made_for=made_for)
+                        staged=False, scale=scale, made_for=made_for, own_points=own_points)
         return dict(canvas, sampling_plan=sampling) if sampling['enabled'] or sampling['version'] == 2 else canvas
     except Exception as error:
         from .failure_details import raised_at
@@ -181,9 +181,10 @@ def page_settings(value):
         return None
     if not isinstance(value, dict):
         raise ValueError('invalid_request')
+    from .geometry import LONGEST_SIDE
     width, height, seconds = value.get('width'), value.get('height'), value.get('seconds')
     two_pass, fast = value.get('two_pass', False), value.get('fast', False)
-    if (any(type(n) is not int or not 64 <= n <= 8192 for n in (width, height))
+    if (any(type(n) is not int or not 64 <= n <= LONGEST_SIDE for n in (width, height))
             or type(seconds) not in (int, float) or not 0 < seconds <= 3600
             or type(two_pass) is not bool or type(fast) is not bool):
         raise ValueError('invalid_request')
@@ -208,7 +209,7 @@ def for_page(settings, page):
         geometry = request_geometry(page['width'], page['height'], page['seconds'], two_pass=True,
                                     base_steps=plan.get('base_steps', 8), refine_steps=plan.get('refine_steps', 3),
                                     scale=plan.get('scale', 2) if isinstance(plan.get('scale'), int) else 2,
-                                    made_for=plan.get('made_for'))
+                                    made_for=plan.get('made_for'), own_points=plan.get('own_points', False))
     else:
         geometry = request_geometry(page['width'], page['height'], page['seconds'], two_pass=False,
                                     base_steps=8, refine_steps=3)

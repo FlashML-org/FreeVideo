@@ -1,0 +1,1 @@
+.fv-library-compared{padding:56px var(--fv-sp-24,24px) var(--fv-sp-24,24px);background:var(--fv-bg,#0b0f14);outline:none;place-items:safe center;display:grid;position:fixed;inset:0;overflow:auto}.fv-library-compared>.fv-cmp[data-layout=slider]{max-width:max(320px,177.778dvh - 391.111px)}.fv-library-compared>.fv-cmp[data-layout=grid]{max-width:max(320px,177.778dvh - 487.111px)}

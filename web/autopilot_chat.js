@@ -17,6 +17,7 @@ import {canDeleteConversation, canRenameConversation, conversationMenu, emptyCon
 import {renderImageFailure, originStep} from './image_generation.js';
 import {issueButton} from './issue_button.js';
 import {about} from './request_assets.js';
+import {askedWords} from './asked_words.js';
 import {showEmptyPrompt} from './empty_prompt_notice.js';
 import {createSideRail, ICON, localTime, markText, matches, promptOf, statusKey, statusText} from './autopilot_panels.js';
 import {tip, WHY} from './autopilot_tips.js';
@@ -1629,8 +1630,9 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             playing();
         }};
     }
-    // The outline of a film about to be shot, one line a beat; past eight the rest fold under one line.
-    const BEATS_SHOWN = 8;
+    // The outline of a film about to be shot, one line a beat, as the Autopilot page lists it (app/src/chat/core/data.ts, outlineShown):
+    // whole up to sixteen lines, of a longer one the first twelve and a key for the rest.
+    const BEATS_WHOLE = 16, BEATS_FIRST = 12;
     function confirmCard() {
         const item = el('li', 'fv-chat-confirm');
         let shownState = null;
@@ -1661,18 +1663,18 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             buttons.append(tip(press('fv-chat-yes fv-primary', t('Start', '开始'), answer(true)), 'start', t), tip(press('fv-chat-no', t('Not now', '先不拍'), answer(false)), 'notNow', t));
             const why = !disabled ? '' : t(...(confirming.has(key) ? WHY.sending : !inSelectedChat() ? WHY.loading : WHY.notConnected));
             buttons.querySelectorAll('button').forEach(button => { button.disabled = disabled; if (why) button.dataset.fvTipWhy = why; });
-            const question = el('p', null, entry.question);
+            const question = el('p', null, askedWords(entry.question, t));
             const estimate = el('p', 'fv-chat-meta', entry.estimate_seconds > 0 ? about(entry.estimate_seconds, t) : ''); estimate.hidden = !estimate.textContent;
             // What is about to be made, written as on the job card; a question that carries no size or length shows only the time.
             const shape = el('p', 'fv-chat-meta', jobMeta(entry, t)); shape.hidden = !shape.textContent;
             const beats = Array.isArray(entry.beats) ? entry.beats : [];
             const outline = el('ol', 'fv-chat-beats');
-            const folded = beats.length > BEATS_SHOWN && !allBeats;
-            for (const beat of folded ? beats.slice(0, BEATS_SHOWN - 1) : beats) outline.append(el('li', null, beat));
+            const folded = beats.length > BEATS_WHOLE && !allBeats;
+            for (const beat of folded ? beats.slice(0, BEATS_FIRST) : beats) outline.append(el('li', null, beat));
             if (folded) {
-                const rest = beats.length - BEATS_SHOWN + 1;
+                const rest = beats.length - BEATS_FIRST;
                 const more = el('li', 'fv-chat-beats-more');
-                more.append(tip(press('fv-chat-link', t('{rest} more', '另外 {rest} 拍', { rest }), () => { allBeats = true; shownState = null; render(); }), 'more8', t));
+                more.append(tip(press('fv-chat-link', t('{rest} more', '另外 {rest} 条', { rest }), () => { allBeats = true; shownState = null; render(); }), 'more8', t));
                 outline.append(more);
             }
             outline.hidden = !beats.length;

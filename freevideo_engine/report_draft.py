@@ -77,10 +77,19 @@ def _block(row, t, kinds, other):
     if hardware.get('vram_total'):
         card.append('%d GB' % round(hardware['vram_total'] / 2**30))
     stages = {item.get('stage'): item.get('seconds') for item in row.get('stages') or []}
-    passes = [(item.get('timing') or {}).get('sample_seconds') for item in row.get('sampling_passes') or []]
+    sampled = row.get('sampling_passes') or []
+    passes = [(item.get('timing') or {}).get('sample_seconds') for item in sampled]
+    earlier = None      # the first pass's seconds when they were spent by the preview or stopped run this one went on from
     timed = [(t('encoding {seconds} s', '编码 {seconds} 秒', dict(seconds='{}')), stages.get('text_encoding'))]
     if len(passes) > 1 and passes[0] is not None:
-        timed.append((t('first pass {seconds} s', '一采 {seconds} 秒', dict(seconds='{}')), passes[0]))
+        if sampled[0].get('from_earlier_request') == 'preview':
+            earlier = t('First pass reused from an earlier preview: {seconds} s, not part of this time',
+                        '沿用之前预览的一采：{seconds} 秒，不算在这次用时里', dict(seconds=round(passes[0])))
+        elif sampled[0].get('from_earlier_request') == 'stopped_run':
+            earlier = t('First pass reused from an earlier stopped run: {seconds} s, not part of this time',
+                        '沿用之前停下那次的一采：{seconds} 秒，不算在这次用时里', dict(seconds=round(passes[0])))
+        else:
+            timed.append((t('first pass {seconds} s', '一采 {seconds} 秒', dict(seconds='{}')), passes[0]))
         timed.append((t('second pass {seconds} s', '二采 {seconds} 秒', dict(seconds='{}')), passes[1]))
     else:
         alone = passes[0] if len(passes) == 1 and passes[0] is not None else stages.get('sampling')
@@ -89,7 +98,7 @@ def _block(row, t, kinds, other):
     for part in (request, card, [words.format(round(seconds)) for words, seconds in timed if seconds is not None]):
         if part:
             result.append(' · '.join(part))
-    return result
+    return result + ([earlier] if earlier else [])
 
 
 class ReportDraft:

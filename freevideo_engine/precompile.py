@@ -147,6 +147,8 @@ def recent_shapes(history, limit=SHAPES):
             shape['upscale_factor'] = plan['scale']
         if plan.get('enabled') and plan.get('made_for') is not None:
             shape['made_for'] = plan['made_for']
+        if plan.get('own_points'):
+            shape['own_points'] = True
         if not all(type(shape[name]) is int and shape[name] > 0 for name in ('width', 'height', 'frames', 'base_steps')):
             continue
         key = json.dumps(shape, sort_keys=True)
@@ -205,7 +207,8 @@ def plan_request(machine, shape, history, identity):
                              base=machine['base'], checkpoint=machine['checkpoint'])
     sampling_plan = plan(canvas, shape['two_pass'], shape['task'],
                          base_steps=shape['base_steps'], refine_steps=shape['refine_steps'],
-                         scale=shape.get('upscale_factor', 2), made_for=shape.get('made_for'))
+                         scale=shape.get('upscale_factor', 2), made_for=shape.get('made_for'),
+                         own_points=shape.get('own_points', False))
     if sampling_plan['enabled'] or sampling_plan['version'] == 2:
         canvas['sampling_plan'] = sampling_plan
     profile = tuned(profile, machine, hardware, canvas, sampling_plan, shape['text_tokens'][0])

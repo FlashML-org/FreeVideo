@@ -5,14 +5,14 @@ import math
 from pathlib import Path
 import uuid
 
-from .. import video_threads
+from .. import video_colour, video_threads
 from ..comfy_assets import media_kind_of
 from ..editor_frames import display_frame, shown_pixels, shown_size
-from ..picture_open import open_picture
+from ..geometry import LONGEST_SIDE
+from ..picture_open import MOST_PIXELS, open_picture
 
 FPS = 24
 MAX_SAMPLES = 64
-MAX_CLIPS = 100
 # As the sharing export: browsers play it, and quality survives one more encode.
 VIDEO_OPTIONS = {'crf': '18', 'preset': 'fast'}
 AUDIO_BIT_RATE = 128_000
@@ -63,14 +63,40 @@ def inspect(path):
     return info
 
 
-MAX_UPLOAD_PIXELS = 50 * 1024 * 1024
-MAX_UPLOAD_SECONDS = 3600
-MAX_UPLOAD_FRAMES = 216000
+MAX_UPLOAD_PIXELS = MOST_PIXELS       # of one picture or frame
+LONG_SECONDS = 600            # of a longer recording the pieces are counted and its two ends decoded, not every frame
+END_PIECES = 48
 IMAGE_SUFFIX = {'PNG': '.png', 'JPEG': '.jpg', 'WEBP': '.webp', 'BMP': '.bmp', 'TIFF': '.tiff'}
 
 
+def _ends(container, seconds):
+    """The frames at the two ends of a long recording, then (video frames, audio seconds) in all of it as its pieces say."""
+    streams = [stream for stream in (_video_stream(container), next(iter(container.streams.audio), None)) if stream is not None]
+    frames, length, seen = 0, 0., {}
+    for packet in container.demux(streams):
+        if not packet.size:
+            continue
+        seen[packet.stream.index] = seen.get(packet.stream.index, 0) + 1
+        if seen[packet.stream.index] <= END_PIECES:
+            yield from packet.decode()
+        if packet.stream.type == 'video':
+            frames += 1
+        elif packet.duration:
+            length += float(packet.duration * packet.time_base)
+    for stream in streams:
+        stream.codec_context.flush_buffers()
+    container.seek(int(max(0, seconds - 2) * 1000000))
+    last = 0
+    for frame in container.decode(streams[0]):
+        last += 1
+        yield frame
+    if not last:
+        raise ValueError('The end of the recording cannot be read')
+    yield frames, length
+
+
 def validate_upload(path):
-    """Decode before publication, with bounded dimensions, duration and work."""
+    """Decode before publication, with bounded dimensions and work."""
     info = inspect(path)
     if info['kind'] == 'image':
         with open_picture(path) as image:
@@ -85,8 +111,8 @@ def validate_upload(path):
                 image.seek(i)
                 image.load()
         return info, suffix
-    if info.get('seconds') is None or not 0 < info['seconds'] <= MAX_UPLOAD_SECONDS:
-        raise ValueError('Media duration exceeds upload limit')
+    if info.get('seconds') is None or not 0 < info['seconds'] < math.inf:
+        raise ValueError('Media without a duration')
     if info.get('width', 1) * info.get('height', 1) > MAX_UPLOAD_PIXELS:
         raise ValueError('Video dimensions exceed upload limit')
     count = video_frames = 0
@@ -99,13 +125,15 @@ def validate_upload(path):
                   '.ogg' if 'ogg' in formats else '.aac' if 'aac' in formats else None)
         if suffix is None:
             raise ValueError('Unsupported decoded container format')
-        for frame in container.decode():
+        for frame in container.decode() if info['seconds'] <= LONG_SECONDS else _ends(container, info['seconds']):
             count += 1
-            if hasattr(frame, 'width'):
+            if isinstance(frame, tuple):
+                video_frames, audio_seconds = frame
+            elif hasattr(frame, 'width'):
                 video_frames += 1
             elif getattr(frame, 'sample_rate', 0):
                 audio_seconds += frame.samples / frame.sample_rate
-            if count > MAX_UPLOAD_FRAMES or getattr(frame, 'width', 1) * getattr(frame, 'height', 1) > MAX_UPLOAD_PIXELS:
+            if getattr(frame, 'width', 1) * getattr(frame, 'height', 1) > MAX_UPLOAD_PIXELS:
                 raise ValueError('Media exceeds decoded resource limit')
     if count == 0:
         raise ValueError('Empty media')
@@ -197,8 +225,8 @@ def assemble(clips, out, *, transition='cut', transition_seconds=.5, width=None,
     import av
     import numpy as np
     from ..file_ops import publish
-    if not isinstance(clips, (list, tuple)) or not 1 <= len(clips) <= MAX_CLIPS:
-        raise ValueError('clips must list 1 to %d videos' % MAX_CLIPS)
+    if not isinstance(clips, (list, tuple)) or not clips:
+        raise ValueError('clips must list at least 1 video')
     if transition not in ('cut', 'crossfade'):
         raise ValueError("transition must be 'cut' or 'crossfade'")
     if type(audio) is not bool:
@@ -219,7 +247,7 @@ def assemble(clips, out, *, transition='cut', transition_seconds=.5, width=None,
         raise ValueError('Give both width and height, or neither')
     if width is None:
         width, height = plans[0]['width'] // 2 * 2, plans[0]['height'] // 2 * 2
-    width, height = _integer(width, 'width', 16, 4096), _integer(height, 'height', 16, 4096)
+    width, height = _integer(width, 'width', 16, LONGEST_SIDE), _integer(height, 'height', 16, LONGEST_SIDE)
     if width % 2 or height % 2:
         raise ValueError('width and height must be even')
     starts, position = [], 0
@@ -247,7 +275,7 @@ def assemble(clips, out, *, transition='cut', transition_seconds=.5, width=None,
             progress(dict(done=written, total=total))
     try:
         with av.open(str(temporary), 'w', format='mp4', options={'movflags': 'faststart'}) as writer:
-            stream = writer.add_stream('libx264', rate=FPS)
+            stream = video_colour.written(writer.add_stream('libx264', rate=FPS))
             stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p'
             stream.options = dict(VIDEO_OPTIONS)
             video_threads.pin(stream)      # after the options: it adds to them
@@ -619,7 +647,7 @@ def _last(container, stream, origin):
 def _timed(container, stream, origin):
     rate = _rate(stream)
     previous = None
-    for frame in container.decode(stream):
+    for frame in video_colour.frames(container, stream):
         if frame.pts is not None:
             time = (Fraction(frame.pts) - origin) * stream.time_base
         else:

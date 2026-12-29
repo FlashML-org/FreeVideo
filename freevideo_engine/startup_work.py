@@ -9,6 +9,7 @@ import threading
 import time
 
 from . import comfy_bridge
+from .base_model import none_installed
 
 PREFETCH_DELAY = 15.
 # When it is first looked whether one of two models' whole weight files can go, and how often after that.
@@ -32,7 +33,7 @@ def background_compile():
     if os.environ.get('FREEVIDEO_BACKGROUND_COMPILE', 'auto').lower() in ('0', 'off', 'false'):
         return False
     root, machine = comfy_bridge.installation()
-    if machine.get('device_backend') == 'mps' or machine.get('gpu_vendor') == 'amd' or machine.get('video_model') is False:
+    if machine.get('device_backend') == 'mps' or machine.get('gpu_vendor') == 'amd' or none_installed(machine):
         return False
     source = comfy_bridge.source_root()
     environment = comfy_bridge.engine_environment(root, source)
@@ -134,7 +135,7 @@ def begin():
 def video_ready():
     """Whether this installation can make a video: its engine and a video model are there."""
     try:
-        return comfy_bridge.installation()[1].get('video_model') is not False
+        return not none_installed(comfy_bridge.installation()[1])
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
         return False
 

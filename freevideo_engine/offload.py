@@ -917,6 +917,51 @@ class LayerOffloader:
         if forget is not None:
             forget(index)
 
+    def release_pinned(self, index):
+        """Give layer `index`'s locked host planes back at an idle step boundary; the bytes given back.
+
+        The reverse of adopt_pinned: later steps take the layer from its device copy when one is cached, else from its
+        file through the staging buffers, as a layer that was never locked, so every step computes with the same
+        bytes. The caller returns torch's host cache. A layer not locked, or without a file source, is left as it is.
+        """
+        if self.expected or self.pending or self.host_pending or self.ahead or self.closed:
+            raise RuntimeError('Releasing a layer requires an idle step boundary')
+        if not self.pinned_layers[index] or self.weight_source is None:
+            return 0
+        self.copy_stream.synchronize()  # a copy out of the planes may still run
+        if self.pinned_sources:
+            # Every layer was locked, so nothing was staged so far.
+            sizes = {}
+            for layout in self.layout:
+                counts = {}
+                for _, _, dtype, _, count, _ in layout:
+                    counts[dtype] = counts.get(dtype, 0) + count
+                for dtype, count in counts.items():
+                    sizes[dtype] = max(sizes.get(dtype, 0), count)
+            for slot in self.slots:
+                for dtype, count in sizes.items():
+                    try:
+                        slot.host[dtype] = locked_plane(count, dtype, self.device)
+                    except (RuntimeError, MemoryError):
+                        self.pinned_staging = False
+                        slot.host[dtype] = torch.empty(count, dtype=dtype)
+        layer, weights, layout = self.layers[index], self.cpu[index], self.layout[index]
+        layer._freevideo_streamed_layout = _StreamedLayout(weakref.ref(self.weight_source), index, tuple(
+            (weakref.ref(parameter), name, dtype, count, shape) for parameter, name, dtype, _, count, shape in layout))
+        freed = 0
+        for parameter, name, dtype, _, count, _ in layout:
+            freed += count * parameter.element_size()
+            parameter.data = weights[name] = torch.empty(0, dtype=dtype)
+        self.pinned_layers[index] = self.pinned_sources = False
+        if index in self.adopted_layers:
+            self.adopted_layers.remove(index)
+            self.adopted_bytes -= freed
+        if self.read_ahead is not None:
+            self.read_ahead.close()
+            self.read_ahead = self.weight_source.read_ahead(self.layout,
+                [pinned or i in self.cache_candidates for i, pinned in enumerate(self.pinned_layers)])
+        return freed
+
     def cached_bytes(self):
         return sum(t.numel() * t.element_size() for slot in self.cached.values() for t in slot.device.values())
 

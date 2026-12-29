@@ -21,6 +21,7 @@ from pathlib import Path
 from statistics import mean, median
 
 from . import finished_records
+from .long_paths import io_path
 from .monitoring import _count, step_activity, worker_gpu
 
 VERSION = 1
@@ -45,6 +46,8 @@ STAGES = ('prompt', 'load', 'first', 'second', 'render', 'other')
 # What the card waits for while a phase of decoding and saving (decode.py) keeps it idle.
 PHASES = dict(vae_load='model', audio_load_decode='model', video_postprocess='colors', rgb_save='saving', audio_save='saving',
               mp4_save='saving')
+MONITOR = '.engine.gpu.csv'
+ATTEMPT = re.compile(r'[0-9A-Za-z_-]{1,64}\Z')
 IDENTITY = re.compile(r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}\Z')
 WORD = re.compile(r'[A-Za-z0-9_./+-]{1,40}\Z')
 # The line that says the earlier works were read.
@@ -78,7 +81,8 @@ def _kept(values):
 
 
 def kind(report):
-    """What makes two runs the same work: the card, the size, the length, the steps, what it was made from, the LoRAs."""
+    """What makes two runs the same work: the card, the size, the length, the steps, what it was made from, the LoRAs, and
+    the model with its acceleration LoRA. A run that names no model was made with the hybrid one (base_model)."""
     geometry, engine = _map(report.get('geometry')), _map(report.get('video'))
     profile = _map(report.get('profile'))
     hardware = _map(_map(profile.get('policy')).get('hardware')) or _map(report.get('runtime_hardware'))
@@ -99,6 +103,8 @@ def kind(report):
         task=_word(config.get('task')) or _word(_map(engine.get('conditioning_info')).get('task')),
         references=(geometry.get('reference_video_tokens') or 0) + (geometry.get('reference_audio_tokens') or 0),
         loras=hashlib.sha256(json.dumps(loras, default=str).encode()).hexdigest()[:8] if loras else None,
+        model=_word(_map(_map(engine.get('config')).get('model')).get('attention')),
+        maker=_word(str(report.get('weight_delta') or _map(report.get('model_lora')).get('sha256') or '')[:8]),
         cache=_word(_map(engine.get('step_cache')).get('mode')),
         fast=_word(report.get('fast_mode')),
         part=next((part for name, part in (('upscaled_preview', 'second_pass'), ('preview', 'preview'), ('upscaled_work', 'larger_copy'),
@@ -146,6 +152,36 @@ def stages(report):
     return {name: round(found[name], 2) for name in STAGES if found.get(name) is not None}, gone
 
 
+def earlier(csv_path, attempts=None):
+    """The monitor files of the request's processes before the last one, in order: each new process begins a new file, and
+    the one before it lies with what that attempt left (generate.archive). `attempts` are the request's own rows, else
+    those of its summary beside the file: the folder can also hold what an earlier request left there."""
+    path = io_path(csv_path)
+    folder = path.with_name(path.name.removesuffix(MONITOR) + '.artifacts') / 'attempts'
+    if not path.name.endswith(MONITOR) or not folder.is_dir():
+        return []
+    if attempts is None:
+        try:
+            attempts = _map(json.loads(path.with_name(path.name.removesuffix(MONITOR) + '.request.json').read_bytes())).get('resource_attempts')
+        except (OSError, ValueError):
+            return []
+    ids = [_map(one).get('id') for one in _list(attempts)[:-1]]
+    return [folder / ('%02d-%s' % (index, one)) / path.name for index, one in enumerate(ids, 1)
+            if isinstance(one, str) and ATTEMPT.fullmatch(one)]
+
+
+def joined(csv_path, before, *names):
+    """(columns() of the last process's file with those `before` it, when the last one begins). A row with nothing but its
+    time ends each of them: between two processes nothing was read."""
+    rows = columns(csv_path, *names)
+    since = rows[0][0] if rows else 0.
+    for path in reversed(before if rows else ()):
+        found = columns(path, *names)
+        if found and found[-1][0] < rows[0][0]:
+            rows = [*found, (found[-1][0], *[None] * (len(names) - 1)), *rows]
+    return rows, since
+
+
 def columns(csv_path, *names):
     """[(value of each named column)] of the card's monitor file in time order, or []; the first name is the time."""
     def number(row, name):
@@ -164,39 +200,78 @@ def columns(csv_path, *names):
     return sorted((row for row in found if row[0] is not None), key=lambda row: row[0])
 
 
-def samples(csv_path):
-    """[(time, use %, bytes used, bytes of the card, other programs' %)] of the card's monitor file, or []."""
-    return columns(csv_path, 'monotonic_seconds', 'gpu_util_percent', 'used_bytes', 'total_bytes', 'other_programs_percent')
+def samples(csv_path, before=()):
+    """([(time, use %, bytes used, bytes of the card, other programs' %)] of the card's monitor files, or []; when the
+    last one begins)."""
+    return joined(csv_path, before, 'monotonic_seconds', 'gpu_util_percent', 'used_bytes', 'total_bytes', 'other_programs_percent')
 
 
-def spans(engine, rows):
+def _timed(engine):
+    return [row for row in _list(_map(_map(engine).get('sampling_memory')).get('steps')) if isinstance(row, dict)
+            and _seconds(row.get('monotonic_seconds')) is not None and _seconds(row.get('seconds')) is not None]
+
+
+def sampled(engine, attempts=()):
+    """[(pass, step)]: the sampling steps this run's video was made by, in order, each with the time it ended.
+
+    The last process has its own steps only. Those it took over are in the record of the attempt before it that made
+    them, and are the ones the passes name, by their very seconds; one that was made again after it is not among them."""
+    own, passes = _timed(engine), [_list(_map(one).get('step_seconds')) for one in _list(engine.get('sampling_passes'))]
+    first = len(passes[0]) if len(passes) >= 2 else None
+    total = max(len(own), sum(map(len, passes)))
+    found = [(total - len(own) + index, row) for index, row in enumerate(own)]
+    taken = [seconds for one in passes for seconds in one][:total - len(own)]
+    made = sorted((row for one in _list(attempts) for row in _timed(_map(one).get('metrics'))), key=lambda row: row['monotonic_seconds'])
+    for index in reversed(range(len(taken))):
+        while made and (made[-1]['seconds'] != taken[index] or found and made[-1]['monotonic_seconds'] >= found[0][1]['monotonic_seconds']):
+            made.pop()
+        if not made:
+            break
+        found.insert(0, (index, made.pop()))
+    return [('first' if first is None or index < first else 'second', row) for index, row in found]
+
+
+def _began(steps, since):
+    """The first of the steps that the last process made: loading came before it."""
+    return next((index for index, (_, row) in enumerate(steps) if row['monotonic_seconds'] - row['seconds'] >= since - 1), 0)
+
+
+def _decoded_only(steps, since):
+    """Whether the last process made none of the steps."""
+    return steps[-1][1]['monotonic_seconds'] <= since
+
+
+def spans(engine, rows, steps=None, since=0.):
     """[(step, start, end, reading)] of the engine's part of a run on the monitor's clock: loading, each sampling step
-    and each phase of decoding, `reading` what was counted beside it. [] when the steps carry no time."""
-    steps = [row for row in _list(_map(engine.get('sampling_memory')).get('steps')) if isinstance(row, dict)
-             and _seconds(row.get('monotonic_seconds')) is not None and _seconds(row.get('seconds')) is not None]
+    and each phase of decoding, `reading` what was counted beside it. [] when the steps carry no time. `steps` as from
+    sampled(); the last process's readings begin at `since`."""
+    steps = sampled(engine) if steps is None else steps
     if not steps or not rows:
         return []
-    passes = _list(engine.get('sampling_passes'))
-    first = len(_list(_map(passes[0]).get('step_seconds'))) if len(passes) >= 2 else len(steps)
-    found, begin = [], steps[0]['monotonic_seconds'] - steps[0]['seconds']
-    if rows[0][0] < begin:
+    last, decoded = steps[-1][1]['monotonic_seconds'], _decoded_only(steps, since)
+    found, steps = [], [one for one in steps if one[1]['monotonic_seconds'] > rows[0][0]]
+    if decoded:
+        since = 0.      # what is said of loading is of the process that made the steps
+    own = _began(steps, since)
+    begin = steps[own][1]['monotonic_seconds'] - steps[own][1]['seconds'] if steps else 0.
+    since = max([rows[0][0], since, *[row['monotonic_seconds'] for _, row in steps[:own]]])
+    for name, row in steps:
+        found.append((name, row['monotonic_seconds'] - row['seconds'], row['monotonic_seconds'], row))
+    if since < begin:
         load = _seconds(engine.get('load_seconds'))
-        found.append(('load', max(rows[0][0], begin - load) if load is not None else rows[0][0], begin, {}))
-    for index, row in enumerate(steps):
-        found.append(('first' if index < first else 'second', row['monotonic_seconds'] - row['seconds'],
-                      row['monotonic_seconds'], row))
-    at = steps[-1]['monotonic_seconds']
+        found.insert(own, ('load', max(since, begin - load) if load is not None else since, begin, {}))
+    at = last
     phases = [row for row in _list(engine.get('decode_paging')) if isinstance(row, dict) and _seconds(row.get('seconds')) is not None]
     render = _seconds(engine.get('decode_save_seconds'))
     if phases and render is not None:
         # The phases follow each other at the end of decoding; what comes before them (freeing the video model) is a gap.
-        end = min(rows[-1][0], at + render + 5)
+        end = rows[-1][0] if decoded else min(rows[-1][0], at + render + 5)
         at = max(at, end - sum(row['seconds'] for row in phases))
         for row in phases:
             found.append(('render', at, min(at + row['seconds'], rows[-1][0]), row))
             at += row['seconds']
     elif render is not None:
-        found.append(('render', at, rows[-1][0], {}))
+        found.append(('render', max(at, rows[-1][0] - render) if decoded else at, rows[-1][0], {}))
     return [row for row in found if row[2] > row[1]]
 
 
@@ -241,12 +316,12 @@ def stretches(found, rows):
     return result
 
 
-def waits(engine, rows):
+def waits(engine, rows, steps=None, since=0.):
     """[{stage, seconds, of, for}]: how long the card waited in each step, by what for; `of` is how long that step was watched.
 
     Only while the monitor ran. A stretch shorter than WAIT_SECONDS is the ordinary gap between two pieces of work."""
     found, watched = {}, {}
-    parts = spans(engine, rows)
+    parts = spans(engine, rows, steps, since)
     for stage, start, end, _ in parts:
         watched[stage] = watched.get(stage, 0.) + (end - start)
     for stage, start, end, reason in stretches(parts, rows):
@@ -255,27 +330,49 @@ def waits(engine, rows):
             for (stage, reason), seconds in sorted(found.items(), key=lambda item: -item[1])]
 
 
-def timeline(took, engine, rows, total):
+def timeline(took, engine, rows, total, steps=None, since=0.):
     """[(step, start, end)] in seconds from the start of the request, in the order they ran and without a gap: what no
     step claims is `other`, where it was. [] when the record does not place the steps.
 
     The monitor stops as the request ends (under a second apart in our own works), which puts its clock on the request's.
     Sampling ends with its last step; the passes and loading lie before it one after another, as long as stages() says.
+    Where the last process took over steps, loading lies before its own first one: between the passes, or within one, which
+    is then in two pieces. One that took over both passes only decoded, up to the end of the request.
     The prompt has no time of its own in the record: it is put at the start."""
-    steps = [row for row in _list(_map(engine.get('sampling_memory')).get('steps')) if isinstance(row, dict)
-             and _seconds(row.get('monotonic_seconds')) is not None]
+    steps = sampled(engine) if steps is None else steps
     if not steps or not rows or not total:
         return []
     shift = total - rows[-1][0]
-    at = steps[-1]['monotonic_seconds'] + shift
+    at = steps[-1][1]['monotonic_seconds'] + shift
     placed = []
     if took.get('render'):
-        end = min(total, at + took['render'] + 5)
+        end = total if _decoded_only(steps, since) else min(total, at + took['render'] + 5)
         placed.append(('render', end - took['render'], end))
-    for name in ('second', 'first', 'load'):
-        if took.get(name):
-            placed.append((name, at - took[name], at))
-            at -= took[name]
+    own = _began(steps, since)
+    begins = steps[own][1]['monotonic_seconds'] - steps[own][1]['seconds'] + shift
+    before = steps[own - 1][1]['monotonic_seconds'] + shift if own else None      # where the process before it stopped
+    unplaced = True       # loading
+    def put(name, seconds):
+        nonlocal at
+        if seconds:
+            placed.append((name, at - seconds, at))
+            at -= seconds
+    for name in ('second', 'first'):
+        left = took.get(name)
+        if unplaced and steps[own][0] == name:
+            if before is not None and steps[own - 1][0] == name and left:
+                after = min(left, at - begins)
+                put(name, after)
+                left -= after
+            else:
+                put(name, left)
+                left = None
+            put('load', took.get('load'))
+            unplaced = False
+            at = at if before is None else min(at, before)
+        put(name, left)
+    if unplaced:
+        put('load', took.get('load'))
     if took.get('prompt'):
         placed.append(('prompt', 0., took['prompt']))
     result, at = [], 0.
@@ -294,7 +391,7 @@ def timeline(took, engine, rows, total):
     return result
 
 
-def idle(engine, rows, total, placed):
+def idle(engine, rows, total, placed, steps=None, since=0.):
     """[{at, seconds, step, for}]: each stretch of IDLE_SHOWN seconds or more in which the card waited, on the request's
     clock; `for` as in waits, left out when the readings do not say. Neighbours that waited for the same are one."""
     if not rows or not placed:
@@ -303,7 +400,7 @@ def idle(engine, rows, total, placed):
     parts, at = [], rows[0][0]
     # Loading ends where the timeline ends it; what is prepared from there to the first sampling step is no loading.
     found = [('load', start - shift, end - shift, {}) for name, start, end in placed if name == 'load']
-    found += [row for row in spans(engine, rows) if row[0] != 'load']
+    found = sorted(found + [row for row in spans(engine, rows, steps, since) if row[0] != 'load'], key=lambda row: row[1])
     for stage, start, end, reading in [*found, (None, rows[-1][0], rows[-1][0], {})]:
         if start > at:
             parts.append((None, at, start, {}))
@@ -323,11 +420,11 @@ def idle(engine, rows, total, placed):
 
 
 def band(csv_path, total, detail=False):
-    """How busy the card was through a run, from the work's own monitor file; None without one (a deleted work).
+    """How busy the card was through a run, from the work's own monitor files; None without one (a deleted work).
 
     {start, every, use: [%]}: `start` is the second of the request the first value begins at, each value the mean over
     `every` seconds, null where nothing was read. With detail also memory_gb (most), temperature (most) and watts (mean)."""
-    rows = columns(csv_path, 'monotonic_seconds', 'gpu_util_percent', 'used_bytes', 'temperature_c', 'power_mw')
+    rows, _ = joined(csv_path, earlier(csv_path), 'monotonic_seconds', 'gpu_util_percent', 'used_bytes', 'temperature_c', 'power_mw')
     if not rows or not total:
         return None
     every = next((one for one in (.5, 1., 2., 5., 10.) if total / one <= BAND_VALUES), 30.)
@@ -352,7 +449,7 @@ def band(csv_path, total, detail=False):
     return result
 
 
-def evidence(report, csv_path=None):
+def evidence(report, csv_path=None, before=(), steps=None):
     """The readings the causes are judged from. A reading that was not taken is left out."""
     engine = _map(report.get('video'))
     measured = _map(worker_gpu(report))
@@ -374,7 +471,8 @@ def evidence(report, csv_path=None):
         result['battery'] = awake['battery']
     from .slow_cause import others_bytes
     held = others_bytes(report.get('profile'), report.get('resource_planning'))
-    steps = [dict(row) for row in _list(_map(engine.get('sampling_memory')).get('steps')) if isinstance(row, dict)]
+    steps = [dict(row) for _, row in steps] if steps else [
+        dict(row) for row in _list(_map(engine.get('sampling_memory')).get('steps')) if isinstance(row, dict)]
     over = [_map(_map(row.get('windows')).get('local')).get('over_budget_samples') for row in steps]
     over = [value for value in over if type(value) in (int, float)]
     result.update(held_gb=None if held is None else round(held / 2**30, 1),
@@ -382,7 +480,7 @@ def evidence(report, csv_path=None):
     slow_by = report.get('slow_by')
     if slow_by in ('paging', 'vram_others', 'disk', 'power'):
         result['slow_by'] = slow_by
-    if csv_path is not None and steps and step_activity(csv_path, steps):
+    if csv_path is not None and steps and sum(step_activity(path, steps) for path in [*before, csv_path]):
         used = [_map(row.get('device_activity')).get('gpu_util_mean_percent') for row in steps]
         used = [value for value in used if type(value) in (int, float)]
         result['use'] = round(median(used)) if used else None
@@ -421,18 +519,21 @@ def row(report, csv_path=None, *, identity=None, at=None, release=None):
     steps, reused = stages(report)
     if what.get('part') == 'second_pass':
         reused = [name for name in reused if name != 'first']   # every run of this kind has it from the preview
-    watched = samples(csv_path) if csv_path is not None else []
+    attempts = _list(report.get('resource_attempts'))
+    before = earlier(csv_path, attempts) if csv_path is not None else []
+    watched, since = samples(csv_path, before) if csv_path is not None else ([], 0.)
+    engine, made = report['video'], sampled(report['video'], attempts[:-1])
     build = _map(report.get('runtime_code')).get('version')
-    placed = timeline(steps, report['video'], watched, total)
+    placed = timeline(steps, engine, watched, total, made, since)
     return _kept(dict(
         v=VERSION, id=identity if isinstance(identity, str) and IDENTITY.fullmatch(identity) else None,
         at=round(at) if type(at) in (int, float) and at > 0 else None,
         release=_word(release), build=_word(build), key=key(what), kind=what, total=round(total, 2), stages=steps,
         reused=reused or None, timeline=[[name, round(start, 1), round(end, 1)] for name, start, end in placed] or None,
-        idle=idle(report['video'], watched, total, placed) or None, waits=waits(report['video'], watched) if watched else None,
+        idle=idle(engine, watched, total, placed, made, since) or None, waits=waits(engine, watched, made, since) if watched else None,
         busy=round(100 * sum(one[1] >= IDLE_PERCENT for one in watched if one[1] is not None)
                    / max(1, sum(one[1] is not None for one in watched))) if watched else None,
-        evidence=evidence(report, csv_path)))
+        evidence=evidence(report, csv_path, before, made)))
 
 
 def append(root, values):

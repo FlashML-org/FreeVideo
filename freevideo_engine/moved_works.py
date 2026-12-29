@@ -31,6 +31,12 @@ def same_work(saved, video):
     return old is not None and new is not None and old[1] == new[1]
 
 
+def work(saved, root):
+    """Where the work a record names by this path lies under the present folder of creations; None when it names none."""
+    found = _split(saved)
+    return None if found is None else Path(root) / found[1]
+
+
 def here(value, saved, video):
     """`value` (a record of this video) with each path under the folder it was made in read under the present folder.
     `saved` is the video's own path in that record. Only a path to something that is there, inside the present

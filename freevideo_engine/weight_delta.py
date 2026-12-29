@@ -10,6 +10,7 @@ The file is safetensors. For an INT8 tensor NAME:
   NAME.at, NAME.by   int32 places and int8 values of the changes of more than one.
 No place occurs twice, so the order in which a card writes them does not matter.
 Any other tensor that differs (scales, some in BF16) is there whole under its own name.
+It reaches the blocks, the text refiner and the layers around them (ROOT), so a whole other training of the model fits.
 
 A LoRA that also changes the time modulation of the blocks names itself in the metadata (`modulation`): its sampling
 tables are other ones, kept beside those of the prepared weights and found by that name (tables_manifest).
@@ -22,6 +23,8 @@ import re
 
 FORMAT = 'freevideo-int8-delta-2'
 SKIP, STEP = 254, 126
+# The layers around the blocks. Their weights lie in root.safetensors, and they are always on the card.
+ROOT = ('time_embedder', 'context_embedder', 'token_refiner.final_norm', 'proj_in', 'audio_proj_in', 'norm_out', 'proj_out', 'audio_proj_out')
 NO_TABLE = 'This acceleration LoRA brings no sampling table for these steps'
 # Bytes of code worked on at a time: what a card needs beside the block is about ten times this.
 PART = 1 << 21
@@ -131,6 +134,9 @@ def for_weights(file, sha256, cache, tables=None):
         raise ValueError('The weight change is damaged or another one: ' + file.name)
     with safe_open(str(file), framework='numpy') as opened:
         base, modulation = base_of(opened.metadata()), opened.metadata().get('modulation')
+        if not modulation and any(name.startswith('time_embedder.') for name in opened.keys()):
+            # The sampling tables of the blocks were made with the other one.
+            raise ValueError('This change of the time embedding names no sampling tables')
     if base != _groups(json.loads(io_path(Path(cache) / 'manifest.json').read_text(encoding='utf-8'))):
         raise ValueError('This change belongs to other weights')
     if tables is None:
@@ -138,6 +144,18 @@ def for_weights(file, sha256, cache, tables=None):
     if not re.fullmatch('[0-9a-f]{64}', tables):
         raise ValueError('Sampling tables are named by a SHA-256')
     return dict(path=str(file), sha256=sha256, tables=tables, modulation=tables_name(tables, modulation))
+
+
+def modulation(file, tables=None):
+    """The name for_weights gives the sampling tables of this change, from its header alone; None where they are the model's own,
+    or the file is not there: the video itself says so."""
+    from .long_paths import io_path
+    from .lora_check import read_header
+    try:
+        own = (read_header(io_path(file))[1] or {}).get('modulation')
+    except (OSError, ValueError):
+        own = None
+    return tables_name(tables, own) if tables else own
 
 
 def tables_name(tables, modulation=None):
@@ -320,7 +338,8 @@ class WeightDelta:
     @staticmethod
     def _place(layer):
         kind, _, index = layer.rpartition('.')
-        return ('', 'token_refiner.refiner_blocks', 'transformer_blocks').index(kind), int(index) if kind else 0
+        order = {'token_refiner.refiner_blocks': 1, 'transformer_blocks': 2}
+        return order.get(kind, 0), int(index) if kind in order else 0
 
     @staticmethod
     def _layer(path, rows):
@@ -354,15 +373,22 @@ class WeightDelta:
 
     @staticmethod
     def _split(key):
-        found = re.match(r'((?:transformer_blocks|token_refiner\.refiner_blocks)\.\d+|norm_out)\.(.+)$', key)
+        found = re.match(r'((?:transformer_blocks|token_refiner\.refiner_blocks)\.\d+|' + '|'.join(map(re.escape, ROOT)) + r')\.(.+)$', key)
         if found is None:
             raise ValueError('A weight change does not reach this layer: ' + key)
         return found.groups()
 
     def bind(self, model):
         """Every layer carries its own part; whoever brings its weights to the card adds it (LayerOffloader, the engine)."""
-        for name, layer in blocks(model):
+        for name, layer in self.places(model):
             layer._freevideo_change = self.layers.get(name)
+
+    def places(self, model):
+        """blocks(model), after a look that it has every layer this reaches."""
+        found = list(blocks(model))
+        if not self.layers.keys() <= dict(found).keys():
+            raise ValueError('This change belongs to other weights')
+        return found
 
 
 def blocks(model):
@@ -370,7 +396,10 @@ def blocks(model):
                            ('transformer_blocks.', model.transformer_blocks)):
         for index, layer in enumerate(layers):
             yield prefix + str(index), layer
-    yield 'norm_out', model.norm_out
+    held = dict(model.named_modules())
+    for name in ROOT:
+        if name in held:
+            yield name, held[name]
 
 
 def on_card(layer):

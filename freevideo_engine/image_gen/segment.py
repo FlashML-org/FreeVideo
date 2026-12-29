@@ -5,7 +5,8 @@ from .. import picture_size
 from ..picture_open import open_picture
 
 
-# Bound full-resolution candidate logits as well as image decompression.
+# The most pixels looked at at once: three candidate masks of the picture's own size are held in memory. A larger picture (a
+# phone's photo, an enlarged one) is looked at smaller, and its mask is brought back to its size.
 MAX_PIXELS = 4096 * 4096
 MAX_POINTS = 16
 
@@ -18,7 +19,7 @@ def validate_points(points, size=None):
                 or any(type(v) not in (int, float) or type(v) is float and not math.isfinite(v)
                        for v in point[:2])
                 or type(point[2]) is not int or point[2] not in (0, 1)
-                or any(not 0 <= v < MAX_PIXELS for v in point[:2])
+                or any(not 0 <= v < 2**31 for v in point[:2])
                 or size is not None and (point[0] >= size[0] or point[1] >= size[1])):
             raise ValueError('invalid_points')
     if not any(p[2] for p in points):
@@ -29,12 +30,22 @@ def load_image(path):
     from PIL import Image
     try:
         with open_picture(path) as image:
-            if image.width * image.height > MAX_PIXELS:
-                raise ValueError('invalid_media')
             # Match region_edit: coordinates and output dimensions are stored pixels.
             return image.convert('RGB')
     except (OSError, ValueError, Image.DecompressionBombError) as error:
         raise ValueError('invalid_media') from error
+
+
+def within(image, points, most=None):
+    """The picture in at most `most` pixels (MAX_PIXELS) and the points on it; both unchanged where it is not larger."""
+    most = MAX_PIXELS if most is None else most
+    width, height = image.size
+    if width * height <= most:
+        return image, points
+    scale = math.sqrt(most / (width * height))
+    size = max(1, int(width * scale)), max(1, int(height * scale))
+    across, down = size[0] / width, size[1] / height
+    return picture_size.resize(image, size), [[p[0] * across, p[1] * down, p[2]] for p in points]
 
 
 def build_model(checkpoint):
@@ -97,7 +108,8 @@ class Segmenter:
         import torch
         from PIL import Image
         validate_points(points, image.size)
-        image = image.convert('RGB')
+        asked = image.size
+        image, points = within(image.convert('RGB'), points)
         key = image.size, hashlib.sha256(image.tobytes()).digest()
         # The reference adapter groups positive points before negative points.
         ordered = [p for p in points if p[2]] + [p for p in points if not p[2]]
@@ -111,7 +123,8 @@ class Segmenter:
                 point_coords=np.asarray([p[:2] for p in ordered], dtype=np.float32),
                 point_labels=np.asarray([p[2] for p in ordered], dtype=np.int32),
                 multimask_output=True)
-            return Image.fromarray(masks[int(np.argmax(scores))].astype(bool).astype(np.uint8) * 255)
+            mask = Image.fromarray(masks[int(np.argmax(scores))].astype(bool).astype(np.uint8) * 255)
+        return mask if mask.size == asked else picture_size.resize(mask, asked, Image.Resampling.NEAREST)
 
     def clear_image(self):
         self.key = None

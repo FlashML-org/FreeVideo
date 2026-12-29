@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import picture_size, shared_file
+from . import picture_size, shared_file, video_colour
 
 REMOVE_PROMPT = ('The same scene with nothing in that place: only the background and surroundings that were '
                  'behind it, continuous with the rest of the picture, as if the thing had never been there.')
@@ -297,7 +297,7 @@ def _pictures(path):
     import av
     from .continuation_tail import _picture
     with av.open(str(path)) as container:
-        for frame in container.decode(video=0):
+        for frame in video_colour.frames(container):
             yield _picture(frame, container.streams.video[0].sample_aspect_ratio)
 
 
@@ -317,7 +317,7 @@ def compose(drawn, region, pictures, masks, total, output, kept=None):
     count = 0
     with av.open(region['clip']) as reader, \
             av.open(str(temporary), 'w', format='mp4', options={'movflags': 'use_metadata_tags+faststart'}) as writer:
-        stream = writer.add_stream('libx264', rate=FPS)
+        stream = video_colour.written(writer.add_stream('libx264', rate=FPS))
         stream.width, stream.height, stream.pix_fmt = width, height, 'yuv420p'
         # The kept area is encoded a second time; a finer quality than a new video's keeps it close to the original.
         stream.options = {'crf': '16'}

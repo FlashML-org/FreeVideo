@@ -15,7 +15,7 @@ from .media_request import digest, verify_files
 # Fields every progress event of this module carries; the Fast adapter's own preparation sets fast=True.
 EVENT_EXTRA = {}
 from .monitoring import save
-from . import lora_names, model_folder, online_lora_folders
+from . import interval_heads, lora_names, model_folder, online_lora_folders
 from .storage import fingerprint
 from .tensor_io import open_tensors
 
@@ -103,6 +103,20 @@ def _take_factors(beside, block, patches, output):
     return group, modules
 
 
+def _written(output, label, values):
+    """Write one file of the folder; its group row."""
+    relative = f'lora/{label}.safetensors'
+    destination = output / relative
+    destination.parent.mkdir(exist_ok=True)
+    temporary = destination.with_suffix('.partial')
+    save_file(values, temporary)
+    if destination.is_file() and digest(destination) == digest(temporary):
+        temporary.unlink()      # left by a removal that stopped, and perhaps still open there: Windows would not replace it
+    else:
+        temporary.replace(destination)
+    return dict(group=f'lora/{label}', file=relative, bytes=destination.stat().st_size, sha256=digest(destination))
+
+
 @torch.no_grad()
 def prepare(cache, adapters, output_root=None):
     cache = Path(cache).resolve()
@@ -120,6 +134,9 @@ def prepare(cache, adapters, output_root=None):
     # layers outside its linear projections, so those patches alone are skipped and
     # counted by category in the report; every low-rank linear patch still applies.
     skip_modulation = precision == 'int8'
+    headed = [row for row in adapters if row.get('heads')]
+    if headed and (precision != 'int8' or len(headed) > 1):
+        raise ValueError('An acceleration LoRA with output heads of its own needs the int8 model, and is the only one of its kind')
     if precision not in ('fp8', 'int8') or (not skip_modulation and not _supported(adapters, manifest.get('linears', {}), False)):
         # Full-difference, bias and modulation patches retain the existing
         # exact preparation path. Never silently omit an unsupported patch.
@@ -154,7 +171,8 @@ def prepare(cache, adapters, output_root=None):
     targets = {name: dict(shape=spec['weight_shape']) for name, spec in manifest['linears'].items()}
     groups, skipped = {}, []
     for adapter in adapters:
-        for patch in index_adapter(adapter, targets, skipped if skip_modulation else None):
+        listed = interval_heads.factors if adapter.get('heads') else index_adapter
+        for patch in listed(adapter, targets, skipped if skip_modulation else None):
             block = (patch['target'].split('.')[1] if patch['target'].startswith('transformer_blocks.') else 'root')
             groups.setdefault(block, []).append(patch)
     if skip_modulation and not groups:
@@ -193,21 +211,15 @@ def prepare(cache, adapters, output_root=None):
             values[prefix + '.a'], values[prefix + '.b'] = a, b
             branches.append(dict(scale=patch['scale'], rank=a.shape[0]))
         label = f'{int(block):02d}' if block != 'root' else 'root'
-        relative = f'lora/{label}.safetensors'
-        destination = output / relative
-        destination.parent.mkdir(exist_ok=True)
-        temporary = destination.with_suffix('.partial')
-        save_file(values, temporary)
-        if destination.is_file() and digest(destination) == digest(temporary):
-            temporary.unlink()      # left by a removal that stopped, and perhaps still open there: Windows would not replace it
-        else:
-            temporary.replace(destination)
         block_bytes[str(block)] = sum(t.numel() * t.element_size() for t in values.values())
-        records.append(dict(group=f'lora/{label}', file=relative,
-                            bytes=destination.stat().st_size, sha256=digest(destination)))
-        specs[str(block)] = dict(file=relative, modules=modules)
+        records.append(_written(output, label, values))
+        specs[str(block)] = dict(file=records[-1]['file'], modules=modules)
         del values, a, b
         print(json.dumps(dict(event='lora_prepare', done=len(records), total=len(groups), **EVENT_EXTRA)), flush=True)
+    heads = {}
+    for adapter in headed:
+        records.append(_written(output, 'heads', interval_heads.tensors(adapter)))
+        heads['heads'] = dict(adapter['heads'], file=records[-1]['file'])
     verify_files({'loras': adapters})
     root_bytes = block_bytes.get('root', 0)
     summary = dict(targets=sum(len(spec['modules']) for spec in specs.values()),
@@ -215,7 +227,7 @@ def prepare(cache, adapters, output_root=None):
                    skipped=dict(sorted(Counter(c for c, _ in skipped).items())), factor_bytes=sum(block_bytes.values()),
                    root_bytes=root_bytes,
                    max_block_bytes=max((v for k, v in block_bytes.items() if k != 'root'), default=0))
-    online = dict(version=1, blocks=specs, block_bytes=block_bytes, summary=summary)
+    online = dict(version=1, blocks=specs, block_bytes=block_bytes, summary=summary, **heads)
     records, known = list(manifest['groups']) + records, model_folder.shared(cache)
     save(marker, dict(manifest, source_id=key, groups=records, online_lora=online,
         lora_identity=identity, lora_file_stamps={r['file']: model_folder.stamp(output, cache, r['file'], known) for r in records},

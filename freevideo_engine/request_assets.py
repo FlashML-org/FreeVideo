@@ -32,15 +32,14 @@ def _sampling(root, machine, request):
         two_pass, base, refine = fast_tier.bridge_steps(request['fast_mode'])
         return plan(canvas, two_pass, task, base_steps=base, refine_steps=refine), []
     two_pass = bool(request.get('two_pass', True))
-    made_for, moved = None, {}
-    if request.get('model'):
-        # Another model has weights of its own, and tables that go with them.
-        from .chosen_model import choose, made_for as steps_of, shifts
-        machine, arguments = choose(machine, request['model'], request.get('model_lora', ''))
-        made_for, moved = steps_of(arguments), shifts(arguments)      # its time shifts have tables of their own
+    # Another model has weights of its own, and tables that go with them; without a name it is the usual one.
+    from .chosen_model import OWN, choose, for_usual, made_for as steps_of, own_points, shifts
+    machine, arguments = ((machine, []) if request.get('model') == OWN else
+                          choose(machine, request['model'], request.get('model_lora', '')) if request.get('model') else for_usual(machine))
+    made_for, moved = steps_of(arguments), shifts(arguments)      # its time shifts have tables of their own
     sampled = plan(canvas, two_pass, task, base_steps=request.get('base_steps', 8),
                    refine_steps=request.get('refine_steps', 3), scale=request.get('upscale_factor', 2),
-                   made_for=made_for)
+                   made_for=made_for, own_points=own_points(arguments))
     rows = sampling_assets.pending(root, machine, dict(sampled, **moved), task)
     items = []
     if rows:
@@ -100,7 +99,8 @@ def inspect(root, machine, request, *, lora_names=None):
     if request.get('enhance'):
         items += _prompt_vlm(root)
     if lora_names is not None:
-        absent = [name for name in dict.fromkeys(request.get('loras') or []) if name not in set(lora_names)]
+        listed = set(lora_names)
+        absent = [name for name in dict.fromkeys(request.get('loras') or []) if name not in listed]
         if absent:
             items.append(dict(id='lora', kind='lora', files=len(absent), bytes=0, source='',
                               action='manual', names=absent[:8]))

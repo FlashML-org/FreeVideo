@@ -19,7 +19,7 @@ export function cleanStyle(raw = {}, kind = 'text') {
     for (const [key, value] of Object.entries(raw)) {
         check(Object.hasOwn(base, key));
         if (key === 'font') check(['sans', 'serif', 'kai', 'mono'].includes(value));
-        else if (key === 'size') check(typeof value === 'number' && Number.isFinite(value) && value >= 16 / 1080 && value <= 200 / 1080);
+        else if (key === 'size') check(typeof value === 'number' && Number.isFinite(value) && value >= 16 / 1080 && value <= 1);
         else if (key === 'color') check(typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value));
         else if (key === 'backing') check(['none', 'outline', 'box'].includes(value));
         else if (key === 'align') check(['left', 'center', 'right'].includes(value));
@@ -35,7 +35,7 @@ const freeze = value => { if (value && typeof value === 'object') { Object.value
 export function readTextProject(raw, parseMedia) {
     check(Array.isArray(raw.tracks) && raw.tracks.length <= 9, 'track');
     const media = {...raw, tracks: raw.tracks.filter(t => !isTextTrack(t))}; delete media.subtitle_style;
-    const result = structuredClone(parseMedia(media)), ids = new Set(result.tracks.flatMap(t => t.clips.map(c => c.id))), seen = new Set();
+    const read = parseMedia(media), result = {...read, tracks: [...read.tracks]}, ids = new Set(result.tracks.flatMap(t => t.clips.map(c => c.id))), seen = new Set();
     for (const track of raw.tracks.filter(isTextTrack)) {
         check(!seen.has(track.kind) && track.id === (track.kind === 'text' ? 't1' : 's1'), 'track'); seen.add(track.kind);
         check(Array.isArray(track.clips), 'track');

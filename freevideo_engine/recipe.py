@@ -128,13 +128,15 @@ ASPECTS = ('16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '2:3', '3:2')
 
 
 def aspect_of(width, height):
-    """The page's aspect button for a size: the named one it rounds to (sizes are multiples of 32, so 1344x768 is
-    16:9), else the size itself as W:H in lowest terms."""
+    """The page's aspect button for a size: the named one it rounds to (sides are multiples of 32, so 1344x768 is 16:9 and
+    896x576 is 3:2, 3.7 % off, the most at the sizes the page offers), else the size itself as W:H in lowest terms."""
     import math
-    for name in ASPECTS:
+    def off(name):
         a, b = map(int, name.split(':'))
-        if abs(width * b - height * a) <= .025 * height * a:
-            return name
+        return abs(math.log(width * b / (height * a)))
+    name = min(ASPECTS, key=off)
+    if off(name) < .04:
+        return name
     common = math.gcd(width, height) or 1
     return '%d:%d' % (width // common, height // common)
 
