@@ -29,7 +29,7 @@ from pathlib import Path
 GiB = 2**30
 LIMIT = int(6.3 * GiB)
 RATIO = 'PYTORCH_MPS_LOW_WATERMARK_RATIO'
-SECONDS = 120       # for each of the seven processes; the step has 15 minutes
+SECONDS = 90        # for each process; the step has 15 minutes
 # A number above 0 takes so many bytes, -n gives back the n-th last one taken, 0 empties the cache.
 FIRST_TRY = (
     '{Wp48S^xk9=GL@E0stWa8~^|S5YJf5<6>O{8eIS_jKTxRV>@M<8UnAr^*2y-du)V6cnV?3#u&t|-81Y!K#|ZG{G<YHM*NrcxBL<f-Fi<AJ!lUy=(%?+n5+f^'
@@ -121,7 +121,7 @@ def numbers(vdn, device='mps', frames=24):
     if device == 'mps':
         from freevideo_engine.backends import get_backend
         from freevideo_engine.backends.mps_mlx_attention import MLXWindowAttention
-        get_backend('mps').configure_budget(3 * GiB, reserve_bytes=2 * GiB)
+        get_backend('mps').configure_budget(3 * GiB)       # at the most; it is what is free now where that is less, so nothing is kept back from it
         window = MLXWindowAttention(batch_bytes=64 * 2**20)
     else:
         from src.models.softmax_attention import window_softmax_reference as window
@@ -184,7 +184,7 @@ def matrices(streamed, device='mps', width=5376, inner=14336, heads=7168):
         return told(lambda: block(x), times=3)
 
 
-def side(name, what, setting):
+def side(name, what, setting, times=3):
     environment = {key: value for key, value in os.environ.items() if key != RATIO}
     try:
         done = subprocess.run([sys.executable, '-B', __file__, *sys.argv[1:3], what], env=dict(environment, **setting),
@@ -197,6 +197,9 @@ def side(name, what, setting):
     shown = {key: '%.2f GiB' % (value / GiB) if key in ('heaps', 'used', 'start', 'recommended', 'process') else value
              for key, value in row.items()}
     print(name, json.dumps(shown), flush=True)
+    if what not in ('first', 'retry') and 'MPS backend out of memory' in row.get('failed', '') and times > 1:
+        time.sleep(20)      # its limit is what was free as it began, which is little right after the process before it: once more
+        return side(name, what, setting, times - 1)
     return row
 
 

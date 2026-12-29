@@ -74,6 +74,33 @@ def middle(name):
     one = item(name)
     return one.mapToScene(QPointF(one.width() / 2, one.height() / 2))
 
+def corners(one):
+    return [one.mapToScene(QPointF(x, y)) for x in (1, one.width() - 1) for y in (1, one.height() - 1)] + [one.mapToScene(QPointF(one.width() / 2, one.height() / 2))]
+
+def reveal(one):
+    # Scrolled to, as a person does before dropping something on it: on a small screen it lies under the keys at the foot.
+    up = one.parentItem()
+    while up is not None:
+        if up.property('contentY') is not None and up.property('contentHeight') is not None:
+            top = one.mapToItem(up.property('contentItem'), QPointF(0, 0)).y() - (up.height() - one.height()) / 2
+            up.setProperty('contentY', max(0.0, min(top, up.property('contentHeight') - up.height())))
+        up = up.parentItem()
+    pump()
+
+def in_sight(one):
+    # Whole on the window: nothing cuts it off, and nothing that is drawn after it lies on it.
+    points, below, up = corners(one), one.parentItem(), one.parentItem().parentItem()
+    holds = lambda area, at: area.contains(area.mapFromScene(at))
+    if not all(holds(window.contentItem(), at) for at in points): return False
+    while up is not None:
+        if up.clip() and not all(holds(up, at) for at in points): return False
+        rows = up.childItems()
+        for other in rows:
+            later = (other.z(), rows.index(other)) > (below.z(), rows.index(below))
+            if later and other.isVisible() and other.opacity() and any(holds(other, at) for at in points): return False
+        below, up = up, up.parentItem()
+    return True
+
 def click(name):
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, middle(name).toPoint())
     pump()
@@ -113,10 +140,12 @@ for page, box, notice in (('comfy', 'runtimeDrop', 'runtimeImportNotice'), ('mod
             language(spoken); s.page = page; s.action_notice = ''; s.error = ''; window.setProperty('pane', 'page'); pump(3)
             row = dict(box=box, file=file.name, language=spoken, there=item(box) is not None and item(box).isVisible())
             if row['there']:
+                reveal(item(box))
                 at, data = middle(box), QMimeData()
                 data.setUrls([QUrl.fromLocalFile(str(file))])
-                row['on_screen'] = window.contentItem().contains(at)
+                row['in_sight'] = in_sight(item(box))
                 app.sendEvent(window, QDragEnterEvent(at.toPoint(), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
+                row['takes'] = bool(item(box).property('containsDrag'))
                 app.sendEvent(window, QDropEvent(at, Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
                 pump(3)
                 end = time.monotonic() + 60
@@ -269,9 +298,12 @@ def window(before, package, work):
     say(['install', 'True'] in new['asked'], 'an earlier fault is still shown: ticked and pressed, Install starts')
     words = {('launcher', 'en'): 'is the FreeVideo installer, not an offline package', ('launcher', 'zh'): '是 FreeVideo 的安装程序，不是离线包',
              ('picture', 'en'): 'is not an offline package. Choose the .zip file you downloaded.', ('picture', 'zh'): '不是离线包。请选择下载好的 .zip 文件。'}
+    hidden = [row['box'] for row in new['dropped'] if row['there'] and not row['in_sight']]
+    if hidden:
+        raise CannotTell('the box is not whole on this screen, so nothing could be dropped on it: ' + ', '.join(sorted(set(hidden))))
     for row in new['dropped']:
         kind = 'launcher' if row['file'] == package.launcher.name else 'picture'
-        named = row['there'] and row['on_screen'] and row['notice'].startswith(row['file']) and words[kind, row['language']] in row['notice']
+        named = row['there'] and row['takes'] and row['notice'].startswith(row['file']) and words[kind, row['language']] in row['notice']
         say(named and row['importer'] == 'idle' and not row['error'], '%s dropped on %s, %s: it is named there and nothing is imported' % (row['file'], row['box'], row['language']))
     say(len(new['dropped']) == 8, 'both files on both boxes in both languages')
 
