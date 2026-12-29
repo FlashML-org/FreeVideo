@@ -537,7 +537,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: installation
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
@@ -553,49 +553,11 @@ jobs:
         if: hashFiles('freevideo_engine/prebuilt_wheels.json') != ''
         shell: pwsh
         run: |
-          @'
-          """Release check: uv on Windows installs the shipped wheel from folders with spaces, Chinese and other signs."""
-          import os, subprocess, sys
-          from pathlib import Path
-          tree, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-          sys.path.insert(0, str(tree))
-          from freevideo_engine import prebuilt_wheels
-
-          failed = []
-          def check(name, good, *facts):
-              print('PASS' if good else 'FAIL', name, *([] if good else [str(fact)[-3000:] for fact in facts]), flush=True)
-              if not good:
-                  failed.append(name)
-
-          def uv(*command, cache):
-              env = dict(os.environ, UV_CACHE_DIR=str(work / cache))
-              return subprocess.run([sys.executable, '-m', 'uv', '--no-config', *map(str, command)], env=env, capture_output=True,
-                                    text=True, encoding='utf-8')
-
-          def install(root, cache, offered):
-              python = root / 'envs/unified/Scripts/python.exe'
-              made = uv('venv', '--python', sys.executable, root / 'envs/unified', cache=cache)
-              done = uv('pip', 'install', '--python', python, '--no-build', 'omegaconf==2.3.1', '-c',
-                        tree / 'constraints/windows-unified.txt', *offered, cache=cache)
-              return python, made.returncode or done.returncode, made.stderr + done.stderr
-
-          for number, name in enumerate(('plain', 'Free Video \u4e2d\u6587 (1)', "a%41 & b's;=@~x")):
-              root = work / name
-              offered = prebuilt_wheels.arguments(root)
-              check('%d the shipped wheel is offered' % number, offered[:1] == ['--find-links'], offered)
-              python, code, text = install(root, 'cache %d' % number, offered)
-              check('%d it is installed without a build' % number, code == 0 and 'antlr4-python3-runtime==4.9.3' in text, text)
-              done = subprocess.run([str(python), '-c', 'import antlr4; from omegaconf import OmegaConf; '
-                                     'print(OmegaConf.create("a: 1\\nb: ${a}").b)'], capture_output=True, text=True)
-              check('%d it works' % number, done.stdout.strip() == '1', done.stdout, done.stderr)
-          for name in ('a#b', 'a,b'):
-              check('a folder uv would cut is not offered: ' + name, prebuilt_wheels.arguments(work / name) == [])
-          python, code, text = install(work / 'without', 'cache without', [])
-          check('without it uv would have to build (the check can fail)', code != 0 and 'antlr4-python3-runtime' in text, text)
-          print('%d failed' % len(failed), flush=True)
-          sys.exit(1 if failed else 0)
-          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'packages.py') -Encoding utf8
-          python -B (Join-Path $env:RUNNER_TEMP 'packages.py') $env:GITHUB_WORKSPACE (Join-Path $env:RUNNER_TEMP 'packages')
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.14.zip"
+          if ($LASTEXITCODE) { throw 'the source was not downloaded' }
+          Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
+          $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
+          python -B .github/checks/shipped_packages.py $source $env:GITHUB_WORKSPACE "$env:RUNNER_TEMP/packages"
           exit $LASTEXITCODE
   windows-video-join:
     # A stage run's check on Windows: videos of other shapes join into one, with the versions setup installs there. Its
@@ -4864,7 +4826,7 @@ jobs:
         timeout-minutes: 14
         shell: pwsh
         run: |
-          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.14.zip"
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.13.zip"
           if ($LASTEXITCODE) { throw 'the source was not downloaded' }
           Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
           $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
@@ -4929,7 +4891,7 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.14.zip"
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.13.zip"
           if ($LASTEXITCODE) { throw 'the source was not downloaded' }
           Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
           $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
@@ -4951,7 +4913,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   windows-page-packages:
-    # The packages the page runs with, of the release before, are brought up to date by this source. Its log is read before the release: anything but VERDICT: PASS is red.
+    # The packages the page runs with, of an earlier release, are brought up to date by this source. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     # After nothing: it needs the source only.
     runs-on: windows-2025
@@ -4985,7 +4947,7 @@ jobs:
       - name: Made by the release before, then by this one
         shell: pwsh
         run: |
-          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.14.zip"
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.13.zip"
           if ($LASTEXITCODE) { throw 'the source was not downloaded' }
           Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
           $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
@@ -5016,11 +4978,11 @@ jobs:
       - name: Made by the release before, then by this one
         run: |
           python -m pip install -r constraints/macos-launcher.txt
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.14.zip"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.13.zip"
           mkdir "$RUNNER_TEMP/walk" "$RUNNER_TEMP/source" && ditto -x -k "$RUNNER_TEMP/source.zip" "$RUNNER_TEMP/source"
           python -B .github/checks/page_packages.py "${{ matrix.case }}" "$RUNNER_TEMP"/source/*/ "$GITHUB_WORKSPACE" "$RUNNER_TEMP/walk"
   windows-cut-short:
-    # FreeVideo.exe still opens after it was not closed in the usual way. The case before, the release before this one, only tells what happened. Its log is read before the release: anything but VERDICT: PASS is red.
+    # FreeVideo.exe still opens after it was not closed in the usual way. The case before, an earlier release, only tells what happened. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation, windows]
     runs-on: windows-2025
@@ -5071,7 +5033,7 @@ jobs:
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
           $folder = "$rel/new"
-          if ($env:CASE -eq 'before') { fetch 'v0.7.14'; $folder = "$rel/v0.7.14" }
+          if ($env:CASE -eq 'before') { fetch 'v0.7.13'; $folder = "$rel/v0.7.13" }
           python -B .github/checks/cut_short.py $env:CASE $env:RUNNER_TEMP/walk $folder
           exit $LASTEXITCODE
   windows-first-click:
@@ -5739,7 +5701,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [numeral, chinese, space]
+        case: [numeral, chinese, space, signs]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8

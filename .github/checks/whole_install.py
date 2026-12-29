@@ -1,6 +1,6 @@
 """A whole first installation without the video model, in a folder of a given name, on a computer without a graphics card.
 
-    python whole_install.py <engine source> <new empty folder> numeral|chinese|space
+    python whole_install.py <engine source> <new empty folder> numeral|chinese|space|signs
 
 The setup command is the real one, as the launcher starts it: its plan, downloads, uv, environment, PyTorch and every package,
 the dependency check and machine.json. Only what needs the card is replaced: what nvidia-smi says, the CUDA part of the import
@@ -14,7 +14,8 @@ import subprocess
 import sys
 import time
 
-NAMES = dict(numeral='测试 Ⅰ/①', chinese='测试 视频', space='My Videos')
+NAMES = dict(numeral='测试 Ⅰ/①', chinese='测试 视频', space='My Videos',
+             signs='测试 a,b %23 (1)')      # uv cuts a plain folder name at a comma; one with # no installation may have
 CARD = {'index': '0', 'uuid': 'GPU-00000000-0000-0000-0000-000000000001', 'name': 'NVIDIA GeForce RTX 4080', 'compute_cap': '8.9',
         'memory.total': '16376', 'memory.free': '15800', 'driver_version': '591.44', 'pci.bus_id': '00000000:01:00.0'}
 

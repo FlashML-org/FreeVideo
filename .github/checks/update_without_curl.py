@@ -48,6 +48,7 @@ import time
 from back_check import FROZEN, INSTALL, CannotTell, Version, free_port, sha
 import older_app
 from real_update import Desk, Evidence, online, until, windows_of
+from goes_on_install import stand_in_card
 from source_layout_check import STEP
 
 PLACE = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\curl.exe'
@@ -81,7 +82,7 @@ s.controller.run('inspect', dict(s.setup_values(s.installed_form(s.form)), only=
 row = settled(s)
 receipt = curl_windows.cache_root(dict(os.environ, FREEVIDEO_HOME=x)) / 'curl-diagnostic.json'
 told = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() and receipt.stat().st_mtime >= began - 2 else {}
-print(json.dumps(dict(status=row.get('status'), plan=bool(row.get('plan')), errors=[str(e)[:300] for e in row.get('errors') or []], error=str(row.get('error') or '')[:900],
+print(json.dumps(dict(status=row.get('status'), plan=bool(row.get('plan')), errors=[str(e)[:300] for e in row.get('errors') or []], error=chr(10).join(line for line in str(row.get('error') or '').splitlines() if '"event"' not in line)[-1500:],
                       curl=dict(status=told.get('status'), selected=told.get('selected'), candidates=[c['status'] for c in told.get('candidates', [])],
                                 own=[a.get('probe', {}).get('status', a.get('status')) for a in told.get('repair_attempts', [])]) if told else None)))'''
 
@@ -360,11 +361,16 @@ def run(way, before, earlier, package, work, no_curl):
     say(works(dict(os.environ)), 'curl works again afterwards')
 
 
-def look(computer, version, need_receipt=True):
+def look(computer, version, card, need_receipt=True):
     """What the check of the installation came to, and whether it stopped for want of a curl. It only counts where the record of that very
     check says that nothing started, not even the one FreeVideo gets ready itself."""
-    began = time.monotonic()
-    done = computer.code(version, LOOK, version.update, 'look', computer.place / 'FreeVideo-engine', free_port())
+    began, path = time.monotonic(), computer.env.get('PATH', '')
+    # The plan begins with the graphics card, and stops there where none is found, whatever curl does.
+    computer.env['PATH'] = str(card) + os.pathsep + path if card else path
+    try:
+        done = computer.code(version, LOOK, version.update, 'look', computer.place / 'FreeVideo-engine', free_port())
+    finally:
+        computer.env['PATH'] = path
     if done.returncode or not done.stdout.strip():
         raise CannotTell('the check of the installation did not answer: ' + plain(done.stderr[-1500:]))
     row = json.loads(done.stdout.splitlines()[-1])
@@ -390,6 +396,9 @@ def switch(earlier, package, work, no_curl):
             raise CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
         if computer.value(older_app.SOURCE) != old.name:
             raise CannotTell('the stand-in installation is not of ' + old.name)
+        card = stand_in_card(work / 'card') if os.name == 'nt' else None
+        if not look(computer, old, card, False)[0]:
+            raise CannotTell('%s does not come to its plan here with a curl that works either' % old.name)
         with no_curl('switch') as env:
             if works(env):
                 raise CannotTell('a curl still answers')
@@ -403,7 +412,7 @@ def switch(earlier, package, work, no_curl):
                 process.kill()
             until(20, lambda: not computer.launchers())
             # The key to update what is installed, pressed by the launcher's own code.
-            planned, for_curl = look(computer, old)
+            planned, for_curl = look(computer, old, card)
             if tuple(int(part) for part in old.name.split('.')) < (0, 7, 15) and (planned or not for_curl):
                 raise CannotTell('%s needs a curl for this check, and did not stop' % old.name)
             began = time.monotonic()
@@ -419,7 +428,7 @@ def switch(earlier, package, work, no_curl):
             if not (moved and again):
                 print('opened again:', plain(str(row)), flush=True)
                 tell(computer, watch, work, 'not switched')
-            planned, for_curl = look(computer, new)
+            planned, for_curl = look(computer, new, card)
             say(planned and not for_curl, '%s checks the installation to its plan, with no curl at all' % new.name)
             if works(env):
                 raise CannotTell('a curl answered again before the end')

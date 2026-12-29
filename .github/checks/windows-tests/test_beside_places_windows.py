@@ -84,7 +84,7 @@ class Letters(Saved):
 class SmallFilesOnly(Saved):
     def setUp(self):
         super().setUp()
-        folder = tempfile.TemporaryDirectory()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.image, self.drive = Path(folder.name) / 'disk.vhd', free_letters()[0]
         self.addCleanup(self.diskpart, 'detach vdisk', check=False)
