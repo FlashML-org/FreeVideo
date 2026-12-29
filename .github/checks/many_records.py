@@ -113,7 +113,7 @@ def release(work, tag=LAST):
     else:
         return None
     top = whole.namelist()[0].split('/')[0]
-    whole.extractall(work, [name for name in whole.namelist() if name.startswith((top + '/freevideo_engine/', top + '/web/')) and '/app_dist/' not in name])
+    whole.extractall(work, [name for name in whole.namelist() if (name.startswith((top + '/freevideo_engine/', top + '/web/')) or name.count('/') == 1 and name.endswith('.py')) and '/app_dist/' not in name])
     return work / top
 
 
