@@ -502,11 +502,11 @@ def run_error(port, text, run):
             details = report['resource_error'] if isinstance(report['resource_error'], dict) else {}
             details = details.get('details') or details
             error.update(code='insufficient_memory', retryable=False, alternatives=details.get('alternatives') or [])
-            # Sizes named for want of system memory (refused before the start, or stopped because paging slowed it); without
+            # Sizes named for want of system memory (refused before the start, or stopped because it ran out or paging slowed it); without
             # either they are the graphics memory's. Short of both by the estimates it is system memory that refuses: too
             # little graphics memory alone would have been tried.
             short = details.get('ram_requirement') if 'ram' in (details.get('insufficient') or ()) else None
-            if short in ('host_staging', 'paging_stop'):
+            if short in ('host_staging', 'ran_out', 'paging_stop'):
                 error['system_memory' if short == 'host_staging' else 'paging_stop'] = True
             # The line the refusal says when other programs hold the graphics card (policy.describe_free_vram), as
             # numbers: a canvas card has no engine text to read it from. A figure that only holds once Reserved VRAM is

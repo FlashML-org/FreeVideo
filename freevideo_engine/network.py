@@ -1412,7 +1412,13 @@ ROUND_PROGRESS_BYTES = 64 * 2**20
 # A first installation says that it goes on by itself once the network is back, so it waits this long for it: a router that
 # starts anew or another network takes minutes. Not for ever: a way that was closed for these files alone looks the same from
 # here, and the package command after us may have another. Before anything arrived at all there is no such wait.
-OUTAGE_SECONDS, TOGETHER_SECONDS = 30 * 60, 5
+OUTAGE_SECONDS, TOGETHER_SECONDS = float('inf'), 5     # an installation waits for the network it had, a whole night too
+RECONNECT_WAITS = 5, 10, 20, 60     # between the rounds of a download that waits for its connection; the last one goes on
+REQUEST_WAITS = 30 * 60             # a video that needs a file waits this long for a connection it had: others stand behind it
+AWAY_SECONDS = 15                   # a download that had a connection and gets nothing for so long says so, whichever try it is at
+REST_SECONDS = 10 * 60              # a source with no connection and not one byte so far is asked again after this
+WRONG_FILES = 3                     # a file that arrives whole and fails its check this often is not waited for
+STAYS = 2                           # how often a source that broke off is asked again at once, unless much arrived since
 NO_CONNECTION = frozenset(('dns', 'connect', 'timeout', 'reset', 'proxy', 'no-progress'))
 _arrived = [None]           # when a byte last came in, by any download of this process
 
@@ -1422,15 +1428,147 @@ def outage_goes_on():
     return bool(os.environ.get('FREEVIDEO_PHASE_FILE')) and _arrived[0] is not None and time.monotonic() - _arrived[0] < OUTAGE_SECONDS
 
 
-def retry_wait(network, attempt, *, delays=None, **details):
+def retry_wait(network, attempt, *, delays=None, action='retry', **details):
     delays = RETRY_DELAYS if delays is None else delays   # read here, not when the module loads: tests set it to no wait
     delay = delays[min(attempt, len(delays)-1)]
-    event(network, action='retry', retry_number=attempt+1, wait_seconds=delay, **details)
+    event(network, action=action, retry_number=attempt+1, wait_seconds=delay, **details)
     deadline = time.monotonic() + delay
     while time.monotonic() < deadline:
         if network.get('resource_check'):
             network['resource_check']()
+        says_away(network)
         time.sleep(min(.2, max(0, deadline-time.monotonic())))
+
+
+# What this process knows of the sources of the downloads that keep going, by (source, host): those that gave bytes, and
+# when one that never did was last found without a connection.
+_gave, _silent = set(), {}
+
+
+def gave(source, address):
+    _gave.add((source, _host(address)))
+    _silent.pop((source, _host(address)), None)
+
+
+def silent(source, address):
+    if (source, _host(address)) not in _gave:
+        _silent[source, _host(address)] = time.monotonic()
+
+
+def awake(network, candidates):
+    """The sources worth asking now: while one of them gives, those that had no connection from the start rest for a while.
+    The one the person chose is always asked, and first: they may choose another while a download waits."""
+    if not network.get('keep_going'):
+        return candidates
+    from .download_settings import current
+    chosen, now = current(network).get('source'), time.monotonic()
+    candidates = sorted(candidates, key=lambda row: row[0] != chosen)
+    if network.get('ask_all') or not any((name, _host(url)) in _gave for name, url in candidates):
+        return candidates
+    return [(name, url) for name, url in candidates
+            if name == chosen or now - _silent.get((name, _host(url)), -REST_SECONDS) >= REST_SECONDS]
+
+
+# How a provider's own downloader names a connection that broke, beside what connection_failure() knows.
+_BROKEN = frozenset(('stalled-transfer', 'HTTPError', 'RemoteProtocolError', 'ProtocolError', 'ChunkedEncodingError',
+                     'IncompleteRead', 'incomplete-sdk-transfer'))
+
+
+# The classes that name a connection in the libraries the providers' downloaders use, some of them bases of many others.
+_CONNECTION = frozenset(('ConnectionError', 'TimeoutError', 'Timeout', 'gaierror', 'herror', 'TransportError', 'RequestException',
+                         'HTTPError', 'HTTPException', 'URLError', 'StreamError'))
+
+
+# What it says of a file of this computer.
+_THIS_COMPUTER = frozenset(number for name in ('ENOSPC', 'EDQUOT', 'EACCES', 'EROFS') if (number := getattr(errno, name, None)) is not None)
+# What the system says of a network that is not there, where no class of its own says it (Windows: from 10050 on).
+_UNREACHABLE = frozenset(number for name in ('ENETDOWN', 'ENETUNREACH', 'ENETRESET', 'EHOSTDOWN', 'EHOSTUNREACH', 'ECONNRESET', 'ECONNABORTED',
+    'ECONNREFUSED', 'ETIMEDOUT', 'ENOTCONN', 'EPIPE', 'EADDRNOTAVAIL') if (number := getattr(errno, name, None))) | frozenset((*range(10050, 10066), *range(11001, 11005)))
+
+
+def lost_connection(error):
+    """Whether this error of a provider's downloader says that no connection was had, or that it broke: by its class, those it
+    is made of, and what it was raised from. None: it says nothing of the kind."""
+    seen, found = set(), None
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        names = {each.__name__ for each in type(error).__mro__}
+        status = getattr(getattr(error, 'response', None), 'status_code', None)
+        if 'SSLCertVerificationError' in names or isinstance(status, int) and status < 500 and status not in (408, 425, 429):
+            return False
+        if getattr(error, 'errno', None) in _THIS_COMPUTER and 'gaierror' not in names:      # met on a new try, with the lost connection behind it
+            return None
+        found = found or bool(names & _CONNECTION) or getattr(error, 'errno', None) in _UNREACHABLE or None
+        reason = getattr(error, 'reason', None)     # urllib3 and urllib keep what was wrong there
+        error = error.__cause__ or error.__context__ or (reason if isinstance(reason, BaseException) else None)
+    return found
+
+
+def may_come_back(error):
+    """Whether what stopped a download may pass by itself: no connection, a server that is busy. Not a file that no source
+    has, one that this computer cannot write, or a certificate that is refused."""
+    if isinstance(error, (LocalFailure, ResumePaused)):
+        return False
+    if getattr(error, 'started_over', False):
+        return True
+    if isinstance(getattr(error, 'connection', None), bool):
+        return error.connection
+    rows = getattr(error, 'package_attempts', None)
+    if rows is None:
+        reason = getattr(error, 'reason', None)
+        return isinstance(reason, str) and (reason in _BROKEN or connection_failure(reason))
+    if any(row.get('error_class') in ('disk-full', 'write') for row in rows):
+        return False
+    return any(row.get('error_class') in NO_CONNECTION | {'slow', 'faster-source', 'web-page'} or row.get('returncode') == 35
+               or str(row.get('code')).startswith('incomplete-answer')
+               or str(row.get('http_status')) in ('408', '425', '429', '500', '502', '503', '504') for row in rows)
+
+
+told = [None]       # who shows this process's downloads: called with the seconds without a connection, and None once it is over
+
+
+def says_away(network):
+    """Whether nothing has come in for a while, by any download of this process, though something did before: then whoever shows the
+    download hears it, once a second. The tries of one round alone take most of a minute, and a silent connection has its own limit."""
+    if not told[0] or _arrived[0] is None or 'asked_since' not in network:
+        return False
+    now = time.monotonic()
+    seconds = now - max(network['asked_since'], _arrived[0])
+    if seconds < AWAY_SECONDS:
+        return False
+    if now - network.get('said_away', now - 1) >= 1:
+        network['said_away'] = now
+        told[0](round(seconds))
+    return True
+
+
+class Reconnecting:
+    """The waits of one download between two rounds through its sources. It has no end of its own: the network may be away for
+    a night. `most`, where something else waits for the file: only a connection this process had is waited for, so long."""
+
+    def __init__(self, network, category, file, most=None):
+        self.network, self.category, self.file, self.most = network, category, file, most
+        self.turn = self.wrong = 0
+        self.since, self.have = time.monotonic(), 0
+
+    def wait(self, error, have):
+        """Returns when the next round may begin; raises `error` where waiting does not help."""
+        now = time.monotonic()
+        if have > self.have:
+            self.turn, self.since = 0, now
+        self.have = have
+        wrong = any(row.get('error_class') == 'integrity' for row in getattr(error, 'package_attempts', None) or ())
+        self.wrong += wrong
+        if self.wrong >= WRONG_FILES or not (wrong or may_come_back(error)) or (
+                self.most is not None and (_arrived[0] is None or now - _arrived[0] >= self.most)):
+            raise error
+        away = round(now - self.since)
+        if told[0]:
+            told[0](away)
+        retry_wait(self.network, self.turn, delays=RECONNECT_WAITS, action='reconnecting', category=self.category, file=self.file,
+                   resume_bytes=have, away_seconds=away)
+        self.turn += 1
+        self.network['ask_all'] = self.turn > 1     # the one that gave is away as well: another may be back by now
 
 
 # How a web page starts: what a network's sign-in or block page, or a provider's own notice, sends in place of the file.
@@ -1456,7 +1594,7 @@ class LocalFailure(RuntimeError):
     """A download stopped by this computer (its disk or the file's permissions), not by a source: no other one helps."""
 
 
-def pause_download(network, name, path, retained, reason, *, details=None, restartable=False, local=False):
+def pause_download(network, name, path, retained, reason, *, details=None, restartable=False, local=False, connection=None):
     """Stops a model download with its temporary files kept. `restartable`: what stopped it is a prefix no source can
     continue (the server ignores Range, the provider has no resume data), which a fresh download of the file can get past."""
     event(network, category='models', source=name, file=Path(path).name, action='paused',
@@ -1465,11 +1603,13 @@ def pause_download(network, name, path, retained, reason, *, details=None, resta
     if details:
         explanation = '%s: observed %d bytes; allowed %d bytes; complete model %d bytes. ' % (
             details['file'], details['observed_bytes'], details['allowed_bytes'], details['expected_model_bytes'])
-    raise (LocalFailure if local else ResumePaused if restartable else RuntimeError)('Model download paused: %s (%s). Temporary files retained. '
+    error = (LocalFailure if local else ResumePaused if restartable else RuntimeError)('Model download paused: %s (%s). Temporary files retained. '
         '%s'
         'Retry setup to continue the same source. If resume is unavailable, run setup '
         'with --allow-model-restart to download the file again from the start.' %
         (Path(path).name, reason, explanation))
+    error.reason, error.connection = reason, connection
+    raise error
 
 
 class DownloadError(RuntimeError):
@@ -1627,8 +1767,11 @@ def download_lease(path, network=None, category='download'):
     return nullcontext() if category == 'launcher-update' else lease()
 
 
-def download(candidates, path, expected, *args, **options):
+def download(candidates, path, expected, *args, keep_going=False, **options):
     """Fetch into `path`; where curl cannot name it (Windows, beyond 259 characters), by a short name of its folder.
+
+    keep_going: a connection that is away is waited for, however long (a number: one that was there, so many seconds),
+    and the download goes on from what is there, from the source chosen by then.
 
     Where the folder can have no short name (runtime_alias.folder_view), the file and what resumes it (partial bytes,
     source record) go to a short folder first, and whatever is left there comes back, also after a failure.
@@ -1636,7 +1779,20 @@ def download(candidates, path, expected, *args, **options):
     """
     path = Path(path)
     with download_lease(path, options.get('network'), options.get('category', 'download')):
-        return _download(candidates, path, expected, *args, **options)
+        if keep_going is False:
+            return _download(candidates, path, expected, *args, **options)
+        network = options['network'] = dict(options.get('network') or {}, keep_going=True, asked_since=time.monotonic())
+        waits = Reconnecting(network, options.get('category', 'download'), path.name, None if keep_going is True else keep_going)
+        partial = io_path(path.with_suffix(path.suffix + '.partial'))
+        while True:
+            try:
+                return _download(awake(network, candidates), path, expected, *args, **options)
+            except DownloadError as error:
+                waits.wait(error, partial.stat().st_size if partial.is_file() else 0)
+            except ResumePaused:
+                if network.get('allow_model_restart'):
+                    raise
+                network['allow_model_restart'] = True       # no source goes on from what is here: once from the start
 
 
 def _curl_cannot_name(path):
@@ -1855,6 +2011,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 candidates.sort(key=lambda row: row[0] != prior.get('source'))
         except (OSError, ValueError, AttributeError):
             pass
+    keep_going, stays = network.get('keep_going'), {}
     no_curl = None          # why this computer has no curl to download with (CurlUnavailable); Python's own HTTPS then does it all
     unreached = set()       # sources Python could not get through to the last time: that says nothing against the bytes that are there
     def python_instead(refused=None):
@@ -1909,6 +2066,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 continue
             if matches(partial, name):
                 publish(partial)
+                if keep_going:
+                    gave(name, url)
                 source_health(network, category, name, True)
                 event(network, category=category, source=name, route=route, file=path.name, action='verified', method='python',
                       bytes=path.stat().st_size)
@@ -2056,6 +2215,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                             previous_done, last_body = done, time.monotonic()
                             _arrived[0] = last_body
                             remember_source()
+                            if keep_going:
+                                gave(name, original_url)
                         now = time.monotonic()
                         if now-last_body > stall_limit:
                             stalled = True
@@ -2092,7 +2253,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                                                     timeout, env, network, category, headers_for)
                             if faster is not None:
                                 break
-                        if progress:
+                        if not says_away(network) and progress:      # how far it is would take the word away again
                             if updating:
                                 update_progress(done, max(0, done-reported_done))
                                 reported_done = done
@@ -2134,6 +2295,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 current_size = partial.stat().st_size if partial.exists() else 0
                 if current_size > max(offset, previous_done):       # after the last look
                     _arrived[0] = time.monotonic()
+                    if keep_going:
+                        gave(name, original_url)
                 spent[name, route] = spent.get((name, route), 0.) + time.monotonic() - started
                 ended_at = process.returncode & 0xffffffff
                 if windows() and ended_at >= 0xc0000000 and current_size <= offset:
@@ -2264,6 +2427,14 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     unresolved.add((name, route))
                     transient = False
                 retryable = retryable or transient or slow or faster is not None
+                if keep_going and transient and current_size > offset:
+                    # It was giving a moment ago: asked again where it broke off, before any other.
+                    stays[name] = 1 if current_size - offset >= ROUND_PROGRESS_BYTES else stays.get(name, 0) + 1
+                    if stays[name] <= STAYS:
+                        retry_wait(network, 0, category=category, source=name, file=path.name, resume_bytes=current_size,
+                                   reason='no-progress' if stalled else 'connection-interrupted')
+                        tries += 1
+                        continue
                 if model and transient and restart < 2 and candidate_index + 1 == len(candidates) and process.returncode not in (5, 7):
                     retry_wait(network, restart, category=category, source=name, file=path.name,
                                resume_bytes=current_size, reason='no-progress' if stalled else 'connection-interrupted')
@@ -2279,6 +2450,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                           file=path.name, action='route-retry', reason=reason, resume_bytes=current_size)
                 else:
                     source_health(network, category, name, False)
+                    if keep_going and failures[name, route]['error_class'] in NO_CONNECTION:
+                        silent(name, original_url)
                     event(network, category=category, source=name, route=route, file=path.name, action='fallback', reason=reason, http_status=status, resume_bytes=current_size,
                           **(dict(detail=curl_message) if curl_message else {}))
                 break

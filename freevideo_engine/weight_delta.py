@@ -245,7 +245,7 @@ class LayerChange:
             at += -(-value.nbytes // 8) * 8
         copy = LayerChange({name: ({part: placed[name, part] for part in tensors}, begins) for name, (tensors, begins) in self.changes.items()},
                            {name: placed[name, None] for name in self.whole})
-        copy.sizes = self.sizes
+        copy.sizes, copy.reach = self.sizes, self.reach
         return copy
 
     def check(self, flat):

@@ -111,10 +111,26 @@ def _chosen(root, name):
     if kept.get('damaged'):
         return True
     data = _pieces(kept)
-    # One that waits for its files is about to be used.
-    if any(_made_with(data, row['stack'], name) is not False for row in (kept['using'], kept.get('wanted')) if row):
+    # A level that waits for its files is about to have them.
+    if any(_made_with(data, row['stack'], name) is not False for row in (kept['using'], kept.get('wanted'), *(kept.get('waiting') or {}).values()) if row):
+        return True
+    if any(_made_with(data, stack, name) is not False for stack in _changed(root, kept, data)):
         return True
     return not kept['using'] and _usual(root) == name
+
+
+def _changed(root, kept, data):
+    """The stacks of the five quality levels a person changed: videos are made with them as with the one in use."""
+    from . import level_choices, levels
+    from .accel_page import any_machine
+    from .accel_sets import Sets
+    from .accel_use import shown
+    kept = levels.whole(kept)
+    if not kept['levels'] or not shown():
+        return []
+    sets = Sets(root)
+    known = levels.Levels(sets, data, sets.remembered().get('machine') or any_machine(data), level_choices.choices(data))
+    return [found[0] for name in levels.BUILT_IN if name in kept['levels'] and (found := known.built_in(kept, name))]
 
 
 def _sets_with(root, name):
@@ -134,6 +150,49 @@ def _sets_with(root, name):
                 + [dict(name=row['name']) for row in kept['sets'] if _made_with(data, row['stack'], name)])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
+
+
+def at_work(root, name, graphs=None, *, spec=None):
+    """Whether a video that waits or is being made is made with this model, a long one between two of its parts too. One that
+    stands still is not: it says what it lacks when somebody goes on with it."""
+    from .chain_store import ACTIVE
+    try:
+        return _waits(root, name, graphs) or _unfinished(root, name, spec, only=ACTIVE)
+    except Exception:                           # noqa: BLE001 - whatever cannot be read, the model stays for now
+        return True
+
+
+def asks_for(root, words):
+    """Whether a video that waits or is being made, a long one between two of its parts too, says one of these words: the name of a
+    LoRA's file wherever it lies, the row it was added as, a mode."""
+    from .chain_store import ACTIVE
+    words = {word.lower() for word in words if word}
+
+    def says(value):
+        if isinstance(value, dict):
+            return any(map(says, value.values()))
+        if isinstance(value, (list, tuple)):
+            return any(map(says, value))
+        if not isinstance(value, str):
+            return False
+        if value.lower() in words or value.replace('\\', '/').rsplit('/', 1)[-1].lower() in words:
+            return True
+        if value[:1] in ('{', '['):             # the LoRAs of a request are written as one text
+            try:
+                return says(json.loads(value))
+            except (ValueError, RecursionError):
+                pass
+        return False
+    from .installed_files import recorded
+    try:
+        # Without a record no page was ever open here, and nothing waits.
+        if recorded(root) is not None and any(says(row) for row in _jobs(_output(root) / 'FreeVideo' / '.agent' / 'jobs')):
+            return True
+        folder = io_path(Path(root) / 'chains')
+        records = [json.loads(read_text(path)) for path in sorted(folder.glob('c-*.json')) if re.fullmatch('c-[0-9a-f]{12}', path.stem)]
+        return any(record.get('forgotten') is not True and record['state'] in ACTIVE and says(record['snapshot']) for record in records)
+    except Exception:                           # noqa: BLE001 - whatever cannot be read, the file stays for now
+        return True
 
 
 # --- videos that wait or are being made ----------------------------------------------------------------------------------------
@@ -195,7 +254,7 @@ def _job_with(root, row, name):
 
 
 # --- long videos that are not finished -------------------------------------------------------------------------------------------
-def _unfinished(root, name, spec):
+def _unfinished(root, name, spec, only=None):
     from . import beside_install, chain_store
     folder = io_path(Path(root) / 'chains')
     if not folder.is_dir():
@@ -203,7 +262,7 @@ def _unfinished(root, name, spec):
     records = [json.loads(read_text(path)) for path in sorted(folder.glob('c-*.json')) if re.fullmatch('c-[0-9a-f]{12}', path.stem)]
     inside = [Path(resolved(Path(root) / 'prepared' / each)) for each in beside_install.folders(root, name, spec=spec)]
     for record in records:
-        if record.get('forgotten') is True:
+        if record.get('forgotten') is True or only and record['state'] not in only:
             continue
         blocks = record['blocks']
         begun = next((row for row in blocks if row['state'] == 'done'), None)

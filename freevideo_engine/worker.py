@@ -402,6 +402,8 @@ def generate(request, resident=None):
                 from .pass_configuration import configuration
                 # A request that names no sparse attention has none, whatever the engine was loaded with.
                 retarget.enter_context(configuration(engine, {'sparse_attention': None, **options}))
+            from .shared_reading import within_budget
+            within_budget(engine, options, request)
             loaded_seconds = time.perf_counter() - tick
             load_read_end = _Counters.process_counters().get('read_bytes')
             load_read_bytes = (load_read_end - load_read_start) if all(isinstance(v, (int, float)) for v in (load_read_start, load_read_end)) else None

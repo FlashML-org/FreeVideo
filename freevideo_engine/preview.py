@@ -122,5 +122,5 @@ def upscale_reads(cache, video, upscaler_checkpoint):
                 files += model_folder.sources(cache, 'blocks/' + name, known)
     if upscaler_checkpoint:
         files.append(Path(upscaler_checkpoint))
-    files = [path for path in files if path.is_file()]
+    files = [path for path in dict.fromkeys(files) if path.is_file()]
     return dict(files=[str(path) for path in files], bytes=sum(path.stat().st_size for path in files))

@@ -1,41 +1,66 @@
 {
   "schema": 1,
-  "product_version": "0.7.15",
+  "product_version": "0.8.0",
   "en": {
-    "summary": "On the canvas you can start from a script, save cards as a workflow and upscale a finished video; installation is less trouble.",
+    "summary": "Choose the acceleration method and set up the quality levels yourself. No model has to be downloaded again after the update.",
     "changes": [
-      "Scripts: \"Add\" on the canvas can now make a script. Paste yours, break it into a table of shots, adjust it, then generate them together.",
-      "Workflows: select several cards on the canvas and save them as a workflow to put back in one step later. \"Workflows\" on the left also holds the built-in ones and your saved nodes.",
-      "Upscale: select a finished video on the canvas and choose \"Upscale\" on its right; a larger copy appears beside it.",
-      "Loop: when a video or image fails, the loop shows the reason and goes on to the next. When the disk is full or a file is missing, it pauses, and goes on by itself once that is resolved.",
-      "Video color: new videos state their color standard, so players and editing software show their colors more accurately. Earlier creations are not changed.",
-      "Creations: open a group of results in one window to play, select and compare them.",
-      "Images: LoRAs now work with Qwen-Image 2.1 and MOSS-Image too. Adding one usually switches to the image model it was made for.",
-      "Numbers and sizes: LoRAs, middle frames and videos to join are no longer limited in number, uploaded videos and sounds can be of any size, and sizes and steps have a wider range. How far you can go depends on your computer's memory and disk.",
-      "Edit: subtitles can be saved as an SRT file, and a video that is extended or made in parts can use Light or Medium. On a phone, slide one finger up or down on the track names to see the other tracks.",
-      "Memory: on Windows, when other programs take graphics memory, FreeVideo uses less partway through a video and goes back when there is room again. Reference videos are processed faster on NVIDIA graphics cards; with one, the same seed gives a different result than in earlier versions.",
-      "Installation: a component that used to be packaged on your computer now comes ready-made, so on Windows setup fails less often because another program is using a file. Setting up the environment again keeps the decoder files you have instead of downloading them. When an Install button cannot be pressed, it says why.",
-      "Other: decimals, prices and percentages are read aloud more accurately; the outline of a film is shown before it starts; changing the ratio or size of a video card on the canvas leaves the other as it is; keyboard shortcuts work right after you switch views; download messages fit a phone screen."
+      "Speed (Windows and Linux): the launcher has a new \"Speed\" page. Choose between 8 acceleration methods, among them VDN, Pika, lightx2v, DMAD and FastVideo, and change the steps, attention and cache of each quality level. Settings on the web page has the same section, and the two stay in step.",
+      "Your own levels (Windows and Linux): save a combination as a level of your own and choose it in Create, on the canvas and in Edit. A creation's details say which acceleration and how many steps it was made with, and \"Reuse settings\" brings them back.",
+      "Downloads only when needed: after the update everything works as before, with no model to download again. When you choose another acceleration, only the files it needs are downloaded, and it is put to use by itself.",
+      "Disk: the \"Models\" page and Settings › Storage list how much each model takes and which levels use it, and let you delete what is no longer needed. Older model files that newer ones replace are deleted automatically, and leftover download files can be cleaned up there. When space is short for an acceleration, you are told how much is missing before the download starts.",
+      "Downloads: after a lost connection, a download goes on by itself from where it stopped.",
+      "Memory: when only an estimate says that system memory is short, the video is tried instead of refused. If memory really runs out, it stops and says so."
     ]
   },
   "zh": {
-    "summary": "画布上可以从剧本开始做，也可以把几张卡存为工作流；做好的视频可以直接放大；安装更省心。",
+    "summary": "可以自己选加速方法、调整质量档位；更新后不需要重新下载模型。",
     "changes": [
-      "剧本：在画布的“添加”里可以新建剧本，粘贴后拆成镜头表，改好再一起生成。",
-      "工作流：在画布上选中几张卡，可以存为工作流，以后一次放回来。左侧新增“工作流”，自带的做法和保存过的节点也在里面。",
-      "放大：在画布上选中做好的视频，点右侧的“放大”，原视频旁会出现放大后的新视频。",
-      "循环：有一条未能生成时，会写明原因，接着生成下一条；磁盘已满或缺少文件时先暂停，解决后自动继续。",
-      "视频颜色：新生成的视频会注明颜色标准，在播放器和剪辑软件里看到的颜色更准确。以前的作品不会改动。",
-      "作品：点开同一组结果，可以在一个窗口里播放、多选和对比。",
-      "图片：Qwen-Image 2.1 和 MOSS-Image 也可以使用 LoRA，添加后通常会自动选用对应的图像模型。",
-      "数量和尺寸：LoRA、中间帧、要拼接的视频不再限定个数，上传的视频和声音不再限定大小，尺寸和步数的可选范围也更大。能做多大，取决于电脑的显存、内存和磁盘。",
-      "剪辑：字幕可以存为 SRT 文件；接着生成或分段生成时，可以选择“轻量”或“标准”。在手机上，用一根手指上下滑动轨道名，可以查看其他轨道。",
-      "显存和内存：在 Windows 上，其他程序占用显存时，生成中途会减少用量，有空余后再恢复。使用 NVIDIA 显卡时，参考视频处理得更快；同一个种子的结果会和旧版不同。",
-      "安装：有一个组件以前要在电脑上现场打包，现在直接用做好的；在 Windows 上，文件被其他程序占用造成的安装失败会减少。重建环境时会沿用已有的解码器文件，不重新下载。安装按钮不能点时，会写明原因。",
-      "其他：朗读小数、价格和百分数更准确；开拍整部片前可以看到分镜提纲；给画布视频卡片换比例或尺寸时，另一项保持不变；切换视图后可以直接使用快捷键；下载提示在手机上完整显示。"
+      "加速（Windows 和 Linux）：启动器左侧新增“加速”，可以换用不同的加速方法（VDN、Pika、lightx2v、DMAD、FastVideo 等 8 种），也可以更改每个质量档位的步数、注意力和缓存。网页的“设置”里有同样的一页，两边同步。",
+      "自己的档位（Windows 和 Linux）：调好的组合可以另存为一档，在创作面板、画布和剪辑视图里都能选。作品信息会写明用了哪种加速、多少步，“复用设置”会一起带回来。",
+      "按需下载：更新后可以照常使用，不需要重新下载模型。换用另一种加速时，只下载它需要的文件，下载完自动换上。",
+      "磁盘：“模型”页和“设置 › 存储”列出每个模型占多少、哪些档位在用，不用的可以直接删除；被新文件取代的旧模型文件会自动删除，下载留下的临时文件可以在这里清理。换用加速时如果空间不够，下载前就会说明还差多少。",
+      "下载：网络断开后，恢复时会从断开的地方自动接着下。",
+      "内存：只是估算内存不够时，会先试着生成，不再直接拒绝；真的不够时停下并说明。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.7.15",
+      "en": {
+        "summary": "On the canvas you can start from a script, save cards as a workflow and upscale a finished video; installation is less trouble.",
+        "changes": [
+          "Scripts: \"Add\" on the canvas can now make a script. Paste yours, break it into a table of shots, adjust it, then generate them together.",
+          "Workflows: select several cards on the canvas and save them as a workflow to put back in one step later. \"Workflows\" on the left also holds the built-in ones and your saved nodes.",
+          "Upscale: select a finished video on the canvas and choose \"Upscale\" on its right; a larger copy appears beside it.",
+          "Loop: when a video or image fails, the loop shows the reason and goes on to the next. When the disk is full or a file is missing, it pauses, and goes on by itself once that is resolved.",
+          "Video color: new videos state their color standard, so players and editing software show their colors more accurately. Earlier creations are not changed.",
+          "Creations: open a group of results in one window to play, select and compare them.",
+          "Images: LoRAs now work with Qwen-Image 2.1 and MOSS-Image too. Adding one usually switches to the image model it was made for.",
+          "Numbers and sizes: LoRAs, middle frames and videos to join are no longer limited in number, uploaded videos and sounds can be of any size, and sizes and steps have a wider range. How far you can go depends on your computer's memory and disk.",
+          "Edit: subtitles can be saved as an SRT file, and a video that is extended or made in parts can use Light or Medium. On a phone, slide one finger up or down on the track names to see the other tracks.",
+          "Memory: on Windows, when other programs take graphics memory, FreeVideo uses less partway through a video and goes back when there is room again. Reference videos are processed faster on NVIDIA graphics cards; with one, the same seed gives a different result than in earlier versions.",
+          "Installation: a component that used to be packaged on your computer now comes ready-made, so on Windows setup fails less often because another program is using a file. Setting up the environment again keeps the decoder files you have instead of downloading them. When an Install button cannot be pressed, it says why.",
+          "Other: decimals, prices and percentages are read aloud more accurately; the outline of a film is shown before it starts; changing the ratio or size of a video card on the canvas leaves the other as it is; keyboard shortcuts work right after you switch views; download messages fit a phone screen."
+        ]
+      },
+      "zh": {
+        "summary": "画布上可以从剧本开始做，也可以把几张卡存为工作流；做好的视频可以直接放大；安装更省心。",
+        "changes": [
+          "剧本：在画布的“添加”里可以新建剧本，粘贴后拆成镜头表，改好再一起生成。",
+          "工作流：在画布上选中几张卡，可以存为工作流，以后一次放回来。左侧新增“工作流”，自带的做法和保存过的节点也在里面。",
+          "放大：在画布上选中做好的视频，点右侧的“放大”，原视频旁会出现放大后的新视频。",
+          "循环：有一条未能生成时，会写明原因，接着生成下一条；磁盘已满或缺少文件时先暂停，解决后自动继续。",
+          "视频颜色：新生成的视频会注明颜色标准，在播放器和剪辑软件里看到的颜色更准确。以前的作品不会改动。",
+          "作品：点开同一组结果，可以在一个窗口里播放、多选和对比。",
+          "图片：Qwen-Image 2.1 和 MOSS-Image 也可以使用 LoRA，添加后通常会自动选用对应的图像模型。",
+          "数量和尺寸：LoRA、中间帧、要拼接的视频不再限定个数，上传的视频和声音不再限定大小，尺寸和步数的可选范围也更大。能做多大，取决于电脑的显存、内存和磁盘。",
+          "剪辑：字幕可以存为 SRT 文件；接着生成或分段生成时，可以选择“轻量”或“标准”。在手机上，用一根手指上下滑动轨道名，可以查看其他轨道。",
+          "显存和内存：在 Windows 上，其他程序占用显存时，生成中途会减少用量，有空余后再恢复。使用 NVIDIA 显卡时，参考视频处理得更快；同一个种子的结果会和旧版不同。",
+          "安装：有一个组件以前要在电脑上现场打包，现在直接用做好的；在 Windows 上，文件被其他程序占用造成的安装失败会减少。重建环境时会沿用已有的解码器文件，不重新下载。安装按钮不能点时，会写明原因。",
+          "其他：朗读小数、价格和百分数更准确；开拍整部片前可以看到分镜提纲；给画布视频卡片换比例或尺寸时，另一项保持不变；切换视图后可以直接使用快捷键；下载提示在手机上完整显示。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.14",
       "en": {
@@ -432,41 +457,6 @@
           "画布 · 已删除的角色：重新打开用过这个角色的画布时，其他卡片照常显示画面和状态。",
           "另有两处修复已包含在 0.7.3 中，当时没有写明：在画布上用“编辑图片”改过的图片，会保存为卡片的新版本；AI 助手使用 FreeVideo 的工具时，对话会保留在页面上。",
           "其他：性能卡可以收起，不再闪动；未读的任务和通知在图片一角显示圆点；“设置 › 存储”排列更整齐；图标与旁边的文字对齐；开始生成时，正在显示的视频会完整淡出；FreeVideo 重新启动期间打开的内容会等它恢复，不用再刷新页面。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.7.3",
-      "en": {
-        "summary": "A Performance slider and Clean up are new, and canvas cards say which version they show; more problems are repaired automatically, and new installations download less.",
-        "changes": [
-          "Performance: a new card at the top of Run status sets the balance between “Smoother computer” and “Faster generation” (50%–100%) and shows the estimated time for this video at that setting; back at 100%, generation runs at its usual speed.",
-          "Clean up: checks what slows generation on this computer and removes files FreeVideo left behind that it can make again; on Windows it also has the system page out memory other programs are not using at the moment, without closing them; afterwards it shows how much memory, VRAM and disk space was freed. When cleaning up would make generation faster, a line says so beforehand (it can be turned off in Settings), and a result's details say what slowed it most: paging, the disk, power saving or VRAM used by other programs.",
-          "Memory: when other programs hold memory, the system is asked by default to page out the parts they are not using, freeing up to 8 GB for FreeVideo (later adjusted to what was measured on this computer), so the model stays in memory instead of being read from disk at every step. If paging makes generation clearly slower, FreeVideo returns to the earlier method and generates again. Nothing changes on Mac.",
-          "Canvas: a card says which version it shows (such as 4/4); the toolbar's download key saves that version, with its number in the file name; after a batch of images, the last one to finish becomes the current version. “Frame & size” is laid out in rows, and an image card has a new “Match image” choice that keeps the aspect ratio of the image linked to it. Double-clicking a card no longer sometimes fails to open the large view.",
-          "Units: download sizes, disk space and download speeds use decimal GB and MB, as the system does; VRAM and memory are unchanged. Durations are shown to 0.1 s.",
-          "Guide: new illustrated chapters on writing a prompt, shortcuts and the command palette, updating and going back to the previous version, freeing disk space, the white model preview and Auto canvas, installing and managing models, and, on the canvas, selecting and moving around, managing canvases and making several images at once.",
-          "Automatic repair: when Windows denies access to the model folder, FreeVideo asks and then repairs the permission; prepared model files found missing before generation are downloaded again and generation continues; when the computer refuses to run a module compiled on it, the same generation continues in a compatible way, a little slower; when the system ends the image process, the image is made once more; the sampling tables Upscale needs and the parts Auto subtitles needs can also be downloaded from ModelScope.",
-          "Speed and downloads: on a graphics card, the dubbing model loads in about a third of the time; after its first use, the Fast level usually loads faster (unchanged on Mac); new installations download about 4.8 GB less for the video decoder and 4.1 GB less for the music model; existing ones are converted on the computer, usually without downloading again.",
-          "Errors: when a new chat, a deletion, the start of shooting or a white model fails, one full sentence gives the reason instead of the raw error; when an edit cannot be opened, the latest or a blank one opens and the original file is kept; a damaged edit file no longer blocks deleting other creations; the white model key, ready-made scenes and Autopilot examples no longer always report a failure; when a size is too large for this computer's VRAM or paging file, the largest size it can make is offered instead; diagnostic reports include the engine log from before the failure.",
-          "Launcher: when there is too little memory, it says how much is needed and how much there is; when another program uses the port, the next one is taken; an offline package that does not name its folders can be imported; “Update now” still updates directly when the launcher's status arrives late, instead of only offering the download page.",
-          "Also: dubbing now works on Mac, on the processor and slower than on a graphics card; the report invitation is tidier; when prompt enhancement would lose a time point, the original sentence is kept and a line says so; after the steps are changed in Advanced options, Quality shows “Custom” with the estimated time; a message sent from a phone waits until an assistant is connected on the computer; the library's “Cast & sets” tab says that it holds scenes and props too; on Mac, a shortcut repaired once no longer copies the whole app every time."
-        ]
-      },
-      "zh": {
-        "summary": "新增“性能”滑块和一键清理，画布卡片标出当前是第几版；更多问题会自动修复，新安装时下载更小。",
-        "changes": [
-          "性能：运行状态最上方新增“性能”卡，在“电脑更流畅”和“生成更快”之间调节（50%–100%），并显示这个值下这段视频的预计用时；调回 100% 时恢复原来的速度。",
-          "一键清理：检查这台电脑上拖慢生成的原因，清理 FreeVideo 留下的、可以重新生成的文件；Windows 上还会把其他程序暂时不用的内存交给系统换出，程序不会关闭；清理后显示释放了多少内存、显存和磁盘空间；清理后能更快时，生成前会提示一句，可以在设置里关掉；生成结果的详情里写明这次主要被什么拖慢（内存换页、磁盘、省电或其他程序占用显存）。",
-          "内存：其他程序占着内存时，默认请系统把它们暂时不用的部分换出，为 FreeVideo 腾出最多 8 GB（之后按这台电脑的实测调整），模型就能留在内存里，不用每一步都从磁盘重读；如果换页让生成明显变慢，会自动改回原来的方式重新生成。Mac 上不变。",
-          "画布：卡片标出当前显示的是第几版（例如 4/4），工具栏的下载键保存这一版，文件名带“第 n 版”；批量生成图片后，最后完成的一张成为当前版本；“画幅与尺寸”改为分行排列，图片卡新增“跟随图片”，与连入的图片保持同样的比例；双击卡片有时打不开大图，已修复。",
-          "单位：下载大小、磁盘空间和下载速度改用与系统一致的十进制 GB 和 MB；显存和内存不变。时长显示到 0.1 秒。",
-          "新手指引：新增“提示词写法”“快捷键和命令面板”“更新和回到上一版本”“释放硬盘空间”“白模预览和自动画布”“安装和管理模型”，以及画布上的选择和移动、管理画布、一次生成多张图片等章节，并配图。",
-          "自动修复：Windows 上模型文件夹的权限被拒时，询问后自动修复；生成前发现预备的模型文件缺失，自动重新下载后继续；电脑拒绝运行本机编译的模块时，自动改用兼容方式继续这次生成，速度会慢一些；生成图片时工作进程被系统结束，自动再生成一次；“放大”用到的采样表和自动字幕用到的组件，现在也可以从魔搭下载。",
-          "速度和下载：在显卡上，配音模型的加载时间约为原来的三分之一；极速档首次使用后，以后通常加载更快（Mac 不变）；新安装时下载更小，视频解码器和音乐模型分别少约 4.8 GB 和 4.1 GB；已经安装的会在本机转换，通常不用重新下载。",
-          "报错：新建对话、删除、开始拍摄或白模失败时，按原因说一句完整的话，不再显示原始错误；剪辑打不开时打开最新或空白的剪辑，原来的文件保留在电脑上；剪辑文件损坏时，不再挡住其他作品的删除；白模按钮、现成场景和 AI 全自动示例不再总是显示“白模未能生成”；尺寸超出这台电脑的显存或分页文件时，可以直接改用能生成的最大尺寸；诊断报告附上失败前的引擎日志。",
-          "启动器：内存不够时说明需要多少、现在有多少；端口被别的程序占用时自动换下一个；离线安装包没有写明文件夹位置时也能正常导入；启动器状态更新稍晚时，“立即更新”仍会直接升级，不再只给出下载页。",
-          "其他：Mac 上的配音改用处理器运行，不再失败，速度比显卡慢；生成完成后的报告邀请卡更简洁；提示词增强会丢掉写定的时间点时，保留原句并说明一句；在高级选项里改过步数后，“质量”处显示“自定义”和预计用时；手机上发出的话，在电脑上的助手还没有连接时会保留，连接后自动继续；作品库的“角色·场景”标签标明其中也有场景和道具；Mac 上快捷方式修复过一次后，不再每次都复制整个应用。"
         ]
       }
     }

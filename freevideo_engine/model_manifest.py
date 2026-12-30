@@ -225,7 +225,7 @@ def repair(cache, *, progress=None, interrupted=None, root=None, environ=None, m
                 # Another size than the catalog's: kept beside it, as a download that failed its check is.
                 network.retain_partial(path, 'set-aside')
             network.download(network.model_urls(plan, row, environ), path, row['sha256'], moved,
-                             network=plan, size=row['bytes'], category=network.model_family(row), headers_for=headers,
+                             network=plan, keep_going=network.REQUEST_WAITS, size=row['bytes'], category=network.model_family(row), headers_for=headers,
                              keep_partial=True, stall_seconds=30, slow_seconds=15, low_speed_limit=1024)
         except Exception as error:
             if stopped[0] or str(error).startswith(FILES_MISSING):

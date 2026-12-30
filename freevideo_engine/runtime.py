@@ -21,8 +21,8 @@ from .processes import pin_attention_priority
 from .torch_compat import empty_host_cache
 
 
-def _load_safetensors(path):
-    """Materialize a shard without retaining a file mapping.
+def _load_safetensors(path, names=None):
+    """Materialize a shard, or these tensors of it, without retaining a file mapping.
 
     ``safetensors.torch.load_file`` uses a memory map by default.  That is
     useful for Linux page-cache reuse, but on Windows the section view also
@@ -39,12 +39,12 @@ def _load_safetensors(path):
         reads = ParallelReads(path)
         try:
             if not reads.skipped:
-                return reads.tensors(sorted(reads.entries, key=lambda name: reads.entries[name][2]))
+                return reads.tensors(sorted(reads.entries if names is None else names, key=lambda name: reads.entries[name][2]))
         finally:
             reads.close()
     from .streamed_weights import _open_safetensors
     with _open_safetensors(path, framework='pt', device='cpu') as handle:
-        return {name: handle.get_tensor(name) for name in handle.keys()}
+        return {name: handle.get_tensor(name) for name in (handle.keys() if names is None else names)}
 
 
 def modulation_task(task, adaln_task=None):
@@ -306,7 +306,7 @@ class Engine:
                 return None
             from .offload import loading_retains
             layer = streamed_refiner_count + index - resident_blocks
-            budget = max(0, int(pin_host_gb * 1e9) - prepared_pins['reserved']) if incremental_pinning else 0
+            budget = max(0, lock_bytes - prepared_pins['reserved']) if incremental_pinning else 0
             if loading_retains(streamed_source, layer, pin_budget_bytes=budget,
                                headroom_bytes=self.weight_cache_headroom_bytes,
                                nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
@@ -322,12 +322,14 @@ class Engine:
             if unread:
                 # Placeholder values: never pin or view them. The first direct
                 # read in sampling adopts a view if RAM allows by then.
+                if beside_locked is not None:
+                    beside_locked.close()       # no room for this one, nor for those after it
                 self.device_backend.unload_streamed_layer(block, streamed_source, index)
                 return
             if incremental_pinning:
                 tick = time.perf_counter()
                 logical, reserved = self.device_backend.prepare_streamed_layer(block, streamed_source, index,
-                    pin_budget_bytes=max(0, int(pin_host_gb * 1e9) - prepared_pins['reserved']),
+                    pin_budget_bytes=max(0, lock_bytes - prepared_pins['reserved']),
                     headroom_bytes=self.weight_cache_headroom_bytes,
                     nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
                     commit_reserve_bytes=self.gpu_commit_reserve(), limits=pin_limits)
@@ -336,6 +338,8 @@ class Engine:
                 prepared_pins['seconds'] += time.perf_counter() - tick
             else:
                 self.device_backend.unload_streamed_layer(block, streamed_source, index)
+            if not logical and beside_locked is not None:
+                beside_locked.close()       # as above
             if not logical:
                 # Its bytes are still in the file cache; later pins would evict them.
                 prepared_pins['views'] += int(streamed_source.adopt(index))
@@ -349,8 +353,17 @@ class Engine:
             raise ValueError('Unexpected root weight keys')
         del root_weights
         weight_places.bind(model)
+        lock_bytes = int(pin_host_gb * 1e9)
+        weight_places.kept.plan([*(model.token_refiner.refiner_blocks if offload_refiner else ()),
+                                 *list(model.transformer_blocks)[resident_blocks:]],
+                                len(model.transformer_blocks) - resident_blocks, lock_bytes)
         if change is not None:
             change.bind(model)
+        # Beside what the layers that stay on the card are read with.
+        beside = shared_reading.Ahead(getattr(layer, '_freevideo_own', None) for layer in (
+            *(() if offload_refiner else model.token_refiner.refiner_blocks), *list(model.transformer_blocks)[:resident_blocks]))
+        beside_locked, readers = None, contextlib.ExitStack()
+        readers.callback(beside.close)
         for name in ROOT:
             on_card(model.get_submodule(name))
         for block in () if offload_refiner else model.token_refiner.refiner_blocks:
@@ -406,10 +419,14 @@ class Engine:
             from .streamed_weights import spread_layer_order
             block_order[resident_blocks:] = [resident_blocks + index for index in
                                              spread_layer_order(len(block_order) - resident_blocks)]
+        if incremental_pinning:     # one before it is wanted: more would be memory that a layer could have been locked in
+            beside_locked = shared_reading.Ahead((getattr(model.transformer_blocks[index], '_freevideo_own', None)
+                                                  for index in block_order[resident_blocks:]), count=1)
+            readers.callback(beside_locked.close)
         from .block_upload import ahead
         reads_ahead = ahead([weight_file(f'blocks/{index:02d}.safetensors') for index in range(resident_blocks)],
                             [f'transformer_blocks.{index}.' for index in range(resident_blocks)], model.transformer_blocks)
-        with reads_ahead or contextlib.nullcontext():
+        with readers, reads_ahead or contextlib.nullcontext():
             for prepared, index in enumerate(block_order, 1):
                 if should_stop is not None and should_stop():
                     raise engine_preload.LoadCancelled('The video model load was stopped for a request that needs the card')
@@ -482,9 +499,9 @@ class Engine:
                     self.resident_weight_bytes += sum(value.numel() * value.element_size() for _, value in cpu_weights(block))
                     upload_started = time.perf_counter()
                     block.to(self.device_backend.device, non_blocking=True)
+                    shared_reading.on_card(block)
                     if reading:
                         reads_ahead.uploaded(index)
-                    shared_reading.on_card(block)
                     on_card(block)
                     upload_submit_seconds += time.perf_counter() - upload_started
                 elif streamed_source is not None:
@@ -586,7 +603,7 @@ class Engine:
                     from .streamed_weights import interleaved_layer_order
                     pin_layers = [self.offload_layers[index] for index in interleaved_layer_order(len(self.offload_layers))]
                     pin_order = 'interleaved'
-                self.pinned_model_bytes = self.device_backend.pin_layer_weights(pin_layers, max_bytes=int(pin_host_gb * 1e9) if pin_host_gb else None,
+                self.pinned_model_bytes = self.device_backend.pin_layer_weights(pin_layers, max_bytes=lock_bytes if pin_host_gb else None,
                                                            headroom_bytes=host_headroom,
                                                            nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
                                                            commit_reserve_bytes=self.gpu_commit_reserve(),
@@ -601,6 +618,7 @@ class Engine:
                               'gpu_commit_reserve_bytes': self.gpu_commit_reserve(),
                               'pin_order': pin_order,
                               'host_allocator_bytes': self.pinned_host_allocated_bytes}), flush=True)
+        weight_places.kept.hold()
         if preload_host:
             preload_start = time.perf_counter()
             buffer = bytearray(8 * 1024 * 1024)
@@ -1430,6 +1448,8 @@ class Engine:
                 values.update({name.removeprefix(prefix): tensor for name, tensor in
                                _load_safetensors(self.cache / self.online_lora_root).items()})
             refiner.load_state_dict(values, strict=True, assign=True)
+            for block in refiner.modules():
+                shared_reading.as_filed(block)
             del values
             self.refiner_released = False
         # load_prompt returns [tokens, width]; generate_latents adds the batch

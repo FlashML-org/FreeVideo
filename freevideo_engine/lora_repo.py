@@ -348,6 +348,32 @@ def file_urls(source, *, mirror=True):
     return [OFFICIAL + '/' + tail] + ([MIRROR + '/' + tail] if mirror else [])
 
 
+SITES = ('official', 'hf-mirror', 'modelscope')
+
+
+def copy_of(source):
+    """{repo, revision} of the same file on ModelScope, for one that is registered with it: found by its SHA-256, so a link that
+    someone pasted has it as well."""
+    from .schemes.read import load
+    try:
+        return next((row['source']['modelscope'] for row in load()['pieces'].values()
+                     if (row.get('source') or {}).get('sha256') == source['sha256'] and 'modelscope' in row['source']), None)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def download_urls(source, sites):
+    """Every address of a pinned file, in the order of `sites`. What came from one goes on from the next: the bytes are the same,
+    and the whole is compared with its SHA-256."""
+    if source['host'] == 'modelscope':
+        return file_urls(source)
+    urls = dict(zip(SITES, file_urls(source)))
+    copy = copy_of(source) if 'modelscope' in sites else None
+    if copy:
+        urls.update(zip(('modelscope',), file_urls(dict(source, host='modelscope', **copy))))
+    return [urls[site] for site in sites if site in urls]
+
+
 # ─── what a file is ──────────────────────────────────────────────────────────────────────────────────────────────
 
 def read_head(site, urls, size):
@@ -372,10 +398,12 @@ def read_head(site, urls, size):
     raise last or AddError('connection')
 
 
-def judge(text, size, targets=None):
+def judge(text, size, targets=None, sha256=None):
     """What the file is, from its header: kind 'lora' (usable or not, and why), 'whole' (this model's weights as they are
-    before any packing), 'packed' (the same model made smaller), 'other' (another model) or 'unknown'."""
+    before any packing), 'packed' (the same model made smaller), 'other' (another model) or 'unknown'. `sha256`: of the file,
+    where it is known; one that is offered ready to use (accel_known.listed) is usable whatever its header looks like."""
     from . import lora_check
+    from .accel_known import listed, told
     shapes, metadata = lora_check.parse_header(text)
     header = json.loads(text)
     header.pop('__metadata__', None)
@@ -391,8 +419,7 @@ def judge(text, size, targets=None):
         return dict(kind='lora', usable=False, reason=method)
     skipped = []
     problem = lora_check.assess(shapes, int8_targets=targets, skipped=skipped, metadata=metadata)
-    if problem is None:
-        from .accel_known import told
+    if problem is None or listed(sha256):
         said = told(metadata)
         return dict(kind='lora', usable=True, reason=None, partial=len(skipped), base=lora_check.summarize(shapes, metadata)['base'], **(dict(sampling=said) if said else {}))
     if problem['reason'] != 'format':
@@ -479,7 +506,7 @@ def look(text, *, opener=None, resolver=None, token=None, mirror=True, targets=N
         if row['sha256'] is None:
             return dict(row, kind='unread', usable=False, reason='sign_in' if facts['gated'] else 'no_checksum')
         try:
-            found = judge(read_head(site, file_urls(source, mirror=mirror), row['bytes']), row['bytes'], targets)
+            found = judge(read_head(site, file_urls(source, mirror=mirror), row['bytes']), row['bytes'], targets, row['sha256'])
         except AddError as error:
             return dict(row, kind='unread', usable=False, reason=error.reason)
         except (ValueError, RecursionError):
@@ -572,9 +599,12 @@ def part_of(entry):
     return io_path(Path(entry['folder']) / STAGING) / (entry['source']['sha256'][:32] + '.part')
 
 
-def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, mirror=True):
-    """Bring the pinned file to its .part file, from where the last attempt stopped, and compare it with its SHA-256."""
+def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, sites=SITES):
+    """Bring the pinned file to its .part file, from where the last attempt stopped, and compare it with its SHA-256. A
+    connection that is away is waited for, as with every large file (network.Reconnecting)."""
+    from .network import Reconnecting
     source, part = entry['source'], part_of(entry)
+    waits = Reconnecting(dict(resource_check=check), 'loras', part.name)
     try:
         part.parent.mkdir(parents=True, exist_ok=True)
         have = part.stat().st_size if part.is_file() else 0
@@ -582,21 +612,39 @@ def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, mir
         raise lora_add._failure(error, 'not_writable') from None
     if not lora_add._free(part.parent, source['bytes'] - min(have, source['bytes']) + RESERVE):
         raise AddError('disk_space')
-    urls, idle, last, wrong = file_urls(source, mirror=mirror), 0, None, 0
-    turn = 0
-    while idle < 2 * len(urls):
+    urls, idle, last, wrong = download_urls(source, sites), 0, None, 0
+    turn = taken = 0
+    while True:
         check()
-        before = part.stat().st_size if part.is_file() else 0
+        if idle >= 2 * len(urls):
+            last = last or AddError('incomplete')
+            last.connection = last.reason in ('connection', 'incomplete', 'unreachable') or getattr(last, 'busy', False)
+            waits.wait(last, part.stat().st_size if part.is_file() else 0)
+            idle = len(urls)        # each once more, then a longer wait
+        before, whole = part.stat().st_size if part.is_file() else 0, False
         if before < source['bytes']:
             try:
                 _transfer(urls[turn % len(urls)], part, source['bytes'], progress, check, opener, resolver, token)
+                whole = True
             except AddError as error:
-                if error.reason in ('disk_space', 'not_writable'):
+                if error.reason in ('disk_space', 'not_writable', 'taken'):
                     raise
                 last = error
-        size = part.stat().st_size if part.is_file() else 0
+        try:
+            size = part.stat().st_size if part.is_file() else 0
+            right = size == source['bytes'] and _sha256(part, check) == source['sha256']
+        except FileNotFoundError:                     # while it was read
+            size, whole = 0, True
+        except OSError as error:
+            raise lora_add._failure(error, 'not_writable') from None
+        if whole and not size:
+            # Written to its last byte and gone: something on this computer takes it, and would take it again.
+            taken += 1
+            if taken >= 2:
+                raise AddError('taken')
+            continue
         if size == source['bytes']:
-            if _sha256(part, check) == source['sha256']:
+            if right:
                 return part
             part.unlink()
             last, wrong = AddError('checksum'), wrong + 1
@@ -608,7 +656,6 @@ def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, mir
             part.unlink()
         idle = 0 if size > before else idle + 1
         turn += 0 if size > before else 1
-    raise last or AddError('connection')
 
 
 def _transfer(url, part, total, progress, check, opener, resolver, token):
@@ -677,10 +724,10 @@ class LoraProvider(Provider):
     """The model queue's rows for LoRAs added from repositories, one each."""
     kind = 'lora'
 
-    def __init__(self, folder, *, opener=None, resolver=None, checker=None, token=None, mirror=None):
+    def __init__(self, folder, *, opener=None, resolver=None, checker=None, token=None, sites=None):
         self.added = Added(folder)
         self.opener, self.resolver, self.checker = opener, resolver, checker
-        self.token, self.mirror = token or saved_token, mirror or (lambda: uses_mirror(folder))
+        self.token, self.sites = token or saved_token, sites or (lambda: site_order(folder))
         self.known = {}
 
     def rows(self):
@@ -711,11 +758,13 @@ class LoraProvider(Provider):
             given = present(entry, check)
             reused = given is not None                # the user's own copy, wherever it came from: never deleted from here
             if not reused:
-                part = fetch(entry, progress, check, opener=self.opener, resolver=self.resolver, token=self.token(), mirror=self.mirror())
+                part = fetch(entry, progress, check, opener=self.opener, resolver=self.resolver, token=self.token(), sites=self.sites())
                 check()
                 try:
-                    given = lora_add.finish(part, entry['name'], entry['folder'], checker=self.checker or checker_for(entry['target']))
+                    given = lora_add.finish(part, entry['name'], entry['folder'], checker=self.checker or checker_for(entry['target'], entry['source']['sha256']))
                 except AddError as error:
+                    if not io_path(part).exists() and error.reason in ('unusable', 'incomplete'):
+                        raise AddError('taken') from None        # between its last byte and the look at it
                     if error.reason in ('unusable', 'incomplete'):       # the same bytes would come again
                         _discard(entry)
                     raise
@@ -749,8 +798,13 @@ class LoraProvider(Provider):
         self.added.forget(row_id)
 
 
-def checker_for(target):
-    """The installed model's own check of the whole file: the picture model's for its LoRAs, else lora_add's usual one."""
+def checker_for(target, sha256=None):
+    """The installed model's own check of the whole file: the picture model's for its LoRAs, else lora_add's usual one. A file
+    that is offered ready to use needs none beside its hash, which whoever fetched or copied it has compared: that check knows
+    the LoRAs of people, and what it refuses is deleted and would be fetched again at every press."""
+    from .accel_known import listed
+    if listed(sha256):
+        return lambda path: dict(usable=True, reason=None)
     if target == 'image':
         from .image_gen.loras import check_file
         return check_file
@@ -782,6 +836,22 @@ def uses_mirror(folder):
         return read(Path(folder) / 'download-settings.json').get('source') != 'official'
     except (OSError, ValueError, AttributeError):
         return True
+
+
+def site_order(folder):
+    """The sites a file is asked of: the one that was chosen first, then those the speed test found faster. Only the official one
+    when that was chosen, as for a look."""
+    from .download_settings import read
+    try:
+        said = read(Path(folder) / 'download-settings.json')
+        if said['source'] == 'official':
+            return SITES[:1]
+        rows = said.get('probe', {}).get('sources', {}).get('vdn-models', [])
+        tested = [row['id'] for row in rows if row.get('ok') and row.get('id') in SITES]
+        first = [said['source']] if said['source'] in SITES else []
+        return tuple(dict.fromkeys([*first, *tested, *SITES]))
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return SITES
 
 
 def add(store, found, file, folder, target=None):

@@ -1,5 +1,6 @@
 """Normalize schema-validated job values; derive geometry, sampling and dependencies."""
 import json
+import logging
 import math
 import re
 import secrets
@@ -214,8 +215,105 @@ def canvas_size(value):
     return tuple(value.get(k, properties[k]['default']) for k in ('width', 'height'))
 
 
-def sampling(value):
+def said_as_made(name):
+    """The fields that ask for one of the five as we made it, which is how a finished video was made: its name alone, unless the person
+    changed that level since."""
+    from .. import comfy_bridge, levels
+    return dict(quality=name, **({'sampling': {}} if name in levels.changed(comfy_bridge.installation_root) else {}))
+
+
+def own_level(value):
+    """(what a level the person changed or saved says of this request, its id) (levels.numbers), or (None, None): steps of its own,
+    a video that goes on from another, and the five as we made them. An empty `sampling` says the last, whatever was changed."""
+    from .. import comfy_bridge, levels
+    named = value.get('level')
+    if named is not None and value.get('sampling'):
+        fail('/sampling', 'absent with a level, which has steps of its own')
+    if value.get('sampling') is not None or value.get('continue_from') and (named is None or named in levels.BUILT_IN):
+        return None, None
+    identity = named or value.get('quality', contract.generate.shared()['properties']['quality']['default'])
+    try:
+        found = levels.numbers(comfy_bridge.installation_root, identity)
+    except levels.LevelError as error:
+        return fail('/level', 'the id of a level of GET /freevideo/levels that this computer can use', error.code)
+    except Exception as error:          # noqa: BLE001 - a file that is held or cannot be read stops no video of the five
+        logging.warning('[FreeVideo] The quality levels could not be read for a video (%s).', type(error).__name__)
+        if identity not in levels.BUILT_IN:
+            return fail('/level', 'a level that can be read now', 'unavailable')
+        return None, None
+    if found and value.get('preview') and not found['request']['two_pass'] and identity in levels.BUILT_IN:
+        return None, None               # a preview is the two-pass first pass
+    return found, identity
+
+
+def of_level(found, identity):
+    """sampling() for a level's own numbers."""
     from .. import tiers
+    said = found['request']
+    two, cache, fast = said['two_pass'], said['step_cache'], said['fast_mode'] != 'none'
+    cache, factor = None if cache == 'none' else cache, float(said['upscale_factor']) if two else 2
+    any_first = two and said['base_steps'] != 8 and not said.get('model')       # a level's own two passes are made as they are
+    quality = contract.FAST if fast else not said.get('model') and tiers.name_for(said['base_steps'], two, said['refine_steps'], cache, tiers.on_mac(), factor) or 'custom'
+    return dict(quality=quality, level=identity, two_pass=two, base_steps=said['base_steps'], refine_steps=said['refine_steps'],
+                **({'step_cache': cache} if cache else {}), **({'upscale_factor': factor} if factor != 2 else {}), **({'fast_mode': FAST_MODE} if fast else {}),
+                **({'model_set': found['at']} if said.get('model') or said['attention'] or any_first else {}), **({'any_first': True} if any_first else {}))
+
+
+def as_ours(spec, port=None):
+    """Make a request with one of the five that the person changed as we made it: where what it was changed to cannot make this video
+    and ours can, it is made all the same."""
+    name = spec['level']
+    for key in ('level', 'fast_mode', 'model_set', 'any_first', 'step_cache', 'upscale_factor', 'sampling_note'):
+        spec.pop(key, None)
+    spec.update(sampling({'quality': name}, ours=True))
+    if port is not None:
+        spec['single_max_frames'] = single_frame_limit({key: said for key, said in spec.items() if key != 'single_max_frames'}, port=port)
+
+
+def in_parts(spec):
+    """A saved level of one pass for a video that is made in parts or goes on from another: the two passes its parts are made
+    with, as at the page (comfy_continuation.part_steps), and the answer says how many steps those have."""
+    from .. import accel_use, chosen_model, comfy_bridge, levels
+    from ..comfy_continuation import part_steps
+    made_for = second = None
+    try:
+        said = levels.numbers(comfy_bridge.installation_root, spec['level'])['request']
+        found = said.get('model') and accel_use._installed(comfy_bridge.installation()[1], said['model'], said.get('model_lora') or '')
+        made_for = chosen_model.made_for(found[1]) if found else None
+        second = chosen_model.second_pass(found[0], said['model'], said.get('model_lora') or '') if found else None
+    except Exception as error:          # noqa: BLE001 - the engine says the steps again when the parts are made
+        logging.warning('[FreeVideo] The model of a level could not be read (%s).', type(error).__name__)
+    base, refine = part_steps(-1, 3, 'none', made_for, second)[:2]
+    for key in ('step_cache', 'upscale_factor'):
+        spec.pop(key, None)
+    spec.update(two_pass=True, base_steps=base, refine_steps=refine, quality='custom',
+                sampling_note='Parts of a long video and extended parts use %d + %d steps with "Faster second pass". '
+                              'The level\'s own %d steps apply only to a single video.' % (base, refine, spec['base_steps']))
+
+
+def _can_make(spec):
+    """Whether one of the five that the person changed can make this video as it is now."""
+    from .jobs import fast_files_ready, single_block
+    if spec['two_pass']:
+        return True
+    if spec.get('fast_mode'):
+        if not fast_files_ready():
+            return False
+        try:
+            fast_problems(spec)
+        except SpecError:
+            return False
+    return single_block(spec)       # one in parts has two passes
+
+
+def sampling(value, ours=False):
+    """The steps of a request, by its quality, its level or its own; `ours`: those of the quality as we made it."""
+    from .. import tiers
+    found, identity = (None, None) if ours else own_level(value)
+    if found:
+        return of_level(found, identity)
+    if value.get('level') in (*QUALITY, contract.FAST):
+        value = dict(value, quality=value['level'])
     mac = tiers.on_mac()
     quality = value.get('quality', contract.generate.shared()['properties']['quality']['default'])
     if quality == contract.FAST:
@@ -430,8 +528,12 @@ def normalize(value, *, port=None):
                 result['part_prompts'] = list(value['part_prompts'])
             result['loras'] = [dict(name=row, strength=1.) if isinstance(row, str) else {'strength': 1., **row}
                                for row in value['loras']]
+            if result['preview'] and value.get('level') and not result['two_pass']:
+                fail('/preview', 'false with a level of one pass')
             if port is not None:
                 result['single_max_frames'] = single_frame_limit(result, port=port)
+            if result.get('level') in (*QUALITY, contract.FAST) and not _can_make(result):
+                as_ours(result, port)
             result['frames'], result['output_seconds'] = saved_length(canvas, result)
             if 'block_seconds' in result:
                 block_problems(result)

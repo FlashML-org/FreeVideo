@@ -37,6 +37,8 @@ def _sampling(root, machine, request):
     machine, arguments = ((machine, []) if request.get('model') == OWN else
                           choose(machine, request['model'], request.get('model_lora', '')) if request.get('model') else for_usual(machine))
     made_for, moved = steps_of(arguments), shifts(arguments)      # its time shifts have tables of their own
+    from .two_pass import level_steps
+    made_for = level_steps(made_for, request.get('base_steps', 8), request.get('any_first') is True and not arguments)
     sampled = plan(canvas, two_pass, task, base_steps=request.get('base_steps', 8),
                    refine_steps=request.get('refine_steps', 3), scale=request.get('upscale_factor', 2),
                    made_for=made_for, own_points=own_points(arguments))
@@ -86,6 +88,7 @@ def inspect(root, machine, request, *, lora_names=None):
     request: width, height, seconds, task, base_steps, refine_steps, two_pass,
     enhance (the prompt will be rewritten by the local model), loras (names),
     references (kind/path rows; replace task) with media_base for relative paths,
+    any_first (a level a person made: two passes with any first-pass count),
     model, model_lora (names of machine.json, where the request is made with another model).
     lora_names: the LoRA files that exist; None skips the LoRA check.
     Every item: id, kind, files, bytes, source (id of the source tried first,

@@ -16,8 +16,8 @@ ROOM = 4 * 2**30            # stays free beside the buffers
 
 
 class _Buffer:
-    def __init__(self, planes):
-        self.planes, self.done = planes, None
+    def __init__(self, planes, staging=None):
+        self.planes, self.done, self.staging = planes, None, staging
 
 
 class BlocksAhead:
@@ -42,8 +42,9 @@ class BlocksAhead:
             for dtype, count in counts.items():
                 sizes[dtype] = max(sizes.get(dtype, 0), count)
         from .residual import locked_plane
+        from .shared_reading import Staging
         plane = partial(locked_plane, device='cuda') if pin else torch.empty
-        self.free = [_Buffer({dtype: plane(count, dtype=dtype) for dtype, count in sizes.items()})
+        self.free = [_Buffer({dtype: plane(count, dtype=dtype) for dtype, count in sizes.items()}, Staging() if pin else None)
                      for _ in range(min(BUFFERS, len(self.layouts)))]
         self.reader, self.reads, self.next = ThreadPoolExecutor(1, thread_name_prefix='freevideo-blocks'), {}, 0
         self._queue()
@@ -62,7 +63,7 @@ class BlocksAhead:
         if self.stays is not None:
             self.stays.read(sum(self.source.layer_bytes(index).values()), time.monotonic() - began)
         if index < len(self.own) and self.own[index] is not None:
-            self.own[index].prepare()
+            self.own[index].prepare(buffer.staging)
         return buffer
 
     def take(self, index):
@@ -73,9 +74,11 @@ class BlocksAhead:
                 for _, name, dtype, offset, count, shape in self.layouts[index]}
 
     def uploaded(self, index):
-        """Its copies to the card are queued."""
+        """Its copies to the card are queued, and those of what is added to it."""
         buffer = self.used.pop(index)
         buffer.done = self.event()
+        if buffer.staging is not None:
+            buffer.staging.queued(buffer.done)
         self.free.append(buffer)
         del buffer      # or the last one would outlive the load: `close` can give back only what nobody holds
         self._queue()

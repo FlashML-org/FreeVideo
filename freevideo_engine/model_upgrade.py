@@ -225,6 +225,14 @@ class ModelUpgrade:
                 self.state = dict(status='unavailable', reason='error', error=str(error))
         return self._start(work)
 
+    def room_again(self, root):
+        """Something was deleted from the disk: an offer that did not fit is there again when it fits now."""
+        state = self.state
+        if state.get('status') != 'low-disk' or self.busy:
+            return
+        free = disk_space.free_bytes(root)
+        self.state = dict(state, free_bytes=free, status='available' if free >= state['required_bytes'] else 'low-disk')
+
     def graphs(self):
         """What the running service has in its queue; [] when none runs."""
         from .comfy_launcher_runtime import queued_graphs

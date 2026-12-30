@@ -157,6 +157,8 @@ def main():
                           help='Unshifted noise levels of the first pass a LoRA was distilled at, one more than there are steps (default: evenly spaced)')
     generate.add_argument('--made-for-steps', type=int, choices=range(1, 33), metavar='1..32',
                           help='First-pass steps an acceleration LoRA was made for: with that count two passes run (default: 8)')
+    generate.add_argument('--any-first-pass', action='store_true',
+                          help='Two passes with any first-pass count from 1 to 32, as a quality level a person made asks for (default: only with 8, or the count of --made-for-steps)')
     generate.add_argument('--own-points', action='store_true',
                           help='Three second-pass steps are the last three noise levels of the first pass, which its LoRA was made for (default: levels of their own)')
     generate.add_argument('--model-lora', type=Path, metavar='FILE',
@@ -248,6 +250,8 @@ def main():
         raise ValueError('Noise levels of its own are not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.own_points:
         raise ValueError('A second pass at the noise levels of the first is not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.any_first_pass:
+        raise ValueError('Two passes with any first-pass count are not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.sparse_attention is not None:
         raise ValueError('Sparse attention is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.weight_delta is not None:

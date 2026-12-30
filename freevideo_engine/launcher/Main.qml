@@ -47,6 +47,9 @@ ApplicationWindow {
         var minutes = Math.max(1, Math.ceil(m.left / r / 60))
         return minutes >= 60 ? t("About {n} h left", "剩余约 {n} 小时", {n: Math.ceil(minutes / 60)}) : t("{n} min left", "剩余 {n} 分钟", {n: minutes})
     }
+    // Where a full disk is made room on: the list of what the models take. It needs nothing running, only an installation.
+    readonly property bool filesShown: !!s.selected && shelf.view.failed !== true
+    function showFiles() { modelOpen = ""; modelsPane.method = "auto"; pane = "models"; modelsPane.toFiles() }
     // Which page is right of the side bar: the launch/install page, or a page of its own.
     property string pane: "page"
     onPaneChanged: { settingsOpen = pane === "settings"; terminalOpen = pane === "terminal"; if (pane !== "models") { modelOpen = ""; modelConfirm = "" } }
@@ -94,6 +97,8 @@ ApplicationWindow {
     readonly property bool updateDialogWanted: !s.busy && (s.update.remind || manualUpdate)
     property bool releaseNotesOpen: false
     property bool licensesOpen: false
+    property var licensesOf: null       // the makers of accelerations, where the window was asked for those; else what a consent accepts
+    property string licensesAt: ""      // the one it opens at
     property string previousStatus: ""
     property bool previousJobWait: false
     property string previousReview: ""
@@ -408,6 +413,8 @@ ApplicationWindow {
     readonly property bool unsupportedGpu: s.failure.kind === "gpu-vendor" || s.failure.kind === "gpu-architecture"
     // #1479: a driver that is too old is fixed on NVIDIA's page, and the card checks again by itself when the window comes
     // back; a card whose memory holds no video cannot be helped by retrying. Neither has the retry key.
+    function openDriverPage() { backend.link(uiLanguage.indexOf("zh") === 0 ? "https://www.nvidia.cn/Download/index.aspx?lang=cn" : "https://www.nvidia.com/Download/index.aspx") }
+    function openRuntimePage() { backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
     readonly property bool driverCard: !!s.retry_kind && s.failure.kind === "gpu-driver-old"
     readonly property bool noRetryCard: !!s.retry_kind && (s.failure.kind === "gpu-memory" && !s.card_fits || s.failure.kind === "gpu-driver-old")
     // No card here can make a video: a calm page that says what the computer has and what FreeVideo needs, with nothing to
@@ -444,12 +451,13 @@ ApplicationWindow {
         && !upgrade.video_running && !upgrade.held && upgrade.waiting !== "comfy"
     // That switch, not yet started, is an option like the image models: a quiet card (fastModelCard), never the
     // highlighted card at the top, which a fresh installation would otherwise open with. Once started it shows there.
-    readonly property bool fastModelOffer: upgradeForFast && (upgrade.status === "available" || upgrade.status === "low-disk")
+    readonly property bool fastModelAsked: upgradeForFast && (upgrade.status === "available" || upgrade.status === "low-disk")
+    readonly property bool fastModelOffer: fastModelAsked && !backend.accelShown        // the acceleration page fetches what the level needs
     // A model that was installed beside the one in use, and that nothing uses, is only offered in Settings; with an old model
     // beside it the words are those for any unused files.
     readonly property bool unusedBeside: !!upgrade.beside && upgrade.beside.length > 0
     readonly property bool oldModelOnly: upgrade.in_use === "int8_convrot" && !unusedBeside
-    readonly property bool upgradeShown: !upgrade.dismissed && !fastModelOffer
+    readonly property bool upgradeShown: !upgrade.dismissed && !fastModelAsked
                                          && (!unusedBeside || upgrade.status === "failed" || !!upgrade.variants && upgrade.variants.length > 0)
                                          && ["available", "low-disk", "downloading", "downloaded", "switching", "releasing", "releasable", "complete", "failed"].indexOf(upgrade.status) >= 0
     function upgradeHeadline() {
@@ -522,8 +530,7 @@ ApplicationWindow {
                         : t(", then removes the old model and frees about {size}.", "，完成后删除旧模型，释放约 {size}。", {size: bytes(u.release_bytes)}))
                 + t(" You can keep generating while it downloads.", "下载期间可以继续生成。")
         if (u.status === "low-disk")
-            return t("It needs about {required} free; {free} is free. Clean the cache in Settings › Preferences › Download cache, or free some space, then reopen FreeVideo.",
-                     "需要约 {required} 可用空间，当前仅剩 {free}。请在“设置 › 偏好 › 下载缓存”中清理，或释放空间后重新打开 FreeVideo。",
+            return t("It needs about {required} free; {free} is free.", "需要约 {required} 可用空间，当前仅剩 {free}。",
                      {required: bytes(u.required_bytes), free: bytes(u.free_bytes)})
         if (u.status === "downloading")
             return u.progress && u.progress.unit === "bytes" && u.progress.total ? t("{done} / {total} · you can keep generating", "{done} / {total} · 可以继续生成", {done: bytes(u.progress.done), total: bytes(u.progress.total)})
@@ -622,6 +629,8 @@ ApplicationWindow {
             "当前版本 {version}。下载新版后替换当前版本，模型和设置会保留。", {version: releaseVersion(currentRelease)})
         if (s.update.candidate) return t("Current version {version}. Updating keeps your models and settings and takes about a minute.",
             "当前版本 {version}。更新会保留模型和设置，约需 1 分钟。", {version: releaseVersion(currentRelease)})
+        // Not read: it is not spoken of, no dash in its place.
+        if (engineVersion === "—") return t("Updating takes about a minute and keeps your models and settings.", "更新约需 1 分钟，模型和设置都会保留。")
         return t("Installed engine {version}. Updating takes about a minute and keeps your models and settings.", "已安装引擎 {version}。更新约需 1 分钟，模型和设置都会保留。",
                  {version: engineVersion})
     }
@@ -698,8 +707,9 @@ ApplicationWindow {
         // The stop note names this button.
         if (s.retry_kind === "install" && setupStopped) return t("Check & resume", "检查并继续")
         if (s.retry_kind === "install" && setupInterrupted) return t("Continue install", "继续安装")
-        // A step that failed is run again from that step; the finished steps are kept.
-        if (s.retry_kind === "install" && !!s.failure.step) return t("Retry failed step", "重试失败步骤")
+        // A step that failed is run again from that step; the finished steps are kept. A text that asks for the key by its
+        // usual name finds it under that name.
+        if (s.retry_kind === "install" && !!s.failure.step && failureText.indexOf(t("Retry installation", "重试安装")) < 0) return t("Retry failed step", "重试失败步骤")
         // The failure text names the button that rechecks, so the button carries the same name.
         if (s.retry_kind === "launch" && s.failure.kind === "disk") return t("Check again", "重新检查")
         if (s.retry_kind === "launch" && s.failure.kind === "comfy-restart") return t("Connect again", "重新连接")
@@ -1042,7 +1052,8 @@ ApplicationWindow {
                         NumberAnimation { target: failureShift; property: "y"; from: -6; to: 0; duration: 300; easing.type: Easing.OutCubic }
                     }
                     ColumnLayout {
-                        id: failureBody; x: 18; y: 18; width: parent.width - 36; spacing: 10
+                        id: failureBody; x: 22; y: 18; width: parent.width - 44;      // its sides as those of the cards below; no taller, for the keys in a short window
+                        spacing: 10
                         FText { objectName: "failureTitle"; text: s.switch_failed ? t("FreeVideo did not switch to {new}. {old} is still in use.", "没有切换到 {new}，现在仍是 {old}。", s.switch_failed) : s.failure.kind === "version-incomplete" ? versionIncompleteTitle() : (holdNames(s.failure.title) || t("Couldn’t complete this step", "暂时未能完成")); color: setupStopped || setupInterrupted ? theme.text : theme.danger; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         // One paragraph per line, 8 px apart, so what happened, what to do and what it costs read apart.
                         ColumnLayout {
@@ -1084,6 +1095,7 @@ ApplicationWindow {
                             // No row (and no space for one) when the card has no button to show.
                             objectName: "failureActions"; visible: !notAFault && !crowdedFolderNoButtons; Layout.fillWidth: true; spacing: 8
                             // Actions that resolve the problem first, then the report buttons.
+                            FButton { objectName: "copyUnopened"; visible: !!s.unopened; text: t("Copy address", "复制地址"); onClicked: backend.copy(s.unopened) }
                             // The version still in use, without looking for its icon.
                             FButton { objectName: "openKeptVersion"; visible: !!s.switch_failed; enabled: !s.busy; text: s.switch_failed ? t("Open {old}", "打开 {old}", s.switch_failed) : ""
                                       onClicked: backend.action("open-kept", false) }
@@ -1094,7 +1106,7 @@ ApplicationWindow {
                                       text: t("Other disks…", "其他硬盘…"); onClicked: diskDialogOpen = true }
                             FButton { objectName: "chooseOtherFolder"; visible: s.failure.kind === "disk-missing" && s.form.new_comfy && !diskChoices.length; enabled: s.can_manage
                                       text: t("Choose a folder…", "选择文件夹…"); onClicked: backend.browse("disk") }
-                            FButton { objectName: "diskCleanupButton"; visible: s.failure.kind === "disk"; enabled: s.can_cleanup; text: t("Clean download cache", "清理缓存"); onClicked: { settingsTab = "general"; settingsOpen = true; backend.cleanupDownloads(false) } }
+                            FButton { objectName: "diskCleanupButton"; visible: s.failure.kind === "disk"; enabled: s.can_cleanup || filesShown; text: filesShown ? t("Clean up…", "清理…") : t("Clean download cache", "清理缓存"); onClicked: if (filesShown) showFiles(); else { settingsTab = "general"; settingsOpen = true; backend.cleanupDownloads(false) } }
                             FButton { objectName: "changeSource"; visible: s.failure.kind === "download" || s.failure.kind === "model-source"; text: t("Change source", "切换下载源"); onClicked: { settingsTab = "downloads"; settingsOpen = true } }
                             FButton { objectName: "changeAddress"; visible: s.failure.kind === "port-taken"; text: t("Change address", "更改地址"); onClicked: { settingsTab = "advanced"; settingsOpen = true } }
                             // A model folder that held too much to check: check again without it, or remove it under "Reuse models".
@@ -1118,16 +1130,16 @@ ApplicationWindow {
                                       text: t("Download the latest ↗", "下载最新版 ↗"); onClicked: backend.link("https://github.com/FlashML-org/FreeVideo/releases/latest") }
                             FButton { objectName: "driverDownloadPage"; visible: driverCard; primary: true
                                       text: t("Open driver download page ↗", "打开驱动下载页 ↗")
-                                      onClicked: backend.link(uiLanguage.indexOf("zh") === 0 ? "https://www.nvidia.cn/Download/index.aspx?lang=cn" : "https://www.nvidia.com/Download/index.aspx") }
+                                      onClicked: openDriverPage() }
                             // A missing Visual C++ runtime: Microsoft's page, not the installer file itself; the person can fix it, so no report.
                             FButton { objectName: "vcRuntimeLink"; visible: s.failure.kind === "vc-runtime"
-                                      text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: backend.link("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist") }
+                                      text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: openRuntimePage() }
                             FButton { objectName: "exportError"; visible: reportInvited; text: t("Export report", "导出报告"); enabled: s.report.status !== "running"; onClicked: startReportExport() }
                             FButton { id: reportKey; objectName: "reportProblem"; visible: !firstSwitchFailure && s.failure.kind !== "model-folder-crowded" && !diskFailure && !notAFault && !setupStopped && !unsupportedGpu && !driverCard && s.failure.kind !== "port-taken" && s.failure.kind !== "comfy-restart" && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
                         }
                         FButton {
                             objectName: "showError"; visible: !notAFault; text: t("Technical details", "技术详情"); flat: true
-                            leftPadding: 30; Layout.leftMargin: -8; onClicked: errorDetailsOpen = !errorDetailsOpen
+                            leftPadding: 30; Layout.leftMargin: -16; onClicked: errorDetailsOpen = !errorDetailsOpen
                             Rectangle {
                                 x: 14; anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; color: "transparent"
                                 border.width: 0; clip: false
@@ -1660,7 +1672,7 @@ ApplicationWindow {
                     FCard {
                         id: updateBanner; objectName: "updateBanner"
                         visible: (updateOffered && !(s.update.with_repair && !s.update.candidate)) || (!!s.update.phase && s.update.phase !== "review")
-                        reveal: true; Layout.fillWidth: true; padding: 18; spacing: 10
+                        reveal: true; Layout.fillWidth: true; padding: 22; spacing: 10
                         color: theme.accentSubtle; border.color: theme.accentDim
                         RowLayout {
                             Layout.fillWidth: true; spacing: 14
@@ -1680,14 +1692,14 @@ ApplicationWindow {
                         }
                         FMeter { visible: s.update.phase === "downloading"; Layout.fillWidth: true; fraction: s.update.progress && s.update.progress.total ? s.update.progress.done / s.update.progress.total : -1; active: visible }
                         FText { visible: !s.update.phase && !!text; text: releaseSummary(availableRelease); Layout.fillWidth: true; color: theme.muted; font.pixelSize: theme.micro }
-                        FButton { text: t("What's new", "更新内容"); flat: true; visible: !s.update.phase && !!availableRelease; implicitHeight: theme.heightSm; onClicked: releaseNotesOpen = true }
-                        FButton { objectName: "updateBannerManualDownload"; text: t("Download from the release page ↗", "去发布页手动下载 ↗"); flat: true; visible: s.update.status === "error" && !!s.update.release_page; implicitHeight: theme.heightSm; onClicked: backend.link(s.update.release_page) }
-                        FButton { objectName: "updateBannerReport"; text: reportOpened(s.update.error, t("Update", "更新")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.update.error, t("Update", "更新")); flat: true; visible: s.update.status === "error" && !!s.update.error; implicitHeight: theme.heightSm; onClicked: backend.reportProblem(plainText(s.update.error), plainText(t("Update", "更新"))) }
+                        FButton { objectName: "updateBannerNews"; text: t("What's new", "更新内容"); flat: true; flushLeft: true; visible: !s.update.phase && !!availableRelease; implicitHeight: theme.heightSm; onClicked: releaseNotesOpen = true }
+                        FButton { objectName: "updateBannerManualDownload"; text: t("Download from the release page ↗", "去发布页手动下载 ↗"); flat: true; flushLeft: true; visible: s.update.status === "error" && !!s.update.release_page; implicitHeight: theme.heightSm; onClicked: backend.link(s.update.release_page) }
+                        FButton { objectName: "updateBannerReport"; text: reportOpened(s.update.error, t("Update", "更新")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.update.error, t("Update", "更新")); flat: true; flushLeft: true; visible: s.update.status === "error" && !!s.update.error; implicitHeight: theme.heightSm; onClicked: backend.reportProblem(plainText(s.update.error), plainText(t("Update", "更新"))) }
                     }
                     FCard {
                         objectName: "modelUpgradeCard"
                         visible: upgradeShown
-                        reveal: true; Layout.fillWidth: true; padding: 18; spacing: 10
+                        reveal: true; Layout.fillWidth: true; padding: 22; spacing: 10
                         color: upgrade.status === "failed" || upgrade.status === "low-disk" ? theme.surface : theme.accentSubtle
                         border.color: upgrade.status === "failed" || upgrade.status === "low-disk" ? theme.border : theme.accentDim
                         GridLayout {
@@ -1717,6 +1729,7 @@ ApplicationWindow {
                                 // width, so the rows do not move); beside the words the line runs right to left, so it reads as
                                 // before, the main button last.
                                 layoutDirection: win.narrow ? Qt.LeftToRight : Qt.RightToLeft
+                            FButton { objectName: "modelUpgradeRoom"; visible: upgrade.status === "low-disk"; text: t("Clean up…", "清理…"); onClicked: showFiles() }
                             FButton {
                                 objectName: "modelUpgradeButton"; primary: true
                                 visible: upgrade.status === "available" || upgrade.status === "releasable"
@@ -1790,10 +1803,10 @@ ApplicationWindow {
                             Layout.leftMargin: statusHead.stacked ? 0 : 64 + statusHead.columnSpacing
                             FButton { text: t("Copy address", "复制地址"); onClicked: backend.copy(s.url) }
                             // A frameless button that starts a row has its words at the row's left edge.
-                            FButton { objectName: "showTerminalButton"; text: t("Show terminal", "查看终端"); flat: true; flushLeft: win.narrow && x === 0
+                            FButton { objectName: "showTerminalButton"; text: t("Show terminal", "查看终端"); flat: true; flushLeft: x === 0
                                       onClicked: terminalOpen = true }
-                            FButton { objectName: "restartEngine"; visible: !!s.can_stop_engine || !!s.stopping || !!s.restarting; text: t("Restart", "重新启动"); flat: true; flushLeft: win.narrow && x === 0; onClicked: askStop(true) }
-                            FButton { objectName: "stopEngine"; visible: !!s.can_stop_engine || !!s.stopping || !!s.restarting; text: t("Stop FreeVideo", "停止 FreeVideo"); flat: true; flushLeft: win.narrow && x === 0; onClicked: askStop() }
+                            FButton { objectName: "restartEngine"; visible: !!s.can_stop_engine || !!s.stopping || !!s.restarting; text: t("Restart", "重新启动"); flat: true; flushLeft: x === 0; onClicked: askStop(true) }
+                            FButton { objectName: "stopEngine"; visible: !!s.can_stop_engine || !!s.stopping || !!s.restarting; text: t("Stop FreeVideo", "停止 FreeVideo"); flat: true; flushLeft: x === 0; onClicked: askStop() }
                         }
                         Repeater {
                             model: (s.access_links || []).slice(0, 1)
@@ -1815,7 +1828,7 @@ ApplicationWindow {
                                         FText { text: t("The old address no longer works.", "以前的地址不能再用。"); color: theme.muted; font.pixelSize: theme.micro; width: Math.min(implicitWidth, parent.width) }
                                     }
                                     // The sign's right edge meets the key above; its ground reaches 11 px past it.
-                                    FButton { objectName: "lanMovedClose"; text: "×"; flat: true; implicitHeight: 32; implicitWidth: 32; Layout.alignment: Qt.AlignTop; Layout.topMargin: -7; Layout.bottomMargin: -7; Layout.rightMargin: -11; leftPadding: 0; rightPadding: 0; Accessible.name: t("Close", "关闭"); onClicked: backend.edit("lan_moved", false) }
+                                    FButton { objectName: "lanMovedClose"; text: "×"; flat: true; implicitHeight: 32; implicitWidth: 32; Layout.alignment: Qt.AlignTop; Layout.topMargin: -6; Layout.bottomMargin: -7; Layout.rightMargin: -11; leftPadding: 0; rightPadding: 0; Accessible.name: t("Close", "关闭"); onClicked: backend.edit("lan_moved", false) }
                                 }
                                 Flow {
                                     objectName: "lanMovedFirewall"; visible: Qt.platform.os === "windows" && !!s.form.lan_moved; Layout.fillWidth: true
@@ -1832,7 +1845,7 @@ ApplicationWindow {
                             readonly property bool stacked: placeName.implicitWidth + columnSpacing + placeKey.implicitWidth > parent.width      // of the card, see imagePackRow
                             Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 10; columns: stacked ? 1 : 2
                             FText { id: placeName; objectName: "installationName"; text: t("Install location", "安装位置"); font.weight: Font.DemiBold; Layout.fillWidth: true }
-                            FButton { id: placeKey; objectName: "shortcutButton"; text: ["created","present"].indexOf(s.shortcut.status) >= 0 ? t("Create desktop shortcut again", "重新创建桌面快捷方式") : t("Create desktop shortcut", "创建桌面快捷方式"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.can_shortcut && !s.busy; onClicked: backend.action("shortcut", false) }
+                            FButton { id: placeKey; objectName: "shortcutButton"; text: ["created","present"].indexOf(s.shortcut.status) >= 0 ? t("Create desktop shortcut again", "重新创建桌面快捷方式") : t("Create desktop shortcut", "创建桌面快捷方式"); enabled: s.can_shortcut && !s.busy; onClicked: backend.action("shortcut", false) }
                         }
                         // The desktop icon could not be put there: one line below its key, never a failure of the page.
                         Rectangle {
@@ -1907,35 +1920,42 @@ ApplicationWindow {
                             // may be, so a layout that asks its own width asks what its answer changes, and at some widths it never
                             // ends (the window stays white and stops answering). Two columns only where the buttons leave the words room.
                             Layout.fillWidth: true; columnSpacing: 14; rowSpacing: 10
-                            columns: parent.width < Math.max(640, imagePackActions.rowWidth + columnSpacing + 160) ? 1 : 2
+                            columns: parent.width < imagePackActions.rowWidth + columnSpacing + Math.max(imagePackTitle.implicitWidth, Math.min(260, imagePackState.lineWidth)) ? 1 : 2
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
-                                FText { objectName: "imagePackTitle"; text: s.image_pack.title; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                FText { objectName: "imagePackStatus"; visible: s.image_pack.install.state !== "failed"; text: s.image_pack.detail; color: theme.muted; Layout.fillWidth: true }
+                                FText { id: imagePackTitle; objectName: "imagePackTitle"; text: s.image_pack.title; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                Flow {
+                                    id: imagePackState
+                                    // Its state and its size, one line; a long state wraps by itself and the size follows it.
+                                    readonly property real lineWidth: (imagePackStatus.visible ? imagePackStatus.implicitWidth + imagePackDot.implicitWidth + 2 * spacing : 0) + imagePackSize.implicitWidth
+                                    Layout.fillWidth: true; spacing: 5
+                                    FText { id: imagePackStatus; objectName: "imagePackStatus"; visible: s.image_pack.install.state !== "failed"; text: s.image_pack.detail; color: theme.muted; width: Math.min(implicitWidth, imagePackState.width) }
+                                    FText { id: imagePackDot; visible: imagePackStatus.visible; text: "·"; color: theme.muted }
+                                    FText { id: imagePackSize; objectName: "imagePackSize"; text: gb(s.image_pack.total_bytes); color: theme.muted }
+                                }
                                 HoverHandler { id: imagePackWordsHover }
                             }
                             Flow {
                                 id: imagePackActions
                                 spacing: 14; Layout.fillWidth: parent.columns === 1; Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                                // Wide: one row at its natural width. Narrow: the size takes the first line and the buttons start the next, aligned with it.
-                                property real rowWidth: { var w = 0, n = 0; for (var i = 0; i < children.length; i++) if (children[i].visible) { w += children[i].implicitWidth; n++ } return w + Math.max(0, n - 1) * spacing }
+                                // Beside the words one row at its natural width; under them only where both do not fit. Reckoned from the keys'
+                                // words: a key's own width moves for a moment when its words go to the edge, and the columns must not follow that.
+                                property real rowWidth: { var w = 0, n = 0; for (var i = 0; i < children.length; i++) if (children[i].visible) { w += Math.max(80, children[i].contentItem.implicitWidth + 32); n++ } return w + Math.max(0, n - 1) * spacing }
                                 Layout.minimumWidth: parent.columns === 1 ? 0 : rowWidth
-                                Layout.preferredWidth: parent.columns === 1 ? 0 : rowWidth      // 0, not its own: the size line is as wide as this row
-                                // As tall as the buttons beside it, its words centred on theirs: one row (12-18).
-                                FText { objectName: "imagePackSize"; width: imagePackActions.parent.columns === 1 ? imagePackActions.width : implicitWidth; height: Math.max(implicitHeight, theme.height); verticalAlignment: Text.AlignVCenter; text: gb(s.image_pack.total_bytes); color: theme.muted }
+                                Layout.preferredWidth: parent.columns === 1 ? 0 : rowWidth
                                 FButton { objectName: "imagePackInstall"; visible: !s.image_pack.ready && !(s.image_pack.repairable && s.image_pack.downloaded_bytes > 0) && !s.image_pack.busy; text: s.image_pack.downloaded_bytes > 0 ? t("Resume", "继续") : t("Download", "下载"); enabled: s.image_pack.can_act; onClicked: backend.imagePackAction("install") }
                                 FButton { objectName: "imagePackCancel"; visible: s.image_pack.busy; text: t("Cancel", "取消"); flat: true; onClicked: backend.imagePackAction("cancel") }
-                                FButton { objectName: "imagePackRepair"; visible: s.image_pack.repairable && s.image_pack.downloaded_bytes > 0 && !s.image_pack.busy; text: t("Repair", "修复"); enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("repair")
+                                FButton { id: imagePackRepair; objectName: "imagePackRepair"; visible: s.image_pack.repairable && s.image_pack.downloaded_bytes > 0 && !s.image_pack.busy; text: t("Repair", "修复"); enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("repair")
                                     HoverHandler { id: imagePackRepairHover }
                                     FToolTip { objectName: "imagePackRepairTip"; delay: 300; x: parent.width - width; y: parent.height + 4; visible: parent.unavailable && (imagePackRepairHover.hovered || s.image_pack.engine_clicked && parent.activeFocus) && !win.dialogShown
                                                text: t("FreeVideo is using the image model, so its files cannot be repaired or removed now. Choose \"Stop FreeVideo\" on the Launch page first.", "FreeVideo 正在使用图像模型，暂时不能修复或删除。请先在“启动”页点“停止 FreeVideo”。") }
                                 }
-                                FButton { objectName: "imagePackCheck"; visible: s.image_pack.ready && !s.image_pack.busy; text: t("Check files", "检查文件"); flat: true; enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("verify")
+                                FButton { id: imagePackCheck; objectName: "imagePackCheck"; visible: s.image_pack.ready && !s.image_pack.busy; text: t("Check files", "检查文件"); flat: true; flushLeft: imagePackRow.columns === 1 && !imagePackRepair.visible; flushRight: imagePackRow.columns === 2 && !imagePackRemove.visible; enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("verify")
                                     HoverHandler { id: imagePackCheckHover }
                                     FToolTip { objectName: "imagePackCheckTip"; delay: 300; x: parent.width - width; y: parent.height + 4; visible: parent.unavailable && (imagePackCheckHover.hovered || s.image_pack.engine_clicked && parent.activeFocus) && !win.dialogShown
                                                text: t("FreeVideo is using the image model, so its files cannot be checked or removed now. Choose \"Stop FreeVideo\" on the Launch page first.", "FreeVideo 正在使用图像模型，暂时不能检查文件或删除。请先在“启动”页点“停止 FreeVideo”。") }
                                 }
-                                FButton { objectName: "imagePackRemove"; visible: s.image_pack.removable_bytes > 0 && !s.image_pack.busy; text: t("Remove", "删除"); flat: true; enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("remove")
+                                FButton { id: imagePackRemove; objectName: "imagePackRemove"; visible: s.image_pack.removable_bytes > 0 && !s.image_pack.busy; text: t("Remove", "删除"); flat: true; flushLeft: imagePackRow.columns === 1 && !imagePackRepair.visible && !imagePackCheck.visible; flushRight: imagePackRow.columns === 2; enabled: s.image_pack.can_act; unavailable: s.image_pack.engine_state === "running"; onClicked: backend.imagePackAction("remove")
                                     HoverHandler { id: imagePackRemoveHover }
                                     FToolTip { objectName: "imagePackRemoveTip"; delay: 300; x: parent.width - width; y: parent.height + 4; visible: parent.unavailable && (imagePackRemoveHover.hovered || s.image_pack.engine_clicked && parent.activeFocus) && !win.dialogShown
                                                text: t("FreeVideo is using the image model, so its files cannot be checked or removed now. Choose \"Stop FreeVideo\" on the Launch page first.", "FreeVideo 正在使用图像模型，暂时不能检查文件或删除。请先在“启动”页点“停止 FreeVideo”。") }
@@ -1986,6 +2006,7 @@ ApplicationWindow {
                                     text: upgradeHeadline() + "\n" + upgradeExplanation()
                                 }
                             }
+                            FButton { objectName: "fastModelRoom"; visible: upgrade.status === "low-disk"; Layout.alignment: Qt.AlignRight | Qt.AlignVCenter; text: t("Clean up…", "清理…"); onClicked: showFiles() }
                             FButton {
                                 objectName: "fastModelButton"; visible: upgrade.status === "available"
                                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
@@ -2000,24 +2021,37 @@ ApplicationWindow {
                         visible: !!s.prompt_model && !s.prompt_model.ready && (s.prompt_model.suggest || s.prompt_model.busy || s.prompt_model.checking
                                  || ["failed", "cancelled"].indexOf(s.prompt_model.install.state) >= 0)
                         Layout.fillWidth: true; padding: 22; spacing: 10
-                        FText {
-                            objectName: "promptModelText"; Layout.fillWidth: true; wrapMode: Text.WordWrap
-                            text: holdNames(win.promptModelLine())
+                        GridLayout {
+                            id: promptCardRow; objectName: "promptCardRow"
+                            // One row as in the image model card; its columns follow the card's own room, for the reason given there.
+                            Layout.fillWidth: true; columnSpacing: 14; rowSpacing: 10
+                            columns: parent.width < promptCardActions.rowWidth + columnSpacing + 260 ? 1 : 2
+                            FText {
+                                objectName: "promptModelText"; Layout.fillWidth: true; wrapMode: Text.WordWrap
+                                text: holdNames(win.promptModelLine())
+                            }
+                            Flow {
+                                id: promptCardActions; objectName: "promptCardActions"
+                                visible: !s.prompt_model.checking; spacing: 8
+                                // Beside the words the line runs right to left: the main key ends where the key of the card above ends.
+                                property real rowWidth: { var w = 0, n = 0; for (var i = 0; i < children.length; i++) if (children[i].visible) { w += children[i].implicitWidth; n++ } return w + Math.max(0, n - 1) * spacing }
+                                layoutDirection: promptCardRow.columns === 1 ? Qt.LeftToRight : Qt.RightToLeft
+                                Layout.fillWidth: promptCardRow.columns === 1; Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                                Layout.minimumWidth: promptCardRow.columns === 1 ? 0 : rowWidth
+                                Layout.preferredWidth: promptCardRow.columns === 1 ? 0 : rowWidth
+                                FButton { objectName: "promptModelDownload"; visible: !s.prompt_model.busy && !s.prompt_model.checking
+                                    // A download that stopped or failed carries on from where it was (the image pack row says it the same way); the
+                                    // sentence above names this key, so the two always agree.
+                                    text: s.prompt_model.install.state === "failed" || s.prompt_model.downloaded_bytes > 0 ? t("Resume", "继续") : t("Download", "下载")
+                                    enabled: !s.busy; onClicked: backend.promptModelAction("install") }
+                                FButton { objectName: "promptModelPause"; visible: s.prompt_model.busy; text: t("Cancel", "取消"); onClicked: backend.promptModelAction("cancel") }
+                                FButton { objectName: "promptModelDismiss"; visible: s.prompt_model.suggest; text: t("Don't ask again", "不再提示"); flat: true; onClicked: backend.dismissPromptHint() }
+                                FButton { objectName: "promptModelReport"; visible: s.prompt_model.install.state === "failed"; text: reportOpened(win.promptModelLine(), t("Prompt enhancer model", "提示词增强模型")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(win.promptModelLine(), t("Prompt enhancer model", "提示词增强模型")); flat: true; onClicked: backend.reportProblem(plainText(win.promptModelLine()), plainText(t("Prompt enhancer model", "提示词增强模型"))) }
+                            }
                         }
                         FMeter {
                             objectName: "promptModelProgress"; visible: s.prompt_model.busy; Layout.fillWidth: true; active: visible
                             fraction: s.prompt_model.install.total > 0 ? s.prompt_model.install.done / s.prompt_model.install.total : -1
-                        }
-                        Flow {
-                            visible: !s.prompt_model.checking; Layout.fillWidth: true; spacing: 8
-                            FButton { objectName: "promptModelDownload"; visible: !s.prompt_model.busy && !s.prompt_model.checking
-                                // A download that stopped or failed carries on from where it was (the image pack row says it the same way); the
-                                // sentence above names this key, so the two always agree.
-                                text: s.prompt_model.install.state === "failed" || s.prompt_model.downloaded_bytes > 0 ? t("Resume", "继续") : t("Download", "下载")
-                                enabled: !s.busy; onClicked: backend.promptModelAction("install") }
-                            FButton { objectName: "promptModelPause"; visible: s.prompt_model.busy; text: t("Cancel", "取消"); onClicked: backend.promptModelAction("cancel") }
-                            FButton { objectName: "promptModelDismiss"; visible: s.prompt_model.suggest; text: t("Don't ask again", "不再提示"); flat: true; onClicked: backend.dismissPromptHint() }
-                            FButton { objectName: "promptModelReport"; visible: s.prompt_model.install.state === "failed"; text: reportOpened(win.promptModelLine(), t("Prompt enhancer model", "提示词增强模型")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(win.promptModelLine(), t("Prompt enhancer model", "提示词增强模型")); flat: true; onClicked: backend.reportProblem(plainText(win.promptModelLine()), plainText(t("Prompt enhancer model", "提示词增强模型"))) }
                         }
                     }
                 }
@@ -2166,6 +2200,7 @@ ApplicationWindow {
         anchors.topMargin: header.height
         installed: !!s.selected; idle: installed && backend.accelShown && !s.busy
         onInstallAsked: { pane = "page"; backend.action("setup", false) }
+        onMakersAsked: function(name) { licensesOf = makers; licensesAt = name; licensesOpen = true }
     }
 
     Item {
@@ -2176,6 +2211,9 @@ ApplicationWindow {
         anchors.topMargin: header.height
         property var installedList: []
         property var otherList: []
+        readonly property bool looked: visible && win.visible && win.visibility !== Window.Minimized && !!s.selected      // not while the window is put away
+        onLookedChanged: shelf.open(looked)
+        function toFiles() { Qt.callLater(function() { modelsScroll.contentItem.contentY = Math.max(0, Math.min(modelFiles.y, modelsScroll.contentItem.contentHeight - modelsScroll.height)) }) }
         // How models are installed here (12-18): automatic (each model's Install), offline packages, or existing folders.
         property string method: "auto"
         Connections { target: win; function onInstalledKeysChanged() { modelsPane.installedList = win.installedKeys ? win.installedKeys.split(",") : [] }
@@ -2259,6 +2297,19 @@ ApplicationWindow {
             }
         }
 
+        Rectangle {
+            // What has just gone, for a moment.
+            id: goneNote
+            property string words: ""
+            parent: modelsPane; anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 24; z: 5
+            opacity: 0; visible: opacity > 0; width: Math.min(goneWords.implicitWidth + 36, win.paneColumn); height: goneWords.implicitHeight + 18; radius: 20
+            color: theme.raised; border.color: theme.border
+            Behavior on opacity { NumberAnimation { duration: 200 } }
+            Timer { id: goneClock; interval: 4000; onTriggered: goneNote.opacity = 0 }
+            Connections { target: shelf; function onGone(row) { if (!modelsPane.visible) return; goneNote.words = modelFiles.goneWords(row); goneNote.opacity = 1; goneClock.restart() } }
+            Accessible.role: Accessible.AlertMessage; Accessible.name: words
+            FText { id: goneWords; objectName: "modelFilesGone"; text: goneNote.words; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 36); horizontalAlignment: Text.AlignHCenter }
+        }
         // The list.
         ColumnLayout {
             visible: win.modelOpen === ""
@@ -2373,8 +2424,18 @@ ApplicationWindow {
                                       onClicked: { backend.action("install-models", false); win.pane = "page" } }
                         }
                     }
+                    ModelFiles {
+                        id: modelFiles
+                        objectName: "modelFiles"; visible: !!s.selected && !shelf.view.failed; Layout.fillWidth: true
+                        view: shelf.view; onAct: function(id, action) { shelf.act(id, action) }
+                    }
+                    ModelFiles {
+                        objectName: "otherFiles"; others: true; visible: modelFiles.visible && rows.length > 0; Layout.fillWidth: true
+                        view: shelf.view; onAct: function(id, action) { shelf.act(id, action) }
+                    }
                     FGroup {
-                        objectName: "modelsInstalled"; fill: theme.surface; gap: 0; headGap: 3; visible: modelsPane.installedList.length > 0; Layout.fillWidth: true; title: t("Installed", "已安装")
+                        // Only where the disk could not be read: what is installed is still said.
+                        objectName: "modelsInstalled"; fill: theme.surface; gap: 0; headGap: 3; visible: shelf.view.failed === true && modelsPane.installedList.length > 0; Layout.fillWidth: true; title: t("Installed", "已安装")
                         Repeater { model: modelsPane.installedList; delegate: ModelRowItem { required property var modelData; key: modelData } }
                     }
                     FGroup {
@@ -2519,7 +2580,7 @@ ApplicationWindow {
             Item {
                 // Page tabs as the toolbar of a macOS settings window: icon over name, the current one on a light ground.
                 objectName: "settingsTabs"; Layout.fillWidth: true; Layout.rightMargin: settingsScroll.ScrollBar.vertical.width
-                implicitHeight: 38
+                implicitHeight: 45      // 8 px between the current tab's ground and the line
                 Row {
                     id: settingsTabRow
                     // Side space of a name: less where the three would reach past the column (French in the narrowest window).
@@ -2563,7 +2624,7 @@ ApplicationWindow {
                             contentItem: Item {
                                 FIcon { anchors.horizontalCenter: parent.horizontalCenter; y: 6; width: 20; height: 20; kind: tab.modelData.icon; weight: 1.7
                                         ink: tab.current ? theme.accent : theme.muted }
-                                FText { id: tabName; anchors.horizontalCenter: parent.horizontalCenter; y: 28; text: tab.text
+                                FText { id: tabName; anchors.horizontalCenter: parent.horizontalCenter; y: 26; text: tab.text
                                         font.pixelSize: theme.micro; font.weight: tab.current ? Font.DemiBold : Font.Medium
                                         color: tab.current ? theme.text : theme.muted }
                             }
@@ -2649,7 +2710,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 4
                                 columns: fitsBeside(parent.width - tokenLinkButton.implicitWidth - columnSpacing, "", tokenNote.text) ? 2 : 1
                                 FText { id: tokenNote; text: t("Use your account's download quota. Kept for this session only.", "使用账号下载额度，仅本次打开有效。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                                FButton { id: tokenLinkButton; objectName: "tokenLinkButton"; text: t("Get a token ↗", "获取令牌 ↗"); flat: true; implicitHeight: theme.heightSm - 2; font.pixelSize: theme.micro + 1; onClicked: backend.link("https://huggingface.co/settings/tokens") }
+                                FButton { id: tokenLinkButton; objectName: "tokenLinkButton"; text: t("Get a token ↗", "获取令牌 ↗"); flat: true; rightPadding: 0; rightInset: -10; Layout.alignment: parent.columns === 2 ? Qt.AlignRight | Qt.AlignVCenter : Qt.AlignLeft; implicitHeight: theme.heightSm - 2; font.pixelSize: theme.micro + 1; onClicked: backend.link("https://huggingface.co/settings/tokens") }
                             }
                         }
                     }
@@ -2712,7 +2773,7 @@ ApplicationWindow {
                                         shortOf > 0 ? t("{short} more disk space is needed.", "磁盘还差 {short}。", {short: bytes(shortOf)}) : ""].filter(Boolean).map(line => (uiLanguage.indexOf("zh") === 0 ? "" : " ") + line).join("") : ""
                                     function go() {
                                         confirmingWay = ""; askedWay = modelData
-                                        backend.action(first ? "previous-version" : "earlier-version", false)
+                                        backend.action((first ? "previous-version" : "earlier-version"), false)
                                     }
                                     visible: !!version; Layout.fillWidth: true; spacing: parent.spacing
                                     FDivider {}
@@ -2765,7 +2826,7 @@ ApplicationWindow {
                                                 : wayBack.confirming ? t("Confirm", "确认退回") : t("Go back", "回到此版本")
                                             enabled: !s.busy && !versionSwitching && !s.version_checking
                                             onClicked: {
-                                                if (!wayBack.failure && !wayBack.confirming) { confirmingWay = wayBack.modelData; confirmReset.restart(); return }
+                                                if ((!wayBack.failure || wayBack.again > 0) && !wayBack.confirming) { confirmingWay = wayBack.modelData; confirmReset.restart(); return }
                                                 wayBack.go()
                                             }
                                         }
@@ -2846,7 +2907,7 @@ ApplicationWindow {
                             FText { objectName: "archivesStorageFailed"; visible: !!s.archives_failed; text: s.archives_failed || ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             RowLayout {
                                 objectName: "modelStorageRow"
-                                visible: ["available", "low-disk", "downloading", "downloaded", "switching", "releasing", "releasable", "complete", "failed"].indexOf(upgrade.status) >= 0
+                                visible: ["available", "low-disk", "downloading", "downloaded", "switching", "releasing", "releasable", "complete", "failed"].indexOf(upgrade.status) >= 0 && !(fastModelAsked && backend.accelShown)
                                 Layout.fillWidth: true; spacing: 12
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
@@ -2974,7 +3035,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 FText { text: t("Level", "档位"); Layout.fillWidth: true }
                                 // The level's name: the word before " · " in compatibility.LEVELS.
-                                FText { objectName: "compatibilityLevel"; text: s.compatibility.available && s.compatibility.levels && s.compatibility.levels[s.compatibility.level || 0] ? t(s.compatibility.levels[s.compatibility.level || 0].en.split(" · ")[0], s.compatibility.levels[s.compatibility.level || 0].zh.split(" · ")[0]) : "—"; color: s.compatibility.available ? theme.accent : theme.disabled; font.weight: Font.DemiBold }
+                                FText { objectName: "compatibilityLevel"; text: s.compatibility.available && s.compatibility.levels && s.compatibility.levels[s.compatibility.level || 0] ? t(s.compatibility.levels[s.compatibility.level || 0].en.split(" · ")[0], s.compatibility.levels[s.compatibility.level || 0].zh.split(" · ")[0]) : ""; color: s.compatibility.available ? theme.accent : theme.disabled; font.weight: Font.DemiBold }
                             }
                             FSlider { objectName: "compatibilitySlider"; Layout.fillWidth: true; from: 0; to: 3; stepSize: 1; value: s.compatibility.level || 0; enabled: s.compatibility.available && !s.busy; snapMode: Slider.SnapAlways; onMoved: backend.compatibilityLevel(Math.round(value)) }
                             FText { objectName: "compatibilityNote"; text: s.compatibility.available ? t("Applies to the next generation; higher levels are slower and may slightly change the picture.", "从下次生成起生效，档位越高越慢，画面可能略有变化。") : s.compatibility.checked ? t("This computer's GPU could not be identified, so the level cannot be changed for now.", "未能识别这台电脑的显卡，暂时不能调整兼容档位。")
@@ -2982,7 +3043,7 @@ ApplicationWindow {
                             FDivider {}
                             FSwitch { objectName: "compatibilityAutomatic"; Layout.fillWidth: true; text: t("Raise the level automatically after an unexpected interruption", "异常中断后自动提高兼容档位"); checked: !!s.compatibility.automatic; enabled: s.compatibility.available && !s.busy; onToggled: backend.compatibility(s.compatibility.level, checked) }
                         }
-                        FButton { text: t("Qt notices & licenses ↗", "Qt 组件与许可证 ↗"); flat: true; implicitHeight: theme.heightSm; leftPadding: 4; font.pixelSize: theme.micro; onClicked: backend.link("https://doc.qt.io/qt-6/licenses-used-in-qt.html") }
+                        FButton { objectName: "licensesLink"; text: t("Qt notices & licenses ↗", "Qt 组件与许可证 ↗"); flat: true; implicitHeight: theme.heightSm; leftPadding: 16; font.pixelSize: theme.micro; onClicked: backend.link("https://doc.qt.io/qt-6/licenses-used-in-qt.html") }
                     }
                     ColumnLayout {
                         Layout.fillWidth: true; visible: settingsTab === "advanced"; spacing: 24; enabled: s.can_manage
@@ -3061,10 +3122,10 @@ ApplicationWindow {
                         }
                     }
                     Rectangle {
-                        visible: !!s.error && !!((s.failure.title || "") + (s.failure.action || s.failure.detail || "")); Layout.fillWidth: true; implicitHeight: settingsError.implicitHeight + 28; radius: theme.radiusMd; color: theme.dangerSubtle; border.color: theme.dangerLine
+                        visible: !!s.error && !!((s.failure.title || "") + (s.failure.action || s.failure.detail || "")); Layout.fillWidth: true; implicitHeight: settingsError.implicitHeight + 32; radius: theme.radiusMd; color: theme.dangerSubtle; border.color: theme.dangerLine
                         ColumnLayout {
-                            id: settingsError; x: 14; y: 14; width: parent.width - 28; spacing: 8
-                            FText { text: holdNames(s.failure.title + "\n" + (s.failure.action || s.failure.detail)); color: theme.danger; font.pixelSize: theme.micro + 1; Layout.fillWidth: true }
+                            id: settingsError; x: 16; y: 16; width: parent.width - 32; spacing: 8
+                            FText { objectName: "settingsFailureText"; text: holdNames(s.failure.title + "\n" + (s.failure.action || s.failure.detail)); color: theme.danger; font.pixelSize: theme.micro + 1; Layout.fillWidth: true }
                             FText { objectName: "settingsFailureSources"; visible: !!s.failure.sources; text: sourceLines(s.failure.sources); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             TextEdit {
                                 objectName: "settingsFailurePath"; visible: !!s.failure.path; text: s.failure.path || ""; font.family: backend.fontFamily
@@ -3074,6 +3135,12 @@ ApplicationWindow {
                             }
                             Flow {
                                 Layout.fillWidth: true; spacing: 8
+                                // The keys the sentence above may name, first; elsewhere they stand on the failure card or at the foot of the page.
+                                FButton { objectName: "settingsCopyAddress"; visible: !!s.unopened; implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; text: t("Copy address", "复制地址"); onClicked: backend.copy(s.unopened) }
+                                FButton { objectName: "settingsRetry"; visible: !!s.retry_kind && !noRetryCard; implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; text: retryText(); enabled: !s.busy && !s.setup_pending
+                                          onClicked: { settingsOpen = false; if (consentMissing) showConsent(); else backend.action("retry", accepted) } }
+                                FButton { visible: driverCard; implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; text: t("Open driver download page ↗", "打开驱动下载页 ↗"); onClicked: openDriverPage() }
+                                FButton { visible: s.failure.kind === "vc-runtime"; implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; text: t("Download runtime ↗", "下载运行库 ↗"); onClicked: openRuntimePage() }
                                 FButton { text: t("Copy details", "复制详情"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: backend.copy(s.error) }
                                 FButton { text: t("Export report", "导出报告"); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; enabled: s.report.status !== "running"; onClicked: startReportExport() }
                                 FButton { objectName: "settingsReportProblem"; visible: !unsupportedGpu && s.failure.kind !== "engine-folder-denied" && s.failure.kind !== "folder-name-invalid" && s.failure.kind !== "vc-runtime" && s.failure.kind !== "python-file-blocked"; text: reportOpened(s.error, s.failure.title || "") ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.error, s.failure.title || ""); implicitHeight: theme.heightSm; font.pixelSize: theme.micro + 1; onClicked: backend.reportProblem(plainText(s.error), plainText(s.failure.title || "")) }
@@ -3400,9 +3467,18 @@ ApplicationWindow {
         }
     }
 
-    // The licences a consent accepts, one row each, opened from "View licenses".
+    // The licences a consent accepts, one row each, opened from "View licenses"; or the makers of the accelerations, from their page.
     FPopup {
-        objectName: "licensesDialog"; visible: licensesOpen; onClosed: licensesOpen = false
+        objectName: "licensesDialog"; visible: licensesOpen; onClosed: { licensesOpen = false; licensesOf = null; licensesAt = "" }
+        onOpened: {
+            for (let i = 0; licensesAt !== "" && i < licenseRows.count; i++) {
+                const paragraph = licenseRows.itemAt(i)
+                if (!paragraph || paragraph.row.name !== licensesAt) continue
+                paragraph.link.forceActiveFocus()
+                const flick = licenseScroll.contentItem
+                flick.contentY = Math.max(0, Math.min(paragraph.y, flick.contentHeight - flick.height))
+            }
+        }
         width: Math.min(520, win.width - 40); closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         height: Math.min(licenseContents.implicitHeight + padding * 2 + 60, win.height - 48)
         contentItem: ColumnLayout {
@@ -3416,14 +3492,19 @@ ApplicationWindow {
                 ColumnLayout {
                     // Clear of the scroll bar, so it never covers a link.
                     id: licenseContents; width: licenseScroll.availableWidth - (licenseScroll.overflows ? 14 : 0); spacing: 12
-                    FText { text: t("Licenses", "许可证"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.bottomMargin: 4 }
+                    FText { objectName: "licensesTitle"; text: licensesOf ? t("Authors and licenses", "作者和许可证") : t("Licenses", "许可证"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.bottomMargin: 4 }
                     Repeater {
+                        id: licenseRows
+                        readonly property var rows: licensesOf || s.licenses || []
                         // Indexed, so a status refresh with an equal list keeps the rows (and their hover).
-                        model: (s.licenses || []).length
+                        model: rows.length
                         delegate: ColumnLayout {
                             required property int index
-                            readonly property var row: s.licenses[index] || ({})
-                            objectName: "license-" + (row.key || index)
+                            readonly property var row: licenseRows.rows[index] || ({})
+                            readonly property alias link: licenseLink
+                            // A maker has one licence, or its own and that of the model its LoRA was made from.
+                            readonly property var under: (row.licenses || []).map(function(pair) { return t.apply(null, pair) })
+                            objectName: "license-" + (row.key || row.name || index)
                             Layout.fillWidth: true; spacing: 12
                             FDivider { visible: index > 0 }
                             RowLayout {
@@ -3431,12 +3512,14 @@ ApplicationWindow {
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
                                     FText { id: licenseName; text: row.name || ""; font.pixelSize: theme.body - 1; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                    FText { text: row.license || ""; color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                    FText { objectName: "licenseOrigin"; visible: !!row.origins; text: (row.origins || []).join("\n"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                    FText { objectName: "licenseName"; text: under.length > 1 ? t("{a} and {b}", "{a}、{b}", {a: under[0], b: under[1]}) : under[0] || row.license || ""; color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                                     FText { objectName: "licenseTerms"; visible: !!row.terms; text: row.terms || ""; color: theme.muted; font.pixelSize: theme.micro - 1; Layout.fillWidth: true; Layout.topMargin: 2 }
                                 }
                                 FButton {
+                                    id: licenseLink
                                     objectName: "licenseLink"; link: true; flat: true
-                                    text: t("View ↗", "查看 ↗")
+                                    text: row.licenses ? t("View original ↗", "查看原文 ↗") : t("View ↗", "查看 ↗")
                                     Accessible.name: t("View ", "查看 ") + (row.name || "")
                                     implicitHeight: theme.heightSm - 2; leftPadding: 8; rightPadding: 8
                                     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding; Layout.rightMargin: -8

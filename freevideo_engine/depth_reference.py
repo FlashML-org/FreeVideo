@@ -119,7 +119,7 @@ def ensure_weights(root, emit, check):
         check()
         try:
             network.download(network.model_urls(plan, remote(spec, row)), path, row['sha256'], moved,
-                             network=plan, size=row['bytes'], category='image-models', keep_partial=True,
+                             network=plan, keep_going=network.REQUEST_WAITS, size=row['bytes'], category='image-models', keep_partial=True,
                              stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
         except Exception as error:
             from .sampling_assets import _cancel_or_disk

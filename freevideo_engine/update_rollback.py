@@ -571,16 +571,6 @@ def earlier(root, build, fetch=False):
     return previous(root, back, fetch=fetch) if back is not None else None
 
 
-def none_opens_before(root, version):
-    """Whether no version earlier than this product version can still be opened here, by going back once or several times.
-    What only those read may go then. False when the noted versions cannot be read: nothing is known about them."""
-    from .release_notes import older
-    if not entries(root):
-        return False
-    return not any(not row.get('product_version') or older(_release(row), dict(product_version=version))
-                   for row in entries(root) if _complete(row) or fetchable(row))
-
-
 REQUEST = 'go-back.json'
 PAUSED = 'automatic-paused.json'
 SWITCH = 'switch-here.json'

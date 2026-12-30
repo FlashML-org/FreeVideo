@@ -193,6 +193,10 @@ def continuation_problems(spec, prefix='', *, editor=None):
     if not (any(block['after'] for block in editor['blocks']) if editor is not None
             else spec.get('continue_from') or not single_block(spec)):
         return []
+    if not spec['two_pass'] and spec.get('level') in schema.QUALITY:
+        specs.as_ours(spec)         # a sound used as it is, or a block after this one: known only now
+    elif not spec['two_pass'] and spec.get('level') and not spec.get('fast_mode') and not spec['preview']:
+        specs.in_parts(spec)        # a saved one: in parts as at the page
     why = ' when continuing a saved video or generating multiple blocks'
     problems = []
     # Which of the two it is, and the longest one run makes with these settings, for pages to say in their own words.
@@ -1664,8 +1668,11 @@ class Jobs:
         inputs = value['jobs'] if batch else [value]
         source = self.warm_capabilities(inputs)
         # A video that waits is made with the acceleration chosen now, not with one chosen before its turn comes.
-        from .. import accel_use, comfy_bridge
-        acceleration = (accel_use.kept(comfy_bridge.installation_root) if any(raw.get('kind', 'generate') == 'generate' for raw in inputs) else None)
+        from .. import accel_use, comfy_bridge, levels
+        videos = [raw for raw in inputs if raw.get('kind', 'generate') == 'generate']
+        acceleration = accel_use.kept(comfy_bridge.installation_root) if videos else None
+        if videos:
+            levels.ready(comfy_bridge.installation_root, any(raw.get('level') for raw in videos))
         with self.lock:
             # Another submit may have committed the same key while its tables warmed.
             receipt, replay = self.idempotency('submit', value, key, client)
@@ -1724,6 +1731,11 @@ class Jobs:
                         row['executor'] = self.executor.name
                     if spec['kind'] == 'generate' and acceleration is not None:
                         row['acceleration'] = deepcopy(acceleration)
+                    if spec.get('level') and spec.get('model_set'):
+                        try:
+                            row['acceleration'] = levels.kept(comfy_bridge.installation_root, spec['model_set']) or row.get('acceleration')
+                        except (OSError, ValueError):
+                            pass
                     if errors.SESSION.get():
                         row['session'] = errors.SESSION.get()
                         if self.for_device(row['session']):

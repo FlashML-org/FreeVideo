@@ -170,5 +170,31 @@ def named(url):
     return row('link', (site, site), (url, url), url)
 
 
+# What the acceleration LoRAs' pages call their licences: its name here and its text, which every launcher has.
+KNOWN = {'minimax-h3-community-license-agreement': (MH3, 'MiniMax-H3-Community-License-Agreement.txt'),
+         'apache-2.0': (DEPTH['license'], 'Qwen3-VL-Apache-2.0.txt')}
+
+
+def makers(rows):
+    """One paragraph for each maker of the acceleration LoRAs, from rows of schemes/loras.json: {name, ids, origins: [repository
+    and version], licenses: [(English, Chinese)], url}. A licence that is not known here keeps the name its page gives it.
+    A LoRA made from a model is under the model's licence as well."""
+    found = {}
+    for value in rows:
+        source = value.get('source') or value.get('maker')
+        if not source:
+            continue
+        said = source['license']
+        names = [name for name in (said.get('name'), (said.get('base') or {}).get('name')) if name]
+        text = HERE / 'licenses' / KNOWN[names[0]][1] if names and names[0] in KNOWN else None
+        one = found.setdefault(value['name'], dict(name=value['name'], ids=[], origins=[], licenses=[],
+                                                   url=plain(text) if text and file_exists(text) else said['url']))
+        one['ids'].append(value['id'])
+        for kept, new in ((one['origins'], ['%s · %s' % (source['repo'], source['revision'][:8])]),
+                          (one['licenses'], [list(KNOWN[name][0]) if name in KNOWN else [name, name] for name in names])):
+            kept.extend(each for each in new if each not in kept)
+    return list(found.values())
+
+
 def is_file(link):
     return not str(link).startswith(('https://', 'http://'))

@@ -415,13 +415,17 @@ def demonstrated_local_ram(hardware, args, canvas):
     try:
         from .resource_history import ResourceHistory
         return demonstrated_ram_bytes(ResourceHistory(history_path()),
-                                      local_identity(hardware, cache), canvas)
+                                      local_identity(hardware, cache, (getattr(args, 'weight_delta', None) or (None, None))[1]), canvas)
     except Exception:
         return None
 
 
-def local_identity(hardware, cache):
-    """Exact software identity for comparable performance measurements."""
+def local_identity(hardware, cache, weight_delta=None):
+    """Exact software identity for comparable performance measurements.
+
+    `weight_delta`: the SHA-256 of the change an acceleration LoRA makes to these weights (weight_delta), or None. The change is
+    no part of the prepared model's own files, and takes host memory of its own: what was measured with one says nothing of
+    another. Without one the identity is the one of earlier versions."""
     from .tuning import COMPUTE_FILES, digest, package_versions
     from .kernel_capabilities import identity as kernel_identity
     observed = hardware.to_dict()
@@ -441,7 +445,8 @@ def local_identity(hardware, cache):
                 manifest_sha256=digest(Path(cache)/'manifest.json'),
                 engine_packages=package_versions(),
                 kernel_packages=kernels['packages'], fa4_overlay_sha256=kernels['fa4_overlay_sha256'],
-                source_sha256={name: digest(package/name) for name in COMPUTE_FILES})
+                source_sha256={name: digest(package/name) for name in COMPUTE_FILES},
+                **({'weight_delta': weight_delta} if weight_delta else {}))
 
 
 def attempt_geometry(canvas, engine, text_tokens=None):
@@ -615,6 +620,8 @@ def compute_recovery(engine, fixed_heads=False):
 # for the partitions that failed: the failure was transient (other applications,
 # fragmentation), so the next identical request tries the planned partitions.
 REPROBE_PEAK_SHARE = .85
+# What two runs of one video share when the partitions of one say something of the other, with the value an absent name has.
+SAME_WORK = (('attention', 'dense'), ('step_cache', None))
 
 
 def read_exposure(metrics):
@@ -670,6 +677,8 @@ def recovered_compute(profile, history, identity, canvas):
         config = row.get('config') or {}
         observed = config.get('engine') or {}
         budget = config.get('gpu_budget_gb')
+        if any(observed.get(name, usual) != engine.get(name, usual) for name, usual in SAME_WORK):
+            continue        # another attention, or a step cache: other memory beside the same video
         if (evidence.get('numerical_class') != 'compute-partition' or type(budget) not in (int, float)
                 or profile.get('gpu_budget_gb', 0) > budget + .5):
             continue
@@ -945,6 +954,8 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
         evidence['request_artifacts'] = report.get('artifacts')
         if report.get('fast_tier'):
             evidence['fast_tier'] = report['fast_tier']['mode']
+        if report.get('weight_delta'):
+            evidence['acceleration'] = True
         if report.get('resource_prediction') is not None:
             evidence['prediction'] = copy.deepcopy(report['resource_prediction'])
         geometry = attempt_geometry(canvas, current['engine'])
@@ -1004,6 +1015,14 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 if on_retry is not None:
                     on_retry(index, row, current, evidence)
                 continue
+            from .decode_resume import completed_sampling
+            if (failure['kind'] == 'ram_pressure' and (current.get('policy') or {}).get('host_trial') and not completed_sampling(metrics)
+                    and any((r.get('failure') or {}).get('kind') == 'ram_pressure' for r in report['resource_attempts'][:-1])):
+                # Tried below the estimate of system memory with the leanest placement, twice: a third time only takes longer.
+                # Finished sampling is not thrown away: decoding it alone needs less.
+                row['recovery_note'] = 'The computer ran out of system memory twice with the leanest placement.'
+                persist()
+                raise
             last = index >= max_retries + rescue + recompiled + alone
             if (last and automatic and max_retries and not rescue and failure['kind'] in ('gpu_oom', 'ram_pressure')
                     and failure['retryable'] and not resume):
@@ -1076,7 +1095,6 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                                        for r in report['resource_attempts'][:-1])
             previous_gpu_retries = sum(r.get('failure', {}).get('kind') == 'gpu_oom' and not r.get('beside_decoding')
                                        for r in report['resource_attempts'][:-1])
-            from .decode_resume import completed_sampling
             if decode_resume:
                 updated, decision = copy.deepcopy(current), dict(
                     reason='A CUDA error ended the request after sampling finished; decode only the '

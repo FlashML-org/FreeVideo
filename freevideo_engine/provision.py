@@ -245,7 +245,7 @@ def _models(plan, retained):
         networking = dict(plan.get('network', {}))
         try:
             kept = model_repair.replace_now(root, path, row, lambda staged: model_transfer.download(
-                row, staged, dict(plan, network=dict(networking, quiet=True)), progress, model_headers))
+                row, staged, dict(plan, network=dict(networking, quiet=True, keep_going=True)), progress, model_headers))
         except (CancelledError, KeyboardInterrupt):
             raise
         except Exception as error:
@@ -328,7 +328,7 @@ def _models(plan, retained):
             check()
             if parent_check:
                 parent_check()
-        networking['resource_check'] = resource_check
+        networking.update(resource_check=resource_check, keep_going=True)
         download_plan = dict(plan, network=networking)
         requested_workers = (plan.get('model_transfer') or {}).get('file_workers', 1)
         if space_saver:
@@ -417,7 +417,7 @@ def _models(plan, retained):
                 # Setup's approval to start a file over when its source cannot resume
                 # (model_transfer passes it for the large files) covers the tables too.
                 try:
-                    network.download(network.model_urls(networking, row), path, row['sha256'], progress,
+                    network.download(network.model_urls(networking, row), path, row['sha256'], progress, keep_going=True,
                                      network=dict(networking, quiet=True, allow_model_restart=plan.get('allow_model_restart', False)),
                                      size=row['bytes'],
                                      category=network.model_family(row), headers_for=model_headers,
@@ -654,7 +654,7 @@ def prepare(plan, out):
             raise ValueError('Reuse cache must contain FP8 or int8 storage.')
         if not cache_compatible(cache, **cache_format):
             raise ValueError('FP8 scale format differs from this GPU. Omit --cache to prepare the correct one.')
-        from .shared_weights import say_used
+        from .other_installations import say_used
         say_used(root, cache)
     else:
         if plan.get('device_backend') == 'mps':

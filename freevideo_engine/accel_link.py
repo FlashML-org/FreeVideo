@@ -49,6 +49,22 @@ def steps_of(file, repo=''):
     return None
 
 
+STEPS_FROM = ('listed', 'header', 'name', 'assumed')
+
+
+def steps_from(source, said=None, steps=USUAL):
+    """Where the steps of a LoRA are from: the 'listed' files whose makers publish them, its own 'header' (`said`: accel_known.told),
+    its 'name', or 'assumed': nobody says any, and it is used with the usual ones, which may not be its own."""
+    from .accel_known import KNOWN
+    if any(source.get('sha256') in row['files'] for row in KNOWN):
+        return 'listed'
+    if (said or {}).get('steps'):
+        return 'header'
+    if steps_of(str(source.get('file')), str(source.get('repo') or '')):
+        return 'name'
+    return 'assumed' if steps == USUAL else 'header'        # another count, and neither of the others says it
+
+
 def name_of(file, repo):
     """The name shown: the file's own without its steps, which stand beside it; the repository's where that says nothing."""
     from .lora_repo import GENERIC, plain
@@ -109,6 +125,12 @@ def piece(data, found, file):
     return made
 
 
+def written(made, found, file):
+    """What is written down of an added piece besides where it is from: {piece, official, steps_from}."""
+    row = next(row for row in found['files'] if row['file'] == file)
+    return dict(piece=made, official=found['official'], steps_from=steps_from(dict(row, repo=found['repo']), row.get('sampling')))
+
+
 def local(made):
     """Whether an added piece was a file of this computer: it is in the LoRA folder from the start, so nothing is fetched for it."""
     return 'source' in made and set(made['source']) == read.LOCAL_SOURCE[0]
@@ -116,13 +138,14 @@ def local(made):
 
 def readable(data, kept):
     """The added pieces a file on the disk names, without those that are not whole. A file of this computer that is not there
-    now is one of them: it keeps its name, and whoever shows it says that it is gone (accel_page.Page.lost)."""
+    now is one of them: it keeps its name, and whoever shows it says that it is gone (accel_page.Page.lost). `steps_from` stands
+    in a piece where it was written down."""
     out = {}
     for row in kept if isinstance(kept, list) else []:
         made, problems = row.get('piece') if isinstance(row, dict) else None, []
         try:
             if read.check_piece(made, 'added', problems) and not problems and made['id'].startswith(read.USER) and made['slots'] == [SLOT]:
-                out[made['id']] = made
+                out[made['id']] = dict(made, steps_from=row['steps_from']) if row.get('steps_from') in STEPS_FROM else made
         except (AttributeError, KeyError, TypeError):
             continue
     return out

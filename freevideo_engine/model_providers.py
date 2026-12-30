@@ -36,7 +36,7 @@ class PackProvider(Provider):
         self._run(_bytes_progress(progress), check)
 
     def remove(self, row_id):
-        self._remove()
+        return self._remove()
 
     def files(self, row_id):
         return self._files()
@@ -115,7 +115,7 @@ class ImagePack(Provider):
         return image_download.said_failed(self.pack.Installer(self.base, engine_root=self.engine_root, group=self._group(row_id)), error)
 
     def remove(self, row_id):
-        self.pack.remove(self.base, engine_root=self.engine_root, group=self._group(row_id))
+        return self.pack.remove(self.base, engine_root=self.engine_root, group=self._group(row_id))
 
     def files(self, row_id):
         found = []
@@ -183,9 +183,10 @@ def swap_provider(base, engine_root=None):
         return [str(p.relative_to(found)) for p in found.rglob('*') if p.is_file()] if found.is_dir() else []
 
     def remove():
-        for found in folder().rglob('*') if folder().is_dir() else ():
-            if found.is_file() and found.name.lower() == spec['name'].lower():
-                found.unlink()
+        for row in spec['files']:           # where it is downloaded to, and only it: another of that name is a person's own
+            path = folder() / row['target']
+            if swap_lora._intact(path, row, lambda: None):
+                path.unlink()
     return PackProvider(
         'swap', 'swap-lora', size=lambda: sum(row['bytes'] for row in spec['files']),
         missing=lambda: 0 if swap_lora.present(names(), spec) else sum(row['bytes'] for row in spec['files']),
@@ -265,7 +266,7 @@ def music_provider(base, engine_root=None):
 
     def remove():
         from .image_gen import image_pack
-        image_pack.remove(str(Path(base)), engine_root=engine_root, group='music')
+        return image_pack.remove(str(Path(base)), engine_root=engine_root, group='music')
     return PackProvider(
         'music', 'music-pack', size=lambda: max(pack.status()['bytes'], 1),
         missing=lambda: pack.status()['bytes'], ready=lambda: pack.status()['ready'], run=run, remove=remove,
@@ -289,7 +290,9 @@ class Beside(Provider):
     """The packages beside_models.json publishes, a row each: the base of a model, and what goes beside it, which needs the base.
 
     A row counts what is still to be fetched. What is made here from weights that are installed already counts as had: a person
-    with the earlier weights is told what is downloaded, not what is written. `folder`: where it is saved; `away`: {path, name}
+    with the earlier weights is told what is downloaded, not what is written. `made`: what it takes at the most, beside the
+    download, while it is installed; below 0 where it takes less, as the whole weight files go that the base replaces. `end`:
+    what it takes in the end. `folder`: where it is saved; `away`: {path, name}
     of a place with something it needs that is not connected: it is not here, and is not fetched again; `fresh`: what it takes
     on a disk that has nothing of it."""
     kind = 'beside'
@@ -328,7 +331,10 @@ class Beside(Provider):
     def _look(self, offered):
         from . import beside_install
         spec = self.spec or beside_install.catalog()
-        machine = json.loads(io_path(self.root / 'machine.json').read_text(encoding='utf-8'))
+        try:
+            machine = json.loads(io_path(self.root / 'machine.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return []           # nothing is installed yet: the setup itself brings what it needs (looked at again as soon as it is there)
         mac, found = machine.get('device_backend') == 'mps', []
         base = {model: beside_install.look(self.root, model, spec=spec) for model in dict(offered)}
         for model, package in offered:
@@ -336,12 +342,11 @@ class Beside(Provider):
             both = base[model] if package == 'base' else beside_install.look(self.root, model, [package], spec=spec)
             left = both['download_bytes'] - (0 if package == 'base' else base[model]['download_bytes'])
             entry = (machine.get('models') or {}).get(model) or {}
-            made = both['made_bytes'] - (0 if package == 'base' else base[model]['made_bytes'])
             named = 'cache' in entry if package == 'base' else package in (entry.get('loras') or {}) or bool(
                 spec['models'][model]['packages'][package].get('sparse') and entry.get('sparse'))
             found.append(dict(id=self.row_id(model, package), kind=self.kind, bytes=total, 
                               # One that is here and is not named has something left to do, however little.
-                              have_bytes=min(max(0, total - left), total if named and both['ready'] else total - 1), made=max(0, made),
+                              have_bytes=min(max(0, total - left), total if named and both['ready'] else total - 1),
                               folder=both['folder'], away=both['away'], fresh=both['fresh_bytes'] - (0 if package == 'base' else base[model]['fresh_bytes']),
                               ready=bool(named and both['ready']),
                               unsupported='platform' if mac else None, needs=[] if package == 'base' else [self.row_id(model, 'base')]))
@@ -351,16 +356,40 @@ class Beside(Provider):
         """Told in the bytes the page named before it began: the installer counts all files of the base, those already here and
         those made here too, and a small package would begin at 99 of 100."""
         from . import beside_install
-        wanted, first = next(row['bytes'] - row['have_bytes'] for row in self.rows() if row['id'] == row_id), []
+        wanted, first, last = next(row['bytes'] - row['have_bytes'] for row in self.rows() if row['id'] == row_id), [], [0]
 
         def told(done, total):
             first[:] = first or [done]
-            progress(round(wanted * (done - first[0]) / (total - first[0])) if total > first[0] else wanted, wanted)
+            last[0] = round(wanted * (done - first[0]) / (total - first[0])) if total > first[0] else wanted
+            progress(last[0], wanted)
         model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
         try:
             beside_install.install(self.root, model, [] if package == 'base' else [package], progress=told, check=check, spec=self.spec, **self.more)
+        except Cancelled:
+            beside_install.give_up(self.root, model, package, spec=self.spec)
+            raise
         finally:
             self.looked = None
+
+    def let_go(self):
+        """Whether no engine of the running page service keeps a model any more, and no video or picture waits there: that one
+        would find the files gone in the middle. A service that is not known to be this installation's may keep one."""
+        from . import beside_install, one_service
+        from .comfy_launcher_runtime import models_let_go, work_running
+        from .installed_files import recorded
+        said = recorded(self.root)
+        if said is None or one_service.owner(said['files']) is None:
+            return True             # none is open; one at work has the engine's lock
+        found = one_service.find(said['files'], self.root)
+        if found is None:
+            raise beside_install.Stopped('in_use')      # open in a program this one cannot ask
+        return not work_running(found[2]) and models_let_go(found[2])
+
+    def cancelled(self, row_id):
+        from . import beside_install
+        model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
+        beside_install.give_up(self.root, model, package, spec=self.spec)
+        self.looked = None
 
     def failed(self, row_id, error):
         details = getattr(error, 'details', None) or {}
@@ -373,7 +402,7 @@ class Beside(Provider):
                             **({key: details[key] for key in ('folder', 'name')} if reason == 'disk_away' and 'name' in details else {}))
 
     def remove(self, row_id):
-        """Only what stands beside the base: other weights may be made of the base (shared_weights)."""
+        """What stands beside the base; the base with the last of them, unless something else reads it."""
         from . import beside_install
         model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
         if package == 'base':
@@ -385,7 +414,11 @@ class Beside(Provider):
             answer = release_idle('clean')
             return bool(answer.get('released')) or answer.get('reason') == 'nothing_held'
         try:
-            beside_install.remove(self.root, model, package, spec=self.spec, let_go=let_go)
+            last = lambda: beside_install.last_of(self.root, model, package, spec=self.spec)
+            if last():
+                beside_install.remove_model(self.root, model, spec=self.spec, let_go=let_go, unused=last)
+            else:
+                beside_install.remove(self.root, model, package, spec=self.spec, let_go=let_go)
         except beside_install.Stopped as error:
             raise ModelError(error.reason) from error
         finally:

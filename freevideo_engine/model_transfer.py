@@ -61,8 +61,9 @@ def stage_directory(source, row, path):
 
 
 def retained_payload(stage, row):
-    """Ignore metadata and quarantined attempts; count only active model files."""
-    total = 0
+    """Ignore metadata and quarantined attempts; count only active model files, and bytes that a part and the joined beginning
+    of the file both hold once."""
+    total, joined, parts = 0, 0, []
     for path in stage.rglob('*') if stage.is_dir() else ():
         if any(marker in str(path.relative_to(stage)) for marker in
                ('.rejected-', '.hash-rejected-', '.interrupted-merge-', '.restart-approved-')):
@@ -70,10 +71,16 @@ def retained_payload(stage, row):
         if (path == stage / row['file'] or path.name.endswith(('.incomplete', '.partial', '.parallel_tmp'))
                 or re.fullmatch(re.escape(Path(row['file']).name) + r'_\d+_\d+', path.name)):
             try:
-                total += path.stat().st_size
+                size = path.stat().st_size
             except FileNotFoundError:
-                pass
-    return total
+                continue
+            if path.name.endswith('.parallel_tmp'):
+                joined = max(joined, size)
+            elif path.name.endswith(('.incomplete', '.partial')) or path == stage / row['file']:
+                total += size
+            else:
+                parts.append((int(path.name.rsplit('_', 2)[1]), size))
+    return total + joined + sum(max(0, start + size - max(start, joined)) for start, size in parts)
 
 
 def policy(ram_budget, build_peak=0):
@@ -386,7 +393,7 @@ def sdk_worker(request):
             network.retain_partial(target, 'rejected', network={}, category='models', source=source)
         import traceback
         traceback.print_exc()
-        emit(phase='failed', error_type=type(error).__name__, message=safe_log(str(error)))
+        emit(phase='failed', error_type=type(error).__name__, connection=network.lost_connection(error), message=safe_log(str(error)))
         return 1
 
 
@@ -653,7 +660,9 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
         if size_error:
             raise TransferSizeError(size_error)
         if failure or process.returncode or final.get('phase') != 'ready':
-            raise RuntimeError(failure or final.get('error_type') or 'incomplete-sdk-transfer')
+            stopped = RuntimeError(failure or final.get('error_type') or 'incomplete-sdk-transfer')
+            stopped.connection = None if failure else final.get('connection')
+            raise stopped
         staged = stage / row['file']
         if fingerprint(staged) != final.get('fingerprint'):
             raise RuntimeError('verified-stage-changed-before-promotion')
@@ -709,6 +718,8 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
             parent_check()
         cache.check()
     networking = dict(plan.get('network', {}), resource_check=resource_check)
+    # What downloads for an installation goes on by itself when the connection comes back, however long that takes.
+    waits = network.Reconnecting(networking, network.model_family(row), Path(path).name) if networking.get('keep_going') else None
     row = model_places.current(networking, row)
     retained_manual=retained_payload(stage_directory('manual',row,path),row)
     if not space_saver and (active.get('source') not in (None,'auto') or retained_manual):
@@ -733,8 +744,21 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
                 try:
                     kwargs = ({'transfer_complete': transfer_complete}
                               if transfer_complete is not None else {})
-                    _download(row, path, dict(plan, network=networking), progress_callback, headers_for, **kwargs)
-                    break
+                    try:
+                        _download(row, path, dict(plan, network=networking), progress_callback, headers_for, **kwargs)
+                        break
+                    except RuntimeError as error:
+                        if waits is None:
+                            raise
+                        waits.wait(error, _arrived(row, path))
+                        if getattr(error, 'started_over', False):      # from now on a part that nobody continues does not stop it
+                            plan = dict(plan, allow_model_restart=True)
+                    # What came from any source is gone on with, whichever answers next.
+                    carried = _carry(row, path, plan)
+                    if carried and carried['bytes'] == row['bytes'] and path.is_file():
+                        break
+                    if carried:
+                        plan = dict(plan, manual_ranges=carried['ranges'])
                 except SwitchRequested as switch:
                     active=switch.value
                     candidates=network.model_urls(networking,row)
@@ -805,6 +829,12 @@ def _download(row, path, plan, progress_callback, headers_for, *, transfer_compl
         raise error
 
 
+def _arrived(row, path):
+    """How much of an unfinished file is here."""
+    partial = path.with_suffix(path.suffix + '.partial')
+    return max([partial.stat().st_size if partial.is_file() else 0, *(retained_payload(stage, row) for stage in _stages(row, path) if stage.is_dir())])
+
+
 def _carry(row, path, plan):
     """What is here of an unfinished file, put where a download from any repository goes on from it (the bytes are the
     same, only the address differs): {'ranges', 'bytes'}; None when it cannot be, and then it stays where it is."""
@@ -823,7 +853,7 @@ def _download_here(row, path, plan, progress_callback, headers_for, *, transfer_
     try:
         return _download_round(row, path, plan, progress_callback, headers_for, transfer_complete=transfer_complete)
     except network.ResumePaused:
-        if plan.get('allow_model_restart'):
+        if plan.get('allow_model_restart') and plan.get('disk_mode') != 'extreme':
             raise
         networking = plan.get('network', {})
         network.event(networking, category=network.model_family(row), file=path.name, action='restart-auto',
@@ -831,8 +861,10 @@ def _download_here(row, path, plan, progress_callback, headers_for, *, transfer_
         try:
             _download_round(row, path, plan, progress_callback, headers_for, transfer_complete=transfer_complete)
         except network.ResumePaused as again:
-            raise RuntimeError('Model download paused: %s could not be continued and stopped again after downloading it '
-                               'from the start. Temporary files retained. Retry setup.' % path.name) from again
+            stopped = RuntimeError('Model download paused: %s could not be continued and stopped again after downloading it '
+                                   'from the start. Temporary files retained. Retry setup.' % path.name)
+            stopped.started_over = True
+            raise stopped from again
         # The file passed its digest: the prefixes set aside for it go, whichever way it came.
         for stage in _stages(row, path):
             network.forget_failed(stage, networking, category=network.model_family(row))
@@ -909,16 +941,18 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
         candidates.sort(key=lambda item: -retained_payload(stage_directory(item[0], row, path), row))
     # Existing contiguous curl partials can be resumed without discarding bytes.
     partial = path.with_suffix(path.suffix + '.partial')
+    keep_going = networking.get('keep_going')
+    asked = candidates = network.awake(networking, candidates)
     if plan.get('manual_ranges') or (row['bytes'] >= MIN_SDK_BYTES and (require_xet or not partial.exists())):
-        for source_index, (name, _) in enumerate(candidates):
+        for source_index, (name, url) in enumerate(asked):
             resource_failure = False
             stage = stage_directory('manual', row, path) if plan.get('manual_ranges') else stage_directory(name, row, path)
             routes = network.route_order(networking, family, name)
-            route_index = 0
-            for attempt in range(SAME_SOURCE_ATTEMPTS):
-                route = routes[route_index]
+            route_index = attempt = stays = 0
+            while attempt < SAME_SOURCE_ATTEMPTS:
+                route, before = routes[route_index], retained_payload(stage, row)
                 network.event(networking, category=family, source=name, file=path.name, action='attempt',
-                              route=route, method='native-sdk', resume_bytes=retained_payload(stage, row))
+                              route=route, method='native-sdk', resume_bytes=before)
                 try:
                     kwargs = ({'transfer_complete': transfer_complete}
                               if transfer_complete is not None else {})
@@ -926,6 +960,7 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
                                     dict(networking, active_route=route), **kwargs)
                     network.source_health(networking, family, name, True)
                     network.route_health(networking, family, name, route)
+                    network.gave(name, url)
                     network.event(networking, category=family, source=name, file=path.name, action='verified',
                                   method=final.get('backend'), bytes=row['bytes'])
                     return
@@ -935,10 +970,19 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
                     resource_failure = reason in ('memory-guard', 'low-live-memory-use-streaming')
                     unresumable = reason == 'ResumeUnavailable' or (stage / 'model.xet.incomplete').exists()
                     permanent = reason in ('ValueError', 'ModuleNotFoundError', 'ImportError', 'unexpected-transfer-size')
-                    if reason in ('PermissionError', 'OSError'):
+                    if reason in ('PermissionError', 'OSError') and not getattr(error, 'connection', None):
                         network.pause_download(networking, name, path, retained, 'local disk or file access failed', local=True)
+                    broke = not (resource_failure or permanent or unresumable)
+                    if keep_going and broke and retained > before:
+                        # It was giving a moment ago: asked again where it broke off, before any other.
+                        network.gave(name, url)
+                        stays = 1 if retained - before >= network.ROUND_PROGRESS_BYTES else stays + 1
+                        if stays <= network.STAYS:
+                            network.retry_wait(networking, 0, category=family, source=name, file=path.name, resume_bytes=retained, reason=reason)
+                            continue
+                    attempt += 1
                     if (not resource_failure and not permanent and not (unresumable and retained)
-                            and route_index + 1 < len(routes) and attempt + 1 < SAME_SOURCE_ATTEMPTS
+                            and route_index + 1 < len(routes) and attempt < SAME_SOURCE_ATTEMPTS
                             and (network.connection_failure(reason) or reason in
                                  ('ConnectError', 'ConnectTimeout', 'ReadTimeout', 'HTTPError', 'RuntimeError', 'InvalidURL', 'stalled'))):
                         route_index += 1
@@ -949,11 +993,13 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
                         network.event(networking, category=family, source=name, file=path.name,
                                       action='failed', method='hf-xet', reason=reason)
                         raise RuntimeError('Required HF Xet download failed (%s); no fallback performed; all files retained' % error) from error
-                    next_source = source_index + 1 < len(candidates)
-                    if not resource_failure and not unresumable and not permanent and not next_source and attempt+1 < SAME_SOURCE_ATTEMPTS:
-                        network.retry_wait(networking, attempt, category=family, source=name, file=path.name,
+                    next_source = source_index + 1 < len(asked)
+                    if broke and not next_source and attempt < SAME_SOURCE_ATTEMPTS and not (keep_going and retained):
+                        network.retry_wait(networking, attempt - 1, category=family, source=name, file=path.name,
                                            resume_bytes=retained, reason=reason)
                         continue
+                    if keep_going and broke and retained <= before:
+                        network.silent(name, url)
                     if retained:
                         if next_source and not (resource_failure or unresumable or permanent):
                             from .transfer_handoff import migrate
@@ -963,7 +1009,8 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
                             plan = dict(plan, manual_ranges=fragments['ranges'])
                         elif not plan.get('allow_model_restart'):
                             network.pause_download(networking, name, path, retained, 'xet-or-legacy-resume-unavailable' if unresumable else reason,
-                                                   details=getattr(error, 'details', None), restartable=unresumable)
+                                                   details=getattr(error, 'details', None), restartable=unresumable,
+                                                   connection=getattr(error, 'connection', None))
                         else:
                             network.event(networking, category=family, source=name, file=path.name,
                                       action='restart-approved', retained_bytes=retained, reason=reason)

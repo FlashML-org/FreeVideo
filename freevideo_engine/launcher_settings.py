@@ -316,7 +316,7 @@ class Store:
         before = (self.read().get('installation') or {}).get('engine')
         if before and before != (payload.get('installation') or {}).get('engine'):
             # Two more saves and nothing knows of that one any more; it may use another installation's model.
-            from .shared_weights import say_used
+            from .other_installations import say_used
             say_used(before)
         failures, written = [], []
         for path in self.paths:

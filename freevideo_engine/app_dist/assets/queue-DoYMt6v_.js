@@ -1,1 +1,0 @@
-export{Qi as queueClient}from"./opening-C3UQgmi4.js";

@@ -296,8 +296,12 @@ def register():
     private_refs.register_routes(server, web, folder_paths, sweep_context)
     from . import first_generation
     first_generation.register_routes(server, web, folder_paths)
-    from . import accel_use, comfy_bridge
+    from . import accel_again, accel_use, accel_web, comfy_bridge, level_choices, levels
     accel_use.register_routes(server, web, comfy_bridge.installation_root)
+    level_choices.register_routes(server, web, comfy_bridge.installation_root)
+    levels.register_routes(server, web, comfy_bridge.installation_root)
+    accel_web.register_routes(server, web, comfy_bridge.installation_root)
+    accel_again.register_routes(server, web, comfy_bridge.installation_root)
 
     # Adding a LoRA from a link or a file, beside the list and the check above.
     from . import lora_add

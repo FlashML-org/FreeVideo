@@ -28,6 +28,7 @@ KINDS = ('video', 'image', 'fast', 'swap', 'subtitles', 'music', 'prompt', 'dubb
 STATES = ('absent', 'queued', 'downloading', 'paused', 'checking', 'ready', 'failed', 'unsupported')
 ACTIONS = ('install', 'pause', 'resume', 'cancel', 'delete')
 LIVE = ('queued', 'downloading', 'checking')
+AGAIN = 3               # times a row whose files went away is fetched again without a person
 
 # What each action may start from, and where it goes. A cancel of a row that is not live leaves it alone.
 TRANSITIONS = {
@@ -205,6 +206,7 @@ class Store:
         needs = [need for need in row['needs'] if action in ('install', 'resume')]
 
         def change(value):
+            value['rows'].setdefault(row_id, {}).pop('again', None)         # a person asks: counted from the beginning (ask_again)
             for item in needs + [row_id]:
                 self._move(value, item, wanted if item == row_id else 'queued', only_absent=item != row_id)
             return wanted
@@ -314,6 +316,48 @@ class Store:
                 kept['anyway'] = True
             return kept.get('state')
         return self.update(change)
+
+    def dropped(self, row_id):
+        """Whether a person cancelled or deleted it; a row whose files went away in any other way still says how it ended."""
+        return self.read()['rows'].get(row_id, {}).get('state') == 'absent'
+
+    def forget_dropped(self, row_ids):
+        """These are wanted again, and are asked for in a moment: an earlier cancelling of them says nothing any more."""
+        def change(value):
+            for name in row_ids:
+                if value['rows'].get(name, {}).get('state') == 'absent':
+                    del value['rows'][name]
+        if any(map(self.dropped, row_ids)):
+            self.update(change, durable=True)
+
+    def ask_again(self, row_ids):
+        """Fetch rows that nobody gave up and whose files are not here, without a person: AGAIN times each, then the row fails
+        and a person decides. Counted in the queue file, whoever asks and however often the computer is started."""
+        gone = {row['id'] for row in self.table()['models'] if row['state'] == 'absent'}
+        asked = dict.fromkeys(name for row_id in row_ids for name in (*self._needs(row_id), row_id) if name in gone)
+
+        def change(value):
+            for name in asked:
+                kept = value['rows'].setdefault(name, {})
+                if kept.get('state', 'ready') != 'ready':
+                    continue            # asked for, or given up, just now
+                again = kept.get('again', 0)
+                if again >= AGAIN:
+                    kept.update(state='failed', reason='taken', more={}, speed=0)
+                    continue
+                self._move(value, name, 'queued')
+                kept['again'] = again + 1
+        self.update(change, durable=True)
+
+    def deleted(self, row_id=None):
+        """A person deleted models beside this queue: its rows that say they are here, and are not, say so."""
+        gone = {row['id'] for row in self.table()['models'] if row['state'] == 'absent'} | {row_id}
+
+        def change(value):
+            for name in gone:
+                if value['rows'].get(name, {}).get('state') == 'ready':
+                    value['rows'][name].update(state='absent', done=0, total=0, speed=0)
+        self.update(change)
 
     def goes_on(self, row_id):
         return bool(self.read()['rows'].get(row_id, {}).get('anyway'))

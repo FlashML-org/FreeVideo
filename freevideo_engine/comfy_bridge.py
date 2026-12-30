@@ -214,7 +214,7 @@ _DECODE_PARTS = {'Loading video VAE': 'vae_load', 'Decoding the video': 'video_d
 
 
 # The video model settings of the last generation that finished (generate: engine_settings), the settings known at
-# its start (early_settings), and its sampling plan.
+# its start (early_settings), its sampling plan and the name of its model; `making`: the model of the one being made.
 _LAST_ENGINE = {}
 
 
@@ -292,6 +292,38 @@ def _kept_so_far():
     except Exception:
         return None
     return resident_after(rows)
+
+
+def kept_for(kept, settings, model):
+    """What of the models the worker holds (resident_after) serves a video with these engine settings of this video model."""
+    if kept is None or 'engine' not in kept or _LAST_ENGINE.get('settings') == settings:
+        return kept
+    # Another model's weights are in its place: it is loaded, and the other models stay as they are.
+    if _LAST_ENGINE.get('model') not in (None, model):
+        return kept - {'engine'}
+    # A kept engine built for other settings is loaded again; one kept from a preload before this process knew any settings
+    # may serve these: either way the loaded event says, and until then it is not known. The fastest mode's engine is kept
+    # like the others (its LoRA is part of the engine's key): two in a row on a test machine 12-18 loaded in 0.1-0.3 s.
+    return None
+
+
+def loaded_model():
+    """The name of the video model ('vdn': a first installation's) that is in memory now, or will be once the video being made is
+    done; None where this process does not know: it made no video yet, or the model was given back since."""
+    if _LAST_ENGINE.get('making'):
+        return _LAST_ENGINE['making']
+    kept = _kept_so_far()
+    if kept is None:
+        # A video that has just ended: whether its model is kept is decided a moment later, until then the worker has it.
+        from .resident_process import OWNER
+        worker = OWNER.process
+        if OWNER.peek_decisions() or worker is None or worker.poll() is not None:
+            return None
+    elif 'engine' not in kept:
+        return None
+    return _LAST_ENGINE.get('model')
+
+
 # Acceptance M2: the most the bar rises in one second while it follows a time left measured on this run: 8 points, or
 # twice this run's own average pace (the whole bar over its whole time as measured), whichever is more, so a run shorter
 # than 12.5 s still keeps up with itself.
@@ -1974,7 +2006,13 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
              fast_mode=None, shown_estimate=None, resume_run=None, requested_level=None, region_edit=None, after_fast=None,
-             model='', model_lora='', model_sparse=None, attention=None):
+             model='', model_lora='', model_sparse=None, attention=None, any_first=False, chosen=None):
+    # chosen: (the quality level the request names, which choice of it that was), for the record of the video (accel_record).
+    asked_of = chosen
+    from .accel_record import request as acceleration_request
+    received = dict(two_pass=two_pass, base_steps=base_steps, refine_steps=refine_steps, upscale_factor=upscale_factor,
+                    step_cache=step_cache, fast_mode=fast_mode, attention=attention, model=model, model_lora=model_lora,
+                    model_sparse=model_sparse)
     from .comfy_environment import NOT_DISPATCHED, control_process
     # Not only under the first `continue_from` check: the second pass of a preview takes continue_from from the
     # preview's saved command further down, and the checks after that use this name too.
@@ -2056,6 +2094,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         step_cache = argument(arguments, '--step-cache')
         # And it is made with the model of its first pass, whatever is chosen now.
         model_of, model_sparse = arguments, previous.get('model_sparse')
+        any_first = '--any-first-pass' in arguments
         attention = argument(arguments, '--attention')      # the same video is gone on with
         # The preview's own permission for an empty prompt travels with its saved request.
         allow_empty_prompt = allow_empty_prompt or '--allow-empty-prompt' in arguments
@@ -2086,9 +2125,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         two_pass, base_steps, refine_steps = fast_tier.bridge_steps(fast_mode, preview=preview, refine_from=refine_from,
             continue_from=continue_from, upscale_from=upscale_from, step_cache=step_cache, upscale_factor=upscale_factor)
     from .preview import validate_flags
-    # An acceleration LoRA may be made for another count than 8; its record is read further down.
-    validate_flags(preview, upscale, two_pass, None if model_lora else base_steps)
-    from .two_pass import validate_steps
+    # An acceleration LoRA may be made for another count than 8, and a level may have one; the record is read further down.
+    validate_flags(preview, upscale, two_pass, None if model_lora or any_first else base_steps)
+    from .two_pass import level_steps, validate_steps
     validate_steps(base_steps, refine_steps, two_pass)
     canvas = validate_request(prompt, width, height, seconds, seed, continue_from=continue_from, frames=frames,
                               allow_empty_prompt=allow_empty_prompt)
@@ -2103,6 +2142,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         model, model_lora = chosen_model.usual(machine, own=bool(model or fast_mode or work))
     machine, model_arguments = chosen_model.choose(machine, model, model_lora)
     made_for, own_points = chosen_model.made_for(model_arguments), chosen_model.own_points(model_arguments)
+    any_first = any_first is True and two_pass and not model_arguments and machine.get('device_backend') != 'mps' and level_steps(None, base_steps) is not None
+    made_for = level_steps(made_for, base_steps, any_first)
     validate_flags(preview, upscale, two_pass, base_steps, made_for)
     if model_arguments and fast_mode is not None:
         raise ValueError('The fastest mode was trained for other weights than these')
@@ -2183,7 +2224,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 upscale_factor=upscale_factor, hide_tail=bool(hide_tail), allow_empty_prompt=allow_empty_prompt is True,
                 resources=resources, output=command_option(root), python=machine['python'], root=str(root),
                 **({'model': [model, model_lora, *model_arguments]} if model else {}),
-                **({'attention': attention} if attention else {}),
+                **({'attention': attention} if attention else {}), **({'any_first': True} if any_first else {}),
                 **({'sparse_attention': sparse} if sparse else {}), **media)
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -2219,6 +2260,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                '--width', str(width), '--height', str(height), '--seconds', str(seconds), '--seed', str(seed),
                '--two-pass' if two_pass else '--no-two-pass',
                '--base-steps', str(base_steps), '--refine-steps', str(refine_steps)]
+    if any_first:
+        command.append('--any-first-pass')
     if resuming:
         command.append('--resume-run')
     if allow_empty_prompt is True:
@@ -2295,6 +2338,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                             level=asked)
     if chosen:
         state['choice'] = chosen
+    from . import accel_record
+    noted = accel_record.begin(root, run, asked_of, previous=upscale[0] if upscale else None,
+                               before=previous.get('accel') if upscale else None,
+                               request=None if upscale else acceleration_request(**received))
+    if noted is not None:
+        state['accel'] = noted
     save(run / 'comfy-request.json', state)
     started = time.monotonic()
     try:
@@ -2317,7 +2366,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                                      steps=[base_steps, refine_steps, bool(two_pass)], step_cache=step_cache,
                                      scale=upscale_factor, preview=bool(preview), upscale=bool(upscale),
                                      **({'model': model_arguments} if model_arguments else {}),
-                                     **({'attention': attention} if attention else {})),
+                                     **({'attention': attention} if attention else {}), **({'any_first': True} if any_first else {})),
                                 sort_keys=True, default=str)
     if fast_mode is None and _LAST_ENGINE.get('early') == early_settings:
         whole_progress.configure(plan=_LAST_ENGINE.get('plan'), sampled=_LAST_ENGINE.get('sampled'), kept=_kept_so_far())
@@ -2326,6 +2375,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     if interrupted_runs.note(state, report_id):
         save(run / 'comfy-request.json', state)
     frame_state = [None]
+    failure = None
     from .resident_process import OWNER as KEPT
     from .run_still import Card, Told
     process, card = None, Card(machine.get('gpu_uuid'))
@@ -2372,6 +2422,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         heartbeat = whole_progress.heartbeat()
         if progress and heartbeat:
             progress(told.on(heartbeat))
+    model_name = _LAST_ENGINE['making'] = model or 'vdn'         # as accel_record says it
     try:
         # The first message also names where this run keeps its work: a run started again after FreeVideo stopped
         # names it as resume_run.
@@ -2568,7 +2619,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                     state['resumed_from'] = stopped.name
                 state['request_identity'] = request_identity
                 save(run / 'comfy-request.json', state)
-        from .sampling_assets import engine_task, prepare as prepare_sampling_assets
+        from .sampling_assets import engine_task, given, prepare as prepare_sampling_assets
         def asset_progress(message):
             if progress:
                 progress(dict(message, report_id=report_id))
@@ -2579,10 +2630,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             asset_task = ((ANCHOR_ADALN_TASK if anchored or pictured else ADALN_TASK)
                           if continue_from is not None and original_audio is None
                           else engine_task(extra.get('media', {}), media_base))
+            # A video that goes on reads the tables of references, and nobody gave it any.
+            asked_by = None if continue_from is not None else given(extra.get('media', {}))
             # Tables follow the step count; the cache is carried for exact level recognition.
             # The fastest mode computes its modulation from the adapter and reads no table.
             preparation = dict(status='not_needed', seconds=0.) if fast_mode is not None else prepare_sampling_assets(
-                root, machine, sampled_with, asset_task,
+                root, machine, sampled_with, asset_task, references=asked_by,
                 progress=asset_progress, interrupted=interrupted, environ=environment)
         except BaseException:
             elapsed = time.monotonic() - preparation_started
@@ -2606,13 +2659,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             from .resident_process import OWNER, ENV
             # Whether the models were kept for this request or released, and why.
             state['resident_since_last'] = OWNER.take_decisions()
-            kept = resident_after(state['resident_since_last'])
-            if kept is not None and 'engine' in kept and _LAST_ENGINE.get('settings') != engine_settings:
-                # A kept engine built for other settings is loaded again; one kept from a preload before this process
-                # knew any settings may serve these: either way the loaded event says, and until then it is not known.
-                # The fastest mode's engine is kept like the others now (its LoRA is part of the engine's key): two in
-                # a row on a test machine 12-18 loaded in 0.1-0.3 s.
-                kept = None
+            kept = kept_for(resident_after(state['resident_since_last']), engine_settings, model_name)
             whole_progress.configure(kept=kept)
         # One more run only when the first stopped on a prepared model's file or folder that was not found and those
         # files were downloaded again (repair_model_files); a second failure is reported as it is.
@@ -2694,7 +2741,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             if fast_mode is None:
                 # A model folder that was gone had no manifest to choose this request's sampling tables by: they
                 # are fetched now, as before the first run (present ones are only looked at).
-                again = prepare_sampling_assets(root, machine, sampled_with, asset_task, progress=asset_progress,
+                again = prepare_sampling_assets(root, machine, sampled_with, asset_task, references=asked_by, progress=asset_progress,
                                                 interrupted=interrupted, environ=environment)
                 started += again['seconds']
             # The same run folder goes on (as a stopped run does); the first run's log stays beside it.
@@ -2706,7 +2753,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 tail.reset()
             save(run / 'comfy-request.json', state)
             send_progress({'reset': True, 'label': 'Preparing video'})
-        _LAST_ENGINE.update(settings=engine_settings, early=early_settings, plan=planned, sampled=sampled)
+        _LAST_ENGINE.update(settings=engine_settings, early=early_settings, plan=planned, sampled=sampled, model=model_name)
         try:
             # The next request's first estimate starts from this video's own times.
             from .effort_forecast import refresh_context
@@ -2799,9 +2846,6 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 logging.warning('FreeVideo could not free what a finished preview no longer needs.', exc_info=True)
         state.update(status='complete', request_seconds=report.get('request_seconds'),
                      engine_report=str(output.with_suffix('.engine.json')))
-        if not preview:
-            from .shared_weights import note_film
-            note_film(root, model)
         if work is not None:
             # The detailed 1.5x step's own time, for the next estimate of the upscale menu (upscale_estimate).
             from .upscale_estimate import remember
@@ -2827,6 +2871,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             pass
         return output
     except BaseException as error:
+        failure = error
         cancelled = isinstance(error, KeyboardInterrupt) or type(error).__name__ in ('InterruptProcessingException', 'CancelledError')
         state.update(status='cancelled' if cancelled else 'failed', error=repr(error))
         if not cancelled:
@@ -2867,8 +2912,18 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         card.close()
         from .resident_process import OWNER
         OWNER.active = False
+        _LAST_ENGINE.pop('making', None)
         state['bridge_seconds'] = time.monotonic() - started
         state['bridge_wall_seconds'] = state['bridge_seconds'] + state.get('sampling_cache_install', {}).get('seconds', 0.)
+        if state.get('accel') is not None:
+            def written(suffix):
+                try:
+                    return json.loads(output.with_suffix(suffix).read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    return {}
+            asked_report = written('.request.json')
+            accel_record.finish(state, root, machine, model=model, lora=model_lora, engine=written('.engine.json') or asked_report.get('video'),
+                                report=asked_report, error=failure)
         save(run / 'comfy-request.json', state, durable='output_saved' in state)    # as the record it replaces
         (report_later.soon if state.get('status') == 'complete' else report_later.now)(output, state)
         from .comfy_library import trim_soon

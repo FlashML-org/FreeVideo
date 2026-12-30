@@ -98,11 +98,12 @@ def current_settings(value):
     return value
 
 
-def fast_tier_request(row):
-    """A fastest mode request. Its adapter and extra memory are its own: only a device error speaks for other levels."""
+def own_way(row):
+    """Whether a request was made in the fastest mode or with an acceleration beside the prepared weights. What that adds, and the
+    memory it takes, are its own: only a device error speaks for other requests."""
     details = row.get('details')
     evidence = details.get('decision_evidence') if isinstance(details, dict) else None
-    return isinstance(evidence, dict) and bool(evidence.get('fast_tier'))
+    return isinstance(evidence, dict) and bool(evidence.get('fast_tier') or evidence.get('acceleration'))
 
 
 def failure_evidence(details):
@@ -431,9 +432,9 @@ class Store:
                 config=row['config'], geometry=row['geometry'], diagnosis='unknown', time=time.time(),
                 policy_revision=revision, applicable=revision == policy_revision(),
                 counted=False, level_changed=False)
-            fast = fast_tier_request(row)
-            if fast:
-                incident['fast_tier'] = True
+            own = own_way(row)
+            if own:
+                incident['fast_tier' if row['details']['decision_evidence'].get('fast_tier') else 'acceleration'] = True
             evidence = failure_evidence(evidence)
             if evidence:
                 incident['evidence'] = evidence
@@ -449,7 +450,7 @@ class Store:
                 # once, and so does one that was already running at the last counted interruption.
                 # A request is registered after recovery in the same call, often within one tick
                 # of a coarse system clock, so an equal time counts.
-                elif (reason in UNEXPLAINED_INTERRUPTIONS and not fast
+                elif (reason in UNEXPLAINED_INTERRUPTIONS and not own
                         and row['started'] >= value.get('last_counted_interruption', 0)
                         and (batch is None or batch != value.get('last_counted_batch'))):
                     incident['counted'] = True
@@ -492,7 +493,7 @@ class Store:
         """Account for one settled generation; the caller validates its outcome."""
         if row.get('purpose') != 'generation' or not row.get('worker'):
             return
-        fast = fast_tier_request(row)
+        own = own_way(row)
         key = device_key(row.get('identity'))
         if key is None or not self.path.exists():
             # No state was ever stored here: no streak to clear, no level to restore.
@@ -510,12 +511,12 @@ class Store:
             if revision != policy_revision() or row['started'] < value.get('last_escalation', 0):
                 return
             restoring = value['origin'] == 'automatic' and value['level'] > 0
-            if not restoring and (fast or not value['unknown_interruptions']):
+            if not restoring and (own or not value['unknown_interruptions']):
                 # The usual case: a success changes nothing, so nothing is written.
                 return
-            # The level slows the fastest mode too, so its generations bring it back: someone who uses only that mode would
-            # keep it for good. They say nothing about an interruption of the other modes (see incident).
-            if not fast:
+            # The level slows these requests too, so they bring it back: someone who makes only such videos would keep it for
+            # good. They say nothing about an interruption of the others (see incident).
+            if not own:
                 value['unknown_interruptions'] = 0
             recovery = None
             if restoring:

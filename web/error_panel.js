@@ -139,11 +139,12 @@ function knownError(text) {
                 && Number.isSafeInteger(d.missing_bytes) && d.missing_bytes > 0 && typeof d.decimal_sizes === 'boolean'
                 && Array.isArray(d.available) && d.available.every(i => Number.isInteger(i) && i >= 0 && i <= 3)
                 && (d.step_cache === undefined || STEP_CACHES.includes(d.step_cache))
-                && (d.scale === undefined || UPSCALE_FACTORS.includes(d.scale)) && (d.upscale === undefined || d.upscale === true))
+                && (d.scale === undefined || UPSCALE_FACTORS.includes(d.scale)) && (d.upscale === undefined || d.upscale === true)
+                && (d.references === undefined || d.references === 'audio' || d.references === 'images'))
                 return {kind: 'sampling-table', base_steps: d.base_steps, two_pass: d.two_pass, refine_steps: d.refine_steps,
                     missing_bytes: d.missing_bytes, decimal_sizes: d.decimal_sizes, available: [...new Set(d.available)].sort(),
                     ...(d.step_cache ? {step_cache: d.step_cache} : {}), ...(d.scale && d.scale !== 2 ? {scale: d.scale} : {}),
-                    ...(d.upscale ? {upscale: true} : {})};
+                    ...(d.upscale ? {upscale: true} : {}), ...(d.references ? {references: d.references} : {})};
         } catch { /* Malformed metadata stays in technical details. */ }
     }
     return PLAIN_ERRORS.find(error => line === error.message || error.aliases?.includes(line)
@@ -231,7 +232,7 @@ const FIELD_NAMES = `
     file_names files fill first first_frame_reference flag flipX flipY font force_regenerate format frame frames framing
     freevideo freevideo_enhance from from_job gap gpu guide h hardness height hello highlights hue id image images
     imports inbox index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key
-    kind l label lan lang language last lay layer layer_id layers left library limit line lineHeight line_height lines
+    kind l label lan lang language last lay layer layer_id layers left level library limit line lineHeight line_height lines
     link links list locate locked loras margin mask mask_of material max_tokens media megapixels message metadata mid
     middle missing mode model music name near new next nh noise note notes now nw objects offset op opacity operations ops order
     origin original_name original_text other outline output part part_prompts parts password patch path people pieces
@@ -753,6 +754,11 @@ export function failureAdvice(value, t, known = knownError(value)) {
         // An upscale of a finished video is no quality level, and no other level would do instead.
         if (known.upscale) return {...row('sampling-table', ['The files for upscaling are not downloaded yet', '放大所需的文件尚未下载'], ['', ''], ['', '']),
             summary: t('The first upscale needs a download (about {size}) that did not finish this time. Check the network connection, then upscale again.', '第一次放大要先下载（约 {size}），这次未能下载完成。请检查网络后再放大一次。', { size }), plain: true};
+        // References with no level to go on with: the card says what the files are for.
+        if (known.references === 'audio') return {...row('sampling-table', ['The files for reference audio are not downloaded yet', '参考音频所需的文件尚未下载'], ['', ''], ['', '']),
+            summary: t('Reference audio needs a download (about {size}) that did not finish this time. Check the network connection, then generate again.', '使用参考音频要先下载（约 {size}），这次未能下载完成。请检查网络后再生成一次。', { size }), plain: true};
+        if (known.references === 'images') return {...row('sampling-table', ['The files for reference images are not downloaded yet', '参考图所需的文件尚未下载'], ['', ''], ['', '']),
+            summary: t('Reference images need a download (about {size}) that did not finish this time. Check the network connection, then generate again.', '使用参考图要先下载（约 {size}），这次未能下载完成。请检查网络后再生成一次。', { size }), plain: true};
         // A custom step count is not a quality level: no "档" / "quality level" for it.
         const title = custom
             ? ['Custom ({steps} steps) is not downloaded yet', '“自定义（{steps} 步）”尚未下载', { steps: known.base_steps }]

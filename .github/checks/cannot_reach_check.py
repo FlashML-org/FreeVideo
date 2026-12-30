@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-if os.name == 'nt' and not os.environ.get('GITHUB_ACTIONS'):
+if os.name == 'nt' and (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
     raise SystemExit('only on a machine that is thrown away')
 sys.path.insert(0, sys.argv[1])
 from freevideo_engine.comfy_launcher_runtime import cannot_reach, server_info  # noqa: E402

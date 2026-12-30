@@ -216,14 +216,11 @@ class VariantCleanupTests(unittest.TestCase):
             vc.clean(plan, self.catalog)
         self.assertTrue((self.old / PREFIXES[OLD] / 'root.safetensors').is_file())
         # It is not incomplete when that file is read from two others.
-        from freevideo_engine import model_folder      # here: the release parity worker imports this file beside an older engine
-        name, places = 'blocks/10.safetensors', [self.root / 'prepared' / place for place in ('base', 'own')]
-        for place in places:
-            (place / 'blocks').mkdir(parents=True)
-            (place / name).write_bytes(b'part')
-        model_folder.share(self.cache, *places, {name: dict(base='b' * 64, own='c' * 64)})
+        from tests.two_folders import two       # here: the release parity worker imports this file beside an older engine
+        name = 'blocks/10.safetensors'
+        other, _ = two(self.cache, self.root / 'prepared/other', [name])
         self.assertEqual(vc.scan(self.root, self.catalog)['blockers'], [])
-        (places[0] / name).write_bytes(b'')
+        (other / name).write_bytes(b'')
         self.assertEqual(vc.scan(self.root, self.catalog)['blockers'], ['active-variant-incomplete'])
 
     def test_switching_back_after_the_scan_refuses_removal(self):
@@ -491,16 +488,45 @@ class VariantCleanupTests(unittest.TestCase):
 
     def test_folders_match_the_installer_for_the_shipped_catalog(self):
         from freevideo_engine import prepared_model
-        catalog = prepared_model.catalog()
+        from tests import listed
+        for repo in ('', listed.ADDRESS):       # the models installed beside the own are in the catalog once they can be downloaded
+            with self.subTest(repo), listed.at(repo) as spec:
+                self.assertEqual(len(prepared_model.catalog()['variants']), 3 + len(spec['models']) * bool(repo))
+                self.folders_match(prepared_model.catalog())
+
+    def folders_match(self, catalog):
+        from freevideo_engine import prepared_model
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            for name in catalog['variants']:
-                selected = prepared_model.select((8, 9), root, scale_granularity=name)
+            for name, variant in catalog['variants'].items():
+                # A model beside the installation's own is no scale of its own: it is asked for by its name.
+                selected = prepared_model.select((8, 9), root, **(dict(scale_granularity='int8_convrot', variant=name) if variant.get('beside') else dict(scale_granularity=name)))
                 self.assertEqual(vc.variant_folder(root, catalog, name), Path(selected['directory']))
                 self.assertEqual(vc.variant_folder(root, catalog, name) / catalog['variants'][name]['cache_prefix'],
                                  Path(selected['cache']))
             folders = {vc.variant_folder(root, catalog, name) for name in catalog['variants']}
             self.assertEqual(len(folders), len(catalog['variants']))  # no two variants share a folder
+
+    def test_a_model_installed_beside_is_never_left_over(self):
+        """Moving to INT8 releases the FP8 model alone, and a set made with the other model keeps every file of it."""
+        name = 'second'
+        PREFIXES[name], REVISIONS[name] = 'base/cache', 'e' * 40
+        self.addCleanup(REVISIONS.pop, name)
+        self.addCleanup(PREFIXES.pop, name)
+        self.catalog = make_catalog()
+        self.catalog['variants'][name].update(beside=True, folder='second-base-0123456789abcdef')
+        folder = install(self.root, self.catalog, name)
+        self.assertEqual(folder, self.root / 'prepared' / 'second-base-0123456789abcdef')
+        kept = tree(folder)
+        for expected in (None, ACTIVE):
+            self.assertEqual([row['variant'] for row in vc.scan(self.root, self.catalog, expect_active=expected)['retired']], [OLD])
+        vc.clean(vc.scan(self.root, self.catalog), self.catalog)
+        self.assertEqual((tree(folder), vc.complete(self.root, self.catalog, ACTIVE), self.old.exists()), (kept, True, False))
+        # Nor is anything where it is the installation's own, whatever else is there.
+        old = install(self.root, self.catalog, OLD)
+        (self.root / 'machine.json').write_text(json.dumps(dict(cache=str(folder / PREFIXES[name]))), encoding='utf-8')
+        plan = vc.scan(self.root, self.catalog)
+        self.assertEqual((plan['active'], plan['retired'], plan['blockers'], old.is_dir()), (name, [], [], True))
 
     def test_generated_adaln_tables_go_only_when_bound_to_their_identity(self):
         from freevideo_engine.adaln_assets import FORMAT, directory

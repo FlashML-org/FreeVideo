@@ -28,8 +28,11 @@ def table():
 
 
 def is_video(row):
-    """Whether the file belongs in the video model's folder; the prompt model's has its own. A repository the table does not
-    have (a list written before it) goes by its owner's name, as it did."""
+    """Whether the file is the video model's; the prompt model's has a folder of its own. Prepared weights are, from whichever
+    repository they come: those of beside_models.json are not in the table. Any other repository the table does not have (a
+    list written before it) goes by its owner's name, as it did."""
+    if row.get('prepared'):
+        return True
     kind = (table().get(row['repo']) or {}).get('kind')
     return kind == 'video' if kind else row['repo'].startswith('OpenVDN/')
 

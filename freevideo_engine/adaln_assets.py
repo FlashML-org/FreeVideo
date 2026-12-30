@@ -168,7 +168,8 @@ def validate_catalog(manifest, count):
 def optional_table(expected, manifest):
     """Select only exact, published constants; LoRA/clock changes cannot match."""
     catalog = json.loads(Path(__file__).with_name('prepared_models.json').read_text(encoding='utf-8'))
-    banks = [catalog.get('optional_adaln', {})] + catalog.get('optional_adaln_sets', [])
+    from .beside_install import banks as beside
+    banks = [catalog.get('optional_adaln', {})] + catalog.get('optional_adaln_sets', []) + beside()
     match = next(((bank, table) for bank in banks for table in bank.get('tables', [])
                   if table['identity'] == expected), None)
     if match is None:
@@ -180,7 +181,7 @@ def optional_table(expected, manifest):
     validate_catalog(dict(manifest, adaln_tables=[table]), len(projection_groups(manifest)))
     prefix = optional['prefix']
     asset_path(Path('.'), prefix)
-    return dict(table, download=dict(repo=optional['repo'], revision=optional['revision'], prefix=prefix))
+    return dict(table, download={key: optional[key] for key in ('repo', 'revision', 'prefix', 'modelscope') if key in optional})
 
 
 def _download_plan(root=None):
@@ -235,7 +236,7 @@ def download_table(root, table, index):
             done_bytes=before+done, total_bytes=total, bytes_per_second=speed)), flush=True)
     progress(0, row['bytes'], 0.)
     network.download(network.model_urls(plan, source), path, row['sha256'], progress,
-        network=plan, size=row['bytes'], category=network.model_family(source), headers_for=model_headers, keep_partial=True,
+        network=plan, keep_going=network.REQUEST_WAITS, size=row['bytes'], category=network.model_family(source), headers_for=model_headers, keep_partial=True,
         stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
     check_table(path, row, table['identity'])
     save(marker, dict(bytes=row['bytes'], sha256=row['sha256']))
@@ -295,7 +296,7 @@ def restore_projections(cache, manifest):
         source = dict(repo=remote['repo'], revision=remote['revision'], file=prefix+'/'+row['file'])
         network.download(network.model_urls(plan, source), asset_path(cache, row['file']), row['sha256'],
                          lambda done, size, speed, **_: report(before + min(done, row['bytes']), speed),
-                         size=row['bytes'], headers_for=model_headers, network=plan, category='models',
+                         size=row['bytes'], headers_for=model_headers, network=plan, keep_going=network.REQUEST_WAITS, category='models',
                          stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
         before += row['bytes']
         report(before, 0., True)

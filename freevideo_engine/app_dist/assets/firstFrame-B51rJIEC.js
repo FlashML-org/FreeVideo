@@ -1,1 +1,0 @@
-export{l as videoFromPicture}from"./creation-_v2dMRs5.js";

@@ -499,7 +499,7 @@ def _preview_level(request, state):
     if not (state.get('preview') is True and request.get('preview') and isinstance(level, str) and level != read
             and level in plans and read in plans):
         return None
-    steps = [(plans[name], spec_comfy.sampling({'quality': name}).get('step_cache')) for name in (level, read)]
+    steps = [(plans[name], spec_comfy.sampling({'quality': name}, ours=True).get('step_cache')) for name in (level, read)]
     return level if steps[0] == steps[1] else None
 
 
@@ -536,7 +536,7 @@ def _restore_work(work, *, output_root, input_root=None):
         if isinstance(state.get('status'), str) and state['status'] != 'complete':
             run['status'] = state['status']
         if answer['state'] == 'ready' and (level := _preview_level(answer['request'], state)):
-            answer['request'] = dict(answer['request'], quality=level)
+            answer['request'] = dict(answer['request'], **spec_comfy.said_as_made(level))
     if (folder / 'media.json').is_file() and inside(folder, 'media.json') is not None:
         run['media_kept'] = True
     if run and answer['state'] == 'ready':

@@ -4,16 +4,19 @@ One small file in the installation, `accel.json`, written whole under a lock and
 readable JSON is set aside under another name before a new one is written, never overwritten; one that another program holds
 is an error for the caller to say. What a newer FreeVideo added to it is kept.
 """
+import functools
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import time
 
 from .long_paths import io_path
 
 FILE = 'accel.json'
 FACTS = 'accel-computer.json'        # the computer as it was last read: thrown away without loss
+NOT_KEPT = 'accel-not-kept.json'     # that a change could not be written down, for a report
 SCHEMA = 1
 NAME = 40           # characters of a set's name
 SETS = 200          # sets kept; more is a mistake of some program
@@ -29,12 +32,37 @@ def named(name, taken=()):
     Marks that turn the writing direction round are left out: they make one name look like another."""
     text = ''.join(ch if ch.isprintable() else ' ' for ch in str(name) if not re.match('[\u200b-\u200f\u061c\u202a-\u202e\u2060-\u2069\ufeff]', ch))
     text = ' '.join(text.split())[:NAME].strip()
-    if not text or text not in taken:
+    taken = {one.casefold() for one in taken}
+    if not text or text.casefold() not in taken:
         return text
     number = 2
-    while '%s %d' % (text[:NAME - 4].strip(), number) in taken:
+    while ('%s %d' % (text[:NAME - 4].strip(), number)).casefold() in taken:
         number += 1
     return '%s %d' % (text[:NAME - 4].strip(), number)
+
+
+@functools.lru_cache(maxsize=1)
+def level_names():
+    """What the five quality levels are called, in every language of the pages: a set of that name could not be told from them."""
+    from .i18n import LOCALES
+    names = {'Fast', 'Light', 'Medium', 'High', 'Max', '极速', '轻量', '标准', '精细', '极致'}
+    for path in LOCALES.glob('*.json'):
+        try:
+            words = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        names.update(word for key in ('Fast', 'Max', *('\u241f'.join(pair) for pair in (('Light', '轻量'), ('Medium', '标准'), ('High', '精细')))) if isinstance(word := words.get(key), str))
+    return frozenset(names)
+
+
+def free_name(value, name, row=None):
+    """`name` as it may be kept beside the levels and the other sets of the file (but `row`); '' for nothing."""
+    return named(name, [*level_names(), *(one['name'] for one in value['sets'] if one is not row)])
+
+
+def new_set(value, name, stack):
+    uid = secrets.token_hex(6)
+    return dict(uid=uid, name=free_name(value, name) or uid, stack=_stack(stack))
 
 
 def asked(value):
@@ -44,6 +72,21 @@ def asked(value):
     whole = type(seconds) in (int, float) and SECONDS[0] <= seconds <= SECONDS[1]
     return dict(seconds=int(seconds) if whole else ASK['seconds'], ratio=ratio if ratio in RATIOS else ASK['ratio'],
                 pixels=pixels if type(pixels) in (int, float) and pixels in PIXELS else ASK['pixels'])
+
+
+_not_kept = {}      # {file: the same as NOT_KEPT}: where nothing can be written in that folder, only this process knows
+
+
+def not_kept(folder):
+    """{count, error, first, last, kept_since?} of the changes that could not be written down; {} when there was none. Times are
+    seconds since 1970."""
+    path = Path(folder) / NOT_KEPT
+    try:
+        value = json.loads(io_path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        value = None
+    rows = [row for row in (value, _not_kept.get(str(path))) if isinstance(row, dict) and type(row.get('last')) is int]
+    return dict(max(rows, key=lambda row: row['last'])) if rows else {}
 
 
 def _stack(value):
@@ -79,6 +122,10 @@ class Sets:
         wanted = value.pop('wanted', None)
         if isinstance(wanted, dict) and _stack(wanted.get('stack')) and all(isinstance(wanted.get(k), list) for k in ('rows', 'ours')):
             value['wanted'] = dict(wanted, stack=_stack(wanted['stack']))
+        waiting = value.pop('waiting', None)
+        if isinstance(waiting, dict):   # {level: the stack it is to have once the `rows` of the download queue are here}
+            value['waiting'] = {level: dict(row, stack=_stack(row['stack'])) for level, row in waiting.items()
+                                if isinstance(row, dict) and _stack(row.get('stack')) and all(isinstance(row.get(k), list) for k in ('rows', 'ours'))}
         if 'added' in value:            # {piece, public, official} of what was added with a link; the piece itself is read by accel_link
             value['added'] = [row for row in value['added'] if isinstance(row, dict) and isinstance(row.get('piece'), dict)
                               and isinstance(row['piece'].get('id'), str)] if isinstance(value['added'], list) else []
@@ -96,13 +143,38 @@ class Sets:
     def change(self, change):
         """Read, change and write; `change(value)` returns what the caller wants back. OSError when it was not kept."""
         from .monitoring import save
-        with self._lock():
-            value = self.read()
-            if value.pop('damaged', False):
-                self._set_aside()
-            answer = change(value)
-            save(self.path, value, plain_paths=False, durable=True)
-            return answer
+        try:
+            with self._lock():
+                value = self.read()
+                if value.pop('damaged', False):
+                    self._set_aside()
+                    value['set_aside'] = True      # said on the page until it is closed there (told)
+                answer = change(value)
+                save(self.path, value, plain_paths=False, durable=True)
+        except OSError as error:
+            self._lost(error)
+            raise
+        self._lost(None)
+        return answer
+
+    def _lost(self, error):
+        """Notes that a change was not written down, or that one was again. Otherwise a level that is back as it was looks, in a
+        report, like one that nobody changed."""
+        from .failure_details import error_name
+        from .monitoring import save
+        path, before = self.path.with_name(NOT_KEPT), not_kept(self.path.parent)
+        if error is None:
+            if not before or before.get('kept_since'):
+                return
+            value = dict(before, kept_since=True)
+        else:
+            now, count = int(time.time()), before.get('count')
+            value = dict(count=(count if type(count) is int else 0) + 1, error=error_name(error), first=before.get('first', now), last=now)
+        _not_kept[str(path)] = value
+        try:
+            save(path, value, plain_paths=False)
+        except OSError:             # nothing can be written there: this process remembers it
+            pass
 
     def _set_aside(self):
         number = 1
@@ -119,20 +191,39 @@ class Sets:
             return {}
         return value if isinstance(value, dict) and value.get('schema') == SCHEMA and isinstance(value.get('machine'), dict) else {}
 
-    def remember(self, machine, estimate):
+    def remember(self, machine=None, estimate=None, level=None):
+        """The computer, or the level that was looked at last."""
         from .monitoring import save
-        value = dict(schema=SCHEMA, machine=machine, estimate=estimate)
-        if value != self.remembered():
+        before = self.remembered()
+        value = dict(before, schema=SCHEMA, **(dict(level=level) if level else dict(machine=machine, estimate=estimate)))
+        if value != before and 'machine' in value:
             save(self.path.with_name(FACTS), value, plain_paths=False)
 
     # --- what a person does ----------------------------------------------------------------------------------------
-    def use(self, stack):
-        """The next video is made with this stack; None for the recommended one. Whatever was waited for is over."""
+    def moved_in(self, using, wanted, rows):
+        """What was in use, or waited to be, before the levels were chosen in Create becomes levels. `rows`: for each of the two that is
+        there, the level that is the same, (name, stack) for one of its own, or None for the one before it. `moved` says which level a choice made before is now.
+        The ids; None when something else was chosen meanwhile."""
         def change(value):
-            # `at` is new each time, so that Create sees a set chosen again after another level was.
-            value['using'] = dict(stack=_stack(stack), at=secrets.token_hex(4)) if stack else None
+            if (value.get('using'), value.get('wanted')) != (using, wanted):
+                return None
+            made = []
+            for old, row in zip([one for one in (using, wanted) if one], rows):
+                if row is None:
+                    row = made[-1]
+                elif not isinstance(row, str):
+                    row = new_set(value, *row)
+                    value['sets'], row = value['sets'] + [row], row['uid']
+                made.append(row)
+                if old is wanted:       # its download goes on
+                    value.setdefault('waiting', {}).setdefault(row, dict(stack=wanted['stack'], rows=wanted['rows'], ours=wanted['ours']))
+                elif old.get('at'):
+                    moved = value.get('moved') if isinstance(value.get('moved'), dict) else {}
+                    value['moved'] = dict(list(moved.items())[-SETS:], **{str(old['at']): row})
+            value['using'] = None
             value.pop('wanted', None)
-        self.change(change)
+            return made
+        return self.change(change)
 
     def arrived(self, wanted):
         """Everything the `wanted` that was read needs is here: it is used from now on, unless something else was chosen since."""
@@ -144,24 +235,30 @@ class Sets:
             return True
         return self.change(change)
 
+    def told(self):
+        """It was read that the file before this one could not be."""
+        self.change(lambda value: value.pop('set_aside', None))
+
     def hinted(self):
         """The one hint of the page was read, and does not come again."""
         self.change(lambda value: value.update(hinted=True))
 
-    def want(self, stack, rows=(), ours=()):
-        """This stack is to be used once the `rows` of the download queue are here; `ours`: those this page asked for. None: no more."""
+    def want(self, level, stack, rows=(), ours=(), before=None):
+        """The level is to have this stack once the `rows` of the download queue are here; `ours`: those the page asked for;
+        `before`: as in keep. Without a stack it waits for nothing any more."""
         def change(value):
-            value.pop('wanted', None)
+            waiting = value.setdefault('waiting', {})
+            waiting.pop(level, None)
             if stack:
-                value['wanted'] = dict(stack=_stack(stack), rows=list(rows), ours=list(ours))
+                waiting[level] = dict(stack=_stack(stack), rows=list(rows), ours=list(ours), **(dict(before=before) if before else {}))
+            if not waiting:
+                del value['waiting']
         self.change(change)
 
-    def keep(self, name, stack):
+    def keep(self, name, stack, before=None):
+        """A set of one's own; `before`: what its count of steps took away (level_choices.move)."""
         def change(value):
-            if len(value['sets']) >= SETS:
-                return None                 # none that is there goes for it
-            row = dict(uid=secrets.token_hex(6), name=named(name, [r['name'] for r in value['sets']]), stack=_stack(stack))
-            row['name'] = row['name'] or row['uid']
+            row = dict(new_set(value, name, stack), **(dict(before=before) if before else {}))
             value['sets'] = value['sets'] + [row]
             return row
         return self.change(change)
@@ -185,15 +282,7 @@ class Sets:
         def change(value):
             row = self._one(value, uid)
             if row is not None:
-                row['name'] = named(name, [r['name'] for r in value['sets'] if r is not row]) or row['name']
-            return row
-        return self.change(change)
-
-    def update(self, uid, stack):
-        def change(value):
-            row = self._one(value, uid)
-            if row is not None:
-                row['stack'] = _stack(stack)
+                row['name'] = free_name(value, name, row) or row['name']
             return row
         return self.change(change)
 
@@ -211,7 +300,7 @@ class Sets:
     def put_back(self, row, at):
         def change(value):
             if self._one(value, row['uid']) is None:
-                value['sets'].insert(at, dict(row, name=named(row['name'], [r['name'] for r in value['sets']]) or row['uid']))
+                value['sets'].insert(at, dict(row, name=free_name(value, row['name']) or row['uid']))
         self.change(change)
 
     def ask(self, **choices):

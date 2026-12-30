@@ -160,7 +160,10 @@ def _details(data, row):
     if set(row['slots']) != set(piece['slots']):
         flags |= PLACES
         more.append(sum(1 << piece['slots'].index(slot) for slot in row['slots']))
-    moved = {key: value for key, value in row['details']['params'].items() if value != rules[key]['default']}
+    said = row['details']['params']
+    # With other steps than the usual ones two passes are only there where they are named (resolve._one_pass).
+    named_steps = 'steps' in said and said['steps'] != rules['steps']['default']
+    moved = {key: value for key, value in said.items() if value != rules[key]['default'] or key == 'two_pass' and named_steps}
     if moved:
         flags |= SETTINGS
         for setting, value in moved.items():

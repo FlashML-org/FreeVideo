@@ -49,7 +49,8 @@ Button {
         spacing: 12
         Rectangle {
             id: mark
-            Layout.alignment: Qt.AlignTop; Layout.topMargin: 2
+            objectName: "choiceMark"
+            Layout.alignment: Qt.AlignTop; Layout.topMargin: Math.round((titleText.contentHeight / titleText.lineCount - height) / 2)     // level with the title
             width: 18; height: 18; radius: 9; color: "transparent"
             border.width: control.checked ? 5 : 1.5
             border.color: control.checked ? theme.accent : theme.disabled
@@ -57,7 +58,7 @@ Button {
         }
         ColumnLayout {
             Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; spacing: 4
-            FText { id: titleText; text: control.text; font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true }
+            FText { id: titleText; objectName: "choiceTitle"; text: control.text; font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true }
             FText { id: detailText; text: control.detail; font.pixelSize: theme.micro; color: control.detailIsPath ? theme.text : theme.muted; Layout.fillWidth: true
                     elide: control.detailIsPath ? Text.ElideMiddle : Text.ElideNone; maximumLineCount: control.detailIsPath ? 1 : 1000 }
         }

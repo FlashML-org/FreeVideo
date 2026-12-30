@@ -20,7 +20,7 @@ import json
 import logging
 import re
 
-from . import project_open as po, recipe
+from . import accel_again, project_open as po, recipe
 
 PREFIX = '/freevideo/recipes/v1'
 DAY, HEX = re.compile(r'\d{4}-\d{2}-\d{2}'), re.compile(r'[0-9a-f]{32}')
@@ -109,14 +109,17 @@ def register(server=None, *, output_root=None, input_root=None, home=None, lora_
             return missing()
         outputs, inputs, installation, loras = folders()
 
+        def settings(document):
+            return accel_again.on_card(recipe.card_settings(document), accel_again.of_work(outputs, work))
+
         def load():
             if request.query.get('stored') == '1':
                 document = recipe.read(outputs, work)
-                return document and dict(recipe=document, settings=recipe.card_settings(document)), None
+                return document and dict(recipe=document, settings=settings(document)), None
             document = recipe.for_work(outputs, work, input_root=inputs)
             if document is None:
                 return None, recipe.converted(outputs, work, input_root=inputs)[1]
-            return dict(recipe=document, settings=recipe.card_settings(document),
+            return dict(recipe=document, settings=settings(document),
                         check=check(document, installation, loras)), None
         try:
             value, answer = await asyncio.to_thread(load)

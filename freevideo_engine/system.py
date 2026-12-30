@@ -298,7 +298,12 @@ def inference_headroom(record):
                       record.get('effective_available_bytes', record['system_available_bytes']))
 
 
-def inference_emergency_floor(budget_bytes, reserve_gib=None):
+# A request tried below the estimate of system memory (policy.TRIAL_HOST_FLOOR) has a small budget: 5% of it would let the
+# computer run almost empty before the run is ended.
+TRIAL_EMERGENCY_BYTES = 256 * 2**20
+
+
+def inference_emergency_floor(budget_bytes, reserve_gib=None, *, trial=False):
     """Separate planned OS growth headroom from the runtime exhaustion tripwire.
 
     Planning already subtracts its reserve before assigning the worker budget.
@@ -310,7 +315,7 @@ def inference_emergency_floor(budget_bytes, reserve_gib=None):
     import math
     if reserve_gib is not None and (not math.isfinite(reserve_gib) or reserve_gib < 0):
         raise ValueError('RAM reserve must be finite and nonnegative')
-    floor = min(256 * 2**20, int(budget_bytes * .05))
+    floor = TRIAL_EMERGENCY_BYTES if trial else min(256 * 2**20, int(budget_bytes * .05))
     return min(floor, int(reserve_gib * 2**30)) if reserve_gib is not None else floor
 
 

@@ -1,0 +1,1 @@
+export{vl as freeSpot}from"./opening-CptjGI9z.js";

@@ -34,7 +34,7 @@ loras.json: the acceleration LoRAs offered ready to use, a row each, in the orde
     (of the picture's and the sound's time), renoise, refine_steps, moves_times, references (accel_known says what these mean), state 'planned' while its sampling tables or its trial film are missing, source (as an added piece's:
     the maker's own file at a fixed revision), also (the sha256 of the same LoRA in another format), package (its small difference
     to the model's INT8 weights, taken instead of the maker's file once beside_models.json lists it, or the only one there is
-    where the maker publishes whole weights: no source then). Each becomes a piece
+    where the maker publishes whole weights: no source then, and `maker` says {host, repo, revision, license} of those). Each becomes a piece
     like the model's own way of sampling, with these steps (steps_piece): nothing else has to be written for one more.
 recommended.json: rows of {when {model, tier, ...machine}, stack {slot: [ids, the first usable is taken]},
     params {piece id: {name: value}}, evidence, since}; in a slot with `many` every id is put on."""
@@ -59,8 +59,9 @@ PIECE = ({'id', 'version', 'slots', 'layer', 'bind', 'picture', 'saves', 'show'}
           'faster', 'overlaps', 'download', 'package', 'source', 'target', 'checked', 'code', 'references'})
 ROW = ({'when', 'stack', 'params', 'evidence', 'since'}, set())
 PARAM = ({'type', 'default', 'ready'}, {'min', 'max', 'step', 'choices', 'ui_min', 'ui_max'})
-LORA = ({'id', 'code', 'name', 'steps', 'shifts'}, {'source', 'renoise', 'moves_times', 'passes', 'refine_steps', 'references', 'also', 'package', 'state'})
-SOURCE = ({'bytes', 'sha256', 'license'}, {'host', 'repo', 'revision', 'file', 'url', 'made_from'})
+LORA = ({'id', 'code', 'name', 'steps', 'shifts'}, {'source', 'renoise', 'moves_times', 'passes', 'refine_steps', 'references', 'also', 'package', 'state', 'maker'})
+SOURCE = ({'bytes', 'sha256', 'license'}, {'host', 'repo', 'revision', 'file', 'url', 'made_from', 'modelscope'})
+MODELSCOPE = ({'repo', 'revision'}, set())       # the same file, byte for byte, under the same name there
 # A file the person already had in a folder of this computer: nobody published it to us, so there is no address and no
 # licence to show. It never goes into a share code.
 LOCAL_SOURCE = ({'file', 'bytes', 'sha256'}, set())
@@ -178,6 +179,8 @@ def check_piece(piece, where, problems):
         if 'host' in source and source['host'] not in HOSTS:
             problems.append('%s source: unknown host %r' % (piece['id'], source['host']))
         _fields(source['license'], LICENSE, piece['id'] + ' license', problems)
+        if 'modelscope' in source:
+            _fields(source['modelscope'], MODELSCOPE, piece['id'] + ' modelscope', problems)
         if 'made_from' in source:
             _fields(source['made_from'], MADE_FROM, piece['id'] + ' made_from', problems)
         if added and piece['id'] != USER + str(source['sha256'])[:12]:
@@ -205,13 +208,29 @@ def loras(root=ROOT):
         return []
 
 
+EIGHT_FIRST = dict(rule='two_pass_needs_steps', steps=8, source=dict(file='two_pass.py', says='TWO_PASS_BASE_STEPS = 8'))
+
+
+def eight_first(data):
+    """The pieces where a request cannot say that its steps are a level's (without the acceleration page, as on a Mac): two passes
+    are made there with eight first-pass steps only."""
+    def ruled(piece):
+        two = 'two_pass' in piece.get('params', {}) and piece.get('rules') and not any(rule['rule'] == EIGHT_FIRST['rule'] for rule in piece['rules'])
+        return dict(piece, rules=[copy.deepcopy(EIGHT_FIRST), *piece['rules']]) if two else piece
+    return dict(data, pieces={identity: ruled(piece) for identity, piece in data['pieces'].items()})
+
+
 SECOND = ('two_pass', 'refine_steps', 'upscale')      # what a sampler piece says of the second pass
 
 
 def steps_piece(own, steps, passes=2, refine=None):
     """{layer, bind, picture, saves, fits, params, rules} of a LoRA that makes videos in `steps` steps: like the model's own way of
     sampling (the piece `own`), where that has one count of its own. `refine`: the one count of its second pass, where it names one."""
-    params, rules = copy.deepcopy(own['params']), [copy.deepcopy(rule) for rule in own['rules'] if 'weights' not in rule]
+    params, rules = copy.deepcopy(own['params']), [copy.deepcopy(rule) for rule in own['rules']
+                                                     if 'weights' not in rule and rule['rule'] != 'two_pass_from_steps']
+    if 'two_pass' in params and not any(rule['rule'] == 'two_pass_needs_steps' for rule in rules):
+        # The model itself goes in two passes from any count; with a LoRA only from the usual one.
+        rules.insert(0, copy.deepcopy(EIGHT_FIRST))
     if 'package' in own:
         params['steps'].update(min=steps, max=steps)
         for rule in rules:
@@ -393,6 +412,8 @@ def _agree(specs, pieces, rows, problems):
             for rule in piece.get('rules', []):
                 if rule['rule'] == 'two_pass_needs_steps' and got['two_pass'] and got['steps'] != rule['steps']:
                     problems.append('%s: two passes need %d steps' % (where, rule['steps']))
+                if rule['rule'] == 'two_pass_from_steps' and got['two_pass'] and got['steps'] < rule['steps']:
+                    problems.append('%s: two passes need at least %d steps' % (where, rule['steps']))
                 if rule['rule'] == 'second_fewer_than_first' and got['two_pass'] and got['refine_steps'] != rule['unless'] \
                         and got['refine_steps'] >= got['steps']:
                     problems.append('%s: the second pass needs fewer steps than the first' % where)

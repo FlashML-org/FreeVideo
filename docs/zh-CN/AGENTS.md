@@ -162,6 +162,7 @@ print(done['result']['video']['path'])
 | `block_seconds` | | 分段生成时每段的长度，整秒，至少 5 秒。 |
 | `seed` | 随机 | 任务会返回实际使用的种子。 |
 | `quality` | `light` | `light` 为两遍采样 8 + 3 步，一采为一半尺寸（最快）；`medium` 为两遍采样 8 + 3 步，一采尺寸更大，细节更多；`high` 为单遍 16 步并使用步间缓存；`max` 为单遍 20 步并使用步间缓存；`fast` 为最快档，用额外的小模型采样两步，仅在 `GET /` 列出 `fast_mode` 时可用（不能预览、接续、自定 `sampling` 或分段，每种拒绝带 `reason`）。Mac 上相同。 |
+| `level` | | 用户自己存的一档，填 `GET /freevideo/levels` 里的编号，代替 `quality` 和 `sampling`。`quality` 的五个词按用户改过的来；旁边再给 `sampling: {}`，就是 FreeVideo 原来的那一档。 |
 | `sampling` | | `{two_pass, base_steps, refine_steps}`，会覆盖 `quality`。只有 `base_steps` 为 8 时才走两遍；其他步数按该步数单遍生成，任务结果里的 `notice` 会说明。 |
 | `media.first`、`media.last` | | 关键帧（图片）。只有首帧为图生视频，只有尾帧为尾帧生视频，两者都有为首尾帧生视频。 |
 | `media.middle` | | 视频在首帧和尾帧之间经过的图片，每张为 `{file, at}`，`at` 以秒计，各在不同的一帧上。需要同时有 `first` 和 `last`，可以同时给参考素材（Mac 上除外）；接续的视频不使用中间帧，分段生成的视频不能给中间帧和 `last`（`reason: parts_frames`）。 |
