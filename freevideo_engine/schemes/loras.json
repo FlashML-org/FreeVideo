@@ -19,6 +19,10 @@
     "file": "pika_h3_flex_turbo_8step_hd_fl2va.safetensors",
     "bytes": 3912311400,
     "sha256": "32b768283ff3e0e1a195dca6537774e71f7cc376ef7116962f40b7a7af2d2ce2",
+    "modelscope": {
+     "repo": "Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+     "revision": "e032010f39050313b93dff6963b552638007bf4a"
+    },
     "license": {
      "name": "minimax-h3-community-license-agreement",
      "url": "https://huggingface.co/Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
@@ -49,6 +53,10 @@
     "file": "minimax_h3_fl2v_turbo_8step_v1.2_768p_bf16.safetensors",
     "bytes": 1543291302,
     "sha256": "4c94278f9207209c193efd489e89c992d225e3fb3986c3658cf992c1e51f7b39",
+    "modelscope": {
+     "repo": "lightx2v/Minimax-h3-Turbo",
+     "revision": "e0d4a203517cbdfd12ee227e40831238ba3c0134"
+    },
     "license": {
      "name": "minimax-h3-community-license-agreement",
      "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo",
@@ -81,6 +89,10 @@
     "file": "minimax_h3/dmad_minimax_h3_8step_full_critic.safetensors",
     "bytes": 1383674424,
     "sha256": "3cc176f1defbb70d14fec2a7e27d397f60279d0239656c0b11d1697705462395",
+    "modelscope": {
+     "repo": "ZhengmingYu-Community/DMAD",
+     "revision": "8c06d08077be1b464d6a95f711fe306d2ade467c"
+    },
     "license": {
      "name": "minimax-h3-community-license-agreement",
      "url": "https://huggingface.co/ZhengmingYu/DMAD",
@@ -108,6 +120,10 @@
     "file": "minimax_h3_turbo_v4_step600_ema.safetensors",
     "bytes": 779849816,
     "sha256": "5f3a626cd72c93a8b9318d6760c510bc5092d2ab13aaba1f932c5bab07a416d3",
+    "modelscope": {
+     "repo": "larryvrh/MiniMax-H3-Turbo-Lora",
+     "revision": "aba94f1fbca2e6a670427760148271d142366369"
+    },
     "license": {
      "name": "apache-2.0",
      "url": "https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora",
@@ -139,6 +155,10 @@
     "file": "minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors",
     "bytes": 1383677808,
     "sha256": "1bdabc2e9fce20b1db563b96bcf6e46adcad4c1964f423676436bf266cc7416c",
+    "modelscope": {
+     "repo": "lightx2v/Minimax-h3-Turbo",
+     "revision": "e0d4a203517cbdfd12ee227e40831238ba3c0134"
+    },
     "license": {
      "name": "minimax-h3-community-license-agreement",
      "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo",
@@ -171,6 +191,10 @@
     "file": "minimax_h3/dmad_minimax_h3_4step_full_critic.safetensors",
     "bytes": 1383674320,
     "sha256": "ac23eaef3a359666610769e4ef5f8af9530262c265f25ac211b0b54e51efc91e",
+    "modelscope": {
+     "repo": "ZhengmingYu-Community/DMAD",
+     "revision": "8c06d08077be1b464d6a95f711fe306d2ade467c"
+    },
     "license": {
      "name": "minimax-h3-community-license-agreement",
      "url": "https://huggingface.co/ZhengmingYu/DMAD",
@@ -199,6 +223,10 @@
     "file": "MiniMax-H3-FL2VA-Acc-8Step.safetensors",
     "bytes": 1372450680,
     "sha256": "0b29be7042d883970eb0c20774a9ba03d95669ed80a721bb4d21be8ea0d0a196",
+    "modelscope": {
+     "repo": "PAI/MiniMax-H3-Acc-LoRAs",
+     "revision": "0aca847a406e2e215c873189982d2b67c43967c1"
+    },
     "license": {
      "name": "minimax-h3-community-license-agreement",
      "url": "https://huggingface.co/alibaba-pai/MiniMax-H3-Acc-LoRAs",
@@ -220,7 +248,54 @@
     3
    ],
    "references": false,
-   "package": "fasth3-8step"
+   "package": "fasth3-8step",
+   "maker": {
+    "host": "huggingface",
+    "repo": "FastVideo/FastVideo-FastH3-8-Step-V2",
+    "revision": "3da2ddfe1954d9cda4c05b643dc0f26007a655c5",
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/FastVideo/FastVideo-FastH3-8-Step-V2",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
+  },
+  {
+   "id": "sampler/h3-pika-4",
+   "code": 36,
+   "name": "Pika",
+   "steps": 4,
+   "shifts": [
+    6,
+    3
+   ],
+   "refine_steps": 1,
+   "references": false,
+   "source": {
+    "host": "huggingface",
+    "repo": "Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+    "revision": "dcacd93a50f714ba1cd61c7ca2cc5f65e9a1ec60",
+    "file": "pika_h3_flex_turbo_4step_fl2va.safetensors",
+    "bytes": 3912311400,
+    "sha256": "8b0b5d2c53e435e637ed80afeff540135b90603ae53906f6aa8e66066776179d",
+    "modelscope": {
+     "repo": "Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+     "revision": "e032010f39050313b93dff6963b552638007bf4a"
+    },
+    "license": {
+     "name": "minimax-h3-community-license-agreement",
+     "url": "https://huggingface.co/Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+     "base": {
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "name": "minimax-h3-community-license-agreement",
+      "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3"
+     }
+    }
+   }
   }
  ]
 }

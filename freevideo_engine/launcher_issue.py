@@ -111,6 +111,18 @@ def environment_line(version=None, hardware=None):
     return scrub(' · '.join(part for part in parts if part))[:300]
 
 
+def acceleration_line(engine):
+    """The quality levels that are not as we made them and the downloads that did not end, in one line; '' without an installation
+    or where there is no such page."""
+    if not engine:
+        return ''
+    try:
+        from .accel_report import line
+        return scrub(line(engine))
+    except Exception:
+        return 'Acceleration: not available'
+
+
 def adapter_line():
     """The display-adapter line the report ZIP carries: model names only, or that they could not be read."""
     try:

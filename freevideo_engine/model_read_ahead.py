@@ -118,7 +118,7 @@ def model_files(cache, *, resident_blocks=None, cancelled=None):
         blocks.sort(key=lambda row: row[0])
         if resident_blocks is not None:
             blocks = blocks[:max(0, int(resident_blocks))]
-        return [str(path) for path in root] + [str(path) for _, paths in blocks for path in paths]
+        return list(dict.fromkeys([str(path) for path in root] + [str(path) for _, paths in blocks for path in paths]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
 

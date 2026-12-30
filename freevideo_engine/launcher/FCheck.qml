@@ -9,7 +9,7 @@ CheckBox {
     hoverEnabled: true
     opacity: enabled ? 1 : 0.5
     indicator: Rectangle {
-        x: control.leftPadding; y: control.topPadding + 1
+        x: control.leftPadding; y: control.topPadding + Math.round((control.contentItem.contentHeight / control.contentItem.lineCount - height) / 2)      // level with the first line
         implicitWidth: 18; implicitHeight: 18; radius: theme.radiusXs + 1
         color: control.checked ? theme.accent : control.hovered ? theme.raised : "transparent"
         border.width: control.checked ? 0 : 1.5

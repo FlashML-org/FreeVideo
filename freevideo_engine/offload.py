@@ -1,6 +1,6 @@
 """Sequential module offloading with bounded pinned-host and CUDA buffers."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from contextlib import contextmanager, nullcontext
 import json
 import os
@@ -10,6 +10,7 @@ import time
 import weakref
 
 import torch
+from . import shared_reading
 from .residual import _locked_block_may_be_small, locked_plane
 
 
@@ -140,6 +141,7 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
     The first group the live capacity leaves out, but the budget would take,
     puts the name of the limit into an empty `limits` list (see live_pin_limits).
     `source`, with the index of each layer in it, reads the files straight into the planes: (weights, {id(layer): index}).
+    What a layer's files have beside a shared base is added here, once (shared_reading.Own.settle).
     """
     if type(commit_reserve_bytes) is not int or commit_reserve_bytes < 0:
         raise ValueError('Commit reserve must be a nonnegative byte count')
@@ -159,7 +161,7 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
                 setattr(owner, leaf, parameter)
             by_dtype.setdefault(parameter.dtype, []).append((name, parameter))
         index = source[1].get(id(layer)) if source is not None else None
-        layer_groups.append([(dtype, [p for _, p in named], (index, [n for n, _ in named])) for dtype, named in by_dtype.items()])
+        layer_groups.append([(dtype, [p for _, p in named], (index, [n for n, _ in named], layer)) for dtype, named in by_dtype.items()])
 
     cap = live_pin_capacity(headroom_bytes=headroom_bytes, nonlocal_reserve_bytes=nonlocal_reserve_bytes,
                             commit_reserve_bytes=commit_reserve_bytes)
@@ -194,10 +196,23 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
             if available_cgroup < reserved + 2 * 2**30:
                 raise MemoryError('Pinned weights exceed cgroup working-set allowance; select a smaller pinned budget')
     pinned, stays = 0, None
-    if any(streamed is not None for _, _, (streamed, _) in groups):
+    if any(streamed is not None for _, _, (streamed, *_) in groups):
         from .streamed_weights import NextLoad
         stays = NextLoad(required, beside=required)         # the locked copy, and the files it is read from
-    for index, (dtype, parameters, (streamed, names)) in enumerate(groups):
+    lacks = [shared_reading.lacking(layer) if dtype == torch.int8 else None for dtype, _, (_, _, layer) in groups]
+    ahead = shared_reading.Ahead(lacks) if sum(own is not None for own in lacks) > 1 else None
+    try:
+        return _pin_groups(groups, lacks, source, stays, required, progress)
+    finally:
+        if ahead is not None:
+            ahead.close()
+        shared_reading.written()
+
+
+def _pin_groups(groups, lacks, source, stays, required, progress):
+    pinned, turn, staging = 0, 0, [shared_reading.Staging(), shared_reading.Staging()]
+    for index, (dtype, parameters, (streamed, names, layer)) in enumerate(groups):
+        own = lacks[index]
         try:
             plane = locked_plane(sum(p.numel() for p in parameters), dtype, 'cuda' if torch.cuda.is_initialized() else 'cpu')
         except (RuntimeError, MemoryError) as error:
@@ -220,13 +235,17 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
         read = streamed is not None and source[0].stage_into(streamed, rows, {dtype: plane}, keep=stays.keep)
         if read:
             stays.read(plane.numel() * plane.element_size(), time.perf_counter() - began)
-        offset = 0
-        for parameter in parameters:
-            view = plane[offset:offset + parameter.numel()].view(parameter.shape)
+        # What was there goes one matrix after the other: both copies of a whole layer would be 0.4 GB more.
+        for parameter, (*_, offset, count, shape) in zip(parameters, rows):
+            view = plane[offset:offset + count].view(shape)
             if not read:
                 view.copy_(parameter)
-            offset += parameter.numel()
             parameter.data = view
+        if own is not None:
+            own.settle({name: plane[offset:offset + count] for _, name, _, offset, count, _ in rows}, staging[turn])
+            turn = 1 - turn
+        if (held := getattr(layer, '_freevideo_own', None)) is not None:
+            held.locked += plane.numel() * plane.element_size()
         pinned += sum(p.numel() * p.element_size() for p in parameters)
         if progress is not None:
             progress(pinned, required)
@@ -245,6 +264,8 @@ class Slot:
     device: dict
     copy_done: object = None
     compute_done: object = None
+    staging: object = field(default_factory=shared_reading.Staging)     # what is added to a layer goes to the card through it
+    added: list = None          # it, where a reader has put it there with the layer
 
 
 @dataclass
@@ -385,6 +406,7 @@ def unload_streamed_layer(layer, source, index):
         entries.append((weakref.ref(parameter), name, parameter.dtype,
                         parameter.numel(), tuple(parameter.shape)))
         parameter.data = torch.empty(0, dtype=parameter.dtype)
+    shared_reading.as_filed(layer)
     layer._freevideo_streamed_layout = _StreamedLayout(weakref.ref(source), index, tuple(entries))
 
 
@@ -514,6 +536,7 @@ class LayerOffloader:
                     self.layers, self.pinned_layers, self.cpu, self.layout)):
                 if pinned:
                     continue  # Keep a bounded pinned subset; reopen only the rest.
+                shared_reading.as_filed(layer)
                 layer._freevideo_streamed_layout = _StreamedLayout(weakref.ref(weight_source), index, tuple(
                     (weakref.ref(parameter), name, dtype, count, shape)
                     for parameter, name, dtype, _, count, shape in layout))
@@ -695,7 +718,7 @@ class LayerOffloader:
     def _held_changes(self, index):
         """What is added to this layer on the card, in its order; None while a part of it still has to be read from a file."""
         layer = self.layers[index]
-        own, change = getattr(layer, '_freevideo_own', None), getattr(layer, '_freevideo_change', None)
+        own, change = shared_reading.lacking(layer), getattr(layer, '_freevideo_change', None)
         if own is not None and not (own.kept and own.ready is not None):
             return None         # _stage reads it, and keeps it where host memory has room
         return [found for found in (own and own.ready, change) if found is not None]
@@ -894,6 +917,10 @@ class LayerOffloader:
             with self.weight_source.layer(index, layout) as weights:
                 for _, name, dtype, offset, count, _ in layout:
                     planes[dtype][offset:offset + count].copy_(weights[name].reshape(-1))
+        if (own := shared_reading.lacking(self.layers[index])) is not None:
+            own.settle({name: planes[dtype][offset:offset + count] for _, name, dtype, offset, count, _ in layout if dtype == torch.int8})
+            shared_reading.written()
+            own.locked = sum(count * planes[dtype].element_size() for _, _, dtype, _, count, _ in layout)
         for _, name, dtype, offset, count, shape in layout:
             self.cpu[index][name] = planes[dtype][offset:offset + count].view(shape)
         self.pinned_layers[index] = True
@@ -952,6 +979,7 @@ class LayerOffloader:
         for parameter, name, dtype, _, count, _ in layout:
             freed += count * parameter.element_size()
             parameter.data = weights[name] = torch.empty(0, dtype=dtype)
+        shared_reading.as_filed(layer)
         self.pinned_layers[index] = self.pinned_sources = False
         if index in self.adopted_layers:
             self.adopted_layers.remove(index)
@@ -976,10 +1004,18 @@ class LayerOffloader:
         finally:
             self._after(index)
 
+    def _added(self, index):
+        """What the card adds to this layer when it arrives: what only this model has beside a base (shared_reading), which its
+        files lack and locked copies have, then an acceleration LoRA (weight_delta), which both lack."""
+        own, change = shared_reading.lacking(self.layers[index]), getattr(self.layers[index], '_freevideo_change', None)
+        added = [found for found in (own and own.change(keep=True), change) if found is not None]
+        planes = self.slots[0].device
+        for found in added:
+            found.check({name: planes[dtype][offset:offset + count] for _, name, dtype, offset, count, _ in self.layout[index]})
+        return added
+
     def _fill_host(self, index, slot):
-        own = getattr(self.layers[index], '_freevideo_own', None)
-        if own is not None:
-            own.prepare()       # what a shared base lacks: read here, beside the compute
+        added = self._added(index)      # read here, beside the compute
         # CPU writes must wait for the previous H2D read of this host plane.
         # They need not wait for GPU computation using the separate device plane.
         with torch.cuda.device(self.device):
@@ -989,6 +1025,7 @@ class LayerOffloader:
                 slot.copy_done.synchronize()
                 waited = time.monotonic() - tick
             started = time.monotonic()
+            slot.added = slot.staging.take(added)
             if self.read_ahead is not None:
                 self.read_ahead.before(index)
             source = self.weight_source
@@ -1165,7 +1202,9 @@ class LayerOffloader:
                         counts[dtype] = max(counts.get(dtype, 0), offset + count)
             if self.read_ahead is not None and not staged:
                 self.read_ahead.consumed(index)
+            passing = host_slot if staged else slot
             if not staged:
+                slot.added = slot.staging.take(self._added(index))
                 host_seconds = time.monotonic() - started
             begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
             with torch.cuda.stream(self.copy_stream):
@@ -1196,13 +1235,13 @@ class LayerOffloader:
                 else:
                     for dtype, count in counts.items():
                         destination.device[dtype][:count].copy_(host_slot.host[dtype][:count], non_blocking=True)
-                # What only this model has beside a base (shared_reading), then an acceleration LoRA (weight_delta): host
-                # memory and files keep the bytes without either.
-                own = getattr(self.layers[index], '_freevideo_own', None)
-                for change in filter(None, (own and own.change(keep=True), getattr(self.layers[index], '_freevideo_change', None))):
+                for change in passing.added:
                     change.put({name: destination.device[dtype][offset:offset + count]
                                 for _, name, dtype, offset, count, _ in self.layout[index]})
                 end.record()
+            if passing.added:
+                passing.staging.queued(end)
+            passing.added = None
             slot.copy_done = end
             host_slot.copy_done = end
             destination.copy_done = end
@@ -1279,9 +1318,10 @@ class LayerOffloader:
 
     def stats(self):
         self.copy_stream.synchronize()
-        owned = [layer._freevideo_own for layer in self.layers if getattr(layer, '_freevideo_own', None) is not None]
+        owned = [own for layer in self.layers if (own := shared_reading.lacking(layer)) is not None]
         return {'prefetch': self.prefetch, 'slots': len(self.slots), 'split_slot_layers': self.split_layers,
-                'change_staging_bytes': sum(block.numel() for block in self.change_staging if block is not None),
+                'change_staging_bytes': sum(block.numel() for block in (*self.change_staging, *(slot.staging.block for slot in
+                                            (*self.slots, *self.host_slots))) if block is not None),
                 'streamed_checkpoint_layers': self.weight_source is not None,
                 'streamed_layer_count': sum(not pinned for pinned in self.pinned_layers) if self.weight_source is not None else 0,
                 'pinned_model_sources': self.pinned_sources,

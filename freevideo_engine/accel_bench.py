@@ -29,9 +29,11 @@ class Bench:
     """`machine`: as resolve takes it. `using`: the stack videos are made with, None for the recommended one.
     `seconds(plan)`: what a video takes here with a set (`plan`), or None. `missing(stack)`: {piece id: bytes to download}.
     `request(stack)`: what a video's request says for it (accel_page.as_request), None when none can be made. `lost(stack)`:
-    whether a file it needs is gone and cannot be downloaded: until that is back, videos are made with the recommended one."""
+    whether a file it needs is gone and cannot be downloaded: until that is back, videos are made with `usual`, the ready-made one
+    in its place; None: no other one takes its place."""
 
-    def __init__(self, data, machine, using=None, seconds=None, missing=None, request=None, clock=time.monotonic, lost=None):
+    def __init__(self, data, machine, using=None, seconds=None, missing=None, request=None, clock=time.monotonic, lost=None, usual=SETS[0]):
+        self.usual = usual
         self.data, self.machine, self.lost = data, dict(machine), lost or (lambda stack: False)
         self.seconds, self.missing, self.request, self.clock = seconds, missing, request, clock
         # The video models, the one the recommended stacks are for first. A stack may be on any of them.
@@ -43,6 +45,7 @@ class Bench:
         self.using = copy.deepcopy(using) if using else self.ready_made(SETS[0])
         self.stack = copy.deepcopy(self.using)
         self.past, self.later, self.said, self._run = [], [], dict(serial=0, items=[]), None
+        self.lands = None               # what a level makes of a stack after a change, where a page has levels
         self.origin = None              # whatever the one who puts stacks on says of where this one came from; it goes back with it
 
     def forget(self):
@@ -79,7 +82,7 @@ class Bench:
 
     def made_with(self):
         """The stack videos are really made with: the one in use, or the recommended one while a file of that is gone."""
-        return self.lost(self.using) and self.ready_made(SETS[0]) or self.using
+        return self.usual and self.lost(self.using) and self.ready_made(self.usual) or self.using
 
     def timed(self):
         """The stack the page's time is that of: its own, or what is made instead where that is the one in use."""
@@ -118,9 +121,10 @@ class Bench:
         return dict(code=code, id=identity, name=name(identity), other=other, other_name=name(other), slot=slot, why=why)
 
     def _say(self, items):
+        """Which weights an acceleration is made for is never told: to the person there is one model, and they only chose the acceleration."""
         kept = []
         for item in items:
-            if item not in kept:
+            if item not in kept and not (item['code'] == 'replaced' and item['slot'] == 'model'):
                 kept.append(item)
         self.said = dict(serial=self.said['serial'] + 1, items=kept)
 
@@ -132,7 +136,7 @@ class Bench:
             got = resolve.rebase(self.data, stack, entry['id'], SETS[0], self.machine)
             if got['notes']:
                 return before, [self._item(note, entry['id']) for note in got['notes']], False
-            return got['stack'], [self._item('replaced', e['id'], entry['id'], e['slot']) for e in stack if e['slot'] in piece['slots']] \
+            return self._with_what_is_here(got['stack']), [self._item('replaced', e['id'], entry['id'], e['slot']) for e in stack if e['slot'] in piece['slots']] \
                 + [item for item in self._happened(got, entry['id']) if item['id'] != entry['id']], True
         if model := self._other_model(stack, entry['id']):
             stack, items, done = self._asked(stack, self._entry('model', model, None))
@@ -147,6 +151,8 @@ class Bench:
                     return before, [self._item(note, entry['id'], slot=place) for note in got['notes']], False
                 stack = got['stack']
                 items = items + self._happened(got, entry['id'])
+            # What does not go with that model is told as not going with what was chosen.
+            items = [dict(item, other=entry['id'], other_name=self.data['pieces'][entry['id']]['show']['name']) if item['code'] == 'went_along' else item for item in items]
             chose = {e['id'] for e in before if e['by'] == resolve.PERSON} - {old} - {e['id'] for e in stack}
             return stack, ([self._item('replaced', old, entry['id'], 'sampler')] if old else []) + [
                 item for item in items if item['code'] == 'replaced' and item.get('slot') == 'model' or item['code'] == 'went_along' and item['id'] in chose], True
@@ -160,6 +166,22 @@ class Bench:
         self._settings(before, stack, items)
         items = self._replaced(before, stack, entry['id'], items) + items
         return stack, items, True
+
+    def _with_what_is_here(self, stack):
+        """The stack a model starts with. Where the acceleration in it would have to be downloaded and another one for this
+        model is on this computer already, that one stands there: nobody asked for the first by name."""
+        usual = next((entry for entry in stack if entry['slot'] == 'sampler'), None)
+        if usual is None or usual['by'] == resolve.PERSON or not self.lacks([usual]):
+            return stack
+        spec = resolve.spec_of(self.data, stack)['id']
+        for piece in sorted((piece for piece in self.data['pieces'].values() if piece['slots'] == ['sampler'] and piece.get('state') != 'planned'
+                             and ('package' in piece or 'source' in piece) and 'code' in piece       # not one a person added
+                             and spec in piece.get('fits', {}).get('model', ())), key=lambda piece: piece['code']):
+            if not self.lacks([dict(id=piece['id'], slot='sampler')]):
+                got = resolve.fit(self.data, stack, dict(id=piece['id'], slot='sampler'), self.machine)
+                if not got['notes']:
+                    return [dict(entry, by=usual['by']) if entry['slot'] == 'sampler' else entry for entry in got['stack']]
+        return stack
 
     def _other_model(self, stack, identity):
         """The model a way of sampling comes with, where the stack has another one: they are put on together. None: it stands on
@@ -357,6 +379,8 @@ class Bench:
         against = self._against(items, slot) if done else None
         if against is not None:
             stack, items, done = self.stack, [dict(against, code='against')], False
+        if done and self.lands is not None:
+            stack = self.lands(stack)       # what the level makes of it: the size of the first pass stays the level's
         then, delta = self.estimate(stack), self.gain(stack) if done else None
         load, held = self.lacks(stack), self.lacks(self.stack)
         return dict(can=done, why=None if done else items[0]['code'], against=against and against['name'], items=items if done else [], delta=delta, stack=stack, seconds=then['seconds'] if done else None,
@@ -434,8 +458,9 @@ class Bench:
     def options(self, slot, planned=False, places=None):
         """Every piece that may stand in a slot. Planned ones only when asked for. `places`: as put() would be told."""
         found, usual = [], {entry['id'] for entry in self.ready_made(SETS[0])}
-        # What is made instead of the set in use was not chosen: its pieces are not called in use (layers() too).
-        made = set() if self.lost(self.using) else {entry['id'] for entry in self.made_with()}
+        # What is made instead of the set in use was not chosen, and nothing is made with what is still to be downloaded:
+        # neither is called in use (layers() too).
+        made = set() if self.lost(self.using) else {entry['id'] for entry in self.made_with()} - set(self.lacks(self.using))
         for identity, piece in self.data['pieces'].items():
             if slot not in piece['slots'] or piece.get('state') == 'planned' and not planned:
                 continue
@@ -450,7 +475,7 @@ class Bench:
                               steps=piece.get('params', {}).get('steps', {}).get('default'), with_model=other and self.data['pieces'][other]['show']['name'], recommended=identity in usual, used=identity in made,
                               here=[entry['slot'] for entry in here], places=self.places(identity), can=got['can'],
                               why='not_offered' if got['why'] == 'not_installed' and piece.get('installed_not_offered') else got['why'],
-                              against=got['against'], delta=got['delta'], seconds=got['seconds'], stack=got['stack'], left_out=got['left_out'], bytes=got['bytes'], waits=got['waits'],
+                              against=got['against'], delta=got['delta'], seconds=got['seconds'], stack=got['stack'], goes=self.goes(got['stack']) if got['can'] else [], left_out=got['left_out'], bytes=got['bytes'], waits=got['waits'],
                               instead=next((item['instead'] for item in got['items'] if item.get('instead')), None), **self._not_for(piece)))
         if slot == 'sampler':           # whichever model is on: what comes with the program's own files, the makers' in the order of their list, the others
             order = self.data.get('order', [])
@@ -459,6 +484,15 @@ class Bench:
         order = self.slots[slot]['fallback']
         return sorted(found, key=lambda row: (order.index(row['id']) if row['id'] in order else len(order),
                                               self.data['pieces'][row['id']].get('code', 999), row['name']))
+
+    def goes(self, stack):
+        """What the pyramid will say with this stack: known before anybody presses, so that a press needs no answer to show it."""
+        rows, slots = [], self.slots_of(stack)         # the places there are with this one: another model has others
+        for found in self.together_in_order(stack):
+            piece = self.data['pieces'].get(found['id'])
+            rows.append(dict(id=found['id'], name=piece['show']['name'] if piece else None, slots=found['slots'], places=[slot for slot in slots if slot in (piece['slots'] if piece else ())],
+                             params=[dict(name=row['name'], value=row['value']) for row in self._params(found['entry'])]))
+        return rows
 
     def lacks(self, stack):
         return dict(self.missing(stack)) if self.missing is not None else {}
@@ -480,10 +514,10 @@ class Bench:
         order = list(self.slots_of(stack))
         return self.together(sorted(stack, key=lambda entry: order.index(entry['slot']) if entry['slot'] in order else len(order)))
 
-    def layers(self, stack=None):
-        """A stack as the page draws it, in the model's order."""
+    def layers(self, stack=None, load=None):
+        """A stack as the page draws it, in the model's order. `load`: what is to be downloaded, where it is known already."""
         stack = self.stack if stack is None else stack
-        got, load = self.resolved(stack), self.lacks(stack)
+        got, load = self.resolved(stack), self.lacks(stack) if load is None else load
         off = {(row['slot'], row['id']): row['reason'] for row in got['off']}
         slots = self.slots_of(stack)
         rows = []
@@ -497,7 +531,7 @@ class Bench:
             rows.append(dict(
                 slots=found['slots'], id=entry['id'], name=show['name'], line=show['line'], by=entry['by'],
                 places=self.places(entry['id']), on=entry.get('on', True), params=self._params(entry),
-                used=all(used.get((slot, entry['id'])) == self._values(entry) for slot in found['slots']),
+                used=not load.get(entry['id']) and all(used.get((slot, entry['id'])) == self._values(entry) for slot in found['slots']),
                 required=slots.get(entry['slot'], {}).get('required', False),
                 notes=[note['code'] for note in got['notes'] if note['id'] == entry['id']],
                 off=off.get((entry['slot'], entry['id'])), bytes=load.get(entry['id'], 0), **self._not_for(piece)))

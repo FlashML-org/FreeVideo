@@ -602,14 +602,14 @@ class LogProgress:
                     detail+=' · Resuming %.1f MiB retained' % (event.get('resume_bytes',0)/2**20)
                 self.last_notice=detail
                 update(done=0,total=0,rate=None,scope='manual-switch',unit='bytes',detail=detail)
-            elif kind == 'network' and event.get('action') in ('retry', 'route-retry', 'resume-refused', 'paused', 'restart-approved'):
+            elif kind == 'network' and event.get('action') in ('retry', 'reconnecting', 'route-retry', 'resume-refused', 'paused', 'restart-approved'):
                 action = event['action']
-                label = {'retry': 'Retrying same source', 'resume-refused': 'Resume unavailable; checking another source',
+                label = {'retry': 'Retrying same source', 'reconnecting': 'Network interrupted; reconnecting', 'resume-refused': 'Resume unavailable; checking another source',
                          'route-retry': 'Retrying same source with ' + ('direct connection' if event.get('route') == 'direct' else 'configured proxy'),
                          'paused': 'Paused; existing data kept', 'restart-approved': 'Restart explicitly allowed'}[action]
                 detail = '%s · %s · %.1f MiB retained · %s' % (label, event.get('source', ''),
                     event.get('resume_bytes', event.get('retained_bytes', 0))/2**20, event.get('file', ''))
-                if action == 'retry':
+                if action in ('retry', 'reconnecting'):
                     detail += ' · retry %d in %ds' % (event['retry_number'], event['wait_seconds'])
                 if action == 'paused' and event.get('reason') == 'xet-or-legacy-resume-unavailable':
                     # Xet can preallocate the entire file: its logical size is
@@ -617,7 +617,7 @@ class LogProgress:
                     detail = label + ' · Cannot resume this format; enable restart in Setup · ' + event.get('file', '')
                 self.last_notice = detail if action == 'paused' else None
                 update(done=0, total=0, rate=None, scope=action, unit='bytes', detail=detail)
-                if action in ('retry', 'route-retry'):
+                if action in ('retry', 'reconnecting', 'route-retry'):
                     update(activity='resume', name='')
             elif kind == 'network' and event.get('category') in ('models', 'vdn-models', 'edge-models', 'encoder-models') and event.get('action') in ('fallback', 'verifying'):
                 action = event['action']

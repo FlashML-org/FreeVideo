@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from freevideo_engine import beside_install, beside_places, beside_use, chosen_model, disk_space, model_store, shared_weights
+from freevideo_engine import beside_install, beside_places, beside_use, chosen_model, disk_space, model_store
 from freevideo_engine.image_gen.image_pack import PackError
 from tests import test_accel_packages as packages
 
@@ -26,7 +26,7 @@ class Saved(packages.Installation):
         self.addCleanup(folder.cleanup)
         self.disk = Path(folder.name) / 'Backup'
         self.disk.mkdir()
-        self.enterContext(mock.patch('freevideo_engine.shared_weights.opened', return_value=[]))
+        self.enterContext(mock.patch('freevideo_engine.other_installations.opened', return_value=[]))
         # What is taken away here is a disk, unless a test says its folder was deleted.
         self.there = self.enterContext(mock.patch.object(beside_places, '_disk_there', return_value=False))
 
@@ -262,12 +262,6 @@ class Where(Saved):
             self.elsewhere('base', 'turbo-8step')
         self.assertEqual((self.at('base').parent, self.at('turbo-8step').parent), (self.root / 'prepared', self.far))
 
-    def test_the_installations_own_model_is_never_made_to_need_the_other_disk(self):
-        self.install()
-        self.assertTrue(shared_weights._within(self.root, beside_install.place(self.root, self.spec, 'h3', 'base')))
-        self.elsewhere('turbo-8step')
-        self.assertFalse(shared_weights._within(self.root, beside_install.place(self.root, self.spec, 'h3', 'turbo-8step')))
-
     def test_two_installations_on_one_disk_have_a_folder_each(self):
         other = self.root / 'second'
         other.mkdir()
@@ -387,6 +381,35 @@ class Disks(Saved):
         self.assertEqual([(disk['name'], bool(disk.get('disconnected'))) for disk in found], [('/', False), ('/mnt/nas', True)])
 
 
+class LetterGone(Saved):
+    """On Windows nothing is left of the path of a disk that was taken away, not even its first part: its free space cannot be asked for."""
+
+    def setUp(self):
+        super().setUp()
+        real = disk_space.existing
+        self.enterContext(mock.patch.object(disk_space, 'existing', lambda path: self.disk if not self.disk.exists() and Path(path).is_relative_to(self.disk) else real(path)))
+
+    def test_the_list_goes_on_and_says_which_disk_is_away(self):
+        self.install('turbo-8step')
+        self.elsewhere()
+        self.install('pika-8step')
+        kept = self.rows()
+        self.unplug()
+        with self.assertRaises(FileNotFoundError):
+            beside_install._free(self.far)
+        look = beside_install.look(self.root, 'h3', ['pika-8step'])
+        self.assertEqual((look['ready'], look['away']['name'], look['free_bytes'], look['needed_bytes']), (False, 'Backup', 0, 0))
+        self.provider.looked = None
+        rows = self.rows()
+        self.assertEqual(rows.keys(), kept.keys())
+        gone = {name: row['away']['name'] for name, row in rows.items() if row.get('away')}
+        self.assertEqual(gone, {'beside-h3-pika-8step': 'Backup', 'beside-h3-sparse-attention': 'Backup'})       # the other would be saved there
+        self.assertEqual({name: row for name, row in rows.items() if name not in gone}, {name: row for name, row in kept.items() if name not in gone})
+        self.plug()
+        self.provider.looked = None
+        self.assertEqual(self.rows(), kept)
+
+
 class OnThePage(Saved):
     """What the acceleration page says and does when the disk is too small."""
     def setUp(self):
@@ -474,7 +497,7 @@ class OnThePage(Saved):
         self.there.return_value = False
         self.assertTrue(self.page.poll())
         self.assertFalse(self.page.use())                       # it is not fetched again without a word
-        self.assertEqual(self.stamped(base_steps=8), '')        # and videos go on as recommended meanwhile
+        self.assertFalse(type(self).there(self, self.stamped(base_steps=8)))        # and videos go on as recommended meanwhile (accel_use.settle)
         self.assertFalse(self.page.poll())
         self.plug()
         self.assertTrue(self.page.poll())

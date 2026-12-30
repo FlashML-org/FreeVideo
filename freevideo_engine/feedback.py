@@ -49,6 +49,8 @@ WORDS_AFTER_FILE = re.compile(r'[:,;)\]]')
 # words before it go with the path. web/error_panel.js reads paths the same way.
 WINDOWS_CODE_AT_END = re.compile(r'(\((?:os error|WinError) \d+\)|\[WinError \d+\])\s*$', re.IGNORECASE)
 TOKEN = re.compile(r'\b[A-Za-z0-9_\-]{32,}\b')
+# A quality level as the acceleration page's code (accel_code), which is longer than a token may be.
+LEVEL_CODE = re.compile(r'\bFV(?:-[0-9A-HJKMNP-TV-Z]{4})+(?:-[0-9A-HJKMNP-TV-Z]{1,3})?(?![A-Za-z0-9_-])')
 HARDWARE_KEYS = ('gpu_name', 'vram_total', 'ram_total', 'system', 'architecture', 'driver_version',
                  'torch_version', 'cuda_version')
 
@@ -113,13 +115,17 @@ def _model_file_names():
 def _tokens_removed(value):
     """TOKEN as it always was; only a pinned model file name, word for word, is held aside and put back."""
     pattern = _model_file_names()
-    if pattern is None or '\0' in value:
+    if '\0' in value:
         return TOKEN.sub('<token>', value)
     held = []
     def hold(match):
         held.append(match.group(0))
         return '\0%d\0' % (len(held) - 1)
-    value = TOKEN.sub('<token>', pattern.sub(hold, value))
+    if LEVEL_CODE.search(value):
+        # One that also says a name, or where a piece came from, goes whatever its length is.
+        from .accel_report import public_code
+        value = LEVEL_CODE.sub(lambda match: {True: lambda: hold(match), False: lambda: '<token>', None: lambda: match.group(0)}[public_code(match.group(0))](), value)
+    value = TOKEN.sub('<token>', pattern.sub(hold, value) if pattern else value)
     return re.sub(r'\0(\d+)\0', lambda match: held[int(match.group(1))], value)
 
 
@@ -130,7 +136,7 @@ def scrub(value):
     return _tokens_removed(EMAIL.sub('<email>', value))
 
 
-def summary(report, machine=None, engine_exit=None, latest=False, unmatched=False, own=False):
+def summary(report, machine=None, engine_exit=None, latest=False, unmatched=False, own=False, acceleration=''):
     """The diagnostic summary: the same redacted fields the report form uses, no prompt or picture.
 
     report is the parsed diagnostic report of the latest generation (or None);
@@ -139,6 +145,7 @@ def summary(report, machine=None, engine_exit=None, latest=False, unmatched=Fals
     latest says report was not asked for by name: it is whatever ran last, not necessarily what failed.
     unmatched says a failure was asked about and no generation record is its own; own, that nothing failed: it is
     about one finished generation (how long it took).
+    acceleration is what the quality levels are now and what is missing for them, in one line (accel_report.line), or ''.
     """
     out = {}
     analysis = report.get('analysis') if isinstance(report, dict) else None
@@ -155,7 +162,7 @@ def summary(report, machine=None, engine_exit=None, latest=False, unmatched=Fals
     if isinstance(analysis, dict):
         if isinstance(analysis.get('hardware'), dict):
             hardware.update({k: v for k, v in analysis['hardware'].items() if k in HARDWARE_KEYS})
-        for key in ('version', 'status', 'request_seconds', 'choice', 'geometry', 'config', 'stages', 'budgets'):
+        for key in ('version', 'status', 'request_seconds', 'choice', 'geometry', 'config', 'stages', 'budgets', 'accel'):
             if key in analysis:
                 out[key] = analysis[key]
         planning = analysis.get('resource_planning')
@@ -172,8 +179,10 @@ def summary(report, machine=None, engine_exit=None, latest=False, unmatched=Fals
             out['errors'] = [scrub(e)[:300] for e in errors[:3]]
     if hardware:
         out['hardware'] = hardware
+    if acceleration:
+        out['acceleration'] = acceleration
     # Bound the whole summary; drop the largest optional parts first.
-    for key in ('stages', 'config', 'errors', 'budgets', 'geometry', 'memory'):
+    for key in ('stages', 'config', 'errors', 'budgets', 'geometry', 'acceleration', 'accel', 'memory'):
         if len(json.dumps(out, separators=(',', ':'), ensure_ascii=False)) <= MAX_DIAGNOSTICS:
             break
         out.pop(key, None)
@@ -233,5 +242,12 @@ def collect(report_id=None, failure=False, own=False):
         stopped = public(current(installation_root()))
     except Exception:
         stopped = None
+    acceleration = ''
+    try:
+        from .accel_report import line
+        from .comfy_bridge import installation_root
+        acceleration = line(installation_root())
+    except Exception:   # it is read beside the report, and never instead of it
+        pass
     # Named, but its record could not be read: the report has no generation of its own either.
-    return summary(report, machine, stopped, latest, unmatched or (failure or own) and report is None, own)
+    return summary(report, machine, stopped, latest, unmatched or (failure or own) and report is None, own, acceleration)

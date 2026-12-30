@@ -1,0 +1,668 @@
+"""The quality levels: the five there are, with what a person changed in them, and those they saved. One list for Create, the
+canvas, the editor, the assistant and the launcher, kept in the acceleration page's file (accel_sets): a saved level is a set of
+that page, `levels` holds what is changed of the five and nothing else of them, so that what was not changed follows ours: the
+fields in `values`, and in `rest` the other places of the stack, such as its precision, as the acceleration page put them on.
+
+A level is shown as five fields: `acceleration` (a row of level_choices), `first` and `second` pass steps (0: no second pass),
+`size` of the first pass (the factor it is made larger by; None without a second pass) and `cache`. Whatever else a saved set
+holds, such as its attention, stays in it. What can be chosen together is level_choices' to say, what a stack runs as is the
+engine's (schemes/resolve): nothing of either is written down here.
+
+Under /freevideo/levels, for this computer's page and the devices the user let in:
+- GET    ''               {rev, levels: [{id, own, name, values, default, before, changed, usable, why, stopped, request, more, at}],
+                          unsaved, most, unread?}; `unread`: the file is held just now, and these are the five as we made them
+- POST   ''               {name, from?, changes?}: a new one, made of another (or of the set in use that was never saved: 'using')
+- PATCH  /{id}            {changes: {field: value}} or {name}: only what is named changes, whoever changed something else meanwhile
+- DELETE /{id}            a saved one goes; one of the five is as we made it again
+- POST   /{id}/restore    the last of these taken back
+- POST   /{id}/again      one that was given up after it failed for two videos in a row is tried again
+- PUT    /order           {ids}: the saved ones in this order
+Every write answers with the list. It carries X-FreeVideo-Canvas: 1. An error is {error: {code}}.
+"""
+import copy
+import hashlib
+import json
+import logging
+import threading
+import time
+from collections import OrderedDict
+
+from . import accel_sets, level_changes, level_choices
+from .accel_again import ONCE
+
+BUILT_IN = ('fast', 'light', 'medium', 'high', 'max')
+FIELDS = ('acceleration', 'first', 'second', 'size', 'cache')
+SAMPLER, CACHE = 'sampler', 'step_cache'
+PIECE = ('id', 'params', 'where', 'on')     # what is kept of a piece of a stack
+USING = 'using'
+KEPT_DAYS = 30          # a deleted one can be put back
+GONE = 50
+HEADER = 'X-FreeVideo-Canvas'
+PREFIX = '/freevideo/levels'
+
+
+class LevelError(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status, self.code = status, code
+
+
+class Levels:
+    """The levels of one installation as they are at this moment. `data`, `machine`, `rows`: the registered pieces, the computer and
+    what can be chosen on it; `page`: whether the acceleration page is open to the person at all."""
+
+    def __init__(self, sets, data, machine, rows, page=True):
+        from .accel_bench import Bench
+        self.sets, self.data, self.machine, self.rows, self.page = sets, data, machine, rows, page
+        self.bench = Bench(data, machine)
+
+    # ---- a stack and its five fields ---------------------------------------------------------------------------
+    def _row(self, piece):
+        return next((row for row in self.rows if any(first['piece'] == piece for first in row['first'])), None)
+
+    def values(self, stack):
+        """{piece, first, second, size, cache}: the fields of a stack, by what it runs as."""
+        run = self.bench.resolved(stack)['sampler']
+        two = bool(run.get('two_pass'))
+        return dict(piece=next((entry['id'] for entry in stack if entry['slot'] == SAMPLER), None), first=run.get('steps'), second=run.get('refine_steps', 3) if two else 0,
+                    size=run.get('upscale', 2) if two else None, cache=next((entry['id'].split('/')[-1] for entry in stack if entry['slot'] == CACHE), level_choices.NONE))
+
+    def moved(self, have, changes):
+        """The fields after `changes` ({field: value}), each other one going where it must (level_choices.move)."""
+        if not isinstance(changes, dict) or not changes or not set(changes) <= set(FIELDS):
+            raise LevelError(400, 'invalid_request')
+        row = self._row(have['piece'])
+        to = changes.get('acceleration', row and row['id'])
+        if to is None or not any(one['id'] == to for one in self.rows):
+            raise LevelError(409, 'not_here')
+        if 'first' in changes and type(changes['first']) is not int:
+            raise LevelError(400, 'invalid_request')
+        if row is None or {'acceleration', 'first'} & set(changes):
+            # Of a maker that is not here any more nothing is known but its counts: the chosen one starts from those.
+            said = dict(id=row and row['id'], steps=have['first'], second=have['second'], scale=have['size'], cache=have['cache'], before=have.get('before'))
+            after = level_choices.move(self.rows, said, to=to, steps=changes.get('first'))
+        else:
+            after = dict(id=to, steps=have['first'], second=have['second'], scale=have['size'], cache=have['cache'], before=have.get('before'))
+        first = next(one for one in next(one for one in self.rows if one['id'] == to)['first'] if one['steps'] == after['steps'])
+        if 'second' in changes:
+            after['second'] = changes['second']
+            left = {name: value for name, value in (after.get('before') or {}).items() if name == 'cache'}     # this one is the person's own
+            if changes['second'] and after['cache'] != level_choices.NONE:
+                left['cache'], after['cache'] = after['cache'], level_choices.NONE
+            elif changes['second'] == 0 and after['cache'] == level_choices.NONE and left.get('cache') in first['caches']:
+                after['cache'] = left.pop('cache')
+            after['before'] = left
+            if changes['second'] == 0:
+                after['scale'] = None
+            elif after['scale'] is None and first['scales']:
+                after['scale'] = first['scales'][0]
+        if 'size' in changes and changes['size'] is not None:
+            after['scale'] = changes['size']
+        if 'cache' in changes:
+            after['cache'] = changes['cache']
+        kept = after['cache'] == have['cache']          # one of another kind that was there already is no new choice
+        if type(after['second']) is not int or after['second'] not in first['second'] or after['second'] and after['scale'] not in first['scales'] \
+                or after['cache'] not in level_choices.caches(first, after['second']) and not kept:
+            raise LevelError(409, 'not_together')
+        return dict(piece=first['piece'], first=after['steps'], second=after['second'], size=after['scale'] if after['second'] else None, cache=after['cache'],
+                    **(dict(before=after['before']) if after.get('before') else {}))
+
+    def stack(self, base, values):
+        """`base` with these fields and the rest of it as it was."""
+        bench, values = self.bench, {field: values[field] for field in values if field != 'before'}
+        bench.wear(base)
+        if self.values(base) == values:
+            return copy.deepcopy(base)
+        for entry in [entry for entry in bench.stack if entry['slot'] == CACHE and entry['id'] != '%s/%s' % (CACHE, values['cache'])]:
+            bench.take(CACHE, entry['id'])
+        if not any(entry['id'] == values['piece'] for entry in bench.stack) and not bench.put(SAMPLER, values['piece']):
+            raise LevelError(409, 'not_together')
+        may = self.data['pieces'].get(values['piece'], {}).get('params', {})
+        wanted = dict(steps=values['first'], two_pass=bool(values['second']), **(dict(refine_steps=values['second'], upscale=values['size']) if values['second'] else {}))
+        wanted = {name: value for name, value in wanted.items() if may.get(name, {}).get('ready')}
+        if wanted and not bench.adjust(SAMPLER, values['piece'], wanted):
+            raise LevelError(409, 'not_together')
+        if values['cache'] != level_choices.NONE and not any(entry['slot'] == CACHE for entry in bench.stack):
+            bench.put(CACHE, '%s/%s' % (CACHE, values['cache']))
+        if self.values(bench.stack) != values:
+            raise LevelError(409, 'not_together')
+        return copy.deepcopy(bench.stack)
+
+    def _others(self, stack):
+        """{place: its pieces} of all a stack holds beside its way of sampling."""
+        found = {}
+        for entry in stack:
+            if entry['slot'] != SAMPLER:
+                found.setdefault(entry['slot'], []).append({name: copy.deepcopy(entry[name]) for name in PIECE if name in entry})
+        return found
+
+    def _rest(self, base, values, stack):
+        """The places where `stack` holds something else than `base` with these fields."""
+        ours, theirs = self._others(self.stack(base, values)), self._others(stack)
+        return {slot: theirs.get(slot, []) for slot in dict.fromkeys([*ours, *theirs]) if theirs.get(slot, []) != ours.get(slot, [])}
+
+    def dressed(self, base, values, rest):
+        """`base` with these fields and what the person put in its other places. What cannot stand there now leaves the place to ours."""
+        stack = self.stack(base, values)
+        if not rest or not self.page:       # nothing of the page counts while it is closed
+            return stack
+        bench, fields = self.bench, self.values(stack)
+        bench.wear(stack)
+        for slot, pieces in rest.items():
+            here = [entry['id'] for entry in bench.stack if entry['slot'] == slot]
+            for done in [bench.take(slot, identity) for identity in here if not pieces] + [
+                    not bench.why_not(piece['id']) and bench.put(slot, piece['id'], [slot], {name: piece[name] for name in PIECE[1:] if name in piece}) for piece in pieces]:
+                if done and self.values(bench.stack) != fields:
+                    bench.undo()
+        return copy.deepcopy(bench.stack)
+
+    # ---- the list ----------------------------------------------------------------------------------------------
+    def built_in(self, kept, name):
+        """(the stack one of the five is made with, its fields, those it has without a change, whether it is made without the
+        person's changes because this computer cannot make them now); None: this computer has none of it."""
+        base = self.bench.ready_made(name)
+        if not base:
+            return None
+        changed = kept['levels'].get(name, {})
+        usual, own, rest = self.values(base), _known(changed.get('values', {})), _places(changed)
+        if not own and not rest:
+            return base, usual, usual, False
+        values = said = dict(usual, **own, **taken_away(changed))
+        try:
+            # Ours may have moved on since: what does not go together any more ends at the nearest that does.
+            row = self._row(values['piece'])
+            if row is None:
+                raise LevelError(409, 'not_here')
+            first = next((one for one in row['first'] if one['steps'] == values['first']), None)
+            if first is None or values['second'] not in first['second'] or values['second'] and values['size'] not in first['scales']:
+                values = self.moved(dict(values, first=values['first']), dict(first=values['first']))
+            return self.dressed(base, values, rest), values, usual, False
+        except LevelError:
+            pass
+        except Exception as error:      # noqa: BLE001 - whatever stands there, the five are there as we made them
+            logging.warning('[FreeVideo] A changed quality level could not be read (%s).', type(error).__name__)
+        return base, dict(said, size=said['size'] if said['second'] else None), usual, True
+
+    def _view(self, identity, name, stack, values, usual=None, lost=False):
+        from .accel_known import for_references
+        from .accel_page import as_request
+        request = as_request(self.data, stack, self.machine)
+        if request and not self.page:
+            # Nothing of the page counts while it is closed: the steps do, another model does not.
+            request = None if request.get('model') else dict(request, attention='')
+        row = self._row(values['piece'])
+        light = {entry['slot']: entry['id'] for entry in self.bench.ready_made('light')}
+        more = [self.data['pieces'].get(entry['id'], {}).get('show', {}).get('name') or '' for entry in stack
+                if entry['slot'] not in (SAMPLER, CACHE, 'model') and light.get(entry['slot']) != entry['id']]
+        rest = list(self._rest(self.bench.ready_made(identity), values, stack)) if usual is not None and self.page and not lost else []
+
+        def shown(said):
+            piece = said['piece']
+            return dict({field: said[field] for field in FIELDS[1:]}, acceleration=(self._row(piece) or {}).get('id') or piece)
+        at = named(identity, stack)
+        _remember(at, request)
+        return dict(id=identity, own=usual is None, name=name, values=shown(values), default=shown(usual) if usual else None, before=values.get('before'),
+                    changed=[field for field in FIELDS if usual and shown(values)[field] != shown(usual)[field]] + rest, usable=bool(request) and row is not None and not lost,
+                    why=None if request and row is not None and not lost else 'not_here', request=request, more=list(dict.fromkeys(filter(None, more))) if self.page else [],
+                    # There only where a piece is not made for requests with references: such a request is made at the level all the same.
+                    at=at, **({} if all(for_references(self.data['pieces'].get(entry['id'], {})) for entry in stack) else dict(references=False)))
+
+    def listing(self, kept=None):
+        kept = _read(self.sets) if kept is None else kept
+        rows, stopped = [], kept.get('given_up') if isinstance(kept.get('given_up'), list) else []
+        for name in BUILT_IN:
+            found = self.built_in(kept, name)
+            if found:
+                row = self._view(name, None, *found)
+                if not row['usable'] and not found[3]:      # the choices are known, and yet no video can be made with them here
+                    row = self._view(name, None, self.bench.ready_made(name), found[1], found[2], True)
+                rows.append(row)
+        names = []
+        for row in kept['sets']:
+            # A name from before the five were asked for is shown apart from theirs, and stays in the file as it was written.
+            names.append(accel_sets.named(row['name'], [*accel_sets.level_names(), *names]))
+            try:
+                rows.append(self._view(row['uid'], names[-1], row['stack'], self.values(row['stack'])))
+            except Exception as error:  # noqa: BLE001 - one that cannot be read hides no other, and stays in the file
+                logging.warning('[FreeVideo] A saved quality level could not be read (%s).', type(error).__name__)
+        for row in rows:
+            row['stopped'] = row['at'] in stopped
+        using = kept['using']
+        unsaved = bool(self.page and using) and not any(self.bench.alike(row['stack'], using['stack']) for row in kept['sets']) \
+            and not any(self.bench.alike(self.bench.ready_made(name), using['stack']) for name in BUILT_IN if self.bench.ready_made(name))
+        return dict(rev='%x-%x' % (self.sets.stamp() or (0, 0)), levels=rows, unsaved=unsaved,
+                    moved={at: one for at, one in kept['moved'].items() if any(row['id'] == one for row in rows)} if isinstance(kept.get('moved'), dict) else {})
+
+    # ---- what a person does ------------------------------------------------------------------------------------
+    def _set(self, kept, identity):
+        row = next((row for row in kept['sets'] if row['uid'] == identity), None)
+        if row is None:
+            raise LevelError(410 if any(one['row']['uid'] == identity for one in kept['removed_sets']) else 404,
+                             'deleted' if any(one['row']['uid'] == identity for one in kept['removed_sets']) else 'absent')
+        return row
+
+    def _five(self, kept, name, values, usual, rest):
+        """Writes what of `values` and `rest` is not as we made it."""
+        old, before = kept['levels'].pop(name, {}), taken_away(values)
+        values = {field: values[field] for field in values if field != 'before'}
+        own = {field: values[field] for field in values if values[field] != usual[field]}
+        if own or rest:
+            # What a newer version wrote beside them stays.
+            kept['levels'][name] = dict({key: old[key] for key in old if key not in ('before', 'rest')}, **before, **(dict(rest=rest) if rest else {}),
+                                        values=dict({field: said for field, said in old.get('values', {}).items() if field not in values}, **own))
+        kept['levels_before'].pop(name, None)       # a reset is taken back only until the next change
+
+    def change(self, identity, changes):
+        def work(kept):
+            kept['waiting'].pop(identity, None)
+            if identity in BUILT_IN:
+                found = self.built_in(kept, identity)
+                if found is None:
+                    raise LevelError(409, 'not_here')
+                values = self.moved(found[1], changes)
+                ours, now = self._row(found[2]['piece']), self._row(found[1]['piece'])
+                if set(changes) == {'acceleration'} and ours is not None and ours is not now and changes['acceleration'] == ours['id']:
+                    values = dict(found[2])         # back to the one it is made with: all as we made it
+                self.stack(self.bench.ready_made(identity), values)      # what cannot be put together is not kept
+                # What is not used now, as with another acceleration or while its file is gone, is not forgotten for that.
+                self._five(kept, identity, values, found[2], _places(kept['levels'].get(identity)))
+            else:
+                row = self._set(kept, identity)
+                values = self.moved(dict(self.values(row['stack']), **taken_away(row)), changes)
+                row['stack'] = self.stack(row['stack'], values)
+                row.pop('before', None)
+                row.update(taken_away(values))
+        return self._write(work)
+
+    def wear(self, identity, stack, before=None):
+        """A level as the acceleration page has put it together. `before`: what a count of steps took away (level_choices.move),
+        where the fields are others now. Nothing it waited for is waited for any more."""
+        return self._write(lambda kept: self._wear(kept, identity, stack, before))
+
+    def arrived(self, identity, waited):
+        """What a level waited for is here: it has it from now on, unless something else was chosen since."""
+        def work(kept):
+            if kept['waiting'].get(identity) != waited:
+                return
+            try:
+                self._wear(kept, identity, waited['stack'], taken_away(waited).get('before'))
+            except LevelError as error:     # the level is gone, or what was chosen goes together no more
+                logging.warning('[FreeVideo] What a quality level waited for could not be put on (%s).', error.code)
+                del kept['waiting'][identity]
+        return self._write(work)
+
+    def _wear(self, kept, identity, stack, before=None):
+        values, before = self.values(stack), dict(before=before) if before else {}
+        if identity not in BUILT_IN:
+            row = self._set(kept, identity)
+            if values != self.values(row['stack']):
+                row.pop('before', None)
+                row.update(before)
+            row['stack'] = copy.deepcopy(stack)
+            kept['waiting'].pop(identity, None)
+            return
+        found, ours = self.built_in(kept, identity), self.bench.ready_made(identity)
+        if found is None:
+            raise LevelError(409, 'not_here')
+        seen, given = self._others(found[0]), self._others(stack)
+        rest = dict(self._rest(ours, values, stack), **{slot: pieces for slot, pieces in _places(kept['levels'].get(identity)).items() if seen.get(slot) == given.get(slot)})
+        if not self.bench.alike(self.dressed(ours, values, rest), stack):
+            raise LevelError(409, 'not_together')
+        now = {field: found[1][field] for field in values}
+        self._five(kept, identity, dict(values, **(taken_away(found[1]) if now == values else before)), found[2], rest)
+        kept['waiting'].pop(identity, None)
+
+    def create(self, name, source='light', changes=None):
+        def work(kept):
+            if source == USING:
+                if not kept['using']:
+                    raise LevelError(404, 'absent')
+                stack = kept['using']['stack']
+            elif source in BUILT_IN:
+                found = self.built_in(kept, source)
+                if found is None:
+                    raise LevelError(409, 'not_here')
+                # Of one that is made as ours, what is seen is not what its stack makes: it is put together, or refused.
+                stack = self.stack(found[0], self.moved(found[1], changes or dict(first=found[1]['first']))) if found[3] else found[0]
+            else:
+                stack = self._set(kept, source)['stack']
+            if changes and not (source in BUILT_IN and found[3]):
+                stack = self.stack(stack, self.moved(self.values(stack), changes))
+            if not isinstance(name, str) or not accel_sets.named(name):
+                raise LevelError(400, 'bad_name')
+            row = accel_sets.new_set(kept, name, stack)
+            kept['sets'].append(row)
+            self.made = row['uid']
+        return dict(self._write(work), made=self.made)
+
+    def rename(self, identity, name):
+        def work(kept):
+            row = self._set(kept, identity)
+            row['name'] = accel_sets.free_name(kept, name, row) if isinstance(name, str) and accel_sets.named(name) else row['name']
+        return self._write(work)
+
+    def remove(self, identity, now=None):
+        now = now or time.time()
+
+        def work(kept):
+            kept['waiting'].pop(identity, None)
+            if identity in BUILT_IN:
+                old = kept['levels'].pop(identity, None)
+                if old:
+                    kept['levels_before'][identity] = old
+                return                      # pressed twice, the first one can still be taken back
+            if any(one['row']['uid'] == identity for one in kept['removed_sets']):
+                return                      # by another page a moment ago
+            row = self._set(kept, identity)
+            kept['removed_sets'].append(dict(row=row, at=kept['sets'].index(row), deleted_at=now))
+            kept['sets'].remove(row)
+        return self._write(work, now)
+
+    def restore_five(self):
+        """All of the five as we made them; returns those that had a change, for restore() to bring back. A person's own
+        levels are not touched."""
+        changed = []
+
+        def work(kept):
+            changed.clear()
+            for identity in BUILT_IN:
+                kept['waiting'].pop(identity, None)
+                old = kept['levels'].pop(identity, None)
+                if old:
+                    kept['levels_before'][identity] = old
+                    changed.append(identity)
+        self._write(work)
+        return changed
+
+    def restore(self, identity):
+        def work(kept):
+            if identity in BUILT_IN:
+                old = kept['levels_before'].pop(identity, None)
+                if old and identity not in kept['levels']:       # changed again since: that stays
+                    kept['levels'][identity] = old
+                return
+            gone = next((one for one in kept['removed_sets'] if one['row']['uid'] == identity), None)
+            if gone is None:
+                self._set(kept, identity)
+                return
+            kept['removed_sets'].remove(gone)
+            kept['sets'].insert(gone['at'], dict(gone['row'], name=accel_sets.free_name(kept, gone['row']['name']) or identity))
+        return self._write(work)
+
+    def again(self, identity):
+        """One that was turned off, as its videos failed twice in a row, is tried again."""
+        at = next((row['at'] for row in self.listing()['levels'] if row['id'] == identity), None)
+
+        def work(kept):
+            if at is None:
+                self._set(kept, identity)
+            if isinstance(kept.get('given_up'), list):
+                kept['given_up'][:] = [one for one in kept['given_up'] if one != at]
+        return self._write(work)
+
+    def order(self, ids):
+        def work(kept):
+            if not isinstance(ids, list) or not all(isinstance(one, str) for one in ids):
+                raise LevelError(400, 'invalid_request')
+            at = {identity: number for number, identity in enumerate(ids)}
+            kept['sets'].sort(key=lambda row: at.get(row['uid'], len(at)))      # one saved meanwhile stays behind them
+        return self._write(work)
+
+    def _write(self, work, now=None):
+        def change(value):
+            kept = whole(value)
+            # What this version cannot read is another version's, and stays.
+            strange = {name: {key: row for key, row in value[name].items() if key not in kept[name]} if isinstance(value.get(name), dict) else {}
+                       for name in ('levels', 'levels_before')}
+            work(kept)
+            limit = (now or time.time()) - KEPT_DAYS * 86400
+            value.update(sets=kept['sets'], levels=dict(strange['levels'], **kept['levels']), levels_before=dict(strange['levels_before'], **kept['levels_before']),
+                         removed_sets=[one for one in kept['removed_sets'] if one['deleted_at'] > limit][-GONE:], waiting=kept['waiting'])
+            for name in ('levels', 'levels_before', 'removed_sets', 'waiting'):
+                if not value[name]:
+                    del value[name]
+        self.sets.change(change)
+        return self.listing()
+
+
+def named(identity, stack):
+    """A level with what it has now: another stack is another name (`at`), also for being turned off after failures."""
+    return hashlib.sha256(json.dumps([identity, stack], sort_keys=True).encode()).hexdigest()[:8]
+
+
+def taken_away(said):
+    """{before} of a level: what a count of steps took away from it (level_choices.move); nothing where none can be read."""
+    said = said.get('before') if isinstance(said, dict) else None
+    kinds = dict(second=int, scale=(int, float, type(None)), cache=str)
+    said = {name: said[name] for name, kind in kinds.items() if isinstance(said.get(name), kind) and name in said and type(said[name]) is not bool} if isinstance(said, dict) else {}
+    return dict(before=said) if said else {}
+
+
+def _places(said):
+    """{place: [pieces]} a person put on one of the five beside its fields, as far as they can be read."""
+    said = said.get('rest') if isinstance(said, dict) else None
+    return {slot: [dict(piece) for piece in pieces] for slot, pieces in said.items() if isinstance(pieces, list) and all(
+        isinstance(piece, dict) and isinstance(piece.get('id'), str) and isinstance(piece.get('params', {}), dict) for piece in pieces)} if isinstance(said, dict) else {}
+
+
+def _known(values):
+    """The fields of a level that can be read, whatever else stands there."""
+    kinds = dict(piece=str, first=int, second=int, size=(int, float), cache=str)
+    return {field: values[field] for field, kind in kinds.items()
+            if field in values and (isinstance(values[field], kind) and type(values[field]) is not bool or field == 'size' and values[field] is None)}
+
+
+def whole(value):
+    """The kept file with what this module keeps in it, each thing that cannot be read left out."""
+    def fields(name):
+        rows = value.get(name) if isinstance(value.get(name), dict) else {}
+        return {key: dict(row, values=dict(row['values'])) for key, row in rows.items() if isinstance(row, dict) and isinstance(row.get('values'), dict)}
+    gone = [one for one in value.get('removed_sets') if isinstance(one, dict) and isinstance(one.get('row'), dict) and isinstance(one['row'].get('uid'), str)
+            and isinstance(one['row'].get('name'), str) and isinstance(one['row'].get('stack'), list) and type(one.get('at')) is int
+            and type(one.get('deleted_at')) in (int, float)] if isinstance(value.get('removed_sets'), list) else []
+    return dict(value, levels=fields('levels'), levels_before=fields('levels_before'), removed_sets=gone, sets=list(value['sets']), waiting=dict(value.get('waiting') or {}))
+
+
+def _read(sets):
+    return whole(sets.read())
+
+
+class _Held(accel_sets.Sets):
+    """The file while it cannot be read: as if there were none."""
+    def read(self):
+        return dict(schema=accel_sets.SCHEMA, using=None, sets=[], ask=None)
+
+    def stamp(self):
+        return None
+
+
+def here(root, held=False):
+    """The levels of an installation, on the computer it is on; `held`: the five as we made them, without the file."""
+    from . import accel_use
+    from .accel_page import any_machine
+    sets, page = (_Held if held else accel_sets.Sets)(root), accel_use.shown()
+    data = accel_use._data(sets.read())
+    if not page:
+        from .schemes.read import eight_first
+        data = eight_first(data)
+    machine = any_machine(data)
+    if page:
+        try:
+            machine = accel_use.machine(root)
+        except accel_use.NotKnown:
+            pass                    # looked at a moment later; until then nothing is called useless
+    levels = Levels(sets, data, machine, level_choices.answer(root)['rows'], page)
+    for identity, waited in (_read(sets)['waiting'] if page else {}).items():       # the launcher looks as well, while its page is open
+        if accel_use._here(root, waited):
+            try:
+                levels.arrived(identity, waited)
+            except OSError as error:    # it cannot be written now: asked again the next time
+                logging.warning('[FreeVideo] What a quality level waited for could not be written (%s).', type(error).__name__)
+    return levels
+
+
+_seen, _seen_lock = OrderedDict(), threading.Lock()     # at -> request: what the pages were shown and jobs were made with
+
+
+def _remember(at, request):
+    if request:
+        with _seen_lock:
+            _seen[at] = request
+            _seen.move_to_end(at)
+            while len(_seen) > 500:
+                _seen.popitem(last=False)
+
+
+def _folder(root):
+    return root() if callable(root) else root
+
+
+def numbers(root, identity):
+    """What a request says for a level: {id, at, request} with everything written out (accel_page.as_request), so that a later change
+    of the level changes nothing that waits. None: one of the five as we made it, or one that cannot be had here, which is made so.
+    LevelError: there is no such level, or a saved one cannot be made on this computer."""
+    folder = _folder(root)
+    kept = _read(accel_sets.Sets(folder))
+    if identity in BUILT_IN and identity not in kept['levels'] and identity not in kept['waiting']:
+        return None                     # nearly always: nothing else is read
+    if identity.startswith(ONCE):       # as an earlier video was made, of no level (accel_again)
+        with _seen_lock:
+            said = _seen.get(identity)
+        if said is None:
+            raise LevelError(404, 'absent')
+        return dict(id=identity, at=identity, request=said)
+    return _asked(here(folder).listing()['levels'], identity)
+
+
+def _asked(rows, identity):
+    row = next((row for row in rows if row['id'] == identity), None)
+    if row is None and identity not in BUILT_IN:
+        raise LevelError(404, 'absent')
+    if row is not None and row['usable'] and (row['own'] or row['changed']):
+        return dict(id=identity, at=row['at'], request=row['request'])
+    if row is not None and row['own']:
+        raise LevelError(409, 'not_here')
+    return None
+
+
+def kept(root, at):
+    """{at, request} of the level that a request was made with (numbers), as a waiting job keeps it (accel_use.kept), also when it was
+    changed since the page showed it; None: that was before this service was started, and it is another now, or no level at all."""
+    with _seen_lock:
+        said = _seen.get(at)
+    if said:
+        return dict(at=at, request=said)
+    folder = _folder(root)
+    said = _read(accel_sets.Sets(folder))
+    if not at or not said['levels'] and not said['sets']:
+        return None
+    return next((dict(at=at, request=row['request']) for row in here(folder).listing()['levels'] if row['at'] == at and row['request']), None)
+
+
+def changed(root):
+    """Which of the five are not as we made them now; none where that cannot be read."""
+    try:
+        return set(_read(accel_sets.Sets(_folder(root)))['levels']) & set(BUILT_IN)
+    except (OSError, ValueError):
+        return set()
+
+
+def ready(root, asked=False):
+    """Wait until it is known what computer this is, where a level needs that (`asked`: a saved one is named). With no lock held."""
+    from . import accel_use
+    try:
+        folder = _folder(root)
+        kept = _read(accel_sets.Sets(folder))
+        if accel_use.shown() and (asked or kept['levels'] or kept['waiting']):
+            accel_use.machine(folder, accel_use.ANSWER)
+    except Exception as error:          # noqa: BLE001 - it is made all the same, as what is known then says
+        logging.warning('[FreeVideo] A video is made before the computer was looked at (%s).', type(error).__name__)
+
+
+_lock = threading.Lock()
+
+
+def admit(request, write):
+    """Who may call, here and on the acceleration page's routes: this computer's page and the devices the user let in, and a
+    write carries X-FreeVideo-Canvas: 1. LevelError or agent.jobs.JobError."""
+    from .agent import access
+    from .user_store import writes_allowed
+    access.check(request, local=True, lan=True)
+    if write and (request.headers.get(HEADER) != '1' or not writes_allowed(request)):
+        raise LevelError(403, 'forbidden')
+
+
+def register_routes(server, web, root):
+    import asyncio
+
+    async def answered(request, work, write=True):
+        from .agent.jobs import JobError
+        from .user_store import StoreError, _read_json
+
+        def reply(value, status=200):
+            return web.json_response(value, status=status, headers={'Cache-Control': 'no-store'})
+        try:
+            admit(request, write)
+            body = await _read_json(request, 64 * 1024) if write and request.can_read_body else {}
+
+            def run():
+                try:
+                    levels = here(root())       # it may wait until the computer was looked at: with no lock held
+                except OSError:
+                    if write:
+                        raise
+                    return dict(here(root(), held=True).listing(), unread=True)
+                if not write:
+                    return work(levels, body)
+                with _lock:
+                    return work(levels, body)
+            return reply(await asyncio.to_thread(run))
+        except JobError:
+            return reply(dict(error=dict(code='forbidden')), 403)
+        except (LevelError, StoreError) as error:
+            return reply(dict(error=dict(code=error.code)), error.status)
+        except OSError as error:
+            logging.warning('[FreeVideo] The quality levels could not be read or written (%s).', type(error).__name__)
+            return reply(dict(error=dict(code='unavailable')), 503)
+
+    def altered(levels, identity, body):
+        if set(body) == {'name'}:
+            return levels.rename(identity, body['name'])
+        if set(body) != {'changes'}:
+            raise LevelError(400, 'invalid_request')
+        return levels.change(identity, body['changes'])
+
+    def made(levels, body):
+        if 'name' not in body or not set(body) <= {'name', 'from', 'changes'}:
+            raise LevelError(400, 'invalid_request')
+        return levels.create(body['name'], body.get('from', 'light'), body.get('changes'))
+
+    @server.routes.get(PREFIX)
+    async def level_list(request):
+        # As it is once what was just chosen is written: whoever reads this may be about to ask for a video (level_changes).
+        settled = await level_changes.settled(root)
+        return await answered(request, lambda levels, _: dict(levels.listing(), **({} if settled else dict(unsettled=True))), write=False)
+
+    @server.routes.post(PREFIX)
+    async def level_create(request):
+        return await answered(request, made)
+
+    @server.routes.put(PREFIX + '/order')
+    async def level_order(request):
+        return await answered(request, lambda levels, body: levels.order(body.get('ids')))
+
+    @server.routes.patch(PREFIX + '/{id}')
+    async def level_change(request):
+        return await answered(request, lambda levels, body: altered(levels, request.match_info['id'], body))
+
+    @server.routes.delete(PREFIX + '/{id}')
+    async def level_delete(request):
+        return await answered(request, lambda levels, _: levels.remove(request.match_info['id']))
+
+    @server.routes.post(PREFIX + '/{id}/again')
+    async def level_again(request):
+        return await answered(request, lambda levels, _: levels.again(request.match_info['id']))
+
+    @server.routes.post(PREFIX + '/{id}/restore')
+    async def level_restore(request):
+        return await answered(request, lambda levels, _: levels.restore(request.match_info['id']))

@@ -56,7 +56,7 @@ ColumnLayout {
             Layout.fillWidth: change.stacked
             Layout.maximumWidth: change.stacked ? tag.implicitWidth + 12 : change.column
             Layout.preferredWidth: change.stacked ? tag.implicitWidth + 12 : change.column
-            Layout.preferredHeight: tag.implicitHeight + 2; Layout.alignment: Qt.AlignTop | Qt.AlignLeft; Layout.topMargin: 1
+            Layout.preferredHeight: tag.implicitHeight + 2; Layout.alignment: Qt.AlignTop | Qt.AlignLeft; Layout.topMargin: change.stacked ? 1 : 3
             Rectangle { width: Math.min(parent.width, tag.implicitWidth + 12); height: parent.height; radius: theme.radiusXs; color: theme.raised }
             Text {
                 id: tag; x: 6; y: 1; width: parent.width - 12

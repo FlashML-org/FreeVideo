@@ -56,11 +56,11 @@
   },
   "rules": [
     {
-      "rule": "two_pass_needs_steps",
-      "steps": 8,
+      "rule": "two_pass_from_steps",
+      "steps": 2,
       "source": {
         "file": "two_pass.py",
-        "says": "TWO_PASS_BASE_STEPS = 8"
+        "says": "LEAST_FIRST_STEPS = 2"
       }
     },
     {

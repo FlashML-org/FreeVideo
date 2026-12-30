@@ -9,7 +9,7 @@
   "picture": "same",
   "saves": [],
   "show": {
-    "name": "H3",
+    "name": "MiniMax H3",
     "line": {
       "words": "scheme.model.h3"
     }

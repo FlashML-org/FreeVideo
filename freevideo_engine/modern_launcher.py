@@ -458,7 +458,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
             self.attended = session.attention
             self.tray = None
             self.menu = None
-            self.acceleration = None
+            self.acceleration = self.shelf = None
             self.value = session.snapshot()
             self.lite = bool(system_light)
             self.download_value = session.downloads_view()
@@ -821,14 +821,14 @@ def create_ui(session, *, show=True, instance=None, forward=True):
 
         def openReport(self, error, title):
             from . import __version__
-            from .launcher_issue import adapter_line, cuda_lines, environment_line, issue_url, machine_hardware, product_version, update_report_lines
+            from .launcher_issue import acceleration_line, adapter_line, cuda_lines, environment_line, issue_url, machine_hardware, product_version, update_report_lines
             from .windows_ux import open_browser
             # The release (0.4.x) is named, not the build number; only fields that carry no path or user name travel.
             version = session.installed_product_version() or product_version(__version__)
             engine = session.installation_engine()
             url = issue_url(error, version, title, zh=session.chinese(),
                             environment=environment_line(version, machine_hardware(engine) if engine else {}),
-                            diagnostics=[adapter_line(), *cuda_lines(error)] + update_report_lines(title))
+                            diagnostics=[adapter_line(), *cuda_lines(error), acceleration_line(engine)] + update_report_lines(title))
             self.invoke(open_browser, url)
 
         @Slot()
@@ -855,7 +855,11 @@ def create_ui(session, *, show=True, instance=None, forward=True):
             try:
                 # The model's own folder, only when it lies under the model directory and exists.
                 wanted = Path(place).resolve() if place else None
-                if wanted and wanted.is_dir() and (wanted == root.resolve() or root.resolve() in wanted.parents):
+                # One that lies elsewhere is opened where its row says so.
+                said = {row.get('place') for name in ('rows', 'others') for row in self.shelf.value.get(name) or ()} if self.shelf else ()
+                if wanted and wanted.is_file():             # one file: the folder it is in
+                    wanted = wanted.parent
+                if wanted and wanted.is_dir() and (place in said or wanted == root.resolve() or root.resolve() in wanted.parents):
                     folder = wanted
             except (OSError, ValueError):
                 pass
@@ -1022,8 +1026,9 @@ def create_ui(session, *, show=True, instance=None, forward=True):
             self.timer.stop()
             if self.tray is not None:
                 self.tray.hide()
-            if self.acceleration is not None:
-                self.acceleration.end()
+            for page in (self.acceleration, self.shelf):
+                if page is not None:
+                    page.end()
             session.close()
 
         def show_window(self):
@@ -1106,6 +1111,10 @@ def create_ui(session, *, show=True, instance=None, forward=True):
     from .launcher_accel import create as acceleration
     bridge.acceleration = acceleration(bridge, session.engine_root, making=session.generating, queued=session.videos_wait)       # does nothing until a page opens it
     engine.rootContext().setContextProperty('accel', bridge.acceleration)
+    from .launcher_shelf import create as shelf
+    bridge.shelf = shelf(bridge, session.engine_root)
+    bridge.shelf.gone.connect(lambda row: bridge.invoke(session.upgrade.room_again, session.engine_root()))      # what did not fit may fit now
+    engine.rootContext().setContextProperty('shelf', bridge.shelf)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/Main.qml')))
     if not engine.rootObjects():
         bridge.timer.stop()

@@ -75,10 +75,11 @@ def _end(store, row_id, *how, fetched=None):
 
 def run_one(store, row_id, clock=time.monotonic):
     """Run one claimed row to its end and record how it ended."""
-    provider = next((p for p in store.providers.values() if any(r['id'] == row_id for r in p.rows())), None)
+    provider, row = next(((p, r) for p in store.providers.values() for r in p.rows() if r['id'] == row_id), (None, None))
     if provider is None:
         return _end(store, row_id, 'failed', 'unknown_model')
-    samples, last, refused, fetched, asked = [], [0.0, None], [], None, []
+    begun = row.get('have_bytes') or 0, row.get('bytes') or 0
+    samples, last, refused, fetched, asked, more_said = [], [0.0, None], [], None, [], [None]
 
     def check():
         stop = Stopping() if stop_asked(store.folder) else store.stopped(row_id)
@@ -88,7 +89,7 @@ def run_one(store, row_id, clock=time.monotonic):
 
     def progress(done, total, reason=None, more=None):
         nonlocal fetched
-        now, fetched = clock(), (done, total)
+        now, fetched, more_said[0] = clock(), (done, total), more
         if now - last[0] >= REPORT_SECONDS or done >= total or reason != last[1]:
             last[0], last[1] = now, reason
             try:
@@ -100,6 +101,14 @@ def run_one(store, row_id, clock=time.monotonic):
                     print('The progress of %s could not be saved: %s' % (row_id, error), file=sys.stderr)
                 refused.append(now)
 
+    def away(seconds):
+        """No connection: the row says so, and goes on by itself when there is one again."""
+        try:
+            store.report(row_id, *(fetched or begun), 0, 'offline', dict(more_said[0] or {}, reconnecting=seconds))
+        except OSError:
+            pass                                # the next look writes it
+    from . import network
+    network.told[0] = away
     # A provider that waits for a generation asks whether the user wants it to go on.
     check.anyway = lambda: store.goes_on(row_id) or model_batches.goes_on(store, row_id)
     try:

@@ -109,6 +109,10 @@ def single_frame_limit(spec, *, port=None, table=None):
         tier = next((row for row in same if row.get('step_cache') == spec.get('step_cache')
                             and row.get('upscale', 2) == spec.get('upscale_factor', 2)),
                     same[0] if same else {})
+        if not tier and spec.get('level'):
+            # A level of the person's own is on no list: what the shortest of those with as many passes makes, it makes too.
+            near = [row['max_frames'] for row in tiers.values() if row.get('two_pass') == spec['two_pass'] and isinstance(row.get('max_frames'), list)]
+            tier = dict(max_frames=[min((said for said in one if type(said) is int and said > 0), default=0) for one in zip(*near)]) if near else {}
     index = next((i for i, row in enumerate(table.get('sizes', []))
                   if (row['width'], row['height']) == (spec['width'], spec['height'])), None)
     if index is None:

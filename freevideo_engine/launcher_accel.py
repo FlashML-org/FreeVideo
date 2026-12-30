@@ -11,6 +11,8 @@ import subprocess
 import threading
 import time
 
+from . import level_changes
+
 POLL = 1.           # seconds between two looks at a download
 FRESH = 60.         # an answer younger than this is not asked for again
 LOOK = 3.           # and at whether a video is being made, which asks ComfyUI
@@ -116,6 +118,12 @@ def installed_page(folder):
     from .model_store import Store
     from .schemes import read
 
+    def words(english, chinese, **more):
+        from .desktop_runtime import launcher_root
+        from .i18n import interface_language, tr
+        from .launcher_settings import Store as Settings, default_language
+        return tr(english, chinese, interface_language(Settings(launcher_root()).read().get('language'), default_language), more)
+
     base = engine_model_root(environ=dict(FREEVIDEO_HOME=str(folder)))
     store = Store(folder, default_providers(base, folder))
     data = read.load()
@@ -123,7 +131,44 @@ def installed_page(folder):
                 wake=lambda: model_downloader.ensure_running(folder, base),
                 keep=lambda rows: keep_running(store, base, rows),
                 # The least any download leaves free; one that leaves more says so itself.
-                room=lambda: disk_space.free_bytes(base) - fast_pack.RESERVE, places=beside_places.Places(folder))
+                room=lambda: disk_space.free_bytes(base) - fast_pack.RESERVE, places=beside_places.Places(folder), words=words)
+
+
+# What is only shown. Once the page is closed nobody looks at it, and it is not worked out any more.
+SHOWN = {'options', 'look', 'code', 'look_link', 'look_file', 'look_places', 'read_code', 'check', 'poll'}
+WRITTEN = {'act', 'restore_level', 'restore_all', 'use', 'restore', 'remove', 'save', 'wear_code', 'save_code', 'take_from_code', 'take_back', 'drop_added'}    # that write a level
+CHANGES = {'act', 'wear', 'restore_level', 'restore_all'}       # of what is on: its names are shown before anything that takes a while
+LEAVE = 5.0          # seconds a closed page has for the changes made last
+
+
+def listen(last, folder, say, ask_facts=None):
+    """What the installation says, to `say`: what `last` (a Reader, or None) heard at once, and asked again unless that was just
+    now. The reader that is listened to."""
+    if last is not None and last.folder == folder and (last.over is None or last.answered()):
+        last.hear(say)
+        if last.over is None or time.monotonic() - last.over < FRESH:
+            return last
+    reader = Reader(folder, ask_facts or (lambda tell, stop: facts(folder, tell, stop)))
+    reader.hear(say)
+    return reader
+
+
+# Everything a person can do on the page, by the one name the launcher's window and the web page call it: (the Page method, what
+# that is given first, the kind of the answer or None where nothing is answered).
+ACTIONS = dict(
+    options=('options', (), 'options'), look=('look', (), 'look'), put=('act', ('put',), None), take=('act', ('take',), None),
+    tune=('act', ('tune',), None), adjust=('act', ('adjust',), None), undo=('act', ('undo',), None), redo=('act', ('redo',), None),
+    wear=('wear', (), None), save=('save', (), None), rename=('rename', (), None), restoreLevel=('restore_level', (), None), restoreAll=('restore_all', (), None),
+    again=('again', (), None), remove=('remove', (), None), restore=('restore', (), None), setAsk=('ask', (), None),
+    hinted=('hinted', (), None), use=('use', (), 'use'), makeCode=('code', (), 'code'), readCode=('read_code', (), None),
+    tryCode=('try_code', (), None), tickCode=('tick_code', (), None), wearCode=('wear_code', (), None),
+    saveCode=('save_code', (), None), takeFromCode=('take_from_code', (), None), closeCode=('close_code', (), None),
+    lookLink=('look_link', (), None), addLink=('add_link', (), 'link'), dropAdded=('drop_added', (), None),
+    closeLink=('close_link', (), None), check=('check', (), None), lookPlaces=('look_places', (), None),
+    choosePlace=('choose_place', (), None), saveThere=('save_there', (), 'use'), closePlaces=('close_places', (), None),
+    pause=('pause', (), None), stop=('stop', (), None), takeBack=('take_back', (), None), lostTold=('lost_told', (), None),
+    chooseLink=('choose_link', (), None))
+ABOUT = dict(options=1, look=2, code=1)         # how many of the first arguments say what an answer is about
 
 
 class Worker:
@@ -133,49 +178,105 @@ class Worker:
         self.make_page, self.ask_facts, self.changed, self.answered = page, ask_facts, changed, answered
         self.making = making            # whether a video is being made now
         self.queued = queued            # whether others wait behind it
-        self.page, self.jobs, self.stops, self.last, self.ended = None, queue.Queue(), [], None, False
+        self.page, self.jobs, self.stops, self.last, self.ended, self.until = None, queue.Queue(), [], None, False, None
+        self.sent, self.acts = 0, 0    # changes asked for on the page, and those that `view` has
+        self.telling, self.full, self.whole = threading.Lock(), None, True
+        self.places, self.listed = {}, (None, {})     # which of its places a list is for; what the lists were made of, and they
+        self.telling_marks, self.under_way, self.marked = threading.Lock(), 0, False
+        self.early = False              # something was changed before it was known what computer this is; it is kept once that is known
         self.thread = threading.Thread(target=self._run, name='freevideo-acceleration', daemon=True)
         self.thread.start()
 
+    mark = None             # the launcher's: that a change is under way, for the service, which is another program (level_changes)
+    names_after = .08       # seconds the times, files and disks may take before the names go ahead of them
+
     def do(self, name, *arguments):
+        self.sent += name in CHANGES
+        self._begin(name)
         self.jobs.put((name, arguments))
 
+    def _begin(self, name):
+        if self.mark is not None and name in WRITTEN:
+            with self.telling_marks:
+                self.under_way += 1
+                self.mark.begin()
+
+    def _done(self, name):
+        """The mark is taken away once nothing is under way; what was chosen before the computer was known is, until it is."""
+        if self.mark is None:
+            return
+        with self.telling_marks:
+            self.under_way -= name in WRITTEN
+            held = self.early and not self._known() and self.page.checking() == 'reading'
+            self.marked = self.marked or name in WRITTEN
+            if self.marked and not self.under_way and not held:
+                self.marked = False
+                self.mark.end()
+
     def ask(self, kind, about, name, *arguments):
+        self.sent += name in CHANGES
+        self._begin(name)
         self.jobs.put((name, arguments, kind, about))
 
     def close(self):
+        """No more is shown. What was changed until now is still kept, by the thread itself; `join` waits for that."""
+        self.until = time.monotonic() + LEAVE
         self.ended = True
         self.jobs.put(None)
-        for stop in self.stops:
-            try:
-                stop()
-            except OSError:
-                pass
+
+    def join(self):
+        if self.until is not None:
+            self.thread.join(max(0.0, self.until - time.monotonic()))
 
     def _run(self):
+        try:
+            self._work()
+        finally:
+            if self.mark is not None:
+                self.mark.end()
+            for stop in list(self.stops):
+                try:
+                    stop()
+                except OSError:
+                    pass
+
+    def _work(self):
         try:
             self.page = self.make_page()
         except Exception as error:      # noqa: BLE001 - the page says it cannot be opened; the launcher goes on
             logging.exception('[FreeVideo] The acceleration page could not be opened')
-            self.changed(dict(ready=False, failure=type(error).__name__))
+            if not self.ended:
+                self.changed(dict(ready=False, failure=type(error).__name__))
             return
         self.page.later = self._later
+        if self.ended and self.jobs.qsize() <= 1:       # closed again already, and nothing was changed
+            return
         self._ask()
         self._show()
-        while not self.ended:
+        last = False                    # everything asked for before the page was closed is done
+        while not last or self.early and not self._known():
             try:
-                job = self.jobs.get(timeout=POLL)
+                job = self.jobs.get(timeout=max(0.0, self.until - time.monotonic()) if self.ended else POLL)
             except queue.Empty:
+                if self.ended:
+                    return
                 job = ('poll', ())
             if job is None:
-                return
-            self._one(job)
+                last = True
+            elif not self.ended or job[0] not in SHOWN:
+                self._one(job)
+
+    def _known(self):
+        return getattr(self.page, 'known', True) or getattr(self.page, 'unread', False)
 
     def _later(self, work, name):
         threading.Thread(target=lambda: self.ask(name, '', name, work()), name='freevideo-acceleration-link', daemon=True).start()
 
     def _one(self, job):
         name, arguments, *asked = job
+        early = not self._known()
+        if name == 'options' and len(arguments) > 2:
+            self.places[arguments[0]] = arguments[2]
         try:
             value = getattr(self.page, name)(*arguments)
         except Exception:               # noqa: BLE001 - one action that fails must not end the page
@@ -183,6 +284,9 @@ class Worker:
             value = None
             if name != 'poll':
                 self.page.failed()
+        self.acts += name in CHANGES
+        self.early = self.early or bool(early and value) and name not in SHOWN | {'fact', 'wear'}
+        self._done(name)
         if name == 'check':
             self._ask()
         if name == 'poll' and self.making is not None and time.monotonic() - self.looked >= LOOK:
@@ -191,8 +295,8 @@ class Worker:
             behind = busy and self._asked(self.queued)
             value, self.busy, self.behind = value or (busy, behind) != (self.busy, self.behind), busy, behind
         if (name != 'poll' or value) and (self.jobs.empty() or asked):      # while a slider moves, only the last change is drawn
-            self._show()
-        if asked:
+            self._show(name in CHANGES)
+        if asked and not self.ended:
             self.answered(asked[0], asked[1], value)
 
     busy, behind, looked = False, False, -LOOK
@@ -204,17 +308,66 @@ class Worker:
         except Exception:               # noqa: BLE001 - not known is not busy
             return False
 
-    def _show(self):
+    def _names(self):
         try:
-            view = dict(self.page.view(), making=self.busy, queued=self.behind)
+            return self.page.names() if hasattr(self.page, 'names') else None
+        except Exception:               # noqa: BLE001 - then they come with the rest
+            logging.exception('[FreeVideo] The names of the acceleration page could not be read')
+            return None
+
+    def _soon(self, names):
+        """The rest takes a while: what is on is said now."""
+        with self.telling:
+            if not (self.whole or self.ended or self.full is None):
+                self.last = None
+                self.changed(dict(self.full, acts=self.acts, **names))
+
+    def _show(self, change=False):
+        if self.ended:                  # nobody is left to be told
+            return
+        names = self._names() if change else None
+        self.whole, soon = False, threading.Timer(self.names_after, self._soon, (names,)) if names else None
+        if soon is not None:
+            soon.daemon = True
+            soon.start()
+        try:
+            self._show_all()
+        finally:
+            if soon is not None:
+                soon.cancel()
+
+    def _show_all(self):
+        try:
+            view = self.page.view()
+            view = dict(view, acts=self.acts, making=self.busy, queued=self.behind, lists=self._lists(view))
         except Exception as error:      # noqa: BLE001
             logging.exception('[FreeVideo] The acceleration page could not be drawn')
             view = dict(ready=False, failure=type(error).__name__)
         said = json.dumps(view, sort_keys=True)
-        if said != self.last:
-            self.last = said
-            if not self.ended:          # the window is closing: nobody is left to be told
-                self.changed(view)
+        with self.telling:
+            self.whole = True
+            if said != self.last:
+                self.last, self.full = said, view if view.get('ready') else None
+                if not self.ended:
+                    self.changed(view)
+
+    def _lists(self, view):
+        """The choices of every kind, that go with this very view: they are drawn together. How far a download is changes none of
+        them, so they are not made anew every second of one."""
+        if not view.get('ready') or 'groups' not in view:
+            return {}
+        of = json.dumps([[dict(row, bytes=row.get('bytes', 0) > 0) for row in view['layers']], (view.get('loading') or {}).get('state'), self.places,
+                         {name: view.get(name) for name in ('groups', 'estimate', 'ask', 'known', 'added', 'lost', 'checking', 'measured')}], sort_keys=True)
+        if of != self.listed[0]:
+            self.listed = of, {group['slots'][0]: self._list(group['slots'][0]) for group in view['groups']}
+        return self.listed[1]
+
+    def _list(self, slot):
+        try:
+            return self.page.options(slot, False, self.places.get(slot, [])) or []
+        except Exception:               # noqa: BLE001 - one list that fails leaves the others
+            logging.exception('[FreeVideo] The choices of the acceleration page could not be made: %s', slot)
+            return []
 
     def _ask(self):
         threading.Thread(target=self._facts, name='freevideo-acceleration-ask', daemon=True).start()
@@ -255,7 +408,7 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
 
         def __init__(self):
             super().__init__(parent)
-            self.value, self.worker, self.reader = dict(ready=False, failure=None), None, None
+            self.value, self.worker, self.reader, self.leaving = dict(ready=False, failure=None), None, None, []
             self.arrived.connect(self._take)            # sent on the worker's thread, received on the window's
             self.answer.connect(self._answer)
 
@@ -280,6 +433,11 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
             elif kind == 'use' and not value:
                 self.refused.emit()
 
+        @Slot(result=int)
+        def asked(self):
+            """How many changes were asked for: `view.acts` says how many of them it has."""
+            return self.worker.sent if self.worker is not None else 0
+
         def do(self, name, *arguments):
             if self.worker is not None:
                 self.worker.do(name, *(_plain(value) for value in arguments))
@@ -288,16 +446,16 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
             if self.worker is not None:
                 self.worker.ask(kind, about, name, *(_plain(value) for value in arguments))
 
+        def run(self, name, *arguments):
+            method, first, kind = ACTIONS[name]
+            if kind is None:
+                return self.do(method, *first, *arguments)
+            told = ABOUT.get(kind, 0)
+            self.ask(kind, arguments[0] if told == 1 else list(arguments[:told]) if told else '', method, *first, *arguments)
+
         # --- the page comes and goes ----------------------------------------------------------------------------
         def _listen(self, where, say):
-            """What the installation says, to `say`: what it said last at once, and asked again unless that was just now."""
-            last = self.reader if self.reader is not None and self.reader.folder == where else None
-            if last is not None and (last.over is None or last.answered()):
-                last.hear(say)
-                if last.over is None or time.monotonic() - last.over < FRESH:
-                    return
-            self.reader = Reader(where, ask_facts or (lambda tell, stop: facts(where, tell, stop)))
-            self.reader.hear(say)
+            self.reader = listen(self.reader, where, say, ask_facts)
 
         @Slot()
         def prepare(self):
@@ -312,12 +470,14 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         @Slot()
         def check(self):
             """The computer could not be looked at: once more."""
-            self.do('check')
+            self.run('check')
 
         @Slot()
         def end(self):
-            """The window ends."""
+            """The window ends, once what was changed last is kept."""
             self.close()
+            for worker in self.leaving:
+                worker.join()
             if self.reader is not None:
                 self.reader.stop()
 
@@ -333,12 +493,14 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
                 self.worker = Worker(page or (lambda: installed_page(where)),
                                      lambda say, stop: self._listen(where, say),
                                      self.arrived.emit, self.answer.emit, making, queued)
+                self.worker.mark = level_changes.Mark(where)
 
         @Slot()
         def close(self):
             """Another installation was chosen, or the window ends."""
             if self.worker is not None:
                 self.worker.close()
+                self.leaving = [worker for worker in self.leaving if worker.thread.is_alive()] + [self.worker]
                 self.worker = None
                 self._take(dict(ready=False, failure=None))
 
@@ -347,101 +509,107 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         @Slot(str, bool)
         @Slot(str, bool, 'QVariantList')
         def options(self, slot, planned=False, places=()):
-            self.ask('options', slot, 'options', slot, planned, places)
+            self.run('options', slot, planned, places)
 
         @Slot(str, str)
         @Slot(str, str, 'QVariantList')
         def look(self, slot, identity, places=()):
-            self.ask('look', [slot, identity], 'look', slot, identity, places)
+            self.run('look', slot, identity, places)
 
         @Slot(str, str)
         @Slot(str, str, 'QVariantList')
         def put(self, slot, identity, places=()):
-            self.do('act', 'put', slot, identity, places)
+            self.run('put', slot, identity, places)
 
         @Slot(str, str)
         def take(self, slot, identity):
-            self.do('act', 'take', slot, identity)
+            self.run('take', slot, identity)
 
         @Slot(str, str, str, 'QVariant')
         def tune(self, slot, identity, name, value):
-            self.do('act', 'tune', slot, identity, name, value)
+            self.run('tune', slot, identity, name, value)
 
         @Slot()
         def undo(self):
-            self.do('act', 'undo')
+            self.run('undo')
 
         @Slot()
         def redo(self):
-            self.do('act', 'redo')
+            self.run('redo')
 
         # --- sets ----------------------------------------------------------------------------------------------
         @Slot(str)
         def wear(self, uid):
-            self.do('wear', uid)
+            self.run('wear', uid)
 
         @Slot(str)
         def save(self, name):
-            self.do('save', name)
+            self.run('save', name)
 
         @Slot(str, str)
         def rename(self, uid, name):
-            self.do('rename', uid, name)
+            self.run('rename', uid, name)
 
         @Slot(str)
-        def update(self, uid):
-            self.do('renew', uid)
+        def restoreLevel(self, uid):
+            """One of the five as we made it."""
+            self.run('restoreLevel', uid)
+
+        @Slot(str)
+        def again(self, uid):
+            """One that was turned off after failures."""
+            self.run('again', uid)
 
         @Slot(str)
         def remove(self, uid):
-            self.do('remove', uid)
+            self.run('remove', uid)
 
         @Slot()
         def restore(self):
-            self.do('restore')
+            self.run('restore')
 
         @Slot(float, str, float)
         def setAsk(self, seconds, ratio, pixels):
-            self.do('ask', seconds, ratio, pixels)
+            self.run('setAsk', seconds, ratio, pixels)
 
         # --- a code --------------------------------------------------------------------------------------------
         @Slot(str, bool)
         def makeCode(self, uid, with_name):
             """codeReady(uid, {text, left_out}); an empty uid is the stack on the page. Copying it is the page's to do."""
-            self.ask('code', uid, 'code', uid, with_name)
+            self.run('makeCode', uid, with_name)
 
         @Slot(str)
         def readCode(self, text):
-            self.do('read_code', text)
+            self.run('readCode', text)
 
         @Slot(str)
         def tryCode(self, text):
-            self.do('try_code', text)
+            self.run('tryCode', text)
 
         @Slot(int, bool)
         def tickCode(self, index, on):
-            self.do('tick_code', index, on)
+            self.run('tickCode', index, on)
 
         @Slot()
         def wearCode(self):
-            self.do('wear_code')
+            self.run('wearCode')
 
         @Slot()
         def saveCode(self):
-            self.do('save_code')
+            self.run('saveCode')
 
         @Slot(int)
         def takeFromCode(self, index):
-            self.do('take_from_code', index)
+            self.run('takeFromCode', index)
 
         @Slot()
         def closeCode(self):
-            self.do('close_code')
+            self.run('closeCode')
 
         # --- a link --------------------------------------------------------------------------------------------
         @Slot(str)
         def lookLink(self, address):
-            self.do('look_link', address)
+            self.run('lookLink', address)
 
         @Slot(str, str)
         @Slot(str, str, bool)
@@ -453,34 +621,34 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
 
         @Slot(str)
         def chooseLink(self, file):
-            self.do('choose_link', file)
+            self.run('chooseLink', file)
 
         @Slot()
         def addLink(self):
-            self.ask('link', '', 'add_link')
+            self.run('addLink')
 
         @Slot(str)
         def dropAdded(self, identity):
-            self.do('drop_added', identity)
+            self.run('dropAdded', identity)
 
         @Slot()
         def closeLink(self):
-            self.do('close_link')
+            self.run('closeLink')
 
         # --- using it -----------------------------------------------------------------------------------------
         @Slot()
         def use(self):
-            self.ask('use', '', 'use')
+            self.run('use')
 
         # --- where new models are saved -------------------------------------------------------------------------
         @Slot()
         def lookPlaces(self):
             """The disks and how much is free on each; again while they are shown."""
-            self.do('look_places')
+            self.run('lookPlaces')
 
         @Slot(str)
         def choosePlace(self, path):
-            self.do('choose_place', path)
+            self.run('choosePlace', path)
 
         @Slot(str)
         def otherPlace(self, title):
@@ -492,31 +660,35 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         @Slot()
         def saveThere(self):
             """New models are saved in the chosen place from now on, and the download begins."""
-            self.ask('use', '', 'save_there')
+            self.run('saveThere')
 
         @Slot()
         def closePlaces(self):
-            self.do('close_places')
+            self.run('closePlaces')
 
         @Slot(str, str, 'QVariantMap')
         def adjust(self, slot, identity, values):
-            self.do('act', 'adjust', slot, identity, dict(values))
+            self.run('adjust', slot, identity, dict(values))
 
         @Slot()
         def hinted(self):
-            self.do('hinted')
+            self.run('hinted')
+
+        @Slot()
+        def lostTold(self):
+            self.run('lostTold')
 
         @Slot()
         def takeBack(self):
-            self.do('take_back')
+            self.run('takeBack')
 
         @Slot()
         def pause(self):
-            self.do('pause')
+            self.run('pause')
 
         @Slot()
         def stop(self):
-            self.do('stop')
+            self.run('stop')
 
     return Acceleration()
 

@@ -56,6 +56,8 @@ def shape(row):
         if spec.get('refine_from'):
             return ('refine',), (), None
         group = ('generate', spec.get('quality'), bool(spec.get('two_pass')), bool(spec.get('preview')))
+        if spec.get('level'):       # what the person made of it, by its steps and its model
+            group += tuple(spec.get(name) for name in ('base_steps', 'refine_steps', 'upscale_factor', 'step_cache', 'model_set'))
         width, height, frames = (_number(spec.get(key)) for key in ('width', 'height', 'frames'))
         exact = (width, height, frames, bool(spec.get('media')), bool(spec.get('continue_from')))
         return group, exact, width * height * frames if width and height and frames else None

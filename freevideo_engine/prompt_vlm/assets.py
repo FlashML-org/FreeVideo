@@ -230,7 +230,7 @@ def install(root, progress, check):
         def moved(current, size, speed, **kwargs):
             progress(dict(phase='download', done=done + current, total=total))
         network.download(network.model_urls(plan, remote(spec, row)), path, row['sha256'], moved,
-                         network=plan, size=row['bytes'], category=FAMILY, keep_partial=True, stall_seconds=30,
+                         network=plan, keep_going=True, size=row['bytes'], category=FAMILY, keep_partial=True, stall_seconds=30,
                          slow_seconds=15, low_speed_limit=64 * 1024, cycles=4, patient=True)
         ledger[str(path)] = provision.file_identity(path, row)
         save(ledger_path, ledger)

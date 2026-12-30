@@ -162,7 +162,7 @@ def ensure(cache, identity, count, *, catalog, networking=None, env=None):
             network.event(networking, category='models', action='reference-table-progress',
                           file=path.name, done=done, total=total, bytes_per_second=speed)
         network.download(network.model_urls(networking, remote, env), path, row['sha256'],
-                         size=row['bytes'], network=networking, env=env,
+                         size=row['bytes'], network=networking, keep_going=network.REQUEST_WAITS, env=env,
                          progress=progress,
                          headers_for=lambda source: headers if source == 'official' else [],
                          category=network.model_family(remote), stall_seconds=30,

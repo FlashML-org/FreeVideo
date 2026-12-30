@@ -13,7 +13,6 @@ from . import read, resolve
 
 SCHEMA = 1
 SWITCH = 'FREEVIDEO_SCHEMES_RECORD'
-PAGE = 'FREEVIDEO_ACCEL_PAGE'         # accel_use.SWITCH
 MODEL = 'vdn'                         # of a run that names no other model
 TIERS = ('light', 'medium', 'high', 'max', 'fast')
 CLASSES = ('speed', 'style', 'other')
@@ -146,11 +145,17 @@ def observe(*, engine, sampling, precision, tier, fast, step_cache, loras, machi
             'differs': differs}
 
 
+def _page():
+    from ..accel_use import shown
+    return shown()
+
+
 def record(report, **facts):
     """Appends observe(**facts) to report['schemes'] where that is on. Never raises: a failure leaves only the error's type."""
     try:
         # The comparison is for the acceleration page: without one it is not made, unless its own switch asks for it.
-        if os.environ.get(SWITCH, os.environ.get(PAGE)) != '1':
+        asked = os.environ.get(SWITCH)
+        if asked != '1' if asked is not None else not _page():
             return
         if sys.platform == 'darwin':
             report.setdefault('schemes', []).append({'schema': SCHEMA, 'not_connected': True})

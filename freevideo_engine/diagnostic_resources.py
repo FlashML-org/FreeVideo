@@ -971,8 +971,9 @@ def planning(rows):
         for key in ('stage', 'status'):
             if name(row.get(key)):
                 item[key] = row[key]
-        if type(row.get('capacity_trial')) is bool:
-            item['capacity_trial'] = row['capacity_trial']
+        for key in ('capacity_trial', 'host_trial'):
+            if type(row.get(key)) is bool:
+                item[key] = row[key]
         for key in ('raw', 'adjusted'):
             item[key] = numbers(row.get(key), HARDWARE_MEMORY)
         item['system_memory'] = numbers(row.get('system_memory'),

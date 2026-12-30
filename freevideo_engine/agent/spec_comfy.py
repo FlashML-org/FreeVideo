@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from . import schema as contract
-from .spec import FAST_MODE, QUALITY, SpecError, fail, sampling
+from .spec import FAST_MODE, QUALITY, SpecError, fail, said_as_made, sampling
 from ..default_prompt import DEFAULT_PROMPT
 from ..workflow_repairs import repair_inputs
 
@@ -253,7 +253,7 @@ def _quality(two_pass, base, refine, cache, factor):
     A preview's graph carries no upscale factor (it has no second pass), so levels that differ only in it read as the
     first of them: the preview itself is the same."""
     for name in QUALITY:
-        planned = sampling({'quality': name})
+        planned = sampling({'quality': name}, ours=True)
         if (planned['two_pass'], planned['base_steps'], planned['refine_steps'], planned.get('step_cache'),
                 planned.get('upscale_factor', 2)) == (two_pass, base, refine, cache, factor):
             return name
@@ -406,7 +406,7 @@ def from_comfy(source, *, resolve=None):
     if fast:
         request.pop('preview', None)   # one pass: it has no preview, and a request with both is refused
     if level:
-        request['quality'] = level
+        request.update(said_as_made(level))
     else:
         # The step cache and the upscale factor of no level's plan go back beside the steps, under the names a request
         # has for them (a value the node does not know was put right above, repair_inputs).

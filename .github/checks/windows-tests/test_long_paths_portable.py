@@ -495,10 +495,15 @@ class NonWindowsParityTests(PortableFixture, unittest.TestCase):
         self.assertEqual(os.fsencode(lp.plain(literal)), os.fsencode(literal))
 
     def test_callback_settings_and_resources_match_e6658457(self):
-        from freevideo_engine import desktop, prepared_model
+        from freevideo_engine import beside_install, desktop, prepared_model
         self.put(self.home/'settings.json', dict(language='zh', root=str(self.root), reuse_models='literal'))
         self.assertEqual(self.desktop_settings(old_module('desktop')), self.desktop_settings(desktop))
-        self.assertEqual(old_module('prepared_model').catalog(), prepared_model.catalog())
+        # Models that came later stand after those it had, and are marked: the rest is as it was.
+        known, now = old_module('prepared_model').catalog(), prepared_model.catalog()
+        added = {name: now['variants'].pop(name) for name in list(now['variants']) if name not in known['variants']}
+        self.assertEqual(known, now)
+        self.assertTrue(all(variant.get('beside') for variant in added.values()))
+        self.assertEqual(set(added), set(beside_install.catalog()['models']) if beside_install.catalog()['repo'] else set())
 
 
 class ErrorBehavior:

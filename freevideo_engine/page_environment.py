@@ -81,13 +81,61 @@ def python(engine, *, current=False, borrowed=False):
     made from the person's own Python (borrowed()) counts only with `borrowed`: it is made again from FreeVideo's own."""
     executable = venv_python(folder(engine))
     receipt = _receipt(engine)
-    if receipt is None or not io_path(executable).is_file():
+    if receipt is None or not io_path(executable).is_file() or interpreter_gone(executable):
         return None
     if current and receipt.get('packages') != list(packages()):
         return None
     if not borrowed and _borrowed(engine, receipt.get('base')):
         return None
     return plain(executable)
+
+
+def _home(executable):
+    """The folder of the interpreter an environment's Python forwards to, as its pyvenv.cfg names it, or None."""
+    folder = Path(executable).parent.parent
+    try:
+        config = (io_path(folder) / 'pyvenv.cfg').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    home = next((value.strip() for key, _, value in (line.partition('=') for line in config.splitlines())
+                 if key.strip().lower() == 'home'), '')
+    return Path(home) if home and Path(home).is_absolute() else None
+
+
+def interpreter_gone(executable):
+    """Whether an environment's Python only forwards to one that is not there any more. On Windows its python.exe stays
+    when the interpreter named in pyvenv.cfg is removed or the installation's folder is moved, and answers every start
+    with "No Python at ..." (exit code 103); installing packages into it fails the same way. What cannot be looked at (no
+    permission, a drive that does not answer) is not gone."""
+    home = _home(executable)
+    if home is None:
+        return False
+    for name in ('python.exe', 'python', 'python3'):
+        try:
+            os.stat(io_path(home / name))
+            return False
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return False
+    return True
+
+
+def engine_python_gone(engine):
+    """The installation's own Python (the engine's) when its interpreter is gone, else None. The page's own is made again
+    at the start; this one, with PyTorch in it, only by setting the installation up again."""
+    found = _machine_python(engine)
+    if not found or not io_path(found).is_file() or not _inside(found, engine) or not interpreter_gone(found):
+        return None
+    return plain(found)
+
+
+def missing_interpreter(engine):
+    """The Python file this installation's environments run on when it is not there, for the launcher's card; else ''."""
+    for executable in (venv_python(folder(engine)), engine_python_gone(engine)):
+        if executable and interpreter_gone(executable):
+            return plain(_home(executable) / Path(executable).name)
+    return ''
 
 
 def _machine_python(engine):
@@ -127,7 +175,7 @@ def base_python(engine):
     as the ComfyUI an installation was added to, is never used: its version, its packages and what changes them are the
     person's, so the page's environment would depend on them."""
     found = _machine_python(engine)
-    if not found or not io_path(found).is_file() or not _inside(found, engine):
+    if not found or not io_path(found).is_file() or not _inside(found, engine) or interpreter_gone(found):
         return None
     if any(io_path(found).parent.glob('python*._pth')):
         return None
@@ -323,7 +371,13 @@ def _make(engine, base, uv, repair, cancelled, run):
     proxy_mode = read(settings)['proxy_mode']
     plan = dict(_network_plan(engine, system, proxy_mode), quiet=True, download_settings_path=plain(settings),
                 proxy_mode=proxy_mode)
-    if not io_path(executable).is_file() or (repair and _receipt(engine) is None):
+    lost = io_path(executable).is_file() and interpreter_gone(executable)
+    if lost:
+        # The files that forward to the interpreter that is gone go first, so new ones take their place; the packages
+        # beside them stay, and nothing is downloaded for them again.
+        for stale in io_path(executable).parent.glob('python*'):
+            stale.unlink(missing_ok=True)
+    if lost or not io_path(executable).is_file() or (repair and _receipt(engine) is None):
         base = base or base_python(engine)
         chosen = ['--python', plain(base)] if base else _download_python(engine, uv, system, env, plan, run, during)
         check()
@@ -393,7 +447,7 @@ def _wait(seconds, check):
         time.sleep(min(.5, left))
 
 
-def _download_python(engine, uv, system, env, plan, run, check=lambda: None):
+def _download_python(engine, uv, system, env, plan, run, check=lambda: None, *, again=False):
     """Download the engine's version of Python to <engine>/python, where the engine's setup looks for it too, and return
     what names it to uv. A packaged launcher starts a new installation with no Python at all."""
     versions = _versions(system)
@@ -411,7 +465,7 @@ def _download_python(engine, uv, system, env, plan, run, check=lambda: None):
         row['UV_PYTHON_INSTALL_MIRROR'] = (
             custom if source == 'user-python' else network.PYTHON_MIRRORS[source] if source in network.PYTHON_MIRRORS
             else network.source_url('github', source, env) + '/astral-sh/python-build-standalone/releases/download')
-        run([plain(uv), 'python', 'install', '--no-bin', '--no-registry', request], row, engine)
+        run([plain(uv), 'python', 'install', '--no-bin', '--no-registry', *(['--reinstall'] if again else []), request], row, engine)
     for pause in (*windows_blocked.RETRY_WAITS, None):
         try:
             network.download_command(plan, 'github', attempt, env, category='python',
@@ -425,6 +479,15 @@ def _download_python(engine, uv, system, env, plan, run, check=lambda: None):
             if pause is None or blocked[0] not in windows_blocked.RETRYABLE:
                 raise RuntimeError(windows_blocked.python_file_message(*blocked) + '\n' + str(error)) from error
             _wait(pause, check)
+    if not again:
+        # uv says "installed" of a Python whose file was removed since: it is put back, once, as in setup.
+        from . import managed_python
+        broken = lambda: managed_python.problem(uv, env['UV_PYTHON_INSTALL_DIR'], request, versions['python'], env)
+        if broken():
+            _download_python(engine, uv, system, env, plan, run, check, again=True)
+            still = broken()
+            if still:
+                raise RuntimeError(managed_python.message(still[0], still[1] or env['UV_PYTHON_INSTALL_DIR']))
     return ['--managed-python', '--no-python-downloads', '--python', request]
 
 

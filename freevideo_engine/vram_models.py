@@ -305,6 +305,36 @@ class VdnVram:
         return linear_statistics_bytes(head, video_tokens)
 
 
+# The transformer with full attention (the model as it was published), int8 blocks, all heads together: bytes of a block, and
+# what a pass reserves beside the blocks on the card. Linux RTX PRO 6000, complete runs without references with every block
+# there: 1344x768 with 124 frames (37296 tokens) reserved 5.56 GB and its first pass (9324) 1.89, with 243 frames 10.5 GB
+# (72576, what else lay on the card taken off) and 2.7 (18144). The hybrid model's table above gives 13.7 GB for the first.
+FULL_ATTENTION_BLOCK_BYTES = 385_700_000
+FULL_ATTENTION_WORKSPACE = ((9324, 1.95e9), (18144, 3.0e9), (37296, 5.7e9), (72576, 10.9e9))
+# The two decoders, kept on the card between videos: 2.44 GB for the picture (int8) and 0.61 for the sound. Loading them takes
+# 2.4 s a video. Room for them is taken from the blocks only where few blocks are copied at each step then.
+FULL_ATTENTION_DECODERS_BYTES = 3_100_000_000
+FULL_ATTENTION_COPIED_BLOCKS = 18
+# Left free of a plan that fills the card: the process takes 1.33 GiB outside PyTorch's allocator (context, compiled kernels), and
+# the budget sets aside only a fortieth of the card, 0.6 GiB of 24.
+FULL_ATTENTION_MARGIN_BYTES = 1_300_000_000
+
+
+def full_attention_blocks(budget, tokens, slot_bytes):
+    """The blocks of the full-attention model a card budget holds through a pass of this many tokens, or None where that was
+    not measured. All of them need no transfer slots; with fewer, `slot_bytes` are kept for those."""
+    points, budget = FULL_ATTENTION_WORKSPACE, budget - FULL_ATTENTION_MARGIN_BYTES
+    if type(tokens) is not int or tokens > points[-1][0]:
+        return None
+    work = points[0][1]
+    for (low, at_low), (high, at_high) in zip(points, points[1:]):
+        if tokens > low:
+            work = at_low + (at_high - at_low) * (min(tokens, high) - low) / (high - low)
+    if budget - work >= 50 * FULL_ATTENTION_BLOCK_BYTES:
+        return 50
+    return max(0, min(49, int((budget - work - slot_bytes) // FULL_ATTENTION_BLOCK_BYTES)))
+
+
 class H3ImageVram:
     """The memory model of H3 Image. The picture planner (image_gen/image_policy.py) keeps its own tables and stages; this
     class names the model and calls it, and holds no number of its own. The planner's default shape is another model's,

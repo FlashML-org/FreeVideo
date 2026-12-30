@@ -762,7 +762,7 @@ UPSCALES = {'2': 2, '1.5': 1.5, '1.2': 1.2}    # generation.UPSCALE_OPTIONS, as 
 PASSES = {'off': dict(two_pass=False), 'on': dict(two_pass=True), 'preview': dict(two_pass=True)}
 FAST = 'fast'     # agent/schema.FAST: the level that has one pass of its own steps
 # Card settings (app/API.md, Cards) and where each goes in the request; seed_after is the page's, never sent.
-TOP_SETTINGS = ('quality', 'seconds', 'aspect', 'seed', 'width', 'height', 'megapixels', 'loras', 'first_frame_reference',
+TOP_SETTINGS = ('quality', 'level', 'seconds', 'aspect', 'seed', 'width', 'height', 'megapixels', 'loras', 'first_frame_reference',
                 'force_regenerate', 'single', 'block_seconds')
 SAMPLING_SETTINGS = {'base_steps': 'base_steps', 'refine_steps': 'refine_steps', 'step_cache': 'step_cache',
                      'upscale_factor': 'upscale_factor'}
@@ -771,7 +771,7 @@ SAMPLING_SETTINGS = {'base_steps': 'base_steps', 'refine_steps': 'refine_steps',
 REFINE_SETTINGS = ('upscale_to',)
 DEFAULT_SECONDS = 10  # a request that names no length (agent/schema.py generate)
 # The fields of a request that say how long this machine generates at once (one_generation).
-LENGTH_SETTINGS = ('quality', 'sampling', 'seconds', 'aspect', 'megapixels', 'width', 'height', 'loras', 'preview')
+LENGTH_SETTINGS = ('quality', 'level', 'sampling', 'seconds', 'aspect', 'megapixels', 'width', 'height', 'loras', 'preview')
 SETTING_FIELDS = set(TOP_SETTINGS) | set(SAMPLING_SETTINGS) | set(REFINE_SETTINGS)
 _ACCEPTED = []
 
@@ -1950,6 +1950,63 @@ def said_instead(document, words):
     return dict(document, cards=table, links={link['id']: link for link in links})
 
 
+def with_level(settings, continued=False):
+    """A card's settings as a request takes them where they name one of the person's own quality levels (`level`: its id, with
+    `level_values`: what its request said when it was chosen). By the level as it is now; one this computer does not have (deleted, or
+    the canvas is from another computer) by what the card keeps. A video that goes on from another keeps that one's way of
+    sampling."""
+    if 'level' not in settings and 'level_values' not in settings:
+        return settings
+    from . import comfy_bridge, levels
+    identity, said = settings.get('level'), settings.get('level_values')
+    rest = {key: value for key, value in settings.items() if key not in ('level', 'level_values')}
+    if continued or not isinstance(identity, str) or identity in levels.BUILT_IN:
+        return rest
+    now = None
+    try:
+        now = None if identity.startswith(levels.ONCE) else levels.numbers(comfy_bridge.installation_root, identity)
+        gone = now is None
+    except levels.LevelError as error:
+        gone = error.code == 'absent'       # any other is the service's to say when it is asked for
+    except (OSError, ValueError):
+        gone = isinstance(said, dict)
+    steps = (*SAMPLING_SETTINGS, 'sampling')
+    if gone and isinstance(said, dict):
+        from . import accel_again
+        # The level is gone or never was one (a card made from a saved video): one that makes exactly this, or this for the one video.
+        found = accel_again.for_card(comfy_bridge.installation_root(), said)
+        if found:
+            rest = {key: value for key, value in rest.items() if key not in (*steps, 'quality')}
+            if not said['two_pass'] and rest.get('pass') == 'preview':
+                rest['pass'] = 'off'
+            return dict(rest, level=found)
+    if not gone:
+        rest = {key: value for key, value in rest.items() if key not in (*steps, 'quality')}
+        if now and not now['request']['two_pass'] and rest.get('pass') == 'preview':
+            rest['pass'] = 'off'        # changed to one pass since: it has no preview
+        return dict(rest, level=identity)
+    if not isinstance(said, dict):
+        return rest
+    rest = {key: value for key, value in rest.items() if key not in steps}
+    if said.get('model'):
+        return rest     # another maker's: its few steps are nothing without its files, so as a card that names no level
+    if said.get('fast_mode') not in (None, 'none'):
+        return dict(rest, quality=FAST, **{'pass': 'off'})
+    two = bool(said.get('two_pass'))
+    preview = two and rest.get('pass') == 'preview'
+    kept = ('base_steps', 'step_cache', *(('refine_steps', 'upscale_factor') if two else ()))
+    return dict(rest, **{'pass': 'preview' if preview else 'on' if two else 'off'}, **{key: said[key] for key in kept if said.get(key) is not None})
+
+
+def as_the_level_says(request, passes):
+    """Whether a card that names one of the five, with its usual passes and no steps of its own, leaves the rest to that level because
+    the person changed it: nothing is said beside its name then, which would be steps of the card's own."""
+    from . import comfy_bridge, levels
+    from .agent import schema
+    quality = request.get('quality') or schema.generate.shared()['properties']['quality']['default']
+    return PASSES[passes]['two_pass'] == schema.QUALITY.get(quality, (None,))[0] and quality in levels.changed(comfy_bridge.installation_root)
+
+
 def card_request(document, card, links, names, *, cast_card=None, shot_prompt=None, accepts=None, unsupported=None,
                  pictures=None, left_out=None, refused=None, one_run=None, prompts=None, starts=None):
     """One card's request and the cast cards' revisions it used. ObjectError when a source has nothing to give. Settings
@@ -1963,7 +2020,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     use, accel_use.card_start), as its page shows it; one that has made a video, or goes on from one, does not."""
     table = card_table(document)
     settings = dict(card.get('settings') or {})
-    if starts and not card.get('versions') and not any(settings.get(key) is not None for key in ('quality', 'pass', 'sampling', *SAMPLING_SETTINGS)) \
+    if starts and not card.get('versions') and not any(settings.get(key) is not None for key in ('quality', 'level', 'pass', 'sampling', *SAMPLING_SETTINGS)) \
             and not any(link['use'] in ('continue', 'refine') and link.get('enabled') is not False for link in links):
         settings.update(starts)
     request = dict(kind='generate')
@@ -2164,6 +2221,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             numbered = request['prompt']
     accepts = accepts or dict(top=set(TOP_SETTINGS) | {'sampling'}, sampling=set(SAMPLING_SETTINGS) | {'two_pass'}, enums={})
     unsupported = unsupported if unsupported is not None else []
+    settings = with_level(settings, continued)
     for key in TOP_SETTINGS:
         if settings.get(key) is None:
             continue
@@ -2192,7 +2250,8 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     passes = settings.get('pass')
     if passes in PASSES:
         # The fastest level is one pass and is refused with any sampling beside it, its own `off` too, which its cards carry.
-        if request.get('quality') != FAST:
+        own = any(settings.get(key) is not None for key in (*SAMPLING_SETTINGS, 'sampling'))
+        if request.get('quality') != FAST and 'level' not in request and (own or not as_the_level_says(request, passes)):
             request['sampling'] = dict(PASSES[passes])
         request['preview'] = passes == 'preview'
     # The card keeps the panel's flat names; the request keeps steps and their companions under sampling.
@@ -2563,10 +2622,12 @@ def in_two_passes(request, port=None, input_root=''):
     that has them, without a preview first (comfy_continuation.part_steps; the creation panel does the same). The job store
     refuses it otherwise, so its own checks say when. What changed: `level`, `preview` and `extends`, or None."""
     from .agent import spec as specs
-    from .agent.jobs import continuation_problems, original_audio_problems
+    from .agent.jobs import continuation_problems, original_audio_problems, single_block
     if request.get('kind') != 'generate' or request.get('refine_from'):
         return None
-    if request.get('quality') in (None, 'light', 'medium') and not request.get('sampling') and not request.get('preview'):
+    from . import comfy_bridge, levels
+    plain = request.get('quality') in (None, 'light', 'medium') and not request.get('sampling') and not request.get('preview')
+    if plain and not request.get('level') and (request.get('quality') or 'light') not in levels.changed(comfy_bridge.installation_root):
         return None
     probe = plannable(request)
     if request.get('continue_from') and 'continue_from' not in probe:
@@ -2574,8 +2635,15 @@ def in_two_passes(request, port=None, input_root=''):
     try:
         spec = specs.normalize(probe, port=port)
         original_audio_problems(spec, input_root)     # a sound used as it is says how long the video is
+        if spec.get('any_first') and not spec['preview'] and (spec.get('continue_from') or not single_block(spec)):
+            # A level's own two passes: only the steps of the parts are others.
+            return dict(extends=bool(request.get('continue_from')), level='medium' if spec.get('upscale_factor') == 1.5 else 'light')
+        if plain:
+            return None
         found = {problem.get('path') for problem in continuation_problems(spec)} & {'/quality', '/preview'}
     except specs.SpecError as error:
+        if plain:
+            return None
         found = {'/quality'} if any(problem.get('reason') in ('fast_parts', 'fast_continue') for problem in error.errors) else set()
     if not found:
         return None
@@ -2880,6 +2948,9 @@ class Runner:
                     blocks = (result.get('chain_plan') or {}).get('blocks') or []
                     if row.get('eased'):
                         entry['warnings'].append(dict(row['eased'], code='two_passes', parts=len(blocks)))
+                    keeps = self.kept_of_film(request, row, requests, rows, table)
+                    if keeps:
+                        entry['warnings'].append(dict(keeps, code='keeps_film'))
                     if blocks:
                         entry['chain'] = dict(parts=len(blocks))
                     seconds, span = (None, None) if without else self.queue_estimate(result.get('spec'))
@@ -2911,6 +2982,35 @@ class Runner:
         whole = not any(unsaid)
         return dict(revision=found['revision'], rows=answer, total_s=round(total) if whole else None, skipped=skipped,
                     total_range=[round(low), round(high)] if ranged and whole else None, **(dict(untimed=True) if untimed and not shown else {}))
+
+    def kept_of_film(self, request, row, requests, rows, table):
+        """What a video that goes on from another keeps of that one instead of what its card's quality level says (accel_again);
+        None for any other video. One that is made first in the same run is told by its own card."""
+        from . import accel_again
+        from .comfy_bridge import installation_root
+        if request.get('kind') != 'generate' or not request.get('continue_from') or not isinstance(request['continue_from'], dict):
+            return None
+        root, cards = installation_root(), {'@' + str(one.get('ref')): (one, its['card']) for one, its in zip(requests, rows)}
+
+        def chosen(card):
+            settings = (table.get(card) or {}).get('settings') or {}
+            own = settings.get('quality') is None and any(settings.get(name) is not None for name in ('sampling', 'base_steps'))
+            return accel_again.level_names(root, settings.get('level') or settings.get('quality') or ('' if own else 'light'),
+                                           {} if own else settings.get('level_values'))
+
+        def film():
+            source, seen = request['continue_from'], set()
+            while str(source.get('from_job', '')).startswith('@'):
+                name = source['from_job']
+                if name in seen or name not in cards:
+                    return None
+                seen.add(name)
+                one, card = cards[name]
+                if not isinstance(one.get('continue_from'), dict):
+                    return chosen(card)
+                source = one['continue_from']
+            return accel_again.film_names(root, self.objects.output_root, self.jobs.source_video(source))
+        return accel_again.kept_of_film(root, film, lambda: chosen(row['card']))
 
     def continues(self, request, spec, planned):
         """Whether a video can continue the one of the same batch it names, which plannable() took out: SpecError with what

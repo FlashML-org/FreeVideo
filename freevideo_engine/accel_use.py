@@ -29,7 +29,7 @@ def shown():
     """Whether there is an acceleration page at all: the launcher asks this for the page, and everything here asks it for what was
     chosen there. Without the page nothing says so anywhere, and a set chosen while there was one stays in its file and
     counts for nothing: every video is made as recommended."""
-    return os.environ.get(SWITCH) == '1' and sys.platform != 'darwin'       # no piece of it runs on a Mac
+    return os.environ.get(SWITCH, '1') == '1' and sys.platform != 'darwin'       # no piece of it runs on a Mac
 
 
 class NotKnown(RuntimeError):
@@ -340,6 +340,28 @@ def _row(values):
             float(values.get('upscale_factor') or 2) if two else 2.)
 
 
+def model_for(root, record, values, levels_too=False):
+    """The name of the video model a request with these steps is made with (accel_record names a first installation's 'vdn'), as
+    stamp and comfy_bridge.generate choose it, for what is said of a request before it is queued. `record`: machine.json's.
+    With `levels_too` they may be those of a level that was saved or changed; None where two such levels, or one and the set
+    in use, have the same steps and not the same model."""
+    from .chosen_model import usual
+    row = _row(values)
+
+    def own():
+        return usual(record, own=True)[0] or 'vdn'
+    if levels_too:
+        from . import levels
+        said = [level['request'] for level in levels.here(root).listing()['levels'] if (level['own'] or level['changed']) and level['usable']]
+        found = {one.get('model') or own() for one in (*said, _in_use(root) and request(root)) if one and _row(one) == row}
+        if found:
+            return found.pop() if len(found) == 1 else None
+    use = None if row[0] else model_in_use(root, values)
+    if use:
+        return use['request']['model']
+    return own() if row[0] or own_in_use(root) else usual(record)[0] or 'vdn'
+
+
 def own_steps(inputs, said):
     """Whether a request's steps are the set's and no level's."""
     if inputs.get('continue_from'):
@@ -347,6 +369,14 @@ def own_steps(inputs, said):
     try:
         mine = _row(inputs)
         return mine == _row(said) and _level(*mine) is None
+    except (TypeError, ValueError):
+        return False
+
+
+def _its_steps(inputs, said):
+    """Whether a request has the steps of this set, which names no model: they are for the installation's own."""
+    try:
+        return bool(said) and not said.get('model') and _row(inputs)[:4] == _row(said)[:4]      # a preview has a size and no cache of its own
     except (TypeError, ValueError):
         return False
 
@@ -368,7 +398,7 @@ def _suits(inputs, use):
 
 def steps_of_a_set(root, base):
     """Whether two passes with this count in the first can only be left from a set with a model: the installation's own
-    has none but the usual count, and a LoRA on this computer was made for this one. A card or an older work keeps the
+    has none but the usual count, or those of a level that names no model, and a LoRA on this computer was made for this one. A card or an older work keeps the
     steps, not the set."""
     from .chosen_model import step_counts
     return base in step_counts(_record(root))
@@ -376,7 +406,10 @@ def steps_of_a_set(root, base):
 
 def _left_over(inputs, level, seen, root):
     """Whether a request that gets no model has the steps of a set that names one. Two passes at another count than 8
-    say so by themselves: without such a set they are never asked for in a set's name, nor by a card that kept them."""
+    say so by themselves: without such a set they are never asked for in a set's name, nor by a card that kept them. So does
+    the acceleration of an earlier video, taken for this one, which a service started since does not know any more: one pass of
+    a few steps without its model is no picture."""
+    from .accel_again import ONCE
     if inputs.get('continue_from'):
         return False
     try:
@@ -387,7 +420,7 @@ def _left_over(inputs, level, seen, root):
         return False
     if level != LEVEL:
         return two and root is not None and steps_of_a_set(root, base)
-    return (isinstance(seen, str) and seen in _with_model or two and base != RECOMMENDED['base_steps'])
+    return (isinstance(seen, str) and (seen in _with_model or seen.startswith(ONCE)) or two and base != RECOMMENDED['base_steps'])
 
 
 # What a waiting job kept of the set in use when it was added (kept), for the video in parts that is begun with it now.
@@ -452,6 +485,11 @@ def stamp(prompt, node, root):
                 using = _in_use(folder)
             else:
                 using = before
+            if named and seen != (using or {}).get('at'):
+                # A quality level the person changed or saved: what it says goes with this one video, whatever is in use.
+                from .levels import kept as of_level
+                using = of_level(folder, seen) or using
+                before = using if using and using.get('at') == seen else before
         if using and not (named and seen != using.get('at')):
             said = request(folder, using=using) if before is None else using.get('request')
             if said and said.get('model'):
@@ -466,7 +504,8 @@ def stamp(prompt, node, root):
             inputs[SET_KEY] = seen
     if said:
         inputs[SET_KEY] = str(using.get('at') or '')
-        if not requested_level(prompt, node) and own_steps(inputs, said):
+        if not requested_level(prompt, node) and own_steps(inputs, said) and (
+                said.get('model') or not said['two_pass'] or said['base_steps'] == RECOMMENDED['base_steps']):
             inputs[REQUESTED_LEVEL_KEY] = LEVEL     # a canvas card or a program with the set's steps: the set, as in Create
         if said['attention']:
             inputs[ATTENTION_KEY] = said['attention']
@@ -478,7 +517,7 @@ def stamp(prompt, node, root):
             inputs[SPARSE_KEY] = False
     elif said and not said.get('model') and _own_name(folder):
         inputs[MODEL_KEY] = _own_name(folder)
-    elif _left_over(inputs, requested_level(prompt, node) or level, inputs.get(SET_KEY) or seen, folder):
+    elif not (named and _its_steps(inputs, said)) and _left_over(inputs, requested_level(prompt, node) or level, inputs.get(SET_KEY) or seen, folder):
         if requested_level(prompt, node) == LEVEL:      # else a card's own steps: the attention goes with every level
             for key in (ATTENTION_KEY, SET_KEY, REQUESTED_LEVEL_KEY):
                 inputs.pop(key, None)
@@ -511,7 +550,13 @@ def _own_name(root):
 def _names_of(root, at, names):
     """Whether the set in use, by its `at`, is made with this (model, lora)."""
     use = model_in_use(root)
-    return bool(use) and use['at'] == at and (use['request']['model'], use['request']['model_lora']) == names
+    if not use or use['at'] != at:
+        from .levels import kept as of_level
+        try:
+            use = of_level(root, at)
+        except OSError:
+            return False
+    return bool(use) and (use['request'].get('model'), use['request'].get('model_lora')) == names
 
 
 def _made_with(video, output_root):
@@ -599,13 +644,13 @@ def settle(inputs, output_root):
                 values['model_sparse'] = sparse         # as the film has it so far, whichever set is in use
                 if inputs.get('base_steps') != first_pass_steps(count):
                     values.update(two_pass=True, base_steps=first_pass_steps(count), refine_steps=theirs, step_cache='none')
-                elif second is not None and inputs.get('refine_steps') == RECOMMENDED['refine_steps']:
-                    values['refine_steps'] = theirs
                 if inputs.get('chosen_set') and (given_up(root, inputs['chosen_set'])
                                                  or not _names_of(root, inputs['chosen_set'], names)):
                     # The set is not tried again, or it is about another model than the film's: how this part ends says
                     # nothing about it.
                     values.update(attention='', chosen_set='')
+            if second is not None and values.get('refine_steps') == RECOMMENDED['refine_steps']:
+                values['refine_steps'] = theirs         # nobody chose those: a level without a second pass made in parts, or one kept before its LoRA named its own
             if _fits(values, found):
                 return values, count, False, second
     if not named:
@@ -626,6 +671,21 @@ def own_points(model, lora):
     # Without a name it is made with the usual model, which may have an acceleration LoRA of its own.
     found = _installed(machine, model, lora or '') if model and model != chosen_model.OWN else chosen_model.for_usual(machine, own=bool(model))
     return bool(found) and chosen_model.own_points(found[1])
+
+
+def any_first_pass(level, model):
+    """Whether two passes may have any first-pass count (two_pass.level_steps): for the steps of a set, which a person chose, and
+    not with an acceleration LoRA, which was made for one count, nor with another model."""
+    if level != LEVEL:
+        return False
+    from . import chosen_model, comfy_bridge
+    if model and model != chosen_model.OWN:
+        return False
+    try:
+        machine = comfy_bridge.installation()[1]
+    except (OSError, ValueError, RuntimeError):         # the video itself says so
+        return False
+    return not chosen_model.for_usual(machine, own=bool(model))[1]
 
 
 def queued(level, attention, at):
@@ -669,9 +729,14 @@ def _gone(value):
 
 
 def _failing(value, at):
-    row = value.get('failing')
-    count = row.get('count') if isinstance(row, dict) and row.get('at') == at else 0
-    return count if type(count) is int else 0
+    return _failings(value).get(at, 0)
+
+
+def _failings(value):
+    """{at: failures in a row}. The last one stands as {at, count}, as it did when there was one at a time; the others beside it."""
+    row = value.get('failing') if isinstance(value.get('failing'), dict) else {}
+    others = row.get('others') if isinstance(row.get('others'), dict) else {}
+    return {at: count for at, count in {**others, row.get('at'): row.get('count')}.items() if isinstance(at, str) and type(count) is int and count > 0}
 
 
 def given_up(root, at):
@@ -687,9 +752,13 @@ def ended(root, at, failed):
     Returns whether the set in use was given up for it: another one chosen since stays."""
     def change(value):
         count = _failing(value, at) + 1 if failed else 0
+        others = {one: said for one, said in _failings(value).items() if one != at}
         value.pop('failing', None)
         if 0 < count < IN_A_ROW:
-            value['failing'] = dict(at=at, count=count)
+            value['failing'] = dict(at=at, count=count, **(dict(others=dict(list(others.items())[-GIVEN_UP:])) if others else {}))
+        elif others:
+            last = list(others)[-1]
+            value['failing'] = dict(at=last, count=others.pop(last), **(dict(others=others) if others else {}))
         if count < IN_A_ROW:
             return False
         value['given_up'] = ([one for one in _gone(value) if one != at] + [at])[-GIVEN_UP:]
@@ -795,7 +864,7 @@ def register_routes(server, web, root):
         try:
             count = await asyncio.to_thread(lambda: again(root()))
         except Exception as error:              # noqa: BLE001 - the page says that it did not start
-            logging.warning('[FreeVideo] The files of the chosen acceleration could not be asked for', exc_info=True)
+            logging.warning('[FreeVideo] The files of the chosen acceleration could not be asked for: %s', type(error).__name__)
             return web.json_response(dict(reason=getattr(error, 'reason', None) or 'failed'), status=409, headers={'Cache-Control': 'no-store'})
         return web.json_response(dict(started=count), headers={'Cache-Control': 'no-store'})
 

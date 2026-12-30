@@ -1,564 +1,375 @@
-"""Real Windows: whole weight files go once a base and small files stand for them, and come back (freevideo_engine/shared_weights.py).
+"""Real Windows: H3 is read from this installation's own whole weights and one small file, byte for byte the published H3 (freevideo_engine/shared_reading.py).
 
-    python shared_windows.py SOURCE        SOURCE: the folder that has freevideo_engine; Python: one with PyTorch (its processor build does), NumPy and safetensors
+    python shared_windows.py SOURCE WORK        SOURCE: the folder that has freevideo_engine; WORK: a new folder; Python: one with PyTorch (its processor
+                                                build does), NumPy and safetensors. FILES: how many weight files, 6 when it is not set (51 are all)
 
-Small weights, made here, in a new temporary folder that stays. Prints OK or BAD for each check; what cannot be told is BAD. The last
-line is VERDICT: PASS, FAIL or CANNOT TELL (it did not get to its end); the exit code is 0 for PASS alone. The drive is not filled and no network is used. Only what stands for the drive or the crash is replaced."""
-import collections, ctypes, errno, hashlib, io, json, os, shutil, stat, struct, subprocess, sys, tempfile, threading, time, traceback
+The published files are fetched, about 6 GB. Everything is done by the product's own code; only the list of weight files is shorter. Prints OK or BAD for each
+check. The last line is VERDICT: PASS, FAIL or CANNOT TELL (it did not get to its end); the exit code is 0 for PASS alone."""
+import copy, hashlib, json, os, struct, subprocess, sys, time, traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-FILES = 'blocks/00.safetensors', 'blocks/01.safetensors', 'root.safetensors'
-CACHE = 'prepared/usual/cache'
-CHECKS = 26
-LIMIT = 600           # seconds for one check; the longest took 70 on Windows
-IN, NOTE = 'usual/cache/', 'usual/cache/shared.json'        # names in a tree_of
-HOLD = 'import sys, time; held = open(sys.argv[1], "rb"); print(1, flush=True); time.sleep(float(sys.argv[2]))'      # shares reading and writing, not deleting
-LEASE = ('import sys, time; sys.path.insert(0, sys.argv[1]); from freevideo_engine.locking import runtime_lock; '
-         'held = runtime_lock(sys.argv[2], inherit=False, shared=sys.argv[3] == "shared"); held.__enter__(); print(1, flush=True); time.sleep(600)')
+SOURCE, WORK = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+sys.path.insert(0, str(SOURCE))
+import torch
+torch.set_num_threads(2)
+from safetensors import safe_open
+from freevideo_engine import beside_install, model_folder, prepared_model, shared_reading, weight_delta, weight_own
+from freevideo_engine.long_paths import io_path
+
+NAME, LORA, WAY = 'h3', 'pika-8step', 'upgrade-0.7'
+ROOT = WORK / 'my FreeVideo \u6d4b\u8bd5' / 'engine'
+BAD, DONE = [], []
+CHILD = '''import json, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from freevideo_engine import beside_install
+beside_install.install(sys.argv[2], sys.argv[3], [sys.argv[4]], spec=json.loads(Path(sys.argv[5]).read_text(encoding='utf-8')))
+print('ENDED BY ITSELF', flush=True)'''
 
 
-def deep(path):
-    """This script's own way to a path of any length."""
-    return Path('\\\\?\\' + os.path.abspath(path))
+class CannotTell(Exception):
+    pass
 
 
-# ---- small weights, laid out as the real ones
-
-def pack(tensors, metadata):
-    width, head, data = {'I32': 4, 'F32': 4, 'BF16': 2}, {'__metadata__': metadata}, b''
-    for name, (kind, shape, raw) in sorted(tensors.items(), key=lambda item: -width.get(item[1][0], 1)):
-        head[name] = dict(dtype=kind, shape=shape, data_offsets=[len(data), len(data) + len(raw)])
-        data += raw
-    head = json.dumps(head).encode()
-    head += b' ' * (-len(head) % 8)
-    return struct.pack('<Q', len(head)) + head + data
+def say(good, what, more=''):
+    (DONE if good else BAD).append(what)
+    print('OK ' if good else 'BAD', what, '' if good else more, flush=True)
 
 
-def make(root):
-    """An installation in `root`: the usual model whole, the base and the small files beside it, and the change that makes the
-    base from the whole ones. What the catalog says of them."""
-    import numpy, torch
-    from freevideo_engine import beside_install, weight_delta, weight_own, weight_upgrade
-    random, change, rows, under, small = numpy.random.default_rng(7), {}, [], [], []
+def digest(path):
+    with io_path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
-    def real(count, kind='F32'):
-        return kind, [1, count], random.random(count * (4 if kind == 'F32' else 2) // 4, 'f4').tobytes()
 
-    def put(place, data):
-        place.parent.mkdir(parents=True, exist_ok=True)
-        place.write_bytes(data)
-        return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
-    for number, file in enumerate(FILES):
-        layer, inside = ('transformer_blocks.%d.' % number, 'attn.orig.') if file.startswith('blocks') else ('token_refiner.refiner_blocks.0.', 'attn.')
-        before, same, norm = random.integers(-128, 128, (96, 112), 'i1'), real(500), real(64, 'BF16')
-        step = (random.random(before.shape) < .04) * random.choice([-1, 1], before.shape) + (random.random(before.shape) < .001) * 9
-        step.flat[7], step.flat[1000:1400] = 9, 0       # a change of more than one, and a long way to the next
-        after = before + step.astype('i1')              # wraps, as the real change does
-        old = {layer + inside + 'to_k.weight_int8': ('I8', [96, 112], before.tobytes()), layer + inside + 'to_k.weight_scale': real(96),
-               layer + inside + 'to_q.weight': same, layer + 'norm1.weight': norm, layer + 'attn.linear_attention.alpha.up.weight': real(192, 'BF16')}
-        new = {layer + 'attn.to_k.weight_int8': ('I8', [96, 112], after.tobytes()), layer + 'attn.to_k.weight_scale': real(96),
-               layer + 'attn.to_q.weight': same, layer + 'norm1.weight': norm}
-        change[layer + 'attn.to_k.weight_scale'] = new[layer + 'attn.to_k.weight_scale']
-        for part, value in weight_delta.encode(torch.from_numpy(after - before)).items():
-            change[layer + 'attn.to_k.weight_int8.' + part] = {'code': 'U8', 'at': 'I32', 'by': 'I8'}[part], list(value.shape), value.numpy().tobytes()
-        data = pack(new, dict(d='4', e='5'))
-        size = struct.unpack('<Q', data[:8])[0]
-        change[weight_upgrade.HEAD + file] = 'U8', [size], data[8:8 + size]
-        rows.append(dict(put(root / CACHE / file, pack(old, dict(a='1', b='2', c='3'))), file=file))
-        under.append(dict(put(root / 'made/base/cache' / file, data), file='cache/' + file))
-        size, digest = weight_own.make(root / CACHE, root / 'made/base/cache', file, root / 'made/small' / file, base_sha256=under[-1]['sha256'])
-        small.append(dict(file=file, bytes=size, sha256=digest))
-    (root / CACHE / 'manifest.json').write_text(json.dumps(dict(groups=rows)))
-    (root / 'change.safetensors').write_bytes(pack(change, dict(format=weight_upgrade.FORMAT)))
-    spec = dict(repo='owner/name', revision='a' * 40, since='9.0.0', models=dict(second=dict(cache='cache', packages=dict(
-        base=dict(folder='base', files=under), usual=dict(folder='small', files=small, own=dict(whole={row['file']: row['sha256'] for row in rows}))))))
-    for package, folder in (('base', 'base'), ('usual', 'small')):
-        place = beside_install.place(root, spec, 'second', package)
-        place.parent.mkdir(parents=True)
-        (root / 'made' / folder).replace(place)
+def shorter(files):
+    """The product's own catalogue, for these weight files only."""
+    spec = copy.deepcopy(beside_install.catalog())
+    packages, inside = spec['models'][NAME]['packages'], spec['models'][NAME]['cache'] + '/'
+    every = packages[WAY]['upgrade']['from']
+    packages[WAY]['upgrade']['from'] = {name: every[name] for name in files}
+    packages['base']['files'] = [row for row in packages['base']['files'] if row['file'].removeprefix(inside) not in every or row['file'].removeprefix(inside) in files]
     return spec
 
 
-# ---- the work, and what has to be there afterwards
+def put_there(files):
+    """An installation with today's whole weights, as a first installation leaves them."""
+    ROOT.mkdir(parents=True)
+    selection = prepared_model.select(None, ROOT, scale_granularity='int8_convrot') or {}
+    cache, prefix = Path(selection['cache']), 'int8-convrot/cache/'
+    rows = [row for row in prepared_model.catalog()['variants']['int8_convrot']['files'] if row['file'] in {prefix + name for name in ('manifest.json', *files)}]
+    if len(rows) != len(files) + 1:
+        raise CannotTell('the list of whole weights has other names')
+    began = time.monotonic()
 
-def do(work, state, **more):
-    from freevideo_engine import shared_weights
-    if work == 'collect':
-        return shared_weights.collect(state, 'second', 'usual', spec=SPEC, **more)
-    return shared_weights.give_back(state / CACHE, **more)
+    def one(row):
+        path = cache / row['file'].removeprefix(prefix)
+        io_path(path.parent).mkdir(parents=True, exist_ok=True)
+        beside_install.transfer(ROOT, dict(row, repo=selection['repo'], revision=selection['revision']), io_path(path), lambda: None, lambda current: None)
+        if digest(path) != row['sha256']:
+            raise CannotTell('not the published file: ' + row['file'])
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, rows))
+    print('%d whole weight files, %.1f GB, in %d s' % (len(files), sum(row['bytes'] for row in rows) / 1e9, time.monotonic() - began), flush=True)
+    (ROOT / 'machine.json').write_text(json.dumps(dict(cache=str(cache), python=sys.executable)), encoding='utf-8')
+    return cache
 
 
-def tree_of(folder):
-    """{file: SHA-256}. Not the locks, nor a .tmp: what is left of a note whose writing was ended."""
-    folder = deep(folder)
-    return {path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in folder.rglob('*') if path.is_file() and path.suffix not in ('.lock', '.tmp')}
+def as_it_is(folder, whole=True):
+    """{file: size, time, SHA-256}. The time of a file that a check put back is set back with it."""
+    return {path.relative_to(folder).as_posix(): (path.stat().st_size, path.stat().st_mtime_ns, digest(path) if whole else '')
+            for path in sorted(Path(folder).rglob('*')) if path.is_file()}
 
 
-def differs(state, right):
-    """'' when every file, of the base and the small ones too, is `right` bit for bit, and there is no other."""
-    found = {name for name, _ in set(tree_of(state / 'prepared').items()) ^ set(right.items())}
-    return 'other than expected: ' + ', '.join(sorted(found)) if found else ''
+class Here:
+    def __init__(self, files, cache, spec):
+        self.files, self.usual, self.spec = files, cache, spec
+        packages = spec['models'][NAME]['packages']
+        self.base = beside_install.place(ROOT, spec, NAME, 'base') / spec['models'][NAME]['cache']
+        self.change = beside_install.place(ROOT, spec, NAME, WAY) / packages[WAY]['upgrade']['change']
+        self.row = next(row for row in packages[WAY]['files'] if row['file'] == packages[WAY]['upgrade']['change'])
+        inside = spec['models'][NAME]['cache'] + '/'
+        self.right = {row['file'].removeprefix(inside): row for row in packages['base']['files'] if row['file'].removeprefix(inside) in files}
+        self.fetched, self.first, self.kept = [], {}, None
+
+    def install(self, work=None, **more):
+        """The product's install or repair; what it fetches is noted, and the change comes from the copy that was kept once there is one."""
+        self.fetched, self.first = [], {}
+
+        def fetch(root, row, path, check, progress):
+            name = row['file'].rpartition('/')[2]
+            self.fetched.append(row['file'])
+
+            def tell(current):
+                self.first.setdefault(name, current)
+                progress(current)
+            if self.kept is not None and row['sha256'] == self.row['sha256']:
+                io_path(path).write_bytes(io_path(self.kept).read_bytes())
+                return
+            beside_install.transfer(root, row, path, check, tell)
+        return (beside_install.repair(ROOT, NAME, spec=self.spec, fetch_file=fetch) if work == 'repair'
+                else beside_install.install(ROOT, NAME, [LORA], spec=self.spec, fetch_file=fetch, **more))
+
+    def look(self):
+        return beside_install.look(ROOT, NAME, [LORA], spec=self.spec)
+
+    def made(self, file, write=None):
+        """The weight file as the model reads it, tensor by tensor, put together again: its SHA-256 and size."""
+        places = shared_reading.Places(self.base)
+        found = places.of(file)
+        if len(found) == 1:
+            return digest(found[0]), io_path(found[0]).stat().st_size
+        with weight_own.Weights(found[1]) as mine:
+            head = bytes(mine.raw(weight_own.HEAD + file))
+        rows = sorted(((name, row['data_offsets']) for name, row in json.loads(head).items() if name != '__metadata__'), key=lambda each: each[1])
+        total, at, out = hashlib.sha256(), 0, None if write is None else io_path(write).open('wb')
+
+        def put(data):
+            total.update(data)
+            if out is not None:
+                out.write(data)
+        try:
+            put(struct.pack('<Q', len(head)) + head)
+            for name, (begin, end) in rows:
+                data = memoryview(places.tensor(file, name).contiguous().reshape(-1).view(torch.uint8).numpy())
+                if begin != at or data.nbytes != end - begin:
+                    raise ValueError('another size than the published one: ' + name)
+                put(data)
+                at = end
+        finally:
+            if out is not None:
+                out.close()
+        return total.hexdigest(), 8 + len(head) + at
+
+    def same(self, files, what):
+        """These files read as the published H3."""
+        wrong = [file for file in files if self.made(file) != (self.right[file]['sha256'], self.right[file]['bytes'])]
+        say(not wrong, what, ', '.join(wrong))
+
+    def refused(self, what):
+        """Nothing is read as H3, and the usual model goes on."""
+        try:
+            self.made(self.files[1])
+            said = 'it was read'
+        except (ValueError, OSError) as error:
+            said = ''
+            print('    it says: %s: %s' % (type(error).__name__, str(error)[:120]), flush=True)
+        say(not said, what + ': not read as H3', said)
+        say(self.usual_reads(), what + ': the usual model is read all the while')
+
+    def usual_reads(self):
+        """The usual model, read without opening the change even once."""
+        file, places = self.files[1], shared_reading.Places(self.usual)
+        with mock.patch.object(weight_own, 'Weights', side_effect=AssertionError('the change was opened')), safe_open(str(io_path(self.usual / file)), 'pt') as opened:
+            name = sorted(opened.keys())[0]
+            return places.entry(file) == self.usual / file and torch.equal(places.tensor(file, name), opened.get_tensor(name))
 
 
-def goes_on(work, state):
-    """'' when the work, called now, ends right. The system may take a moment to let go of what an ended process held."""
-    until = time.monotonic() + 10
+def end_all(child):
+    """The process and the curl it started, as when the power goes."""
+    if child.poll() is None:
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(child.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        else:
+            os.killpg(child.pid, 9)
+    child.kill()
+    child.wait()
+
+
+def cut_short(here):
+    """The first installation of the acceleration is ended in the middle of the change; the next one goes on."""
+    listed = WORK / 'catalogue.json'
+    listed.write_text(json.dumps(here.spec), encoding='utf-8')
+    log = (WORK / 'child.log').open('wb')
+    child = subprocess.Popen([sys.executable, '-B', '-c', CHILD, str(SOURCE), str(ROOT), NAME, LORA, str(listed)], stdout=log, stderr=subprocess.STDOUT,
+                             start_new_session=os.name != 'nt')
+    until, size = time.monotonic() + 900, 0
+    try:
+        while child.poll() is None and time.monotonic() < until:
+            here_now = io_path(here.change.parent)
+            size = max((path.stat().st_size for path in here_now.glob(here.change.name + '*partial') if path.is_file()), default=0) if here_now.is_dir() else 0
+            if size > here.row['bytes'] * .15:
+                break
+            time.sleep(.02)
+        ended = child.poll() is not None
+    finally:
+        end_all(child)
+        log.close()
+    if ended or not size:
+        raise CannotTell('it was not ended in the middle: ' + (WORK / 'child.log').read_text(encoding='utf-8', errors='replace')[-600:])
+    print('    ended with %.2f of %.2f GB of the change' % (size / 1e9, here.row['bytes'] / 1e9), flush=True)
+    say(not here.look()['ready'], 'ended in the middle: it is not taken for installed')
+    say(here.usual_reads(), 'ended in the middle: the usual model is read')
+    until = time.monotonic() + 30        # the system may take a moment to let go of what an ended process held
     while True:
         try:
-            do(work, state)
-            return differs(state, AFTER[work])
-        except Exception as error:
-            let_go(error)
-            if reason(error) not in ('busy', 'in_use') or time.monotonic() > until:
-                return work + ' raised ' + said(error)
-        time.sleep(.2)
-
-
-def let_go(error):
-    """The calls an error remembers may still have files open."""
-    while error is not None:
-        traceback.clear_frames(error.__traceback__)
-        error = error.__cause__ or error.__context__
-
-
-def reason(error):
-    return getattr(error, 'reason', None)
-
-
-def said(error):
-    return '%s: %s %s' % (type(error).__name__, error, getattr(error, 'details', ''))
-
-
-def dated(source, target):
-    """A copy with its time, which tells whole files that came back from those that never went, but not read-only."""
-    shutil.copyfile(source, target)
-    when = os.stat(source)
-    os.utime(target, ns=(when.st_atime_ns, when.st_mtime_ns))
-
-
-def fresh(first, name):
-    state = ROOT / name
-    shutil.copytree(deep(first), deep(state), ignore=shutil.ignore_patterns('*.lock'), copy_function=dated)
-    deep(state / 'machine.json').write_text(json.dumps(dict(cache=str(state / CACHE), python=sys.executable)), encoding='utf-8')
-    return state
-
-
-def lost(state):
-    """'' when each weight file is there whole and right, or can be made from the base and the small one: tried on a copy."""
-    there = tree_of(state / 'prepared')
-    found = ['a wrong %s is in use' % file for file in FILES if there.get(IN + file, WHOLE[IN + file]) != WHOLE[IN + file]]
-    found += filter(None, [goes_on('give_back', fresh(state, state.name + ' tried'))])
-    return found and 'NOT READABLE, ' + ', '.join(found)
-
-
-def other(code, *given):
-    """Another process that holds something now."""
-    process = subprocess.Popen([sys.executable, '-B', '-c', code, *map(str, given)], stdout=subprocess.PIPE)
-    if not process.stdout.readline():
-        raise RuntimeError('the other process holds nothing')
-    return process
-
-
-def end(process):
-    process.kill()              # TerminateProcess
-    process.wait()
-    process.stdout.read()       # a virtual environment's python.exe has the real one below it: gone when the pipe is
-
-
-# ---- a process that waits before file operation number `stop`, to be ended there
-
-def child(stop, work, state):
-    import torch
-    from freevideo_engine import shared_weights, weight_own
-    count, real_open, real_sync = 0, io.open, os.fsync
-
-    def step(name):
-        nonlocal count
-        count += 1
-        if count == stop:
-            print(name, flush=True)
-            time.sleep(600)
-
-    class Torn(io.BufferedWriter):
-        writes = 0
-
-        def write(self, data):
-            self.writes += 1
-            if self.writes != 3:
-                return super().write(data)
-            data = memoryview(data).cast('B')
-            super().write(data[:len(data) // 2])
-            self.flush()
-            step('half written')
-            return super().write(data[len(data) // 2:])
-
-    def seen(event, given):
-        if event in ('os.remove', 'os.rename', 'os.rmdir') and str(state) in str(given[0]) \
-                or event == 'open' and str(state) in str(given[0]) and set('wa+') & set(str(given[1])):
-            step(event)
-    io.open = lambda file, mode='r', *more, **named: Torn(io.FileIO(file, mode)) if mode == 'wb' else real_open(file, mode, *more, **named)
-    os.fsync = lambda number: (step('flush'), real_sync(number))[1]
-    sys.addaudithook(seen)
-    do(work, state)
-    print('finished', flush=True)
-
-
-def killed(work, first, places):
-    """Ended before each file operation in turn, each time from the start; then done again, and the other way on a copy."""
-    bad, names = [], []
-    for stop in range(1, 400):
-        state = fresh(first, 'killed %s %d' % (work, stop))
-        with (state / 'errors.txt').open('wb') as errors:
-            process = subprocess.Popen([sys.executable, '-B', __file__, SOURCE, str(stop), work, str(state), json.dumps(SPEC)],
-                                       stdout=subprocess.PIPE, stderr=errors)
-            limit = threading.Timer(300, process.kill)
-            limit.start()
-            name = process.stdout.readline().decode().strip()
-            limit.cancel()
-            end(process)
-        if name == 'finished':
+            here.install()
             break
-        if not name:
-            bad.append('stop %d: ended by itself, see %s' % (stop, state / 'errors.txt'))
-            break
-        names.append(name)
-        bad += ['stop %d (%s): %s' % (stop, name, found) for found in
-                (lost(state), goes_on('collect', fresh(state, state.name + ' turned')), goes_on(work, state)) if found]
-    return (not bad and name == 'finished' and places <= set(names),
-            '; '.join(bad[:4]) or 'ended at %d places (%s), %s' % (len(names), ', '.join(sorted(set(names))), 'then finished' if name == 'finished' else 'no end'))
+        except beside_install.Stopped as error:
+            if error.reason not in ('busy', 'in_use') or time.monotonic() > until:
+                raise
+            time.sleep(1)
+    began = here.first.get(here.change.name, 0)
+    say(began >= size * .9, 'it goes on where it was ended', 'the change began again at %d of %d' % (began, size))
+    say(here.look()['ready'], 'it is installed')
 
 
-# ---- something in the way
+def accelerated(here):
+    """An acceleration on top: from the whole weights by both changes, and from the published H3 file by its own alone."""
+    packages = here.spec['models'][NAME]['packages']
+    file_of = beside_install.place(ROOT, here.spec, NAME, LORA) / packages[LORA]['lora']['change']
+    delta, flat, bad, changed, looked = weight_delta.WeightDelta(file_of), lambda value: value.clone().reshape(-1), [], 0, 0
+    plain = lambda value: value.reshape(-1).view(torch.uint8)
+    written = {}
+    for layer, change in delta.layers.items():
+        file = weight_delta.layer_file(layer)
+        if file not in here.files:
+            continue
+        if file not in written:
+            written[file] = WORK / ('published-%d.safetensors' % len(written))
+            if here.made(file, written[file])[0] != here.right[file]['sha256'] or digest(written[file]) != here.right[file]['sha256']:
+                raise CannotTell('the H3 file to compare with is not the published one')
+        found = here.places.of(file)
+        inner = [name for name in weight_own.layout(*found, file) if name.startswith(layer + '.')]
+        with safe_open(str(io_path(written[file])), 'pt') as opened:
+            right = {name.removeprefix(layer + '.'): flat(opened.get_tensor(name)) for name in inner}
+        before = {name: value.clone() for name, value in right.items()}
+        # As the engine has it: what lies in the files, then what leads back to H3, then the acceleration.
+        lies = weight_own.layout(*found, file)
+        ours = {}
+        for path in found:
+            with safe_open(str(io_path(path)), 'pt') as opened:
+                ours.update({name.removeprefix(layer + '.'): flat(opened.get_tensor(lies[name][1])) for name in inner if lies[name][0] == path})
+        shared_reading.Own(found[1], layer + '.').settle({name: value for name, value in ours.items()})
+        change.put({name: right[name] for name in (*change.changes, *change.whole)})
+        change.sizes = {}
+        change.put({name: ours[name] for name in (*change.changes, *change.whole)})
+        looked += len(inner)
+        bad += [layer + '.' + name for name in right if not torch.equal(plain(right[name]), plain(ours[name]))]
+        changed += sum(not torch.equal(plain(before[name]), plain(ours[name])) for name in right)
+    print('    %d tensors, %d of them changed by the acceleration' % (looked, changed), flush=True)
+    say(looked and changed and not bad, 'with an acceleration on top each tensor is that of the published H3 with it', ', '.join(bad[:5]))
+    for path in written.values():
+        path.unlink()
 
-def stops(work, state, why, *, holder=lambda: None, before=None, file='', **more):
-    """The work has to stop with the reason `why`. `before`: the files as they have to be then. Afterwards it goes on."""
-    holding, error = holder(), None
+
+def flip(path, keep_time):
+    """One part in the middle becomes another; the size stays, and the time when asked."""
+    path = io_path(path)
+    was = path.stat()
+    with path.open('r+b') as stream:
+        stream.seek(was.st_size // 2)
+        part = stream.read(4096)
+        stream.seek(was.st_size // 2)
+        stream.write(bytes(255 - value for value in part))
+    if keep_time:
+        os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+
+
+def damaged(here):
+    some, change = here.files[1:3], io_path(here.change)
+    here.kept = WORK / 'kept.safetensors'
+    here.kept.write_bytes(change.read_bytes())
+    only_change = lambda: len(here.fetched) == 1 and here.fetched[0].endswith('/' + here.change.name)
+
+    change.unlink()
+    told = here.look()
+    say(not told['ready'] and told['download_bytes'] == here.row['bytes'], 'the change is gone: it is said, with its size', str(told))
+    here.refused('the change is gone')
+    here.install()
+    say(only_change() and here.look()['ready'], 'the change is gone: it alone comes again', str(here.fetched))
+    here.same(some, 'the change is gone: afterwards H3 is read again')
+
+    with change.open('r+b') as stream:
+        stream.truncate(here.row['bytes'] // 2)
+    say(not here.look()['ready'], 'half of the change: it is said')
+    here.refused('half of the change')
+    here.install()
+    say(only_change() and here.look()['ready'], 'half of the change: it alone comes again', str(here.fetched))
+    here.same(some, 'half of the change: afterwards H3 is read again')
+
+    flip(change, keep_time=False)
+    here.refused('the change is damaged')
+    here.install('repair')
+    say(only_change(), 'the change is damaged: a repair fetches it alone', str(here.fetched))
+    here.same(some, 'the change is damaged: afterwards H3 is read again')
+    flip(change, keep_time=True)
+    here.install('repair')
+    say(only_change(), 'the change is damaged and nothing shows it: a repair fetches it alone', str(here.fetched))
+    here.same(some, 'the change is damaged and nothing shows it: afterwards H3 is read again')
+
+    # The whole file is another one than the change was made for: nothing is worked out of it; that file of H3 is fetched.
+    file = here.files[1]
+    path = io_path(here.usual / file)
+    was, right = path.stat(), WORK / 'whole.safetensors'
+    right.write_bytes(path.read_bytes())
+    flip(path, keep_time=False)
     try:
-        do(work, state, **more)
-    except Exception as caught:
-        error = caught
-        let_go(error)
-    found = [error is None and 'went ahead', error and reason(error) != why and 'not said as ' + why,
-             error and file and file not in said(error) and 'the file is not named', before is not None and differs(state, before), lost(state)]
-    for process in HELD + [holding]:
-        if process:
-            end(process)
-    HELD.clear()
-    found = [text for text in [*found, goes_on(work, state)] if text]
-    return not found, '; '.join(found + [said(error) if error else ''])
+        try:
+            here.made(file)
+            say(False, 'the whole file is another one: it is not worked with', 'it was read')
+        except ValueError as error:
+            say(True, 'the whole file is another one: it is not worked with')
+            print('    it says: %s' % str(error)[:120], flush=True)
+        here.install('repair')
+        say([name.rpartition('cache/')[2] for name in here.fetched] == [file], 'the whole file is another one: that file of H3 is fetched, and no other', str(here.fetched))
+        here.same(some, 'the whole file is another one: H3 is read right')
+    finally:
+        with path.open('r+b') as stream:
+            stream.write(right.read_bytes())
+        os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
 
 
-def held_whole():
-    """The last whole file is held: the others are gone by then."""
-    state, last = fresh(FIRST, 'held whole'), FILES[-1]
-    right = dict(AFTER['collect'], **{IN + last: WHOLE[IN + last]})
-    return stops('collect', state, 'in_use', holder=lambda: other(HOLD, state / CACHE / last, 600), before=right, file=last)
-
-
-def at_the_end(*held):
-    """A progress that lets another process hold a file when all is made, before the first one is put in its place: once, for
-    the same is said again with each file that is put there."""
-    return lambda done, total: done == total and not HELD and HELD.append(other(HOLD, *held))
-
-
-def held_back(name, place, seconds):
-    state = fresh(FOLDED, name)
-    progress = at_the_end(state / CACHE / place, seconds)
-    if seconds > 60:
-        return stops('give_back', state, 'in_use', file=Path(place).name, progress=progress)
+def main():
+    count = int(os.environ.get('FILES') or 6)
+    every = sorted(beside_install.catalog()['models'][NAME]['packages'][WAY]['upgrade']['from'])
+    blocks = [name for name in every if name.startswith('blocks/')]
+    step = (len(blocks) - 1) / max(1, count - 2)
+    files = ['root.safetensors', *sorted({blocks[round(index * step)] for index in range(count - 1)})] if count < len(every) else ['root.safetensors', *blocks]
+    if len(files) < 3 or not set(files) <= set(every):
+        raise CannotTell('at least 3 weight files are needed: ' + str(files))
+    print('Python %s, PyTorch %s, %s; weight files: %s' % (sys.version.split()[0], torch.__version__, sys.platform, ', '.join(files)), flush=True)
+    spec = shorter(files)
+    usual = put_there(files)
+    here, before = Here(files, usual, spec), as_it_is(usual)
+    told, rows = here.look(), spec['models'][NAME]['packages']
+    small = sum(row['bytes'] for package in ('base', LORA, WAY) for row in rows[package]['files']) - sum(row['bytes'] for row in here.right.values())
+    say(not told['ready'] and told['download_bytes'] == small, 'the first time, what is told to be fetched is the change, the tables and the acceleration', '%s, not %d' % (told, small))
+    cut_short(here)
+    if here.look()['download_bytes']:
+        raise CannotTell('something is still to be fetched')
+    here.places = shared_reading.Places(here.base)
+    say(all(len(here.places.of(file)) == 2 for file in files) and not list(io_path(here.base).rglob('blocks/*')), 'no weight file of H3 lies on the disk')
     began = time.monotonic()
-    try:
-        do('give_back', state, progress=progress)
-        found = differs(state, WHOLE) or (time.monotonic() - began < 1 and 'cannot tell: it did not wait')
-    except Exception as error:
-        let_go(error)
-        found = said(error)
-    for process in HELD:
-        end(process)
-    later = '' if not HELD else lost(state) or goes_on('give_back', state)
-    met = bool(HELD)
-    HELD.clear()
-    return met and not found and not later, '; '.join(filter(None, (not met and 'cannot tell: nothing was held', found, later and 'and later ' + later))) or 'waited, all right'
-
-
-def leased(work, lease, kind='alone', late=False):
-    """`late`: taken when all is read, before the first file goes."""
-    first = FIRST if work == 'collect' else FOLDED
-    state = fresh(first, ' '.join(('lease', work, Path(lease).stem, kind, 'late' * late)).strip())
-    take = lambda: other(LEASE, SOURCE, state / lease, kind)
-    before = tree_of(state / 'prepared')
-    if late:
-        return stops(work, state, 'busy', before=before, let_go=lambda: HELD.append(take()))
-    return stops(work, state, 'busy', before=before, holder=take)
-
-
-def linked():
-    state = fresh(FIRST, 'linked')
-    os.link(state / CACHE / FILES[1], state / 'another name')
-    found = []
-    try:
-        do('collect', state)
-        found.append('went ahead')
-    except Exception as error:
-        found += [reason(error) != 'linked' and said(error)]
-    found += [differs(state, WHOLE), hashlib.sha256((state / 'another name').read_bytes()).hexdigest() != WHOLE[IN + FILES[1]] and 'the other name changed']
-    return not any(found), '; '.join(filter(None, found)) or 'refused as linked, nothing changed'
-
-
-def lent():
-    """Another installation is set to use the model in this one's folder, which it writes in other letters."""
-    from freevideo_engine import shared_weights
-    state, another = fresh(FIRST, 'lent'), ROOT / 'Another installation'
-    another.mkdir()
-    cache = str(state / CACHE)
-    deep(another / 'machine.json').write_text(json.dumps(dict(cache=cache.upper() if os.name == 'nt' else cache)), encoding='utf-8')
-    shared_weights.say_used(another)
-    notes = [name for name in tree_of(state / 'prepared') if 'used-by' in name]
-    found = [len(notes) != 1 and 'cannot tell: %d notes' % len(notes)]
-    try:
-        do('collect', state)
-        found.append('went ahead')
-    except Exception as error:
-        let_go(error)
-        found.append(reason(error) != 'lent' and said(error))
-    for name in notes:
-        os.remove(deep(state / 'prepared' / name))      # it uses its own now
-    found += [differs(state, WHOLE), goes_on('collect', state)]
-    return not any(found), '; '.join(filter(None, found)) or 'refused as lent, nothing changed; went once it was not'
-
-
-def came_back():
-    """An earlier version downloaded a whole file again."""
-    state, file = fresh(FOLDED, 'came back'), FILES[1]
-    shutil.copyfile(deep(FIRST / CACHE / file), deep(state / CACHE / file))
-    before, found = tree_of(state / 'prepared'), []
-    try:
-        do('collect', state)
-        found.append('went ahead')
-    except Exception as error:
-        let_go(error)
-        found += [reason(error) != 'came_back' and said(error), Path(file).name not in said(error) and 'the file is not named']
-    found += [differs(state, before), goes_on('give_back', state)]
-    return not any(found), '; '.join(filter(None, found)) or 'stays, and is named; the way back makes the others'
-
-
-def read_only(work, first):
-    """Every file of the models, as after copying them from a read-only place."""
-    state, error = fresh(first, 'read-only ' + work), None
-    files = [path for path in (state / 'prepared').rglob('*') if path.is_file()]
-    for path in files:
-        os.chmod(path, stat.S_IREAD)
-    try:
-        do(work, state)
-    except Exception as caught:
-        error = caught
-        let_go(error)
-    found = [lost(state)] + ([reason(error) is None and 'not said as a Stopped', not getattr(error, 'details', {}).get('file') and 'the file is not named']
-                             if error else [differs(state, AFTER[work])])
-    for path in files:
-        if path.exists():
-            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-    found = [text for text in [*found, goes_on(work, state)] if text]
-    return not found, '; '.join(found + [said(error) if error else 'done'])
-
-
-# ---- the drive
-
-def room():
-    from freevideo_engine import beside_install
-    need, asked = sum((FIRST / CACHE / file).stat().st_size for file in FILES) + beside_install.SMALL_RESERVE, []
-
-    def drive(free):
-        usage = collections.namedtuple('usage', 'total used free')(10**12, 10**12 - free, free)
-        return mock.patch('shutil.disk_usage', lambda path: asked.append(path) or usage)
-    state = fresh(FOLDED, 'room')
-    before, found = tree_of(state / 'prepared'), []
-    for free in (0, need - 1):
-        try:
-            with drive(free):
-                do('give_back', state)
-            found.append('went ahead with %d free' % free)
-        except Exception as error:
-            let_go(error)
-            found += [reason(error) != 'disk_space' and said(error), differs(state, before), (state / CACHE / 'whole.part').exists() and 'whole.part is left']
-    with drive(need):
-        found.append(goes_on('give_back', state))
-    found.append(not asked and 'never asked for the free space')
-    return not any(found), '; '.join(filter(None, found)) or 'refused below %d bytes, went at that' % need
-
-
-def fills_up(work, first):
-    """The drive says it is full at each flush in turn."""
-    bad, real = [], os.fsync
-    for stop in range(1, 200):
-        state, count = fresh(first, 'full %s %d' % (work, stop)), 0
-        before = tree_of(state / 'prepared')
-
-        def full(number):
-            nonlocal count
-            count += 1
-            if count == stop:
-                raise OSError(errno.ENOSPC, 'No space left on device')
-            real(number)
-        try:
-            with mock.patch('os.fsync', full):
-                do(work, state)
-            if count >= stop:
-                bad.append('flush %d: went on as if nothing had happened' % stop)
-            break
-        except Exception as error:
-            let_go(error)
-            begun = any((state / CACHE / file).exists() for file in FILES) and work == 'give_back'      # from there it only goes forward
-            bad += ['flush %d: %s' % (stop, text) for text in (
-                errno.ENOSPC != getattr(error, 'errno', 0) and reason(error) not in ('disk_space', 'unreachable') and said(error),
-                not begun and differs(state, before) and differs(state, dict(before, **{NOTE: note})), lost(state), goes_on(work, state)) if text]
-    return not bad and stop > 1, '; '.join(bad[:4]) or 'full at %d places' % (stop - 1)
-
-
-# ---- there and back, and where
-
-def round_trip(state):
-    for turn, work in enumerate(('collect', 'collect', 'give_back', 'give_back', 'collect', 'give_back')):
-        if found := goes_on(work, state):
-            return False, 'step %d: %s' % (turn + 1, found)
-    return True, 'all right'
-
-
-def upgrade(state):
-    from freevideo_engine import weight_upgrade
-    out, rows = state / 'new/cache', [dict(row, file=row['file'][len('cache/'):]) for row in SPEC['models']['second']['packages']['base']['files']]
-    weight_upgrade.upgrade(state / CACHE, state / 'change.safetensors', rows, out)
-    found = tree_of(out) != {row['file']: row['sha256'] for row in rows}
-    return not found, 'other files than expected' if found else 'all right'
-
-
-def far_down(work, name):
-    """As on most computers: this process takes no path of more than 260 characters that is not written \\\\?\\."""
-    state = fresh(FIRST, '/'.join([name + ' 很长 的 文件夹 ' + 'x' * 60] * 4))
-    ntdll = ctypes.WinDLL('ntdll')
-    ntdll.RtlGetCurrentPeb.restype = ctypes.c_void_p
-    ctypes.c_ubyte.from_address(ntdll.RtlGetCurrentPeb() + 3).value &= 0x7f        # IsLongPathAwareProcess
-    try:
-        os.mkdir(state / 'probe')
-        return False, 'cannot tell: this process still takes long paths'
-    except OSError:
-        return work(state)
-
-
-def way_back():
-    """As the launcher goes back to an earlier version: by a process of its own, and nothing goes until that version is open."""
-    from freevideo_engine import shared_weights
-    state, found = fresh(FOLDED, 'way back'), []
-    back = lambda **more: shared_weights.before_going_back(state, '8.0.0', source=Path(SOURCE), spec=SPEC, **more)
-    try:
-        back(cancelled=lambda: True)
-        found.append('went ahead though cancelled')
-    except Exception as error:
-        let_go(error)
-        found += [reason(error) != 'cancelled' and said(error), lost(state)]
-    with back():
-        found.append(differs(state, WHOLE))
-        try:
-            do('collect', state)
-            found.append('files went while the earlier version opens')
-        except Exception as error:
-            let_go(error)
-            found += [reason(error) != 'busy' and said(error), differs(state, WHOLE)]
-    found.append(goes_on('collect', state))
-    return not any(found), '; '.join(filter(None, found)) or 'all right'
-
-
-def check(name, expected, work, *given, **named):
-    global BAD, TOLD
-
-    def late():
-        """It hangs: said by name, and where, instead of nothing until the whole job is ended."""
-        print('BAD  %s\n      expected: %s\n      found:    no end in %d s, it stands at:' % (name, expected, LIMIT), flush=True)
-        for number, frame in sys._current_frames().items():
-            print(''.join(traceback.format_stack(frame)) if number == threading.main_thread().ident else '', end='', flush=True)
-        print('VERDICT: FAIL', flush=True)
-        os._exit(1)
-    limit = threading.Timer(LIMIT, late)
-    limit.daemon = True
-    limit.start()
-    try:
-        ok, found = work(*given, **named)
-    except Exception as error:
-        ok, found = False, 'raised ' + said(error)
-    limit.cancel()
-    BAD, TOLD = BAD + (not ok), TOLD + 1
-    print('%s  %s\n      expected: %s\n      found:    %s' % ('OK ' if ok else 'BAD', name, expected, found.replace('\n', ' ')), flush=True)
-
-
-def verdict():
-    said = 'FAIL' if BAD else 'PASS' if TOLD == CHECKS else 'CANNOT TELL (%d of %d checks were made)' % (TOLD, CHECKS)
-    print('VERDICT:', said, flush=True)
-    sys.exit(said != 'PASS')
+    here.same(files, '%d weight files are, byte for byte, the published H3' % len(files))
+    print('    %d s' % (time.monotonic() - began), flush=True)
+    with mock.patch.object(shared_reading, 'own_changes', lambda *args, **more: {}):
+        say(here.made(files[1])[0] != here.right[files[1]]['sha256'], 'the other way round: without the change this check says so')
+    say(here.usual_reads(), 'the usual model is read, and the change is not opened')
+    accelerated(here)
+    say(as_it_is(usual) == before, 'the whole files are as they were: size, time and content')
+    damaged(here)
+    say(as_it_is(usual) == before, 'after all that the whole files are as they were, and there is no other')
+    del here.places
+    if not beside_install.last_of(ROOT, NAME, LORA, spec=spec):
+        say(False, 'the last acceleration is known to be the last')
+    beside_install.remove_model(ROOT, NAME, spec=spec)
+    left = [each for each in beside_install.folders(ROOT, NAME, spec=spec)]
+    say(not left and not io_path(here.change).exists(), 'with the last acceleration the change goes too', str(left))
+    say(as_it_is(usual) == before, 'and the whole files stay as they are')
 
 
 if __name__ == '__main__':
-    if os.name != 'nt' or len(sys.argv) < 2:
-        print('BAD  needs Windows, and the folder that has freevideo_engine\nVERDICT: CANNOT TELL')
-        sys.exit(1)
-    SOURCE, BAD, TOLD, HELD, sys.dont_write_bytecode = os.path.abspath(sys.argv[1]), 0, 0, [], True
-    sys.path.insert(0, SOURCE)
-    os.environ.pop('FREEVIDEO_LOCK_PATH', None)
-    if len(sys.argv) > 2:
-        SPEC = json.loads(sys.argv[5])
-        child(int(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
-        sys.exit()
+    verdict = 'CANNOT TELL'
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        ROOT = Path(tempfile.mkdtemp(prefix='shared-weights-'))
-        os.environ['FREEVIDEO_HOME'] = str(ROOT / 'home')       # nothing of an installation here is touched
-        print('Files stay in', ROOT, flush=True)
-        FIRST = ROOT / 'first'
-        SPEC = make(FIRST)
-        WHOLE = tree_of(FIRST / 'prepared')
-        FOLDED = fresh(FIRST, 'folded')
-        freed = do('collect', FOLDED)
-        note = tree_of(FOLDED / 'prepared').get(NOTE)
-        AFTER = dict(give_back=WHOLE, collect=dict({name: value for name, value in WHOLE.items() if name not in [IN + file for file in FILES]}, **{NOTE: note}))
-        if found := differs(FOLDED, AFTER['collect']) or freed != sum((FIRST / CACHE / file).stat().st_size for file in FILES) and 'freed %s bytes' % freed:
-            BAD = 1
-            print('BAD  the plain way: ' + found)
-            verdict()
-
-        whole = 'at every stop each weight file whole or to be made from base and small file; done again, or the other way, all bit for bit right'
-        check('ended by TerminateProcess while whole files go', whole, killed, 'collect', FIRST, {'open', 'flush', 'os.rename', 'os.remove'})
-        check('ended by TerminateProcess while they come back', whole, killed, 'give_back', FOLDED, {'open', 'half written', 'flush', 'os.rename', 'os.remove'})
-
-        check('a whole file is held while they go', 'in_use, naming it; those before it are gone; goes on once it is free', held_whole)
-        check('a file made again is held for a moment', 'waits, then right', held_back, 'held a moment', 'whole.part/' + FILES[1], 1.5)
-        check('a file made again is held on and on', 'in_use, naming it; nothing lost; goes on once it is free', held_back, 'held on', 'whole.part/' + FILES[1], 600)
-        check('shared.json is held for a moment at the end', 'waits, then right', held_back, 'note a moment', 'shared.json', 2.5)
-
-        busy = 'busy, and no file changed; goes on afterwards'
-        for lease, kind, what in (('engine.lock', 'shared', 'a video'), ('engine.lock', 'alone', 'the whole machine'), ('setup.lock', 'alone', 'a setup'),
-                                  ('launcher/host-setup.lock', 'alone', 'the launcher\'s setup'), ('launcher/whole-weights.lock', 'alone', 'a way back'),
-                                  (CACHE + '/shared-weights.lock', 'alone', 'the other of the two')):
-            check('files go, %s holds %s' % (what, lease), busy, leased, 'collect', lease, kind)
-        check('files go, a video begins when all is read', busy, leased, 'collect', 'engine.lock', 'shared', late=True)
-        check('files come back, the other of the two is at work', busy, leased, 'give_back', CACHE + '/shared-weights.lock')
-
-        check('too little room for the way back', 'disk_space with one byte less than the whole size and the reserve, all as before; goes with that byte', room)
-        for work, first in (('collect', FIRST), ('give_back', FOLDED)):
-            check('the drive fills up meanwhile: ' + work, 'says so; as before, or forward once files are put in place; goes on later', fills_up, work, first)
-
-        check('hard-linked whole files', 'refused as linked, nothing changed under either name', linked)
-        check('another installation uses the model here', 'lent, nothing changed; goes once it does not', lent)
-        check('a whole file was downloaded again', 'came_back, naming it, nothing changed; the way back still ends right', came_back)
-        for work, first in (('collect', FIRST), ('give_back', FOLDED)):
-            check('every file is read-only: ' + work, 'done, or a Stopped that names the file, nothing lost, and goes on once it is not', read_only, work, first)
-        check('the launcher\'s way back', 'cancelled: nothing lost; else whole files, and none goes until the earlier version is open', way_back)
-
-        check('Chinese letters and spaces', 'there and back twice, bit for bit', round_trip, fresh(FIRST, '模型 文件夹 一份'))
-        check('a path of more than 260 characters', 'the same', far_down, round_trip, 'a')
-        check('the base made from the whole files, in such a path', 'bit for bit the published files', far_down, upgrade, 'b')
-
-        print('%d BAD of %d; files stay in %s' % (BAD, TOLD, ROOT))
-    except Exception:        # SystemExit goes on
-        traceback.print_exc(file=sys.stdout)
-    verdict()
+        main()
+        verdict = 'FAIL' if BAD else 'PASS'
+    except CannotTell as error:
+        print('STOPPED', error, flush=True)
+    except Exception:
+        traceback.print_exc()
+        verdict = 'FAIL' if BAD else verdict
+    print('%d OK, %d BAD' % (len(DONE), len(BAD)), flush=True)
+    print('VERDICT:', verdict, flush=True)
+    sys.exit(verdict != 'PASS')

@@ -115,8 +115,9 @@ def tables():
 
 
 def refinement(table):
-    """Tables of the independent three-step refinement clock."""
-    return table['download']['prefix'].startswith(COMMUNITY_PREFIX)
+    """Tables of the independent three-step refinement clock. A bank of beside_models.json holds those of both passes: there
+    the table says it."""
+    return bool(table.get('second_pass')) or table['download']['prefix'].startswith(COMMUNITY_PREFIX)
 
 
 def upscale(table):
@@ -184,6 +185,13 @@ def total_bytes():
 
 def cache_root(model_root):
     return Path(model_root) / 'sampling-cache'
+
+
+def given(media):
+    """What the person gave a video to go by, in the words of the page: 'audio', 'images' or None. A continuation reads the
+    tables of references with none given, and a reference video is neither: those are not told of what they did not add."""
+    kinds = {ref['kind'] for ref in media.get('references', []) if ref.get('early_steps') != 0}
+    return 'audio' if 'audio' in kinds else 'images' if kinds == {'image'} else None
 
 
 def engine_task(media, base=None):
@@ -389,8 +397,8 @@ def mirrored(remote, row):
     return spec
 
 
-def prepare(root, machine, sampling, task, *, progress, interrupted=None, environ=None):
-    """Fetch only this request's missing tables before starting its timer."""
+def prepare(root, machine, sampling, task, *, progress, interrupted=None, environ=None, references=None):
+    """Fetch only this request's missing tables before starting its timer. `references`: what they are said to be for (`given`)."""
     from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
     import shutil
     import threading
@@ -482,7 +490,7 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
         for attempt in range(1 + RETRIES):
             try:
                 network.download(urls, path, row['sha256'], moved,
-                    network=networking, size=row['bytes'], category=network.model_family(spec), headers_for=headers,
+                    network=networking, keep_going=network.REQUEST_WAITS, size=row['bytes'], category=network.model_family(spec), headers_for=headers,
                     keep_partial=True, stall_seconds=30, slow_seconds=15, low_speed_limit=64*1024)
                 break
             except Exception as error:
@@ -516,14 +524,20 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
                 future.cancel()
             failure = failed.exception()
     if isinstance(failure, _DownloadFailure):
+        # An acceleration with time shifts, noise levels or a modulation of its own has tables of its own: the levels whose
+        # usual tables are here are no way out of it.
+        own = any(sampling.get(key) for key in ('shifts', 'points', 'modulation'))
+        available = [] if own else available_levels(cache, shared, manifest, kind, catalog)
         details = dict(base_steps=sampling['base_steps'], two_pass=bool(sampling.get('enabled')),
                        refine_steps=sampling.get('refine_steps', 0), missing_bytes=total,
-                       available=available_levels(cache, shared, manifest, kind, catalog),
+                       available=available,
                        decimal_sizes=sys.platform == 'darwin',
                        **({'step_cache': sampling['step_cache']} if sampling.get('step_cache') else {}),
                        **({'scale': sampling['scale']} if sampling.get('scale', 2) != 2 else {}),
                        # An upscale of a finished video is no quality level: its card says what it was for.
-                       **({'upscale': True} if sampling.get('refine_schedule') == UPSCALE else {}))
+                       **({'upscale': True} if sampling.get('refine_schedule') == UPSCALE else {}),
+                       # With no level to go on with, the card says what the files are for and not a level.
+                       **({'references': references} if references and not available else {}))
         raise SamplingTableUnavailable(details, failure.cause) from failure.cause
     if failure is not None:
         raise failure

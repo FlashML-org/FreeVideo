@@ -85,7 +85,6 @@ def _off_the_card(engine, block, source, index, number, locked):
     from .offload import _pin_reservation, cpu_weights
     block.to('cpu')
     off_card(block, f'transformer_blocks.{number}', shared_reading.places(engine))
-    shared_reading.off_card(block)      # host memory keeps the bytes of the files
     config, allowance = engine.config, None
     if config.get('pin_host_gb'):
         allowance = max(0, int(config['pin_host_gb'] * 1e9) - locked)
@@ -223,6 +222,7 @@ def rebind(engine, cache, resident_blocks=None, pin_host_gb=None):
         elif locked.get(layer) and not _lock_additions(engine, layer) and source is not None:
             engine.device_backend.unload_streamed_layer(layer, source, index)
     pinned = engine.pinned_host_allocated_bytes - engine.pinned_model_bytes + (_locked(layers) if held > wanted else 0)
+    shared_reading.places(engine).kept.plan(layers, len(blocks) - wanted, int(config.get('pin_host_gb', 0.) * 1e9))
     for index in range(wanted, held):
         pinned += _off_the_card(engine, blocks[index], source, len(refiners) + index - wanted, index, pinned)
     for index in range(held, wanted):

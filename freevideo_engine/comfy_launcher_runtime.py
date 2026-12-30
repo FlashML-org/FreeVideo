@@ -964,6 +964,7 @@ SHORTCUT_WAITS = 2      # seconds the window has for itself before the icon chec
 class Controller:
     # An offline package brings the Python its page runs in and changes nothing in it (portable.connect).
     own_page_environment = True
+    engine_python_told = False
 
     def __init__(self, source, *, child_environment=None):
         self.source = Path(source)
@@ -1889,6 +1890,18 @@ class Controller:
         self.state = dict(self.state, selection=dict(self.selection))
         self.refresh_access_links()
 
+    def _engine_python_there(self, selected):
+        """The engine's own environment whose interpreter is gone ends this start with the sentence the launcher sets the
+        installation up again for (launcher_session._repair_lost_python), before a video fails with it. Once: when that
+        could not be done, the next start opens the page all the same, with the works and everything else in it."""
+        if self.engine_python_told or not self.own_page_environment or selected.get('ready') is False:
+            return
+        gone = page_environment.engine_python_gone(selected['engine'])
+        if gone is None:
+            return
+        self.engine_python_told = True
+        raise RuntimeError("FreeVideo could not start.\nEnvironment: engine\nNo Python at '%s'" % gone)
+
     def _page_python(self, selected):
         """The Python the page service runs in: FreeVideo's own page environment, made or repaired now when needed (never
         a Python of the person's own). Without a network it waits for one and goes on, unless an environment an earlier
@@ -2085,6 +2098,7 @@ class Controller:
         # Before anything is started: a folder Windows needs a short name for and cannot give one stops here.
         view = launch_view.for_engine(selected['engine'])
         python = self._page_python(selected)
+        self._engine_python_there(selected)
         managed = managed_frontend(dict(selected, python=python))
         directory = io_path(selected['engine']) / 'launcher' / 'comfy-runs' / (time.strftime('%Y%m%dT%H%M%S') + '-' + secrets.token_hex(4))
         directory.mkdir(parents=True)

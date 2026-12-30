@@ -155,6 +155,14 @@ def summary_report(report):
     chosen = diagnostic.choice(summary.get('choice'))
     if chosen:
         result['choice'] = chosen
+    from .accel_record import clean as accel_said
+    accel = accel_said(summary.get('accel'))
+    if accel:
+        seconds = diagnostic.mapping(diagnostic.mapping(summary.get('accel')).get('seconds'))
+        shown = diagnostic.choice(seconds) or {}
+        if _number(seconds.get('took')) is not None:
+            shown['took'] = seconds['took']
+        result['accel'] = dict(accel, **({'seconds': shown} if shown else {}))
     device = summary.get('device_memory') or engine.get('device_memory') or {}
     result['allocator'] = _measurements(device, ('budget_bytes','device_total_bytes','effective_allocator_limit_bytes'))
     if type(device.get('windows_allocator_limit_enforced')) is bool:

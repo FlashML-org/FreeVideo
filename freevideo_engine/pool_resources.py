@@ -296,7 +296,7 @@ class PromptEnvelope:
         files = [(cache / row['file'], row['bytes']) for row in groups if not two.get(row['file'])]
         if any(not path.resolve().is_relative_to(cache.resolve()) for path, _ in files):
             return None
-        files += [(path, size) for rows in two.values() for path, size, _ in rows]
+        files += {path: size for rows in two.values() for path, size, _ in rows}.items()        # the change is one file for all of them
         for row in manifest:
             name = Path(row['file'])
             if row['file'] == encoder:

@@ -375,6 +375,19 @@ def _second_ok(data, spec, stack):
     return True
 
 
+def _one_pass(piece, own, got):
+    """Whether two passes asked for of a sampler are made as one: with another count of steps than it needs, fewer than it
+    needs, or where a stack names
+    other steps than the usual ones and does not say itself that it wants two."""
+    if not got.get('two_pass'):
+        return False
+    said = piece.get('params', {}).get('steps')
+    if said is not None and 'two_pass' not in own and got.get('steps') != said['default']:
+        return True
+    return any(rule['rule'] == 'two_pass_needs_steps' and got.get('steps') != rule['steps']
+               or rule['rule'] == 'two_pass_from_steps' and got.get('steps', 0) < rule['steps'] for rule in piece.get('rules', []))
+
+
 def _result(stack, work=None, notes=()):
     return {'stack': copy.deepcopy(list(stack)), 'brought': list(work.brought) if work else [],
             'taken_off': list(work.taken) if work else [], 'notes': list(notes)}
@@ -524,14 +537,14 @@ def _run(data, stack, machine, light=False):
         work.settle()
         off += [{'slot': next((e['slot'] for e in live if e['id'] == t['id']), None), 'id': t['id'], 'reason': t['reason']} for t in work.taken]
         live = work.stack
-    sampler = {}
+    sampler, second = {}, {}
     for entry in live:
         if entry['slot'] == 'sampler':
             sampler = _eff(data, spec, entry)
-            for rule in pieces[entry['id']].get('rules', []):
-                if rule['rule'] == 'two_pass_needs_steps' and sampler.get('two_pass') and sampler.get('steps') != rule['steps']:
-                    sampler['two_pass'] = False
-                    notes.add((entry['id'], 'one_pass'))
+            second = {name: value for name, value in _eff(data, spec, {'slot': 'sampler', 'id': entry['id']}).items() if name in ('refine_steps', 'upscale')}
+            if _one_pass(pieces[entry['id']], entry.get('params', {}), sampler):
+                sampler['two_pass'] = False
+                notes.add((entry['id'], 'one_pass'))
             break
     passes = 2 if sampler.get('two_pass') else 1
     ranked, plain = {}, set()
@@ -580,7 +593,8 @@ def _run(data, stack, machine, light=False):
         usual = _eff(data, spec, {'slot': entry['slot'], 'id': entry['id']})
         moved = {name: value for name, value in _eff(data, spec, entry).items() if value != usual[name]}
         places[key] = [entry['id'], pieces[entry['id']]['version']] + ([moved] if moved and entry['slot'] != 'sampler' else [])
-    payload = {'used': places, 'sampler': sampler, 'faster': sorted({e['id'] for e in fast})}
+    # What a second pass would have been set to is no part of a video of one: however it was turned off, that is the same video.
+    payload = {'used': places, 'sampler': dict(sampler, **second) if sampler.get('two_pass') is False else sampler, 'faster': sorted({e['id'] for e in fast})}
     if light:
         return {'payload': payload}
     won = []

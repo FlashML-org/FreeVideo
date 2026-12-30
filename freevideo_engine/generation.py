@@ -26,6 +26,7 @@ This module imports nothing from ComfyUI (a test checks it). host provides:
     agent_client()            whether an Agent asked for this run
     warm_notifier()           -> warmed(value): tells whoever is watching now that a warm-up finished
 """
+from contextlib import contextmanager
 import logging
 import sys
 from pathlib import Path
@@ -262,6 +263,24 @@ def region_request(value):
     return parse(dict(value, clip=str(clip)))
 
 
+@contextmanager
+def damage_noted(model, lora, stopped):
+    """Around a video of a named model: when it ends on a file of that model that is not what was published, the file is noted
+    (beside_install.mark_damaged), so the model counts as not here and that file is offered again. The failure is raised as it is."""
+    try:
+        yield
+    except RuntimeError as error:
+        if model and not stopped():
+            try:
+                from . import beside_install
+                found = beside_install.mark_damaged(comfy_bridge.installation_root(), model, lora, str(error), stopped=stopped)
+                if found:
+                    logging.warning('[FreeVideo] Damaged or missing files of the chosen acceleration: %s. They can be downloaded again on the acceleration page.', ', '.join(found[:5]))
+            except Exception as wrong:          # noqa: BLE001 - nothing is noted then: the video's own failure is what counts
+                logging.warning('[FreeVideo] The files of the chosen acceleration could not be looked at: %s', type(wrong).__name__)
+        raise
+
+
 def run(inputs, host):
     """Make one video. inputs: the All-in-One node's inputs by name (refine_from and continue_from already read
     as text), plus chain (the part of a chain this run is, or None), shown_estimate (the time the page showed
@@ -272,6 +291,10 @@ def run(inputs, host):
     set's model and its acceleration LoRA, '' for the installation's own model) and model_sparse (False: without the sparse
     attention that model brings). Returns dict(output, report, measured, summary, relative, output_root, reused)."""
     from . import accel_use
+    # What was asked for, for the video's record: taken before a film's own model takes the place of the chosen one (settle),
+    # and it stays so when the video is made without it.
+    asked = accel_use.queued(inputs.get('requested_level'), inputs.get('attention') or '', inputs.get('chosen_set') or '')
+    named = (asked[0], asked[2]) if accel_use.shown() else (None, '')
     inputs, made_for, set_gone, second = accel_use.settle(inputs, lambda: host.output_root())      # asked for only where a set needs it
     (text, width, height, seconds, seed, first, last, references, loras, conditioning, media, two_pass,
      force_regenerate, base_steps, refine_steps, preview, refine_from, continue_from, frames, first_frame_reference,
@@ -340,6 +363,9 @@ def run(inputs, host):
         # With an acceleration LoRA the first part too: the next one goes on from its small first pass, and all look alike.
         two_pass = True
         notes.append('Extending a video needs "Faster second pass", so it is on for this part.')
+    from .two_pass import level_steps
+    any_first = bool(two_pass) and level_steps(None, base_steps) is not None and accel_use.any_first_pass(requested_level, model)
+    made_for = level_steps(made_for, base_steps, any_first)
     if options.get('continue_from') and preview:
         from .continuation import previews_supported
         if not previews_supported():
@@ -355,7 +381,7 @@ def run(inputs, host):
     try:   # the image option must never keep a video from starting: without a plan the picture model stops
         video = dict(width=width, height=height, seconds=seconds, steps=base_steps, two_pass=two_pass,
                      refine=refine_steps, step_cache=step_cache_option(step_cache).get('step_cache'),
-                     upscale=upscale_option(upscale_factor).get('upscale_factor', 2)) if plain else None
+                     upscale=upscale_option(upscale_factor).get('upscale_factor', 2), **({'any_first': True} if any_first else {})) if plain else None
     except Exception as error:
         logging.warning('[FreeVideo] Could not plan the video beside the picture model: %s', error)
         video = None
@@ -491,6 +517,10 @@ def run(inputs, host):
         def once(reason=None, off=None):
             # `reason`: why Light makes it. `off`: why the same level makes it without the chosen attention and model.
             why = reason or off
+            with damage_noted(model if why is None else '', model_lora, lambda: host.cancel_requested()):
+                return make(why, reason)
+
+        def make(why, reason):
             return comfy_bridge.generate(text, width, height, seconds, seed, output_root,
                 metadata=metadata.get('workflow', metadata), progress=progress if why is None else with_light(why),
                 two_pass=two_pass if reason is None else light['two_pass'],
@@ -514,6 +544,8 @@ def run(inputs, host):
                 **({'attention': attention} if attention and why is None else {}),
                 **({'model': model, 'model_lora': model_lora} if model and why is None else {}),
                 **({'model_sparse': False} if model and model_sparse is False and why is None else {}),
+                **({'chosen': named} if named[0] or named[1] else {}),
+                **({'any_first': True} if any_first and reason is None else {}),
                 **(upscale_option(upscale_factor) if reason is None or not steps_chosen else {}),
                 **(fast_mode_option(fast_mode) if reason is None else {}),
                 **({'after_fast': why} if why is not None else {}),

@@ -417,10 +417,11 @@ def sampling_table_details(value):
                     and type(details['decimal_sizes']) is bool and isinstance(details['available'], list)
                     and all(type(i) is int and 0 <= i <= 3 for i in details['available'])
                     and details.get('step_cache') in STEP_CACHES and details.get('scale', 2) in SCALES
-                    and details.get('upscale', True) is True):
+                    and details.get('upscale', True) is True
+                    and details.get('references', 'audio') in ('audio', 'images')):
                 return {key: details[key] for key in
                         ('base_steps', 'two_pass', 'refine_steps', 'missing_bytes', 'available', 'decimal_sizes', 'step_cache',
-                         'scale', 'upscale')
+                         'scale', 'upscale', 'references')
                         if key in details}
         except (ValueError, KeyError, TypeError):
             pass
@@ -442,6 +443,15 @@ def sampling_table_failure(value, *, zh=False):
         return dict(kind='sampling-table', title='The files for upscaling are not downloaded yet',
                     detail='The first upscale needs a download (about %s) that did not finish this '
                            'time. Check the network connection, then upscale again.' % size, action='')
+    if details.get('references'):
+        size, audio = size_text(details['missing_bytes'], details['decimal_sizes']), details['references'] == 'audio'
+        if zh:
+            what = '参考音频' if audio else '参考图'
+            return dict(kind='sampling-table', title='%s所需的文件尚未下载' % what,
+                        detail='使用%s要先下载（约 %s），这次未能下载完成。请检查网络后再生成一次。' % (what, size), action='')
+        return dict(kind='sampling-table', title='The files for reference %s are not downloaded yet' % ('audio' if audio else 'images'),
+                    detail='Reference %s a download (about %s) that did not finish this time. Check the network connection, '
+                           'then generate again.' % ('audio needs' if audio else 'images need', size), action='')
     # Tables follow the step count: 16 steps is high, 20 steps is max.
     level = table_level(details['base_steps'], details['two_pass'], details['refine_steps'],
                         details.get('step_cache'), on_mac(), details.get('scale', 2))
@@ -740,6 +750,14 @@ ENVIRONMENT_PYTHON_REMOVED = 'The Python file of the FreeVideo environment is mi
 
 # Windows' Python launcher, when an environment's python.exe cannot find the interpreter it forwards to.
 ORPHANED_PYTHON = r"No Python at "
+
+
+def lost_python_start(text):
+    """Whether FreeVideo did not start because the Python of its environment is gone: Windows' own answer to that (exit
+    code 103), or the launcher's look before the start. The same words in the log of a start that got further do not count."""
+    text = str(text or '')
+    return bool(text.startswith('FreeVideo could not start.') and re.search(ORPHANED_PYTHON, text)
+                and re.search(r'^(?:Process exit code: 103|Environment: engine)[ \t\r]*$', text, re.M))
 
 
 def environment_python_removed(args, pythons):
@@ -1482,6 +1500,23 @@ PAGE_MISSING_REPAIR = ('FreeVideo could not prepare the files it needs. Click "R
 # A start that ended with no output even in a launcher opened afresh (launcher_session._recover_silent_start): one sentence.
 SILENT_START_CARD = ('FreeVideo has already tried once more and still could not start. Click "Retry launch"; if this happens again, click "Report a problem".', 'FreeVideo 已自动重试一次，仍未能启动。请点“重试启动”；如果仍然出现，请点“提交问题”。')
 
+# A start whose Python is gone (lost_python_start): what the launcher did about it by itself, and the one key.
+LOST_PYTHON_TITLE = ('The FreeVideo Python environment cannot start', 'FreeVideo 的 Python 环境无法启动')
+LOST_PYTHON_CARDS = {
+    '': ('The Python program that FreeVideo runs on is missing. Click "Retry installation": FreeVideo sets its environment up again; '
+         'your models and creations are kept.',
+         '找不到 FreeVideo 运行所需的 Python 程序。请点“重试安装”，FreeVideo 会重新建立运行环境，模型和作品都会保留。'),
+    'waiting': ('The Python program that FreeVideo runs on is missing. When the current task ends, FreeVideo sets its environment up '
+                'again by itself; your models and creations are kept.',
+                '找不到 FreeVideo 运行所需的 Python 程序。当前任务结束后，FreeVideo 会自动重新建立运行环境，模型和作品都会保留。'),
+    'unfinished': ('The Python program that FreeVideo runs on is missing, and setting the environment up again did not finish. '
+                   'Click "Retry installation" to continue; your models and creations are kept.',
+                   '找不到 FreeVideo 运行所需的 Python 程序，自动重新安装没有完成。请点“重试安装”继续，模型和作品都会保留。'),
+    'again': ('FreeVideo has already set its environment up again once, and the Python program it runs on is missing again. '
+              'Click "Retry installation"; if this happens again, click "Report a problem".',
+              'FreeVideo 已自动重新安装过一次，但运行所需的 Python 程序再次缺失。请点“重试安装”；如果仍然出现，请点“提交问题”。'),
+}
+
 # The page service ended because this computer does not get through to itself (loopback.ensure).
 LOOPBACK_CARD = (("FreeVideo cannot connect to this computer's own address", 'FreeVideo 无法连接本机地址'),
                  ("The FreeVideo page uses 127.0.0.1, this computer's own address, and cannot connect to it. Usually a proxy, VPN or "
@@ -1536,7 +1571,7 @@ def setup_stopped(text):
 
 def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_repair=False, repairs_page=False,
                       unavailable='none', model_package='', exception=None, launch=False, reuse_folders=(), crowded_folder='', offline=False,
-                      certificate=False):
+                      certificate=False, lost_python=''):
     """Short guidance for known failures; callers retain the full error separately.
 
     other_disk: the launcher can offer another disk with enough room (macOS).
@@ -1552,6 +1587,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         check can be removed there.
     crowded_folder: that folder as the unredacted error names it; the card shows it whole (the text handed in is redacted).
     offline: the failure is of preparing offline packages, which download nothing: the folder cannot be skipped there.
+    lost_python: how far setting a lost Python up again by itself got (a key of LOST_PYTHON_CARDS).
     certificate: a source of the "Sources tried" block, which is not in the text handed in, had its certificate refused.
     """
     if not value:
@@ -1684,6 +1720,10 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
             return dict(title=START_FAILED_TITLE[zh], detail=detail, action='', kind='page-files-missing')
         return dict(title=START_FAILED_TITLE[zh], detail=PAGE_CARDS[found.group(1)][zh], action='', kind='page-files')
     # A block by Windows' application control is not a missing file: its own card applies (rules below).
+    if lost_python_start(text):
+        tail = dict(bundled=_BUNDLED_TAIL, offline=_OFFLINE_TAIL).get(unavailable) if not can_repair else None
+        return dict(title=LOST_PYTHON_TITLE[zh], detail=tail[zh] if tail else LOST_PYTHON_CARDS[lost_python][zh], action='',
+                    kind='environment-python-orphaned')
     if text.startswith('FreeVideo could not start.') and not _stopped_on_application_control(summary):
         from .loopback import BLOCKED
         if BLOCKED in summary:

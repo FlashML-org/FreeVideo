@@ -8,11 +8,12 @@ import tempfile
 import unittest
 from unittest import mock
 
-from freevideo_engine import accel_code, accel_file, accel_known, accel_link, accel_page, accel_sets, accel_use, beside_install, chosen_model, generation, lora_check, lora_repo, model_downloader, model_store
+from freevideo_engine import accel_code, accel_file, accel_known, accel_link, accel_page, accel_sets, accel_use, beside_install, chosen_model, generation, level_choices, levels, lora_check, lora_repo, model_downloader, model_store
 from freevideo_engine.accel_bench import Bench
 from freevideo_engine.fast_pack import PackError
 from freevideo_engine.model_providers import Beside
 from freevideo_engine.schemes import read
+from tests import accel_files
 
 FILES = {'base': {'cache/manifest.json': b'{}', 'cache/blocks/00.safetensors': b'weights 0'}, 'turbo-8step': {'change.safetensors': b'one'},
          'pika-8step': {'change.safetensors': b'other'}, 'sparse-attention': {'sparse.json': b'{"path": "selector.safetensors"}', 'selector.safetensors': b's'}}
@@ -72,8 +73,14 @@ class Installation(unittest.TestCase):
         self.page.poll()
 
     def stamped(self, **inputs):
+        """What a video of the level on the page is made with, as Create, a card, the assistant and a program ask for one."""
         prompt = {'1': dict(class_type='FreeVideoGenerate', inputs=inputs)}
-        with mock.patch.object(accel_use, 'machine', lambda root, wait=None: CARD):
+        with mock.patch.object(accel_use, 'machine', lambda root, wait=None: CARD), \
+                mock.patch('freevideo_engine.model_providers.default_providers', lambda base, root: [self.provider]), \
+                mock.patch('freevideo_engine.comfy_bridge.engine_model_root', return_value=self.root):
+            said = levels.numbers(self.root, 'light')
+            if said:
+                inputs.update({generation.REQUESTED_LEVEL_KEY: accel_use.LEVEL, generation.SET_KEY: said['at']})
             accel_use.stamp(prompt, '1', lambda: self.root)
         model, lora = generation.chosen_model(prompt, '1')
         return '/'.join([model, lora, *([] if generation.chosen_sparse(prompt, '1') is False else ['sparse-attention'])]) if model else ''
@@ -109,6 +116,7 @@ class Packages(Installation):
         self.page.fact(dict(machine=CARD))
         with mock.patch.object(read, 'load', lambda: self.data):
             self.choose(('sampler', PIKA))
+            accel_files.in_use(self.page.sets, self.page.bench.using)       # as an earlier version kept it
             with mock.patch.object(accel_use, 'machine', lambda root, wait=None: CARD):
                 use = accel_use.model_in_use(self.root)
                 self.assertEqual((use['request']['model_lora'], use['request']['base_steps'], use['request']['refine_steps'], use['second']), ('pika-8step', 8, 1, 1))
@@ -118,14 +126,14 @@ class Packages(Installation):
     def test_the_original_set_has_no_acceleration(self):
         original = lambda: next(row for row in self.page.bench.sets() if row['id'] == 'original')
         self.assertTrue(original()['can'])
-        self.assertTrue(self.page.wear('original'))
+        self.assertTrue(self.page.bench.wear(self.page.bench.ready_made('original')))
         self.assertEqual({row['id'] for row in self.page.bench.stack}, {MODEL, 'precision/h3-int8', 'sampler/h3-plain', 'attention/torch-flash'})
         self.assertEqual((original()['current'], self.page.view()['state']), (True, 'original'))
         self.assertTrue(self.page.use())
         self.download()
         self.page.poll()
         self.assertEqual({file.split('/')[0] for file in self.fetched}, {'base'})               # no LoRA is even fetched
-        said = accel_use.request(self.root, self.data, CARD)
+        said = accel_use.request(self.root, self.data, CARD, dict(at='', stack=self.page.bench.using))
         self.assertEqual({key: said[key] for key in ('two_pass', 'base_steps', 'step_cache', 'fast_mode', 'model', 'model_lora', 'model_sparse')},
                          dict(two_pass=False, base_steps=20, step_cache='none', fast_mode='none', model='h3', model_lora='', model_sparse=False))
         one = dict(two_pass=False, base_steps=20, refine_steps=3, step_cache='none', upscale_factor='2')
@@ -138,6 +146,16 @@ class Packages(Installation):
         self.page.act('put', 'sampler', TURBO)
         self.assertEqual((original()['current'], self.page.view()['state'], self.page.view()['picture']), (False, 'untested', 'changes'))
 
+    def test_the_original_set_of_an_earlier_version_is_a_level_with_its_name(self):
+        original = Bench(self.data, CARD).ready_made('original')
+        opened = lambda: accel_page.Page(self.root, self.data, self.store, words=lambda english, chinese, **more: chinese.format(**more))
+        accel_files.in_use(self.page.sets, original)
+        page = opened()
+        self.assertEqual([row['name'] for row in page.view()['sets'] if row['own']], ['原版'])
+        self.assertTrue(page.bench.alike(page.bench.stack, original))
+        accel_files.in_use(self.page.sets, original + [dict(slot='attention_view', id=SPARSE, by='person')])
+        self.assertEqual([row['name'] for row in opened().view()['sets'] if row['own']], ['原版', '我的 2'])
+
     def test_the_original_set_cannot_be_chosen_before_its_model_is_published(self):
         self.spec['repo'] = ''
         row = next(row for row in Bench(read.load(), CARD).sets() if row['id'] == 'original')
@@ -146,33 +164,26 @@ class Packages(Installation):
     def test_it_is_used_once_it_is_here_with_the_page_closed(self):
         self.assertTrue(self.page.act('put', 'model', MODEL))
         self.assertTrue(self.page.use())
-        with mock.patch('freevideo_engine.model_providers.default_providers', lambda base, root: [self.provider]), \
-                mock.patch('freevideo_engine.comfy_bridge.engine_model_root', return_value=self.root):
-            self.assertEqual(self.stamped(base_steps=8), '')
-            self.download()
-            self.assertEqual(self.stamped(base_steps=8), 'h3/turbo-8step')              # nobody opened the page
-            kept = self.page.sets.read()
-            self.assertEqual(('wanted' in kept, kept['using']['at']), (False, self.page.sets.read()['using']['at']))
-            # The page sees it when it is opened again, and a choice made meanwhile is not replaced.
-            self.page.poll()
-            self.assertEqual(self.page.view()['apply']['state'], 'same')
-            self.page.sets.want(kept['using']['stack'], ['beside-h3-base'], [])
-            old = self.page.sets.read()['wanted']
-            self.page.sets.use(None)
-            self.assertFalse(self.page.sets.arrived(old))
-            self.assertIsNone(self.page.sets.read()['using'])
+        self.assertEqual(self.stamped(base_steps=8), '')
+        self.download()
+        self.assertEqual(self.stamped(base_steps=8), 'h3/turbo-8step')              # nobody opened the page
+        self.assertNotIn('waiting', self.page.sets.read())
+        self.page.poll()                                                # it sees it when it is opened again
+        self.assertEqual(self.page.view()['apply']['state'], 'same')
+        # What was chosen since is not replaced by what the level waited for before.
+        old = dict(stack=self.page.bench.stack, rows=['beside-h3-base'], ours=[])
+        self.page.restore_level('light')
+        self.page.levels.arrived('light', old)
+        self.assertNotIn('levels', self.page.sets.read())
 
-    def test_a_set_that_came_and_cannot_be_kept_leaves_the_one_in_use(self):
+    def test_what_came_and_cannot_be_kept_leaves_the_level_as_it_is(self):
         self.choose()
-        at = self.page.sets.read()['using']['at']
         self.page.act('put', 'sampler', PIKA)
         self.assertTrue(self.page.use())
         self.download()
-        with mock.patch('freevideo_engine.model_providers.default_providers', lambda base, root: [self.provider]), \
-                mock.patch('freevideo_engine.comfy_bridge.engine_model_root', return_value=self.root):
-            with mock.patch.object(accel_sets.Sets, 'arrived', side_effect=OSError('full')):
-                self.assertEqual((self.stamped(base_steps=8), accel_use.chosen(self.root, facts=CARD)['at']), ('h3/turbo-8step', at))
-            self.assertEqual(self.stamped(base_steps=8), 'h3/pika-8step')           # the next video, once it can be written
+        with mock.patch.object(levels.Levels, 'arrived', side_effect=OSError('full')):
+            self.assertEqual(self.stamped(base_steps=8), 'h3/turbo-8step')
+        self.assertEqual(self.stamped(base_steps=8), 'h3/pika-8step')               # the next video, once it can be written
 
     def test_a_set_that_is_not_made_for_references_says_so_and_is_used_for_them(self):
         said = lambda rows: {row['id']: row['references'] for row in rows if 'references' in row}
@@ -180,9 +191,12 @@ class Packages(Installation):
             with self.subTest(identity):
                 self.choose(('sampler', identity))
                 self.assertEqual(said(self.page.view()['layers']), {PIKA: False} if word else {})
-                self.assertEqual({name: value for name, value in accel_use.chosen(self.root, facts=CARD).items() if name == 'references'}, word)
+                with mock.patch.object(accel_use, 'machine', lambda root, wait=None: CARD):
+                    rows = {row['id']: row for row in levels.here(self.root).listing()['levels']}
+                self.assertEqual({name: value for name, value in rows['light'].items() if name == 'references'}, word)
+                self.assertNotIn('references', rows['medium'])
                 for row in (dict(file='a.png', role='reference'), dict(file='a.mp4', role='reference'), dict(file='a.wav', role='reference', use='original')):
-                    inputs = dict(base_steps=8, refine_steps=3, two_pass=True, media=['2', 0])
+                    inputs = {'base_steps': 8, 'refine_steps': 3, 'two_pass': True, 'media': ['2', 0], generation.REQUESTED_LEVEL_KEY: accel_use.LEVEL, generation.SET_KEY: rows['light']['at']}
                     graph = {'1': dict(class_type='FreeVideoGenerate', inputs=inputs), '2': dict(class_type='FreeVideoMedia', inputs=dict(assets=json.dumps([row])))}
                     with mock.patch.object(accel_use, 'machine', lambda root, wait=None: CARD):
                         accel_use.stamp(graph, '1', lambda: self.root)
@@ -197,7 +211,7 @@ class Packages(Installation):
         self.assertTrue(self.page.use())
         self.page.poll()
         self.download()
-        self.assertTrue(self.page.sets.arrived(self.page.sets.read()['wanted']))    # as a request does
+        self.page.levels.arrived('light', self.page.sets.read()['waiting']['light'])    # as a request does
         self.assertTrue(self.page.poll())
         self.assertEqual(self.page.view()['apply']['state'], 'same')
 
@@ -206,13 +220,14 @@ class Packages(Installation):
         again = lambda: accel_use.again(self.root, self.store, lambda: woken.append(1))
         self.assertEqual((again(), woken), (0, []))             # no set
         self.choose()
+        accel_files.in_use(self.page.sets, self.page.bench.using)       # as an earlier version kept it
         at = self.page.sets.read()['using']['at']
         self.assertEqual((again(), woken), (0, []))             # all of it is here
         self.store.act('beside-h3-turbo-8step', 'delete')
         self.fetched.clear()
-        self.assertEqual((again(), again(), woken), (1, 1, [1, 1]))     # pressed twice is one download
+        self.assertEqual((again(), again(), woken), (2, 2, [1, 1]))     # it and what it stood on; pressed twice is one download
         self.download()
-        self.assertEqual((self.fetched, self.stamped(base_steps=8)), (['turbo-8step/change.safetensors'], 'h3/turbo-8step'))
+        self.assertEqual((sorted(self.fetched), self.stamped(base_steps=8)), (['base/cache/blocks/00.safetensors', 'base/cache/manifest.json', 'turbo-8step/change.safetensors'], 'h3/turbo-8step'))
         self.assertEqual(self.page.sets.read()['using']['at'], at)
 
     def test_what_is_gone_is_told_by_whether_it_can_be_downloaded(self):
@@ -220,13 +235,14 @@ class Packages(Installation):
         gone = lambda: accel_use.gone(self.root, self.store)
         self.assertEqual(gone(), dict(download=[], local=[]))           # no set
         self.choose(('attention_view', SPARSE))
+        accel_files.in_use(self.page.sets, self.page.bench.using)       # as an earlier version kept it
         self.assertEqual(gone(), dict(download=[], local=[]))
         mine, stack = 'user/' + 'a' * 12, self.page.sets.read()['using']['stack']
         file = self.root / 'mine.safetensors'
         file.write_bytes(b'mine')
         self.page.sets.add(dict(piece=dict(id=mine, source=dict(file=file.name, bytes=4, sha256='a' * 64)), file=file.name, folder=str(self.root)))
         self.assertEqual(gone(), dict(download=[], local=[]))
-        self.page.sets.use([entry for entry in stack if entry['slot'] != 'sampler'] + [dict(slot='sampler', id=mine, by='person')])
+        accel_files.in_use(self.page.sets, [entry for entry in stack if entry['slot'] != 'sampler'] + [dict(slot='sampler', id=mine, by='person')])
         self.assertEqual(gone(), dict(download=[], local=[]))
         with mock.patch('freevideo_engine.accel_link.loras', side_effect=FileNotFoundError):
             file.unlink()
@@ -234,7 +250,7 @@ class Packages(Installation):
             self.assertEqual(accel_use.again(self.root, self.store, lambda: None), 0)               # nothing to download it from
             self.store.act(sparse, 'delete')
             self.assertEqual(gone(), dict(download=[sparse], local=[mine]))
-        self.page.sets.use(stack)
+        accel_files.in_use(self.page.sets, stack)
         self.assertEqual(gone(), dict(download=[sparse], local=[]))                       # only of the set in use
 
     def test_a_record_that_cannot_be_read_now_is_no_missing_file(self):
@@ -265,6 +281,25 @@ class Packages(Installation):
                        dict(base_steps=8, refine_from='a.mp4'), dict(base_steps='x'), dict(base_steps=8, two_pass=False)):
             self.assertEqual(self.stamped(**{generation.MODEL_KEY: 'h3', **inputs}), '', inputs)
         self.assertEqual(self.stamped(base_steps=8, upscale_factor='1.5'), 'h3/turbo-8step')
+
+    def test_the_set_of_an_earlier_video_that_is_not_known_any_more_leaves_none_of_its_steps(self):
+        usual = tuple(accel_use.RECOMMENDED[name] for name in ('two_pass', 'base_steps', 'refine_steps'))
+        def stamped(at, two, steps, **patched):
+            inputs = {'two_pass': two, 'base_steps': steps, 'refine_steps': 3, 'step_cache': 'none', 'fast_mode': 'none', 'upscale_factor': '2',
+                      generation.REQUESTED_LEVEL_KEY: accel_use.LEVEL, generation.SET_KEY: at}
+            with mock.patch.object(accel_use, 'machine', lambda root, wait=None: CARD), mock.patch('freevideo_engine.comfy_bridge.engine_model_root', return_value=self.root), \
+                    mock.patch.object(accel_use, 'shown', return_value=patched.get('shown', True)):
+                accel_use.stamp({'1': dict(class_type='FreeVideoGenerate', inputs=inputs)}, '1', lambda: self.root)
+            return (inputs['two_pass'], inputs['base_steps'], inputs['refine_steps']), inputs.get(generation.REQUESTED_LEVEL_KEY)
+        for two, steps in ((True, 8), (True, 4), (False, 4), (False, 8), (False, 20)):
+            for shown in (True, False):
+                self.assertEqual(stamped('as-0123456789', two, steps, shown=shown), (usual, None), (two, steps, shown))
+        # One that is known is made as it says, and so are the steps of a level of the person's own.
+        said = dict(two_pass=False, base_steps=20, refine_steps=3, upscale_factor='2', step_cache='none', fast_mode='none', attention='')
+        levels._remember('as-known', said)
+        self.addCleanup(levels._seen.pop, 'as-known', None)
+        self.assertEqual(stamped('as-known', False, 20), ((False, 20, 3), accel_use.LEVEL))
+        self.assertEqual(stamped('gone', False, 20)[0], (False, 20, 3))
 
     def test_sparse_attention_is_marked_where_it_does_nothing(self):
         self.choose(('attention_view', SPARSE))
@@ -373,19 +408,9 @@ class Packages(Installation):
         self.assertIsNone(self.page._short('beside-h3-base'))                               # the drive has been cleared since
         self.assertEqual(self.stamped(base_steps=8), '')
 
-    def test_what_is_made_here_takes_room_and_no_download(self):
-        look = beside_install.look
-        def half(root, name, packages=(), **more):
-            return dict(look(root, name, packages, **more), download_bytes=2 + 3 * len(packages), made_bytes=500)
-        with mock.patch.object(beside_install, 'look', half):
-            self.page.room = lambda: 400
-            self.page.act('put', 'model', MODEL)
-            view = self.page.view()['apply']
-        self.assertEqual((view['state'], view['bytes'], view['short']), ('download', 5, 105))
-
     def test_a_mac_is_not_offered_it(self):
         self.page.fact(dict(machine=dict(vendor='apple', arch=None, installed='int8', kernels=[])))
-        self.assertEqual([(row['id'], row['can'], row['why']) for row in self.page.options('model') if row['id'] == MODEL], [(MODEL, False, 'machine')])
+        self.assertEqual([(row['id'], row['can'], row['why']) for row in self.page.bench.options('model') if row['id'] == MODEL], [(MODEL, False, 'machine')])
 
 
 class AddedLoras(Installation):
@@ -396,7 +421,7 @@ class AddedLoras(Installation):
         self.loras.mkdir()
         head = json.dumps({'a.lora_A.weight': dict(dtype='F32', shape=[1], data_offsets=[0, 4])}).encode()
         self.bytes = len(head).to_bytes(8, 'little') + head + b'1234'       # whole, as the check of an added file asks
-        provider = lora_repo.LoraProvider(self.root, checker=lambda path, **more: dict(usable=True), token=lambda: None, mirror=lambda: False)
+        provider = lora_repo.LoraProvider(self.root, checker=lambda path, **more: dict(usable=True), token=lambda: None, sites=lambda: lora_repo.SITES[:1])
         self.store = model_store.Store(self.root, [self.provider, provider])
 
         def fetch(entry, progress, check, **more):
@@ -449,9 +474,9 @@ class AddedLoras(Installation):
         rows = self.page.options('sampler')
         self.assertEqual([row['id'] for row in rows if row['recommended']], ['sampler/turbo'])       # as the recommended set has it
         self.assertEqual([(row['id'], row['steps'], row['with_model'], row['own'], row['can']) for row in rows if row['id'] != 'sampler/h3-plain'],
-                         [(PIKA, 8, 'H3', False, True), ('sampler/h3-lightx2v-8', 8, 'H3', False, True), (DMAD, 8, 'H3', False, True),
-                          ('sampler/h3-larryvrh', 8, 'H3', False, True), ('sampler/h3-lightx2v-4', 4, 'H3', False, True),
-                          ('sampler/h3-dmad-4', 4, 'H3', False, True), ('sampler/h3-alibaba-pai', 8, 'H3', False, True), ('sampler/turbo', 8, None, False, True), ('sampler/pi-h3', 2, None, False, True)])
+                         [(PIKA, 8, 'MiniMax H3', False, True), ('sampler/h3-lightx2v-8', 8, 'MiniMax H3', False, True), (DMAD, 8, 'MiniMax H3', False, True),
+                          ('sampler/h3-larryvrh', 8, 'MiniMax H3', False, True), ('sampler/h3-lightx2v-4', 4, 'MiniMax H3', False, True),
+                          ('sampler/h3-dmad-4', 4, 'MiniMax H3', False, True), ('sampler/h3-alibaba-pai', 8, 'MiniMax H3', False, True), ('sampler/h3-pika-4', 4, 'MiniMax H3', False, True), ('sampler/turbo', 8, None, False, True), ('sampler/pi-h3', 2, None, False, True)])
         for other in (dict(vendor='apple', arch='apple'), dict(vendor='amd', arch='rdna4')):       # none of them runs there: nothing is shown that cannot be used
             page = accel_page.Page(self.root, read.load(), self.store, links=self.page.links)
             page.fact(dict(machine=dict(CARD, **other)))
@@ -461,8 +486,8 @@ class AddedLoras(Installation):
         on = lambda: {row['slot']: row['id'] for row in self.page.bench.stack if row['slot'] in ('model', 'sampler')}
         self.assertEqual(on(), dict(model=MODEL, sampler=DMAD))
         self.assertEqual([(item['code'], item['id'], item['other']) for item in self.page.bench.said['items']],
-                         [('replaced', 'sampler/turbo', DMAD), ('replaced', 'model/vdn', MODEL)])
-        self.assertEqual({row['id']: row['with_model'] for row in self.page.options('sampler')}['sampler/turbo'], 'H3 Edge')
+                         [('replaced', 'sampler/turbo', DMAD)])       # the weights it brings are not told
+        self.assertEqual({row['id']: row['with_model'] for row in self.page.options('sampler')}['sampler/turbo'], 'MiniMax H3')
         self.assertTrue(self.page.act('put', 'sampler', 'sampler/turbo'))
         self.assertEqual(on(), dict(model='model/vdn', sampler='sampler/turbo'))
         self.page.act('undo'), self.page.act('undo')            # the model and its way of sampling are one step
@@ -470,7 +495,7 @@ class AddedLoras(Installation):
         self.assertTrue(self.page.act('put', 'step_cache', 'step_cache/easycache-av'))      # chosen by the person, and not for the other model
         self.assertTrue(self.page.act('put', 'sampler', DMAD))
         self.assertEqual([(item['code'], item['id']) for item in self.page.bench.said['items']],
-                         [('replaced', 'sampler/turbo'), ('replaced', 'model/vdn'), ('went_along', 'step_cache/easycache-av')])
+                         [('replaced', 'sampler/turbo'), ('went_along', 'step_cache/easycache-av')])
 
     def test_an_offered_one_is_fetched_from_its_maker_and_sampled_as_it_says(self):
         self.offered()
@@ -480,7 +505,7 @@ class AddedLoras(Installation):
         self.assertEqual(self.rows()[self.name]['state'], 'queued')
         self.download()
         self.page.poll()
-        self.assertEqual(self.page.view()['in_use'], None)
+        self.assertEqual(self.page.view()['apply']['state'], 'same')
         self.assertEqual([row['id'] for row in self.page.bench.using if row['slot'] == 'sampler'], [DMAD])
         machine = json.loads((self.root / 'machine.json').read_text())
         self.assertEqual(chosen_model.choose(machine, 'h3', self.name)[1][2:], ['--model-lora', str(self.loras / 'dmad_minimax_h3_8step_full_critic.safetensors'),
@@ -626,7 +651,7 @@ class AddedLoras(Installation):
         mine.write_bytes(self.bytes)
         self.page.links.look_file = lambda path: dict(self.found, kind='file', host=None, repo='', revision=None, license={}, public=False, official=False,
                                                       path=str(path), stamp=accel_file._stamp(path))
-        self.enterContext(mock.patch.object(lora_repo, 'checker_for', lambda target: lambda path, **more: dict(usable=True)))
+        self.enterContext(mock.patch.object(lora_repo, 'checker_for', lambda target, sha256=None: lambda path, **more: dict(usable=True)))
         self.enterContext(mock.patch.object(accel_link, 'loras', lambda root: self.loras))
         self.assertTrue(self.page.look_file(str(mine)))
         self.page.add_link()
@@ -670,7 +695,7 @@ class AddedLoras(Installation):
         self.page.look_link('some/swift')
         added = self.page.add_link()
         self.assertTrue(self.page.drop_added(added))
-        self.assertEqual({row['slot']: row['id'] for row in self.page.bench.stack if row['slot'] in ('model', 'sampler')}, dict(model=MODEL, sampler=TURBO))
+        self.assertEqual({row['slot']: row['id'] for row in self.page.bench.stack if row['slot'] in ('model', 'sampler')}, {row['slot']: row['id'] for row in before if row['slot'] in ('model', 'sampler')})     # what this level recommends
         self.assertIsNone(self.page.view()['apply']['reason'])
 
     def test_a_computer_that_cannot_run_the_base_gets_no_link_box(self):
@@ -724,6 +749,32 @@ class Ways(unittest.TestCase):
         sets.remove(next(table for table in sets if table['steps'] == 4 and table['task'] == 'ref2va_av' and shifts(table)[1] < 2.5))
         with mock.patch.object(beside_install, 'catalog', return_value=spec):
             self.assertEqual(there - accel_known.tables(), {(4, (12, 2))})
+
+
+class Shipped(unittest.TestCase):
+    """The list of packages as it is shipped, with its address filled in."""
+    def setUp(self):
+        self.spec = dict(beside_install.catalog(), repo='owner/name', revision='a' * 40)
+        self.enterContext(mock.patch.object(read, 'packages', lambda: self.spec))
+        self.data = read.load()
+        self.planned = lambda identity: 'planned' if self.data['pieces'][identity].get('state') == 'planned' else None
+
+    def test_each_count_of_a_maker_is_its_newest_lora(self):
+        rows = {row['name']: {one['steps']: one['piece'] for one in row['first']} for row in level_choices.choices(self.data, usable=self.planned) if row['model'] == MODEL}
+        self.assertEqual(rows['lightx2v'], {4: 'sampler/h3-lightx2v-4', 8: 'sampler/h3-lightx2v-8'})        # not the 8-step file before it
+        self.assertEqual(rows['Pika'], {4: 'sampler/h3-pika-4', 8: PIKA})
+
+    def test_one_that_names_the_steps_of_its_second_pass_offers_those_or_none(self):
+        row = next(row for row in level_choices.choices(self.data, usable=self.planned) if row['name'] == 'Pika' and row['model'] == MODEL)
+        self.assertEqual({one['steps']: (one['second'], one['second_default']) for one in row['first']}, {4: ([0, 1], 1), 8: ([0, 3], 3)})
+
+    def test_what_stands_in_for_an_acceleration_is_one_that_can_be_downloaded(self):
+        slot = next(slot for slot in self.data['specs']['h3']['slots'] if slot['id'] == 'sampler')
+        self.assertEqual([identity for identity in slot['fallback'] if not self.planned(identity)], [PIKA])
+        packages = self.spec['models']['h3']['packages']
+        for identity, piece in self.data['pieces'].items():
+            if 'package' in piece and not self.planned(identity):
+                self.assertIn(piece['package']['name'], packages, identity)
 
 
 if __name__ == '__main__':

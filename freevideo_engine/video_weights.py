@@ -132,7 +132,10 @@ def state(row, notes):
     except (OSError, ValueError):
         return 'unsure', size             # there, and cannot be looked at just now
     kept = [key for key in now if key not in LOOSE_KEYS and now[key] is not None]
-    fits = any(isinstance(one, dict) and all(one.get(key) == now[key] for key in kept) for one in noted)
+    same = lambda one: isinstance(one, dict) and all(one.get(key) == now[key] for key in kept)
+    if any(isinstance(one, dict) and same(one.get('damaged')) for one in noted):
+        return 'other', 0                 # read, and not what was published (beside_install.mark_damaged)
+    fits = any(map(same, noted))
     return ('ready' if fits else 'unsure'), size
 
 

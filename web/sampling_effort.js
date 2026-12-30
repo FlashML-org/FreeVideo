@@ -82,6 +82,31 @@ export const withSetLevel = (levels, chosen) => {
     if (macLevels.has(levels)) macLevels.add(listed);
     return listed;
 };
+// The quality levels as the person has them (GET /freevideo/levels, freevideo_engine/levels.py): each of the five with the numbers
+// they gave it (`changed`), then those they saved, by id. `maker`: made with another acceleration, whose counts are its own;
+// `asked`: a video names the level (`at`), as more than its numbers goes with it, or as its two passes are made only for a level. One that cannot be had here is told so and
+// is made as ours, or cannot be chosen when it is the person's own (`lost`).
+// `whyNot(row)`: what is said of a level of their own that cannot be used now (this computer has not what it needs, or it was turned off).
+export const withOwnLevels = (levels, rows, whyNot = () => '') => {
+    if (!Array.isArray(rows) || !rows.some(row => row?.own || row?.changed?.length)) return levels;
+    const numbers = request => ({steps: request.base_steps, twoPass: request.two_pass === true, refine: request.two_pass === true ? request.refine_steps : undefined,
+        stepCache: stepCacheOf(request.step_cache), upscale: request.two_pass === true ? upscaleOf(request.upscale_factor) : 2,
+        maker: Boolean(request.model), asked: Boolean(request.model || request.attention || request.two_pass === true && request.base_steps !== 8)});
+    const said = row => ({at: row.at, lost: row.usable === false, stopped: row.stopped === true});
+    const five = levels.map(tier => {
+        const row = tier.chosen ? null : rows.find(one => !one.own && one.id === tier.name.toLowerCase());
+        if (!row?.changed?.length) return tier;
+        // Fast with other steps is no Fast mode any more: it is made like any other level.
+        return {...tier, changed: true, ...said(row), ...(row.usable && Number.isInteger(row.request?.base_steps) ? {...numbers(row.request),
+            fast: row.request.fast_mode && row.request.fast_mode !== 'none' ? tier.fast : undefined} : {})};
+    });
+    const own = rows.filter(row => row.own && typeof row.id === 'string').map(row => ({name: row.id, zh: '', chosen: true, own: true, label: row.name || '', original: false,
+        ...said(row), ...(row.usable === false || row.stopped === true ? {unavailable: whyNot(row) || undefined} : {}), ...(Number.isInteger(row.request?.base_steps) ? numbers(row.request) : {steps: row.values?.first ?? 8, twoPass: row.values?.second > 0,
+            refine: row.values?.second || undefined, stepCache: stepCacheOf(row.values?.cache), upscale: row.values?.second ? upscaleOf(row.values?.size) : 2})}));
+    const listed = frozen([...five.filter(tier => tier.name !== 'Set'), ...own, ...five.filter(tier => tier.name === 'Set')]);
+    if (macLevels.has(levels)) macLevels.add(listed);
+    return listed;
+};
 export const SAMPLING_EFFORTS_MAC = frozen(SAMPLING_EFFORTS);
 macLevels.add(SAMPLING_EFFORTS_MAC);
 // Earlier Max sampled 20 plain steps, on every platform.
@@ -125,7 +150,9 @@ export function effortsFrom(grid) {
 // two-pass levels apart (a single pass has none).
 export function effortFor(steps, twoPass, refine, stepCache = null, levels = SAMPLING_EFFORTS, upscale = 2) {
     const cache = stepCacheOf(stepCache), factor = twoPass ? upscaleOf(upscale) : 2;
-    return levels.find(tier => !tier.fast && tier.steps === steps && tier.twoPass === twoPass && (!twoPass || refine === (tier.refine ?? 3))
+    // A level of the person's own, or one they changed, that is more than its numbers (another model, another attention), or that cannot be used now, is only
+    // what is chosen by name: steps set by hand never come to it.
+    return levels.find(tier => !tier.fast && !((tier.own || tier.changed) && (tier.asked || tier.lost || tier.unavailable)) && tier.steps === steps && tier.twoPass === twoPass && (!twoPass || refine === (tier.refine ?? 3))
         && tier.stepCache === cache && tier.upscale === factor)
         || legacyMaxEffort(steps, twoPass, cache, levels)
         || (macLevels.has(levels) ? legacyMacEffort(steps, twoPass, cache, levels) : undefined);
@@ -154,6 +181,20 @@ export function passSwitch(on, steps, refine, stepCache = null, levels = SAMPLIN
 // A continuation samples 8 + 3 in two passes: it keeps the factor of a two-pass level, else 2 (widget text).
 export const continuationUpscale = (steps, twoPass, refine, stepCache, upscale, levels = SAMPLING_EFFORTS) =>
     String(effortFor(Number(steps), twoPass !== false, Number(refine), stepCache, levels, upscale)?.twoPass ? upscaleOf(upscale) : 2);
+
+// What a part that goes on from a video, each part of one made in parts, or a video as long as only parts are, is made at: eight steps
+// and a second pass whatever is chosen (comfy_continuation.part_steps). The level that is so is named; where the person gave that
+// level other steps, or chose another second pass, its steps are said.
+export function partWords(t, what, {steps = 8, twoPass = true, refine = 3, upscale = 2} = {}, levels = SAMPLING_EFFORTS) {
+    const b = Number(steps) === 8 && twoPass !== false ? Number(refine) || 3 : 3, medium = upscaleOf(upscale) === 1.5;
+    const tier = levels.find(row => row.name === (medium ? 'Medium' : 'Light')), values = {a: 8, b};
+    if (tier?.changed || b !== 3) return what === 'continuation' ? t('An extended part takes {a} + {b} steps.', '接着生成用 {a} + {b} 步。', values)
+        : what === 'long' ? t('A video this long takes {a} + {b} steps.', '这个时长用 {a} + {b} 步。', values)
+        : t('Each part of a video made in parts takes {a} + {b} steps.', '分段生成时，每段用 {a} + {b} 步。', values);
+    if (what === 'continuation') return medium ? t('An extended part uses the Medium level.', '接着生成使用标准档。') : t('An extended part uses the Light level.', '接着生成使用轻量档。');
+    if (what === 'long') return medium ? t('A video this long uses the Medium level.', '这个时长使用标准档。') : t('A video this long uses the Light level.', '这个时长使用轻量档。');
+    return medium ? t('Each part of a video made in parts uses the Medium level.', '分段生成时，每段使用标准档。') : t('Each part of a video made in parts uses the Light level.', '分段生成时，每段使用轻量档。');
+}
 
 // The level whose sampling table a plan needs, for naming a missing download (tiers.table_level):
 // the exact level or legacy alias, else the first with those steps (16 is High, 20 is Max,

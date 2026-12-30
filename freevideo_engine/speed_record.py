@@ -107,6 +107,8 @@ def kind(report):
         maker=_word(str(report.get('weight_delta') or _map(report.get('model_lora')).get('sha256') or '')[:8]),
         cache=_word(_map(engine.get('step_cache')).get('mode')),
         fast=_word(report.get('fast_mode')),
+        # The attention a person chose. One the computer chose is no kind of its own: a slower one than usual is to be told.
+        attention=_word(report.get('attention_requested')),
         part=next((part for name, part in (('upscaled_preview', 'second_pass'), ('preview', 'preview'), ('upscaled_work', 'larger_copy'),
                                            ('continuation', 'continued')) if report.get(name)), None),
         card=str(hardware.get('gpu_name') or '')[:80] or None,

@@ -119,6 +119,7 @@ class CapabilityCache:
         self.entries = OrderedDict([(DEFAULT_QUERY, dict(COMPUTING))])
         self.pending = OrderedDict()
         self.snapshot = None
+        self.exact = {}     # query -> (its answer, what build said of the times in it), for with_loads
         self.signature = None
         self.generation = 0
         self.initialized = False
@@ -239,7 +240,8 @@ class CapabilityCache:
                 continue
             try:
                 aspect, size, task, adapters, references = key
-                result = build(machine, records, aspect=aspect, size=size, task=task,
+                exact = {}
+                result = build(machine, records, aspect=aspect, size=size, task=task, without=exact,
                                adapters=adapters, version=__version__,
                                references=reference_parameters(references),
                                longest_wait_seconds=LONGEST_WAIT_SECONDS)
@@ -256,6 +258,7 @@ class CapabilityCache:
                     previous = self.entries[key]
                     if built or previous['status'] != 'ready':
                         self.entries[key] = result
+                        self.exact[key] = result, exact if built else {}
                         notify = (previous['status'] == result['status'] == 'ready'
                                   and previous['revision'] != result['revision'])
             if notify:
@@ -289,6 +292,7 @@ class CapabilityCache:
                 if len(self.entries) == 32:
                     old, _ = self.entries.popitem(last=False)
                     self.pending.pop(old, None)
+                    self.exact.pop(old, None)
                 self.entries[key] = dict(UNAVAILABLE if self.failed else COMPUTING)
                 if self.initialized and not self.failed:
                     self.pending[key] = None
@@ -388,7 +392,7 @@ def _usage_query(query):
         width, height, seconds=float(query.get('seconds', 10.125)))
     return dict(kind=kind, width=width, height=height, frames=shape['frames'], steps=steps,
                 two_pass=flag == '1', task=task, refine=refine, references=reference_parameters(references),
-                step_cache=cache, upscale=upscale)
+                step_cache=cache, upscale=upscale, **({'any_first': True} if query.get('any_first') == '1' else {}))
 
 
 def _other_usage(params, failure=False):
@@ -468,6 +472,69 @@ def upscale_estimates(output_directory, width, height, frames, detailed_frames=N
     return dict(seconds=seconds, sizes=sizes)
 
 
+def loads_due():
+    """{model: seconds its last load took here} of the video models that are not the one the next video finds in memory; {} where that
+    is not known: this service made no video yet, or something else waits for its turn before that video."""
+    from . import host
+    from .accel_record import loads
+    from .comfy_bridge import installation_root, loaded_model
+    loaded = loaded_model()
+    if loaded is None:
+        return {}
+    server = host.server(load=False)
+    queue, jobs = getattr(server, 'prompt_queue', None), getattr(server, '_freevideo_agent', None)
+    if queue is not None and queue.get_current_queue()[1] or jobs is not None and any(row['status'] in ('waiting', 'queued') for row in jobs.rows()):
+        return {}
+    return {model: seconds for model, seconds in loads(installation_root()).items() if model != loaded}
+
+
+def with_loads(cache, key, result):
+    """The grid's answer (cache.get(key)), for the page that shows its times, with `switch_seconds` beside the times of each level
+    whose video model has to be loaded in place of the one in memory (capabilities.switch_seconds); the very same answer where
+    none has."""
+    try:
+        due = loads_due() if result.get('status') == 'ready' else {}
+        if not due:
+            return result
+        with cache.lock:
+            snapshot, (of, exact) = cache.snapshot, cache.exact.get(key, (None, {}))
+        if of is not result:            # another answer has taken its place since
+            return result
+        from .accel_use import model_for
+        from .capabilities import switch_seconds
+        from .comfy_bridge import installation_root
+        root, longer = installation_root(), {}
+        for name, row in dict(result['tiers'], fast=result['fast_mode']).items():
+            if name not in exact:
+                continue
+            model = model_for(root, snapshot[0], dict(base_steps=row['steps'], two_pass=row['two_pass'], step_cache=row['step_cache'],
+                                                      upscale_factor=row['upscale'], fast_mode='fast2' if name == 'fast' else None))
+            if model in due:
+                longer[name] = dict(switch_seconds=switch_seconds(exact[name], due[model]))
+        return dict(result, tiers={name: dict(row, **longer.get(name, {})) for name, row in result['tiers'].items()},
+                    fast_mode=dict(result['fast_mode'], **longer.get('fast', {}))) if longer else result
+    except Exception:
+        logging.debug('[FreeVideo] Whether another model has to be loaded could not be read.', exc_info=True)
+        return result
+
+
+def load_for(snapshot, query):
+    """{load: seconds} for a request with steps of the panel's own whose video model has to be loaded in place of the one in memory,
+    else {} (custom_estimate)."""
+    try:
+        due = loads_due() if snapshot else {}
+        if not due:
+            return {}
+        from .accel_use import model_for
+        from .comfy_bridge import installation_root
+        model = model_for(installation_root(), snapshot[0], dict(base_steps=query['steps'], two_pass=query['two_pass'], step_cache=query['step_cache'],
+                                                                 upscale_factor=query['upscale'], refine_steps=query['refine_steps']), levels_too=True)
+        return dict(load=due[model]) if model in due else {}
+    except Exception:
+        logging.debug('[FreeVideo] Whether another model has to be loaded could not be read.', exc_info=True)
+        return {}
+
+
 def custom_estimate(snapshot, query):
     """The time of a text-to-video request with a step count of the panel's own (the advanced options), as the planner
     times Generate's key (capabilities.request_seconds): None until the grid's inputs are read, or where it does not fit.
@@ -481,13 +548,15 @@ def custom_estimate(snapshot, query):
     seconds = request_seconds(machine, records, width=query['width'], height=query['height'], frames=frames,
                               steps=query['steps'], two_pass=query['two_pass'], adapters=query['adapters'],
                               step_cache=query['step_cache'], upscale=query['upscale'], version=__version__,
-                              **{key: query[key] for key in ('made_for', 'lora') if key in query})
+                              refine_steps=query.get('refine_steps', 3), any_first=query.get('any_first', False),
+                              **{key: query[key] for key in ('made_for', 'lora', 'load') if key in query})
     return max(1, int(seconds + .5)) if seconds is not None and seconds > 0 else None
 
 
 def _custom_query(query):
     """The custom request's numbers, each checked; ValueError names the first one that is wrong."""
     from .tiers import STEP_CACHES
+    from .two_pass import SCALES
 
     def whole(name, low, high):
         text = str(query.get(name) or '').strip()
@@ -495,24 +564,27 @@ def _custom_query(query):
             raise ValueError('Use a whole number from %d to %d for %s.' % (low, high, name))
         return int(text)
     flags = {}
-    for name in ('two_pass', 'adapters'):
+    for name in ('two_pass', 'adapters', 'any_first'):      # any_first: a level a person made, whose counts are all made as they are
         value = query.get(name, '0')
         if value not in ('0', '1'):
             raise ValueError('Use 0 or 1 for %s.' % name)
         flags[name] = value == '1'
+    if not flags['any_first']:
+        del flags['any_first']
     cache = query.get('step_cache') or None
     if cache not in STEP_CACHES:
         raise ValueError('Unknown step cache.')
-    from .two_pass import SCALES
-    upscale = {'%g' % scale: scale for scale in SCALES}.get(query.get('upscale', '2'))
-    if upscale is None:
-        raise ValueError('Use 1.2, 1.5 or 2 for upscale.')
+    upscale = query.get('upscale', '2')
+    scales = {'%g' % value: value for value in SCALES}
+    if upscale not in scales:
+        raise ValueError('Use %s for upscale.' % ', '.join(scales))
     # A length may have a fraction (a length typed in, or a source's own): up to three decimals, more than 0 s.
     text = str(query.get('seconds') or '').strip()
     if not re.fullmatch(r'[0-9]{1,5}(\.[0-9]{1,3})?', text) or not 0 < float(text) <= 86400:
         raise ValueError('Use a number of seconds above 0 and up to 86400 for seconds.')
     return dict(width=whole('width', 64, LONGEST_SIDE), height=whole('height', 64, LONGEST_SIDE), seconds=float(text),
-                steps=whole('steps', 1, 99999), step_cache=cache, upscale=upscale, **flags)
+                steps=whole('steps', 1, 99999), step_cache=cache, upscale=scales[upscale],
+                refine_steps=whole('refine_steps', 1, 31) if query.get('refine_steps') else 3, **flags)
 
 
 UPSCALE_QUERY_LIMITS = (('width', 16384), ('height', 16384), ('frames', 24 * 86400))
@@ -590,10 +662,12 @@ def register():
             try:
                 from .accel_use import model_in_use
                 from .comfy_bridge import installation_root
-                own = await asyncio.to_thread(model_in_use, installation_root(), dict(base_steps=query['steps'],
-                    two_pass=query['two_pass'], step_cache=query['step_cache'], upscale_factor=query['upscale']))
+                own = None if query.get('any_first') else await asyncio.to_thread(model_in_use, installation_root(), dict(base_steps=query['steps'],
+                    two_pass=query['two_pass'], step_cache=query['step_cache'], upscale_factor=query['upscale'],
+                    refine_steps=query['refine_steps']))
                 if own:     # made with that model: planned with its steps, timed by its own runs
                     query.update(made_for=own['made_for'], lora=own['lora'] or own['request']['model'])     # without a LoRA: no run is found for the name
+                query.update(await asyncio.to_thread(load_for, snapshot, query))
                 seconds = await asyncio.to_thread(custom_estimate, snapshot, query)
             except Exception:
                 logging.debug('[FreeVideo] A custom step count could not be timed.', exc_info=True)
@@ -623,7 +697,7 @@ def register():
             raise web.HTTPBadRequest(text=str(error)) from error
         try:
             await cache.check()
-            result = cache.get(key)
+            result = await asyncio.to_thread(with_loads, cache, key, cache.get(key))
         except Exception:
             cache._log_once()
             result = dict(UNAVAILABLE)

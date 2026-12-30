@@ -161,7 +161,7 @@ def _worse(current, idle):
 
 def placements(machine, usage, *, kind='video', width=1344, height=768, frames=243,
                steps=8, two_pass=True, task='t2va', refine=3, references=None,
-               step_cache=None, upscale=2, reference_pixels=0):
+               step_cache=None, upscale=2, reference_pixels=0, any_first=False):
     """Identical request and reserves, with and without the measured other usage."""
     idle = _machine(machine)
     usage = net(usage, machine)
@@ -184,14 +184,14 @@ def placements(machine, usage, *, kind='video', width=1344, height=768, frames=2
             or occupied['host_mode'] != base['host_mode'])
     else:
         params = dict(width=width, height=height, frames=frames, steps=steps, two_pass=two_pass,
-                      task=task, refine=refine, references=references, step_cache=step_cache, upscale=upscale)
+                      task=task, refine=refine, references=references, step_cache=step_cache, upscale=upscale, any_first=any_first)
         base, occupied = _admit(idle, **params), _admit(current, **params)
         worse = _worse(occupied, base)
     return dict(idle=base, occupied=occupied, worse=bool(worse))
 
 
 def fits_beside(machine, vram, ram, *, width, height, seconds, steps=8, two_pass=True, refine=3, step_cache=None,
-                upscale=2, free=None):
+                upscale=2, free=None, any_first=False):
     """Whether a text-to-video request is planned the same with ``vram`` card bytes and ``ram`` host bytes held by
     something that stays (the idle picture worker) as without: same admission, no fewer resident blocks, the same
     decoder placement, and the same chunks in both passes: with others the finished video has other pixels, and a pass in
@@ -214,7 +214,7 @@ def fits_beside(machine, vram, ram, *, width, height, seconds, steps=8, two_pass
         idle = dict(idle, vram_free=min(idle['vram_free'], vram_now + vram),
                     ram_available=min(idle['ram_available'], ram_now + ram))
     params = dict(width=width, height=height, frames=frames, steps=steps, two_pass=two_pass, task='t2va',
-                  refine=refine, references=None, step_cache=step_cache, upscale=upscale)
+                  refine=refine, references=None, step_cache=step_cache, upscale=upscale, any_first=any_first)
     alone, beside = [], []
     base, occupied = _admit(idle, chunks=alone, **params), _admit(current, chunks=beside, **params)
     if base[0] is None or occupied[0] is None:

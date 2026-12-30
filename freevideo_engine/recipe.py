@@ -96,11 +96,11 @@ def task_request(spec, *, work_of=None, text_of=None):
     except Exception:  # noqa: BLE001 - without the levels table every plan is written by its steps
         specs, fast, named = None, None, False
     if named:
-        params['quality'] = spec['quality']
+        params.update(specs.said_as_made(spec['quality']))
     else:
         params['sampling'] = plan
     if specs is not None and not (fast is not None and spec.get('quality') == fast):
-        again = specs.sampling(params)
+        again = specs.sampling(params, ours=True)
         for key in ('two_pass', 'base_steps', 'refine_steps', 'step_cache', 'upscale_factor'):
             if again.get(key) != spec.get(key):
                 # A plan the request cannot say (a level changed since, a cache with custom steps): said, never guessed.

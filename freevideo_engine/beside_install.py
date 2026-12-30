@@ -1,20 +1,25 @@
 """Install a prepared model beside an installation's own: `python -m freevideo_engine.beside_install --root DIR MODEL [PACKAGE ...]`.
 
 beside_models.json says which model and acceleration LoRA a request that names none is made with, where they are installed
-(`default`, null for the installation's own: chosen_model.usual), and the first version of FreeVideo that knows them (`since`,
-written together with the repository: shared_weights.against). It names the repository once and for each model its packages: `base`, the weights without an acceleration
-LoRA, which are kept once, and small ones beside it. A package lists every file with its SHA-256 and says what it is:
+(`default`, null for the installation's own: chosen_model.usual), and the first version of FreeVideo that knows them (`since`).
+It names the repository once and for each model its packages: `base`, the weights without an acceleration LoRA, which are here
+once, and small ones beside it. A package lists every file with its SHA-256 and says what it is:
     lora     an acceleration LoRA: the file of its weight change and its time shifts (weight_delta)
     sparse   sparse attention: its settings file and the lengths it was measured for
-    upgrade  the change that makes the base out of the weights an earlier version installed (weight_upgrade)
-    own      other weights that share the files of the base: only what they have beside it (weight_own). Made here where the
-             whole weights are installed (`whole`: their SHA-256 by file), and fetched elsewhere
-Sampling tables few requests use are not in a package: the request that needs one fetches it (sampling_assets).
+    upgrade  the change that makes the base out of the installation's own whole weights (`from`: their SHA-256 by file). Where
+             those are here, the weight files of the base are not fetched: a layer is read from the whole file and the change
+             (weight_own, model_folder.share), and nothing of the installation's own model is written, moved or noted in its
+             folder. Anywhere else, and for each file that is another one, the base's own is fetched
+Sampling tables few requests use are not in a package: the request that needs one fetches it (sampling_assets). Those of an
+acceleration LoRA's usual eight steps are in the base for a video without reference sound: once installed it needs no network.
 
 The folder of a package is named by what the engine reads of it, so a later publication that adds a package, or changes a
-text, leaves the weights that are there where they are. Every file is read once when it is new and then noted (notes_file, as
-video_weights notes the usual model's); a whole one is not fetched again, so an interrupted installation goes on. One that
-is not what was published is replaced, alone. What cannot go on is a Stopped, with a word for the page.
+text, leaves the weights that are there where they are. One that no longer brings files it once did, with the others as they
+were, says the name it had in `called`: where they are, they stay and are used.
+
+Every file is read once when it is new and then noted (notes_file, as video_weights notes the usual model's); a whole one is
+not fetched again, so an interrupted installation goes on. One that is not what was published is replaced, alone. What cannot
+go on is a Stopped, with a word for the page.
 
 Packages are saved in `prepared` of the installation, or on another disk the person chose (save_elsewhere, beside_places). One
 whose disk is not connected is `away`: neither missing nor fetched again.
@@ -23,10 +28,11 @@ machine.json names a model or its LoRA under `models` (chosen_model) only while 
 installation's own model stays the one a request without a name is made with."""
 import argparse
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -42,7 +48,7 @@ from .monitoring import on_disk
 RESERVE, SMALL_RESERVE = 15 * 10**9, 2 * 10**9      # left free beside a second model: an update and a long video still fit; beside less than that
 INSTALLED = 'installed'     # among the notes: the packages that were whole
 NOTE_SECONDS = 5.       # between two savings of the notes: what a power cut loses of them is read again
-TRIES = 2               # how often a file is made from the earlier weights before it is fetched
+READS_FASTER = 20       # a byte that is only read to be sure of it counts this much less than one that is fetched
 SMALL, AT_ONCE = 64 * 2**20, (6, 2)     # files up to this size, and larger ones, that are fetched at a time (as provision does)
 FULL = (errno.ENOSPC, errno.EDQUOT)
 
@@ -95,7 +101,7 @@ def offered(spec=None):
     if not spec.get('repo') or not spec.get('revision'):
         return []
     return [(name, package) for name, model in spec['models'].items() for package, about in model['packages'].items()
-            if not about.get('upgrade') and not about.get('own')]
+            if not about.get('upgrade')]
 
 
 def instead(spec, name, lora):
@@ -124,13 +130,26 @@ def banks(spec=None):
             for model in spec['models'].values() if model.get('tables')]
 
 
-def transfer(engine_root, row, path, check, progress):
-    """One pinned file to `path`, resumed and checked against its SHA-256."""
+def transfer(engine_root, row, path, check, progress, plan=None):
+    """One pinned file to `path`, resumed and checked against its SHA-256. `plan`: that of the files before it."""
     from .fast_pack import remote
     from .image_gen.image_pack import _download_plan, _transfer
-    plan = _download_plan(engine_root)
-    plan.update(quiet=True, resource_check=check)
+    plan = dict(plan or _download_plan(engine_root), quiet=True, resource_check=check)
     _transfer(plan, remote(row, row), path, lambda current, size, speed, **kwargs: (progress(current), check()), check)
+
+
+def _transfers(engine_root):
+    """`transfer` for many files with one plan: a source that gave the first ones nothing is asked last from then on, not waited
+    for by each of them (network.source_health)."""
+    from .image_gen.image_pack import _download_plan
+    known, mutex = [], threading.Lock()
+
+    def one(root, *rest):
+        with mutex:
+            if not known:
+                known.append(_download_plan(engine_root))
+        transfer(root, *rest, plan=known[0])
+    return one
 
 
 def _used(rows):
@@ -140,8 +159,9 @@ def _used(rows):
 
 def folder_name(spec, name, package):
     """What the folder of one package is called, by the files the engine reads: neither a new publication nor a new README changes it."""
-    read = sorted((row['file'], row['sha256']) for row in _used(spec['models'][name]['packages'][package]['files']))
-    return '%s-%s-%s' % (name, package, hashlib.sha256(json.dumps(read).encode()).hexdigest()[:16])
+    about = spec['models'][name]['packages'][package]
+    read = sorted((row['file'], row['sha256']) for row in _used(about['files']))
+    return '%s-%s-%s' % (name, package, about.get('called') or hashlib.sha256(json.dumps(read).encode()).hexdigest()[:16])
 
 
 def whole_folder(root, spec, name, package):
@@ -191,8 +211,8 @@ class _Files:
     def notes(self):
         return self.others | {path: [note] for path, note in self.mine.items() if isinstance(note, dict)}
 
-    def lacking(self, folder, rows, check=lambda: None, again=False):
-        """The rows that are not whole. A file without a fitting note is read, and with `again` every file."""
+    def lacking(self, folder, rows, check=lambda: None, again=False, read=lambda size: None):
+        """The rows that are not whole. A file without a fitting note is read, and with `again` every file; `read(bytes)` while it is."""
         notes, lacks = self.notes(), []
         for row in rows:
             path = folder / row['file']
@@ -200,7 +220,7 @@ class _Files:
             if state == 'unsure' and not self.reads:
                 continue
             if state == 'unsure' or again and state == 'ready':
-                if _right(path, row, check):
+                if _right(path, row, check, read):
                     self.whole(path, row)
                     continue
                 self.mine.pop(str(path), None)
@@ -218,15 +238,14 @@ class _Files:
         if time.monotonic() - self.saved > NOTE_SECONDS:
             self.save()
 
-    def tried(self, path, count=None):
-        """How often this file was begun to be made; kept at once, as what ends the process here may do so each time."""
-        key = 'making ' + str(path)
-        if count is None:
-            return self.mine[key] if isinstance(self.mine.get(key), int) else 0
-        self.mine[key] = count
-        if not count:
-            del self.mine[key]
-        self.save()
+    def damaged(self, path, row):
+        """This file has just been read, and is not what was published. It counts as not here until it is another one."""
+        from .provision import file_identity
+        try:
+            if io_path(path).stat().st_size == row['bytes']:        # one of another size is seen without a note
+                self.mine[str(path)] = dict(damaged=file_identity(path, row))
+        except OSError:
+            pass
 
     def save(self):
         from .monitoring import save
@@ -235,12 +254,13 @@ class _Files:
         self.saved = time.monotonic()
 
 
-def _right(path, row, check):
+def _right(path, row, check, read=lambda size: None):
     try:
         digest = hashlib.sha256()
         with io_path(path).open('rb') as stream:
             while data := stream.read(2**24):
                 digest.update(data)
+                read(len(data))
                 check()
         return digest.hexdigest() == row['sha256']
     except PermissionError as error:
@@ -250,10 +270,9 @@ def _right(path, row, check):
 
 
 def _away(path):
-    """Remove a file that is not what was published, and what a making that was cut off left of it: a download never writes over one."""
+    """Remove a file that is not what was published: a download never writes over one."""
     try:
-        for each in (path, path.with_name(path.name + '.part')):
-            io_path(each).unlink(missing_ok=True)
+        io_path(path).unlink(missing_ok=True)
     except OSError as error:
         raise Stopped('in_use', 'Another program holds %s' % path.name) from error
 
@@ -275,57 +294,66 @@ def _worded():
         raise Stopped(error.reason, **_named(error.more if isinstance(error.more, dict) else {})) from error
 
 
-def older(machine, spec, name, rows):
-    """(package, rows): the package that makes most of these weight files out of the ones this installation has, and which."""
-    held, found, inside = _held(machine), (None, []), len(spec['models'][name]['cache']) + 1
+def _own_weights(machine):
+    """(folder, {weight file: its row}) of the installation's own model, by its manifest: those that are here whole."""
+    try:
+        folder = Path(machine['cache'])
+        manifest = json.loads(io_path(folder / 'manifest.json').read_text(encoding='utf-8'))
+        return folder, {row['file']: dict(file=row['file'], bytes=row['bytes'], sha256=row['sha256']) for row in manifest['groups']
+                        if io_path(folder / row['file']).is_file()}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, {}
+
+
+def _through(root, spec, name, rows, files, check=lambda: None, read=lambda size: None, again=False):
+    """(package, folder, {file: SHA-256 of the whole one}, its rows that are not here): the change most of these weight files of the
+    base are read through, and the installation's own ones it belongs to; (None, None, {}, []) where fetching them is less."""
+    folder, held = _own_weights(json.loads(io_path(Path(root) / 'machine.json').read_text(encoding='utf-8')))
+    found, size, inside = (None, {}), 0, len(spec['models'][name]['cache']) + 1
     for package, about in spec['models'][name]['packages'].items():
         if about.get('upgrade'):
             known = about['upgrade']['from']
-            made = [row for row in rows if row['file'][inside:] in known and held.get(row['file'][inside:]) == known[row['file'][inside:]]]
-            if sum(row['bytes'] for row in made) > sum(row['bytes'] for row in found[1]):
-                found = package, made
-    return found
+            fits = {file: row for row in rows if (file := row['file'][inside:]) in held and held[file]['sha256'] == known.get(file)}
+            if (weighs := _sum(fits.values())) > size:
+                found, size = (package, fits), weighs
+    package, fits = found
+    if package is None:
+        return None, None, {}, []
+    lacking = files.lacking(place(root, spec, name, package), spec['models'][name]['packages'][package]['files'], check, again)
+    # A damaged one would be damage nobody sees: read once, then known by its size and its time until a repair (`again`).
+    for row in files.lacking(folder, [held[file] for file in fits], check, again, read):
+        del fits[row['file']]
+    if _sum(lacking) > _sum(fits.values()):
+        return None, None, {}, []
+    return package, folder, {file: held[file]['sha256'] for file in fits}, lacking
 
 
-def make(old, change, row, folder):
-    """One weight file from the earlier one of that name. False: that one is damaged or gone, and this one has to be fetched."""
-    from safetensors import SafetensorError
-    from .weight_upgrade import Damaged, upgrade
-    try:
-        upgrade(old, change, [row], folder)
+def _unread(root, spec, name, rows, files, again):
+    """The bytes `_through` reads to be sure of the installation's own files."""
+    folder, held = _own_weights(json.loads(io_path(Path(root) / 'machine.json').read_text(encoding='utf-8')))
+    inside, notes = len(spec['models'][name]['cache']) + 1, files.notes()
+    froms = [about['upgrade']['from'] for about in spec['models'][name]['packages'].values() if about.get('upgrade')]
+    return sum(held[file]['bytes'] for row in rows if (file := row['file'][inside:]) in held and any(known.get(file) == held[file]['sha256'] for known in froms)
+               and (again or video_weights.state(dict(held[file], path=folder / file), notes)[0] == 'unsure'))
+
+
+def _said(root, spec, name, package, folder, through):
+    """Whether the folder of the base says that these files are read through this change, as it is now."""
+    from . import model_folder
+    if not through:
         return True
-    except BlockingIOError as error:
-        raise Stopped('busy') from error
-    except (Damaged, SafetensorError, OSError) as error:
-        if getattr(error, 'errno', None) in FULL:
-            raise NotEnoughDisk(row['bytes'], shutil.disk_usage(io_path(folder)).free) from error
-        print('The earlier %s could not be used: %s: %s' % (row['file'], type(error).__name__, error), file=sys.stderr, flush=True)
+    about = spec['models'][name]['packages'][package]
+    change = place(root, spec, name, package) / about['upgrade']['change']
+    known = model_folder.shared(place(root, spec, name, 'base') / spec['models'][name]['cache'])
+    try:
+        return bool(known) and resolved(known['whole']) == resolved(folder) and resolved(known['change']['path']) == resolved(change) and (
+            known['change']['sha256'] == _change_row(about)['sha256']) and {file: row['sha256'] for file, row in known['files'].items()} == through
+    except OSError:
         return False
 
 
-def make_own(whole, base, row, target, base_sha256):
-    """One small file of weights that share the base, from the whole one. False: that one is damaged or gone, or gives another
-    file than the published one, and this one has to be fetched."""
-    from .weight_own import Damaged, make as write
-    try:
-        if write(whole, base, row['file'], target, base_sha256=base_sha256) == (row['bytes'], row['sha256']):
-            return True
-        _away(Path(target))
-        print('The installed %s gives another file than the published one' % row['file'], file=sys.stderr, flush=True)
-    except (Damaged, OSError) as error:
-        if getattr(error, 'errno', None) in FULL:
-            raise NotEnoughDisk(row['bytes'], shutil.disk_usage(io_path(Path(target).parent)).free) from error
-        print('The installed %s could not be used: %s: %s' % (row['file'], type(error).__name__, error), file=sys.stderr, flush=True)
-    return False
-
-
-def _held(machine):
-    """{weight file: SHA-256} of the installation's own model, by its manifest."""
-    try:
-        manifest = json.loads(io_path(Path(machine['cache']) / 'manifest.json').read_text(encoding='utf-8'))
-        return {row['file']: row['sha256'] for row in manifest['groups']}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+def _change_row(about):
+    return next(row for row in about['files'] if row['file'] == about['upgrade']['change'])
 
 
 def _name(root, spec, name, whole):
@@ -349,62 +377,64 @@ def _sum(rows):
     return sum(row['bytes'] for row in rows)
 
 
-def _plan(root, spec, name, lacks, files):
-    """(package that makes weights from earlier ones or None, the rows it makes, its own rows that are not here, {package: bytes
-    still to be written}, {package that shares the base: its rows that are made from the whole weights})."""
-    model, machine = spec['models'][name], json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8'))
-    base, wanted = place(root, spec, name, 'base'), lacks.get('base', [])
-    groups = [row for row in wanted if row.get('group') and files.tried(base / row['file']) < TRIES]
-    helper, made = older(machine, spec, name, groups)
-    lacking = files.lacking(place(root, spec, name, helper), model['packages'][helper]['files']) if helper else []
-    if helper and _sum(lacking) > _sum(made):
-        helper, made, lacking = None, [], []
+def _left_of(root, spec, name, lacks, files):
+    """{package: bytes still to be written}."""
     notes, left = files.notes(), {}
-    folder = {package: place(root, spec, name, package) for package in (*lacks, helper) if package}    # once each: it reads the whole list
-    for package, rows in [*lacks.items(), (helper, lacking)]:
+    for package, rows in lacks.items():
+        folder = place(root, spec, name, package) if rows else None         # once each: it reads the whole list
         for row in rows:
-            state, there = video_weights.state(dict(row, path=folder[package] / row['file']), notes)
+            state, there = video_weights.state(dict(row, path=folder / row['file']), notes)
             left[package] = left.get(package, 0) + row['bytes'] - (there if state == 'partial' else 0)
-    held = _held(machine)
-    own = {package: [row for row in rows if held.get(row['file'], 0) == about['whole'].get(row['file'])
-                     and files.tried(folder[package] / row['file']) < TRIES]
-           for package, rows in lacks.items() if (about := model['packages'][package].get('own'))}
-    return helper, made, lacking, left, own
+    return left
+
+
+def _weights(rows):
+    return [row for row in rows if row.get('group')]
 
 
 def look(root, name, packages=(), *, spec=None):
     """What `install` would do, read only and at once: a file nobody has read yet counts as whole.
 
-    {ready, download_bytes, made_bytes, write_bytes, free_bytes, needed_bytes, fresh_bytes, folder, away}; needed_bytes: free
-    space it asks for; fresh_bytes: what it would write in a place that has nothing of it yet; folder: where the last of the
-    packages is saved; away: the place of one of them that is not connected (beside_places.away): it counts as not here, and
-    `install` does not fetch it again."""
+    {ready, download_bytes, free_bytes, needed_bytes, fresh_bytes, folder, away}; needed_bytes: free space it asks for;
+    fresh_bytes: what it would write in a place that has nothing of it yet; folder: where the last of the packages is saved;
+    away: the place of one of them that is not connected (beside_places.away): it counts as not here, and `install` does not
+    fetch it again."""
     root, spec = Path(root), spec or catalog()
     from .model_batches import _links, known_copy
-    files, wanted = _Files(root, name, reads=False), list(dict.fromkeys(('base', *packages)))
+    files, wanted, about = _Files(root, name, reads=False), list(dict.fromkeys(('base', *packages))), spec['models'][name]['packages']
     at = {package: whole_folder(root, spec, name, package) for package in wanted}      # once each: it reads the whole list
     gone = {package: found for package in wanted if (found := beside_places.away(root, at[package].parent))}
 
     def lacking(package):
         if package in gone:             # nothing is looked for there
-            yield from spec['models'][name]['packages'][package]['files']
+            yield from about[package]['files']
             return
-        folder = at[package] / spec['models'][name]['packages'][package]['folder']
-        for row in files.lacking(folder, spec['models'][name]['packages'][package]['files']):
+        folder = at[package] / about[package]['folder']
+        for row in files.lacking(folder, about[package]['files']):
             path = folder / row['file']
             copy = known_copy(dict(row, path=path), files.notes())
             if not copy or not _links(copy, path):
                 yield row
     lacks = {package: list(lacking(package)) for package in wanted}
-    helper, made, _, parts, own = _plan(root, spec, name, lacks, files)
-    made, left = _sum(made) + sum(map(_sum, own.values())), sum(parts.values())
-    folder = at[wanted[-1]].parent
+    helper, whole, through, rest = _through(root, spec, name, _weights(lacks['base']), files)
+    weighs = {package: _sum(about[package]['files']) for package in wanted}
+    if helper:
+        lacks, weighs = _instead(spec, name, lacks, helper, rest, through), dict(weighs, **{helper: _sum(about[helper]['files'])})
+        weighs['base'] -= _sum(_weights(about['base']['files']))
+        at[helper] = whole_folder(root, spec, name, helper)
+    left, folder = _left_of(root, spec, name, {package: rows for package, rows in lacks.items() if package not in gone}, files), at[wanted[-1]].parent
+    left.update({package: _sum(lacks[package]) for package in gone})
     # The disk that lacks the most of what it is asked for.
-    needed, free, _ = max(_disks(root, [(at[package] if package in at else whole_folder(root, spec, name, package), size)
-                                        for package, size in parts.items() if package not in gone]), key=lambda row: row[0] - row[1], default=(0, None, None))
-    return dict(ready=not any(lacks.values()), download_bytes=left - made, made_bytes=made, write_bytes=left,
-                free_bytes=_free(folder) if free is None else free, needed_bytes=needed, folder=str(folder), away=next(iter(gone.values()), None),
-                fresh_bytes=sum(_sum(spec['models'][name]['packages'][package]['files']) for package in (*lacks, helper) if package and (package == helper or lacks[package])))
+    needed, free, _ = max(_disks(root, [(at[package], size) for package, size in left.items() if package not in gone]), key=lambda row: row[0] - row[1], default=(0, None, None))
+    return dict(ready=not any(lacks.values()) and _said(root, spec, name, helper, whole, through), download_bytes=sum(left.values()),
+                free_bytes=free if free is not None else 0 if wanted[-1] in gone else _free(folder), needed_bytes=needed, folder=str(folder), away=next(iter(gone.values()), None),
+                fresh_bytes=sum(weighs[package] for package in lacks if lacks[package]))
+
+
+def _instead(spec, name, lacks, helper, rest, through):
+    """What is missing when these files are read through the change: the change first, and no weights of the base for them."""
+    inside = len(spec['models'][name]['cache']) + 1
+    return {helper: rest, **lacks, 'base': [row for row in lacks['base'] if not (row.get('group') and row['file'][inside:] in through)]}
 
 
 def _disks(root, parts):
@@ -427,26 +457,30 @@ def _free(folder):
     return shutil.disk_usage(io_path(disk_space.existing(folder))).free
 
 
-def install(root, name, packages=(), *, again=False, progress=None, check=None, fetch_file=transfer, spec=None, build=make, build_own=make_own):
+def install(root, name, packages=(), *, again=False, progress=None, check=None, fetch_file=transfer, spec=None):
     """`root`: the engine folder with machine.json. The base and these packages; returns the entry of machine.json.
 
     `again`: read every file once more, and replace what is damaged. `progress(done, total)`: bytes, whole files first.
-    `check()` is called between pieces of work; what it raises stops the installation. Stopped: why it cannot go on."""
+    `check()` is called between pieces of work; what it raises stops the installation. Stopped: why it cannot go on.
+    The installation's own model is only read, and can be used all the while."""
     from .locking import runtime_lock
     root, spec = Path(root), spec or catalog()
     progress, check = progress or (lambda done, total: None), check or (lambda: None)
     model = spec['models'][name]
     if not spec.get('repo') or not spec.get('revision'):
         raise Stopped('not_published', 'This model is not published yet: ' + name)
+    fetch_file = _transfers(root) if fetch_file is transfer else fetch_file
     wanted = list(dict.fromkeys(('base', *packages)))
     for package in wanted:
         if model['packages'][package].get('upgrade'):
             raise ValueError('This package is taken by the base itself: ' + package)
     try:
         with runtime_lock(root / 'beside-download.lock', inherit=False):
+            for path in _left(root):            # of a stop in the middle: its room may be what is wanted
+                shutil.rmtree(path, ignore_errors=True)
             files = _Files(root, name)
             try:
-                return _install(root, name, spec, wanted, files, again, progress, check, fetch_file, build, build_own)
+                return _install(root, name, spec, wanted, files, again, progress, check, fetch_file)
             finally:
                 files.save()
     except BlockingIOError as error:
@@ -461,12 +495,12 @@ def install(root, name, packages=(), *, again=False, progress=None, check=None, 
         raise
 
 
-def _install(root, name, spec, wanted, files, again, progress, check, fetch_file, build, build_own):
+def _install(root, name, spec, wanted, files, again, progress, check, fetch_file):
     from .model_batches import _take, known_copy
     for package in wanted:                      # before anything is written down, or a folder made where the disk belongs
         if found := away(root, spec, name, package):
             raise Stopped('disk_away', 'The disk that holds this model is not connected: ' + found['name'], folder=found['path'], name=found['name'])
-    model, base = spec['models'][name], place(root, spec, name, 'base')
+    model = spec['models'][name]
     noted = files.mine.get(INSTALLED)
     known = noted if isinstance(noted, list) else []
     # The packages that were not asked for are looked at as well: they are named, or not, as they are.
@@ -476,8 +510,14 @@ def _install(root, name, spec, wanted, files, again, progress, check, fetch_file
     whole = [package for package in others if (package in known if away(root, spec, name, package) else
                                                not files.lacking(place(root, spec, name, package), _used(model['packages'][package]['files']), check))]
     held = (json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8')).get('models') or {}).get(name)
+
+    def stays(helper, own, through, rest):
+        """What machine.json names meanwhile: all that can be used as it is, the base also where it is read through the change."""
+        inside = through if helper and not rest and _said(root, spec, name, helper, own, through) else {}
+        base = [row for row in _used(lacks['base']) if row['file'][len(model['cache']) + 1:] not in inside]
+        return whole + [package for package in wanted if not (base if package == 'base' else _used(lacks[package]))]
     if held:        # nothing is made with weights that are known to be damaged, or while they are replaced
-        _name(root, spec, name, whole + [package for package in wanted if not _used(lacks[package])])
+        _name(root, spec, name, stays(*_through(root, spec, name, _weights(lacks['base']), _Files(root, name, reads=False))))
     for package, rows in lacks.items():         # the same file of a package as it was published before
         folder = place(root, spec, name, package)
         for row in list(rows):
@@ -489,12 +529,32 @@ def _install(root, name, spec, wanted, files, again, progress, check, fetch_file
                     if _take(copy, here, check):
                         files.whole(path, row)
                         rows.remove(row)
-    helper, made, lacking, left, own = _plan(root, spec, name, lacks, files)
+    # What an earlier stop left of the base's own weights is gone on with, if it is less than the change.
+    weights, sizes = _weights(lacks['base']), {package: _sum(model['packages'][package]['files']) for package in wanted}
+    reading, total = _unread(root, spec, name, weights, files, again) // READS_FASTER, 0
+
+    def counted(helper, through):
+        """What there will be once it is done, with the reading of the installation's own weights."""
+        rows = [row for row in weights if row['file'][len(model['cache']) + 1:] in through]
+        return sum(sizes.values()) + reading - _sum(rows) + (_sum(model['packages'][helper]['files']) if helper else 0)
+
+    def read(size, been=[0]):
+        been[0] += size
+        progress(min(reading, been[0] // READS_FASTER), total)
+    # Until they are read: as it is when they are right, so that nobody sees the size of all weights for a moment.
+    likely, _, guess, _ = _through(root, spec, name, weights, _Files(root, name, reads=False))
+    total = counted(likely, guess)
+    helper, whole_from, through, rest = _through(root, spec, name, weights, files, check, read, again)
+    if held:        # now that they are read
+        _name(root, spec, name, stays(helper, whole_from, through, rest))
+    if helper:
+        lacks = _instead(spec, name, lacks, helper, rest, through)
+    left = _left_of(root, spec, name, lacks, files)
     for need, free, folder in _disks(root, [(whole_folder(root, spec, name, package), size) for package, size in left.items()]):
         if free < need:
             raise NotEnoughDisk(need, free, folder)
-    total = sum(_sum(model['packages'][package]['files']) for package in wanted) + _sum(lacking)
-    done = total - sum(map(_sum, lacks.values())) - _sum(lacking)
+    total = counted(helper, through)
+    done = total - sum(map(_sum, lacks.values()))
     progress(done, total)
 
     mutex, moving = threading.Lock(), {}
@@ -531,6 +591,8 @@ def _install(root, name, spec, wanted, files, again, progress, check, fetch_file
             with _worded():
                 fetch_file(root, dict(row, file='%s/%s' % (model['packages'][package]['folder'], row['file']), repo=spec['repo'], revision=spec['revision'],
                                       modelscope=spec.get('modelscope')), io_path(path), going, lambda current: moved(path, current))
+            with suppress(OSError):         # where it was being fetched from: no use once it is whole
+                io_path(path.with_name(path.name + '.partial.source.json')).unlink(missing_ok=True)
             on_disk(path)
             ready(path, row)
         for small, workers in zip((True, False), AT_ONCE):
@@ -549,38 +611,60 @@ def _install(root, name, spec, wanted, files, again, progress, check, fetch_file
                     raise error
             failed.clear()
 
-    def made_here(package, rows, work):
-        """`work(row, path)` writes one file from the weights that are installed; what it cannot make is left to be fetched."""
-        folder = place(root, spec, name, package)
-        for row in rows:
-            check()
-            path = folder / row['file']
-            count = files.tried(path)
-            _away(path)
-            files.tried(path, count + 1)
-            if work(row, path):
-                files.tried(path, 0)
-                ready(path, row)
-                lacks[package] = [each for each in lacks[package] if each is not row]
-            else:
-                files.tried(path, TRIES)        # the installed file stays as it is: not made from it again
-
-    old, inside = json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8')).get('cache'), len(model['cache']) + 1
-    if helper:
-        fetch(helper, lacking)
-        change = place(root, spec, name, helper) / model['packages'][helper]['upgrade']['change']
-        made_here('base', made, lambda row, path: build(Path(old), change, dict(row, file=row['file'][inside:]), base / model['cache']))
-    for package in wanted:                      # the base first: what shares it is made against its whole files
-        if own.get(package):
-            hashes = {row['file'][inside:]: row['sha256'] for row in model['packages']['base']['files']}
-            made_here(package, own[package], lambda row, path: build_own(Path(old), base / model['cache'], row, path, hashes[row['file']]))
-        fetch(package, lacks[package])
+    for package, rows in lacks.items():         # the change first: with it the base is whole
+        fetch(package, rows)
+        if package == 'base':
+            _read_through(root, spec, name, helper, whole_from, through)
+    _not_needed(root, spec, name, helper)
     files.mine[INSTALLED] = sorted({*wanted, *whole})
     entry = _name(root, spec, name, wanted + whole)
-    for package in (*wanted, helper):
-        if package:
-            beside_places.finished(root, folder_name(spec, name, package))
+    for package in lacks:
+        beside_places.finished(root, folder_name(spec, name, package))
     return entry
+
+
+def _read_through(root, spec, name, package, folder, through):
+    """Say in the folder of the base which of its weight files are read through the change, or that none is."""
+    from . import model_folder
+    cache = place(root, spec, name, 'base') / spec['models'][name]['cache']
+    if not through:
+        model_folder.not_shared(cache)
+        return
+    if _said(root, spec, name, package, folder, through):
+        return
+    about = spec['models'][name]['packages'][package]
+    try:
+        model_folder.share(cache, folder, place(root, spec, name, package) / about['upgrade']['change'], through, change_sha256=_change_row(about)['sha256'])
+    except ValueError as error:
+        raise Stopped('write_failed', str(error)) from error
+
+
+def _not_needed(root, spec, name, used):
+    """A change the base is not read through, as after the installation's own weights became other ones, is of no use."""
+    for package, about in spec['models'][name]['packages'].items():
+        if about.get('upgrade') and package != used:
+            _delete(root, whole_folder(root, spec, name, package))
+
+
+def give_up(root, name, package, *, spec=None):
+    """What a cancelled installation of this package leaves of no use is deleted; with the base, the change it is read through too.
+    What is installed stays, and what is whole of the rest when something else of the model is."""
+    from .chosen_model import is_own
+    from .locking import runtime_lock
+    root, spec = Path(root), spec or catalog()
+    try:
+        with runtime_lock(root / 'beside-download.lock', inherit=False):
+            known = _Files(root, name).mine.get(INSTALLED)
+            machine = json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8'))
+            if is_own(machine, name) and package == 'base' or not isinstance(known, list) and name in (machine.get('models') or {}):
+                return          # the only model there is; or what is installed of it cannot be read
+            for each, about in spec['models'][name]['packages'].items():
+                if each == package or package == 'base' and about.get('upgrade'):
+                    folder = whole_folder(root, spec, name, each)
+                    if not (isinstance(known, list) and (each in known or about.get('upgrade') and 'base' in known) or away(root, spec, name, each)):
+                        _delete(root, folder)
+    except (OSError, ValueError, KeyError, TypeError) as error:      # it stays, and the next installation goes on from it
+        print('What was begun of a model was not deleted: %s' % type(error).__name__, file=sys.stderr, flush=True)
 
 
 def save_elsewhere(root, path, called, again, *, spec=None):
@@ -601,7 +685,7 @@ def save_elsewhere(root, path, called, again, *, spec=None):
                 for package, about in model['packages'].items():
                     folder = whole_folder(root, spec, name, package)
                     there = os.path.isdir(io_path(folder))
-                    goes = (name, package) in again or about.get('upgrade') and (name, 'base') in again
+                    goes = ((name, package) in again or about.get('upgrade') and (name, 'base') in again)
                     if not goes and (there or away(root, spec, name, package)):
                         kept[folder.name] = None if folder.parent == root / 'prepared' else str(folder.parent)
                     elif goes and there and folder.parent != Path(now or root / 'prepared') and not (isinstance(known, list) and package in known):
@@ -623,12 +707,23 @@ def named(root, spec=None):
         if name in models or not isinstance(known, list):
             continue
         notes = _Files(root, name).notes()
-        whole = [package for package in model['packages'] if package in known and (folder := place(root, spec, name, package)) and all(
-            video_weights.state(dict(row, path=folder / row['file']), notes)[0] == 'ready'
-            for row in _used(model['packages'][package]['files']))]
+        whole = [package for package in model['packages'] if package in known and _by_notes(root, spec, name, package, notes)]
         if 'base' in whole:
             models[name] = record(root, spec, name, whole)
     return models
+
+
+def _by_notes(root, spec, name, package, notes):
+    """Whether this package is whole, with the change its weights are read through."""
+    from . import model_folder
+    model, folder = spec['models'][name], place(root, spec, name, package)
+    ready = lambda path, row: video_weights.state(dict(row, path=path), notes)[0] == 'ready'
+    known = model_folder.shared(folder / model['cache']) if package == 'base' else None
+    changes = {str(place(root, spec, name, each) / row['file']): row for each, about in model['packages'].items() if known and about.get('upgrade') for row in about['files']}
+    change = changes.get(str(known['change']['path'])) if known else None
+    through = bool(change) and change['sha256'] == known['change']['sha256'] and ready(known['change']['path'], change)
+    return all(ready(folder / row['file'], row) or through and row.get('group') and model_folder.held(folder / model['cache'], row['file'][len(model['cache']) + 1:], known)
+               for row in _used(model['packages'][package]['files']))
 
 
 def follow(root):
@@ -677,15 +772,18 @@ def put_back(root):
 GONE = re.compile(r'[a-z0-9][a-z0-9.-]*-[0-9a-f]{16}\.removing')        # a package's folder (place) that remove took away
 
 
+def _left(root):
+    return [path for folder in (root / 'prepared', *beside_places.others(root)) for path in io_path(folder).glob('*.removing')
+            if GONE.fullmatch(path.name) and path.is_dir()]
+
+
 def _sweep(root):
     """Delete what remove took away and could not empty, as when a scanner held a file of it."""
     from .locking import runtime_lock
     try:
-        left = [path for folder in (root / 'prepared', *beside_places.others(root)) for path in io_path(folder).glob('*.removing')
-                if GONE.fullmatch(path.name) and path.is_dir()]
-        if left:
+        if _left(root):
             with runtime_lock(root / 'beside-download.lock', inherit=False):
-                for path in left:
+                for path in _left(root):
                     shutil.rmtree(path, ignore_errors=True)
     except OSError as error:                # another program has the lock, or the folder cannot be listed: at the next start
         print('What was left of a removed model was not deleted: %s' % type(error).__name__, file=sys.stderr, flush=True)
@@ -697,6 +795,8 @@ def _unnamed(root, spec, name, package):
     machine = json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8'))
     entry = dict((machine.get('models') or {}).get(name) or {})
     before = dict(entry)
+    if package == 'base':
+        entry.pop('cache', None)
     if spec['models'][name]['packages'][package].get('sparse'):
         entry.pop('sparse', None)
     loras = {key: row for key, row in (entry.pop('loras', None) or {}).items() if key != package}
@@ -707,7 +807,7 @@ def _unnamed(root, spec, name, package):
 
 
 @contextmanager
-def _no_video(root):
+def no_video(root):
     """The engine's lock: no video is made, and none begins."""
     from .locking import runtime_lock
     lock = runtime_lock(os.environ.get('FREEVIDEO_LOCK_PATH') or root / 'engine.lock', inherit=False)
@@ -724,12 +824,12 @@ def _no_video(root):
 def remove(root, name, package, *, spec=None, let_go=None):
     """Delete one package beside the base: its folder is taken away as a whole and machine.json names it no longer before a file
     of it goes, so what stops in between is an unfinished installation, and one that cannot be taken away stays as it was. The
-    base stays, whatever else is made of it, and so does what this computer's only model needs for every video. A video being
+    base stays, and so does what this computer's only model needs for every video. A video being
     made reads its weights from here while it runs, so there is none until the folder has gone; `let_go`: asks an engine that
     only holds them, True when none does."""
     root, spec = Path(root), spec or catalog()
     about = spec['models'][name]['packages'][package]
-    if package == 'base' or about.get('upgrade') or about.get('own'):     # the last: the usual weights may be made of it
+    if package == 'base' or about.get('upgrade'):
         raise ValueError('This package is not removed by itself: ' + package)
     from .chosen_model import is_own
     default = spec.get('default') or {}
@@ -756,6 +856,28 @@ def remove_model(root, name, *, spec=None, let_go=None, unused=None):
     _take_away(root, name, list(spec['models'][name]['packages']), folders(root, name, spec=spec), lambda: _forgotten(root, name), let_go, allowed)
 
 
+def remove_base(root, name, *, spec=None, let_go=None):
+    """Delete the base alone, with what it is read through; the packages beside it stay, and no video is made with this model until
+    it is installed again."""
+    root, spec = Path(root), spec or catalog()
+
+    def allowed():
+        if needed(root, name, spec=spec):
+            raise Stopped('in_use')
+    allowed()
+    packages = [package for package, about in spec['models'][name]['packages'].items() if package == 'base' or about.get('upgrade')]
+    places = [each for each in folders(root, name, spec=spec) if Path(each).name.startswith(tuple('%s-%s-' % (name, package) for package in packages))]
+    _take_away(root, name, packages, places, lambda: _unnamed(root, spec, name, 'base'), let_go, allowed)
+
+
+def has_own_weights(root, name, *, spec=None):
+    """Whether weight files of the base are here themselves: those of the installation are others, or were."""
+    spec = spec or catalog()
+    model = spec['models'][name]
+    base = place(root, spec, name, 'base')
+    return any(io_path(base / row['file']).is_file() for row in _weights(model['packages']['base']['files']))
+
+
 def folders(root, name, *, spec=None):
     """The folders that hold packages of this model, the base's first: without that one no video is made with it, whatever else is
     still there. Those of an earlier publication too. By name in `prepared`, and by whole path where they are saved elsewhere:
@@ -774,11 +896,83 @@ def installed_away(root, name, *, spec=None):
                  and (found := away(root, spec, name, package))), None)
 
 
+class Standing:
+    """What stands on a model's base: `packages` of the catalogue, `loras` ({path: its row in the download queue}) that come from their
+    makers' repositories or from this computer and bring no package, and whether a level is made with the base alone (`bare`)."""
+
+    def __init__(self, packages, loras, bare):
+        self.packages, self.loras, self.bare = packages, loras, bare
+
+    def only(self, package=None, lora=None):
+        """Whether nothing is made with the base once this package, or this LoRA's file, is gone."""
+        return not (self.bare or set(self.packages) - {package} or {resolved(path) for path in self.loras} - ({resolved(lora)} if lora else set()))
+
+
+def standing(root, name, *, without=None, spec=None):
+    """Standing; None where the base stays whatever is deleted: another is on its way, asked for, not whole yet, or on a disk that is not
+    connected now, something else reads the base (`needed`), or it cannot be said. `without`: a package that is being deleted."""
+    from . import model_shelf
+    from .model_store import LIVE, Store
+    root, spec = Path(root), spec or catalog()
+    try:
+        rows = Store(root, []).read(strict=True)['rows']
+        if any(key != 'beside-%s-%s' % (name, without) and key.startswith(('beside-%s-' % name, 'lora-')) and (row or {}).get('state') in (*LIVE, 'paused', 'failed') for key, row in rows.items()):
+            return None
+        if installed_away(root, name, spec=spec) or needed(root, name, spec=spec):
+            return None
+        packages = [each for each, about in spec['models'][name]['packages'].items()
+                    if each != 'base' and not about.get('upgrade') and io_path(whole_folder(root, spec, name, each)).is_dir()]
+        loras = _loras_on(root)
+        return None if loras is None else Standing(packages, loras, model_shelf.bare(root, name))
+    except Exception as error:                  # noqa: BLE001 - whatever cannot be read, the base stays
+        logging.warning('[FreeVideo] What is made with a model could not be read (%s).', type(error).__name__)
+        return None
+
+
+def _loras_on(root):
+    """{path: row id} of the acceleration LoRAs a person added; None while one may be on a disk that is not there. Raises where the
+    lists cannot be read, or are damaged. One that is only for a style, by all that is known of it, stands on nothing here."""
+    from .accel_known import KNOWN, of_file
+    from .accel_link import local, loras, path_of, readable, row_id
+    from .accel_sets import Sets
+    from .lora_repo import Added
+    store, found, pieces = Added(root), {}, set()
+    kept = Sets(root).read()
+    if kept.get('damaged'):
+        raise ValueError('accel.json is damaged')
+    for one in kept.get('added') or []:
+        for made in readable(None, [one]).values():
+            pieces.add(made['source']['sha256'])
+            if local(made) and isinstance(one.get('file'), str):
+                found[path_of(one, lambda: loras(root))] = row_id(made), made['source']['sha256']
+    try:
+        json.loads(io_path(store.path).read_text(encoding='utf-8'))         # a damaged list is not an empty one
+    except FileNotFoundError:
+        pass
+    for key, row in store.certain().items():
+        if row.get('file'):
+            found[Path(row['folder']) / row['file']] = key, row['source']['sha256']
+    out = {}
+    for path, (key, sha256) in found.items():
+        if not io_path(path).is_file():
+            if not io_path(path.parent).is_dir():
+                return None
+        elif sha256 in pieces or any(sha256 in row['files'] for row in KNOWN) or (of_file(path, sha256) or {}).get('sure'):
+            out[path] = key
+    return out
+
+
+def last_of(root, name, package=None, *, lora=None, spec=None):
+    """Whether nothing but this package, or this LoRA's file, stands on this model's base, so that the base goes with it."""
+    found = standing(root, name, without=package, spec=spec)
+    return found is not None and found.only(package, lora)
+
+
 def needed(root, name, *, spec=None):
-    """Whether the files of this model are read by more than the model itself: it is the installation's own, the weights of the
-    installation or of another model are read from its files (model_folder.share), or another installation uses them. What
-    cannot be read now counts as such, and so does a model that was put somewhere else."""
-    from . import model_folder, shared_weights
+    """Whether the files of this model are read by more than the model itself: it is the installation's own, another model is read
+    from its files (model_folder.share), or another installation uses them. What cannot be read now counts as such, and so does a
+    model that was put somewhere else."""
+    from . import model_folder, other_installations
     from .chosen_model import is_own
     root, spec = Path(root), spec or catalog()
     if any(beside_places.of_another(root, (root / 'prepared' / each).parent) for each in folders(root, name, spec=spec)):
@@ -790,16 +984,68 @@ def needed(root, name, *, spec=None):
         models = machine.get('models') or {}
         if is_own(machine, name):
             return True
-        for cache in [machine['cache'], *(entry['cache'] for other, entry in models.items() if other != name)]:
+        for cache in [machine['cache'], *(entry['cache'] for other, entry in models.items() if other != name and 'cache' in entry)]:
             known = model_folder.noted(cache)
-            if within(resolved(cache)) or known and any(within(resolved(known[part])) for part in ('base', 'own')):
+            if within(resolved(cache)) or known and any(within(resolved(each)) for each in (known['whole'], known['change']['path'])):
                 return True
-        if name not in models:
+        if 'cache' not in models.get(name, {}):         # its base is gone: only what stood beside it is left
             return False
         cache = Path(models[name]['cache'])
-        return io_path(cache).is_dir() and not within(resolved(cache)) or shared_weights.lent(root, cache) is not None
+        return io_path(cache).is_dir() and not within(resolved(cache)) or other_installations.lent(root, cache) is not None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return True
+
+
+def again_bytes(root, spec, name):
+    """What the base takes to download, with the weights this installation has."""
+    rows = spec['models'][name]['packages']['base']['files']
+    helper, _, through, _ = _through(root, spec, name, _weights(rows), _Files(root, name, reads=False))
+    return _sum(rows) if helper is None else _sum(_instead(spec, name, dict(base=rows), helper, spec['models'][name]['packages'][helper]['files'], through)['base']) + _sum(
+        spec['models'][name]['packages'][helper]['files'])
+
+
+def state(root, *, spec=None):
+    """Where the weights lie, for a diagnostic report: numbers and fixed words only, no path and no name but the catalogue's.
+
+    {files, whole, models: {model: {files, own, through, lacking, note}}}: of the weight files of the installation's own model, how
+    many are there; of each model beside it that is begun or here, how many are its own files, read through the change, or neither;
+    `note`: 'none', 'read' or 'unreadable'. {} when the installation cannot be read. Names and sizes of files only."""
+    from . import model_folder
+    try:
+        root, spec = Path(root), spec or catalog()
+        machine = json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8'))
+        groups = json.loads(io_path(Path(machine['cache']) / 'manifest.json').read_text(encoding='utf-8'))['groups']
+        found = dict(files=len(groups), whole=len(_own_weights(machine)[1]), models={})
+        for name, model in spec['models'].items():
+            cache = place(root, spec, name, 'base') / model['cache']
+            if not io_path(cache).is_dir():
+                continue
+            known, note = None, 'none'
+            try:
+                known = model_folder.noted(cache)
+                note = 'read' if known else 'none'
+            except (OSError, ValueError):
+                note = 'unreadable'
+            files = [row['file'][len(model['cache']) + 1:] for row in _weights(model['packages']['base']['files'])]
+            own = sum(io_path(cache / file).is_file() for file in files)
+            through = sum(bool(known and model_folder.held(cache, file, known)) for file in files)
+            found['models'][name] = dict(files=len(files), own=own, through=through, lacking=len(files) - own - through, note=note)
+        return found
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _delete(root, folder):
+    """A folder of ours that nothing names any more. What a program still holds of it goes at the next start (_sweep)."""
+    if beside_places.of_another(root, folder.parent) or not io_path(folder).is_dir():
+        return
+    aside = folder.with_name(folder.name + '.removing')
+    shutil.rmtree(io_path(aside), ignore_errors=True)       # left by a stop
+    try:
+        io_path(folder).rename(io_path(aside))
+    except OSError:
+        return
+    shutil.rmtree(io_path(aside), ignore_errors=True)
 
 
 def _forgotten(root, name):
@@ -824,7 +1070,7 @@ def _take_away(root, name, packages, places, forget, let_go, allowed=lambda: Non
                 for left in gone.values():
                     if io_path(left).is_dir():
                         shutil.rmtree(io_path(left))        # what an earlier try left
-                with _no_video(root):
+                with no_video(root):
                     allowed()
                     if let_go is not None and not let_go():
                         raise Stopped('in_use')
@@ -847,6 +1093,70 @@ def _take_away(root, name, packages, places, forget, let_go, allowed=lambda: Non
                 raise Stopped('in_use') from error
     except BlockingIOError as error:
         raise Stopped('busy') from error
+
+
+# What an engine says of weights that are not as they were published: those read through a change, and a LoRA's own change.
+THROUGH, OWN_CHANGE = 'Incomplete prepared weights', ('The weight change is damaged', 'The weight change is missing')
+NO_TABLE = 'This schedule/LoRA needs original AdaLN weights'       # a sampling table of the base that does not match is computed anew, from weights it does not bring
+
+
+def mark_damaged(root, name, package, said, *, spec=None, stopped=lambda: False):
+    """After a video made with this model and this package ended with the words `said`: which of their files is not what was published.
+    It is noted, and machine.json no longer names what it belongs to, so that the page offers that one file again and nothing
+    more is made with it. No file is changed or deleted: the download replaces it. Returns the files; [] for any other failure,
+    while something is being installed, and once `stopped()`."""
+    from .locking import runtime_lock
+
+    def check():
+        if stopped():
+            raise _Ended        # no OSError: a file that was not read to its end would count as damaged
+    own = any(words in said for words in OWN_CHANGE)
+    root, spec = Path(root), spec or catalog()
+    packages = (spec['models'].get(name) or {}).get('packages') or {}
+    if not own and THROUGH not in said and NO_TABLE not in said or own and package not in packages:
+        return []
+    try:
+        with runtime_lock(root / 'beside-download.lock', inherit=False):
+            files, found = _Files(root, name), []
+            known = files.mine.get(INSTALLED)
+            if not isinstance(known, list) or any(away(root, spec, name, each) for each in ('base', package) if each in packages):
+                return []
+
+            def read(folder, rows, again=True):
+                for row in files.lacking(folder, rows, check, again):
+                    files.damaged(folder / row['file'], row)
+                    found.append(row['file'])
+            weights, inside = _weights(packages['base']['files']), len(spec['models'][name]['cache']) + 1
+            helper, folder, through, _ = _through(root, spec, name, weights, _Files(root, name, reads=False))
+            try:
+                if own:
+                    read(place(root, spec, name, package), _used(packages[package]['files']))
+                else:
+                    if helper:
+                        read(place(root, spec, name, helper), _used(packages[helper]['files']))
+                    read(place(root, spec, name, 'base'), [row for row in _used(packages['base']['files']) if not (row.get('group') and row['file'][inside:] in through)])
+                    if helper and not found:        # the installation's own: 20 GB, so last, and only those that look changed
+                        held = _own_weights(json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8')))[1]
+                        read(folder, [held[file] for file in through], again=False)
+            finally:
+                files.save()
+            if found:
+                _name(root, spec, name, [each for each in known if each in packages and not packages[each].get('upgrade')
+                                         and (away(root, spec, name, each) or _usable(root, spec, name, each))])
+            return found
+    except (BlockingIOError, _Ended):
+        return []
+
+
+def _usable(root, spec, name, package):
+    """Whether what the engine reads of this package is here, by the notes; the weights of the base also through the change."""
+    files, model = _Files(root, name, reads=False), spec['models'][name]
+    lacks = files.lacking(place(root, spec, name, package), _used(model['packages'][package]['files']))
+    if package != 'base':
+        return not lacks
+    helper, folder, through, rest = _through(root, spec, name, _weights(lacks), files)
+    inside = through if helper and not _used(rest) and _said(root, spec, name, helper, folder, through) else {}
+    return not [row for row in lacks if row['file'][len(model['cache']) + 1:] not in inside]
 
 
 def repair(root, name, *, spec=None, **more):

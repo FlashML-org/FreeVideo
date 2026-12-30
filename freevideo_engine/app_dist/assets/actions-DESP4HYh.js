@@ -1,1 +1,0 @@
-import{ei as e}from"./opening-C3UQgmi4.js";import{Bt as t,Gt as n,Ht as r,It as i,Kt as a,Lt as o,Rt as s,Ut as c,Vt as l,Wt as u,zt as d}from"./cardparts--LfH58Lb.js";export{i as branch,e as closeCompare,o as compareCards,s as compareWith,d as favouriteOf,t as libraryId,l as makeCurrent,r as remove,c as sayRestored,u as step,n as toggleFavourite,a as versionNumber};

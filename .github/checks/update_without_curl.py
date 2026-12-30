@@ -62,6 +62,9 @@ from freevideo_engine import launcher_update as update
 candidate, home, how = update.manifest(json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))), Path(sys.argv[3]), sys.argv[4]
 if how == 'other content':
     candidate['asset'] = dict(candidate['asset'], sha256='0' * 64)
+    # Each source is asked for all of it. Both are GitHub's address here: from its machines the mirror takes up to ten minutes for the same bytes.
+    real = update.download_sources
+    update.download_sources = lambda *a, **k: [(name, dict(real(*a, **k))['github']) for name, _ in real(*a, **k)]
 if how == 'nowhere':
     update.download_sources = lambda *a, **k: [('github', 'https://github.com/FlashML-org/FreeVideo/releases/download/v0.0.0/none')]
     update.download_fallbacks = lambda *a, **k: {}

@@ -209,6 +209,42 @@ def register(store=None, base=None):
             return reply({'reason': 'invalid_request'}, 400)
         return reply(await asyncio.to_thread(model_reuse.apply, store, folders))
 
+    async def shelf(work, *rest):
+        from . import model_shelf
+        try:
+            return reply(await asyncio.to_thread(work, store.folder, *rest))
+        except model_shelf.Refused as error:
+            return reply({'reason': error.reason}, 409)
+        except ValueError:
+            return reply({'reason': 'invalid_request'}, 400)
+        except OSError as error:
+            return reply({'reason': model_shelf._reason(error)}, 409)
+
+    @server.routes.get('/freevideo/storage/models')
+    async def shelf_view(request):
+        from . import model_shelf
+        if device_rights.may_change(request):
+            return await shelf(model_shelf.view)
+
+        def seen(root):         # where a folder is on this computer is not for another device
+            said = model_shelf.view(root)
+            return dict(said, **{part: [{key: value for key, value in row.items() if key != 'place'} for row in said[part]] for part in ('rows', 'others')})
+        return await shelf(seen)
+
+    @server.routes.post('/freevideo/storage/models/{id}/{action}')
+    async def shelf_act(request):
+        from . import model_shelf
+        if not device_rights.may_change(request):
+            return device_rights.refused()
+        return await shelf(model_shelf.act, request.match_info['id'], request.match_info['action'])
+
+    @server.routes.post('/freevideo/storage/others/{id}/clean')
+    async def shelf_clean(request):
+        from . import model_shelf
+        if not device_rights.may_change(request):
+            return device_rights.refused()
+        return await shelf(model_shelf.clean, request.match_info['id'])
+
     @server.routes.post('/freevideo/models/place')
     async def place(request):
         """How much room a place has, for choosing where the models go."""

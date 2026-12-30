@@ -30,6 +30,7 @@ import json, sys
 from freevideo_engine import beside_install, network
 root, address, spec = sys.argv[1:]
 network.SOURCES['models']['official'] = address
+network.told[0] = lambda away: print('WAITS', away, flush=True)
 said = [0]
 def progress(done, total):
     if done > said[0]:
@@ -209,17 +210,20 @@ class Cut(unittest.TestCase):
         self.finishes()
         self.whole()
 
-    def test_without_a_connection_it_says_so_and_names_nothing(self):
+    def test_without_a_connection_it_waits_names_nothing_and_goes_on_by_itself(self):
         self.cut()
         self.host.stop()
         size = self.partial().stat().st_size
         with self.fetching() as process:
-            said, _ = process.communicate(timeout=180)
-        self.assertEqual((process.returncode, said.split()[-2:]), (3, ['STOPPED', 'offline']), said[-1500:])
-        self.assertIsNone(self.named())
-        self.assertGreaterEqual(self.partial().stat().st_size, size)
-        self.host.start()
-        self.finishes()
+            for line in process.stdout:
+                if line.startswith('WAITS'):
+                    break
+            self.assertIsNone(process.poll(), 'it gave up')
+            self.assertIsNone(self.named())
+            self.assertGreaterEqual(self.partial().stat().st_size, size)
+            self.host.start()
+            said, _ = process.communicate(timeout=120)
+        self.assertTrue(said.rstrip().endswith('DONE'), said[-1500:])
         self.whole()
 
 

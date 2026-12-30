@@ -368,7 +368,9 @@ def _open(url, opener=None, resolver=None, check=None, track=None, *, headers=No
             status = response.status
             response.close()
             link.close()
-            raise AddError('sign_in' if status in (401, 403) else 'not_found' if status in (404, 410) else 'server')
+            stopped = AddError('sign_in' if status in (401, 403) else 'not_found' if status in (404, 410) else 'server')
+            stopped.busy = status >= 500 or status in (408, 425, 429)
+            raise stopped
         return response, link, url
     raise AddError('redirects')
 
@@ -436,6 +438,8 @@ def _failure(error, other='connection'):
     from .failure_details import disk_code
     if isinstance(error, OSError) and ran_out(error):
         return AddError('disk_space')
+    if getattr(error, 'winerror', None) in (225, 226):       # Windows: the file was taken, or is kept closed, as one with a virus
+        return AddError('taken')
     if isinstance(error, PermissionError) or getattr(error, 'errno', None) in (errno.EACCES, errno.EROFS):
         return AddError('not_writable')
     if getattr(error, 'errno', None) == errno.ENAMETOOLONG:

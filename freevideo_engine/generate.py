@@ -350,7 +350,8 @@ def paging_alternatives(canvas, selected):
                        precision='int8' if engine.get('linear_compute') == 'int8' else 'fp8',
                        lora_max_block_bytes=policy.get('lora_max_block_bytes', 0),
                        lora_root_bytes=policy.get('lora_root_bytes', 0),
-                       weight_change_bytes=policy.get('weight_change_bytes', 0))
+                       weight_change_bytes=policy.get('weight_change_bytes', 0),
+                       full_attention=policy.get('full_attention', False))
         with held():
             return feasible_alternatives(detect(), canvas, **options)
     except Exception:  # A suggestion is advisory; the stop stands as it is.
@@ -362,10 +363,16 @@ def ran_out(report, canvas, selected):
     placement (CardRanOut), or None: another failure, a request the planner admitted, or nothing smaller to name."""
     from .policy import CardRanOut
     last = (report.get('resource_attempts') or [{}])[-1].get('failure') or {}
-    if last.get('kind') != 'gpu_oom' or not (selected.get('policy') or {}).get('capacity_trial'):
+    name, trial = dict(gpu_oom=('gpu', 'capacity_trial'), ram_pressure=('ram', 'host_trial')).get(last.get('kind'), (None, None))
+    if name is None or not (selected.get('policy') or {}).get(trial):
         return None
     rows = paging_alternatives(canvas, selected)
-    return CardRanOut(rows) if rows else None
+    return CardRanOut(rows, name) if rows or name == 'ram' else None
+
+
+def host_trial(profile):
+    """Whether this plan is tried below the planner's estimate of system memory."""
+    return bool((profile.get('policy') or {}).get('host_trial'))
 
 
 def low_memory_mode(engine):
@@ -453,7 +460,7 @@ def card_room_beside(hardware, state, environment):
 def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environment=None):
     """Plan with idle-cache accounting; reclaim once if it prevents admission."""
     from .hardware import detect
-    from .policy import ESTIMATED_GPU_REQUIREMENTS, choose, ResourceBudgetError
+    from .policy import choose, choose_or_try, ResourceBudgetError
     from .kernel_capabilities import available_backends
     from .resident_process import credit, release_idle_cache, status_meanwhile, ENV, SessionRestarted
     environment = os.environ if environment is None else environment
@@ -474,6 +481,7 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
         row = dict(stage=stage, raw=raw.to_dict(), adjusted=hardware.to_dict(), idle_cache=state)
         if stage == 'before-encoding' and not evidence:     # once a video
             note_card_room(row, hardware, state, environment)
+        release_first = False
         from .system import system_memory
         try:
             row['system_memory'] = system_memory()
@@ -517,6 +525,8 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
             if cache is not None and (Path(cache) / 'manifest.json').is_file():
                 manifest = json.loads((Path(cache) / 'manifest.json').read_text(encoding='utf-8'))
                 options['precision'] = 'int8' if manifest.get('precision') == 'int8' else 'fp8'
+                from .base_model import describe
+                options['full_attention'] = describe(manifest)['attention'] == 'full'
             if getattr(args, '_lora_max_block_bytes', 0):
                 options['lora_max_block_bytes'] = args._lora_max_block_bytes
             if getattr(args, '_lora_root_bytes', 0):
@@ -530,21 +540,31 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
             # memory fallback (policy_fallback) is for the measurement after that, or where nothing can be released.
             from .policy_fallback import held
             own_first = bool(state and environment.get(ENV) and not (attempt and not trimmed))
-            try:
-                with held() if own_first else nullcontext():
-                    selected = choose(hardware, **options)
-            except ResourceBudgetError as estimate:
-                details = estimate.details
-                cache_cannot_resolve = (attempt or not state or not environment.get(ENV) or
-                    details['gpu_capacity_bytes'] - details['gpu_reserve_bytes'] < details['gpu_minimum_bytes'])
-                if (details['insufficient'] != ['gpu'] or details.get('gpu_requirement') not in ESTIMATED_GPU_REQUIREMENTS
-                        or not cache_cannot_resolve):
-                    raise
-                budget = details['gpu_available_bytes'] - details['gpu_reserve_bytes']
-                gap = (details['gpu_minimum_bytes'] - budget) / budget if budget > 0 else float('inf')
-                with held() if own_first else nullcontext():
-                    selected = choose(hardware, **options, allow_capacity_trial=True)
-                row.update(capacity_trial=True, capacity_gap=gap, resource_error=details)
+
+            def released_all(refusal):      # FreeVideo's own idle models go first; what they cannot make room for is tried
+                nonlocal release_first
+                details, idle = refusal.details, bool(state and environment.get(ENV))
+                if 'ram' in details['insufficient']:
+                    # Always, and a worker that was only emptied is stopped too: it still holds system memory.
+                    release_first = idle and args.ram_gib is None and not (attempt and not trimmed)
+                    return not release_first
+                return (attempt or not idle or
+                        details['gpu_capacity_bytes'] - details['gpu_reserve_bytes'] < details['gpu_minimum_bytes'])
+
+            def plan(hardware, **asked):
+                # The Performance slider's share is an estimate as well: only a limit someone set holds a trial back.
+                return choose(hardware, **(dict(asked, ram_gib=args.ram_gib) if asked.get('allow_host_trial') else asked))
+            with held() if own_first else nullcontext():
+                selected, refusal = choose_or_try(hardware, may_try=released_all, planner=plan, **options)
+            if refusal is not None:
+                details = refusal.details
+                if getattr(selected, 'capacity_trial', False) or 'gpu' in details['insufficient']:
+                    budget = details['gpu_available_bytes'] - details['gpu_reserve_bytes']
+                    row.update(capacity_trial=True, capacity_gap=(max(0., (details['gpu_minimum_bytes'] - budget) / budget)
+                                                                  if budget > 0 else float('inf')))
+                if getattr(selected, 'host_trial', False):
+                    row['host_trial'] = True
+                row['resource_error'] = details
             row['status'] = 'admitted'
             profile = selected.legacy_profile()
             if row.get('capacity_trial') and row.get('capacity_gap') is not None:
@@ -657,7 +677,7 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
             error.resource_planning = evidence
             impossible_capacity = any(error.details[name+'_capacity_bytes'] - error.details[name+'_reserve_bytes']
                                       < error.details[name+'_minimum_bytes'] for name in error.details['insufficient'])
-            if (attempt and not trimmed) or impossible_capacity or not state or not environment.get(ENV):
+            if not release_first and ((attempt and not trimmed) or impossible_capacity or not state or not environment.get(ENV)):
                 suggest_alternatives(error, hardware, options)
                 raise
         keep_worker = hardware.system == 'Linux' and not trimmed
@@ -923,7 +943,9 @@ def _run(args):
     two_pass = getattr(args, 'two_pass', True)
     preview = getattr(args, 'preview', False) is True
     from .preview import validate_flags, source as preview_source
+    from .two_pass import level_steps
     made_for, own_points = getattr(args, 'made_for_steps', None), getattr(args, 'own_points', False) is True
+    made_for = level_steps(made_for, requested_steps or 8, getattr(args, 'any_first_pass', False) is True and two_pass)
     validate_flags(preview, getattr(args, 'refine_from', None), two_pass, requested_steps, made_for)
     refine_source = preview_source(args.refine_from) if getattr(args, 'refine_from', None) else None
     # Whether the preview still has its first pass; if not, it is sampled again here, as the preview's own request was.
@@ -1202,6 +1224,8 @@ def _run(args):
         report['model_lora'] = dict(sha256=model_lora['sha256'], bytes=model_lora['bytes'])
     if weight_delta is not None:
         report['weight_delta'] = weight_delta['sha256']
+    if args.attention != 'auto':
+        report['attention_requested'] = args.attention
     if continuation is not None:
         report['continuation'] = continuation_summary(continuation, hide_tail_frames=hide_tail_frames)
         if 'tail' in continuation:
@@ -1274,7 +1298,10 @@ def _run(args):
                     report['lora_resources'] = child([sys.executable, '-m', 'freevideo_engine.fast_tier' if fast_spec is not None
                                                       else 'freevideo_engine.lora_cache', '--request', str(lora_request)],
                         lora_env, descriptor, destination.with_suffix('.lora.log'),
-                        ram_budget_bytes=profile['inference_ram_budget_gb'] * 1e9)
+                        ram_budget_bytes=profile['inference_ram_budget_gb'] * 1e9,
+                        **(dict(ram_budget_is_estimate=ram_budget_is_estimate(args),
+                                minimum_available_bytes=inference_emergency_floor(profile['inference_ram_budget_gb'] * 1e9,
+                                    getattr(args, 'ram_reserve_gib', None), trial=True)) if host_trial(profile) else {}))
                     prepared = json.loads(lora_result.read_text(encoding='utf-8'))
                 args.cache = Path(prepared['cache'])
                 if weight_delta is not None:    # it belongs on weights nothing was merged into
@@ -1324,7 +1351,7 @@ def _run(args):
                         continuation['sound'] = media['references'][-1]
                         args.task = profile['engine']['task'] = task_for(media)
                         voice_reference['used'] = True
-            resource_identity = local_identity(hardware, args.cache)
+            resource_identity = local_identity(hardware, args.cache, weight_delta and weight_delta['sha256'])
             history = usable_history(history_path())
             history.recover_pending()
             report['resource_history'] = str(history.path)
@@ -1350,7 +1377,7 @@ def _run(args):
                         if same_encoder and base_cache.resolve() == Path(machine['cache']).resolve():
                             identity = tuning.identity(machine, hardware)
                             state, reason = tuning.load_state(identity)
-                            if active_loras:
+                            if active_loras or weight_delta is not None:
                                 state, reason = None, 'LoRA uses its own model history; encoder cache remains reusable'
                             report['tuning']['note'] = reason
                         else:
@@ -1472,7 +1499,7 @@ def _run(args):
                                 ram_budget_bytes=profile['inference_ram_budget_gb'] * 1e9,
                                 ram_budget_is_estimate=ram_budget_is_estimate(args),
                                 minimum_available_bytes=inference_emergency_floor(profile['inference_ram_budget_gb'] * 1e9,
-                                    getattr(args, 'ram_reserve_gib', None)),
+                                    getattr(args, 'ram_reserve_gib', None), trial=host_trial(profile)),
                                 on_start=lambda pid: attach(history, encoder_attempt, pid, phase='encoding'))
                             encoded = json.loads(destination.with_suffix('.encoding.json').read_text(encoding='utf-8'))
                             if encoded.get('success') is not True or not condition.is_file():
@@ -1492,6 +1519,10 @@ def _run(args):
                                 if encoder_retry is not None:
                                     report['encoding_failure']['first_attempt'] = encoder_retry['first_attempt']
                                     report['encoding_retry'] = encoder_retry
+                                if failure['kind'] == 'ram_pressure' and host_trial(profile):
+                                    # A smaller video does not help the text encoder: none is named.
+                                    from .policy import CardRanOut
+                                    raise CardRanOut([], 'ram') from error
                                 raise
                             # The first worker's evidence stays beside the second's own files.
                             for suffix in ('.encoding.log', '.encoding.json'):
@@ -1664,6 +1695,10 @@ def _run(args):
                         if 'ram_taken_bytes' not in live.get('policy', {}):
                             # Planned without taking now (a retry after paging, policy.memory_take_off).
                             selected['policy'].pop('ram_taken_bytes', None)
+                        if host_trial(live):
+                            selected['engine'] = dict(selected['engine'], pin_host_gb=0.)
+                        else:
+                            selected['policy'].pop('host_trial', None)
                 report['resource_prediction'] = predict(observations, resource_identity, selected, canvas, text_tokens=tokens)
                 show_prediction(report['resource_prediction'])
             def validate(metrics, telemetry, selected):
@@ -1883,17 +1918,18 @@ def _run(args):
                 # run again planned without taking (adaptive.next_placement), where a fallback run is refused.
                 took = (selected.get('policy') or {}).get('ram_taken_bytes') if not fallback else None
                 took = took if type(took) is int and took > 0 else None
-                guarded = fallback or took is not None
+                trial = host_trial(selected)
+                guarded = fallback or trial or took is not None
                 try:
                     telemetry = child([sys.executable, '-m', 'freevideo_engine.worker', '--request', str(request_path)],
                         selected_env, descriptor, destination.with_suffix('.engine.log'),
                         ram_budget_bytes=selected['inference_ram_budget_gb'] * 1e9,
                         ram_budget_is_estimate=ram_budget_is_estimate(args),
                         minimum_available_bytes=inference_emergency_floor(selected['inference_ram_budget_gb'] * 1e9,
-                            getattr(args, 'ram_reserve_gib', None)),
+                            getattr(args, 'ram_reserve_gib', None), trial=trial),
                         gpu=resource_identity['gpu']['uuid'],
                         on_start=lambda pid: attach(history, attempt, pid, phase='video'),
-                        paging_guard=PagingGuard(headroom=fallback) if guarded else None)
+                        paging_guard=PagingGuard(headroom=fallback or trial) if guarded else None)
                 except BaseException as error:
                     if isinstance(error, PagingStop) and took is not None:
                         error.details['memory_take'] = took

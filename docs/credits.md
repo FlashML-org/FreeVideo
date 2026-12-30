@@ -5,6 +5,13 @@
 - [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax: the base model.
 - [VDN-H3](https://github.com/OpenVDN/vdn-minimax-h3) by [OpenVDN](https://github.com/OpenVDN): an 8-step model with the hybrid attention of [Video DeltaNet](https://arxiv.org/abs/2609.20744).
 - [pi-H3](https://huggingface.co/Lakonik/pi-H3) by Hansheng Chen and coauthors: the 2-step adapter of the fastest mode.
+- Accelerations for MiniMax H3 that can be chosen in the launcher: [lightx2v Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo) by lightx2v,
+  [Pika H3 Flex Turbo](https://huggingface.co/Pika-Labs/Pika-H3-Flex-Turbo-LoRA) by Pika,
+  [DMAD](https://huggingface.co/ZhengmingYu/DMAD) by its authors,
+  [MiniMax H3 Turbo LoRA](https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora) by larryvrh,
+  [MiniMax H3 Acc LoRAs](https://huggingface.co/alibaba-pai/MiniMax-H3-Acc-LoRAs) by Alibaba PAI,
+  [FastH3](https://huggingface.co/FastVideo/FastVideo-FastH3-8-Step-V2) by FastVideo.
+- [Veda](https://huggingface.co/Veda-Sparse/Minimax-H3-T2VA-Veda-8NFE-600Step-Preview) by Veda-Sparse: the selector of sparse attention.
 
 ## Citation
 

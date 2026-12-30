@@ -1,19 +1,23 @@
 """The acceleration page's one worker: joins the stack being put together (accel_bench) with what the installation has
 (accel_facts), the estimate, the downloads and what is kept (accel_sets). No window here; launcher_accel.py hands it to QML.
 
+The page shows one quality level at a time (levels) and changes that one. What is chosen for it is the level's at once, or once
+all it needs is downloaded; until then it stays on the page of that level. Which level a video is made with is Create's to choose.
+
 Every method is called from one thread and may take a moment; `view()` is what the page draws.
 """
 import json
 import logging
 import time
 
-from . import accel_code, accel_link, accel_sets
+from . import accel_code, accel_link, accel_sets, component_licenses, level_choices, levels
 from .accel_bench import SETS, Bench
 from .chosen_model import OWN
 from .model_providers import Beside
 from .schemes import read, resolve
 
 SPARSE = 'attention_view'    # the place of the sparse attention a model of beside_models.json brings
+NEVER = ('kernel', 'machine', 'card_50', 'not_installed', 'not_offered')      # why a piece is not in the list at all (AccelPage.qml, never)
 LONG = 15           # seconds: from here on a length that does not fit at once is planned in parts
 
 
@@ -76,6 +80,7 @@ class Seconds:
                 self.machine, self.records, width=size['width'], height=size['height'], frames=frames, steps=sampler['steps'],
                 two_pass=bool(sampler.get('two_pass')), refine_steps=sampler.get('refine_steps', 3), step_cache=plan['step_cache'],
                 upscale=sampler.get('upscale', 2), version=self.version, made_for=model['made_for'], lora=model['lora'],
+                any_first=not (plan.get('request') or {}).get('model'),
                 made_with=dict(cache=model['cache'], attention=(plan.get('request') or {}).get('attention') or ''),
                 **(dict(fast_mode='fast2') if plan['fast'] else {}))
         except (ValueError, KeyError, TypeError):
@@ -83,8 +88,20 @@ class Seconds:
 
     @staticmethod
     def _size(ask):
+        """The shape is not asked for: at one size it hardly changes the number of pixels, and so the time. An earlier version kept one."""
         from .capabilities import sizes_for
-        return min(sizes_for(ask['ratio']), key=lambda row: abs(row['pixels'] - ask['pixels']))
+        return min(sizes_for('16:9'), key=lambda row: abs(row['pixels'] - ask['pixels']))
+
+    @classmethod
+    def first_sizes(cls, ask, factors):
+        """{'2': [width, height]}: how large the first pass of such a video is, for each factor it is enlarged by."""
+        from .geometry import geometry
+        from .two_pass import plan
+        size, found = cls._size(ask), {}
+        for factor in factors:
+            first = plan(geometry(width=size['width'], height=size['height'], seconds=5), scale=factor)['first']
+            found[format(factor, 'g')] = [first['width'], first['height']]
+        return found
 
     def _whole(self, plan, ask):
         from .geometry import geometry
@@ -128,6 +145,13 @@ def here(wanted, rows):
     """Whether all that a stack waited for (accel_sets.want) is on this computer, by the `rows` of the download queue."""
     state = {row['id']: row['state'] for row in rows}
     return all(state.get(identity) == 'ready' for identity in wanted['rows'])
+
+
+def _where(error, what):
+    """What nobody thought of, for the log: what it was and in which lines. Not its text, which can hold the name of the person's
+    file or the address they typed; the log goes into reports."""
+    import traceback
+    logging.error('[FreeVideo] %s (%s)\n%s', what, type(error).__name__, ''.join(traceback.format_tb(error.__traceback__)))
 
 
 def rows_of(data, rows):
@@ -190,25 +214,29 @@ def any_machine(data):
     return machine
 
 
-GIVEN_UP = 3.         # seconds a download has to be gone before the stack that waited for it is given up
+GIVEN_UP = 3.         # seconds a download has to be gone before the stack that waited for it is given up, or it is asked for again
+NOTHING_LEFT = 2**20        # bytes: a disk with less is full, and even the download queue cannot be written there
 LATE = 30.          # seconds after which a computer that has not answered is said to be so; an answer still counts when it comes
 
 
 class Page:
     """`queue`: a model_store.Store of the installation; `wake()` starts its downloader; `room()`: the bytes a download may
     still take on its disk; `links`: an accel_link.Links, None where a piece cannot be added with a link; `places`: a
-    beside_places.Places, None where all is saved in the installation."""
+    beside_places.Places, None where all is saved in the installation; `words(english, chinese, **more)`: the window's language."""
 
-    def __init__(self, folder, data=None, queue=None, wake=None, version=None, clock=time.monotonic, room=None, links=None, keep=None, places=None):
+    def __init__(self, folder, data=None, queue=None, wake=None, version=None, clock=time.monotonic, room=None, links=None, keep=None, places=None, words=None):
         self.places, self.where, self.asks = places, None, 0
         self.room, self.links, self.link, self.looks = room, links, None, 0
-        self.keep_running, self.cancelled = keep, None      # keep: starts the downloader again where it ended (model_routes.keep_running)
+        self.keep_running, self.cancelled = keep, {}        # keep: starts the downloader again where it ended (model_routes.keep_running)
         self.wishes = None              # [(row of the shown code, whether it is ticked)], the last one said last
         self.clock = clock
         self.data = dict(data or read.load())
         self.data['pieces'] = dict(self.data['pieces'])
+        self.offered = read.loras()     # whose they are and under which licence, also where a package takes the place of the maker's file
         self.sets, self.queue, self.wake, self.version = accel_sets.Sets(folder), queue, wake, version
-        self.bench = self.machine = self.seconds = self.shown = self.removed = self.removed_from = self.before = None
+        self.words = words or (lambda english, _chinese, **more: english.format(**more))
+        self.bench = self.machine = self.seconds = self.shown = self.removed = self.removed_from = None
+        self.level, self.benches = 'light', {}                  # the level on the page; {level: its bench}
         self.problem = self.failure = None
         self.kept = self._read()
         if self.links is not None:
@@ -218,7 +246,7 @@ class Page:
         # Asking the installation takes seconds: until it answers, the computer is taken to be what it was the last time.
         # The very first time, one that can use everything: the page can be looked through and changed, but not used yet.
         last = self.sets.remembered()
-        self.known = bool(last)
+        self.known, self.level = bool(last), last.get('level') or 'light'
         self.machine = last['machine'] if last else any_machine(self.data)
         self.check()
         self._start()
@@ -270,10 +298,9 @@ class Page:
             if any(self.machine.get(name) != answer['machine'].get(name) for name in ('vendor', 'arch')):
                 self.seconds, self.heard = None, False        # those were another card's
             if self.machine != answer['machine']:             # another card, or something was installed since
-                self.machine, before = answer['machine'], self.bench
+                self.machine = answer['machine']
                 self._start()
-                if not before.alike(before.stack, before.using):
-                    self.bench.stack, self.bench.past, self.bench.later, self.bench.origin = before.stack, before.past, before.later, before.origin
+            self._each(self._settle)                              # what was chosen before it was known what computer this is
         elif 'machine' in answer:
             self.failure, self.unread = answer.get('error') or 'unknown', True
         self.told = self.told or 'estimate' in answer
@@ -291,9 +318,92 @@ class Page:
             self.seconds = Seconds(said['machine'], said['records'], self.version, said.get('models'))
 
     def _start(self):
-        using = (self.kept['using'] or {}).get('stack')
-        self.bench = Bench(self.data, self.machine, using=using, seconds=self._time, missing=self._missing, request=lambda stack: as_request(self.data, stack, self.machine),
-                           lost=lambda stack: any(entry['id'] in self.lost for entry in stack))
+        """The levels on this computer. What was chosen for one and is not its own yet stays."""
+        before, self.benches, self._levels = self.benches, {}, None
+        self._move_in()
+        for level, old in before.items():
+            bench = self._open(level)
+            if bench is not None and not old.alike(old.stack, old.using):
+                bench.stack, bench.past, bench.later, bench.origin = old.stack, old.past, old.later, old.origin
+        self.bench = self._open(self.level)
+        if self.bench is None:
+            self.level = 'light'
+            self.bench = self._open('light') or self.benches.setdefault('light', self._bench(None, 'light'))
+
+    def _bench(self, stack, level):
+        bench = Bench(self.data, self.machine, using=stack, seconds=self._time, missing=self._missing, request=lambda stack: as_request(self.data, stack, self.machine),
+                     lost=lambda stack: any(entry['id'] in self.lost for entry in stack), usual=level if level in levels.BUILT_IN else None)
+        bench.lands = lambda after: (self._landed(self.levels.values(bench.stack), after) or (after,))[0] if self.bench is bench else after
+        return bench
+
+    def _open(self, level):
+        """The bench of a level, which keeps what was done there while another one is looked at; None: there is no such level here."""
+        if level not in self.benches and (stack := self._stack_of(level)):
+            self.benches[level] = self._bench(stack, level)
+            self.benches[level].origin = self._took(level), ''
+            if self._waited(level):     # what was chosen before the launcher was closed
+                self.benches[level].wear(self._waited(level)['stack'], origin=(levels.taken_away(self._waited(level)).get('before'), ''))
+        return self.benches.get(level)
+
+    def _each(self, work):
+        """Do `work` for every level that was looked at, each with its own bench."""
+        shown = self.level, self.bench
+        try:
+            for self.level, self.bench in list(self.benches.items()):
+                work()
+        finally:
+            self.level, self.bench = shown
+
+    _levels = _found = None
+
+    @property
+    def levels(self):
+        if self._levels is None:
+            rows = level_choices.choices(self.data, usable=lambda identity: resolve.usable(self.data, identity, self.machine))
+            self._levels, self._found = levels.Levels(self.sets, self.data, self.machine, rows), None
+        return self._levels
+
+    def _stack_of(self, level):
+        """The stack a level has, not what is chosen for it now; None when there is none."""
+        known = self.levels
+        if self._found is None or self._found[0] is not self.kept:
+            self._found = self.kept, levels.whole(self.kept), {}
+        _, kept, stacks = self._found
+        if level not in stacks:
+            if level in levels.BUILT_IN:
+                stacks[level] = (known.built_in(kept, level) or (None,))[0]
+            else:
+                stacks[level] = next((row['stack'] for row in kept['sets'] if row['uid'] == level), None)
+        return stacks[level]
+
+    def _took(self, level):
+        """What the count of steps a level has took away from it (level_choices.move), as it is written down."""
+        kept = levels.whole(self.kept)
+        return levels.taken_away(kept['levels'].get(level) or next((row for row in kept['sets'] if row['uid'] == level), None)).get('before')
+
+    def _move_in(self):
+        """What was in use, or waited to be, before the levels were chosen in Create becomes a level of its own, once."""
+        using, wanted = self.kept.get('using'), self.kept.get('wanted')
+        if not using and not wanted:
+            return
+        bench, rows, new = self._bench(None, 'light'), [], []
+        there = [(name, bench.ready_made(name)) for name in levels.BUILT_IN if name not in levels.whole(self.kept)['levels']]
+        there += [(row['uid'], row['stack']) for row in self.kept['sets']]
+        original = bench.ready_made('original')
+        for stack in [one['stack'] for one in (using, wanted) if one]:
+            same = next((level for level, other in there if other and bench.alike(stack, other)), None)
+            if same is None and not any(bench.alike(stack, other) for other in new):
+                new.append(stack)
+                same = (self.words('Original', '原版') if original and bench.alike(stack, original)
+                        else self.words('Mine {n}', '我的 {n}', n=len(self.kept['sets']) + len(new)), stack)
+            rows.append(same)
+        try:
+            made = self.sets.moved_in(using, wanted, rows)
+        except OSError:                 # it cannot be written now: when the page is opened the next time
+            return
+        self.kept = self._read()
+        if made:
+            self.level = made[0]
 
     def _time(self, plan):
         """What such a video takes on this computer, by the videos made here with the same set; None where there is none: a time
@@ -340,13 +450,86 @@ class Page:
         return self.lost != before
 
     # ---- the page's actions ------------------------------------------------------------------------------------
+    def _change(self, work, whole=True):
+        """Do `work` on the stack of the level. `whole`: the stack is meant as it is, and no count of steps is worked out anew."""
+        was = self.levels.values(self.bench.stack)
+        done = work()
+        if done:
+            if not whole:
+                self._land(was)
+            self._settle()
+        return done
+
+    def _land(self, was):
+        """With other steps or another acceleration a level ends where levels.moved says, wherever it is changed."""
+        if (found := self._landed(was, self.bench.stack)) is not None:
+            self.bench.stack, self.bench.origin = found[0], (found[1], '')
+
+    def _landed(self, was, stack):
+        """(the stack, the level it was before) of a change from the values `was`; None: as it was put on. The rows of the
+        lists say by it what a press on them brings, its time with it."""
+        now, row = self.levels.values(stack), None
+        turned = bool(now['second']) != bool(was['second'])
+        if (now['piece'], now['first']) != (was['piece'], was['first']) or turned:
+            row = self.levels._row(now['piece'])
+        if row is None:
+            return None
+        have = dict(was, before=(self.bench.origin or (None,))[0])
+        ours = self.levels.values(self.bench.ready_made(self.level)) if self.level in levels.BUILT_IN else None
+        try:
+            if (now['piece'], now['first']) == (was['piece'], was['first']):     # a step cache goes with one pass only
+                after = self.levels.moved(have, dict(second=now['second'], size=now['size']))
+            elif now['piece'] == was['piece']:
+                after = self.levels.moved(have, dict(first=now['first']))
+                if turned and bool(after['second']) != bool(now['second']):      # put on or taken away with the same change
+                    after = self.levels.moved(after, dict(second=now['second']))
+            elif ours and ours['piece'] == now['piece']:
+                after = ours            # back to the one it is made with: all as we made it
+            elif now['piece'].startswith(read.USER):
+                after = self.levels.moved(have, dict(acceleration=row['id'], first=now['first']))       # the steps its own name says
+            else:
+                after = self.levels.moved(have, dict(acceleration=row['id']))
+                if after['piece'] != now['piece']:              # a maker has one for each count of steps, and this one was chosen
+                    after = self.levels.moved(have, dict(acceleration=row['id'], first=next(one['usual'] for one in row['first'] if one['piece'] == now['piece'])))
+            return self.levels.stack(stack, after), after.get('before')
+        except levels.LevelError:
+            return None
+
+    def _settle(self):
+        """What was chosen is the level's from now on, unless something has to be downloaded for it or it cannot be used."""
+        if self.known and self._state() == 'ready':
+            self._put_on()
+
+    def _state(self):
+        self.rows = self._rows()
+        try:
+            view = self.bench.view()
+            return self._apply(dict(view, loading=self._loading()))['state']
+        finally:
+            self.rows = None
+
+    def _put_on(self):
+        waited = self._waited()
+        try:
+            kept = self._keep(self.levels.wear, self.level, self.bench.stack, (self.bench.origin or (None,))[0])[1]
+        except levels.LevelError as error:
+            logging.warning('[FreeVideo] What was chosen could not be put on a quality level (%s).', error.code)
+            self._tell('not_done')
+            return False
+        if kept:
+            self.bench.using = [dict(entry) for entry in self.bench.stack]
+            self._give_up(waited)
+        return kept
+
     def act(self, name, *arguments):
         """An action on the stack itself: put, take, tune, adjust, undo, redo."""
         if name not in ('put', 'take', 'tune', 'adjust', 'undo', 'redo'):
             raise ValueError(name)
         if name == 'undo' and self._just_removed():
             return self.restore()       # the last thing done was deleting a set
-        done = self.bench is not None and getattr(self.bench, name)(*arguments)
+        if name in ('tune', 'adjust') and self.bench is not None:
+            name, arguments = self._with_second(name, arguments)
+        done = self.bench is not None and self._change(lambda: getattr(self.bench, name)(*arguments), whole=name in ('undo', 'redo'))
         if done and not self.kept.get('hinted'):
             self.hinted()               # whoever changed something needs no hint
         return done
@@ -355,6 +538,12 @@ class Page:
         self.rows = self._rows()
         try:
             found = self.bench.options(slot, planned, places) if self.bench is not None and slot in self.bench.slots else []
+            if slot == 'model':         # there is one: which weights of it are read goes with the acceleration, and is not a choice
+                found = [row for row in found if row['here']]
+            if slot == levels.CACHE:    # what no level is offered with is shown only where it is on
+                found = [row for row in found if row['here'] or row['id'].split('/')[-1] in self._caches()]
+            if not self.known:          # which weights are installed is not known yet: those of another precision would be listed and then go
+                found = [row for row in found if row['here'] or 'installed' not in self.data['pieces'][row['id']].get('needs_machine', {})]
             for row in found:           # its own time here, where such a video was made with it
                 stack, estimate = row.pop('stack'), dict(seconds=row['seconds'], left_out=row['left_out'])
                 row.update(sure=row['can'] and self._sure(estimate, stack), first_use=row['can'] and self._first_use(estimate, stack))
@@ -366,42 +555,61 @@ class Page:
         return self.bench.look(slot, identity, places) if self.bench is not None else None
 
     @property
-    def editing(self):
-        """The saved set the page's stack was taken from."""
-        return (self.bench and self.bench.origin or (None, ''))[0]
-
-    @property
     def code_name(self):
         """What the set of a code put on is called there."""
         return (self.bench and self.bench.origin or (None, ''))[1]
 
-    def _set(self, uid):
-        """The stack of a set, ready-made or saved; None when there is none."""
-        if uid in SETS:
-            return self.bench.ready_made(uid) or None
-        return next((row['stack'] for row in self.kept['sets'] if row['uid'] == uid), None)
+    def _first(self):
+        """What the count of first-pass steps on the page goes with (level_choices); {} of a piece nothing is known of."""
+        have = self.levels.values(self.bench.stack)
+        row = self.levels._row(have['piece'])
+        return next((one for one in row['first'] if one['steps'] == have['first']), {}) if row else {}
 
-    def wear(self, uid):
-        stack = self._set(uid) if self.bench is not None else None
-        if not stack:
+    def _caches(self):
+        """The step caches that are offered with the steps on the page."""
+        first = self._first()
+        return level_choices.caches(first, self.levels.values(self.bench.stack)['second']) if first else ()
+
+    def _with_second(self, name, arguments):
+        """A new count of first-pass steps with the second pass that goes with it, where the one there is would be too long."""
+        values = {arguments[2]: arguments[3]} if name == 'tune' else arguments[2]
+        if set(values) != {'steps'}:
+            return name, arguments
+        have = self.levels.values(self.bench.stack)
+        try:
+            after = self.levels.moved(have, dict(first=int(values['steps'])))
+        except (levels.LevelError, TypeError, ValueError, OverflowError):
+            return name, arguments
+        return ('adjust', (*arguments[:2], dict(values, refine_steps=after['second']))) if have['second'] and after['second'] not in (0, have['second']) else (name, arguments)
+
+    def wear(self, level):
+        """Look at a level. Nothing is changed by that, and Create keeps the one that is chosen there."""
+        bench = self._open(level) if self.bench is not None else None
+        if bench is None:
             return False
-        return self.bench.wear(stack, origin=(None if uid in SETS else uid, ''))
+        if level != self.level:
+            bench.said, self.level, self.bench = self.bench.said, level, bench      # what was said is not said once more
+            self.close_places()
+            try:
+                self.sets.remember(level=level)
+            except OSError:
+                pass                    # only what is opened first the next time
+        return True
 
     def save(self, name=''):
-        """Keep the stack on the page as a new set; one from a code keeps the name it came with."""
-        made = self._save(self.code_name or name, self.bench.stack) if self.bench is not None else None
+        """Keep the stack on the page as a new level, and look at that one; one from a code keeps the name it came with."""
+        made = self._save(self.code_name or name, self.bench.stack, (self.bench.origin or (None,))[0]) if self.bench is not None else None
         if made:
-            self.bench.origin = made, ''
+            self.bench.origin = (self.bench.origin or (None,))[0], ''        # that name is used once
+            self.wear(made)
         return made
 
     def _just_removed(self):
         """Whether nothing was changed or saved since a set was deleted."""
         return self.removed is not None and self.bench is not None and self.bench.stack is self.removed_from
 
-    def _save(self, name, stack):
-        row, kept = self._keep(self.sets.keep, name, stack)
-        if kept and row is None:
-            self._tell('sets_full', most=accel_sets.SETS)
+    def _save(self, name, stack, before=None):
+        row, _ = self._keep(self.sets.keep, name, stack, before)
         if row:
             self.removed_from = None
         return row['uid'] if row else None
@@ -409,19 +617,75 @@ class Page:
     def rename(self, uid, name):
         return bool(self._keep(self.sets.rename, uid, name)[0])
 
-    def renew(self, uid):
-        """The page's stack in the place of what the set held; restore() gives it back."""
-        old = self._set(uid) if self.bench is not None and uid not in SETS else None
-        if not old or not self._keep(self.sets.update, uid, self.bench.stack)[0]:
+    def remove(self, uid):
+        waited = self._waited(uid)
+        if uid in levels.BUILT_IN or not self._stack_of(uid) or not self._keep(self.levels.remove, uid)[1]:
             return False
-        self.removed, self.removed_from = (self.sets.update, uid, old), self.bench.stack
+        self._give_up(waited)
+        self.benches.pop(uid, None)
+        if self.level == uid:
+            self.wear('light')
+        self.removed, self.removed_from = (self._put_back, uid), self.bench.stack
         return True
 
-    def remove(self, uid):
-        gone, kept = self._keep(self.sets.remove, uid)
-        if gone:
-            self.removed, self.removed_from = (self.sets.put_back, *gone), self.bench.stack if self.bench is not None else None
-        return kept and bool(gone)
+    def _put_back(self, uid):
+        self.levels.restore(uid)
+        self.kept = self._read()
+        self.wear(uid)
+
+    def restore_level(self, level):
+        """One of the five as we made it, without what waited for a download; undo() brings back what it was."""
+        ours = self.bench.ready_made(level) if self.bench is not None and level in levels.BUILT_IN else None
+        if not ours or not self.wear(level):
+            return False
+        waited = self._waited()
+        if not self._keep(self.levels.remove, level)[1]:
+            return False
+        self._give_up(waited)
+        self.bench.wear(ours, origin=(None, ''))
+        self.bench.using = [dict(entry) for entry in ours]
+        return True
+
+    def restore_all(self):
+        """All of the five as we made them, without what waited for a download; one restore() brings all of them back. False
+        where none of them had a change or waited."""
+        if self.bench is None:
+            return False
+        waiting = {level: row for level in levels.BUILT_IN if (row := self._waited(level))}
+        changed, kept = self._keep(self.levels.restore_five)
+        if not kept or not changed and not waiting:
+            return False
+        for row in waiting.values():
+            self._give_up(row)
+        for level in levels.BUILT_IN:
+            if level != self.level:         # the others are opened anew when they are looked at
+                self.benches.pop(level, None)
+        ours = self.bench.ready_made(self.level) if self.level in changed or self.level in waiting else None
+        if ours:
+            self.bench.wear(ours, origin=(None, ''))
+            self.bench.using = [dict(entry) for entry in ours]
+        if changed:
+            self.removed, self.removed_from = (self._put_back_all, changed), self.bench.stack
+        return True
+
+    def _put_back_all(self, changed):
+        for level in changed:
+            self.levels.restore(level)
+        self.kept = self._read()
+        for level in changed:
+            if level != self.level:
+                self.benches.pop(level, None)
+        if self.level in changed:
+            stack = self._stack_of(self.level)
+            if stack:
+                self.bench.wear(stack, origin=(None, ''))
+                self.bench.using = [dict(entry) for entry in stack]
+
+    def again(self, level):
+        """A level that was turned off after failures is tried again."""
+        if self._stack_of(level) is None:
+            return False
+        return self._keep(self.levels.again, level)[1]
 
     def restore(self):
         if self.removed is None:
@@ -469,8 +733,8 @@ class Page:
             return dict(reason='not_repo') if found['kind'] not in ('repo', 'file') else found
         except AddError as error:
             return dict(reason=error.reason)
-        except Exception:               # noqa: BLE001 - whatever a site answers, the page goes on
-            logging.exception('[FreeVideo] A link or a file could not be looked at')
+        except Exception as error:      # noqa: BLE001 - whatever a site answers, the page goes on
+            _where(error, 'A link or a file could not be looked at')
             return dict(reason=unknown)
 
     def link_looked(self, answer):
@@ -527,7 +791,7 @@ class Page:
             if not self.bench._here(made['id']):
                 self._put_added(made['id'])
             return made['id']
-        kept = dict(piece=made, public=self.found['public'], official=self.found['official'])
+        kept = dict(accel_link.written(made, self.found, self.link['chosen']), public=self.found['public'])
         if not accel_link.local(made):
             return self._add(kept)
         # A file of this computer goes into the LoRA folder first; from another disk that takes a while.
@@ -554,8 +818,8 @@ class Page:
             put = self.links.place(found, adding)
         except AddError as error:
             return dict(reason=error.reason)
-        except Exception:               # noqa: BLE001
-            logging.exception('[FreeVideo] A file of this computer could not be added')
+        except Exception as error:      # noqa: BLE001
+            _where(error, 'A file of this computer could not be added')
             return dict(reason='unreadable')
         try:
             self.sets.add(dict(kept, **put))
@@ -615,34 +879,41 @@ class Page:
         """Put it on, with the model it goes with where the stack has another one."""
         model = accel_link.base(self.data)
         with_model = [('model', model['id'])] if model is not None and not self.bench._here(model['id']) else []
-        return self.bench.put_all([*with_model, (accel_link.SLOT, identity)])
+        return self._change(lambda: self.bench.put_all([*with_model, (accel_link.SLOT, identity)]), whole=False)
 
     def _not_awaited(self, name):
         """The file of this download is here from elsewhere: a stack that waited for it waits for the others only."""
-        wanted = self.kept.get('wanted')
-        if not wanted or name not in wanted['rows']:
-            return
-        from .model_store import ModelError
-        try:
-            row = next((row for row in self.queue.table()['models'] if row['id'] == name), None)
-            if row and name in wanted['ours'] and 'cancel' in row['can']:
-                self.queue.act(name, 'cancel')
-        except (ModelError, OSError):
-            pass                        # it goes on, and finds the file there at its end
-        self._keep(self.sets.want, wanted['stack'], *([one for one in wanted[rows] if one != name] for rows in ('rows', 'ours')))
+        for level, waited in (self.kept.get('waiting') or {}).items():
+            if name not in waited['rows']:
+                continue
+            from .model_store import ModelError
+            try:
+                row = next((row for row in self.queue.table()['models'] if row['id'] == name), None)
+                if row and name in waited['ours'] and 'cancel' in row['can']:
+                    self.queue.act(name, 'cancel')
+            except (ModelError, OSError):
+                pass                    # it goes on, and finds the file there at its end
+            self._keep(self.sets.want, level, waited['stack'], *([one for one in waited[rows] if one != name] for rows in ('rows', 'ours')), waited.get('before'))
 
     def _not_added(self, identity, stack):
         """restore() right after add_link(): the stack as it was, and the piece off the list again. Nothing once anything else was done."""
-        if self._in_use(identity):
+        if self.bench.stack is stack:
+            self._change(self.bench.undo)
+        elif not self._in_use(identity):
+            return
+        if self._in_use(identity) or self.bench._here(identity):
             self._tell('added_in_use')
-        elif self.bench.stack is stack:
-            self.bench.undo()
+        else:
             self.sets.drop(identity)
             self._leave(identity)
 
     def _in_use(self, identity):
-        """Whether what is in use, what waits to be, or a saved set has this piece."""
-        return self._holds(identity, self.bench.using, (self.kept.get('wanted') or {}).get('stack'), *(kept['stack'] for kept in self.kept['sets']))
+        """Whether a level has this piece, waits for it, or has it on its page."""
+        return self._holds(identity, *(self._stack_of(level) for level in self._all()), *(row['stack'] for row in (self.kept.get('waiting') or {}).values()),
+                           *(bench.stack for bench in self.benches.values() if bench is not self.bench))
+
+    def _all(self):
+        return [*levels.BUILT_IN, *(row['uid'] for row in self.kept['sets'])]
 
     @staticmethod
     def _holds(identity, *stacks):
@@ -651,9 +922,16 @@ class Page:
     def _leave(self, identity):
         del self.data['pieces'][identity]
         self._look_files()
-        self.bench.past = [step for step in self.bench.past if not self._holds(identity, step[0])]
-        self.bench.later = []
-        self.bench.forget()
+        for bench in self.benches.values():
+            bench.past = [step for step in bench.past if not self._holds(identity, step[0])]
+            bench.later = []
+        self._forget()
+
+    def _forget(self):
+        """The pieces are others now."""
+        self._levels = None
+        for bench in self.benches.values():
+            bench.forget()
 
     def _link(self):
         """What was found, and which of it the page has: `had` is 'used', 'on' (put on), 'listed' or None. One that lacks its file is
@@ -668,7 +946,7 @@ class Page:
     def _take_in(self, made):
         self.data['pieces'][made['id']] = made
         self._look_files()
-        self.bench.forget()
+        self._forget()
 
     def drop_added(self, identity):
         """Take an added piece off the list; its file stays. restore() brings it back."""
@@ -680,9 +958,9 @@ class Page:
             return False
         if self.bench._here(identity):          # one must stand there: the recommended one
             usual = next(slot['fallback'] for slot in resolve.spec_of(self.data, self.bench.stack)['slots'] if slot['id'] == accel_link.SLOT)
-            light = [entry['id'] for entry in self.bench.ready_made(SETS[0]) if entry['slot'] == accel_link.SLOT]
-            if not any(self.bench.put(accel_link.SLOT, other) for other in dict.fromkeys([*light, *usual])
-                       if other != identity and self.bench._other_model(self.bench.stack, other) is None):
+            ours = [entry['id'] for name in (self.bench.usual or SETS[0], SETS[0]) for entry in self.bench.ready_made(name) if entry['slot'] == accel_link.SLOT]
+            if not any(self._change(lambda other=other: self.bench.put(accel_link.SLOT, other), whole=False) for other in dict.fromkeys([*ours, *usual])
+                       if other != identity):       # whichever weights it is made for: an added one may have brought others along
                 return False
         if not self._keep(self.sets.drop, identity)[1]:
             return False
@@ -696,7 +974,7 @@ class Page:
         """{text, left_out} of a set, or of the stack on the page without a name."""
         if self.bench is None:
             return None
-        stack = self._set(uid) if uid else self.bench.stack
+        stack = self._stack_of(uid) if uid else self.bench.stack
         name = next((row['name'] for row in self.kept['sets'] if row['uid'] == uid), '') if with_name else ''
         if not stack:
             return None
@@ -762,7 +1040,7 @@ class Page:
             if new:
                 self.shown['was'][made['id']] = self.data['pieces'].get(made['id'])
                 self._take_in(made)     # only while the code is looked at, until it is put on (_keep_taken)
-                self.shown['taken'][made['id']] = dict(piece=made, public=True, official=found['official'])
+                self.shown['taken'][made['id']] = dict(accel_link.written(made, found, row['file']), public=True)
             if not self._came(asked, made['id']) and new:
                 self._let_go()          # settings that are not this piece's: said as one that is not in the code
         if reason is not None:
@@ -780,20 +1058,36 @@ class Page:
         return True
 
     def _fill(self):
-        """The code's stack, whole: where it says nothing of a place, what stands there on the page goes on, or the model's own
-        piece where that one does not go with the rest."""
+        """The code's stack, whole: where it says nothing of a place, what stands there on the page goes on, or what the model
+        comes with where that one does not go with the rest: the first of its list that can be used here. The piece of its original
+        set comes after those, as that set has no acceleration."""
         stack, asked = self.shown['base'], self.shown['asked']
         for slot in [row['slot'] for row in self.shown['left'] + ([asked] if asked else [])]:
             spec = resolve.spec_of(self.data, stack)
-            if any(entry['slot'] == slot for entry in stack) or slot not in {one['id'] for one in spec['slots']}:
+            usual = next((one['fallback'] for one in spec['slots'] if one['id'] == slot), None)
+            if usual is None or any(entry['slot'] == slot for entry in stack):
                 continue
-            own = [i for i in spec['original'] if slot in self.data['pieces'][i]['slots']]
-            for entry in [entry for entry in self.bench.stack if entry['slot'] == slot] + [dict(slot=slot, id=i, by='person') for i in own]:
+            own = [*usual, *(i for i in spec['original'] if slot in self.data['pieces'][i]['slots'])]
+            mine = [entry for entry in self.bench.stack if entry['slot'] == slot]
+            if slot == accel_link.SLOT and mine and all(resolve.fit(self.data, stack, entry, self.bench.machine)['notes'] for entry in mine):
+                stack = self._with_mine(stack)      # an acceleration that has weights of its own: they stay with it, as the page says
+                continue
+            for entry in mine + [dict(slot=slot, id=i, by='person') for i in own]:
                 got = resolve.fit(self.data, stack, entry, self.bench.machine)
                 if not got['notes']:
                     stack = got['stack']
                     break
         self.shown['stack'] = stack
+
+    def _with_mine(self, stack):
+        """The acceleration of the page with the weights it stands on, and of a code's stack what goes with them."""
+        kept = ('model', 'precision', accel_link.SLOT)
+        out = [entry for entry in self.bench.stack if entry['slot'] in kept]
+        for entry in stack:
+            if entry['slot'] not in kept:
+                got = resolve.fit(self.data, out, entry, self.bench.machine)
+                out = out if got['notes'] else got['stack']
+        return out
 
     def _let_go(self):
         """Pieces that were only there to show a code."""
@@ -804,7 +1098,7 @@ class Page:
         if self.shown is not None and self.shown['taken']:
             self.shown['taken'] = {}
             self._look_files()
-            self.bench.forget()
+            self._forget()
 
     def _keep_taken(self, stack):
         """Those that `stack` has go on the page's list, as an added link does; False when that could not be written down."""
@@ -870,10 +1164,10 @@ class Page:
         if len(chosen) < len(rows):         # some of it on what is here: not that set, so neither its name
             said = []
             self.bench.join(self.shown['stack'], self.wishes, said)
-            self.bench.wear(made, origin=(self.editing, ''))
+            self._change(lambda: self.bench.wear(made, origin=(None, '')))
             self.bench.said['items'] = [dict(code='some_worn', n=len(chosen))] + said
             return True
-        self.bench.wear(self.shown['stack'], origin=(None, self.shown['name']))
+        self._change(lambda: self.bench.wear(self.shown['stack'], origin=(None, self.shown['name'])))
         self.bench.said['items'] = [dict(code='code_worn', name=self.shown['name'])]
         if self.shown['newer']:             # said under the code too, but the key may be pressed before that is read
             self.bench.said['items'].append(dict(code='left_newer', n=self.shown['newer']))
@@ -892,7 +1186,7 @@ class Page:
         row = rows[index]
         if not self._keep_taken([row]):
             return False
-        return self.bench.put(row['slots'][0], row['id'], row['slots'], row['settings'])
+        return self._change(lambda: self.bench.put(row['slots'][0], row['id'], row['slots'], row['settings']))
 
     def close_code(self):
         self._let_go()
@@ -981,7 +1275,7 @@ class Page:
             return False
         self.close_places()
         if self.view()['apply']['state'] == 'downloading' and not any(row['state'] in LIVE for row in self._needed(self.bench.stack)):
-            self._keep(self.sets.want, None)        # it waited for what came and went away with its disk: asked for anew
+            self._keep(self.sets.want, self.level, None)        # it waited for what came and went away with its disk: asked for anew
         return self.use()
 
     def _movable(self):
@@ -1010,7 +1304,7 @@ class Page:
 
     # ---- using it ----------------------------------------------------------------------------------------------
     def use(self):
-        """Make the next videos with the stack on the page, once everything it needs is here."""
+        """Give the level what is on its page, once everything that needs is here."""
         view = self.view().get('apply')
         if view is None or not self.known and self.checking() == 'reading' or view['state'] not in ('ready', 'download', 'paused', 'failed'):
             return False
@@ -1018,14 +1312,7 @@ class Page:
             return False                # worked out again just now: the disk has no room, and nothing is begun
         stack = self.bench.stack
         if view['state'] == 'ready':
-            before = self._read().get('using') or {}
-            waited = self.kept.get('wanted')
-            kept = self._keep(self.sets.use, None if self.bench.alike(stack, self.bench.ready_made(SETS[0])) else stack)[1]
-            if kept:
-                self._give_up(waited)
-                self.before = dict(stack=before.get('stack'), using=self.bench.using)
-                self.bench.using = [dict(entry) for entry in stack]
-            return kept
+            return self._put_on()       # it could not be written down when it was chosen
         from .model_store import LIVE, ModelError
         lacks = self._missing(stack)
         if not self._begin(lacks):
@@ -1033,11 +1320,15 @@ class Page:
         rows = self._rows()
         rows = [rows[identity] for identity in lacks]
         # One that is on its way already was asked for elsewhere, or here for the stack before: only the second is this page's to stop.
-        waited = self.kept.get('wanted')
+        waited = self._waited()
         ours = [row['id'] for row in rows if row['state'] not in LIVE]
         earlier = [row['id'] for row in rows if row['state'] in LIVE and waited and row['id'] in waited['ours']]
         rows_can = {row['id']: row['can'] for row in rows}
-        if not self._keep(self.sets.want, stack, [row['id'] for row in rows], ours + earlier)[1]:
+        try:
+            self.queue.forget_dropped(ours)         # before it is written down what the level waits for: the computer may stop between the two
+        except OSError:
+            pass                    # the queue takes nothing: said where it is asked for the download
+        if not self._keep(self.sets.want, self.level, stack, [row['id'] for row in rows], ours + earlier, (self.bench.origin or (None,))[0])[1]:
             return False
         self._give_up(waited, [row['id'] for row in rows])
         try:
@@ -1047,9 +1338,13 @@ class Page:
                 self.wake()
         except (ModelError, OSError) as error:
             self._tell('not_started', why=getattr(error, 'reason', None))
-            self._keep(self.sets.want, None)
+            self._keep(self.sets.want, self.level, None)
             return False
         return True
+
+    def _waited(self, level=None):
+        """What the level waits for, by default the one on the page: {stack, rows, ours} (accel_sets.want), or None."""
+        return (self.kept.get('waiting') or {}).get(level or self.level)
 
     def _begin(self, lacks):
         """Give the acceleration LoRAs that are files of their makers their rows in the queue."""
@@ -1069,9 +1364,10 @@ class Page:
         return True
 
     def _give_up(self, waited, needed=()):
-        """Another stack was chosen while this one waited for its files: what this page asked for and nothing needs now is not
+        """Another stack was chosen while this one waited for its files: what this page asked for and no level needs now is not
         fetched any further. What is there already stays."""
         from .model_store import ModelError
+        needed = {*needed, *(name for row in (self.kept.get('waiting') or {}).values() for name in row['rows'])}
         for row in self._rows().values() if waited else ():
             if row['id'] in waited['ours'] and row['id'] not in needed and 'cancel' in row['can']:
                 try:
@@ -1080,16 +1376,12 @@ class Page:
                     pass                # it came to its end just now, or goes on and stays unused
 
     def take_back(self):
-        """Use again what was in use before the last use(): it was pressed while a video was being made, and none has used it."""
-        before, self.before = self.before, None
-        if before is None or not self._keep(self.sets.use, before['stack'])[1]:
-            return False
-        self.bench.using = before['using']
-        return True
+        """What was just given to the level is taken back: a video is being made, and none has used it."""
+        return self.act('undo')
 
     def pause(self):
         """Stop the download for now: what is here stays, and use() goes on with it."""
-        wanted, done = self.kept.get('wanted'), False
+        wanted, done = self._waited(), False
         for row in self._rows().values() if wanted else ():
             if row['id'] in wanted['ours'] and 'pause' in row['can']:
                 self.queue.act(row['id'], 'pause')
@@ -1097,66 +1389,91 @@ class Page:
         return done
 
     def stop(self):
-        """Give up the download for a stack; what is there already stays, and so does the stack in use."""
-        wanted = self.kept.get('wanted')
-        if not wanted:
+        """Give up the download for a stack; what is there already stays, and the level as it is."""
+        waited = self._waited()
+        if not waited or not self._keep(self.sets.want, self.level, None)[1]:
             return False
-        for row in self._rows().values():
-            if row['id'] in wanted['ours'] and 'cancel' in row['can']:
-                self.queue.act(row['id'], 'cancel')
-        return self._keep(self.sets.want, None)[1]
+        self._give_up(waited)
+        return True
 
     def poll(self):
-        """Whether anything changed: a stack that waited for its files is taken into use once the last one is here."""
+        """Whether anything changed: a level has what it waited for once the last file is here."""
         found = self.bench is not None and self._look_files()       # a file of this computer went away or came back
         given_up = self._followed() or found or self.bench is not None and self.checking() != self.said_checking \
             or self.bench is not None and (self.said_away or self.places is not None and self.places.any()) and self._away() != self.said_away     # a disk came or went
-        wanted = self.kept.get('wanted')
-        if not wanted or self.bench is None:
+        waiting = self.kept.get('waiting')
+        if not waiting or self.bench is None:
             return given_up
         rows = self._rows()
-        if here(wanted, rows.values()):
-            try:
-                self.sets.arrived(wanted)
-            except OSError:
-                if self.unkept != wanted:       # tried again at every look, said once
-                    self.unkept = wanted
-                    self._tell('not_saved')
-                return True
-            self.unkept = None
-            self._followed()
-        elif self._cancelled(wanted, rows):
-            self._keep(self.sets.want, None)
-        elif self.keep_running is not None:
-            self.keep_running(list(rows.values()))      # the computer or the downloader stopped while a stack waited for its files
+        for level, waited in waiting.items():
+            if here(waited, rows.values()):
+                try:
+                    self.levels.arrived(level, waited)
+                except OSError:
+                    if self.unkept != waited:       # tried again at every look, said once
+                        self.unkept = waited
+                        self._tell('not_saved')
+                    continue
+                self.unkept = None
+                self._followed()
+                continue
+            gone = self._gone(level, waited, rows)
+            if any(map(self.queue.dropped, gone)):
+                self._keep(self.sets.want, level, None)
+                continue
+            if gone:
+                self._ask_again(gone)
+            if self.keep_running is not None:
+                self.keep_running(list(rows.values()))      # the computer or the downloader stopped while a level waited for its files
         return True
 
-    def _cancelled(self, wanted, rows):
-        """Whether a download this stack waits for was given up elsewhere: nobody fetches it any more. Only once it stood so for a
-        moment, as what is to be used is written down just before its download is asked for."""
-        if not any(row['state'] == 'absent' and not row.get('away') for row in rows.values() if row['id'] in wanted['rows']):     # one whose disk went away comes back with it
-            self.cancelled = None
-            return False
-        if self.cancelled is None or self.cancelled[0] != wanted:
-            self.cancelled = wanted, self.clock()
-        return self.clock() - self.cancelled[1] >= GIVEN_UP
+    def _gone(self, level, wanted, rows):
+        """The downloads this stack waits for that nobody fetches. Only once it stood so for a moment, as what is to be used is
+        written down just before its download is asked for."""
+        gone = [row['id'] for row in rows.values() if row['id'] in wanted['rows'] and row['state'] == 'absent' and not row.get('away')]     # one whose disk went away comes back with it
+        if not gone:
+            self.cancelled.pop(level, None)
+            return []
+        if self.cancelled.get(level, (None,))[0] != wanted:
+            self.cancelled[level] = wanted, self.clock()
+        return gone if self.clock() - self.cancelled[level][1] >= GIVEN_UP else []
+
+    def _ask_again(self, gone):
+        """What was chosen is still wanted: only a person gives it up. So what went away, or was never asked for because the
+        computer stopped just then, is fetched."""
+        from .model_store import ModelError
+        try:
+            self.queue.ask_again(gone)
+            if self.wake is not None:
+                self.wake()
+        except (ModelError, OSError) as error:      # the next look asks again
+            logging.warning('[FreeVideo] What a quality level waits for could not be asked for again (%s).', type(error).__name__)
 
     def _followed(self):
-        """Whether what is in use was changed beside this page: a set that failed twice is given up where the videos are made."""
+        """Whether a level was changed beside this page: by another one, by what it waited for, or one that failed twice was given up."""
         stamp, before = self.sets.stamp(), self.stamp
         self.stamp = stamp
-        if stamp == before or self.bench is None:
+        if stamp == before and not self.problem or self.bench is None:
             return False
-        using, waited, self.kept = self.kept['using'], self.kept.get('wanted'), self._read()
-        new = self._added_since()
-        now = (self.kept['using'] or {}).get('stack')
-        if now == (using or {}).get('stack'):
-            return new or self.kept.get('wanted') != waited         # its missing files came, and a video took it into use first
-        self.bench.using = now or self.bench.ready_made('light')
-        self.before = None
-        if (using or {}).get('at') in (self.kept.get('given_up') or ()):
-            self._tell('set_dropped')
-        return True
+        old, self.kept = self.kept, self._read()
+        if self.kept.get('using') or self.kept.get('wanted'):
+            self._start()               # an earlier version was used since, or the file could not be read when the page was opened
+        changed = self._added_since() or self.kept != old
+        for level, bench in list(self.benches.items()):
+            now = self._stack_of(level)
+            if not now:
+                del self.benches[level]                 # it was deleted elsewhere
+            elif not bench.alike(now, bench.using):
+                if bench.alike(bench.stack, bench.using):
+                    bench.stack, bench.origin = [dict(entry) for entry in now], (self._took(level), '')     # nothing was being chosen here
+                bench.using = [dict(entry) for entry in now]
+        if self.level not in self.benches:
+            self.level, self.bench = 'light', self._open('light')
+        gone = set(self.kept.get('given_up') or ()) - set(old.get('given_up') or ())
+        lost = [row for row in self.levels.listing(levels.whole(self.kept))['levels'] if row['at'] in gone] if gone else []
+        if lost:
+            self._tell('set_dropped', level=lost[0]['id'], name=lost[0]['name'])
+        return changed
 
     def _added_since(self):
         """Take in what was added while this page was not open: a file still on its way when it was left. Whether there was any."""
@@ -1177,9 +1494,8 @@ class Page:
             and self.bench.resolved(stack)['state'] != 'cannot_run' and self.seconds.fits(self.bench.plan(stack), self.kept['ask'])
 
     def _parts(self):
-        """The level each part is made at ('light' or 'medium') where the asked length is made in parts and those are not made with
-        the set's own steps; else None. With a model of its own every part is made with that one, which is no level."""
-        from .tiers import name_for
+        """{first, second}: the steps each part takes where the asked length is made in parts and those are not made with the set's
+        own steps; else None. No level is named: a person may have changed what that one is."""
         stack = self.bench.timed()
         if any('package' in self.bench.data['pieces'].get(entry['id'], {}) for entry in stack):
             return None
@@ -1192,7 +1508,7 @@ class Page:
         if ask['seconds'] < 2 * LONG and (self.seconds.whole(plan, ask) or not self.seconds.fits(plan, ask)):
             return None                 # it is made at once, or not at all
         sampler = part['sampler']
-        return name_for(sampler['steps'], True, sampler['refine_steps'], part['step_cache'], upscale=sampler.get('upscale', 2))
+        return dict(first=sampler['steps'], second=sampler['refine_steps'])
 
     # ---- what the page shows -----------------------------------------------------------------------------------
     def view(self):
@@ -1201,9 +1517,14 @@ class Page:
         self.rows = self._rows()
         try:
             view = self.bench.view()
-            sets = view['sets'] + [dict(id=row['uid'], name=row['name'], own=True, can=True, why=None,
-                                        current=self.bench.alike(row['stack'], self.bench.stack),
-                                        estimate=self.bench.estimate(row['stack'])) for row in self.kept['sets']]
+            sets = [dict(id=name, own=False, can=bool(stack), **(dict(why=None, lacks=None) if stack else self.bench._why_not(name)))
+                    for name in levels.BUILT_IN for stack in [self._stack_of(name)]]
+            sets += [dict(id=row['uid'], name=row['name'], own=True, can=True, why=None) for row in self.kept['sets']]
+            given_up = self.kept.get('given_up') if isinstance(self.kept.get('given_up'), list) else []
+            for row in sets:
+                stack = self._stack_of(row['id'])
+                row.update(stopped=bool(stack and given_up) and levels.named(row['id'], stack) in given_up, current=row['id'] == self.level, estimate=self.bench.estimate(stack) if stack else None,
+                           changed=bool(stack) and not row['own'] and not self.bench.alike(stack, self.bench.ready_made(row['id'])))
             shown = None
             if self.shown is not None:
                 stack = self.shown['stack']
@@ -1223,25 +1544,78 @@ class Page:
                              made=dict(estimate, first_use=self._first_use(estimate, made), sure=self._sure(estimate, made), delta=self.bench.gain(made), bytes=sum(self._missing(made).values())))
             for row in view['layers']:
                 row['idle'] = self._idle(row['id'])
+            self._sized(view['layers'])
+            self.drawn = view['layers']
             self.said_checking = self.checking()
             view.update(ready=True, known=self.known, checking=self.said_checking, failure=self.failure if not self.known else None, sets=sets, ask=self.kept['ask'], loading=self._loading(), code=shown,
                         can_restore=self.removed is not None, problem=self.problem)
-            view['in_use'] = next((row['id'] for row in sets if self.bench.alike(self._stack_of(row['id']), self.bench.made_with())), None)
+            first, maker = self._first(), self.levels._row(self.levels.values(self.bench.stack)['piece'])
+            view['level'], view['second'] = self.level, [one['steps'] for one in maker['first'] if len(one['second']) > 1] if maker else []
+            view['seconds'] = first.get('second', [])
+            # For a maker that makes no second pass: its line of sizes stands there all the same, grey.
+            view['sizes'] = Seconds.first_sizes(self.kept['ask'], sorted({size for piece in self.bench.data['pieces'].values() if 'sampler' in piece['slots']
+                                                                          for size in ((piece.get('params') or {}).get('upscale') or {}).get('choices', ())}, reverse=True))
+            if first and self._caches() == [level_choices.NONE] and not any(entry['slot'] == levels.CACHE for entry in self.bench.stack):
+                kept = [row for row in view['groups'] if row['slots'] != [levels.CACHE]]      # none goes with these steps
+                # The fewest steps one goes with: so it is the steps, and not the model. None: it goes with no count.
+                least = min((one['steps'] for one in maker['first'] if one['caches'] != [level_choices.NONE]), default=None)
+                view['cache_steps'], view['groups'] = least if len(kept) < len(view['groups']) else None, kept
+                view['cache_waits'] = dict(steps=first['steps'] < (least or 0), second=self.levels.values(self.bench.stack)['second'] > 0)     # what is in its way
             view['lost'] = sorted(self.lost)
+            view['makers'] = component_licenses.makers(row for row in self.offered if self._shows(row['id']))
             view['apply'] = self._apply(view)
             view['can_undo'] = view['can_undo'] or self._just_removed()
+            view['goes'] = self._goes()
             view['hint'] = not self.kept.get('hinted')
-            view['editing'] = self.editing if not any(row['current'] for row in sets) and self._set(self.editing) else None
+            view['unread_levels'] = bool(self.kept.get('damaged') or self.kept.get('set_aside'))
             view['where'] = self._where()
             view['links'], view['link'] = self.links is not None and self._links_work(), self._link()
             view['added'] = [identity for identity in self.data['pieces'] if identity.startswith(read.USER)]
-            view['parts'] = self._parts()
+            view['parts'], view['models'] = self._parts(), len(self.bench.models)
             view['measured'] = bool(self.seconds and self.seconds.records)     # whether any video of this computer is known at all
             view['first_use'] = self._first_use(view['estimate'], self.bench.timed())
             view['sure'] = self._sure(view['estimate'], self.bench.timed())
             return view
         finally:
             self.rows = None
+
+    drawn = ()              # the layers as they were said last
+
+    def _sized(self, layers):
+        for param in (param for row in layers for param in row['params']):
+            if param['name'] == 'upscale' and param.get('choices'):
+                param['sizes'] = Seconds.first_sizes(self.kept['ask'], param['choices'])
+
+    def names(self):
+        """What the pyramid says after a change, and nothing that has to be worked out or looked for on a disk: the rest of
+        view() may take its time. What is not known yet stays as it was said last."""
+        if self.bench is None:
+            return None
+        before = {row['id']: row for row in self.drawn}
+        layers = self.bench.layers(load={identity: row['bytes'] for identity, row in before.items()})
+        for row in layers:
+            row['idle'] = before.get(row['id'], {}).get('idle', False)
+        self._sized(layers)
+        return dict(layers=layers, level=self.level, goes=self._goes())
+
+    def _goes(self):
+        """What the pyramid will say after the next undo, redo, restoring, and on each level: as `goes` of a row of the lists."""
+        bench = self.bench
+        ours = bench.ready_made(self.level) if self.level in levels.BUILT_IN else None
+        return dict(undo=bench.goes(bench.past[-1][0]) if bench.past and not self._just_removed() else [],
+                    redo=bench.goes(bench.later[-1][0]) if bench.later else [], restore=bench.goes(ours) if ours else [],
+                    levels={identity: bench.goes(stack) for identity in [*levels.BUILT_IN, *(row['uid'] for row in self.kept['sets'])]
+                            for stack in [self._looked_at(identity)] if stack})
+
+    def _looked_at(self, level):
+        """The stack _open() shows of a level: what was chosen there, also where that still waits for its files."""
+        return self.benches[level].stack if level in self.benches else (self._waited(level) or {}).get('stack') or self._stack_of(level)
+
+    def _shows(self, identity):
+        """Whether the list has a piece at all: it can be had on this computer, or it is on."""
+        piece = self.data['pieces'].get(identity, {})
+        return any(entry['id'] == identity for entry in self.bench.stack) or bool(piece) and not piece.get('installed_not_offered') \
+            and self.bench.why_not(identity) not in NEVER
 
     def _idle(self, identity):
         """Whether a piece that serves only some lengths does nothing for the video asked for."""
@@ -1252,17 +1626,13 @@ class Page:
         seconds = self.kept['ask']['seconds']           # a long video is made in parts, whose lengths are not known here
         return idle(package, seconds if seconds < LONG else None, self.bench.resolved(self.bench.stack)['sampler'].get('two_pass'))
 
-    def _stack_of(self, name):
-        own = next((row['stack'] for row in self.kept['sets'] if row['uid'] == name), None)
-        return self.bench.ready_made(name) if own is None else own
-
     def _apply(self, view):
-        wanted, lost = self.kept.get('wanted'), self.bench.lost(self.bench.stack)
-        # Of the set in use, or one whose download goes on, what can be downloaded comes first, then the file only the person can
-        # bring. Any other set waits for that file: taken into use without it, it would end the one in use for nothing.
+        wanted, lost = self._waited(), self.bench.lost(self.bench.stack)
+        # Of what the level has, or one whose download goes on, what can be downloaded comes first, then the file only the person can
+        # bring. Any other stack waits for that file: given to the level without it, it would end what it has for nothing.
         first = not lost or view['same'] or bool(wanted and view['loading'] and self.bench.alike(wanted['stack'], self.bench.stack))
         # One whose bytes are all here may still not be where it belongs.
-        state = 'cannot' if view['cannot'] else 'download' if first and (view['bytes'] or self._needed(self.bench.stack)) else 'lost' if lost else 'same' if view['same'] else 'ready'
+        state = 'cannot' if view['cannot'] else 'download' if first and (view['bytes'] or self._needed(self.bench.stack)) else 'lost' if lost else 'same' if view['same'] and not wanted else 'ready'
         if wanted and state == 'download' and view['loading'] and self.bench.alike(wanted['stack'], self.bench.stack):
             state = view['loading']['state']        # downloading, paused or failed
         elif wanted and state == 'ready' and wanted != self.unkept and self.bench.alike(wanted['stack'], self.bench.stack):
@@ -1277,12 +1647,12 @@ class Page:
             left = max(0, view['loading']['bytes'] - view['loading']['done']) if goes_on else wanted
             rows = self._needed(self.bench.stack)
             all_of_it = left + sum(row.get('made', 0) for row in rows)
-            short = state == 'failed' and view['loading'].get('short') or self._lacking(rows, goes_on, all_of_it)
+            short = max(state == 'failed' and view['loading'].get('short') or 0, self._lacking(rows, goes_on, all_of_it) or 0) or None      # with what comes after the one that failed
             # Another place helps where all that cannot go there has its room.
             movable = self._movable()
             stays = all_of_it - sum(self._to_write(row, goes_on) for row in movable)
             elsewhere = bool(movable and (short or goes_on and view['loading']['reason'] == 'disk_space') and not (stays > 0 and self._lacks(stays)))
-        return dict(state=state, reason=view.pop('cannot'), bytes=wanted, waits=view.pop('waits'), instead=bool(lost and view['same']), same=view.pop('same'), short=short, elsewhere=elsewhere,
+        return dict(state=state, reason=view.pop('cannot'), bytes=wanted, waits=view.pop('waits'), instead=bool(lost and view['same'] and self.bench.usual), same=view.pop('same') and (lost or self.level not in levels.BUILT_IN or not self.bench.alike(self.bench.using, self.bench.ready_made(self.level))), short=short, elsewhere=elsewhere,
                     away=self.said_away['path' if self.said_away['missing'] else 'name'] if state == 'away' else None,
                     missing=state == 'away' and self.said_away['missing'])
 
@@ -1291,14 +1661,21 @@ class Page:
         return next((row['away'] for row in self._needed(self.bench.stack) if row.get('away')), None)
 
     def _lacking(self, rows, goes_on, all_of_it):
-        """How many bytes the disks lack for these rows: those that are saved elsewhere by the room there, the rest of
-        `all_of_it` by the room beside the installation."""
-        far = {}
-        for row in rows if self.places is not None else ():
-            if row.get('folder') and not self.places.own(row['folder']):
-                far[row['folder']] = far.get(row['folder'], 0) + self._to_write(row, goes_on)
-        near = all_of_it - sum(far.values())
-        return sum(filter(None, [self._lacks(near) if near > 0 or not far else None, *(self._lacks(size, folder) for folder, size in far.items())])) or None
+        """How many bytes the disks lack for these rows, one fetched after the other: those that are saved elsewhere by the room
+        there, the rest of `all_of_it` by the room beside the installation."""
+        from . import beside_install, fast_pack
+        near, far = [0, 0], {}      # [bytes, what has to be free for the last of them to begin]
+        for row in rows:
+            size, folder = self._to_write(row, goes_on), row.get('folder')
+            disk = near if self.places is None or not folder or self.places.own(folder) else far.setdefault(folder, [0, 0])
+            all_of_it -= size
+            if row.get('kind') == Beside.kind:      # by what is on the disk: a full one did not take all that was received
+                size = self._to_write(row, False)
+            disk[0] += size
+            if row.get('kind') == Beside.kind and size > 1:         # the installer leaves room beside it, more than any download (beside_install.asked)
+                disk[1] = max(disk[1], disk[0] - size + beside_install.asked(size, disk is near) - fast_pack.RESERVE)
+        near[0] += all_of_it        # what has no row yet
+        return sum(filter(None, [self._lacks(max(near)) if near[0] > 0 or not far else None, *(self._lacks(max(disk), folder) for folder, disk in far.items())])) or None
 
     def _lacks(self, wanted, folder=None):
         """How many bytes the disk lacks for a download, before it starts; None: it has the room, or it is not known."""
@@ -1308,15 +1685,18 @@ class Page:
             return None
 
     def _loading(self):
-        wanted = self.kept.get('wanted')
-        rows = [row for row in (self.rows or {}).values() if wanted and row['id'] in wanted['rows']]
+        wanted = self._waited()
+        rows = sorted((row for row in (self.rows or {}).values() if wanted and row['id'] in wanted['rows']), key=lambda row: wanted['rows'].index(row['id']))
         if not rows or all(row['state'] == 'ready' for row in rows) or any(row['state'] == 'absent' for row in rows):
-            return None             # all here, or one was given up elsewhere (_cancelled)
+            return None             # all here, or one is not fetched by anybody (_gone)
         failed = next((row for row in rows if row['state'] == 'failed'), None)
         waits = next((row['reason'] for row in rows if row['reason']), None)
         paused = any(row['state'] == 'paused' for row in rows)
         reason, short = failed['reason'] if failed else waits, None
-        if failed and reason == 'disk_space':
+        full = None if failed or paused else self._full(rows)
+        if full:
+            failed, reason, short = rows[0], 'disk_space', full
+        elif failed and reason == 'disk_space':
             short = self._short(failed['id'])
             if not short and self.room and not self._lacking([dict(row, made=0) for row in rows], True, sum(self._to_write(dict(row, made=0), True) for row in rows)):
                 reason = None           # there is room again: it only has to be asked for once more
@@ -1325,6 +1705,22 @@ class Page:
                     speed=sum(row['speed'] for row in rows),
                     ours=any(row['id'] in wanted['ours'] for row in rows),      # one asked for elsewhere is not stopped here
                     short=short)
+
+    def _full(self, rows):
+        """How many bytes are missing where a disk has nothing left: the download has ended then, and the queue, on a disk that
+        takes nothing, still says that it goes on."""
+        from .disk_space import free_bytes
+        lacks, left, here = {}, [row for row in rows if row['state'] in ('queued', 'downloading')], str(self.sets.path.parent)
+        for row in left:
+            folder = row.get('folder') or here
+            lacks[folder] = lacks.get(folder, 0) + self._to_write(dict(row, made=0), True)
+        try:
+            free = {folder: free_bytes(folder) for folder in {*lacks, *([here] if left else [])}}
+        except (OSError, TypeError):
+            return None
+        if not any(value is not None and value < NOTHING_LEFT for value in free.values()):
+            return None
+        return self._lacking([dict(row, made=0) for row in left], True, sum(lacks.values())) or sum(max(0, size - (free[folder] or 0)) for folder, size in lacks.items()) or None
 
     def _short(self, identity):
         """How many bytes the disk lacks now for what the download said it needs, or None when it did not say."""
@@ -1341,3 +1737,6 @@ class Page:
 
     def hinted(self):
         self._keep(self.sets.hinted)
+
+    def lost_told(self):
+        self._keep(self.sets.told)

@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 import zipfile
 import platform
 
@@ -215,6 +216,7 @@ class Redactor:
                 self.known.add(name.lower())
                 self.names.update(self._spellings(name))
                 self.names.add(name.replace(' ', '%20'))
+                self.names.add(quote(name))     # as an address writes it
 
     @staticmethod
     def _hide_name(value, name, engine=False):
@@ -248,6 +250,28 @@ class Redactor:
             return found.group(0) if found.start() in covered[spelling] else label
         return re.sub(pattern, keep, value, flags=flags)
 
+    def learn_acceleration(self, root):
+        """Learn what a person called the levels they saved on the acceleration page, and the LoRAs they added there or on the
+        models page, with where those came from. What FreeVideo itself offers keeps its name."""
+        from .accel_sets import Sets
+        from .lora_repo import GENERIC, Added
+        try:
+            kept = Sets(root).read()
+        except OSError:
+            kept = dict(sets=())
+        for row in kept['sets']:
+            self._learn_name(row['name'])
+        pieces = [(row, row['piece'].get('source'), row['piece'].get('show')) for row in kept.get('added', ())]
+        for row, source, shown in [*pieces, *((row, row['source'], row) for row in Added(root).read().values())]:
+            if row.get('official') is True:
+                continue
+            source, shown = (value if isinstance(value, dict) else {} for value in (source, shown))
+            self._learn_name(source.get('repo'))
+            for text in (source.get('file'), shown.get('name'), shown.get('file')):
+                base = re.split(r'[\\/]', text)[-1] if isinstance(text, str) else ''
+                if base and re.sub('(?i)' + LORA_SUFFIX + '$', '', base).lower() not in GENERIC:
+                    self._lora(base)
+
     def _learn_text(self, text):
         if text.strip():
             self.prompts.update(self._spellings(text))
@@ -263,7 +287,7 @@ class Redactor:
         suffix = found.group(0) if found else ''
         stem = base[:len(base) - len(suffix)]
         if suffix and len(base) > len(suffix):
-            self.loras.update((spelling, LORA_LABEL + suffix) for spelling in self._spellings(base))
+            self.loras.update((spelling, LORA_LABEL + suffix) for spelling in (*self._spellings(base), quote(base)))
         self._learn_name(stem)
         return LORA_LABEL + suffix
 
@@ -681,6 +705,8 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
     optimized = latest(root, 'optimization-runs') if installed else None
     redactor = Redactor([(Path.home(), '<HOME>'), *([(plain(root), '<INSTALL>')] if installed else []),
                          *((plain(p), '<' + label.upper() + '>') for label, p in [('setup', setup), ('run', selected), ('optimization', optimized)] if p)])
+    if installed:
+        redactor.learn_acceleration(root)
     manifest = {'schema_version': 1, 'engine_version': __version__, 'created_epoch': time.time(),
                 'files': [], 'omitted': [], 'errors': [], 'payload_bytes': 0,
                 'scope': ('Complete eligible local diagnostics. ' if complete else 'Local bounded diagnostics. ') +
@@ -751,6 +777,14 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                         add_path('prompt-vlm/' + path.parent.name + '.json', path)
             if tuning_state.is_file():
                 add_path('installation/tuning.json', tuning_state)
+            # What the quality levels are made with now, and what is being downloaded for them or was not.
+            try:
+                from .accel_report import packed
+                levels = packed(root)
+                if levels:
+                    add('installation/acceleration.json', levels)
+            except Exception as error:      # noqa: BLE001 - the report goes without it, and says so
+                manifest['errors'].append({'file': 'acceleration.json', 'error': type(error).__name__})
             download_ownership = root / '.freevideo/downloaded-models.json'
             if download_ownership.is_file():
                 add_path('installation/downloaded-models.json', download_ownership)

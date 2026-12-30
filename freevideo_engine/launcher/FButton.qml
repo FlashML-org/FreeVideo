@@ -19,15 +19,17 @@ Button {
     // width stays the same (the padding moves to the right), and its hover fill and focus frame reach 16 px past the words
     // on both sides, the left side out into the space before the button.
     property bool flushLeft: false
+    // The same at the other end: the words of a frameless button end at its right edge, under the framed buttons' right edges.
+    property bool flushRight: false
     implicitHeight: Math.max(theme.height, contentItem.implicitHeight + 14)
     // A text the button may change to: its width is the wider of the two, so the row does not move.
     property string widthText: ""
     TextMetrics { id: reserve; font: control.font; text: control.widthText }
     implicitWidth: Math.max(80, Math.max(contentItem.implicitWidth, reserve.advanceWidth) + leftPadding + rightPadding)
     property string glyph: ""
-    leftPadding: flushLeft ? 0 : glyph ? 36 : 16; rightPadding: flushLeft ? 32 : 16
-    leftInset: flushLeft ? -16 : 0
-    rightInset: flushLeft ? Math.max(0, width - Math.min(contentItem.implicitWidth, availableWidth) - 16) : 0
+    leftPadding: flushLeft ? 0 : flushRight ? 32 : glyph ? 36 : 16; rightPadding: flushLeft ? 32 : flushRight ? 0 : 16
+    leftInset: flushLeft ? -16 : flushRight ? Math.max(0, width - Math.min(contentItem.implicitWidth, availableWidth) - 16) : 0
+    rightInset: flushLeft ? Math.max(0, width - Math.min(contentItem.implicitWidth, availableWidth) - 16) : flushRight ? -16 : 0
     topPadding: 7; bottomPadding: 7
     font.pixelSize: theme.body; font.weight: primary ? Font.DemiBold : Font.Medium
     hoverEnabled: true
@@ -37,7 +39,7 @@ Button {
         color: control.waiting ? theme.text : control.primary ? theme.bg : control.outline ? theme.accent : control.danger ? theme.danger : control.selected ? theme.accent
              : control.link ? (control.hovered ? theme.accentHover : theme.accent)
              : control.flat && !control.hovered ? theme.muted : theme.text
-        horizontalAlignment: control.flushLeft ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+        horizontalAlignment: control.flushLeft ? Text.AlignLeft : control.flushRight ? Text.AlignRight : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
         wrapMode: control.singleLine ? Text.NoWrap : Text.Wrap
         elide: control.singleLine ? Text.ElideRight : Text.ElideNone
         Behavior on color { ColorAnimation { duration: 110 } }

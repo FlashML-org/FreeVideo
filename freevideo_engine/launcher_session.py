@@ -225,7 +225,6 @@ class Session:
     update_snoozed = {}
     # Going back to the previous version: a switch in progress, and whether this build was noted in the ledger.
     version_switch = None
-    weights_stay = None     # what keeps the whole weight files an earlier version needs, while going back to it
     version_switch_cancel = None
     models_there = None      # {(engine, version, package): (when, _models_there)}
     version_refused = None   # {direction, reason} of a switch that something running held back, until that has ended
@@ -260,6 +259,8 @@ class Session:
     # #1505: a start ended because an environment's Python lost the interpreter it forwards to; its one repair was
     # started; that repair's plan installs without a review.
     lost_python_tried = lost_python_install = False
+    lost_python_result = ''     # how far the repair after it got: 'checking', 'installing', 'stopped', 'finished'
+    lost_python_step = ''
     code_replaced = frozenset()   # the source folders a start that ended on their own code was replaced for
     # A page this launcher opened (it may still be open in the browser when FreeVideo starts again).
     page_opened = False
@@ -1531,7 +1532,12 @@ class Session:
             kind = retry or self.retry_kind()
             if self.switching_from:
                 self.switch_tries += 1
-            if kind == 'import':
+            if kind == 'install' and self.lost_python() and self.selected:
+                if self.can_repair():
+                    self._set_up_again()
+                else:
+                    self.explain_busy()
+            elif kind == 'import':
                 _, paths, destination = self.import_retry
                 self.importer.start(paths, destination)
                 self.imported_batch = None
@@ -1951,7 +1957,8 @@ class Session:
             return 'check'
         if row.get('status') in ('failed', 'cancelled'):
             if self.page == 'launcher':
-                return 'launch'
+                # Starting again would end the same way: the key sets the environment up again.
+                return 'install' if self.lost_python() and getattr(self.controller, 'fixed_environment', False) is not True else 'launch'
             if self.page == 'progress':
                 return 'install'
         return ''
@@ -2837,6 +2844,8 @@ class Session:
             if shortcut.get('status') == 'failed' and 'say' not in shortcut:
                 errors.append(self.both(lambda zh: shortcut.get('error_zh' if zh else 'error') or shortcut.get('error', '')))
         message = plain_text('\n'.join(str(e) for e in errors if e))
+        if installer and self.lost_python_shown():
+            message += '\nAutomatic repair: ' + self.lost_python_line()
         if installer and row.get('error') and row.get('denied'):
             from .denied_access import text
             from .failure_details import launcher_failure
@@ -3272,19 +3281,61 @@ class Session:
             import traceback
             log_error('Opening the launcher afresh after a silent start failed:\n' + traceback.format_exc())
 
-    def _repair_lost_python(self):
-        """#1505: a start that ended with Windows' "No Python at ..." (an environment's python.exe whose interpreter was
-        removed, often by security software) sets the installation up again once, as Setup does for that environment
-        (bootstrap.environment_python_orphaned), and FreeVideo opens when it is done; the files that are still in place
-        are kept. When the repair cannot be made, its own failure card says so, with Retry."""
+    def lost_python(self):
+        """The start that failed last did so because FreeVideo's Python is gone."""
+        from .failure_details import lost_python_start
         row = self.controller.state
-        if (self.lost_python_tried or self.closing or self.page != 'launcher' or getattr(self.controller, 'busy', False)
-                or row.get('status') != 'failed' or row.get('action') not in ('launch', 'connect')):
-            return
+        return row.get('status') == 'failed' and lost_python_start(row.get('error'))
+
+    def lost_python_shown(self):
         from .failure_details import ORPHANED_PYTHON
-        if not re.search(ORPHANED_PYTHON, str(row.get('error') or '')) or not self.can_repair():
+        row = self.controller.state
+        return row.get('status') == 'failed' and bool(re.search(ORPHANED_PYTHON, str(row.get('error') or '')))
+
+    def missing_python(self):
+        """The Python file the installation runs on and that is not there, or ''. The error itself names no folder."""
+        from .page_environment import missing_interpreter
+        try:
+            engine = self.installation_engine()
+            return missing_interpreter(engine) if engine else ''
+        except (OSError, ValueError):
+            return ''
+
+    def lost_python_state(self):
+        """What the card says of the repair (failure_details.LOST_PYTHON_CARDS)."""
+        if self.lost_python_tried:
+            return 'again' if self.lost_python_result == 'finished' else 'unfinished'
+        return 'waiting' if self.selected and not self.can_repair() else ''
+
+    def lost_python_line(self):
+        """The same for the details and the report, in fixed words: whether it was made and where it stopped."""
+        if getattr(self.controller, 'fixed_environment', False) is True:
+            return 'not available for an installation from offline packages'
+        if not self.lost_python_tried:
+            return 'not made yet; another task is running' if self.selected and not self.can_repair() else 'not made yet'
+        return {'finished': 'finished; the Python file is missing again',
+                'stopped': 'stopped' + (' at the step ' + self.lost_python_step if self.lost_python_step else ' at the check of the installation'),
+                }.get(self.lost_python_result, 'started')
+
+    def _follow_lost_python(self, row):
+        """How far the repair got, kept after its own card is gone."""
+        if not self.lost_python_result or self.lost_python_result in ('stopped', 'finished') or row.get('status') in ('running', None):
             return
+        if row.get('action') == 'install' and not self.lost_python():
+            if row.get('status') in ('failed', 'cancelled'):
+                step = re.search(r'^(?:Setup failed: )?(?:[\w.]+: )?Failed step: ([\w-]+)', str(row.get('error') or ''), re.M)
+                self.lost_python_result, self.lost_python_step = 'stopped', step[1] if step else 'install'
+            elif row.get('status') in ('ready', 'open', 'restart-required'):
+                self.lost_python_result = 'finished'
+        elif row.get('action') in ('launch', 'connect', 'install'):
+            self.lost_python_result = 'finished' if self.lost_python_result == 'installing' else 'stopped'
+        elif row.get('status') in ('failed', 'cancelled') or row.get('errors'):
+            self.lost_python_result = 'stopped'
+
+    def _set_up_again(self):
+        """Restore this installation as it was accepted, without a review, then open FreeVideo."""
         self.lost_python_tried = self.lost_python_install = True
+        self.lost_python_result, self.lost_python_step = 'checking', ''
         self.remember(self.selected, persist=False)
         self.repair_request = self.installed_form(dict(self.form, repair=True))
         self.persist()
@@ -3292,6 +3343,18 @@ class Session:
         self.page = 'progress'
         self.model_groups = []
         self.started = time.monotonic()
+
+    def _repair_lost_python(self):
+        """#1505: a start that ended with Windows' "No Python at ..." (an environment's python.exe whose interpreter was
+        removed, often by security software) sets the installation up again once, as Setup does for that environment
+        (bootstrap.environment_python_orphaned), and FreeVideo opens when it is done; the files that are still in place
+        are kept. When the repair cannot be made, its own failure card says so, with Retry."""
+        row = self.controller.state
+        if (self.lost_python_tried or self.closing or self.page not in ('launcher', 'progress') or getattr(self.controller, 'busy', False)
+                or not (self.lost_python() or self.lost_python_shown() and row.get('action') in ('launch', 'connect'))
+                or not self.can_repair()):
+            return
+        self._set_up_again()
 
     def _start_after_exit(self):
         """FreeVideo ended by itself while it was open: it is started again at once, as the person's own click would. The page
@@ -4007,28 +4070,13 @@ class Session:
                 raise
 
         def work():
-            began = time.monotonic()
-
-            def preparing(done, total):
-                """The page has a row with its key to cancel for what takes a while: the download's, with other words."""
-                spent = time.monotonic() - began
-                if spent > 2 and done < total:
-                    show('downloading', done, total, preparing=True, remaining_seconds=round(spent * (total - done) / done) if done else None)
             try:
                 if fetch:
                     self._fetch_version(row, show, cancel=cancel)
-                    began = time.monotonic()
                     if cancel.is_set():
                         raise VersionSwitchFailed('cancelled')
                     show('working')
                 self._stop_model_downloads()
-                # Minutes, once the model shares its weights with a base: a version from before that needs them whole.
-                from . import shared_weights
-                if selected.get('engine'):
-                    # Kept with the session: until this program ends, with the other version open, or this one stays.
-                    self.weights_stay = shared_weights.before_going_back(Path(selected['engine']), version, source=self.source,
-                                                                         progress=preparing, cancelled=cancel.is_set)
-                    show('working')
                 owns = getattr(self.controller, 'owns_server', None)
                 url = getattr(self.controller, 'server_url', None)
                 if callable(owns) and owns() is True and url:
@@ -4048,9 +4096,6 @@ class Session:
                 self.update_restarting = True
                 self.closing = True
             except Exception as error:
-                if self.weights_stay is not None:
-                    self.weights_stay.close()
-                    self.weights_stay = None
                 if self.switch_stopped:     # this version stays: FreeVideo opens here again (_start_after_relaunch)
                     self.controller.state = dict(self.controller.state, status='ready')
                     self.relaunch_start, self.switch_stopped = True, False
@@ -4063,8 +4108,6 @@ class Session:
                 elif isinstance(error, BlockingIOError) and self._changed_elsewhere():
                     self.version_switch = None      # it began since the check above
                     self._refuse_version(direction, video=False)
-                elif reason == 'disk_space':        # for the whole weight files that version needs
-                    show('failed', reason='disk', need=error.details['needed_bytes'], free=error.details['free_bytes'])
                 elif reason == 'disk' and fetch:
                     asset = (row.get('candidate') or row.get('package') or {}).get('asset') or {}
                     # Where the package goes, which can be another disk than the launcher's own folder.
@@ -4586,10 +4629,13 @@ class Session:
             # installs at once; a plan with errors stays on its review, as any other.
             self.lost_python_install = False
             if row.get('status') == 'review' and not row.get('errors'):
+                self.lost_python_result = 'installing'
                 self.controller.run('install', True)
                 row, busy = self.controller.state, self.controller.busy
+        if not busy:
+            self._follow_lost_python(row)
         if self.lost_python_tried and not busy and row.get('status') == 'open':
-            self.lost_python_tried = False   # opened again: a later loss is repaired again
+            self.lost_python_tried, self.lost_python_result = False, ''   # opened again: a later loss is repaired again
         if self.engine_autoinstall and not busy and row.get('action') == 'inspect' and row.get('status') != 'running':
             self.engine_autoinstall = False
             selection = row.get('selection') or {}
@@ -5198,6 +5244,8 @@ class Session:
         kept = offline_review and self.offline_installation() is not None
         interrupted = ('Network interrupted; resumes automatically when it returns (downloaded parts are kept)',
                        '网络中断，恢复后会自动继续（已下载的部分会保留）')
+        long_interrupted = ('Network interrupted; reconnecting. You can also choose another download source',
+                            '网络断开，正在重新连接。也可以换一个下载来源')
         stalled_names = set()
         from .failure_details import CUT_OFF
         for name in FAMILIES:
@@ -5240,6 +5288,8 @@ class Session:
             if self.download_stall.stalled(name, (item.get('downloaded_bytes', 0), progress.get('done') if named else None),
                                            (state == 'downloading' or named and state not in ('verifying', 'ready', 'done'))
                                            and self.controller.busy):
+                if self.download_stall.long(name):
+                    interrupted = long_interrupted
                 shown = interrupted
                 stalled_names.add(self.t(*NAMES[name]))
             elif state == 'paused' and self.controller.busy:
@@ -5367,7 +5417,7 @@ class Session:
                                                         exception=row.get('exception') if own else None, launch=launch,
                                                         reuse_folders=self.form.get('model_dirs') or (),
                                                         crowded_folder=crowded.group(1).strip() if crowded else '',
-                                                        offline=retry in ('import', 'prepare')))
+                                                        lost_python=self.lost_python_state(), offline=retry in ('import', 'prepare')))
         if failure.get('kind') == 'model-folder-crowded':
             # Translated with the placeholder; the path is shown whole, as found.
             failure['detail'] = failure['detail'].replace('{folder}', failure['folder'])
@@ -5418,7 +5468,12 @@ class Session:
                 if not known and not failure['detail'] and re.search(pattern, str(raw_error or ''), re.I):
                     failure['detail'] = self.both(lambda zh: words[zh])
                     break
-        if failure.get('path'):
+        if failure.get('kind') == 'environment-python-orphaned' and not failure.get('path'):
+            # Which file is missing: shown whole on the card, left out of the copied details.
+            missing = self.missing_python()
+            if missing:
+                failure['path'] = missing
+        elif failure.get('path'):
             # The local repair instruction needs the actual file location; copied details stay redacted.
             from .model_repair import MISMATCH_PATH
             for line in reversed(raw_error.splitlines()):
@@ -5551,6 +5606,7 @@ class Session:
             log=self.t(*ACTION_COPY['first_use_log']) if first_use else self.tail.text,
             logs=[] if first_use else [dict(label=log_name(n, language), path=str(p)) for n, p in self.controller.terminal_sources()],
             url=(self._browser_url(row.get('url', '')) if row.get('status') == 'open' else ''), shortcut=shortcut,
+            unopened=(self.browser_address or '') if self.browser_error and not self.error else '',     # the page no browser was opened for
             access_links=(list(self.controller.access_links) if row.get('status') == 'open'
                           and isinstance(self.controller.access_links, list) else []),
             lan_qr=self.lan_qr_rows(), lan_password_set=self.lan_password_state()[1],

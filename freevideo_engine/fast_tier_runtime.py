@@ -161,8 +161,8 @@ class ReplacedLinear(torch.nn.Module):
 
     The block's own weights may be pinned, uploaded or streamed from the prepared files;
     these matrices are not in those files, so the offloader must not see them. On a
-    resident block the weight lives on the GPU; on a streamed block it stays in pinned
-    host memory and goes up for each call, one matrix at a time.
+    resident block the weight lives on the GPU; on a streamed block it stays in host memory
+    (pinned where there is room, room_to_lock) and goes up for each call, one matrix at a time.
     """
 
     def __init__(self, weight):
@@ -175,7 +175,25 @@ class ReplacedLinear(torch.nn.Module):
         return torch.nn.functional.linear(x, weight)
 
 
+# Locked memory cannot be given back. With less than this free the matrices of streamed blocks stay in ordinary memory: the
+# same values, copied to the card more slowly.
+LOCK_SPARE_BYTES = 2 * 2**30
+
+
+def room_to_lock():
+    """Whether the matrices, which lie in memory already, may be locked: what is free now, inside this process's own limit."""
+    from .hardware import cgroup_capacity
+    from .system import system_memory
+    try:
+        free = [system_memory()['available_bytes'], cgroup_capacity(include_reclaimable=True)[1]]
+    except (OSError, RuntimeError, KeyError, ValueError):
+        return True
+    return min(value for value in free if value is not None) >= LOCK_SPARE_BYTES
+
+
 class Runtime:
+    lock = None         # room_to_lock(), asked once, at the first matrix that waits in host memory
+
     def __init__(self, device, *, stream_matrices=False):
         """stream_matrices: the whole matrices are read from the adapter for each use of their block (stream_block) and
         not held between, which replace_matrices then has none of."""
@@ -241,7 +259,7 @@ class Runtime:
         """This block's whole matrices from the adapter (BF16, no bias, as in H3). None for most blocks.
 
         resident: the block is uploaded to the GPU (the matrices go there too); otherwise
-        they wait in pinned host memory.
+        they wait in host memory, pinned where there is room.
         """
         replaced = 0
         for name, module_name in REPLACED:
@@ -250,7 +268,11 @@ class Runtime:
                 continue
             parent, _, leaf = module_name.rpartition('.')
             weight = weight.to(torch.bfloat16)
-            weight = weight.to(self.device) if resident else (weight.pin_memory() if torch.cuda.is_available() else weight)
+            if resident:
+                weight = weight.to(self.device)
+            elif torch.cuda.is_available():
+                self.lock = room_to_lock() if self.lock is None else self.lock
+                weight = weight.pin_memory() if self.lock else weight
             layer = ReplacedLinear(weight)
             owner = block.get_submodule(parent)
             if leaf.isdigit():

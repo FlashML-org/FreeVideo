@@ -24,6 +24,11 @@ def known(rows):
 
 KNOWN = known(read.loras())
 
+
+def listed(sha256):
+    """Whether this very file is one of those offered ready to use. The engine is known to read it: nobody guesses from its header."""
+    return any(sha256 in row['files'] for row in KNOWN)
+
 KINDS = {'t2va', 'i2va', 'ref2va_audio', 'ref2va_av'}      # the tables one way of sampling needs, by what a video is given
 
 

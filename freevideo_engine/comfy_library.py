@@ -1269,6 +1269,10 @@ def run_settings(folder, root):
                 rows.append(dict(name=name, strength=round(float(strength), 2)))
         if rows:
             result['loras'] = rows
+    from .accel_record import made
+    said = made(folder, state) if state.get('accel') else None
+    if said:
+        result['made'] = said
     return result
 
 
@@ -3599,7 +3603,7 @@ def register():
             root, machine = installation()
             value = dict(width=int(query['width']), height=int(query['height']), seconds=float(query['seconds']),
                          task=query.get('task', 't2va'), base_steps=int(query.get('base_steps', '8')),
-                         refine_steps=int(query.get('refine_steps', '3')), two_pass=query.get('two_pass', '1') == '1',
+                         refine_steps=int(query.get('refine_steps', '3')), two_pass=query.get('two_pass', '1') == '1', any_first=query.get('any_first') == '1',
                          enhance=query.get('enhance') == '1', loras=query.getall('lora', []))
             refs = []
             for item in query.getall('ref', [])[:32]:

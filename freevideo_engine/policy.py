@@ -505,6 +505,12 @@ RESIDUAL_ADMISSION_FLOOR = int(6.25 * GiB)
 # own left to release tries the leanest placement down to this budget, and a real shortage on the card ends it
 # (allow_capacity_trial). Under it one transformer block, its successor and the work beside them have no room at all.
 TRIAL_GPU_FLOOR = 2 * GiB
+# The same for system memory (allow_host_trial). The budget is what is free less a reserve for other programs, so being short
+# of it is not being short of memory. A trial locks none of the model's blocks and reads them from disk (the fast mode's own
+# matrices look at what is free: fast_tier_runtime.room_to_lock); the guards of the running request (system.TRIAL_EMERGENCY_BYTES,
+# paging_guard) end it when what is really free runs out. Under this neither the text encoder nor one block beside the
+# libraries has room.
+TRIAL_HOST_FLOOR = 2 * GiB
 
 
 
@@ -584,6 +590,32 @@ WINDOWS_STATISTICS_RESERVE_FROM = 18 * GiB
 
 # The refusals that rest on an estimate of the card's memory alone: such a request may be tried (allow_capacity_trial).
 ESTIMATED_GPU_REQUIREMENTS = ('estimated_working_set', 'estimated_floor')
+
+
+def trial_options(error, tried):
+    """The options that let a refused request be tried, on top of those tried already; None when the refusal stands."""
+    options = dict(tried)
+    for name in error.details['insufficient']:
+        if name == 'ram':
+            options['allow_host_trial'] = True
+        elif options.get('allow_capacity_trial') or error.details.get('gpu_requirement') in ESTIMATED_GPU_REQUIREMENTS:
+            options['allow_capacity_trial'] = True
+        else:
+            return None
+    return options if options != tried else None
+
+
+def choose_or_try(hardware, *, may_try=lambda error: True, planner=None, **options):
+    """(plan, the first refusal or None): the plan of choose, or the leanest one to try where only estimates refuse it."""
+    tried, refusal = {}, None
+    while True:
+        try:
+            return (planner or choose)(hardware, **options, **tried), refusal
+        except ResourceBudgetError as error:
+            more = trial_options(error, tried)
+            if more is None or not may_try(error):
+                raise
+            tried, refusal = more, refusal or error
 
 
 class ResourceBudgetError(ValueError):
@@ -728,13 +760,18 @@ class ResourceBudgetError(ValueError):
 
 
 class CardRanOut(ResourceBudgetError):
-    """A request tried below the planner's estimates (allow_capacity_trial) that really ran out of the card's memory, with
-    the smaller ones the planner admits; details and words as a refusal's, so the page offers them the same way."""
+    """A request tried below the planner's estimates (allow_capacity_trial, allow_host_trial) that really ran out of the
+    card's or the computer's memory, with the smaller ones the planner admits; details as a refusal's, so the page offers
+    them the same way."""
 
-    def __init__(self, rows):
-        self.details = dict(insufficient=['gpu'], gpu_requirement='ran_out', alternatives=rows)
-        ValueError.__init__(self, 'FreeVideo resource planning could not admit this request: GPU\nIt was tried with the leanest '
-                                  'placement, and the graphics card ran out of memory.\n' + describe_alternatives(rows))
+    def __init__(self, rows, name='gpu'):
+        self.details = {'insufficient': [name], name + '_requirement': 'ran_out', 'alternatives': rows}
+        # Out of system memory it is told as the memory guard tells it: the request was running and was stopped.
+        said = ('FreeVideo resource planning could not admit this request: GPU\nIt was tried with the leanest placement, and the '
+                'graphics card ran out of memory.' if name == 'gpu' else
+                'RAM guard: system_or_commit_pressure. The request was tried with the leanest placement, and the computer ran out '
+                'of memory.')
+        ValueError.__init__(self, said + ('\n' + describe_alternatives(rows) if rows else ''))
 
 
 def feasible_alternatives(hardware, canvas, **options):
@@ -911,10 +948,12 @@ class Policy:
     evidence: str
     notes: list[str]
     capacity_trial: bool = False
+    host_trial: bool = False
     lora_max_block_bytes: int = 0
     lora_root_bytes: int = 0
     # The file an acceleration LoRA is kept as (weight_delta): host memory beside the weights; 0 without one.
     weight_change_bytes: int = 0
+    full_attention: bool = False    # the prepared model is the one without the hybrid attention
     preview_decoder_bytes: int = 0
     commit_gpu_limit_bytes: int | None = None
     # Other programs' memory the RAM budget counts (memory_take); 0 when none was taken.
@@ -931,8 +970,12 @@ class Policy:
             del value['commit_gpu_limit_bytes']
         if not value['ram_taken_bytes']:
             del value['ram_taken_bytes']
+        if not value['host_trial']:
+            del value['host_trial']
         if not value['weight_change_bytes']:
             del value['weight_change_bytes']
+        if not value['full_attention']:
+            del value['full_attention']
         if value['estimate_resident_blocks'] is None:
             del value['estimate_resident_blocks']
         return value
@@ -1420,15 +1463,17 @@ def _choose(hardware: Hardware, **options):
 
 def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='auto',
             gpu_reserve_gib=None, ram_reserve_gib=None, available_backends=None, canvas=None,
-            demonstrated_ram_bytes=None, allow_capacity_trial=False, stage='generation',
+            demonstrated_ram_bytes=None, allow_capacity_trial=False, allow_host_trial=False, stage='generation',
             lora_max_block_bytes=0, lora_root_bytes=0, precision='fp8', step_cache_bytes=0,
-            commit_cap=None, slot_from_cap=False, loaded_blocks=None, weight_change_bytes=0, new_slot_rules=True):
+            commit_cap=None, slot_from_cap=False, loaded_blocks=None, weight_change_bytes=0, new_slot_rules=True,
+            full_attention=False):
     """precision is the prepared cache's: int8 caches run int8 projections.
 
     commit_cap is the sampling budget the Windows commit headroom allows, or None.
     slot_from_cap judges the second transfer slot against that capped budget, as
     a plan without the slot's own allowance would.
-    loaded_blocks is set for the first of two passes: the blocks the load already put on the card."""
+    loaded_blocks is set for the first of two passes: the blocks the load already put on the card.
+    full_attention: the prepared model is the one without the hybrid attention (base_model.describe)."""
     from .geometry import geometry
     if stage not in ('encoding', 'generation'):
         raise ValueError('Resource planning stage must be encoding or generation')
@@ -1594,12 +1639,15 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
     # A trial holds no block on the card: the fast mode's own matrices stay in host memory, and only the one in use is on
     # the card, about 180 MB (FAST2_PINNED_BYTES). Not their whole size decides whether it may start.
     trial_budget = gpu_budget + fast_weights
-    if (trial_budget < min(TRIAL_GPU_FLOOR, gpu_minimum) if allow_capacity_trial else gpu_budget < gpu_minimum) or ram_budget < ram_minimum:
+    # A capacity the caller set is a ceiling, and one shared pool is counted by its own rules: no trial there.
+    allow_host_trial = allow_host_trial and ram_gib is None and not unified_memory(hardware)
+    if (trial_budget < min(TRIAL_GPU_FLOOR, gpu_minimum) if allow_capacity_trial else gpu_budget < gpu_minimum) or (
+            ram_budget < (min(TRIAL_HOST_FLOOR, ram_minimum) if allow_host_trial else ram_minimum)):
         raise ResourceBudgetError(hardware, gpu_total, ram_total, free_gpu, free_ram, reserve_gpu, reserve_ram,
                                   gpu_minimum_bytes=gpu_minimum + placement_workspace, ram_minimum_bytes=ram_minimum,
                                   gpu_requirement='estimated_floor' if gpu_budget < gpu_minimum and trial_budget >= TRIAL_GPU_FLOOR else None,
                                   canvas=canvas, gpu_reserve_explicit=gpu_reserve_gib is not None)
-    if ram_budget < ENCODER_HOST_BYTES:
+    if ram_budget < ENCODER_HOST_BYTES and not allow_host_trial:
         # Say so here rather than let a request spend a minute loading a
         # 14.6 GiB encoder and die before the first sampling step, which is
         # what a 10 GiB host did. Cached conditioning skips the encoder, so
@@ -2290,6 +2338,21 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
         resident = min(resident, max(RESIDENT_TARGET, ram_wants))
         if whole_stack:
             resident, pin = 50, 0.
+        elif (full_attention and int8 and not lora and hardware.system == 'Linux' and not unified_memory(hardware)
+                and not reference_rows and stage == 'generation' and not capacity_trial):
+            # The model with full attention keeps what the card has room for. No step is faster for it while host memory
+            # holds the rest, but blocks on the card are never read from the drive again, and a model that lies there
+            # whole is still there for the next video instead of being loaded for each one.
+            fitting = vram_models.full_attention_blocks(gpu_budget, effective_tokens, 2 * vram_models.FULL_ATTENTION_BLOCK_BYTES)
+            if fitting is not None and fitting > resident:
+                lockable = max(0, min(22_000_000_000, retention_budget - HOST_WEIGHT_HEADROOM - fast_host - table_host))
+                # A few blocks fewer leave the decoders their place, where host memory locks all that is copied then.
+                beside = vram_models.full_attention_blocks(gpu_budget - vram_models.FULL_ATTENTION_DECODERS_BYTES, effective_tokens,
+                                                           2 * vram_models.FULL_ATTENTION_BLOCK_BYTES)
+                if (beside >= max(resident, 50 - vram_models.FULL_ATTENTION_COPIED_BLOCKS)
+                        and (50 - beside) * block_bytes <= lockable):
+                    fitting = beside
+                resident, pin = fitting, min(lockable, (50 - fitting) * block_bytes) / 1e9
     # Windows reads non-streamed offloaded blocks into private memory (pread;
     # a section view would be charged to commit in full). The RAM guard counts
     # it, it cannot be reclaimed, and pins planned after that load-all pass find
@@ -2305,12 +2368,12 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
     # The placement with attention outputs and the residual in host memory holds locked buffers that grow with the request.
     staging_growth = host_staging_growth(canvas) if canvas is not None and cpu_outputs and residual_offload and stage == 'generation' else 0
     staging_floor = ram_minimum + staging_growth if staging_growth else 0
-    if ram_budget < staging_floor:
+    if ram_budget < staging_floor and not allow_host_trial:
         raise ResourceBudgetError(hardware, gpu_total, ram_total, free_gpu, free_ram, reserve_gpu, reserve_ram,
                                   gpu_minimum_bytes=gpu_minimum + placement_workspace,
                                   ram_minimum_bytes=max(ram_minimum, staging_floor), canvas=canvas,
                                   ram_requirement='host_staging', gpu_reserve_explicit=gpu_reserve_gib is not None)
-    if ram_budget < fast_floor:
+    if ram_budget < fast_floor and not allow_host_trial:
         # A fast plan that offloads blocks holds the adapter's matrices and the features beside its measured working set.
         raise ResourceBudgetError(hardware, gpu_total, ram_total, free_gpu, free_ram, reserve_gpu, reserve_ram,
                                   gpu_minimum_bytes=gpu_minimum + placement_workspace,
@@ -2342,6 +2405,9 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
         # disk-backed request the partial pin is not a transfer optimisation
         # at all -- it is the bounded retained subset that stops those bytes
         # being reread every step, which is the larger cost there.
+        pin = 0.
+    host_trial = allow_host_trial and ram_budget < max(ram_minimum, staging_floor, fast_floor)
+    if host_trial:
         pin = 0.
     windows_cpu_head_limited = False
     if (desktop and int8 and not lora and stage == 'generation' and not capacity_trial
@@ -2542,7 +2608,7 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
                                resident_blocks=vae_resident,
                                linear_compute_cache=decoder_linear_cache, **pixel_head),
                   'Architecture-specific candidate; validate this exact policy on the target GPU.', notes,
-                  capacity_trial=capacity_trial, lora_max_block_bytes=lora_max_block_bytes,
-                  lora_root_bytes=lora_root_bytes, weight_change_bytes=weight_change_bytes,
+                  capacity_trial=capacity_trial, host_trial=host_trial, lora_max_block_bytes=lora_max_block_bytes,
+                  lora_root_bytes=lora_root_bytes, weight_change_bytes=weight_change_bytes, full_attention=full_attention,
                   commit_gpu_limit_bytes=commit_limit, ram_taken_bytes=budget.get('ram_taken_bytes', 0),
                   estimate_resident_blocks=min(50, resident + slot_credit) if prefetch and slot_credit > 0 else None)

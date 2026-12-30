@@ -12,7 +12,7 @@ import {waitingText} from './chain_support.js';
 import {showEmptyPrompt} from './empty_prompt_notice.js';
 import {segmented} from './editor_adjust.js';
 import {createPassMode} from './pass_mode.js';
-import {createSamplingEffort, continuationUpscale, effortFor, stepsWords} from './sampling_effort.js';
+import {createSamplingEffort, continuationUpscale, partWords, stepsWords} from './sampling_effort.js';
 import {createVoicePanel} from './editor_voice.js';
 import {createInstallPanel} from './editor_voice_install.js';
 import * as dubbing from './editor_voice_model.js';
@@ -411,11 +411,8 @@ export function createEditorGenbar(host, {state, t, actions, text = ''}) {
                 const lock = !musical && !narrated ? actions.effortLock?.(selection) : null;
                 if (lock) {
                     const factor = continuationUpscale(quality.baseSteps, quality.twoPass, quality.refineSteps, quality.stepCache, quality.upscale, levels || undefined);
-                    const medium = effortFor(8, true, 3, null, levels || undefined, Number(factor))?.name === 'Medium';
-                    quality = {baseSteps: 8, refineSteps: 3, twoPass: true, stepCache: null, upscale: Number(factor), disabled: true,
-                        reason: lock === 'continuation'
-                            ? (medium ? t('An extended part uses the Medium level.', '接着生成使用标准档。') : t('An extended part uses the Light level.', '接着生成使用轻量档。'))
-                            : (medium ? t('Each part of a video made in parts uses the Medium level.', '分段生成时，每段使用标准档。') : t('Each part of a video made in parts uses the Light level.', '分段生成时，每段使用轻量档。'))};
+                    const reason = partWords(t, lock, {steps: quality.baseSteps, twoPass: quality.twoPass, refine: quality.refineSteps, upscale: Number(factor)}, levels || undefined);
+                    quality = {baseSteps: 8, refineSteps: 3, twoPass: true, stepCache: null, upscale: Number(factor), disabled: true, reason};
                 }
                 effortControl.update(quality);
                 // On the wrapper too: a disabled control may not raise its own hover.

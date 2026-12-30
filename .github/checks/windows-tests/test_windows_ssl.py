@@ -1,9 +1,11 @@
 """A Windows root certificate that OpenSSL cannot parse must not stop FreeVideo's processes, or ComfyUI, from importing aiohttp."""
+import ast
 import base64
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import ssl
 import subprocess
@@ -333,6 +335,13 @@ else:
 """
 
 
+def is_code(text):
+    try:
+        return any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in ast.parse(text).body)
+    except (SyntaxError, ValueError):
+        return False
+
+
 class EveryProcess(unittest.TestCase):
     def start(self, platform, *certificates):
         return subprocess.run([sys.executable, '-c', PROCESS, str(SOURCE), platform, *(base64.b64encode(item).decode() for item in certificates)],
@@ -340,8 +349,23 @@ class EveryProcess(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == 'win32', 'the parts stood in for are the real ones there')
     def test_a_process_that_imports_aiohttp_starts_with_an_unreadable_certificate(self):
-        done = self.start('win32', BAD, VALID)
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, 'opened True'), done.stderr[-2000:])
+        # First in the store it reads "not enough data: cadata does not contain a certificate", after a good one "nested asn1 error".
+        for store in ([BAD, VALID], [VALID, BAD]):
+            with self.subTest(first='unreadable' if store[0] is BAD else 'readable'):
+                done = self.start('win32', *store)
+                self.assertEqual((done.returncode, done.stdout.strip()), (0, 'opened True'), done.stderr[-2000:])
+
+    def test_no_code_handed_to_a_child_goes_to_the_network_without_the_package(self):
+        # Every process FreeVideo starts imports freevideo_engine first (-m, or code that does): only that installs it.
+        network = re.compile(r'\b(?:import|from)\s+[\w., ]*\b(?:aiohttp|urllib|ssl|requests|httpx|http\.client)\b')
+        elsewhere = {'freevideo_engine/agent/guide.py'}     # an example for the assistant a person uses: its own Python runs it
+        found = []
+        for path in sorted([*(SOURCE / 'freevideo_engine').rglob('*.py'), *SOURCE.glob('*.py')]):
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and network.search(node.value) and is_code(node.value):
+                    found.append(path.relative_to(SOURCE).as_posix())
+        self.assertEqual([name for name in found if name not in elsewhere], [], 'import freevideo_engine first in this code: ' + ', '.join(found))
+        self.assertTrue(is_code('import sys;import urllib.request') and not is_code('Ask from the same complete requests'))
 
     @unittest.skipIf(sys.platform == 'win32', 'only there is it installed')
     def test_other_systems_do_not_load_it(self):

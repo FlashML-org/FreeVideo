@@ -31,7 +31,8 @@ def validate_steps(base_steps=8, refine_steps=3, enabled=True):
 
 # The learned latent lift and the three refinement steps were built and checked
 # for the 8-step first pass only. Any other first-pass count runs in one pass,
-# unless the request's acceleration LoRA was made for that count (`made_for`).
+# unless the request's acceleration LoRA was made for that count (`made_for`),
+# or a person made a quality level with that count and a second pass (`any_first`).
 TWO_PASS_BASE_STEPS = 8
 
 
@@ -42,6 +43,16 @@ def first_pass_steps(made_for=None):
     if type(made_for) is not int or not 1 <= made_for <= 32:
         raise ValueError('The step count of an acceleration LoRA must be an integer between 1 and 32')
     return made_for
+
+
+# After a single first-pass step the second pass leaves moving people doubled or melted (every film looked at); from two on it is sound.
+LEAST_FIRST_STEPS = 2
+
+
+def level_steps(made_for, base_steps, any_first=True):
+    """`made_for` of a request. With `any_first`, which a level that a person made asks for, its own count of 2 to 32 first-pass
+    steps goes in two passes as if an acceleration LoRA had been made for it; a LoRA there is keeps its count."""
+    return base_steps if any_first is True and made_for is None and base_steps != TWO_PASS_BASE_STEPS and LEAST_FIRST_STEPS <= base_steps <= 32 else made_for
 
 
 def second_pass_steps(named=None, made_for=None):
@@ -538,8 +549,10 @@ def first_pass_policy(profile, canvas, sampling_plan):
                       lora_max_block_bytes=policy.get('lora_max_block_bytes', 0),
                       lora_root_bytes=policy.get('lora_root_bytes', 0),
                       weight_change_bytes=policy.get('weight_change_bytes', 0),
+                      full_attention=policy.get('full_attention', False),
                       precision='int8' if profile['engine'].get('linear_compute') == 'int8' else 'fp8',
                       canvas=first, allow_capacity_trial=policy.get('capacity_trial', False),
+                      allow_host_trial=policy.get('host_trial', False),
                       loaded_blocks=profile['engine'].get('resident_blocks')).legacy_profile()
     selected['engine']['steps'] = sampling_plan['base_steps']
     selected['policy']['engine']['steps'] = sampling_plan['base_steps']

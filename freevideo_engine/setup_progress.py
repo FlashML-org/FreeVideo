@@ -270,10 +270,14 @@ class DownloadStall:
 
     The download itself retries and may fail only when its step ends, which can be minutes later (the same step also
     verifies large files). The row says the connection is down meanwhile, and goes back to the byte count with the next byte."""
-    SECONDS = 30.
+    SECONDS, LONG_SECONDS = 30., 180.
 
     def __init__(self):
         self.seen = {}
+
+    def long(self, key, now=None):
+        """Whether it has been away so long that another source may be worth choosing."""
+        return key in self.seen and (time.monotonic() if now is None else now) - self.seen[key][1] >= self.LONG_SECONDS
 
     def stalled(self, key, done, active, now=None):
         now = time.monotonic() if now is None else now

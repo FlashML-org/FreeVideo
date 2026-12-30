@@ -97,9 +97,8 @@ def fetched_by(root, version, *, spec=None):
 
     A first installation may have a model of beside_models.json as its own (int8_variant). A version from before `since` does
     not know that one: its setup takes the INT8 model it does know, in the folder where that always was, and leaves out the
-    files that are whole there. Any other installation has the model every version knows (shared_weights.before_going_back
-    makes its files whole again, which downloads nothing). `spec`: beside_models.json of the version being left, where an
-    older one asks. By names and sizes only."""
+    files that are whole there. Any other installation has the model every version knows. `spec`: beside_models.json of the
+    version being left, where an older one asks. By names and sizes only."""
     from . import beside_install
     from .release_notes import older
     from .variant_cleanup import active_variant, variant_folder

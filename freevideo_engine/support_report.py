@@ -602,6 +602,13 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if chosen:
             # The level and the time shown beside Generate: what the person expected, next to what it took.
             summary['choice'] = chosen
+        from .accel_record import clean as accel_said
+        accel = accel_said(bridge.get('accel'))
+        if accel:
+            # What was chosen on the acceleration page and what the video was really made with, the time shown and the time taken.
+            seconds = dict({key: value for key, value in (chosen or {}).items() if key.startswith('estimate_')},
+                           **({'took': summary['request_seconds']} if summary.get('request_seconds') is not None else {}))
+            summary['accel'] = dict(accel, **({'seconds': seconds} if seconds else {}))
         if live and not restarted and bridge.get('status') in ('starting', 'running'):
             summary['status'] = 'running'
         if bridge.get('status') == 'reused':

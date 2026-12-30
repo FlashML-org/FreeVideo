@@ -15,11 +15,11 @@ from .geometry import LONGEST_SIDE, geometry
 from .hardware import GiB, Hardware
 from .media_encoding import SHORTEST_CLIP_FRAMES, reference_frames, reference_size
 from .media_request import MAX_REFERENCES, TASKS
-from .policy import (BLOCK_BYTES, ESTIMATED_GPU_REQUIREMENTS, TABLE_ROOM, ResourceBudgetError, adaln_extra_bytes, choose, fast_host_bytes,
+from .policy import (BLOCK_BYTES, TABLE_ROOM, ResourceBudgetError, adaln_extra_bytes, choose, choose_or_try, fast_host_bytes,
                      residual_host_headroom, unified_memory)
 from .stage_estimate import STAGES, _params, gpu_key, predict_prior
 from .system import weight_cache_headroom
-from .two_pass import first_pass_policy, plan as sampling_plan
+from .two_pass import first_pass_policy, level_steps, plan as sampling_plan
 from . import tiers as quality_tiers
 
 # Shared by all queries, including the default summary; parity with the editor
@@ -401,13 +401,7 @@ def _file_cache_holds(hardware, ram_budget, engine, canvas):
 def _place(hardware, *, trial=False, **options):
     """The planner's placement. trial: below a measured estimate of the card's working set, the leanest one, as the generation
     does (generate.automatic_profile), so that the page offers what the generation accepts."""
-    try:
-        return choose(hardware, **options)
-    except ResourceBudgetError as error:
-        if (not trial or error.details['insufficient'] != ['gpu']
-                or error.details.get('gpu_requirement') not in ESTIMATED_GPU_REQUIREMENTS):
-            raise
-        return choose(hardware, **options, allow_capacity_trial=True)
+    return choose_or_try(hardware, may_try=lambda refusal: trial, planner=choose, **options)[0]
 
 
 USUAL = object()        # `made_for` and `lora` of a request that names no model; None is said of the installation's own
@@ -415,18 +409,22 @@ USUAL = object()        # `made_for` and `lora` of a request that names no model
 
 def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=3,
            references=None, reference_rows=None, step_cache=None, upscale=2, fast_mode=None, made_for=USUAL, lora=USUAL,
-           chunks=None):
+           chunks=None, any_first=False):
     """Admission of one request; `step_cache` asks the planner for a first-pass cache. `chunks`, a list, takes each pass's
     sizes that decide the rounding of the finished video, and whether it reads its next block ahead.
 
     The request carries the cache the planner keeps (on Mac only the audio-video EasyCache), so its
     estimate and history follow what the engine will actually run. In the same way it carries the acceleration LoRA
     of the usual model (chosen_model.usual_runs), which every mode but the fastest is made with, unless another is said.
+    `any_first`: the two passes of a level that a person made, whatever its first-pass count (two_pass.level_steps).
     """
     usual = machine.get('usual') or {} if fast_mode in (None, 'none') else {}
     made_for, lora = (usual.get(key) if said is USUAL else said for key, said in (('made_for', made_for), ('lora', lora)))
+    counted = made_for if lora else level_steps(made_for, steps, any_first)
     canvas, sampling, request = _request(width, height, frames, steps, two_pass, task, refine,
-                                         references, reference_rows, upscale, fast_mode, made_for)
+                                         references, reference_rows, upscale, fast_mode, counted)
+    if counted != made_for and request['two_pass']:
+        request['made_for'] = counted       # as its runs say it
     if lora:
         request['lora'] = lora
     rows = dict(video=canvas.get('reference_video_tokens', 0), audio=canvas.get('reference_audio_tokens', 0))
@@ -583,6 +581,14 @@ def _idle_from_records(machine, records, version):
     return True
 
 
+def _without_load(row):
+    """A run as if the video model had been in memory; None where it loaded the model and does not say how long that took."""
+    load = (row.get('stages') or {}).get('load')
+    if type(load) not in (int, float):
+        return row if row.get('model_resident') is True else None
+    return dict(row, request_seconds=row['request_seconds'] - load, stages=dict(row['stages'], load=0.))
+
+
 def _own_seconds(request, records, adapters, prior, version):
     """One planned request's time by this machine's own runs of exactly it; None without one."""
     weights = {k: prior['stages'][k]['seconds'] for k in STAGES}
@@ -591,26 +597,35 @@ def _own_seconds(request, records, adapters, prior, version):
 
 
 def set_seconds(machine, records, *, width, height, frames, steps, two_pass, made_with, step_cache=None, upscale=2, version=None,
-                fast_mode=None, made_for=None, lora=None, refine_steps=3):
+                fast_mode=None, made_for=None, lora=None, refine_steps=3, any_first=False):
     """(seconds, sure) of one text-to-video request by this computer's own runs of the same set, and of nothing else; None where
     it cannot be made at once. `records`: local_records with `sets`; `made_with`: as those say it.
 
     `sure`: a run was exactly this video. Runs of another size or length, or with material, tell how much longer than the model
-    says this set takes here; without any run of the set the seconds are None."""
-    machine = _machine(machine)
+    says this set takes here; where the set was never run, those of the same pieces with other steps or another first-pass size
+    do (not with a cache: how many steps it skips goes by their number). The fastest mode never run has the time it has in the grid,
+    by the other videos of the same model here. Without any of these the seconds are None."""
+    given, machine = machine, _machine(machine)
     if machine is None:
         return None
     _idle_from_records(machine, _recent(records), version)
     request, _, _ = _admit(machine, width, height, frames, steps, two_pass, refine=refine_steps, step_cache=step_cache,
-                           upscale=upscale, fast_mode=fast_mode, made_for=made_for, lora=lora)
+                           upscale=upscale, fast_mode=fast_mode, made_for=made_for, lora=lora, any_first=any_first)
     if request is None:
         return None
-    same = [row for row in records if isinstance(row, dict) and row.get('made_with') == made_with and row.get('lora') == lora
-            and row.get('fast') == fast_mode and all(row.get(name, usual) == request.get(name, usual) for name, usual in (
-                ('two_pass', None), ('base_steps', None), ('refine_steps', None), ('step_cache', None), ('upscale_factor', 2)))]
+    pieces = [row for row in records if isinstance(row, dict) and row.get('made_with') == made_with and row.get('lora') == lora
+              and row.get('fast') == fast_mode and row.get('step_cache') == request.get('step_cache')]
+    same = [row for row in pieces if all(row.get(name, usual) == request.get(name, usual) for name, usual in (
+        ('two_pass', None), ('base_steps', None), ('refine_steps', None), ('upscale_factor', 2)))]
+    if not same and (step_cache or 'none') == 'none':
+        same = pieces
     same = _recent(same)                # of this set alone: the newest videos may all be of others
     if not same:
-        return None, False
+        beside = [row for row in records if isinstance(row, dict) and row.get('made_with') == made_with and row.get('lora') == lora
+                  and not row.get('fast')] if fast_mode else []
+        return (request_seconds(given, beside, width=width, height=height, frames=frames, steps=steps, two_pass=two_pass, step_cache=step_cache,
+                                upscale=upscale, version=version, fast_mode=fast_mode, made_for=made_for, lora=lora, refine_steps=refine_steps,
+                                any_first=any_first) if beside else None), False
     request['lora_count'] = 0
     if fast_mode:
         request['fast'] = fast_mode         # as the runs say it
@@ -624,37 +639,59 @@ def set_seconds(machine, records, *, width, height, frames, steps, two_pass, mad
 
 
 def _request_estimate(hardware, request, records, adapters, params, ratio, version):
-    """One planned request's time: this machine's own runs of exactly it, else the model times its calibration."""
+    """One planned request's time: this machine's own runs of exactly it, else the model times its calibration. Beside it the
+    same without what the video model takes to load in it, for with_load; None where those runs do not say."""
     request['lora_count'] = int(adapters)
     prior = predict_prior(hardware, request, TYPICAL_FLAGS, params)
     own = _own_seconds(request, records, adapters, prior, version)
-    return prior['total']['seconds'] * ratio if own is None else own
+    seconds = prior['total']['seconds'] * ratio if own is None else own
+    if own is None:
+        return seconds, seconds - prior['stages']['load']['seconds'] * ratio
+    return seconds, _own_seconds(request, [row for row in map(_without_load, records) if row], adapters, prior, version)
+
+
+def with_load(seconds, without, load):
+    """The time of a request for which another video model than the one in memory has to be loaded, `load` seconds as that took
+    last: they take the place of the load that is in the time already, so none is counted twice. It is never shorter for it."""
+    return seconds if load is None or without is None else max(seconds, without + load)
 
 
 def request_seconds(machine, records, *, width, height, frames, steps, two_pass, adapters=False,
-                    step_cache=None, upscale=2, version=None, fast_mode=None, made_for=USUAL, lora=USUAL, refine_steps=3):
-    """The grid's time for one text-to-video request (the figure on Generate's key), or None where it has none."""
+                    step_cache=None, upscale=2, version=None, fast_mode=None, made_for=USUAL, lora=USUAL, refine_steps=3,
+                    any_first=False, load=None):
+    """The grid's time for one text-to-video request (the figure on Generate's key), or None where it has none. `load`: as
+    with_load takes it."""
     machine = _machine(machine)
     if machine is None:
         return None
     records = _recent(records)
     _idle_from_records(machine, records, version)
     request, _, _ = _admit(machine, width, height, frames, steps, two_pass, refine=refine_steps, step_cache=step_cache,
-                             upscale=upscale, fast_mode=fast_mode, made_for=made_for, lora=lora)
+                             upscale=upscale, fast_mode=fast_mode, made_for=made_for, lora=lora, any_first=any_first)
     if request is None:
         return None
     params, hardware = _params(None), _forecast_hardware(machine)
     calibration = _calibration(machine, hardware, records, params, version, request.get('lora'))
-    return _request_estimate(hardware, request, records, adapters, params,
-                             calibration['ratio'] if calibration else 1., version)
+    return with_load(*_request_estimate(hardware, request, records, adapters, params,
+                                        calibration['ratio'] if calibration else 1., version), load)
+
+
+def switch_seconds(exact, load):
+    """For each size and length of one level (build `without`) the whole seconds it takes longer where its video model has to be
+    loaded in place of another one. Beside the times and not in them: a video in parts loads its model once."""
+    def longer(said):
+        return None if said is None else math.floor(with_load(*said, load) + .5) - math.floor(said[0] + .5)
+    return [[longer(said) for said in row] for row in exact]
 
 
 def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=False, version=None,
-          in_use=None, longest_wait_seconds=None, references=None):
+          in_use=None, longest_wait_seconds=None, references=None, without=None):
     """Return selectable whole seconds and the separate legal-frame boundary.
 
     Enumerating every legal frame count also finds boundaries between whole
     seconds. A panel-limited row ends at 1450 frames (60 s input).
+
+    `without`, a dict, takes {level: for each size and length what switch_seconds needs}; 'fast' is the fastest mode.
     """
     machine = _machine(machine, in_use)
     if machine is None:
@@ -686,8 +723,8 @@ def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=F
     def estimate(request):
         return _request_estimate(hardware, request, records, adapters, params, ratio, version)
 
-    def rows(steps, two_pass, step_cache, upscale, fast_mode=None):
-        times, codes, slow_by, maxima, frame_maxima, limits = [], [], [], [], [], []
+    def rows(name, steps, two_pass, step_cache, upscale, fast_mode=None):
+        times, exact, codes, slow_by, maxima, frame_maxima, limits = [], [], [], [], [], [], []
         for size_row in sizes:
             admitted = {f: _admit(machine, size_row['width'], size_row['height'], f, steps, two_pass, task,
                                   references=references, step_cache=step_cache, upscale=upscale, fast_mode=fast_mode)
@@ -697,7 +734,7 @@ def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=F
                 if request is not None and (longest_wait_seconds is not None
                                             or f in length_frames):
                     estimates[f] = estimate(request)
-                    if longest_wait_seconds is not None and estimates[f] > longest_wait_seconds:
+                    if longest_wait_seconds is not None and estimates[f][0] > longest_wait_seconds:
                         admitted[f] = (None, -1, 'time')
             frames = [f for f, (request, _, _) in admitted.items() if request is not None]
             maximum = max(frames) if frames else None
@@ -712,21 +749,24 @@ def build(machine, records, *, aspect='16:9', size=None, task='t2va', adapters=F
                 request, code, why = admitted[length['frames']]
                 seconds = None
                 if request is not None:
-                    seconds = max(1, math.floor(estimates[length['frames']] + .5))
+                    seconds = max(1, math.floor(estimates[length['frames']][0] + .5))
                 row_times.append(seconds)
                 row_codes.append(code)
                 row_slow.append(why if code > 0 else None)
             times.append(row_times)
+            exact.append([None if seconds is None else estimates[length['frames']] for seconds, length in zip(row_times, lengths)])
             codes.append(row_codes)
             slow_by.append(row_slow)
+        if without is not None:
+            without[name] = exact
         return dict(steps=steps, two_pass=two_pass, step_cache=step_cache, upscale=upscale, estimate_seconds=times,
                     max_seconds=maxima, max_frames=frame_maxima, limit=limits, plan=codes, slow_by=slow_by)
 
-    tiers = {name: rows(tier['steps'], tier['two_pass'], tier['step_cache'], tier['upscale'])
+    tiers = {name: rows(name, tier['steps'], tier['two_pass'], tier['step_cache'], tier['upscale'])
              for name, tier in quality_tiers.table(machine['mac']).items()}
     fast = _fast_mode_listing(machine)
     if fast['listed']:
-        fast.update(rows(FAST2_STEPS, False, None, 2, fast_mode='fast2'))
+        fast.update(rows('fast', FAST2_STEPS, False, None, 2, fast_mode='fast2'))
         # The page adds these seconds and says "includes first-time setup" until the adapter's folder is built.
         from .fast_tier import SETUP_SECONDS
         fast['setup_owed'] = machine.get('fast_setup_owed') is True
