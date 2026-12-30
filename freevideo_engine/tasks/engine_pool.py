@@ -255,6 +255,7 @@ class PooledEngineExecutor(EngineExecutor):
         self._memory_wait = None          # what memory_waits() last told
         self.unavailable = set()          # cards whose worker exited (until the page service restarts)
         self.exits = {}                   # run id -> how its card's worker exits ended it
+        self.missed = 0                   # cards the computer has that did not come up when the page service started
         self.closed = False
         self.numbers = itertools.count()
         self.dispatcher = None
@@ -618,6 +619,19 @@ class PooledEngineExecutor(EngineExecutor):
                          else 'lent' if uuid in aside else 'busy' if uuid in working else 'idle')
                     for uuid, card in self.cards.items()]
 
+    def card_now(self):
+        """The one card the status panel shows: where the oldest work still going is (so it stays the same while a
+        second video starts and ends beside it), else the card the next video goes to. None with no card left."""
+        place = 'local:cuda:'
+        for holder in self.activity.holders():
+            if str(holder.get('device')).startswith(place):
+                return holder['device'][len(place):]
+        if self.activity.busy('image', 'vlm', 'audio', yielding=True):
+            return self.home            # this process's own work: pictures, the prompt model, music
+        with self.lock:
+            aside = self._aside()
+            return next((uuid for uuid in self.cards if uuid not in aside and uuid not in self.unavailable), None)
+
     # Dispatch -------------------------------------------------------------------------------------------
     def _wake(self):
         with self.lock:
@@ -759,7 +773,7 @@ class PooledEngineExecutor(EngineExecutor):
         with self.lock:
             record['_chain'], record['queued'] = chain, queued
         value = dict(run_id=record['worker_run'], node=record['node'], inputs=record['inputs'], chain=chain,
-                     client=record.get('client'), queued=queued, job=record.get('job'))
+                     client=record.get('client'), queued=queued, job=record.get('job'), asked=record.get('asked'))
         try:
             answer = card.request('/run', value)
             state = (answer or {}).get('state')
@@ -1102,6 +1116,7 @@ def start(server, folders, *, notify=None, cards_factory=Cards, sleep=time.sleep
                                     cards=ready, server=server, notify=notify,
                                     envelope=PromptEnvelope(envelope_root, ready_devices), root=envelope_root,
                                     helpers=_installed_card(envelope_root))
+    executor.missed = len(devices) - len(ready)
     _routes(server, executor.status, executor.card_rows)
     app = getattr(server, 'app', None)
     if app is not None:

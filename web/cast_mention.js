@@ -188,6 +188,20 @@ export function cardPictures(card) {
     return [sheet, ...views.slice(0, 1).filter(file => file !== sheet)];
 }
 
+// The views the sheet is put together from, best first, and how many (agent/cast.py SHEET_ORDER, SHEET_MAX).
+const SHEET_ORDER = ['face', 'front', 'side', 'back', 'three_quarter'], SHEET_MAX = 4;
+
+// Which of a card's pictures take part in a video or a picture, by their labels in the card's order: their places, in that order. A
+// character carries its own four-view image and one other, else a sheet of up to four put together from them and one of its own beside
+// it (cardPictures); a scene or a prop one. tests/fixtures/cast_pictures_used.json holds the cases that the engine reproduces.
+export function usedPictures(kind, labels) {
+    const best = (order, rows) => [...rows].sort((a, b) => (order.indexOf(a.label) + 1 || order.length + 1) - (order.indexOf(b.label) + 1 || order.length + 1) || a.index - b.index);
+    const rows = labels.map((label, index) => ({label, index})), own = rows.find(row => row.label === 'sheet');
+    const alone = best(PICTURE_ORDER, rows.filter(row => row.label !== 'sheet')).slice(0, 1);
+    const used = kind !== 'character' ? (own ? [own] : alone) : own ? [own, ...alone] : [...best(SHEET_ORDER, rows).slice(0, SHEET_MAX), ...alone];
+    return [...new Set(used.map(row => row.index))].sort((a, b) => a - b);
+}
+
 const cardVoices = list => list.filter(row => enabled(row) && row.role === 'reference' && row.cast?.id && AUDIO.test(row.file || '')).length;
 
 // What a mention in the text does not bring along: names of characters whose voice is switched off.

@@ -21,11 +21,12 @@ def _bytes_progress(progress):
 class PackProvider(Provider):
     """One row for a whole pack: the pack's functions say its size, whether it is there, and how to fetch it."""
 
-    def __init__(self, kind, row_id, *, size, missing, ready, run, remove, unsupported=lambda: None, needs=(), files=lambda: []):
+    def __init__(self, kind, row_id, *, size, missing, ready, run, remove, unsupported=lambda: None, needs=(), files=lambda: [],
+                 begun=lambda: []):
         self.kind, self.row_id = kind, row_id
         self._size, self._missing, self._ready = size, missing, ready
         self._run, self._remove, self._unsupported, self._needs = run, remove, unsupported, tuple(needs)
-        self._files = files
+        self._files, self._begun = files, begun
 
     def rows(self):
         total = self._size()
@@ -40,6 +41,9 @@ class PackProvider(Provider):
 
     def files(self, row_id):
         return self._files()
+
+    def begun(self, row_id):
+        return self._begun()
 
 
 class ImagePack(Provider):
@@ -124,6 +128,18 @@ class ImagePack(Provider):
                 found.append(dict(row, target=str(self.pack.target(row, self.base))))
         return found
 
+    def begun(self, row_id):
+        return _pack_begun(self.pack, self.base, self._group(row_id))
+
+
+def _begun(path, row, own=False):
+    return dict(path=str(path), bytes=row['bytes'], digest=row.get('sha256') or row.get('git_blob'), own=own)
+
+
+def _pack_begun(pack, base, group):
+    """Not the files the video installation shares: they are its own."""
+    return [_begun(pack.target(row, base), row) for row in pack.rows(group=group) if not row.get('shared')]
+
 
 class Several(Provider):
     """Several rows of one kind, each backed by its own PackProvider."""
@@ -139,6 +155,9 @@ class Several(Provider):
 
     def remove(self, row_id):
         self.parts[row_id].remove(row_id)
+
+    def begun(self, row_id):
+        return self.parts[row_id].begun(row_id)
 
 
 def fast_provider(base, engine_root=None):
@@ -158,7 +177,8 @@ def fast_provider(base, engine_root=None):
         'fast', 'fast-pack', size=lambda: sum(row['bytes'] for row in fast_pack.rows(spec)),
         missing=lambda: fast_pack.missing_bytes(folder(), spec), ready=lambda: fast_pack.present(folder(), spec),
         run=lambda progress, check: fast_pack.install(folder(), progress, check, engine_root=engine_root, spec=spec),
-        remove=remove, files=lambda: fast_pack.wanted(folder(), spec))
+        remove=remove, files=lambda: fast_pack.wanted(folder(), spec),
+        begun=lambda: [_begun(row['target'], row) for row in fast_pack.wanted(folder(), spec)])
 
 
 def swap_provider(base, engine_root=None):
@@ -193,7 +213,7 @@ def swap_provider(base, engine_root=None):
         ready=lambda: swap_lora.present(names(), spec),
         run=lambda progress, check: swap_lora.install(folder(wait=True, check=check), names(), progress, check,
                                                       engine_root=engine_root, spec=spec),
-        remove=remove)
+        remove=remove, begun=lambda: [_begun(folder() / row['target'], row) for row in spec['files']])
 
 
 def subtitle_provider(base, engine_root=None, language=False):
@@ -211,6 +231,7 @@ def subtitle_provider(base, engine_root=None, language=False):
         ready=lambda: all(subtitle_pack.ready(group, root(), spec) for group in groups),
         run=lambda progress, check: subtitle_pack.install(groups, root(), progress, check),
         remove=lambda: shutil.rmtree(str(subtitle_pack.base(root())), ignore_errors=True),
+        begun=lambda: [_begun(subtitle_pack.base(root()) / row['file'], row, own=True) for group in groups for row in subtitle_pack.rows(group, spec)],
         unsupported=lambda: None if subtitle_pack.status(root())['installable'] else 'unsupported')
 
 
@@ -234,7 +255,8 @@ def prompt_provider(base, engine_root=None):
     return PackProvider('prompt', 'prompt-vlm', size=size, missing=lambda: 0 if assets.ready(root()) else size(),
                         ready=lambda: assets.ready(root()), run=run,
                         remove=lambda: shutil.rmtree(str(assets.directory(root())), ignore_errors=True),
-                        unsupported=lambda: None if assets.available() else 'unsupported', files=lambda: assets.files(root()))
+                        unsupported=lambda: None if assets.available() else 'unsupported', files=lambda: assets.files(root()),
+                        begun=lambda: [_begun(row['target'], row, own=True) for row in assets.files(root())])
 
 
 def dubbing_provider(base, engine_root=None):
@@ -251,6 +273,8 @@ def dubbing_provider(base, engine_root=None):
                         missing=lambda: pack.status(home())['bytes'], ready=lambda: pack.ready(home()),
                         run=lambda progress, check: pack.install(home(), progress, check),
                         remove=lambda: shutil.rmtree(str(pack.base(home())), ignore_errors=True),
+                        begun=lambda: [_begun(where / row['file'], row, own=True) for where, rows in (
+                            (pack.directory(home()), pack.rows()), (pack.wheels_folder(home()), pack.wheel_rows() or ())) for row in rows],
                         unsupported=lambda: None if pack.status(home())['supported'] else 'unsupported')
 
 
@@ -267,10 +291,14 @@ def music_provider(base, engine_root=None):
     def remove():
         from .image_gen import image_pack
         return image_pack.remove(str(Path(base)), engine_root=engine_root, group='music')
+
+    def begun():
+        from .image_gen import image_pack
+        return _pack_begun(image_pack, str(Path(base)), 'music')
     return PackProvider(
         'music', 'music-pack', size=lambda: max(pack.status()['bytes'], 1),
         missing=lambda: pack.status()['bytes'], ready=lambda: pack.status()['ready'], run=run, remove=remove,
-        unsupported=lambda: None if editor_music.available(pack.installation) else 'unsupported')
+        unsupported=lambda: None if editor_music.available(pack.installation) else 'unsupported', begun=begun)
 
 
 def lora_provider(base, engine_root=None):
@@ -391,6 +419,11 @@ class Beside(Provider):
         beside_install.give_up(self.root, model, package, spec=self.spec)
         self.looked = None
 
+    def left(self, row_id):
+        from . import beside_install
+        model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
+        return beside_install.begun_at(self.root, model, package, spec=self.spec)
+
     def failed(self, row_id, error):
         details = getattr(error, 'details', None) or {}
         reason, more = super().failed(row_id, error)
@@ -425,6 +458,78 @@ class Beside(Provider):
             self.looked = None
 
 
+class SharedFiles(Provider):
+    """What every video needs beside a model (video_needs), one row: an installation without a model of its own has none of it, and
+    a model that is installed beside it makes no video until it is here. No row where the installation has its own: setup brought it."""
+    kind, row_id = 'video', 'video-shared'
+
+    def __init__(self, engine_root, fetch=None):
+        if engine_root is None:
+            raise ValueError('No installation')
+        self.root, self.fetch = Path(engine_root), fetch
+
+    def _files(self):
+        from . import video_needs
+        from .base_model import none_installed
+        record = video_needs._record(self.root)
+        if record is None or not none_installed(record) or record.get('device_backend') == 'mps':
+            return []
+        return video_needs.shared_rows(self.root, record)
+
+    def rows(self):
+        files = self._files()
+        if not files:
+            return []
+        total, left = sum(row['bytes'] for row, _, _ in files), sum(row['bytes'] for row, _, there in files if not there)
+        return [dict(id=self.row_id, kind=self.kind, bytes=total, have_bytes=total - left, ready=not left, unsupported=None, needs=[])]
+
+    def run(self, row_id, progress, check):
+        """A file is whole before it has its name, so one that was begun goes on. Not while setup writes the same files."""
+        from .beside_install import SMALL_RESERVE, NotEnoughDisk, Stopped, _worded
+        from .disk_space import free_bytes
+        from .image_gen.image_pack import _download_plan, _transfer
+        from .locking import runtime_lock
+        try:
+            with runtime_lock(self.root / 'setup.lock', inherit=False):
+                files = self._files()
+                left = [(row, path) for row, path, there in files if not there]
+                total, done, disks = sum(row['bytes'] for row, _ in left), 0, {}
+                for row, path in left:
+                    io_path(path.parent).mkdir(parents=True, exist_ok=True)
+                    try:
+                        begun = min(row['bytes'], io_path(path.with_name(path.name + '.partial')).stat().st_size)
+                    except OSError:
+                        begun = 0
+                    disk = disks.setdefault(io_path(path.parent).stat().st_dev, [path.parent, 0])
+                    disk[1] += row['bytes'] - begun
+                for folder, size in disks.values():
+                    if free_bytes(folder) < size + SMALL_RESERVE:
+                        raise NotEnoughDisk(size + SMALL_RESERVE, free_bytes(folder), folder)
+                plan = dict(_download_plan(self.root), quiet=True, resource_check=check)
+                progress(0, total)
+                for row, path in left:
+                    check()
+                    with _worded():
+                        (self.fetch or _transfer)(plan, dict(row, sha256=row.get('sha256') or row.get('download_sha256')), path,
+                                                  lambda now, *rest, **more: (progress(done + now, total), check()), check)
+                    done += row['bytes']
+                    progress(done, total)
+        except BlockingIOError as error:
+            raise Stopped('busy') from error
+
+    def failed(self, row_id, error):
+        details = getattr(error, 'details', None) or {}
+        reason, more = super().failed(row_id, error)
+        return reason, dict(more, **{name: details[key] for name, key in (('need', 'needed_bytes'), ('free', 'free_bytes'), ('folder', 'folder')) if key in details})
+
+    def remove(self, row_id):
+        raise ModelError('in_use')          # a video of any model reads them
+
+
+def shared_provider(base, engine_root=None):
+    return SharedFiles(engine_root)
+
+
 def beside_provider(base, engine_root=None):
     return Beside(engine_root)
 
@@ -432,7 +537,7 @@ def beside_provider(base, engine_root=None):
 def default_providers(base, engine_root=None):
     providers = []
     for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider, lora_provider,
-                 file_provider, beside_provider):
+                 file_provider, beside_provider, shared_provider):
         try:
             providers.append(make(base, engine_root))
         except Exception:

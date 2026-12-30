@@ -482,7 +482,7 @@ class PolicyTests(unittest.TestCase):
         # plan on every architecture: on a 12 GiB card emulating Ampere the
         # Ampere plan's four blocks ran out of memory in attention quantization.
         twelve = replace(hardware(vram=11.99, free=10.97, ram=56, available=48), system='Windows')
-        request = dict(canvas=geometry(frames=243), attention='sage2/sage2', available_backends={'sage2'})
+        request = dict(canvas=geometry(frames=243), attention='sage2/sage2', available_backends={'sage2'}, counted=False)
         ada = choose(replace(twelve, capability=(8, 9)), precision='int8', **request).engine
         ampere = choose(replace(twelve, capability=(8, 6)), precision='int8', **request).engine
         self.assertEqual(ampere, ada)
@@ -520,7 +520,7 @@ class PolicyTests(unittest.TestCase):
         self.assertGreaterEqual(envelope(16320, prefetch=True, ff_stash=False, small_canvas=True), (3.46 + .5) * GiB)
 
         h = replace(hardware(vram=15.9018, free=14.81640625, ram=15.63, available=9.6), system='Windows')
-        request = dict(attention='sage2/sage2', available_backends={'sage2'})
+        request = dict(attention='sage2/sage2', available_backends={'sage2'}, counted=False)
         second = choose(h, canvas=geometry(960, 544, frames=107), precision='int8', **request)
         first = choose(h, canvas=geometry(480, 288, frames=107), precision='int8', **request)
         self.assertEqual((second.engine['resident_blocks'], second.engine['head_chunk']), (24, 16))
@@ -604,7 +604,8 @@ class PolicyTests(unittest.TestCase):
         from dataclasses import replace
         from freevideo_engine.geometry import geometry
         from freevideo_engine.policy import activation_bytes, windows_gpu_output_workspace
-        options = dict(available_backends={'sage2', 'torch-flash'}, attention='sage2/sage2', precision='int8')
+        options = dict(available_backends={'sage2', 'torch-flash'}, attention='sage2/sage2', precision='int8',
+                       counted=False)  # what the memory tables alone give; step_budget has its own tests
         # A 16 GB RTX 5060 Ti with the desktop's share in use: a 13.81 GiB budget,
         # inside the twelve band, which used to cap Windows at eight heads.
         card = replace(hardware(vram=15.9018, free=14.054, ram=63.78, available=34.53), system='Windows')
@@ -823,7 +824,8 @@ class PolicyTests(unittest.TestCase):
         from freevideo_engine.geometry import geometry
         card = Hardware('RTX 3070', (8, 6), 8589410304, 7400849408, 64 * GiB,
                         40_000_000_000, system='Windows')
-        options = dict(available_backends={'sage2'}, attention='sage2/sage2', precision='int8')
+        options = dict(available_backends={'sage2'}, attention='sage2/sage2', precision='int8',
+                       counted=False)  # what the memory tables alone give; step_budget has its own tests
         for machine, canvas, heads, staged in (
                 (replace(card, system='Linux'), geometry(frames=243), 4, True),
                 (card, geometry(672, 384, frames=243), 8, False)):
@@ -864,7 +866,8 @@ class PolicyTests(unittest.TestCase):
         from freevideo_engine.geometry import geometry
         card = Hardware('8 GB card', (8, 6), 8589410304, 7400849408, 64 * GiB,
                         40_000_000_000, system='Windows')
-        options = dict(available_backends={'sage2'}, attention='sage2/sage2', precision='int8')
+        options = dict(available_backends={'sage2'}, attention='sage2/sage2', precision='int8',
+                       counted=False)  # what the memory tables alone give; step_budget has its own tests
         for capability in ((8, 6), (8, 9), (12, 0)):
             for canvas in (geometry(672, 384, frames=243), geometry(frames=243)):
                 with self.subTest(capability=capability, canvas=canvas):
@@ -884,7 +887,8 @@ class PolicyTests(unittest.TestCase):
         from dataclasses import replace
         from freevideo_engine.geometry import geometry
         card = Hardware('8 GB card', (12, 0), 8518041600, 7353663488, 32 * GiB, 10_575_273_984, system='Windows')
-        options = dict(available_backends={'sage2'}, attention='sage2/sage2', precision='int8')
+        options = dict(available_backends={'sage2'}, attention='sage2/sage2', precision='int8',
+                       counted=False)  # what the memory tables alone give; step_budget has its own tests
         first = geometry(672, 384, frames=277)
         self.assertEqual(first['video_tokens'], 20664)
         for capability, precision, heads in (((12, 0), 'int8', 8), ((8, 9), 'int8', 8), ((8, 6), 'int8', 8),
@@ -924,7 +928,8 @@ class PolicyTests(unittest.TestCase):
         from dataclasses import replace
         from freevideo_engine.geometry import geometry
         from freevideo_engine.policy import WINDOWS_WIDE_GROUP_TOKENS
-        options = dict(available_backends={'sage2', 'torch-flash'}, attention='sage2/sage2', precision='int8')
+        options = dict(available_backends={'sage2', 'torch-flash'}, attention='sage2/sage2', precision='int8',
+                       counted=False)  # what the memory tables alone give; step_budget has its own tests
         card = replace(hardware(vram=15.9018, free=14.054, ram=63.78, available=34.53), system='Windows')
         roomy = replace(hardware(vram=15.9018, free=15.2, ram=63.78, available=34.53), system='Windows')
         big = replace(hardware(vram=31.5, free=30.0, ram=63.78, available=40.), system='Windows')

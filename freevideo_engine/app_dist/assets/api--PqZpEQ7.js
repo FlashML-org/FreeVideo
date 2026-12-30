@@ -1,1 +1,0 @@
-export{Kp as libraryAvailable}from"./creation-BfHRUPGE.js";

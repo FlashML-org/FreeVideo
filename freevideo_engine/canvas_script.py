@@ -1290,7 +1290,8 @@ def script_of(document, card_id):
 def shot_request(document, card_id, cast_views):
     """(play, shot) for drama.prompt from a shot card with settings.shot, or None for any other card.
 
-    cast_views: the cast library cards linked into this card ({name, description}), in link order. The play's
+    cast_views: the cast library cards linked into this card ({name, description, kind, shown, heard}: whether its
+    pictures and its recording go along), in link order. The play's
     style is the table's script card's; its characters are the linked cards and every speaker of a line, so a
     line by someone without a card still reads as a line. The card's prompt is the shot's action."""
     card = _cards(document).get(card_id)
@@ -1298,13 +1299,13 @@ def shot_request(document, card_id, cast_views):
     fields = settings.get('shot')
     if not isinstance(fields, dict):
         return None
-    characters, names = {}, {}
+    characters, names, carried = {}, {}, {}
     for view in cast_views or []:
         name = _text((view or {}).get('name'))
         if not name or name in characters:
             continue
         characters[name] = dict(name=name, **({'look': _text(view['description'])} if view.get('description') else {}))
-        names[_plain(name)] = name
+        names[_plain(name)], carried[name] = name, {key: view[key] for key in ('kind', 'shown', 'heard') if key in view}
     lines = []
     for line in fields.get('lines') or []:
         if not isinstance(line, dict) or not _text(line.get('line')):
@@ -1323,7 +1324,14 @@ def shot_request(document, card_id, cast_views):
     style = script_settings(script_of(document, card_id) or {}).get('style')
     if style:
         play['style'] = _text(style)
-    return in_english(play, shot)
+    play, shot = in_english(play, shot)
+    # What the pictures and the recording sent along already show is not told as well: words on it stand against them.
+    from .reference_words import told
+    for name, view in carried.items():
+        person = play['characters'][name]
+        if person.get('look'):
+            person['look'] = told(person['look'], **dict(dict(shown=False), **view))
+    return play, shot
 
 
 def in_english(play, shot):

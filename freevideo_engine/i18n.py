@@ -176,9 +176,9 @@ def all_keywords(kind, folder=LOCALES):
 
 # The language list (the launcher's language key, the page's settings): languages in this order first, the rest by tag.
 # Each is shown by its own name; the English name is for search only.
-LANGUAGE_ORDER = ('zh-Hans', 'zh-Hant', 'en', 'es', 'pt-BR', 'ru', 'uk', 'ja', 'ko', 'fr', 'de', 'tr', 'id', 'vi', 'it', 'ar', 'fa')
+LANGUAGE_ORDER = ('zh-Hans', 'zh-Hant', 'en', 'es', 'pt-BR', 'ru', 'uk', 'pl', 'ja', 'ko', 'fr', 'de', 'tr', 'id', 'vi', 'it', 'ar', 'fa')
 ENGLISH_NAMES = {'zh-Hans': 'Chinese Simplified', 'zh-Hant': 'Chinese Traditional', 'en': 'English', 'es': 'Spanish',
-                 'pt-BR': 'Portuguese Brazil', 'ru': 'Russian', 'uk': 'Ukrainian', 'ja': 'Japanese', 'ko': 'Korean',
+                 'pt-BR': 'Portuguese Brazil', 'ru': 'Russian', 'uk': 'Ukrainian', 'pl': 'Polish', 'ja': 'Japanese', 'ko': 'Korean',
                  'fr': 'French', 'de': 'German', 'tr': 'Turkish', 'id': 'Indonesian', 'vi': 'Vietnamese', 'it': 'Italian',
                  'ar': 'Arabic', 'fa': 'Persian'}
 
@@ -261,6 +261,12 @@ def plural_form(language, number):
         if 2 <= i % 10 <= 4 and not 12 <= i % 100 <= 14:
             return 'few'
         return 'many'
+    if base == 'pl':                                          # 21 is "many" here, not "one" as in Russian
+        if not whole:
+            return 'other'
+        if i == 1:
+            return 'one'
+        return 'few' if 2 <= i % 10 <= 4 and not 12 <= i % 100 <= 14 else 'many'
     if base in ('fr', 'pt') and str(language).lower() != 'pt-pt':
         return 'one' if i in (0, 1) else 'other'
     return 'one' if whole and i == 1 else 'other'

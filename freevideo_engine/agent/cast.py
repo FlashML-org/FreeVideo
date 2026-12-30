@@ -29,11 +29,10 @@ KINDS = ('character', 'setting', 'prop', 'image')
 ORIGINS = ('user', 'agent', 'builtin')
 LABELS = schema.LABELS
 EDITABLE = ('name', 'description', 'images', 'voice')
-MAX_IMAGES = 6
-MAX_CANDIDATES = 6
-# What a card read from the disk may hold of each: more than is written, so a card a later version keeps more pictures on
-# is still read after going back to this one, not set aside as damaged.
+# Pictures of one card. 0.7.15 reads this many; it would set a card with more aside as damaged.
 MOST_READ = schema.CARD_PICTURES_READ
+LANDS = 6           # pictures made here join the card up to as many as its dialog shows; the others are offered with it
+MAX_CANDIDATES = 6
 MAX_RECEIPTS = 64
 # The FreeVideo input files that cards the user deleted named, by private_store token, with the time noted.
 RELEASED = 'released.json'
@@ -696,8 +695,6 @@ class Cast:
         checked = deepcopy(value)
         with self.changed:
             record = self.records.get(identity) if isinstance(identity, str) else None
-            if record is not None:      # a card a later version put more pictures on can be changed here without losing any
-                shape['properties']['images']['maxItems'] = max(MAX_IMAGES, len(record['card']['images']))
             if record is not None and isinstance(checked, dict) and isinstance(checked.get('images'), list):
                 known = {(row['media']['file'], row['label']) for key in ('images', 'candidates')
                          for row in record['card'][key] if row['label'] not in LABELS}
@@ -890,9 +887,7 @@ class Cast:
             return None
         try:
             port = self.jobs.port
-            rank = {label: i for i, label in enumerate(SHEET_ORDER)}
-            rows = sorted(enumerate(card.get('images') or []), key=lambda r: (rank.get(r[1]['label'], len(rank)), r[0]))
-            files = [port.input_path(row['media']['file']) for _, row in rows[:SHEET_MAX]
+            files = [port.input_path(row['media']['file']) for row in sheet_rows(card)
                      if isinstance(row['media'].get('file'), str)]
             if len(files) < 2:
                 return None
@@ -1289,10 +1284,10 @@ class Cast:
                 images, spare = card['images'], pictures
             elif generating['replace']:
                 kept = [r for r in card['images'] if r.get('by') == 'user' and not r.get('generated')]
-                room = max(0, MAX_IMAGES - len(kept))
+                room = max(0, LANDS - len(kept))
                 images, spare = kept + pictures[:room], pictures[room:]
             else:
-                room = max(0, MAX_IMAGES - len(card['images']))
+                room = max(0, LANDS - len(card['images']))
                 images, spare = card['images'] + pictures[:room], pictures[room:]
             files = {r['media']['file'] for r in images}
             candidates, seen = [], set()
@@ -1375,6 +1370,13 @@ def compose_small(source, out):
         picture = picture_size.contain(_on_ground(opened), (width, width), Image.LANCZOS)
     ground.paste(picture, ((width - picture.width) // 2, (height - picture.height) // 2))
     ground.save(out, format='PNG')
+
+
+def sheet_rows(card):
+    """The pictures the sheet is put together from, best first (web/cast_mention.js usedPictures names the same ones)."""
+    rank = {label: i for i, label in enumerate(SHEET_ORDER)}
+    rows = sorted(enumerate(card.get('images') or []), key=lambda r: (rank.get(r[1]['label'], len(rank)), r[0]))
+    return [row for _, row in rows[:SHEET_MAX]]
 
 
 def compose_sheet(pictures, out):

@@ -21,7 +21,7 @@ from . import request_paths
 from .agent import spec_comfy
 from .agent.spec import SpecError
 
-KEYS = ('prompt', 'workflow')
+KEYS = ('prompt', 'workflow', 'freevideo')       # the third: a download with its settings (film_settings.py)
 MAX_MOOV = 64 * 1024 * 1024          # the moov box read into memory
 MAX_VALUE = 32 * 1024 * 1024         # one key's value, also once decompressed
 MAX_BOXES = 4096                     # boxes walked in one file
@@ -359,7 +359,7 @@ def from_tags(tags, *, resolve=None, source='file'):
     except Unreadable as error:
         return _answer('unreadable', UNREADABLE, source=source, detail=str(error))
     if not prompt and not workflow:
-        return _answer('unreadable', NOTHING, source=source)
+        return from_settings(tags.get('freevideo'), source) or _answer('unreadable', NOTHING, source=source)
     graph = {key: value for key, value in (('prompt', prompt), ('workflow', workflow)) if value}
     try:
         try:
@@ -377,6 +377,29 @@ def from_tags(tags, *, resolve=None, source='file'):
         return _answer('unreadable', NOTHING, source=source, detail=str(error)[:500])
     return dict(_answer('ready', source=source), request=read['request'], notes=read['notes'], missing=read['missing'],
                 repaired=read['repaired'], version=read['version'])
+
+
+def from_settings(text, source='file'):
+    """The answer for what a download with its settings says of itself (film_settings.settings_of), or None: anybody can
+    write such a file, so only those fields are read, each within what a request may ask for. It names no file and no seed."""
+    from .film_settings import MOST_LETTERS
+    try:
+        told = _json(text, limits=True) or {}
+    except Unreadable:
+        return None
+    prompt, seconds, sides = told.get('prompt', ''), told.get('seconds'), (told.get('width'), told.get('height'))
+    if not isinstance(prompt, str) or len(prompt) > MOST_LETTERS or type(seconds) not in (int, float) or not 0 < seconds < 86400:
+        return None
+    if not all(type(side) is int and 16 <= side <= 16384 for side in sides):
+        return None
+    # As a request may ask for it (agent/schema.py): a video made larger, or a very short one, by the nearest it takes.
+    fit = min(1, 4096 / max(sides))
+    width, height = (max(256, round(side * fit / 32) * 32) for side in sides)
+    request = dict(kind='generate', prompt=prompt.strip(), width=width, height=height,
+                   seconds=min(max(1.625, float(seconds)), spec_comfy.contract.MAX_SECONDS))
+    if told.get('quality') in (*spec_comfy.QUALITY, FAST):
+        request['quality'] = told['quality']
+    return dict(_answer('ready', source=source), request=request, settings_only=True)
 
 
 def _malformed(error, source):

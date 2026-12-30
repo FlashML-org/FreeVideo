@@ -476,6 +476,16 @@ class ReportDownloads:
         return data
 
 
+    def goes_on(self, token):
+        """Whether a registered run that stopped would be gone on with if its request were sent again now."""
+        from .diagnostics import is_link
+        from .stopped_run import goes_on
+        output = self._lookup(token)
+        if output is None or is_link(output.parent):
+            return False
+        # <output folder>/FreeVideo/<day>/<run>/video.mp4
+        return goes_on(output.parents[3], output.parent)
+
     def preview(self, token):
         """The newest frame preview picture of a registered run, or KeyError."""
         from .frame_preview import FILE
@@ -563,6 +573,8 @@ def register():
     from .paths import data_root
     from .project_open import add_routes as project_file_routes
     project_file_routes(server.routes, data_root)
+    from .report_file import add_routes as report_file_routes
+    report_file_routes(server.routes, data_root)
 
     @server.routes.get('/freevideo/report/{report_id}')
     async def report(request):
@@ -604,6 +616,11 @@ def register():
             raise web.HTTPNotFound(text='') from None
         return web.Response(body=data, content_type='image/jpeg', headers={
             'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+    @server.routes.get('/freevideo/goes-on/{report_id}')
+    async def goes_on(request):
+        value = await asyncio.to_thread(REPORTS.goes_on, request.match_info['report_id'])
+        return web.json_response(dict(goes_on=value), headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
     @server.routes.get('/freevideo/feedback-info')
     async def feedback_info(request):

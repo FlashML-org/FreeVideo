@@ -115,10 +115,14 @@ def model_list(session, image=None, prompt=None):
         place = str(session._image_location()[0]) if engine else ''
     except (OSError, ValueError):
         place = ''
-    missing = session.video_missing()
+    lacks = session.video_lacks()
+    missing = bool(lacks)
     # The video model's size is shown only when the setup's own file groups report it; never a guess.
     groups = [g for g in (getattr(session, 'model_groups', None) or []) if g.get('id') in VIDEO_GROUPS]
     video_bytes = sum(int(g.get('total_bytes') or 0) for g in groups) if engine and not missing and len(groups) == len(VIDEO_GROUPS) else 0
+    if lacks == 'shared' and engine:
+        from .video_needs import left
+        video_bytes = left(engine, lacks) or 0
     rows.append(_row('video', 'video', 'video', session.t(*NAMES['video']),
                      # Installed with the environment alone: Install plans the video model, as the Models page's methods do.
                      dict(ready=engine and not missing, busy=False, can_act=bool(engine and missing and session.can_add_video()), total_bytes=video_bytes,
@@ -175,7 +179,7 @@ def model_action(session, key, action):
         if action == 'cancel':
             session.video_waits = False
             return True
-        if action != 'install' or not session.video_missing():
+        if action != 'install' or not session.video_lacks():
             return False  # Added by the installer, never removed here.
         if session.video_queues():
             session.video_waits = True

@@ -1,0 +1,1 @@
+import{l as e}from"./imageCard-BCTCakFH.js";import{at as t,it as n}from"./shared-DhRv_BgY.js";function r(t,r){let i=n(t,r);return i?e({},i):{}}var i=(e,n)=>t(e,n);export{r as editSettings,i as readShape};

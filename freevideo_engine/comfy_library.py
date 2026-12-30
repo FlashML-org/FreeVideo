@@ -25,7 +25,7 @@ from .runtime_alias import is_junction, checked_real_path, AliasUnavailable
 from .long_paths import io_path, plain
 from .media_request import MAX_LISTED
 from .disk_space import file_reason
-from .page_state import FILE as PAGE_FILE
+from .page_state import FILE as PAGE_FILE, KEPT_BY
 from .stopped_run import LOGS as STOPPED_LOGS
 from .system import windows
 
@@ -71,8 +71,16 @@ def _report(path):
     return report
 
 
+def _by_hand(client):
+    """Whether the task store's `client` is a page, where its person pressed Generate. The shots of a film the assistant
+    makes ('production:…') are the assistant's."""
+    from .agent.access import OWN_CLIENT
+    return bool(OWN_CLIENT.match(str(client or ''))) and not str(client).casefold().startswith('production')
+
+
 def _agent(folder):
-    """The agent job that made this run, from the small record agent requests leave in workflow.json."""
+    """The agent job that made this run, from the small record requests leave in workflow.json; None for a request made by
+    hand on a page (its client is the canvas or the page itself)."""
     try:
         with (folder / 'workflow.json').open('rb') as stream:
             data = stream.read(64 * 1024 + 1)
@@ -81,7 +89,7 @@ def _agent(folder):
         value = json.loads(data).get('freevideo_agent')
     except (OSError, ValueError, AttributeError):
         return None
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or _by_hand(value.get('client')):
         return None
     return {key: str(value[key])[:120] for key in ('job', 'label', 'project', 'client') if value.get(key)}
 
@@ -789,18 +797,21 @@ _TYPED_LETTERS = 500
 def typed_prompt(output_directory, identity, prompt, letters=_TYPED_LETTERS):
     """What to call a video whose prompt does not name it, on one line, at most `letters` (None: all of it): for a
     prompt written for the model, the words typed for it, else its picture description; for a joined video, which kept
-    no prompt, the one description it was made from, else its first part's name. None for any other video, which is
+    no prompt, the one description it was made from, else its first part's name; for a prompt sent in other words than its
+    person's (their English), the person's. None for any other video, which is
     named by its prompt."""
     sent = str(prompt or '')
     if not sent.strip():
         return _first_part_name(output_directory, identity, letters)
     named = bool(_DEFINITIONS.match(sent))
-    if not named and not _REWRITTEN.match(sent):
-        return None
+    written = named or bool(_REWRITTEN.match(sent))
     try:
         folder = _video(output_directory, identity).parent
     except (OSError, ValueError):
         return None
+    if not written:
+        words = _other_words(output_directory, folder, sent)
+        return None if words is None else _one_line(words)[:letters].strip() or None
     words = _kept_words(output_directory, folder, sent, named)
     if words is None:
         words = _names_back(sent) if named else _pictured(sent)
@@ -944,6 +955,19 @@ def _kept_words(output_directory, folder, sent, named):
     found = [words for words in found if words.strip() and (not named or '@' in words)
              and not _DEFINITIONS.match(words) and not _REWRITTEN.match(words)]
     return found[0] if len(found) == 1 else None
+
+
+def _other_words(output_directory, folder, sent):
+    """The words a canvas or an assistant kept with a run that was sent others, such as their English; None when it was
+    sent the same words, or kept none. A part of a long video keeps the words of the whole."""
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    folder = _first_made(output_directory, folder)
+    own = _own_words(_saved_json(folder / 'workflow.json', root))
+    if own is None or not own.strip() or _one_line(own) == _one_line(sent) or _DEFINITIONS.match(own) or _REWRITTEN.match(own):
+        return None
+    receipt = _saved_json(folder / 'video.request.json', root)
+    chain = receipt.get('chain') if isinstance(receipt, dict) else None
+    return None if isinstance(chain, dict) and type(chain.get('count')) is int and chain['count'] > 1 else own
 
 
 # A word, or one character of a script written without spaces; numbers, times and marks are not counted.
@@ -1139,7 +1163,7 @@ def saved_media(output_directory, input_directory, identity):
     Media node feeding its generate node held them (cards turned off stay off), `missing` the indexes of rows whose
     file is no longer in ComfyUI's input folder. Read from the run's own saved workflow, never from the panel, or for a
     task or Agent run from the panel rows its request kept (metadata.panel.media), or where the page service kept an
-    empty workflow from what its engine was given (_engine_media); a run that kept none (an export, an
+    record without a graph from what its engine was given (_engine_media); a run that kept none (an export, an
     import, an Agent job without them, an old receipt) or whose list cannot be told gives None. A larger copy
     gives the list of the video it was made from (_first_made). The rows go back to this machine's page only: file names are not logged."""
     path = _video(output_directory, identity)
@@ -1156,7 +1180,7 @@ def saved_media(output_directory, input_directory, identity):
     workflow = _saved_json(path.with_name('workflow.json'), root)
     lists = _media_lists(workflow) or _request_media(workflow)
     base = Path(input_directory).resolve()
-    if workflow == {}:
+    if not lists and isinstance(workflow, dict) and (not workflow or workflow.get('kept_by') == KEPT_BY):
         lists = _engine_media(state, _saved_json(path.with_name('media.json'), root), base)
     if not lists:
         return None
@@ -1285,7 +1309,7 @@ def _first_frame(path, size=(384, 256)):
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         stream.thread_count = 1
-        image = next(video_colour.frames(container, stream)).to_image()
+        image = video_colour.rgb(next(video_colour.frames(container, stream))).to_image()
     image.thumbnail(size, Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format='JPEG', quality=80)
@@ -1337,12 +1361,28 @@ def thumbnail(output_directory, identity, *, cached=False):
     return data
 
 
-def video_download(output_directory, identity, *, workflow=False):
+def download_settings(output_directory, identity):
+    """Whether a download of this video can carry what it was made with: dict(prompt, settings), asked before the
+    download starts, so that the page can say what is missing. None for a video that has nothing to carry."""
+    from . import disk_space, film_settings
+    try:
+        found = film_settings.settings_of(output_directory, identity)
+        if found is None:
+            return None
+        path = _video(output_directory, identity)
+        room = disk_space.free_bytes(path.parent) >= path.stat().st_size + 256 * 1024 * 1024
+    except (OSError, ValueError, TypeError):
+        return dict(prompt=False, settings=False)
+    return dict(prompt=room and 'prompt' in found, settings=room)
+
+
+def video_download(output_directory, identity, *, workflow=False, settings=False):
     """The file to send for a download and its name, without renaming the engine's retained artifacts.
 
     A download leaves this machine, so by default it is a copy without the prompt and the workflow (which
     names the files the video read); the third value is that copy, for the caller to delete once sent.
-    ``workflow`` sends the saved video itself, which restores its graph when dropped on the canvas."""
+    ``workflow`` sends the saved video itself, which restores its graph when dropped on the canvas. ``settings``: the copy
+    carries the person's words, the size, the length and the level (film_settings.py); without them when that cannot be."""
     path = _video(output_directory, identity)
     _report(path)
     info = path.stat()
@@ -1351,10 +1391,45 @@ def video_download(output_directory, identity, *, workflow=False):
     stamp = datetime.fromtimestamp(info.st_mtime, timezone.utc).strftime('%Y%m%d_%H%M%S')
     name = 'FreeVideo_%s_%s.mp4' % (stamp, identity.split('/')[-1][:12])
     from .comfy_metadata import carries_graph, stripped_copy
+    if settings:
+        from . import film_settings
+        try:
+            found = film_settings.settings_of(output_directory, identity)
+            if found is not None:
+                copy = stripped_copy(path, path.with_name('.download-' + os.urandom(16).hex() + '.mp4'), settings=film_settings.text_of(found))
+                return copy, name, copy
+        except Exception:  # noqa: BLE001 - the video itself is sent all the same
+            logging.warning('FreeVideo sent a video without its settings: they could not be written.', exc_info=True)
     if workflow or not carries_graph(path):
         return path, name, None
     copy = stripped_copy(path, path.with_name('.download-' + os.urandom(16).hex() + '.mp4'))
     return copy, name, copy
+
+
+def _picture(input_directory, file):
+    """The saved picture named `file` ("freevideo-image/<leaf>"): a plain file of the image engine's own folder."""
+    from .work_thumbnails import FOLDER, PICTURE
+    leaf = file.rpartition('/')[2] if isinstance(file, str) else ''
+    if not PICTURE.fullmatch(leaf) or file != FOLDER + '/' + leaf:
+        raise ValueError('Invalid picture')
+    path = Path(input_directory) / FOLDER / leaf
+    try:
+        info = os.lstat(path)
+    except OSError:
+        raise ValueError('Picture unavailable') from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('Picture is not a plain file')
+    return path
+
+
+def picture_download(input_directory, file):
+    """As video_download, for a picture: the file to send, its name, and the copy without prompt, workflow and seed
+    for the caller to delete once sent (None when the picture itself is sent)."""
+    path = _picture(input_directory, file)
+    from .comfy_metadata import remove_leftovers, without_graph
+    remove_leftovers([path.parent])         # of a download that was cut off: nothing else takes those away
+    sent = without_graph(path, path.with_name('.download-' + os.urandom(16).hex() + path.suffix))
+    return sent, path.name, sent if sent != path else None
 
 
 ZIP_MOST_ITEMS = 500
@@ -1384,7 +1459,6 @@ def zip_plan(output_directory, input_directory, items):
     a repeat, or a work that cannot be read now is left out (and named in the zip's skipped.txt)."""
     if not isinstance(items, list) or not items or len(items) > ZIP_MOST_ITEMS:
         raise ValueError('Invalid selection')
-    from .work_thumbnails import FOLDER, PICTURE
     plan, left, seen, taken = [], [], set(), set()
     for item in items:
         if not isinstance(item, dict):
@@ -1405,13 +1479,7 @@ def zip_plan(output_directory, input_directory, items):
                 stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime('%Y%m%d_%H%M%S')
                 name = 'videos/FreeVideo_%s_%s.mp4' % (stamp, key.split('/')[-1][:12])
             else:
-                leaf = key.rpartition('/')[2]
-                if not PICTURE.fullmatch(leaf) or key != FOLDER + '/' + leaf:
-                    raise ValueError('Invalid picture')
-                info = os.lstat(Path(input_directory) / FOLDER / leaf)
-                if not stat.S_ISREG(info.st_mode):
-                    raise ValueError('Picture is not a plain file')
-                name = 'images/' + leaf
+                name = 'images/' + _picture(input_directory, key).name
         except (OSError, ValueError):
             left.append(key)
             continue
@@ -1425,14 +1493,17 @@ def zip_plan(output_directory, input_directory, items):
     return plan, left
 
 
-def zip_stream(output_directory, input_directory, plan, left, *, workflow=False, copies=None):
+def zip_stream(output_directory, input_directory, plan, left, *, workflow=False, settings=False, copies=None):
     """The bytes of one zip of the planned works, produced piece by piece (stored, not recompressed, zip64).
 
-    Every video's copy without the prompt and workflow is deleted as soon as it is written, also when the
+    Every copy made without the prompt, workflow or seed is deleted as soon as it is written, also when the
     generator is closed half way. A work that cannot be read by now is added to skipped.txt at the end.
     ``copies``, when given, receives the path of each copy as it is made, for a caller that has to delete them itself."""
     import zipfile
+    from .comfy_metadata import remove_leftovers
     from .work_thumbnails import FOLDER
+    if any(kind == 'image' for kind, _, _ in plan):
+        remove_leftovers([Path(input_directory) / FOLDER])
     sink = _ZipSink()
     left = list(left)
     with zipfile.ZipFile(sink, 'w', zipfile.ZIP_STORED, allowZip64=True) as archive:
@@ -1440,13 +1511,13 @@ def zip_stream(output_directory, input_directory, plan, left, *, workflow=False,
             copy, started = None, False
             try:
                 if kind == 'video':
-                    path, _, copy = video_download(output_directory, key, workflow=workflow)
-                    if copy is not None and copies is not None:
-                        copies.append(copy)
+                    path, _, copy = video_download(output_directory, key, workflow=workflow, settings=settings)
+                elif workflow:      # asked for: the picture as it was saved, its seed in it
+                    path = _picture(input_directory, key)
                 else:
-                    path = Path(input_directory) / FOLDER / key.rpartition('/')[2]
-                    if not stat.S_ISREG(os.lstat(path).st_mode):
-                        raise ValueError('Picture is not a plain file')
+                    path, _, copy = picture_download(input_directory, key)
+                if copy is not None and copies is not None:
+                    copies.append(copy)
                 with open(path, 'rb') as source:
                     mtime = time.localtime(os.fstat(source.fileno()).st_mtime)[:6]
                     entry = zipfile.ZipInfo(name, date_time=max(mtime, (1980, 1, 1, 0, 0, 0)))
@@ -3614,13 +3685,8 @@ def register():
             if refs:
                 # The generation path's own classification decides the tables (audio track in a video).
                 value.update(references=refs, media_base=folder_paths.get_input_directory())
-            from .accel_use import model_in_use, own_in_use
-            from .chosen_model import OWN
-            own = await asyncio.to_thread(model_in_use, root, value)
-            if own:
-                value.update(model=own['request']['model'], model_lora=own['request']['model_lora'])
-            elif await asyncio.to_thread(own_in_use, root):
-                value.update(model=OWN)
+            from .accel_use import named_for
+            value.update(await asyncio.to_thread(named_for, root, value, query.get('set', '')[:200]))
             names = await asyncio.to_thread(folder_paths.get_filename_list, 'loras') if value['loras'] else None
             result = await asyncio.to_thread(inspect, root, machine, value, lora_names=names)
             return web.json_response(result, headers={'Cache-Control': 'no-store'})
@@ -3954,13 +4020,20 @@ def register():
         if body.get('check') is True:
             # What the page asks before posting the form: the answer to a form lands in a hidden frame, where an error
             # would be seen by no one.
-            return web.json_response(dict(ready=len(plan), skipped=len(left)), headers={'Cache-Control': 'no-store'})
+            answer = dict(ready=len(plan), skipped=len(left))
+            if body.get('settings') is True:
+                def carried():
+                    return [row for kind, key, _ in plan if kind == 'video' and (row := download_settings(output, key)) is not None]
+                rows = await asyncio.to_thread(carried)
+                answer.update(carry=len(rows), no_prompt=sum(not row['prompt'] and row['settings'] for row in rows),
+                              no_settings=sum(not row['settings'] for row in rows))
+            return web.json_response(answer, headers={'Cache-Control': 'no-store'})
         stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         response = web.StreamResponse(headers={'Content-Type': 'application/zip', 'Cache-Control': 'private, no-store',
                                                'Content-Disposition': 'attachment; filename="FreeVideo_%s.zip"' % stamp,
                                                'X-FreeVideo-Skipped': str(len(left))})
         copies = []
-        pieces = zip_stream(output, source, plan, left, workflow=body.get('workflow') is True, copies=copies)
+        pieces = zip_stream(output, source, plan, left, workflow=body.get('workflow') is True, settings=body.get('settings') is True, copies=copies)
         try:
             await response.prepare(request)
             while True:
@@ -4002,14 +4075,18 @@ def register():
             return web.Response(headers=headers)
         try:
             path, name, copy = await asyncio.to_thread(video_download, folder_paths.get_output_directory(),
-                                                       request.query.get('id'), workflow=request.query.get('workflow') == '1')
+                                                       request.query.get('id'), workflow=request.query.get('workflow') == '1',
+                                                       settings=request.query.get('settings') == '1')
         except (OSError, ValueError, TypeError):
             raise web.HTTPNotFound(text='Saved video unavailable') from None
         # ``named=0``: the page names the file itself (a canvas card's title), so no name is sent that would replace it.
         headers['Content-Disposition'] = 'attachment' if request.query.get('named') == '0' else 'attachment; filename="%s"' % name
         if copy is None:
             return web.FileResponse(path, headers=headers)
-        # The copy without the prompt and workflow is sent once and deleted, whether or not the download finished.
+        return await send_copy(request, copy, headers)
+
+    async def send_copy(request, copy, headers):
+        # A download's copy is sent once and deleted, whether or not the download finished.
         response = web.StreamResponse(headers=dict(headers, **{'Content-Length': str(copy.stat().st_size)}))
         try:
             await response.prepare(request)
@@ -4023,3 +4100,28 @@ def register():
         finally:
             await asyncio.to_thread(copy.unlink, missing_ok=True)
         return response
+
+    @server.routes.get('/freevideo/library/picture-download')
+    async def download_picture(request):
+        source, file = folder_paths.get_input_directory(), request.query.get('file')
+        head = request.method == 'HEAD'
+        try:
+            if head:
+                # Whether the picture can be read; nothing is copied for the check.
+                path = await asyncio.to_thread(_picture, source, file)
+                with open(path, 'rb'):
+                    pass
+                name, copy = path.name, None
+            else:
+                path, name, copy = await asyncio.to_thread(picture_download, source, file)
+        except (OSError, ValueError, TypeError):
+            raise web.HTTPNotFound(text='Saved picture unavailable') from None
+        headers = {'Content-Type': 'image/png' if name.endswith('.png') else 'image/jpeg',
+                   'Cache-Control': 'private, no-store',
+                   # Without a name of its own, for a page that saves under one it shows (a link's name loses to this one).
+                   'Content-Disposition': 'attachment' if request.query.get('named') == '0' else 'attachment; filename="%s"' % name}
+        if head:
+            return web.Response(headers=headers)
+        if copy is not None:
+            return await send_copy(request, copy, headers)
+        return web.FileResponse(path, headers=dict(headers, **{'Content-Length': str(path.stat().st_size)}))

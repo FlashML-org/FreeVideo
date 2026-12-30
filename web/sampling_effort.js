@@ -84,21 +84,23 @@ export const withSetLevel = (levels, chosen) => {
 };
 // The quality levels as the person has them (GET /freevideo/levels, freevideo_engine/levels.py): each of the five with the numbers
 // they gave it (`changed`), then those they saved, by id. `maker`: made with another acceleration, whose counts are its own;
+// `quick`: that acceleration makes a whole video in one run (`fast_mode`), as Fast does, and no other;
 // `asked`: a video names the level (`at`), as more than its numbers goes with it, or as its two passes are made only for a level. One that cannot be had here is told so and
 // is made as ours, or cannot be chosen when it is the person's own (`lost`).
 // `whyNot(row)`: what is said of a level of their own that cannot be used now (this computer has not what it needs, or it was turned off).
 export const withOwnLevels = (levels, rows, whyNot = () => '') => {
     if (!Array.isArray(rows) || !rows.some(row => row?.own || row?.changed?.length)) return levels;
+    const quick = request => Boolean(request.fast_mode) && request.fast_mode !== 'none';
     const numbers = request => ({steps: request.base_steps, twoPass: request.two_pass === true, refine: request.two_pass === true ? request.refine_steps : undefined,
         stepCache: stepCacheOf(request.step_cache), upscale: request.two_pass === true ? upscaleOf(request.upscale_factor) : 2,
-        maker: Boolean(request.model), asked: Boolean(request.model || request.attention || request.two_pass === true && request.base_steps !== 8)});
+        maker: Boolean(request.model), quick: quick(request), asked: Boolean(quick(request) || request.model || request.attention || request.two_pass === true && request.base_steps !== 8)});
     const said = row => ({at: row.at, lost: row.usable === false, stopped: row.stopped === true});
     const five = levels.map(tier => {
         const row = tier.chosen ? null : rows.find(one => !one.own && one.id === tier.name.toLowerCase());
         if (!row?.changed?.length) return tier;
         // Fast with other steps is no Fast mode any more: it is made like any other level.
         return {...tier, changed: true, ...said(row), ...(row.usable && Number.isInteger(row.request?.base_steps) ? {...numbers(row.request),
-            fast: row.request.fast_mode && row.request.fast_mode !== 'none' ? tier.fast : undefined} : {})};
+            fast: quick(row.request) ? tier.fast : undefined} : {})};
     });
     const own = rows.filter(row => row.own && typeof row.id === 'string').map(row => ({name: row.id, zh: '', chosen: true, own: true, label: row.name || '', original: false,
         ...said(row), ...(row.usable === false || row.stopped === true ? {unavailable: whyNot(row) || undefined} : {}), ...(Number.isInteger(row.request?.base_steps) ? numbers(row.request) : {steps: row.values?.first ?? 8, twoPass: row.values?.second > 0,

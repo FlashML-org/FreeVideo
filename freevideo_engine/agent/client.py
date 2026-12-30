@@ -68,6 +68,16 @@ def default_root():
         return here
 
 
+def installation_language(root=None):
+    """Use saved interface preferences, with English when they cannot be read."""
+    from ..launcher_settings import Store
+    try:
+        language = Store(root if root is not None else default_root()).read().get('language', '')
+        return 'zh' if language.lower().startswith('zh') else 'en'
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
+        return 'en'
+
+
 def endpoint_url(value):
     try:
         parsed = urllib.parse.urlsplit(value)
@@ -263,7 +273,8 @@ class Client:
         return self.request(method, '/freevideo/agent/v1' + path, body, **kw)
 
     def hello(self, via='http'):
-        return self.post('/connect/hello', dict(client=self.name, via=via))
+        # Not through send(): its checks load the whole contract first, and a client that has just been started is waiting.
+        return self.request('POST', '/freevideo/agent/v1/connect/hello', dict(client=self.name, via=via))
 
     # API ------------------------------------------------------------------------------------------------
     def capabilities(self):

@@ -85,7 +85,7 @@ const holdName = name => {
     const chars = Array.from(name.replace(/\u2060/g, '').replace(/ /g, '\u00a0'));  // held once, also when held text is filled into another
     return chars.map((c, i) => i && (ideograph(c) || ideograph(chars[i - 1])) ? '\u2060' + c : c).join('');
 };
-const QUOTED = /"([^"\n]+)"|“([^“”\n]+)”|「([^「」\n]+)」|『([^『』\n]+)』|«([^«»\n]+)»|„([^„“”\n]+)“/g;
+const QUOTED = /"([^"\n]+)"|“([^“”\n]+)”|「([^「」\n]+)」|『([^『』\n]+)』|«([^«»\n]+)»|„([^„“”\n]+)[“”]/g;
 const HELD_NAME_MAX = 32;
 // The quality levels' names as the Chinese files write them (Simplified and Traditional), held by value wherever they stand.
 export const LEVEL_NAMES = ['极速档', '轻量档', '标准档', '精细档', '极致档', '極速檔', '輕量檔', '標準檔', '精細檔', '極致檔'];
@@ -133,12 +133,13 @@ export function holdNamesIn(root) {
     }
     return root;
 }
-// Short words held to the word after them: Russian and Ukrainian set a one- or two-letter preposition, conjunction or
+// Short words held to the word after them: Russian, Ukrainian and Polish set a one- or two-letter preposition, conjunction or
 // negation ("в", "с", "и", "не", "на", "від") on the line of the word it belongs to, never at the end of a line.
 // Words that lean on the word before them ("же", "ли", "бы") are not in the lists.
 export const SHORT_WORDS = Object.freeze({
     ru: Object.freeze(['в', 'во', 'к', 'ко', 'с', 'со', 'о', 'об', 'от', 'до', 'по', 'за', 'на', 'из', 'у', 'и', 'а', 'но', 'да', 'не', 'ни']),
     uk: Object.freeze(['в', 'у', 'з', 'із', 'зі', 'о', 'до', 'на', 'по', 'за', 'від', 'і', 'й', 'а', 'та', 'чи', 'не', 'ні']),
+    pl: Object.freeze(['a', 'i', 'o', 'u', 'w', 'z', 'we', 'ze', 'do', 'na', 'po', 'od', 'za']),
 });
 // What a held word may not be held into or out of: names already held whole, inputs, code and the notice's quoted name.
 // .st-path: a folder or file path shown for copying (Settings); [data-fv-plain]: other things the user named.
@@ -389,13 +390,28 @@ export function languageUrl(href, language) {
 // builds with a number in it, as the code's Simplified Chinese in its own characters (_meta.chars: pairs of a Simplified
 // character and the one it becomes), not as English.
 export function lookup(catalog, en, zh, values) {
+    const text = held(catalog, en, zh, values) ?? en;
+    return values ? fill(text, values) : text;
+}
+// The same without the last step: null for a text the file has no words for.
+function held(catalog, en, zh, values) {
     const own = key => {
         if (!catalog || !Object.prototype.hasOwnProperty.call(catalog, key)) return null;
         const value = catalog[key];
         return typeof value === 'string' ? value : pluralText(value, values, catalogLanguage(catalog));
     };
-    const text = own(en + KEY_SEPARATOR + zh) ?? own(en) ?? (catalog?._meta?.fallback === 'zh-Hans' ? fromSimplified(catalog, zh) : en);
-    return values ? fill(text, values) : text;
+    return own(en + KEY_SEPARATOR + zh) ?? own(en) ?? (catalog?._meta?.fallback === 'zh-Hans' ? fromSimplified(catalog, zh) : null);
+}
+
+// A version's notes ({en: {summary, changes}, zh: ...}) in the file's language, or null unless it holds every sentence
+// of them: notes are never half in one language and half in English. The files hold the notes of the version they came
+// with, so an update that is only offered shows its English ones.
+export function notesHeld(catalog, notes) {
+    const lines = side => Array.isArray(side?.changes) ? [side.summary, ...side.changes] : [];
+    const en = lines(notes?.en), zh = lines(notes?.zh);
+    if (!catalog || !en.length || en.length !== zh.length) return null;
+    const words = en.map((line, i) => held(catalog, line, zh[i]));
+    return words.every(Boolean) ? {summary: words[0], changes: words.slice(1)} : null;
 }
 
 // The language whose plural rules a file follows: the tag it was loaded for, else its _meta.tag, else the page's.

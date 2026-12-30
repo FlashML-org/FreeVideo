@@ -15,6 +15,7 @@ import types
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 import torch.nn.functional as F
@@ -76,7 +77,32 @@ def _fits(sizes, wanted):
             and (first[1] * second[1], first[0] * second[0]) == wanted)
 
 
+class Header:
+    """The header of a file that is not here yet, asked like the file: name -> shape. Its numbers are not known, so an alpha
+    counts as one."""
+
+    def __init__(self, shapes):
+        self.shapes = shapes
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def keys(self):
+        return list(self.shapes)
+
+    def get_slice(self, key):
+        return SimpleNamespace(get_shape=lambda: list(self.shapes[key]))
+
+    def get_tensor(self, key):
+        return torch.ones(min(math.prod(self.shapes[key]), 2))      # never as large as a header may say
+
+
 def _open(path):
+    if isinstance(path, Header):
+        return path
     from safetensors import safe_open
     return safe_open(str(path), framework='pt', device='cpu')
 

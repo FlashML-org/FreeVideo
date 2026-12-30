@@ -1374,7 +1374,7 @@ def _run(args):
                             from .input_cache import InputCache
                             input_cache = InputCache(tuning.text_identity(machine, hardware))
                             report['input_cache'].update(enabled=True, directory=str(input_cache.root))
-                        if same_encoder and base_cache.resolve() == Path(machine['cache']).resolve():
+                        if same_encoder and machine.get('cache') and base_cache.resolve() == Path(machine['cache']).resolve():
                             identity = tuning.identity(machine, hardware)
                             state, reason = tuning.load_state(identity)
                             if active_loras or weight_delta is not None:

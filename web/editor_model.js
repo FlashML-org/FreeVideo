@@ -112,8 +112,8 @@ function spliceData(value) {
     check(object(value) && whole(value.frames) && whole(value.audio_samples, 0, Number.MAX_SAFE_INTEGER), 'range');
     return {frames: value.frames, audio_samples: value.audio_samples};
 }
-export function emptyProject({width = 1344, height = 768, settings = null, name = ''} = {}) {
-    return parse({version: VERSION, id: null, revision: 0, name, fps: FPS, width, height,
+export function emptyProject({width = 1344, height = 768, settings = null, name = '', auto_name = false} = {}) {
+    return parse({version: VERSION, id: null, revision: 0, name, ...(auto_name ? {auto_name} : {}), fps: FPS, width, height,
         settings, serial: 0, tracks: [{id: 'v1', kind: 'video', clips: []}, {id: 'a1', kind: 'audio', clips: []}]});
 }
 // One project-wide generation setting; a false flag is stored as no key at all.
@@ -246,6 +246,9 @@ function readProject(value) {
     result.size_mode = value.size_mode ?? 'first';
     check(value.keep_empty === undefined || typeof value.keep_empty === 'boolean', 'invalid');
     if (value.keep_empty) result.keep_empty = true;
+    // The name is the beginning of a prompt, not one a person gave: a file that leaves the program is not called by it.
+    check(value.auto_name === undefined || typeof value.auto_name === 'boolean', 'invalid');
+    if (value.auto_name) result.auto_name = true;
     // The export's true-peak ceiling (dBTP), written by the finishing step.
     if (value.master_peak_db !== undefined) {
         check(typeof value.master_peak_db === 'number' && Number.isFinite(value.master_peak_db) && value.master_peak_db >= -12 && value.master_peak_db <= 0, 'invalid');
@@ -804,7 +807,7 @@ export function setVolume(record, id, volume) {
     }
     return finish(next);
 }
-export const rename = (record, name) => finish({...copy(record), name, ...(name !== record.name ? {keep_empty: true} : {})});
+export const rename = (record, name, auto = false) => { const next = {...copy(record), name, ...(name !== record.name ? {keep_empty: true} : {})}; delete next.auto_name; return finish(auto ? {...next, auto_name: true} : next); };
 export const setPictureSize = (record, width, height, size_mode = 'fixed') => finish({...copy(record), width, height, size_mode,
     ...(width !== record.width || height !== record.height || size_mode !== record.size_mode ? {keep_empty: true} : {})});
 export const setPicture = pictureEditor({copy, trackBy, check, pictureFit, finish});

@@ -155,6 +155,8 @@ def register(store=None, base=None):
     if store is None:
         store, base = build()
     server._freevideo_models = store
+    from . import download_leftovers
+    download_leftovers.start(store)
 
     def reply(value, status=200):
         return web.json_response(value, status=status, headers=HEADERS)

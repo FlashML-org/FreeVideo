@@ -5,6 +5,9 @@ are either BT.601's or BT.709's. Files used to be written with BT.601's and with
 an unmarked HD file for BT.709: a saturated red or green was shown up to 34 of 255 off. A file without marks that
 FreeVideo made is therefore BT.601, and that is also how swscale reads one.
 """
+import threading
+from contextlib import contextmanager
+
 BT709, UNSAID, BT601 = 1, 2, 5  # AVColorSpace: the matrix
 LIMITED, FULL = 1, 2            # AVColorRange
 MARKS = (BT709, 1, 1, LIMITED)  # matrix, primaries, transfer, range
@@ -116,6 +119,7 @@ def written(stream):
 
 
 _READ = {}      # what files without marks are read as, by path, time and size
+_HELD = threading.local()       # the converters of a thread inside many_frames, by what they convert
 
 
 def _own_note(path):
@@ -152,6 +156,47 @@ def unmarked(container):
             _READ.clear()       # another thread may be reading here: only what is held is answered
         _READ[key] = known
     return known
+
+
+def rgb(frame, format='rgb24', *, width=None, height=None, interpolation='BILINEAR'):
+    """The frame in red, green and blue (an RGB frame of `format`), at `width` x `height` (its own size when not given).
+
+    Every picture that is read out of a video goes through here. Left to its shortest way, the library cuts the fraction
+    of each value off: a coloured picture comes back 1 to 1.5 of 255 darker, and again each time it is written and read.
+    Both of these together round instead; either alone does not."""
+    from av.video.reformatter import Interpolation
+    if frame.format.is_rgb:
+        return frame.reformat(width or frame.width, height or frame.height, format, interpolation=interpolation)
+    for name in ('ACCURATE_RND', 'FULL_CHR_H_INT'):
+        interpolation = Interpolation[interpolation] if isinstance(interpolation, str) else interpolation
+        interpolation |= getattr(Interpolation, name, 0)
+    held, size = getattr(_HELD, 'converters', None), (width or frame.width, height or frame.height)
+    if held is None:
+        return frame.reformat(*size, format, interpolation=interpolation)
+    # One per kind of colours: whether a converter makes its tables again when the colours change is up to the library.
+    kind = (frame.format.name, frame.width, frame.height, int(frame.colorspace), int(frame.color_range),
+            int(getattr(frame, 'color_primaries', 0) or 0), int(getattr(frame, 'color_trc', 0) or 0), *size, format, int(interpolation))
+    if kind not in held:
+        if len(held) >= 4:      # two films in a transition, and a picture over them
+            held.clear()
+        from av.video.reformatter import VideoReformatter
+        held[kind] = VideoReformatter()
+    return held[kind].reformat(frame, *size, format, interpolation=interpolation)
+
+
+@contextmanager
+def many_frames():
+    """For work that reads a film from end to end: until it is done, this thread converts pictures of one kind with one
+    converter. A new one for each frame makes its tables again, which takes as long as converting. They are let go at the
+    end, since each has threads of its own: a page's thread that kept them would have more with every size it has read."""
+    if getattr(_HELD, 'converters', None) is not None:
+        yield
+        return
+    _HELD.converters = {}
+    try:
+        yield
+    finally:
+        _HELD.converters = None
 
 
 def told(container, frame):

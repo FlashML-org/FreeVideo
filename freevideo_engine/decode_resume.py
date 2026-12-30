@@ -144,6 +144,12 @@ def same_identity(left, right):
     return _portable(_without_staged(left)) == _portable(_without_staged(right))
 
 
+def first_difference(left, right):
+    """The name of the first field by which same_identity would tell these two apart, or None."""
+    left, right = _portable(_without_staged(left)), _portable(_without_staged(right))
+    return next((name for name in {**right, **left} if left.get(name) != right.get(name)), None)
+
+
 def _portable(value):
     """The conditioning, a continuation's first-frame picture and its sound are named by their content: the same file in
     another folder is the same (the film's opening sound is written beside each result). Only the comparison leaves the

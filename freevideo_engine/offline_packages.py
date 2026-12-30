@@ -103,6 +103,15 @@ def pack_name(path):
     return '视频与音频解码器' if any(p in ('vae', 'audio_vae', 'vocoder') for p in parts) else '视频模型'
 
 
+def import_title(value):
+    """What the import's line says is being done, the model as Settings calls it (launcher_copy.CHINESE_STAGES has each sentence)."""
+    from .model_status import NAMES
+    if value['kind'] == 'runtime':
+        return '正在导入运行组件'
+    name = pack_name(value['files'][0]['path']) if value['files'] else ''
+    return '正在导入' + next((chinese for _, chinese in NAMES.values() if name.startswith(chinese)), '离线包')
+
+
 def pack_title(path, zh=False):
     from .model_status import NAMES
     name = pack_name(path)
@@ -679,15 +688,15 @@ def package_model_dirs(root):
                              [plain(io_path(ref) / 'models') for ref in references.values() if isinstance(ref, str)]))
 
 
-def archive_plan(path, destination, value=None, progress=lambda **kw: None):
-    """Inspect the ZIP and what is already imported, without writing anything."""
+def archive_plan(path, destination, value=None, progress=lambda **kw: None, restore=False):
+    """Inspect the ZIP and what is already imported, without writing anything. `restore`: see import_state."""
     path = resolved(path)
     archive = path.stat()
     # Which ZIP this was, so the launcher can later offer to delete it once installed.
     origin = dict(archive=plain(path), archive_bytes=archive.st_size, archive_mtime_ns=archive.st_mtime_ns)
     value = value or inspect_archive(path)
     root = select_root(destination, value['id'])
-    state = import_state(root, value, destination, progress, path)
+    state = import_state(root, value, destination, progress, path, restore)
     replacements, reserved = [], set()
     for row in state['differing']:
         if value['kind'] != 'models':
@@ -696,14 +705,15 @@ def archive_plan(path, destination, value=None, progress=lambda **kw: None):
     room(root, state['missing'])
     return dict(path=path, root=root, destination=destination, value=value, origin=origin,
                 missing=state['missing'], total=sum(r['bytes'] for r in value['files']),
-                replace_models=replacements)
+                replace_models=replacements, restore=restore)
 
 
-def import_state(root, value, destination, progress=lambda **kw: None, archive=None):
+def import_state(root, value, destination, progress=lambda **kw: None, archive=None, restore=False):
     """Unchanged files, files that differ from the package, and files an installed copy supplies.
 
     A file an interrupted write left short, every byte the start of the ZIP's own, is neither
-    unchanged nor different: it is written again from the ZIP.
+    unchanged nor different: it is written again from the ZIP. With `restore` (Repair of an installation that does not
+    start) so is a changed file of the environment's own Python; no other changed file is.
     """
     found = listing(root) if root.is_dir() else {}
     present = {row['path']: found[row['path']] for row in value['files'] if row['path'] in found}
@@ -719,7 +729,10 @@ def import_state(root, value, destination, progress=lambda **kw: None, archive=N
             continue  # Absent, or cut short by an interrupted write: extracted again.
         if current[0] != row['bytes'] or (known.get(row['path']) != [*current, row['sha256']]
                 and not content_matches(root / row['path'], row, current, progress)):
-            differing.append(row)
+            if restore and value['kind'] == 'runtime' and row['path'].startswith('python/'):
+                cut.add(row['path'])
+            else:
+                differing.append(row)
         else:
             valid[row['path']] = [*current, row['sha256']]
     missing = sum(r['bytes'] for r in value['files'] if r['path'] not in valid and r['path'] not in reused)
@@ -736,7 +749,7 @@ def room(root, missing):
 
 def import_archive(path, destination, progress=lambda **kw: None, cancelled=lambda: False, *, reviewed=None):
     """Review differing models, then extract under temporary names with ZIP CRC checks."""
-    progress(done=0, total=None, detail=resolved(path).name)
+    progress(done=0, total=None, detail='检查离线包')
     plan = archive_plan(path, destination, progress=progress)
     confirm_replacements(plan['replace_models'], reviewed)
     return extract_archive(plan, progress, cancelled)
@@ -767,10 +780,10 @@ def extract_archive(plan, progress, cancelled):
                 raise ValueError('Package folders must not redirect: ' + plain(lease))
             # Imports can share the container; cleanup takes this lease exclusively.
             with runtime_lock(lease, inherit=False, shared=True):
-                return _extract_archive(path, destination, value, origin, approved, progress, cancelled, guard)
+                return _extract_archive(path, destination, value, origin, approved, progress, cancelled, guard, plan['restore'])
 
 
-def _extract_archive(path, destination, value, origin, approved, progress, cancelled, guard):
+def _extract_archive(path, destination, value, origin, approved, progress, cancelled, guard, restore=False):
     total = sum(row['bytes'] for row in value['files'])
     for attempt in range(MAX_RESERVATION_ATTEMPTS):
         # Cancellation and a bound prevent a busy prefix from trapping the launcher.
@@ -785,7 +798,7 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
             guard.pin(root.parent)
             if root.exists():
                 guard.pin(root)
-        state = import_state(root, value, destination, progress, path)
+        state = import_state(root, value, destination, progress, path, restore)
         reused, missing, cut = state['reused'], state['missing'], state['cut']
         room(root, missing)
         # Only a file the user saw on the review page may be moved aside.
@@ -828,7 +841,7 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
             with guard.parent(root / 'models' / '.placeholder', root):
                 pass
         record_verified()
-        progress(done=total, total=total, detail=path.name, activity='')
+        progress(done=total, total=total, detail=import_title(value), activity='')
         return dict(root=plain(root), kind=value['kind'], variant=value['variant'], name=path.name, **origin)
     done = sum(r['bytes'] for r in value['files'] if r['path'] in verified)
     guard.check()
@@ -837,7 +850,8 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
     if value['kind'] == 'models':
         with guard.parent(root / 'models' / '.placeholder', root):
             pass
-    progress(done=done, total=total, detail=path.name, activity='')
+    title = import_title(value)
+    progress(done=done, total=total, detail=title, activity='')
     with zipfile.ZipFile(path) as archive:
         for row in value['files']:
             if cancelled():
@@ -861,7 +875,7 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
                                 break
                             output.write(data); done += len(data)
                             digest.update(data)
-                            progress(done=done, total=total, detail=path.name)
+                            progress(done=done, total=total, detail=title)
                 except DAMAGED as error:
                     raise damaged(path) from error
                 check_parent(full=False)
@@ -869,7 +883,7 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
                     raise ValueError('离线包校验失败，已保留文件：' + path.name)
                 try:
                     if row['path'] in cut:
-                        partial.replace(target)  # Only a short copy of this very file is replaced.
+                        partial.replace(target)  # Only a short copy of this very file is replaced, or one that is being repaired.
                     else:
                         model_repair.rename_noreplace(partial, target)
                 except FileExistsError as error:
@@ -1447,7 +1461,10 @@ class Importer:
         self.thread = threading.Thread(target=lambda: self._work(work, runtime), name='freevideo-model-download', daemon=True)
         self.thread.start()
 
-    def start(self, paths, destination, *, reviewed=None):
+    def start(self, paths, destination, *, reviewed=None, restore=None):
+        """Import these ZIPs. `restore`: an installation whose lost files are to come back in place: only the environment package it was
+        made from is taken. Another version of it, or a package of models, would become a second one beside it: then nothing is
+        written, and the state says other_package."""
         if self.busy:
             return
         self.cancelled.clear()
@@ -1472,6 +1489,15 @@ class Importer:
                 except Exception as error:
                     failed.append('%s：%s' % (Path(path).name, plain_text(error)))
                     record(error)
+            if restore is not None:
+                inspected = [(path, value) for path, value in inspected
+                             if value['kind'] == 'runtime' and select_root(destination, value['id']) == resolved(restore)]
+                skipped = False
+                if inspected:
+                    failed.clear(); reasons.clear()
+                elif not failed:
+                    update(status='complete', other_package=True)
+                    return
             # Data only: alias selection/admission is deliberately left to B.
             try:
                 update(path_budget=import_budget([value for _, value in inspected], destination))
@@ -1481,7 +1507,7 @@ class Importer:
             for index, (path, value) in enumerate(inspected):
                 update(index=index + 1, count=len(paths))
                 try:
-                    plan = archive_plan(path, destination, value, progress=update)
+                    plan = archive_plan(path, destination, value, progress=update, restore=restore is not None)
                     if plan['root'] not in seen:
                         plans.append(plan)
                         seen.add(plan['root'])
@@ -1493,7 +1519,7 @@ class Importer:
             try:
                 confirm_replacements([row for plan in plans for row in plan['replace_models']], reviewed)
             except ReviewRequired as error:
-                self.review(error, 'start', (list(paths), destination))
+                self.review(error, 'start', (list(paths), destination), **({} if restore is None else dict(restore=restore)))
                 return
             except Exception as error:
                 update(status='error', error=plain_text(error))

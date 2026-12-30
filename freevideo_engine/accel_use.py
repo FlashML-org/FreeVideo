@@ -192,7 +192,10 @@ def _here(root, wanted):
     from .comfy_bridge import engine_model_root
     from .model_providers import default_providers
     from .model_store import Store
+    from . import video_needs
     try:
+        if video_needs._record(root) is None:
+            return False                    # which files belong to every video cannot be said now
         base = engine_model_root(environ=dict(FREEVIDEO_HOME=str(root)))
         return here(wanted, Store(root, default_providers(base, root)).table()['models'])
     except Exception:                       # noqa: BLE001 - it is asked again with the next video
@@ -340,6 +343,17 @@ def _row(values):
             float(values.get('upscale_factor') or 2) if two else 2.)
 
 
+def models_for(root, record, values):
+    """The names of the models that a request with these steps can be made with: its level was saved or changed, or the set in use is
+    asked for by its steps, and several of them may have the same. It raises where one of them cannot be read now."""
+    from . import levels
+    from .chosen_model import usual
+    row = _row(values)
+    said = [level['request'] for level in levels.here(root).listing()['levels'] if (level['own'] or level['changed']) and level['usable']]
+    found = {one.get('model') or usual(record, own=True)[0] or 'vdn' for one in (*said, _in_use(root) and request(root)) if one and _row(one) == row}
+    return found or {model_for(root, record, values)}
+
+
 def model_for(root, record, values, levels_too=False):
     """The name of the video model a request with these steps is made with (accel_record names a first installation's 'vdn'), as
     stamp and comfy_bridge.generate choose it, for what is said of a request before it is queued. `record`: machine.json's.
@@ -351,11 +365,8 @@ def model_for(root, record, values, levels_too=False):
     def own():
         return usual(record, own=True)[0] or 'vdn'
     if levels_too:
-        from . import levels
-        said = [level['request'] for level in levels.here(root).listing()['levels'] if (level['own'] or level['changed']) and level['usable']]
-        found = {one.get('model') or own() for one in (*said, _in_use(root) and request(root)) if one and _row(one) == row}
-        if found:
-            return found.pop() if len(found) == 1 else None
+        found = models_for(root, record, values)
+        return found.pop() if len(found) == 1 else None
     use = None if row[0] else model_in_use(root, values)
     if use:
         return use['request']['model']
@@ -454,7 +465,7 @@ def waited(row):
         _waited.reset(token)
 
 
-def stamp(prompt, node, root):
+def stamp(prompt, node, root, parts=False):
     """Write the chosen attention and model, and which choice it was, into a request as it is queued. The attention goes with
     every level, the model with the steps it is for (_suits), and a set chosen later changes nothing already waiting. A page
     that has not yet seen the set in use sends the steps of an earlier one with its `at`: those are made as they are, without
@@ -502,6 +513,12 @@ def stamp(prompt, node, root):
         said = use = None
         if named:
             inputs[SET_KEY] = seen
+    none = (None, '', 'none')
+    if said and named and not parts and not inputs.get('continue_from') and said.get('fast_mode') not in none and inputs.get('fast_mode') in none \
+            and _row(dict(inputs, fast_mode=said['fast_mode']))[:3] == _row(said)[:3]:
+        # The page sent the steps of the level it names and not that they are Fast's: without its adapter they are no picture.
+        # Parts have two passes of eight steps and never those (part_steps).
+        inputs['fast_mode'] = said['fast_mode']
     if said:
         inputs[SET_KEY] = str(using.get('at') or '')
         if not requested_level(prompt, node) and own_steps(inputs, said) and (
@@ -536,6 +553,22 @@ def own_in_use(root):
     except Exception:                       # noqa: BLE001 - worked out as recommended
         logging.exception('[FreeVideo] The chosen acceleration could not be read')
         return False
+
+
+def named_for(root, values, at=''):
+    """{model, model_lora} a request with these values will name once it is queued (stamp), for what is worked out before that.
+    `at`: the quality level it is for, as the pages know it (levels.kept); without one, or one nobody knows any more, it goes by
+    the set in use. {}: the usual model."""
+    from .chosen_model import OWN
+    from .levels import kept as of_level
+    try:
+        level = of_level(root, at) if at and shown() else None
+    except (OSError, ValueError, KeyError, TypeError):
+        level = None                        # held just now, or not to be read
+    said = level['request'] if level else (model_in_use(root, values) or {}).get('request')
+    if said and said.get('model'):
+        return dict(model=said['model'], model_lora=said.get('model_lora') or '')
+    return dict(model=OWN) if (_own_name(root) if level else own_in_use(root)) else {}
 
 
 def _own_name(root):

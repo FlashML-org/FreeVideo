@@ -83,8 +83,9 @@ class EngineHost:
         return self.executor.folders.get_output_directory()
 
     def request_metadata(self, refine_from, upscale_from=None):
-        # The request document the engine writes is the record of this request; no workflow graph to embed.
-        return {}, dict(report_id=None, selected='original'), None
+        # The request document the engine writes is the record of this request, beside who asked for it and in which
+        # words; no workflow graph to embed.
+        return dict(self.record.get('asked') or {}), dict(report_id=None, selected='original'), None
 
     def chain_finished(self, chain, relative, report_id, continuation):
         runner = self.record.get('runner')
@@ -197,6 +198,7 @@ class EngineExecutor:
         if isinstance(extra, dict):
             from .. import page_state
             record['page'] = page_state.clean(extra.get('freevideo_page'))
+            record['asked'] = page_state.asked_for(extra)
         if named:
             agent = str(record['client'] or '').startswith('agent:')
             record['job'] = dict(id=run_id, origin='agent' if agent else 'page')

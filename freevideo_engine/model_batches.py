@@ -16,7 +16,7 @@ import re
 import time
 import types
 
-from . import disk_space
+from . import disk_space, download_parts
 from .long_paths import io_path
 from .model_store import LIVE, ModelError, Provider
 
@@ -91,6 +91,10 @@ class Files(Provider):
                     self._seen[key] = seen
             found.append(dict(id=key, kind=self.kind, bytes=row['bytes'], have_bytes=seen[2], ready=seen[1], needs=[]))
         return found
+
+    def begun(self, key):
+        row = self.table()[key]
+        return [dict(path=target, bytes=row['bytes'], digest=digest(row)) for target in row['targets']]
 
     def ids_for(self, tier=None, options=None):
         return []                # a purpose is answered by the chosen stack, not by what happens to be listed
@@ -193,6 +197,7 @@ class Files(Provider):
             for path in (target,) * (target in ours) + (target.with_name(target.name + '.partial'),
                                                         target.with_name(target.name + '.partial.source.json')):
                 io_path(path).unlink(missing_ok=True)
+            download_parts.forget(target.with_name(target.name + '.partial'))
         self._seen.pop(key, None)
 
 

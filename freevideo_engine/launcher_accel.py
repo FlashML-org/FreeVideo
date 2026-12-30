@@ -12,6 +12,7 @@ import threading
 import time
 
 from . import level_changes
+from .portable import unopened
 
 POLL = 1.           # seconds between two looks at a download
 FRESH = 60.         # an answer younger than this is not asked for again
@@ -25,8 +26,7 @@ def facts(folder, say, stop, *wanted):
     python, source, environ = installed_python(folder)
     environ = dict(environ, FREEVIDEO_HOME=str(folder), PYTHONIOENCODING='utf-8')
     process = processes.popen(processes.module_command('freevideo_engine.accel_facts', *wanted, python=python, source=source),
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environ, cwd=str(folder),
-                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environ, cwd=str(folder))
     stop.append(lambda: processes.end(process))
     seen = told = False
     with process.stdout as lines:
@@ -465,6 +465,8 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
                     where = folder()
                 except ValueError:
                     return
+                if unopened(where):
+                    return              # asked, it would write its first record: that is for a page somebody opened
                 self.reader = Reader(where, ask_facts or (lambda tell, stop: facts(where, tell, stop)), quietly=making or (lambda: False))
 
         @Slot()

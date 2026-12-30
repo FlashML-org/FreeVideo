@@ -60,6 +60,9 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'diagnose':
         from .diagnostics import main as diagnose
         raise SystemExit(diagnose(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == 'uninstall':
+        from .uninstall import main as uninstall
+        raise SystemExit(uninstall(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] == 'bench':
         from .benchmark import main as benchmark
         return benchmark(sys.argv[2:])
@@ -83,6 +86,7 @@ def main():
     doctor.add_argument('--without-video-models', action='store_true', help='With --require-paths: an image-only installation has no video model directories')
     doctor.add_argument('--out', type=Path, help='Save the complete kernel report, including optional failures')
     sub.add_parser('diagnose', help='Collect bounded local diagnostics, even after a failed setup')
+    sub.add_parser('uninstall', help='List what uninstalling FreeVideo would delete, and its size')
     sub.add_parser('optimize', help='Reuse a test report and validate bounded local tuning')
     sub.add_parser('resource-history', help='Inspect local performance and resource measurements (CPU only)')
     sub.add_parser('predict', help='Preview phase time and memory from local complete request history')
@@ -198,6 +202,7 @@ def main():
     duration.add_argument('--seconds', type=float)
     generate.add_argument('--continuation-snapshot', type=Path, help=argparse.SUPPRESS)
     generate.add_argument('--continuation-snapshot-sha256', help=argparse.SUPPRESS)
+    generate.add_argument('--stopped-run', type=Path, help=argparse.SUPPRESS)      # macos_resume: a folder whose passes are taken over
     for command in (generate, encode):
         command.add_argument('--encoder-python', '--comfy-python', dest='comfy_python',
                              default=os.environ.get('FREEVIDEO_COMFY_PYTHON', sys.executable))

@@ -60,9 +60,9 @@ def _colours(frame):
     from PIL import Image
     size, frame = (frame.width, frame.height), sdr(frame)
     if (frame.width, frame.height) != size:
-        return picture_size.resize(frame.to_image().convert('RGB'), size)
+        return picture_size.resize(video_colour.rgb(frame).to_image().convert('RGB'), size)
     if frame.format.name != 'yuv420p' or getattr(frame.color_range, 'value', frame.color_range) not in (0, 1):
-        return frame.to_image().convert('RGB')
+        return video_colour.rgb(frame).to_image().convert('RGB')
     y, cb, cr = frame.reformat(format='yuv444p', interpolation='BICUBIC').to_ndarray().astype(np.float32)
     kr, kb = (.2126, .0722) if getattr(frame.colorspace, 'value', frame.colorspace) == 1 else (.299, .114)
     y, cb, cr = (y - 16) * (255 / 219), (cb - 128) * (255 / 224), (cr - 128) * (255 / 224)

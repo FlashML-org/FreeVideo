@@ -738,8 +738,9 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
                 return
             networking.update(manual_source_switch=True,manual_source=selected_source)
             plan=dict(plan,manual_ranges=retained['ranges'],model_downloader='auto')
+    from .download_notes import watching
     try:
-        with cache:
+        with cache, watching(networking, path):
             while True:
                 try:
                     kwargs = ({'transfer_complete': transfer_complete}
@@ -1018,7 +1019,7 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
                     if not resource_failure:
                         network.source_health(networking, family, name, False)
                     network.event(networking, category=family, source=name, file=path.name, action='fallback',
-                                  method='native-sdk', reason=reason)
+                                  method='native-sdk', reason=reason, retained_bytes=retained)
                     break
             if resource_failure:
                 break  # Another SDK cannot solve the same machine RAM pressure.

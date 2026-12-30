@@ -190,9 +190,9 @@ class TableCache:
     def __init__(self, root, source_id, steps, task='t2va', *, manifest=None,
                  timesteps=None, channels=5376, device='cuda', fetch=True):
         from . import adaln_assets as assets
-        from .monitoring import save
         times = schedule_timesteps(steps, device='cpu', task=task) if timesteps is None else timesteps
         rows = [value.detach().float().cpu().tolist() for value in times]
+        self.receipts = {}
         self.identity = assets.identity(assets.weight_identity(manifest) if manifest is not None else source_id,
                                         rows, channels)
         self.device = device
@@ -264,12 +264,10 @@ class TableCache:
             return
         self.root.mkdir(parents=True, exist_ok=True)
         self.drop_stale_staging()
-        marker = self.root / 'identity.json'
-        if marker.exists():
-            if json.loads(marker.read_text(encoding='utf-8')) != self.identity:
-                raise ValueError('AdaLN table cache identity mismatch')
-        else:
-            save(marker, self.identity)
+        assets.own_folder(self.root, self.identity)
+        # What each table here was when this was opened. Another process that finds identity.json damaged takes the receipts away
+        # to make its tables again; those that are still the same bytes go on serving this one.
+        self.receipts = {path.stem: assets.receipt(path) for path in self.root.glob('[0-9][0-9]*.json')}
         if manifest is not None:
             self.optional_asset = assets.optional_table(self.identity, manifest)
             # An installation with the original projections computed the upscale clock's table from them, offline, before
@@ -284,43 +282,28 @@ class TableCache:
         if steps != len(self.identity['timesteps']):
             raise ValueError('AdaLN cache schedule length mismatch')
         path = self.root / f'{index:02d}.safetensors'
-        marker = path.with_suffix('.json')
-        checked = False
-        if self.asset is None and not (path.is_file() and marker.is_file()) and self.shared is not None:
-            path = self.shared / path.name
-            marker = path.with_suffix('.json')
         if self.asset is not None:
             row = next((r for r in self.asset['files'] if r['index'] == index), None)
             if row is None:
                 raise ValueError('Incomplete AdaLN model asset')
-        elif not path.is_file() or not marker.is_file():
-            if not self.fetch:
-                return self.placeholder(index)
-            if self.optional_asset is None:
-                return None
-            path.parent.mkdir(parents=True, exist_ok=True)
-            row = assets.download_table(path.parent, self.optional_asset, index)
-            self.optional_downloaded.add(index)
-            self.optional_download_bytes += row['bytes']
-        else:
-            # Only a table this cache computed itself; published tables setup installed beside it keep failing loudly.
-            local = path.parent == self.root
-            try:
-                row = json.loads(marker.read_text(encoding='utf-8'))
-                assets.check_table(path, row, self.identity)
-            except (OSError, ValueError):
-                if not local:
-                    raise
-                # Another process can be between renaming this table into place and writing its record. Read the
-                # record once more; a table that still does not match is computed again rather than failing.
-                try:
-                    row = json.loads(marker.read_text(encoding='utf-8'))
-                    assets.check_table(path, row, self.identity)
-                except (OSError, ValueError):
-                    return self.placeholder(index) if not self.fetch else None
-            checked = True
-        if not checked:
             assets.check_table(path, row, self.identity)
+        else:
+            # Another process can be between renaming a table of this folder into place and writing its record: looked at twice.
+            own, row = path, self.stored(path) or self.stored(path)
+            if row is None and self.shared is not None:
+                path = self.shared / path.name
+                row = self.stored(path)
+            if row is None:     # not here, or not whole: made or fetched again
+                if not self.fetch:
+                    return self.placeholder(index)
+                # One that was here is made again from the original weights where they are, without the network, as before.
+                if self.optional_asset is None or own.is_file() and (self.root.parent / 'adaln' / own.name).is_file():
+                    return None
+                path.parent.mkdir(parents=True, exist_ok=True)
+                row = assets.download_table(path.parent, self.optional_asset, index)
+                self.optional_downloaded.add(index)
+                self.optional_download_bytes += row['bytes']
+                assets.check_table(path, row, self.identity)
         if self.optional_asset is not None:
             published = next(r for r in self.optional_asset['files'] if r['index'] == index)
             if row['sha256'] == published['sha256']:
@@ -334,6 +317,18 @@ class TableCache:
         if not finite:
             raise ValueError('Nonfinite AdaLN model asset')
         return [state[f'step_{i}'].chunk(6, dim=-1) for i in range(steps)]
+
+    def stored(self, path):
+        """The receipt of the table here when the table is whole by it, else None."""
+        from . import adaln_assets as assets
+        for row in (assets.receipt(path.with_suffix('.json')), self.receipts.get(path.stem) if path.parent == self.root else None):
+            if row is not None:
+                try:
+                    assets.check_table(path, row, self.identity)
+                    return row
+                except (OSError, ValueError):
+                    pass
+        return None
 
     def placeholder(self, index):
         """Zeros in a missing table's shape and dtype, for compiling only.

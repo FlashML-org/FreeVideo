@@ -12,7 +12,7 @@ WORDS = 'Change this on the computer that runs FreeVideo.'
 
 # POST /freevideo/setup/<name>
 SETUP = frozenset(('inspect', 'install', 'use', 'cancel', 'calibrate', 'network-source', 'network-probe', 'network-token',
-                   'model-directories'))
+                   'model-directories', 'launcher-models'))
 # What the installer's task tells every device: how far it is, not the folders it works in.
 TASK = ('status', 'action', 'busy', 'interrupted', 'ready', 'wall_seconds', 'progress', 'phase_progress', 'active_tasks', 'download')
 

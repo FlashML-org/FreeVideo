@@ -1,0 +1,1 @@
+export{ma as queueClient}from"./opening-g61LN2NV.js";

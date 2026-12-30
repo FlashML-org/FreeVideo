@@ -14,6 +14,9 @@ _TOYS = (
     # es, pt
     r'(?P<a2>\w+) de (?:peluche|pel[úu]cia|trapo)', r'(?:osito|ursinho) de (?:peluche|pel[úu]cia)', r'(?:muñec[oa]|bonec[oa]) de (?:nieve|neve|madera|madeira|trapo|peluche|pel[úu]cia|pano|porcelana)',
     r'espantapájaros', r'espantalho', r'(?:marioneta|marionete|fantoche)', r'(?:robot|robô) de (?:juguete|brinquedo|cocina|cozinha|limpieza|limpeza|combate)',
+    # it
+    r'(?P<a8>\w+) di (?:peluche|pezza|stoffa)', r'orsacchiotto(?: di peluche)?', r'pupazzo(?: di (?:neve|pezza|peluche|stoffa))?', r'(?:bambola|burattino) di (?:legno|pezza|porcellana|stoffa)',
+    r'spaventapasseri', r'marionetta', r'robot (?:giocattolo|da cucina|da combattimento)',
     # fr
     r'(?P<a3>\w+) en peluche', r'nounours', r'poupée (?:en|de) (?:bois|chiffon|porcelaine|tissu)', r'épouvantail', r'bonhomme de neige', r'pantin(?: (?:en|de) bois)?',
     r'robot (?:jouet|ménager|de combat|de cuisine)',
@@ -29,13 +32,14 @@ _TOYS = (
 )
 _CARTOONS = (
     r'(?:cartoon|comic|zeichentrick)-?(?P<b1>\w+)', r'(?P<b2>\w+) de (?:dibujos animados|desenho animado|dessin animé|caricatura)', r'(?P<b3>\w+) (?:animad[oa]|kartun)',
+    r'(?P<b6>\w+) (?:dei cartoni(?: animati)?|da cartone animato)',
     r'(?:çizgi film|karikatür) (?P<b4>\w+?)(?:s[ıiuü])?', r'мультяшн\w+ (?P<b5>\w+)',
 )
 _ANY = {kind: re.compile(r'(?<!\w)(?:%s)(?!\w)' % '|'.join(words), re.IGNORECASE) for kind, words in ((TOY, _TOYS), (CARTOON, _CARTOONS))}
 # These say what they are without an article or a colour beside them; "Marioneta" or "Kukla" alone may be what somebody is called.
-_BARE_NO = re.compile(r'(?:marionet\w*|марионетка|маріонетка|fantoche|kukla|pantin|nounours|scarecrow|пугало|опудало)', re.IGNORECASE)
+_BARE_NO = re.compile(r'(?:marionet\w*|марионетка|маріонетка|fantoche|kukla|pupazzo|orsacchiotto|pantin|nounours|scarecrow|пугало|опудало)', re.IGNORECASE)
 _COLOURS = re.compile(
-    r'(?:silber\w*|silbrig\w*|bunt\w*|braun\w*|plateado|plateada|dorad[oa]|marrón|prateado|prateada|dourad[oa]|marrom|argentée?|dorée?|marron|brune?|perak|emas|cokelat|coklat|'
+    r'(?:silber\w*|silbrig\w*|bunt\w*|braun\w*|plateado|plateada|dorad[oa]|argentat[oa]|dorat[oa]|marrone|azzurr[oa]|carin[oa]|simpatic[oa]|marrón|prateado|prateada|dourad[oa]|marrom|argentée?|dorée?|marron|brune?|perak|emas|cokelat|coklat|'
     r'серебрист\w+|золотист\w+|коричнев\w+|срібляст\w+|gümüş|altın|kahverengi|rengarenk|'
     r'süß\w*|lind[oa]|bonit[oa]|fof[oa]|mignonn?e?|lucu|imut|мил\w{2}|мил[аеи]й?|sevimli|şirin|tatlı)', re.IGNORECASE)
 # Turkish says the looks first: "Yuvarlak kafalı, mavi gözlü gümüş bir robot".

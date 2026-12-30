@@ -55,6 +55,12 @@ def _picture_lora(path):
     return inspect_file(path)
 
 
+def _picture_lora_header(shapes):
+    from .image_gen.lora_branches import Header
+    from .image_gen.lora_kind import inspect_file
+    return inspect_file(Header(shapes))
+
+
 def _speech(samples, model):
     from . import speech
     return speech.probabilities(samples, model)
@@ -74,7 +80,7 @@ def _voice(samples):
     return dict(why=[]) if samples is None else _VOICES['embed'](samples)
 
 
-JOBS = dict(faces=_faces, picture_lora=_picture_lora, speech=_speech, voice=_voice)
+JOBS = dict(faces=_faces, picture_lora=_picture_lora, picture_lora_header=_picture_lora_header, speech=_speech, voice=_voice)
 
 
 KINDS = ('ValueError', 'OSError', 'WeightsError', 'SpeechError')

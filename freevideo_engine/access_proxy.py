@@ -42,6 +42,9 @@ WELCOME_SECONDS, WELCOME_UNREAD = 3, 5      # an open line is checked again this
 PROOF_COOKIE = 'freevideo_proof'
 DAYS = 30
 LOGIN_PATH = '/m/login'
+# The phone's own page of 0.6, a conversation with the assistant and its jobs: kept for one version at this address, which
+# nothing links to. /m/ opens FreeVideo itself, on a phone as on a computer.
+OLD_PHONE_PATH = '/m/old'
 def password_page(request, *, incorrect=False, retry_after=0, status=401):
     response = device_pages.password(request, LOGIN_PATH, incorrect=incorrect, retry_after=retry_after,
                                      minutes=math.ceil(retry_after / 60), status=status)
@@ -51,8 +54,19 @@ def password_page(request, *, incorrect=False, retry_after=0, status=401):
     return response
 
 
+def asked_on(request):
+    """Where a right password leads: back to the page of FreeVideo it was asked on, else to FreeVideo's first page."""
+    try:
+        said = urlsplit(request.headers.get('Referer', ''))
+    except ValueError:
+        return '/'
+    if said.netloc != request.host or not said.path.startswith('/app/'):
+        return '/'
+    return said.path + ('?' + said.query if said.query else '')
+
+
 def phone_file(path, root=None):
-    """The page file /m/<name> stands for: .js/.css directly inside web/, the two wordmark SVGs and the glass skin phone.js loads (/m/ itself is PHONE_PAGE)."""
+    """The page file /m/<name> stands for: .js/.css directly inside web/, the two wordmark SVGs and the glass skin phone.js loads (OLD_PHONE_PATH itself is PHONE_PAGE)."""
     root = (root or PHONE_WEB).resolve()
     name = path[len('/m/'):]
     if not (PHONE_FILE.fullmatch(name) or name in PHONE_ASSETS):
@@ -144,8 +158,14 @@ async def needs_proof(request, secret):
 # (FreeVideo restarted) is sent once more with the current one, which the refusal brought; when that fails too, the page
 # hears 'freevideo-proof-expired' (web/proxy_proof.js says so). The wrappers name the functions they wrap
 # (freevideoNative), so the page's check for other programs wrapping fetch still sees through them.
+# A device whose sign-in has ended (another password, another link, not remembered) is refused every request: the open page
+# is loaded again, once, and the password or the link is asked for, instead of failing at each press. Not while there are
+# words in the box being written in, or in the assistant's, which are kept nowhere else (a phone's browser asks nothing
+# before it leaves): then the next refusal is looked at. Half a second is waited, as words that could not be sent are put
+# back into their box first.
 # scripts/test_proxy_page_proof.mjs runs this text.
 PROOF_SCRIPT_PATH = '/m/proof.js'
+SIGNED_OUT = 'X-FreeVideo-Signed-Out'       # on the link's own refusal, which a script gets as JSON
 PAGE_PROOF_SCRIPT = r"""(() => {
     if (window.fetch && window.fetch.freevideoProof) return;
     const COOKIE = /(?:^|;\s*)freevideo_proof=([0-9a-f]{64})(?:;|$)/, UNSAFE = /^(POST|PUT|PATCH|DELETE)$/i, HEADER = 'X-FreeVideo-CSRF';
@@ -155,16 +175,26 @@ PAGE_PROOF_SCRIPT = r"""(() => {
         if (!answer || answer.status !== 403) return false;
         try { return (await answer.clone().json())?.error?.code === 'page_session_required'; } catch { return false; }
     };
+    let left = false, waits = 0;
+    const words = box => !!box && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(box.type || '')
+        && !!String('value' in box ? box.value : box.isContentEditable ? box.textContent : '').trim();
+    const writing = () => words(document.activeElement) || [...document.querySelectorAll('.fv-chat-input textarea')].some(words);
+    const seen = (answer, url) => {
+        if (left || !answer || answer.status !== 401 && answer.status !== 429 || !own(url)) return answer;
+        if (!answer.headers.get('X-FreeVideo-Signed-Out') && !/^text\/html/i.test(answer.headers.get('Content-Type') || '')) return answer;
+        if (!waits) waits = setTimeout(() => { waits = 0; if (!left && !writing()) { left = true; location.reload(); } }, 500);
+        return answer;
+    };
     const native = window.fetch;
     const proved = async function (input, init) {
         let request;
         try { request = new Request(input, init); } catch { return native.call(window, input, init); }
-        if (!UNSAFE.test(request.method) || !own(request.url) || !proof()) return native.call(window, input, init);
-        const send = () => {
+        if (!UNSAFE.test(request.method) || !own(request.url) || !proof()) return seen(await native.call(window, input, init), request.url);
+        const send = async () => {
             const copy = request.clone();
             const headers = new Headers(copy.headers);
             headers.set(HEADER, proof());
-            return native.call(window, new Request(copy, {headers}));
+            return seen(await native.call(window, new Request(copy, {headers})), request.url);
         };
         const first = await send();
         if (!await expired(first)) return first;
@@ -210,11 +240,6 @@ HOP_BY_HOP = frozenset(('connection', 'keep-alive', 'proxy-authenticate', 'proxy
                         'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length'))
 
 
-def on_phone(request):
-    """A phone's browser says Mobile; a computer's or a tablet's does not."""
-    return 'mobi' in request.headers.get('User-Agent', '').lower() or request.headers.get('Sec-CH-UA-Mobile') == '?1'
-
-
 def input_allowed(request):
     """False for a /view request that would read from the input folder outside FreeVideo's own folders."""
     if request.path not in ('/view', '/api/view'):
@@ -248,7 +273,7 @@ def supplied(request):
 def denied(request):
     if 'text/html' in request.headers.get('Accept', ''):
         return device_pages.link(request)
-    return web.json_response(dict(error='This FreeVideo server needs its access token.'), status=401)
+    return web.json_response(dict(error='This FreeVideo server needs its access token.'), status=401, headers={SIGNED_OUT: '1'})
 
 
 def program_refused(status, code, message, action):
@@ -293,7 +318,7 @@ def create(upstream, token, engine=None):
 
     def browser_headers(response, request):
         device = request.get('lan_device')
-        if device and request.path in ('/m/', '/m/csrf'):
+        if device and request.path in (OLD_PHONE_PATH, '/m/csrf'):
             response.headers['X-FreeVideo-CSRF'] = proxy_identity.csrf(proof_secret, device)
         if device:
             # The signed-in page reads its proof here (web/proxy_proof.js), with no request of its own; this proxy never
@@ -350,7 +375,7 @@ def create(upstream, token, engine=None):
             value = await asyncio.to_thread(auth.issue, remember, time.time())
             auth.attempts.success(ip)
             auth.log(ip, 'success')
-            response = web.Response(status=303, headers={'Location': '/m/', 'Cache-Control': 'no-store'})
+            response = web.Response(status=303, headers={'Location': asked_on(request), 'Cache-Control': 'no-store'})
             response.set_cookie(DEVICE_COOKIE, value, max_age=REMEMBER_SECONDS if remember else None,
                                 httponly=True, samesite='Lax', secure=request.secure, path='/')
             return response
@@ -571,11 +596,10 @@ def create(upstream, token, engine=None):
                 response = web.json_response(dict(csrf=proxy_identity.csrf(proof_secret, request['lan_device'])))
             elif request.path == PROOF_SCRIPT_PATH:
                 response = web.Response(text=PAGE_PROOF_SCRIPT if request.method == 'GET' else '', content_type='text/javascript', charset='utf-8')
-            elif request.path == '/m/' and not on_phone(request) and 'text/html' in request.headers.get('Accept', ''):
-                # The one link the launcher shows, opened on another computer: FreeVideo itself, not its phone page, which
-                # only talks to a connected assistant.
-                response = web.Response(status=303, headers={'Location': '/'})
             elif request.path == '/m/':
+                # The one link the launcher shows, or a bookmark of it: FreeVideo itself.
+                response = web.Response(status=303, headers={'Location': '/'})
+            elif request.path == OLD_PHONE_PATH:
                 response = web.Response(text=PHONE_PAGE if request.method == 'GET' else '', content_type='text/html', charset='utf-8')
             else:
                 found = phone_file(request.path)

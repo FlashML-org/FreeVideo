@@ -117,6 +117,41 @@ def directory(value):
     return 'adaln-tables-v2-' + digest(value)[:24]
 
 
+def receipt(path):
+    """What this small file says of the table beside it; None when it is missing, empty, cut short or of another kind."""
+    try:
+        row = json.loads(Path(path).read_text(encoding='utf-8'))
+        return dict(bytes=int(row['bytes']), sha256=str(row['sha256']))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def own_folder(root, value):
+    """Make `root` the folder of the tables of this identity, whatever its identity.json said before.
+
+    One that cannot be read says nothing against the tables beside it: each is checked by its own receipt. One that names
+    other tables does: their receipts go, so that each is made or fetched again, and nobody has to clear the folder."""
+    from .monitoring import save
+    root = Path(root)
+    marker = root / 'identity.json'
+    try:
+        known = json.loads(marker.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        known = None
+    if known == value:
+        return
+    if known is not None:
+        for other in root.glob('*.json'):
+            if re.fullmatch('[0-9]{2,}[.]json', other.name):
+                other.unlink(missing_ok=True)
+    try:
+        save(marker, value, durable=True)
+    except OSError:
+        if known is not None:       # it would go on naming other tables
+            raise
+        # Held by another program, or a folder that is read only: the tables are checked one by one all the same.
+
+
 def check_table(path, row, expected, *, verify_hash=True):
     if not Path(path).is_file() or Path(path).stat().st_size != row['bytes']:
         raise ValueError('AdaLN table integrity failure (missing or wrong size): ' + str(path))
@@ -207,7 +242,8 @@ def download_table(root, table, index):
 
     A network failure must propagate, not fall back to downloading 26 GB of
     projection weights. Valid locally computed tables are handled by TableCache
-    before reaching this function.
+    before reaching this function: a table or receipt that is here all the same is not whole,
+    and is replaced (the table is set aside first).
     """
     from . import network
     from .monitoring import save
@@ -215,10 +251,6 @@ def download_table(root, table, index):
     row = next(r for r in table['files'] if r['index'] == index)
     path = asset_path(root, '%02d.safetensors' % index)
     marker = path.with_suffix('.json')
-    if marker.is_file():
-        previous = json.loads(marker.read_text(encoding='utf-8'))
-        if any(previous.get(key) != row[key] for key in ('bytes', 'sha256')):
-            raise ValueError('Missing locally computed AdaLN table; original receipt retained: ' + str(path))
     remaining = sum(r['bytes'] for r in table['files'] if
                     not asset_path(root, '%02d.safetensors' % r['index']).is_file())
     if disk_space.free_bytes(root) < remaining + 64 * 1024**2:
@@ -237,7 +269,7 @@ def download_table(root, table, index):
     progress(0, row['bytes'], 0.)
     network.download(network.model_urls(plan, source), path, row['sha256'], progress,
         network=plan, keep_going=network.REQUEST_WAITS, size=row['bytes'], category=network.model_family(source), headers_for=model_headers, keep_partial=True,
-        stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
+        replace_wrong=True, stall_seconds=30, slow_seconds=15, low_speed_limit=64 * 1024)
     check_table(path, row, table['identity'])
     save(marker, dict(bytes=row['bytes'], sha256=row['sha256']))
     progress(row['bytes'], row['bytes'], 0.)

@@ -9,7 +9,7 @@ name given ("called", 叫...) or the words of a man who is also a beast (werewol
 card had before this judgement; the other way, a person drawn as an animal, would spoil the card, so a doubt is a person.
 
 The words are the languages of the app's menus (English, Chinese simplified and traditional, German, Spanish, French,
-Indonesian, Portuguese, Russian, Ukrainian, Turkish). The whole description has to be an animal's looks: "an old hare in the
+Indonesian, Italian, Portuguese, Russian, Ukrainian, Turkish). The whole description has to be an animal's looks: "an old hare in the
 workshop, oily overalls" names an animal in its first words and is a person. A set phrase for people ("black sheep",
 "老狐狸") is a person too. What the words leave open is drawn as a person; it is not asked of a model.
 """
@@ -28,7 +28,7 @@ WEAR_SENTENCE = 'The person wears the clothes given in this description; if none
 
 # Endings a word may take in each script (case, number): a word is whole, with one of these or none.
 _ENDS = {
-    'en': r'(?:s|es)?', 'de': r'(?:e|en|er|es|s|n)?', 'es': r'(?:s|es)?', 'pt': r'(?:s|es)?', 'fr': r'(?:s|x)?', 'id': r'',
+    'en': r'(?:s|es)?', 'de': r'(?:e|en|er|es|s|n)?', 'es': r'(?:s|es)?', 'pt': r'(?:s|es)?', 'fr': r'(?:s|x)?', 'id': r'', 'it': r'',
     # Nominative and accusative only: a genitive plural ("укротитель тигров") is a modifier, not the subject.
     'ru': r'(?:а|у|ы|и|я|ю)?',
     'uk': r'(?:а|у|и|і|я|ю)?',
@@ -66,6 +66,27 @@ _WORDS = {
                'student|polizist|bauer|arbeiter|namens|genannt|werwolf|vermenschlicht|menschlich|braut|bräutigam|schüler|studentin|besitzer|jäger|reiter|oma|opa|tante|onkel|schwester|bruder|tochter|sohn|ehefrau|ehemann|teenager|tänzerin|sängerin|schauspieler|mönch|nonne|priester|seemann|pilot|astronaut|krieger|held|heldin|kaiser|kämpfer|fremder|händler',
         garment='trägt|tragen|getragen|gekleidet|anzug|mantel|jacke|hemd|kleid|rock|hose|uniform|umhang|'
                 'rüstung|schürze'),
+    'it': dict(
+        animal='volpe|volpacchiotto|volpacchiotta|gatto|gatta|gattino|gattina|micio|micia|cane|cagnolino|cagnolina|cucciolo|cucciola|lupo|lupetto|lupacchiotto|orso|'
+        'orsa|orsetto|orsacchiotto|coniglio|coniglietto|coniglietta|cervo|cerbiatto|cavallo|cavallino|pony|mucca|maiale|maialino|pecora|pecorella|agnello|'
+        'agnellino|capra|capretta|tigre|tigrotto|leone|leonessa|leoncino|leopardo|ghepardo|elefante|elefantino|scimmia|scimmietta|panda|scoiattolo|procione|'
+        'riccio|topo|topolino|ratto|criceto|lontra|tasso|asino|asinello|cammello|giraffa|zebra|canguro|koala|rana|tartaruga|tartaruga marina|lucertola|serpente|'
+        'coccodrillo|dinosauro|drago|draghetto|toro|giumenta|puledro|vitello|vitellino|lince|cinghiale|bufalo|bisonte|ippopotamo|rinoceronte|gorilla|scimpanzé|'
+        'bradipo|alpaca|rospo|camaleonte|iguana|labrador|husky|bulldog|barboncino|bassotto|levriero|castoro|furetto|mulo|puma|giaguaro|pantera|iena|donnola|'
+        'istrice|marmotta|renna|capriolo|daino',
+        bird='pappagallo|pappagallino|gufo|gufetto|aquila|falco|corvo|passero|cigno|anatra|papera|paperella|anatroccolo|pulcino|gallina|gallo|tacchino|pinguino|'
+        'fenicottero|piccione|colomba|pavone|colibrì|uccello|uccellino|canarino|tucano|struzzo|cicogna|airone|gabbiano|cocorita|rondine|gazza|avvoltoio|'
+        'pellicano|civetta|barbagianni|picchio|pettirosso',
+        fish='pesce|pesciolino|carpa|squalo|salmone|cavalluccio marino|delfino|balena|tonno|orca|anguilla|pesce rosso|pesce pagliaccio|pesce palla',
+        person='donna|uomo|bambina|bambino|ragazza|ragazzo|ragazzino|ragazzina|persona|gente|signore|signora|signor|signorina|anziano|anziana|giovane|capitano|cuoco|'
+        'cuoca|chef|medico|dottore|dottoressa|maestro|maestra|professore|professoressa|un re|il re|regina|principe|principessa|cavaliere|mago|maga|strega|'
+        'stregone|pirata|detective|investigatore|investigatrice|soldato|soldatessa|scienziato|scienziata|studente|studentessa|poliziotto|poliziotta|contadino|'
+        'contadina|operaio|operaia|chiamato|chiamata|di nome|lupo mannaro|licantropo|antropomorfo|umanoide|fidanzata|fidanzato|sposa|sposo|padrone|padrona|'
+        'proprietario|proprietaria|cacciatore|cacciatrice|cowboy|nonna|nonno|zia|zio|sorella|fratello|figlia|figlio|moglie|marito|adolescente|ballerina|'
+        'ballerino|cantante|attore|attrice|monaco|monaca|suora|prete|marinaio|pilota|astronauta|guerriero|guerriera|eroe|eroina|imperatore|imperatrice|'
+        'sconosciuto|mercante|pastore|pastorella|infermiera|infermiere|addestratore|addestratrice|domatore|domatrice|allevatore|allevatrice|veterinario|'
+        'veterinaria|fantino|travestito|travestita',
+        garment='indossa|indossando|vestito|vestita|abito|cappotto|giacca|camicia|gonna|pantaloni|uniforme|mantello|armatura|grembiule'),
     'es': dict(
         animal='zorro|gato|gatito|perro|cachorro|lobo|oso|conejo|ciervo|caballo|poni|vaca|cerdo|oveja|cordero|cabra|tigre|león|leopardo|guepardo|'
                'elefante|mono|panda|ardilla|mapache|erizo|ratón|rata|hámster|nutria|tejón|burro|camello|jirafa|cebra|canguro|koala|rana|'
@@ -226,7 +247,7 @@ for _language, _kinds_of in _MORE_WORDS.items():
 
 # The languages whose animal, bird and fish words are used. A language that does not pass the sentence tests is left out
 # and its descriptions are drawn as people, as before this judgement; the person words are always read in every language.
-ALL_LANGUAGES = ('en', 'zh', 'de', 'es', 'fr', 'id', 'pt', 'ru', 'tr', 'uk')
+ALL_LANGUAGES = ('en', 'zh', 'de', 'es', 'fr', 'id', 'it', 'pt', 'ru', 'tr', 'uk')
 ANIMAL_LANGUAGES = ALL_LANGUAGES
 
 
@@ -240,6 +261,11 @@ _MODIFIERS = {
           'shiba|inu|retriever|labrador|husky|corgi|persian|siamese|tabby|puppy|kitten|long|short|and|with|bushy|curly|thick|soft|smooth|round|fluffy|sleek|pure|plain|mixed|baby|newborn|grown|tall|huge',
     'de': 'ein|eine|einen|einem|der|die|das|flauschig|weiß|schwarz|braun|grau|golden|orange|rot|getigert|gefleckt|gestreift|klein|groß|jung|alt|süß|schön|niedlich|'
           'wild|shiba|inu|bunt|dick|grün|blau|gelb|rosa|cremefarben|silbern|dunkel|hell|langhaarig|kurzhaarig|echt|und|mit|buschig|weich|rund|zart',
+    'it': 'un|uno|una|il|lo|la|bianc|nero|nera|grigi|marrone|dorat|argentat|arancion|rosso|rossa|rossicci|fulv|tigrat|macchiat|pezzat|maculat|striat|piccol|'
+          'grande|gross|giovane|vecchi|bello|bella|carino|tenero|tenera|adorabil|cicciott|paffut|peloso|pelosa|soffic|morbid|selvatic|bicolore|tricolore|azzurr|blu|verde|'
+          'giall|rosa|crema|beige|turches|viola|scuro|scura|chiaro|chiara|brillant|colorat|variopint|reale|adulto|adulta|e|con|molto|enorm|gigantesc|minuscol|'
+          'magro|magra|snell|robust|muscolos|curios|giocos|arruffat|lanos|squamos|spinos|setos|lungo|lunga|lunghi|lunghe|corto|corta|corti|corte|rotond|tondo|'
+          'tonda|albin|mesi|settiman|appuntit|pendent|folto|folta|folti|folte|riccio|riccia|alto|alta|basso|bassa|imponent|simpatic|buffo|buffa',
     'es': 'un|una|unos|unas|el|la|blanc|negr|marr|gris|dorad|naranj|roj|atigrad|manchad|rayad|pequeñ|grand|joven|viej|lind|hermos|bonit|tiern|adorabl|'
           'gordit|peludo|esponj|suav|salvaje|bicolor|tricolor|azul|verd|amarill|rosad|crema|plateado|oscur|clar|brillant|colorid|real|y|con|mullid|peludit',
     'pt': 'um|uma|uns|umas|o|a|os|as|branc|pret|marrom|cinz|dourad|laranj|vermelh|rajad|malhad|pequen|grand|jovem|velh|lind|bonit|fofo|fofinh|adoráv|'
@@ -300,6 +326,7 @@ def _modifier_pattern():
             if word:
                 extra = 0 if len(word) <= 2 else (2 if len(word) <= 4 else 4)
                 alternatives.append(re.escape(word) + (r'\w{0,%d}' % extra if extra else ''))
+    alternatives.append('bel')   # "un bel gatto": with nothing more, as "Bell" is a name
     return re.compile('|'.join(sorted(set(alternatives), key=len, reverse=True)), re.IGNORECASE)
 
 
@@ -320,7 +347,7 @@ _MORE_GARMENT = re.compile(
 _NOT_HUMAN = re.compile(
     r'(?<!\w)(?:robots?|snowm[ae]n|statues?|dolls?|puppets?|toys?|monsters?|ghosts?|aliens?|golems?|plush|'
     r'roboter|schneemann|statue|puppe|monster|geist|muñeco|muñeca|boneco|boneca|poupée|bonhomme de neige|boneka|robot|'
-    r'робот|снеговик|статуя|кукла|монстр|привидение|лялька|сніговик|привид|kardan adam|heykel|bebek|canavar|hayalet)(?!\w)'
+    r'робот|снеговик|статуя|кукла|монстр|привидение|лялька|сніговик|привид|kardan adam|heykel|bebek|canavar|hayalet|statua|bambola|burattino|pupazzo(?: di neve)?|mostro|fantasma|spaventapasseri|alieno|giocattolo)(?!\w)'
     r'|机器人|機器人|雪人|石头人|石頭人|玩偶|娃娃|怪物|幽灵|幽靈|外星|雕像|木偶|人偶|机甲|機甲|傀儡|僵尸|僵屍', re.IGNORECASE)
 
 # Words before which the subject's phrase ends (a preposition, a conjunction, a relative), and the ones it may begin with.
@@ -329,6 +356,7 @@ _CUT = re.compile(
     r'mit|auf|und|von|der|die|das|bei|'
     r'con|en|sobre|y|de|que|junto|'
     r'com|em|e|ao|'
+    r'dal|dalla|dallo|dai|dagli|dalle|col|coi|nel|nella|sul|sulla|che|senza|mentre|accanto|vicino|'
     r'avec|à|dans|sur|et|du|des|qui|aux|'
     r'dengan|di|dan|yang|pada|dari|'
     r'с|со|в|на|и|у|из|рядом|з|із|і|поруч|'
@@ -338,7 +366,7 @@ _OF_ITS_LOOKS = re.compile(
     r'\s+(?:\w+\s+)?(?:ojos|olhos|yeux|cola|cauda|queue|rabo|colores|cores|couleurs|pelo|pelaje|pelagem|poil|pelage|orejas|orelhas|oreilles|patas|pattes|'
     r'manchas|rayas|listras|rayures|plumas|penas|plumes)(?!\w)', re.IGNORECASE)
 _ARTICLE = re.compile(
-    r'^(?:a|an|the|one|two|three|some|ein|eine|einen|einem|der|die|das|un|una|uno|el|la|le|les|une|um|uma|o|a|os|as|seekor|sebuah|'
+    r'^(?:a|an|the|one|two|three|some|ein|eine|einen|einem|der|die|das|un|una|uno|il|lo|el|la|le|les|une|um|uma|o|a|os|as|seekor|sebuah|'
     r'seorang|se|bir|одна|один|одно|ця|цей|це|эта|этот|это)$', re.IGNORECASE)
 _PIECE = re.compile(r'[,;:.!?()\[\]{}\n，、；：。！？（）【】]')
 _CJK = re.compile(r'[\u3400-\u9fff]')
@@ -348,7 +376,7 @@ _ZH_VERB = re.compile(r'[着了过把被和跟与及给带养骑牵抱提举拿�
 _ZH_COLOUR = re.compile(r'[红紅黄黃蓝藍绿綠白黑灰棕橘橙粉紫花]')
 _YOUNG = r'(?:宝宝|寶寶|幼崽|崽|仔|们|們|儿|兒)?'
 _ANIMAL_KINDS = ((BIRD, _BIRD_RE), (FISH, _FISH_RE), (ANIMAL, _ANIMAL_RE))
-_NOUN_FIRST = ('es', 'pt', 'fr', 'id')   # "un zorro rojo": the noun comes first, so a first word of these languages counts
+_NOUN_FIRST = ('es', 'pt', 'fr', 'id', 'it')   # "un zorro rojo": the noun comes first, so a first word of these languages counts
 _NEVER = re.compile(r'(?!)')
 _KINDS_CACHE = {}
 
@@ -506,15 +534,16 @@ def subject_of(description):
 def _close_up(description):
     """The words with one plain space between them (a line's end stays one): every search below would try a long run of blanks
     from each of them anew, and a name of two words copied from a web page may hold another kind of space."""
-    return re.sub(r'\s+', lambda run: '\n' if '\n' in run[0] else ' ', description or '')
+    description = re.sub(r"(?i)(?<![\w'’])un['’](?=\w)", lambda run: run[0][:2] + ' ', description or '')   # "un'aquila"
+    return re.sub(r'\s+', lambda run: '\n' if '\n' in run[0] else ' ', description)
 
 
 # "Young" is a person's own word in some languages ("una joven", "genç"), and an animal's age beside its name.
-_YOUNG_WORD = re.compile(r'(?<!\w)(?:joven|jovem|jeune|junge[rs]?|молод(?:ой|ая|ое|ий|а)|genç)(?!\w) ?', re.IGNORECASE)
+_YOUNG_WORD = re.compile(r'(?<!\w)(?:joven|jovem|jeune|giovane|junge[rs]?|молод(?:ой|ая|ое|ий|а)|genç)(?!\w) ?', re.IGNORECASE)
 _ZH_YOUNG_WORD = re.compile(r'^((?:[一二两兩这這那]\s*)?[只匹头隻頭羽尾])(?:很|非常)?(?:年轻|年輕)的?')
 _COUNTED_ONE = re.compile(r'^(?:une?|una|uma|ein[er]?)\s|(?<!\w)bir(?!\w)', re.IGNORECASE)
 # With "young" before them these are ambitious young men.
-_YOUNG_MEN = re.compile(r'(?<!\w)jeunes? (?:loup|coq|lion|poulain|requin|premier)|(?<!\w)junger? (?:hüpfer|hund|hirsch|wilder)|(?<!\w)genç (?:bir )?(?:aslan|kurt)(?!\w)', re.IGNORECASE)
+_YOUNG_MEN = re.compile(r'(?<!\w)giovane (?:lupo|leone|squalo)|(?<!\w)jeunes? (?:loup|coq|lion|poulain|requin|premier)|(?<!\w)junger? (?:hüpfer|hund|hirsch|wilder)|(?<!\w)genç (?:bir )?(?:aslan|kurt)(?!\w)', re.IGNORECASE)
 
 
 def _without_young(said):
@@ -542,7 +571,7 @@ def _person_or_animal(description):
     if not text or not ANIMAL_LANGUAGES:
         return PERSON
     said = next((piece.strip() for piece in _PIECE.split(text) if piece.strip()), '')
-    if _is_a_saying(said) and not _ANIMAL_LOOKS.search(text):
+    if _named_after_an_animal(said) or _is_a_saying(said) and not _ANIMAL_LOOKS.search(text):
         return PERSON
     if (aged := _without_young(said)) != said:
         said, text = aged, text.replace(said, aged, 1)
@@ -566,6 +595,7 @@ _OTHER_NAMES = re.compile(
     r'(?:elephant |leopard |harp )?seals?|walrus(?:es)?|(?:fruit |vampire )?bats?|'
     r'hormigas? le[oó]n|arañas? lobo|ciervos? volantes?|(?:le[oó]n(?:es)?|lobos?|elefantes?|leopardos?|vacas?|erizos?) marin[oa]s?|erizos? de mar|'
     r'araignées?[- ]loups?|cerfs?[- ]volants?|(?:lions?|éléphants?|léopards?|vaches?) de mer|phoques?|chauves?[- ]souris|'
+    r'formica leone|ragno lupo|cervo volante|(?:leone|elefante|leopardo) marino|riccio di mare|ragno|pipistrello|'
     r'(?:singa|anjing|gajah|macan tutul|sapi|landak) laut|'
     r'formigas?[- ]leão|aranhas?[- ]lobo|(?:leão|leões|lobos?|elefantes?|leopardos?)[- ]marinhos?|peixes?[- ]boi|ouriços?[- ]do[- ]mar|'
     r'муравьин\w+ ль?[ев]\w*|паук\w*|жук\w*|морск\w+ (?:лев|льв|кот|слон|леопард|коров|[её]ж)\w*|летуч\w+ мыш\w*|'
@@ -614,21 +644,22 @@ def animal_kind(description):
 # Parts only an animal has: after a bare animal's word they say it is no name ("小狐狸，尾巴很大").
 _ANIMAL_LOOKS = re.compile(
     r'(?<!\w)(?:tail|paws?|muzzle|beak|whiskers|hoo(?:f|ves)|antlers|fins?|feathers|schwanz|pfoten?|schnauze|schnabel|federn|cola|patas|hocico|pico|plumas|'
-    r'queue|pattes|museau|bec|plumes|cauda|rabo|focinho|bico|penas|ekor|cakar|moncong|paruh|bulu|хвост\w*|лап\w*|морд\w*|клюв\w*|хв[оі]ст\w*|дзьоб\w*|'
+    r'queue|pattes|museau|bec|plumes|cauda|rabo|focinho|bico|penas|coda|zampe|muso|becco|piume|artigli|collare|ekor|cakar|moncong|paruh|bulu|хвост\w*|лап\w*|морд\w*|клюв\w*|хв[оі]ст\w*|дзьоб\w*|'
     r'kuyruk\w*|kuyruğu|pati\w*|gaga\w*|tüylü|collar|halsband|coleira|ошейник\w*|нашийник\w*|tasma\w*)(?!\w)|尾巴|项圈|項圈|铃铛|鈴鐺|耳朵耷拉|爪子|皮毛|毛茸茸|羽毛|鳞片|鱗片|四条腿|四條腿', re.IGNORECASE)
 # The same, and what people have too (eyes, ears): beside a phrase that is an animal's it is the animal's.
 _LOOKS = re.compile(
     r'(?<!\w)(?:eye[sd]?|ears?|eared|fur|furred|coat|legs?|nose|neck|mane|belly|wings?|stripes?|spots?|markings|scales?|horns?|auge\w*|\w*äugig\w*|ohr\w*|fell|'
     r'\w*beinig\w*|beine?n?|nase|mähne|bauch|flügeln?|streifen|flecken|hörner\w*|ojos?|orejas?|pelo|pelaje|hocico|melena|alas?|rayas|manchas|cuernos|olhos?|orelhas?|'
     r'pelagem|juba|asas?|listras|chifres|yeux|œil|oreilles?|poils?|pelage|crinière|ailes?|rayures|taches|cornes|mata|telinga|kaki|sayap|surai|tanduk|loreng|belang|'
+    r'occhi|occhio|orecchie|orecchio|pelliccia|naso|collo|criniera|strisce|macchie|corna|pancia|le ali|zanne|proboscide|squame|pinne|guscio|'
     r'глаз\w*|уш\w*|ух\w*|шерст\w*|грив\w*|крыл\w*|ног\w*|нос\w*|рог\w*|вух\w*|вуш\w*|оч\w*|шерсть|крил\w*|ніг\w*|ног\w*|göz\w*|kulak\w*|kulağ\w*|tüy\w*|'
     r'kanat\w*|yele\w*|bacak\w*|burn\w*|boynuz\w*|colores|cores|couleurs|skin|blaze|shell|stacheln|trunk|tusks?|haut|mähne|flossen?|schlappohren|rüssel|stoßzähne\w*|crin|piel|aletas?|trompa|colmillos|crina|pele|barbatanas?|presas|peau|nageoires?|voile|trompe|défenses|kulit|berkulit|sirip|bersirip|bersayap|bersurai|bertanduk|berekor|matanya|belalai|gading|кож\w*|плавник\w*|хобот\w*|бивн\w*|шкір\w*|плавц\w*|хобот|бивн\w*|deri\w*|yüzgeç\w*|hortum\w*|yele\w*)(?!\w)|眼(?![镜鏡影线線])|耳(?![环環机機钉釘坠墜])|毛(?![衣衫巾笔筆])|翅|(?<![主配])角(?!色)|鬃|腿(?!长|長)|鼻(?!环|環|钉|釘)|花纹|花紋|斑|条纹|條紋|尾|嘴(?!甜|硬|碎|贫|貧)|肚|[头頭](?![发髮盔巾像牌])|胸(?!肌|针|針)|背(?![心包着著])|牙(?![套医醫])|皮(?![衣肤膚鞋带帶夹夾])|鳍|鰭|鳞|鱗', re.IGNORECASE)
 _NO_LEGS = re.compile(
-    r'(?<!\w)(?:snakes?|cobras?|pythons?|vipers?|schlangen?|kobras?|serpientes?|culebras?|víboras?|serpentes?|cobras?|jiboias?|serpents?|couleuvres?|vipères?|'
+    r'(?<!\w)(?:snakes?|cobras?|pythons?|vipers?|schlangen?|kobras?|serpientes?|culebras?|víboras?|serpentes?|cobras?|jiboias?|serpents?|couleuvres?|vipères?|vipera|biscia|pitone|'
     r'ular|зме[яиюей]+|кобр\w*|змі[яюїей]+|yılan\w*)(?!\w)|蛇|蟒', re.IGNORECASE)
 
 
-_LINK = re.compile(r"(?:an?|the|its|his|her|has|very|one|two|four|all|over|its|ein|eine|einen|einem|einer|die|der|das|den|dem|am|im|sein|seine|ihre?|sehr|un|una|unos|unas|el|la|los|las|su|sus|muy|une|le|les|l|son|sa|ses|"
+_LINK = re.compile(r"(?:an?|the|its|his|her|has|very|one|two|four|all|over|its|ein|eine|einen|einem|einer|die|der|das|den|dem|am|im|sein|seine|ihre?|sehr|un|una|unos|unas|el|la|los|las|su|sus|muy|il|lo|gli|suo|sua|molto|une|le|les|l|son|sa|ses|"
                    r"très|tout|toute|um|uma|o|os|as|seu|sua|muito|yang|dan|dengan|di|bir|ve|çok|и|с|со|на|у|із|зі|з|та|й|і|его|её|ее|його|її)", re.IGNORECASE)
 # A Chinese phrase is an animal's looks when the whole of it is: "尾巴很大", "白色的爪子", "四条腿". One character of a body's part is not
 # enough ("光头", "双眼皮", "嘴角有痣", "胸前挂着相机" are people's).
@@ -695,6 +726,8 @@ _SAYING = re.compile(
     r"alte[rs]? (?:hase|fuchs|esel|wolf|bock|bär|affe|ziege)|schwarze[s]? schaf|bunte[r]? hund|(?:graue|kleine) maus|kleine[r]? frosch|falsche schlange|dumme (?:kuh|gans)|"
     r"toller hecht|blinde[s]? huhn|lahme ente|dumme[r]? esel|(?:schlaue[r]? )fuchs|(?:arme[s]? )(?:schwein|hund|tier)|(?:junge[r]? )(?:hüpfer|hund|hirsch)|"
     r"oveja negra|(?:pez )gordo|(?:zorr[oa]|lob[oa]|perr[oa]|gat[oa]|toro|mono) viej[oa]|viej[oa] (?:zorr[oa]|lob[oa]|perr[oa])|gat[oa] salvaje|zorra|perra|un gallina|loba|mosca|"
+    r"pecora nera|mosca bianca|lupo di mare|lupo solitario|pesce grosso|gatta morta|gattamorta|topo di biblioteca|oca giuliva|brutto anatroccolo|"
+    r"vecchi[oa] (?:volpe|lupo|leone|gufo|orso|cane|gatto|gatta|gallina|capra|scimmia|topo)|(?:volpe|lupo|leone|gufo|orso|gatto|gatta|gallina|capra) vecchi[oa]|"
     r"mouton noir|(?:vieu[xl]|vieil|vieille) (?:loup|renard|singe|ours|chouette|chameau|cheval|bique|chèvre|chat|chien)|(?:petit|gros|sale) (?:rat|poulet|poisson|cochon|ours|chat|loup)|jeune loup|"
     r"petite souris|grosse vache|chaud lapin|drôle d'oiseau|"
     r"ovelha negra|raposa velha|velha raposa|lobo velho|velho lobo|peixe grande|macaco velho|cobra criada|gata|gatinha|cachorra|piranha|"
@@ -718,6 +751,8 @@ _PETS = (
             r"husky siberiano|(?:perro )?pastor alemán|bulldog francés|bulldog inglés|perro salchicha|perro mestizo|perro callejero|perrito callejero|perro labrador|cachorro de (?:pastor alemán|labrador|golden|husky|beagle|caniche)|teckel|perrito mestizo|"
             r"berger allemand|berger australien|bouledogue français|bouledogue anglais|chien bâtard|chien errant|chien saucisse|chiot (?:labrador|golden|husky|berger allemand|beagle|teckel)|chien croisé|chienne croisée|"
             r"(?:cão )?pastor alemão|buldogue francês|buldogue inglês|cachorro salsicha|cachorro vira-lata|vira-lata caramelo|cachorro caramelo|filhote de (?:pinscher|labrador|golden|husky|poodle|shih tzu|pastor alemão|beagle)|lulu da pomerânia|"
+            r"(?:cane )?pastore tedesco|bulldog francese|bulldog inglese|cane (?:bassotto|randagio|meticcio|labrador|barboncino|da pastore|da caccia)|cagnolino (?:randagio|meticcio)|"
+            r"cucciolo di (?:pastore tedesco|labrador|golden retriever|golden|husky|beagle|bassotto|barboncino)|volpino(?: di pomerania)?|dalmata|"
             r"husky siberia|anjing gembala jerman|bulldog prancis|anjing dachshund|anjing kampung|anjing pudel|anjing campuran|anjing pom|anjing husky|anjing poodle|anjing shih tzu|"
             r"золотистый ретривер|сибирский хаски|немецкая овчарка|французский бульдог|английский бульдог|чихуахуа|бордер-колли|бигль|шпиц|померанский шпиц|дворняжка|беспородн(?:ый|ая) (?:пёсик|песик|пёс|пес|щенок|собака)|безпородн(?:ий|а) (?:песик|пес|собака)|йоркширский терьер|"
             r"золотистий ретривер|коргі|сибірський хаскі|хаскі|німецька вівчарка|французький бульдог|чихуахуа|бордер-колі|бігль|шпіц|померанський шпіц|йоркширський тер['’]єр|"
@@ -726,16 +761,17 @@ _PETS = (
     ('cat', r"maine coon|(?:british|american|exotic) shorthair|bengal cat|scottish fold|tuxedo cat|tortoiseshell cat|calico cat|stray (?:cat|kitten)|my cat|norwegian forest cat|russian blue|ginger tom|tuxedo moggy|moggy|"
             r"perserkatze|siamkatze|britisch kurzhaar|hauskatze|glückskatze|straßenkatze|katzenbaby|waldkatze|norwegische waldkatze|"
             r"gato (?:siamés|persa|callejero|bengalí|británico|común europeo|esfinge)|gatito callejero|gata carey|michi|chat noir de gouttière|chat (?:siamois|persan|errant|de gouttière|bengal|sacré de birmanie)|"
+            r"(?:gatto|gattino) (?:siamese|persiano|randagio|soriano|certosino|europeo|norvegese delle foreste|del bengala)|"
             r"gato (?:siamês|frajola|de rua|escaminha)|gata escaminha|kucing persia abu-abu|kucing (?:persia|anggora|siam|oren|oranye|kampung|liar|belang tiga|domestik)|"
             r"мейн-кун|трёхцветная кошечка|триколірна киця|(?:британский|шотландский|сиамский|персидский)(?: вислоухий| короткошёрстный| короткошерстный)? (?:кот|котёнок|котенок)|вислоухий (?:кот|котёнок)|"
             r"(?:британская|шотландская|сиамская|персидская)(?: вислоухая| короткошёрстная)? кошка|"
             r"(?:британський|шотландський|сіамський|перський)(?: висловухий| короткошерстий)? кіт|висловухий кіт|(?:британська|шотландська|сіамська|перська)(?: висловуха)? кішка|"
             r"(?:siyam|iran|van|ankara|sokak|ev|british|scottish) kedisi|sarman(?: kedi)?|tekir kedi|smokin kedi|pisi"),
-    ('rabbit', r"guinea pig|lop-eared (?:rabbit|bunny)|goldhamster|syrian hamster|(?:roborovski|campbell|dwarf) hamster|lop eared (?:rabbit|bunny)|mini lop|hámster ruso|coelho mini lop|kelinci anggora|hamster campbell|gonzales hamster|lop tavşan|джунгарский хомячок|декоративный кролик|zwergkaninchen|zwerghamster|conejillo de indias|conejo enano|cochon d['’]inde|lapin nain|porquinho-da-índia|coelho anão|"
+    ('rabbit', r"guinea pig|lop-eared (?:rabbit|bunny)|goldhamster|syrian hamster|(?:roborovski|campbell|dwarf) hamster|lop eared (?:rabbit|bunny)|mini lop|hámster ruso|coelho mini lop|kelinci anggora|hamster campbell|gonzales hamster|lop tavşan|джунгарский хомячок|декоративный кролик|zwergkaninchen|zwerghamster|conejillo de indias|conejo enano|cochon d['’]inde|lapin nain|porquinho-da-índia|coelho anão|porcellino d['’]india|coniglio nano|coniglio ariete|"
                r"морская свинка|джунгарский хомяк|карликовый кролик|морська свинка|карликовий кролик|хом['’]як|хом['’]ячок|черепашка|ginepig"),
     ('parrot', r"nymphensittich|cacatúa ninfa|волнистый попуг(?:ай|айчик)|хвилястий папуга|папужка|канарка|muhabbet kuşu|sultan papağanı"),
-    ('goldfish', r"ikan mas koki"),
-    ('leopard', r"snow leopard|clouded leopard"),
+    ('goldfish', r"ikan mas koki|pesce pagliaccio|pesce palla|cavalluccio marino"),
+    ('leopard', r"snow leopard|clouded leopard|leopardo delle nevi"),
     ('owl', r"barn owl|snowy owl|tawny owl"),
     ('狗', '京巴|串串狗|流浪小狗|柯基犬|金毛犬|金毛寻回犬|金毛尋回犬|金毛猎犬|德牧|德国牧羊犬|德國牧羊犬|边境牧羊犬|邊境牧羊犬|法国斗牛犬|法國鬥牛犬|巴哥犬|吉娃娃|雪纳瑞|雪納瑞|贵宾犬|貴賓犬|泰迪犬|比熊犬|博美犬|秋田犬|柴犬|阿拉斯加犬|'
           '斑点狗|斑點狗|中华田园犬|中華田園犬|田园犬|田園犬|土狗|流浪狗|流浪犬|杜宾犬|杜賓犬|罗威纳|羅威納|大丹犬|约克夏|約克夏|马尔济斯|馬爾濟斯|大型犬|小型犬|宠物狗|寵物狗|二哈|我的狗|我家的狗|我家狗狗'),
@@ -748,14 +784,14 @@ _PETS = [(' %s ' % plain if plain.isascii() else plain, re.compile(names if not 
 # Pets' names that are people's too: with no tail, paws or the like beside them, whatever else is said is a person's looks
 # ("pastor alemão, olhos azuis" is a German pastor).
 _ALSO_PEOPLE = re.compile(
-    r"(?:(?:an?|the|eine?|une?|uma?|bir)\s+)?(?:great dane|german shepherd|jack russell|saint bernard|frenchie|yorkie|staffy|staffie|michi|dalmatian|pomeranian|samoyed|siamese|pastor alem(?:án|ão)|berger (?:allemand|australien)|dálmata|dalmatien|dalmatiner|dalmaçyalı|sarman)", re.IGNORECASE)
+    r"(?:(?:an?|the|eine?|une?|uma?|bir)\s+)?(?:great dane|german shepherd|jack russell|saint bernard|frenchie|yorkie|staffy|staffie|michi|dalmatian|pomeranian|samoyed|siamese|pastor alem(?:án|ão)|berger (?:allemand|australien)|pastore tedesco|dalmata|dálmata|dalmatien|dalmatiner|dalmaçyalı|sarman)", re.IGNORECASE)
 
 
 # "Black and white" is one colour.
 _TWO_COLOURS = re.compile(
-    r"(?<!\w)(black|white|brown|gr[ae]y|ginger|orange|cream|tan|schwarz|weiß|braun|negro|blanco|marrón|preto|branco|marrom|noir|blanc|roux|hitam|putih|чёрный|черный|белый|рыжий|"
+    r"(?<!\w)(black|white|brown|gr[ae]y|ginger|orange|cream|tan|schwarz|weiß|braun|negro|blanco|marrón|ner[oa]|bianc[oa]|marrone|preto|branco|marrom|noir|blanc|roux|hitam|putih|чёрный|черный|белый|рыжий|"
     r"чорний|білий|рудий|siyah|beyaz)(?:\s+(?:and|und|y|e|et|dan|и|і|й|ve)\s+|\s*&\s*)(?:black|white|brown|gr[ae]y|ginger|orange|cream|tan|weiß|schwarz|braun|blanco|negro|"
-    r"marrón|branco|preto|marrom|blanc|noir|roux|putih|hitam|белый|чёрный|черный|рыжий|білий|чорний|рудий|beyaz|siyah)(?!\w)", re.IGNORECASE)
+    r"marrone|bianc[oa]|ner[oa]|marrón|branco|preto|marrom|blanc|noir|roux|putih|hitam|белый|чёрный|черный|рыжий|білий|чорний|рудий|beyaz|siyah)(?!\w)", re.IGNORECASE)
 
 
 def _plain_words(text):
@@ -763,6 +799,20 @@ def _plain_words(text):
     for plain, names in _PETS:
         text = names.sub(plain, text)
     return re.sub(r'\s+(?=[,.;:!?]|$)|^\s+', '', _TWO_COLOURS.sub(r'\1', text))
+
+
+# A given name that is also a colour or "beautiful", before a family name that is also an animal ("Bianca Volpe", "Bella Swan").
+# The second group are colours in other languages as well. German writes every noun with a capital and "rosa" for pink, and
+# "belle" is a French word, so there a word one of them has too ("Rosa Flamingo") is no family name.
+_GIVEN_NAME = re.compile(r'(?:(?:Azzurra|Bella|Bianca|Chiara|Fulvi[oa]|Nero|Viola)|(Belle|Blanca|Brun[oa]|Rosa))\s+(?=[A-ZÀ-Ý])(\w+)')
+
+
+def _named_after_an_animal(clause):
+    found = _GIVEN_NAME.match(clause)
+    if not found or not found[1]:
+        return bool(found)
+    return any(pattern.fullmatch(found[2]) for _, pattern in _kinds(('es', 'it', 'pt'))) and not any(
+        pattern.fullmatch(found[2]) for _, pattern in _kinds(('de', 'fr')))
 
 
 def _simple_subject(clause):
@@ -828,6 +878,7 @@ _PLAIN = re.compile(r'(?i)^(?:' + '|'.join((
     'red|blue|green|yellow|black|white|grey|gray|silver|golden|brown|orange|purple|pink|small|little|big|large|tall|tiny|old|rusty|friendly|stone|wooden|metal|giant|cute|scary',
     'rot|blau|grün|gelb|schwarz|weiß|grau|silbern|klein|groß|alt|rostig|steinern|hölzern', 'roj[oa]|azul|verde|amarill[oa]|negr[oa]|blanc[oa]|gris|pequeñ[oa]|grande|viej[oa]|oxidad[oa]',
     'rouge|bleue?|verte?|jaune|noire?|blanche?|grise?|petite?|grande?|vieux|vieille|rouillée?', 'vermelh[oa]|amarel[oa]|pret[oa]|branc[oa]|cinza|pequen[oa]|velh[oa]|enferrujad[oa]',
+    'ross[oa]|blu|verde|giall[oa]|ner[oa]|bianc[oa]|grigi[oa]|piccol[oa]|grande|vecchi[oa]|arrugginit[oa]',
     'merah|biru|hijau|kuning|hitam|putih|kecil|besar|tua|kayu|batu|besi', 'красн|син|зел[её]н|ж[её]лт|черн|бел|сер|рыж|маленьк|больш|стар|ржав|каменн|деревянн',
     'червон|зелен|жовт|чорн|біл|сір|руд|великий|велика|іржав|кам[’\']ян|дерев[’\']ян', 'kırmızı|mavi|yeşil|sarı|siyah|beyaz|gri|küçük|büyük|yaşlı|eski|paslı|taş|tahta')) + r')(?:e|en|er|es|em|s|ий|ый|ой|ая|яя|ое|ее|ые|ие|а|я|е|і|ій)?$')
 
@@ -889,10 +940,10 @@ _FIGURE_NOUN = re.compile(_FIGURE_WORD, re.IGNORECASE)
 _TOY = re.compile(r'(?:plush|stuffed|cuddly|teddy|porcelain|rag|cloth|toy|clockwork|lego)', re.IGNORECASE)
 # "A robot dog", "a mechanical horse": the animal is the head, the word before it says it is a machine.
 _MADE_AS = re.compile(r'(?:robot|robotic|mechanical|mecha|cybernetic|clockwork)', re.IGNORECASE)
-_HEAD_FIRST = re.compile(r'^(?:une?|uma?|el|la|le|o|sebuah|seekor)$', re.IGNORECASE)
+_HEAD_FIRST = re.compile(r'^(?:une?|una|uno|uma?|el|il|lo|la|le|o|sebuah|seekor)$', re.IGNORECASE)
 _AS_ONE = re.compile(r'^(?:as|like|named|called|nicknamed|dressed|than|not|no|versus|vs|his|her|my|their|our|your|its)$', re.IGNORECASE)
 _DOING = re.compile(r'(?!cleaning|talking|walking|flying|dancing|cooking|fighting|glowing|working)\w+ing', re.IGNORECASE)
-_TELLS_MORE = re.compile(r'(?:with|who|that|which|for|by|of|in|on|con|que|avec|qui|com|mit|yang|dengan|с|со|з|із|который|який)', re.IGNORECASE)
+_TELLS_MORE = re.compile(r'(?:with|who|that|which|for|by|of|in|on|con|che|que|avec|qui|com|mit|yang|dengan|с|со|з|із|который|який)', re.IGNORECASE)
 _CARTOON = r'(?:卡通|Q版)(?!风|風|画|畫|脸|臉|感|版)|(?<!\w)(?:мультяшн\w*|kartun|zeichentrick\w*|cartoon(?!\s*(?:style|ish|y\b)|-))(?!\w)'
 _ALIVE = re.compile(
     r'拟人|擬人|会说话的|會說話的|会走路的|會走路的|有手有脚|有手有腳|长着手脚|長著手腳|'
@@ -903,13 +954,13 @@ _ALIVE_LATER = re.compile(r'有手有脚|有手有腳|长着手脚|長著手腳'
 _ALL_DRAWN = re.compile(r'(?:%s)(?:化|的|形象|角色|\s*characters?)*' % (_CARTOON + r'|拟人|擬人|anthropomorphic'), re.IGNORECASE)
 _DRAWN = re.compile(_CARTOON + '|' + _ALIVE.pattern, re.IGNORECASE)
 # Words that keep an animal from being one, and say nothing against a figure.
-_FIGURE_LOOKS = re.compile(r'拟人|擬人|(?<!\w)(?:anthropomorph\w*|antropom\w*|антропоморф\w*|humanoid\w*|furry)(?!\w)', re.IGNORECASE)
+_FIGURE_LOOKS = re.compile(r'拟人|擬人|(?<!\w)(?:anthropomorph\w*|antropom\w*|антропоморф\w*|umanoid\w*|humanoid\w*|furry)(?!\w)', re.IGNORECASE)
 # An age, or a person's hair and skin, said of a bare word ("Robot, early thirties, stubble"): it is what somebody is called.
-_AGE = re.compile(r'[0-9一二三四五六七八九十][多几幾]?[岁歲]|(?<!\w)(?:years?[ -]old|in (?:his|her|their)|teens|(?:twen|thir|for|fif|six|seven)ties|лет|років|jahre|años|ans|anos|tahun|yaşında)(?!\w)', re.IGNORECASE)
+_AGE = re.compile(r'[0-9一二三四五六七八九十][多几幾]?[岁歲]|(?<!\w)(?:years?[ -]old|in (?:his|her|their)|teens|(?:twen|thir|for|fif|six|seven)ties|лет|років|jahre|años|anni|ans|anos|tahun|yaşında)(?!\w)', re.IGNORECASE)
 _HAIR = re.compile(r'(?<!\w)(?:hair\w*|beard\w*|stubble|moustache|mustache|skin|freckles|tattoo\w*)(?!\w)|[长長短卷黑白金银銀][发髮]|头发|頭髮|皮肤|皮膚|胡子|鬍子|雀斑|纹身|紋身', re.IGNORECASE)
 # A machine made to look like a person: it is dressed, and its words do not say it is no human.
 _LIKE_A_PERSON = re.compile(
-    r'人形|人型|仿真|逼真|仿生|女|男|美丽|美麗|漂亮|英俊|帅|帥|年轻|年輕|真人|像人|裸|性感|(?<!\w)(?:humanoid|android|human|female|male|lifelike|beautiful|handsome|pretty|young|sexy|naked|nude|topless|bare|humano\w*|weiblich\w*|'
+    r'人形|人型|仿真|逼真|仿生|女|男|美丽|美麗|漂亮|英俊|帅|帥|年轻|年輕|真人|像人|裸|性感|(?<!\w)(?:humanoid|android|human|female|male|lifelike|beautiful|handsome|pretty|young|sexy|naked|nude|topless|bare|umanoid\w*|femminil\w*|maschil\w*|humano\w*|weiblich\w*|'
     r'männlich\w*|femenin\w*|féminin\w*|feminin\w*)(?!\w)', re.IGNORECASE)
 
 # Often the figure of a person: only its plainest words ("a bronze statue") say that it wears nothing.

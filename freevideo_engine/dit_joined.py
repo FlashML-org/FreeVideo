@@ -10,7 +10,8 @@ The blocks return the same bits. On an RTX PRO 6000 a block of 38170 rows takes 
 
 FREEVIDEO_DIT_JOINED=off keeps the separate steps. It is for full attention with int8 matrices alone. A layer that carries a LoRA computed
 beside it needs the BF16 plane, so its whole block keeps the separate steps, as do blocks of any other kind. A residual kept
-in host memory is normalized in tiles by the separate step, and the layers' own steps are still joined. Where a kernel does
+in host memory is normalized in tiles: before the attention by the joined step, straight into int8 rows; before the feed-forward by the
+separate one, because its output takes the place of the plane it reads. The layers' own steps are joined in both. Where a kernel does
 not compile or run, nothing is joined (works()).
 """
 import json
@@ -37,6 +38,10 @@ class Rows:
 
     def __len__(self):
         return len(self.values)
+
+    def fill(self, start, stop, rows):
+        self.values[start:stop].copy_(rows[0])
+        self.scales[start:stop].copy_(rows[1])
 
     def part(self, rows):
         return Rows(self.values[rows], self.scales[rows])
@@ -100,6 +105,23 @@ def normalized(hidden, norm, scale, shift, indices):
     _forget_last_input()
     CALLS['blocks'] += 1
     return Rows(*dit_kernels.modulated_rows(hidden[0], norm.weight, scale, shift, indices, norm.eps))
+
+
+def attention_takes_tiles(block, hidden, tables):
+    """Whether the norm before the attention may write int8 rows tile by tile, where the stream itself goes to host memory."""
+    return (getattr(block, '_freevideo_joined', False) and len(hidden) == 1 and hidden.is_contiguous() and getattr(block.attn.forward, 'takes_rows', False)
+            and all(plane.dtype == torch.bfloat16 for plane in (hidden, *tables, block.norm1.weight)) and attention_joins(block.attn, hidden))
+
+
+def normalized_in_tiles(hidden, norm, scale, shift, indices, tiles):
+    """normalized(), written while `tiles(hidden, write)` walks the stream. Every row has its own scale, so tiles change no bit."""
+    from . import dit_kernels
+    _forget_last_input()
+    _, count, channels = hidden.shape
+    result = Rows(torch.empty((count, channels), dtype=torch.int8, device=hidden.device), torch.empty(count, dtype=torch.float32, device=hidden.device))
+    tiles(hidden, lambda rows, start, stop: result.fill(start, stop, dit_kernels.modulated_rows(
+        rows[0], norm.weight, scale, shift, indices[start:stop], norm.eps)))
+    return result
 
 
 def added_and_normalized(hidden, gate, branch, norm, scale, shift, indices):

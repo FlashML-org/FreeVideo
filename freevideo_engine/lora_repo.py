@@ -26,7 +26,7 @@ from collections import Counter, OrderedDict
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
-from . import lora_add
+from . import canvas_origin, lora_add
 from .lora_add import AddError, RESERVE, STAGING, SUFFIX, check_url, clean_name
 from .long_paths import io_path
 from .model_store import Cancelled, Provider
@@ -434,6 +434,20 @@ def judge(text, size, targets=None, sha256=None):
     return dict(kind='other' if named else 'unknown', usable=False, reason='other-model' if named else 'unknown', family=named)
 
 
+def for_pictures(text):
+    """A LoRA the video model cannot use, looked at as one for a picture model: what judge() says of a usable one, with that
+    `model`, or None. The engine's own Python knows those models' layers; without it nothing is said."""
+    from . import engine_helper, lora_check
+    shapes = lora_check.parse_header(text)[0]
+    if not any(mark in key for key in shapes for mark in ('.lora', 'lora_', '.lokr_w')):
+        return None
+    try:
+        found = engine_helper.call('picture_lora_header', {name: list(shape) for name, shape in shapes.items()})
+    except (engine_helper.EngineMissing, OSError, ValueError, RuntimeError):
+        return None
+    return dict(kind='lora', usable=True, reason=None, partial=0, target='image', model=found['model']) if found['ok'] else None
+
+
 def _factors(shapes):
     return any('.lora_' in key or key.startswith('lora_') for key in shapes)
 
@@ -475,8 +489,9 @@ def choose(rows):
     return max(done, key=number)['file']
 
 
-def look(text, *, opener=None, resolver=None, token=None, mirror=True, targets=None):
-    """What a repository holds, without downloading it. AddError when the address is not one or the site does not answer."""
+def look(text, *, opener=None, resolver=None, token=None, mirror=True, targets=None, pictures=False):
+    """What a repository holds, without downloading it. AddError when the address is not one or the site does not answer.
+    `pictures`: a LoRA of a picture model is usable too."""
     where = address(text)
     if where is None:
         return dict(kind='link')
@@ -506,12 +521,15 @@ def look(text, *, opener=None, resolver=None, token=None, mirror=True, targets=N
         if row['sha256'] is None:
             return dict(row, kind='unread', usable=False, reason='sign_in' if facts['gated'] else 'no_checksum')
         try:
-            found = judge(read_head(site, file_urls(source, mirror=mirror), row['bytes']), row['bytes'], targets, row['sha256'])
+            head = read_head(site, file_urls(source, mirror=mirror), row['bytes'])
+            found = judge(head, row['bytes'], targets, row['sha256'])
+            if pictures and not found['usable']:
+                found = for_pictures(head) or found
         except AddError as error:
             return dict(row, kind='unread', usable=False, reason=error.reason)
         except (ValueError, RecursionError):
             return dict(row, kind='unknown', usable=False, reason='unreadable')
-        if found['kind'] == 'lora':
+        if found['kind'] == 'lora' and not found.get('model'):
             found['target'] = target_of([*facts['bases'], *found.pop('base', {}).values()], where['repo'], row['file'])
         return dict(row, **found)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
@@ -595,13 +613,15 @@ class Added:
 
 def part_of(entry):
     """Where the download is kept until it is whole. Not a .partial name: those are swept after an hour, and a paused
-    download may wait for days."""
-    return io_path(Path(entry['folder']) / STAGING) / (entry['source']['sha256'][:32] + '.part')
+    download may wait for days. One that is not in the queue (`queued` false) has nobody to go on with it later, and is."""
+    name = entry['source']['sha256'][:32] + '.part' if entry.get('queued', True) else 'look-' + entry['source']['sha256'][:32] + '.partial'
+    return io_path(Path(entry['folder']) / STAGING) / name
 
 
-def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, sites=SITES):
+def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, sites=SITES, track=None):
     """Bring the pinned file to its .part file, from where the last attempt stopped, and compare it with its SHA-256. A
-    connection that is away is waited for, as with every large file (network.Reconnecting)."""
+    connection that is away is waited for, as with every large file (network.Reconnecting); not by one that is not in the
+    queue: somebody looks at its progress, is told, and asks again. `track`: as lora_add._open."""
     from .network import Reconnecting
     source, part = entry['source'], part_of(entry)
     waits = Reconnecting(dict(resource_check=check), 'loras', part.name)
@@ -618,13 +638,15 @@ def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, sit
         check()
         if idle >= 2 * len(urls):
             last = last or AddError('incomplete')
+            if not entry.get('queued', True):
+                raise last
             last.connection = last.reason in ('connection', 'incomplete', 'unreachable') or getattr(last, 'busy', False)
             waits.wait(last, part.stat().st_size if part.is_file() else 0)
             idle = len(urls)        # each once more, then a longer wait
         before, whole = part.stat().st_size if part.is_file() else 0, False
         if before < source['bytes']:
             try:
-                _transfer(urls[turn % len(urls)], part, source['bytes'], progress, check, opener, resolver, token)
+                _transfer(urls[turn % len(urls)], part, source['bytes'], progress, check, opener, resolver, token, track)
                 whole = True
             except AddError as error:
                 if error.reason in ('disk_space', 'not_writable', 'taken'):
@@ -658,12 +680,12 @@ def fetch(entry, progress, check, *, opener=None, resolver=None, token=None, sit
         turn += 0 if size > before else 1
 
 
-def _transfer(url, part, total, progress, check, opener, resolver, token):
+def _transfer(url, part, total, progress, check, opener, resolver, token, track=None):
     have = part.stat().st_size if part.is_file() else 0
     headers = lambda signed: Site(token=token).headers(signed, {'Range': 'bytes=%d-' % have} if have else {})
 
     def answer(signed):
-        return lora_add._open(url, opener, resolver, check, headers=headers(signed), ok=(200, 206))
+        return lora_add._open(url, opener, resolver, check, track, headers=headers(signed), ok=(200, 206))
     try:
         response, link, _ = answer(False)
     except AddError as error:
@@ -714,6 +736,45 @@ def present(entry, check=lambda: None):
     try:
         for path in sorted(io_path(entry['folder']).glob('*' + SUFFIX)):
             if path.is_file() and path.stat().st_size == entry['source']['bytes'] and _sha256(path, check) == entry['source']['sha256']:
+                return path.name
+    except OSError:
+        pass
+    return None
+
+
+def bring(entry, **options):
+    """How lora_add.Adder gets a file that was seen in a look: the user's own copy when it is in the folder already."""
+    def run(say, check, track):
+        given = here(dict(entry['source'], usable=True), entry['folder'])
+        if given is not None:
+            return None, given
+        say(name=entry['name'])
+        try:
+            return fetch(entry, lambda done, total: say(done=done, total=total), check, track=track, **options), entry['name']
+        except InterruptedError:                      # stopped: nothing is left; one that broke off goes on from there
+            lora_add._drop(part_of(entry))
+            raise
+    return run
+
+
+_HASHES = {}
+
+
+def here(row, folder):
+    """The name of a usable file of a look that is in the LoRA folder already, or None. Each file is read once until it changes."""
+    if not row.get('usable'):
+        return None
+    try:
+        for path in sorted(io_path(folder).glob('*' + SUFFIX)):
+            state = path.stat()
+            if state.st_size != row['bytes']:
+                continue
+            now, kept = (state.st_size, state.st_mtime_ns), _HASHES.get(str(path))
+            if kept is None or kept[0] != now:
+                if len(_HASHES) >= 256:
+                    _HASHES.clear()
+                kept = _HASHES[str(path)] = (now, _sha256(path))
+            if kept[1] == row['sha256']:
                 return path.name
     except OSError:
         pass
@@ -787,6 +848,15 @@ class LoraProvider(Provider):
         except OSError:
             pass                                      # it is cancelled all the same; the next add clears it
 
+    def left(self, row_id):
+        entry = self.added.certain().get(row_id)
+        if not entry or entry.get('file'):
+            return None
+        try:
+            return part_of(entry).stat().st_mtime
+        except FileNotFoundError:
+            return None
+
     def remove(self, row_id):
         """Deletes the file only while it is still the one that was added, and only when it was fetched here. The record
         goes last: when the file or the record cannot be read now, both stay."""
@@ -854,16 +924,22 @@ def site_order(folder):
         return SITES
 
 
-def add(store, found, file, folder, target=None):
-    """Put one file of a look into the queue. Returns its row id."""
+def _wanted(found, file):
+    """(the row of a file in a look, what is remembered as its source)."""
     row = next((row for row in found.get('files', ()) if row['file'] == file), None)
     if row is None or not row.get('usable'):
         raise AddError('unusable')
+    source = {key: found[key] for key in ('host', 'repo', 'revision')}
+    source.update({key: row[key] for key in ('file', 'bytes', 'sha256')}, license=found['license'])
+    return row, source
+
+
+def add(store, found, file, folder, target=None):
+    """Put one file of a look into the queue. Returns its row id."""
+    row, source = _wanted(found, file)
     target = row.get('target') or target
     if target not in ('video', 'image'):
         raise AddError('which_target')
-    source = {key: found[key] for key in ('host', 'repo', 'revision')}
-    source.update({key: row[key] for key in ('file', 'bytes', 'sha256')}, license=found['license'])
     row_id, added = 'lora-' + row['sha256'][:12], store.providers['lora'].added
     states = {item['id']: item['state'] for item in store.table()['models'] if item['kind'] == 'lora'}
 
@@ -917,8 +993,9 @@ class Looks:
         return found
 
 
-def add_routes(routes, looks, folder, queue, *, options=lambda: {}):
-    """`folder()`: the LoRA folder; `queue()`: (store, base) of the model table; `options()`: what a look is given."""
+def add_routes(routes, looks, folder, queue, *, options=lambda: {}, adder=lambda: None, sites=lambda: SITES):
+    """`folder()`: the LoRA folder; `queue()`: (store, base) of the model table; `options()`: what a look is given;
+    `adder()`: the one that adds a file behind a link (lora_add.Adder); `sites()`: whom a file is asked of, as fetch."""
     import asyncio
     from aiohttp import web
     from . import model_routes
@@ -950,7 +1027,27 @@ def add_routes(routes, looks, folder, queue, *, options=lambda: {}):
     async def lora_look(request):
         async def work():
             body = await body_of(request)
-            return await asyncio.to_thread(lambda: looks.run(body.get('address'), **options()))
+
+            def run():
+                found = looks.run(body.get('address'), pictures=body.get('pictures') is True, **options())
+                return dict(found, files=[dict(row, here=here(row, folder())) for row in found['files']]) if found['kind'] == 'repo' else found
+            return await asyncio.to_thread(run)
+        return await answer(work())
+
+    @routes.post('/freevideo/lora/look/add')
+    async def lora_look_add(request):
+        def start(body, own):
+            row, source = _wanted(looks.get(body.get('look')), body.get('file'))
+            given = {key: value for key, value in options().items() if key in ('opener', 'resolver')}
+            entry = dict(source=source, folder=str(folder()), name=local_name(source), queued=False)
+            # The sign-in is this computer's; a file that needs it is not fetched for another device.
+            return adder().begin((source['sha256'], source['file']), bring(entry, token=options().get('token') if own else None, sites=sites(), **given),
+                                 lora_add.for_pictures_too if row.get('target') == 'image' else None)
+
+        async def work():
+            body = await body_of(request)
+            with canvas_origin.asked_by(request):
+                return await asyncio.to_thread(start, body, from_this_machine(request))
         return await answer(work())
 
     @routes.post('/freevideo/lora/repo')
@@ -1002,7 +1099,8 @@ def add_routes(routes, looks, folder, queue, *, options=lambda: {}):
 
 
 def register():
-    """POST /freevideo/lora/look {address}: what a repository holds. POST /freevideo/lora/repo {look, file, target}: add one
+    """POST /freevideo/lora/look {address, pictures}: what a repository holds; .../add {look, file}: add one of its files, its
+    progress and its stop those of /freevideo/lora/add. POST /freevideo/lora/repo {look, file, target}: add one
     of its files (this computer only). GET /freevideo/lora/repo: what was added and how far it is. POST
     /freevideo/lora/repo/forget {id}: take one off the list whose file the user already had; the file stays."""
     from . import host, lora_check, model_routes
@@ -1020,4 +1118,4 @@ def register():
             kept.append(model_routes.build())
         return kept[0]
     add_routes(server.routes, looks, lambda: lora_folder(folders), queue,
-               options=lambda: dict(token=saved_token(), mirror=uses_mirror(installation_root()), targets=lora_check.installed_targets()[1]))
+               adder=lambda: server._freevideo_lora_add, sites=lambda: site_order(installation_root()), options=lambda: dict(token=saved_token(), mirror=uses_mirror(installation_root()), targets=lora_check.installed_targets()[1]))

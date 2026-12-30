@@ -65,13 +65,13 @@ def turned(pixels, frame):
 
 def shown_pixels(frame, pixel=None, *, size=None, format='rgb24', **options):
     """The frame as a player shows it, as an array: upright, its pixels square, HDR as an ordinary screen shows it; or
-    fitted to `size` (width, height). An ordinary frame with nothing to turn is converted once, exactly as `reformat` alone does it."""
+    fitted to `size` (width, height). An ordinary frame with nothing to turn is converted once (video_colour.rgb)."""
     import numpy as np
     width, height = size or shown_size(frame, pixel)
     if orientation(frame)[0]:
         width, height = height, width
     ordinary = sdr(frame, width, height)
-    return np.ascontiguousarray(turned(ordinary.reformat(width=width, height=height, format=format, **options).to_ndarray(), frame))
+    return np.ascontiguousarray(turned(video_colour.rgb(ordinary, format, width=width, height=height, **options).to_ndarray(), frame))
 
 
 def display_frame(frame, pixel=None, *, size=None):
@@ -80,7 +80,7 @@ def display_frame(frame, pixel=None, *, size=None):
     colours take six times as long at 4K; an ordinary one is never made smaller here."""
     import av
     if frame.rotation % 90:
-        return av.VideoFrame.from_image(sdr(frame).to_image().rotate(frame.rotation, expand=True))
+        return av.VideoFrame.from_image(video_colour.rgb(sdr(frame)).to_image().rotate(frame.rotation, expand=True))
     if not is_hdr(frame) and not any(orientation(frame)) and shown_size(frame, pixel) == (frame.width, frame.height):
         return frame
     if not is_hdr(frame) or size and any(drawn > own for drawn, own in zip(size, shown_size(frame, pixel))):

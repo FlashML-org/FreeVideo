@@ -794,8 +794,15 @@ class Engine:
 
         Loading only sets aside host memory by the size. Raises when a larger video needs more of it than the weights locked
         at load left: the caller loads a new engine, which locks fewer."""
-        if self.closed or self.config.get('fast_tier') is not None:
-            raise RuntimeError('This engine keeps the size it was loaded with')
+        if self.closed:
+            raise RuntimeError('Engine is closed')
+        if self.config.get('fast_tier') is not None:
+            # Built for its size, length and references. Only the prompt may have another length.
+            held = self.canvas or {}
+            if any(held.get(name) != canvas.get(name) for name in {*held, *canvas} - {'reference_text_tokens'}):
+                raise RuntimeError('This engine keeps the size it was loaded with')
+            self.canvas = dict(canvas)
+            return
         chosen = dict(cpu_outputs=self.config['attention_cpu_outputs'], residual_offload=self.config['residual_offload'])
         room = weight_headroom(canvas, streamed=self.config['stream_weights'], **chosen)
         locked, views = pass_reserves(canvas, self.transformer.config, **chosen)

@@ -389,6 +389,7 @@ def _time(decoded, count, video):
     return Fraction(decoded.pts) * Fraction(decoded.time_base)
 
 
+@video_colour.many_frames()
 def write(source, target, video, frame, emit, check, kind='4k'):
     """Read the source frame by frame, write frame(rgb) at the 4K size with libx264, copy its sound packets
     unchanged and interleaved. Memory: one source and one output frame. A source that keeps 24 fps evenly is
@@ -436,7 +437,7 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                 check()
                 if count >= video['frames']:
                     raise ValueError('The source video changed while it was being upscaled')
-                pixels = frame(decoded.to_ndarray(format='rgb24'), width, height)
+                pixels = frame(video_colour.rgb(decoded).to_ndarray(), width, height)
                 if pixels.shape != (height, width, 3):
                     raise ValueError('The upscale model returned a picture of the wrong size')
                 picture = av.VideoFrame.from_ndarray(np.ascontiguousarray(pixels), format='rgb24')

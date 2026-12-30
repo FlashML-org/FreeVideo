@@ -161,7 +161,7 @@ def extract_frame(path, out, at='last'):
         if chosen is None:
             raise ValueError('%s contains no frames' % path.name)
         time, frame = chosen
-        image = display_frame(frame, stream.sample_aspect_ratio).to_image()
+        image = video_colour.rgb(display_frame(frame, stream.sample_aspect_ratio)).to_image()
     _save(image, out, 'PNG')
     return dict(path=str(out), width=image.width, height=image.height, seconds=float(time),
                 frame_index=round(time * rate))
@@ -563,7 +563,7 @@ def sharpest_frames(path, outs, *, edge=.08, blur=.35):
             part = min(count - 1, (index - skip) * count // usable)
             score = sharpness(frame)
             if best[part] is None or score > best[part][0]:
-                best[part] = score, index, time, display_frame(frame, stream.sample_aspect_ratio).to_image()
+                best[part] = score, index, time, video_colour.rgb(display_frame(frame, stream.sample_aspect_ratio)).to_image()
     top = max((row[0] for row in best if row), default=0)
     result = []
     for out, row in zip(outs, best):
@@ -593,14 +593,14 @@ def _picked(path, count):
         for index, (time, frame) in enumerate(_timed(container, stream, _origin(stream))):
             last = index, time, frame
             if index in wanted:
-                result.append((index, time, display_frame(frame, stream.sample_aspect_ratio).to_image()))
+                result.append((index, time, video_colour.rgb(display_frame(frame, stream.sample_aspect_ratio)).to_image()))
                 if len(result) == len(wanted):
                     break
         if last is None:
             raise ValueError('%s contains no frames' % path.name)
         if len(result) < len(wanted) and (not result or result[-1][0] != last[0]):
             # Fewer decodable frames than packets: the true last frame stands in.
-            result.append((last[0], last[1], display_frame(last[2], stream.sample_aspect_ratio).to_image()))
+            result.append((last[0], last[1], video_colour.rgb(display_frame(last[2], stream.sample_aspect_ratio)).to_image()))
     return result
 
 

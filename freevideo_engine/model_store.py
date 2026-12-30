@@ -76,6 +76,15 @@ class Provider:
         git_blob and `target` (where it goes). Empty when the files cannot be matched by content."""
         return []
 
+    def begun(self, row_id):
+        """Where a download of this row that ended before its time leaves what it had: dicts with path (of the finished file),
+        bytes and digest, and own=True where only FreeVideo writes in that folder (download_leftovers)."""
+        return []
+
+    def left(self, row_id):
+        """When something was last written of what cancelled() would delete and could not, or None when nothing is there."""
+        return None
+
     def ids_for(self, tier=None, options=None):
         """The row ids a request for this kind needs (the one place that maps a purpose to files)."""
         return [row['id'] for row in self.rows()]
@@ -224,15 +233,25 @@ class Store:
         kept.update(state=state, reason=None, more={})
         if state == 'queued':
             kept.pop('anyway', None)
+            kept.pop('dropped', None)
             kept['asked'] = time.time()
             if row_id not in value['queue']:
                 value['queue'].append(row_id)
         else:
             if state == 'absent':
-                kept.update(done=0, total=0, speed=0)
+                kept.update(done=0, total=0, speed=0, dropped=time.time())      # when a person gave it up (download_leftovers)
                 kept.pop('reused', None)
             if row_id in value['queue']:
                 value['queue'].remove(row_id)
+
+    @staticmethod
+    def _counted(kept, done, total):
+        """How far a download is, in the bytes of when it was asked for: one that goes on after a stop or a restart may count only
+        what is still to come, and what it says then is not to look like less than before. Asked for anew it begins at 0."""
+        whole = max(kept.get('total') or 0, total)
+        if total > 0:
+            done += whole - total
+        return dict(done=min(whole, max(kept.get('done') or 0, done)), total=whole)
 
     # --- what the downloader calls --------------------------------------------------------------------------------
     def claim(self):
@@ -244,7 +263,7 @@ class Store:
                 kept = value['rows'].get(row_id, {})
                 needs = self._needs(row_id)
                 if kept.get('state') == 'queued' and set(needs) <= ready:
-                    kept.update(state='downloading', started=time.time(), done=0, speed=0)
+                    kept.update(state='downloading', started=time.time(), speed=0)
                     return row_id
             return None
         return self.update(change)
@@ -269,7 +288,7 @@ class Store:
             kept = value['rows'].setdefault(row_id, {})
             if kept.get('state') in ('downloading', 'queued'):
                 # Queued: stopped and asked for again before the running download looked, so it simply goes on.
-                kept.update(state='downloading', done=done, total=total, speed=speed, reason=reason, more=dict(more or {}))
+                kept.update(self._counted(kept, done, total), state='downloading', speed=speed, reason=reason, more=dict(more or {}))
             return kept.get('state')
         return self.update(change)
 
@@ -290,7 +309,7 @@ class Store:
             kept.update(state=state_now, reason=reason if state_now == 'failed' else None, speed=0,
                         more=dict(more or {}) if state_now == 'failed' else {})
             if fetched is not None and state_now not in ('queued', 'absent'):
-                kept.update(done=fetched[1] if state_now == 'ready' else fetched[0], total=fetched[1])
+                kept.update(self._counted(kept, fetched[1] if state_now == 'ready' else fetched[0], fetched[1]))
             kept.pop('anyway', None)
             if state_now != 'queued' and row_id in value['queue']:
                 value['queue'].remove(row_id)

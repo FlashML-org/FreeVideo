@@ -348,9 +348,9 @@ const LINE_START = '(?:\\[?(?:\\d{4}-\\d\\d-\\d\\d[ T])?\\d\\d:\\d\\d:\\d\\d(?:[
 const MEDIA_BEFORE_SENTENCE = new RegExp('((?:^[ \\t]*|(?<=["\']))' + LINE_START + '(?:(?:[A-Za-z_][\\w.]*(?:Error|Exception)|Error|invalid_media): )*)'
     + '([^"\\n<>/\\\\]{1,200}?)(\\.' + MEDIA_EXT + ')(?= (?:has no (?:video|audio) stream|contains no frames|is not an? (?:image|video|audio) file)\\b)', 'gim');
 // The upload's refusal of a file type (web/media_upload.js; long_paths.MEDIA_REFUSED).
-const MEDIA_REFUSED = new RegExp(String.raw`(FreeVideo (?:cannot use \\?"|kann „|no puede usar (?:\\?"|“)|ne peut pas utiliser «\s?|tidak dapat menggunakan “|`
+const MEDIA_REFUSED = new RegExp(String.raw`(FreeVideo (?:cannot use \\?"|kann „|no puede usar (?:\\?"|“)|ne peut pas utiliser «\s?|non può usare “|nie może użyć pliku „|tidak dapat menggunakan “|`
     + String.raw`не может использовать «|не може використати «|“)|O FreeVideo não pode usar (?:\\?"|“)|无法使用“|無法使用「)([^\n]{1,300}?)`
-    + String.raw`(?=(?:\\?"|”): (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: jenis|»: (?:этот|цей) тип|` + '”'
+    + String.raw`(?=(?:\\?"|”): (?:this file type|este tipo)|“ nicht verwenden|\s?»\s?: ce type|”: (?:questo tipo|jenis|ten typ)|»: (?:этот|цей) тип|` + '”'
     + String.raw` dosyasını|”：不支持|」：不支援)`, 'g');
 // A file under folders (a/b.mp4): the folders are the person's too. One run of path characters at a time, so a long
 // unbroken blob costs no more than its length (long_paths.PATH_TOKEN).
@@ -866,6 +866,25 @@ export function failureAdvice(value, t, known = knownError(value)) {
                     '这台 Mac 共 {total}\u00a0GB 内存，当前可用 {free}\u00a0GB，开始生成至少需要 {needed}\u00a0GB。', { free: seen[1], total: seen[2], needed: seen[3] }]
                 : ['This Mac does not have enough free memory right now to start this generation.', '这台 Mac 当前可用的内存不足以开始这次生成。'],
             ['Try again.', '请重试。']);
+    }
+    // A pass that memory stopped (macos_generate): which one, about how much more it needed, and what the engine reckoned
+    // smaller by the memory there was then.
+    const stopped = /MPS generation reached the unified-memory limit in the (first|second) pass(?:: about ([\d.]+) GiB more was needed)?/.exec(text);
+    if (stopped) {
+        const first = stopped[1] === 'first', more = { gb: Number(stopped[2]).toFixed(1) };
+        const fits = [...(/Fits now: ([^\n]+?)\.?(?:\n|$)/.exec(text)?.[1] || '').matchAll(/(\d+)x(\d+) (up to|at) ([\d.]+) s/g)].map(found => ({longest: found[3] === 'up to'})), size = fits.some(f => !f.longest), length = fits.some(f => f.longest);
+        return row('unified-memory', ['Generation did not finish: not enough memory', '内存不足，这次未能生成'],
+            stopped[2] ? first ? ['The first pass needed about {gb}\u00a0GB more memory than was available.', '一采需要的内存比当时可用的多约 {gb}\u00a0GB。', more]
+                    : ['The second pass needed about {gb}\u00a0GB more memory than was available.', '二采需要的内存比当时可用的多约 {gb}\u00a0GB。', more]
+                : first ? ['The first pass needed more memory than was available.', '一采需要的内存超过当时可用量。']
+                    : ['The second pass needed more memory than was available.', '二采需要的内存超过当时可用量。'],
+            size && length ? ['It can be made at a smaller size or shorter; everything else stays the same. Send us the report and we\'ll tune FreeVideo for your device.',
+                    '可以换小一档尺寸，或缩短时长，其他设置不变。把报告发给我们，我们会针对你的设备专门优化。']
+                : size ? ['It can be made at a smaller size; everything else stays the same. Send us the report and we\'ll tune FreeVideo for your device.',
+                    '可以换小一档尺寸，其他设置不变。把报告发给我们，我们会针对你的设备专门优化。']
+                : length ? ['It can be made shorter; everything else stays the same. Send us the report and we\'ll tune FreeVideo for your device.',
+                    '可以缩短时长，其他设置不变。把报告发给我们，我们会针对你的设备专门优化。']
+                : ['Lower the resolution or duration, then retry. Send us the report and we\'ll tune FreeVideo for your device.', '可调低分辨率或缩短时长后重试。把报告发给我们，我们会针对你的设备专门优化。']);
     }
     if (/MPS backend out of memory|MPS (?:generation|encoding|decoding) reached|No unified-memory allowance/i.test(text))
         return row('unified-memory', ['Not enough unified memory', '统一内存不足'],

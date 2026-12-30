@@ -8,24 +8,27 @@ import logging
 import os
 import threading
 
+from .current_card import current
 from .monitoring import Memory, Utilization, nvml_device
 
 
 class Reader:
-    """One open NVML handle, read on demand; a machine without NVML answers with no GPU rows."""
-    def __init__(self, open_device=nvml_device):
-        self.open_device, self.lock, self.state, self.failed = open_device, threading.Lock(), None, False
+    """The NVML readings of the card `card` names, on demand: another card's as soon as it names another. A machine
+    without NVML, and a card that is not known, answer with no GPU rows."""
+    def __init__(self, open_device=nvml_device, card=current):
+        self.open_device, self.card, self.lock, self.opened = open_device, card, threading.Lock(), {}
 
     def _open(self):
-        if self.state is None and not self.failed:
+        device = self.card()
+        if device is not None and device not in self.opened:
             try:
-                lib, handle, _ = self.open_device(0)
+                lib, handle, _ = self.open_device(device)
                 name = ctypes.create_string_buffer(96)
                 label = name.value.decode('utf-8', 'replace') if lib.nvmlDeviceGetName(handle, name, 96) == 0 else ''
-                self.state = (lib, handle, label)
+                self.opened[device] = (lib, handle, label)
             except (OSError, RuntimeError, ValueError, AttributeError):
-                self.failed = True
-        return self.state
+                self.opened[device] = None
+        return self.opened.get(device)
 
     def read(self):
         with self.lock:

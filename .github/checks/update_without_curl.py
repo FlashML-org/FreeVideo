@@ -73,7 +73,9 @@ try:
     said = dict(path=str(update.download(candidate, home)))
 except Exception as error:
     kind = update.failure_kind(error)
-    said = dict(error=type(error).__name__, kind=kind, text=update.error_text(dict(error_code=kind, retry_at=1)), detail=str(error)[:300])
+    # What each source came to, as the update's own log gets it.
+    tries = [[str(row.get('source')), str(row.get('route')), str(row.get('error_class'))] for row in getattr(error.__cause__, 'package_attempts', None) or ()]
+    said = dict(error=type(error).__name__, tries=tries, kind=kind, text=update.error_text(dict(error_code=kind, retry_at=1)), detail=str(error)[:300])
 print('SAID ' + json.dumps(dict(said, seconds=round(time.monotonic() - began, 1))))'''
 
 # The check of an installation that Repair begins with, by the launcher's own code; nothing is installed.
@@ -188,6 +190,8 @@ def fetch(source, published, home, how, env):
     if said is None:
         said = dict(error='the process ended', kind='', text='', detail=done.stderr[-1500:], seconds=0)
     print('%s, %s: %s' % (Path(source).name, how, said), flush=True)
+    for name, route, came_to in said.get('tries', []):
+        print('     asked %s (%s): %s' % (name, route, 'all of it came, and it is of another content' if came_to == 'integrity' else came_to), flush=True)
     return said
 
 
@@ -359,6 +363,8 @@ def run(way, before, earlier, package, work, no_curl):
             said = fetch(now, published, work / 'other', 'other content', env)
             say(said.get('kind') == 'invalid' and not [path for path in (work / 'other').rglob('FreeVideo*') if path.suffix in ('.exe', '.AppImage')],
                 'a file of another content is refused')
+            refused = {name for name, _, came_to in said.get('tries', []) if came_to == 'integrity'}
+            say(len(refused) >= 2, 'each source was asked for all of it, and each was refused' + ('' if len(refused) >= 2 else ': %s' % said.get('tries')))
         said = fetch(now, published, work / 'nowhere', 'nowhere', env)
         say(said.get('kind') == 'tool' and 'download tool' in said['text'], 'where no address has the file, the reason given is the download tool')
     say(works(dict(os.environ)), 'curl works again afterwards')

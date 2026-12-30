@@ -256,14 +256,18 @@ def keep_encoder_decision(*, free_now, placed, shape, budget_cap, reserved, vae_
 
 
 def _driver_free_bytes():
-    """Free memory of the first card from the driver's tool; reading it with CUDA would put this process's context on the card
-    before the encoder asks for its 5 GiB. None when it cannot be read."""
+    """Free memory of this process's card from the driver's tool; reading it with CUDA would put this process's context on the
+    card before the encoder asks for its 5 GiB. None when it cannot be read, or when it is not known which of several cards
+    this one is: the tool lists every card, whatever CUDA_VISIBLE_DEVICES says."""
     import subprocess
+    from ..current_card import single
+    card = single()
     try:
-        out = subprocess.run(['nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
-                             capture_output=True, text=True, timeout=10, check=True).stdout
-        return int(float(out.split()[0]) * 2**20)
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        out = subprocess.run(['nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits',
+                              *(['-i', card] if card else [])], capture_output=True, text=True, timeout=10, check=True).stdout
+        free, = out.split()
+        return int(float(free) * 2**20)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 

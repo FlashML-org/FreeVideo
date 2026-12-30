@@ -1,1 +1,0 @@
-export{gl as loadFailedWords}from"./opening-CptjGI9z.js";

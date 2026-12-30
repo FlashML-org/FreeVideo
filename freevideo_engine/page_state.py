@@ -9,6 +9,7 @@ import contextlib
 import contextvars
 import json
 import math
+from copy import deepcopy
 from pathlib import Path
 
 FILE = 'page.json'
@@ -65,6 +66,19 @@ def read(run):
         return clean(json.loads((Path(run) / FILE).read_text(encoding='utf-8')))
     except (OSError, ValueError):
         return None
+
+
+# The page service's own mark in a run's workflow.json: the record of who asked for the video, with no node graph. The
+# media such a video was made from are read from the request its engine was given (comfy_library.saved_media).
+KEPT_BY = 'page_service'
+
+
+def asked_for(extra):
+    """What a run keeps in workflow.json of the request it was made for: the task store's record (its job, name, client,
+    and the words its person wrote when others were sent), or {} for a request without one."""
+    info = extra.get('extra_pnginfo') if isinstance(extra, dict) else None
+    agent = info.get('freevideo_agent') if isinstance(info, dict) else None
+    return dict(freevideo_agent=deepcopy(agent), kept_by=KEPT_BY) if isinstance(agent, dict) and agent else {}
 
 
 # How many parts of a canvas shot's prompt went in as written, by why (their English failed, came too late or was

@@ -606,7 +606,7 @@ class Adder:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = None
-        self.url = None              # the link being added
+        self.what = None             # what is being added: a link, or a file of a repository
         self.link = None             # the connection being waited on, for the stop key to end
         self.value = dict(state='idle')
 
@@ -622,15 +622,25 @@ class Adder:
         """Raises AddError for a link that is not acceptable, and `busy` while another one is being added; the same link
         asked for again is answered with how far it is."""
         check_url(url)
+        url = url.strip()
+
+        def bring(say, check, track):
+            return download(url, self.folder(), lambda value: say(**value), check, opener=self.opener or (lambda parts, port, addresses: connection(parts, port, addresses, self.stop)),
+                            resolver=self.resolver, on_name=lambda found: say(name=found), track=track)
+        return self.begin(url, bring, checker)
+
+    def begin(self, what, bring, checker=None):
+        """`bring(say, check, track)` -> (the staged file, the name to give it), or (None, the name of one that is in the folder
+        already). `what` tells one file asked for from another."""
         with self.lock:
             if self.thread is not None and self.thread.is_alive():
-                if self.url != url.strip():
+                if self.what != what:
                     raise AddError('busy')
                 return dict(self.value)
-            self.stop, self.url = threading.Event(), url.strip()
+            self.stop, self.what = threading.Event(), what
             self.value = dict(state='running', done=0, total=0, name=None, started=time.time())
             # In this context: whether another device asked for it goes with it (canvas_origin.named).
-            self.thread = threading.Thread(target=contextvars.copy_context().run, args=(awake_for('download', self._run), url.strip(), self.stop, checker or self.checker), name='freevideo-lora-add', daemon=True)
+            self.thread = threading.Thread(target=contextvars.copy_context().run, args=(awake_for('download', self._run), bring, self.stop, checker or self.checker), name='freevideo-lora-add', daemon=True)
             self.thread.start()
             return dict(self.value)
 
@@ -646,19 +656,17 @@ class Adder:
         if self.stop.is_set():       # pressed between the check and the connection being made
             abort(link)
 
-    def _run(self, url, stop, checker):
+    def _run(self, bring, stop, checker):
         def check():
             if stop.is_set():
                 raise InterruptedError('cancelled')
-        opener = self.opener or (lambda parts, port, addresses: connection(parts, port, addresses, stop))
         try:
-            folder = self.folder()
-            staging, name = download(url, folder, lambda value: self._set(**value), check, opener=opener, resolver=self.resolver,
-                                     on_name=lambda found: self._set(name=found), track=self._track)
+            staging, given = bring(self._set, check, self._track)
             try:
                 self._set(state='checking')
                 check()
-                given = finish(staging, name, folder, checker=checker)
+                if staging is not None:
+                    given = finish(staging, given, self.folder(), checker=checker)
             except BaseException:
                 _drop(staging)
                 raise

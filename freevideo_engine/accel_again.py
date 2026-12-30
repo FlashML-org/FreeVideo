@@ -72,20 +72,23 @@ def _queue(root):
 
 def _missing(root, data, request, kept, queue=None):
     """[{kind, id, name, bytes, can, state}] of what the request needs and is not on this computer. `can`: whether it can be downloaded
-    here; `state`: how its download stands. `kept`: the pieces as the video names them, for one that was added with a link and is no
+    here; `state`: how its download stands; while that goes on, `have`: the bytes that are here, and `row`: its row in the queue. `kept`: the pieces as the video names them, for one that was added with a link and is no
     longer in the list."""
     from . import accel_use
     from .accel_link import local
     from .accel_page import rows_of
+    from .model_store import LIVE
     named = {row['id']: row for row in kept if isinstance(row, dict) and isinstance(row.get('id'), str)}
     pieces = _pieces(data, request, named)
     rows, out, machine = rows_of(data, (queue or _queue(root)[0]).table()['models']), [], None
     for identity, piece in pieces.items():
-        row, source, kind = rows.get(identity), piece.get('source') or {}, piece['slots'][0]
+        row, source, kind, more = rows.get(identity), piece.get('source') or {}, piece['slots'][0], {}
         if row is not None:
             if row['state'] == 'ready':
                 continue
             size, can, state = row['bytes'] - row['have_bytes'], True, row['state']
+            if state in LIVE:
+                more = dict(have=row['have_bytes'], row=row['id'])
         else:
             # A maker's file has no row before it is to be used (accel_page.Page._begin). What has neither a row nor an address and is
             # not here can only be named.
@@ -95,7 +98,7 @@ def _missing(root, data, request, kept, queue=None):
             if accel_use._installed(machine, request['model'], '' if 'model' in piece['slots'] else request['model_lora']) is not None:
                 continue
             size, can, state = source.get('bytes', 0), bool(source) and not local(piece), 'absent'
-        out.append(dict(kind=kind, id=identity, name=(piece.get('show') or {}).get('name') or '', bytes=max(0, size), can=can, state=state))
+        out.append(dict(kind=kind, id=identity, name=(piece.get('show') or {}).get('name') or '', bytes=max(0, size), can=can, state=state, **more))
     for identity, row in named.items():
         if identity not in data['pieces'] and identity.startswith('user/'):
             size = row.get('bytes')

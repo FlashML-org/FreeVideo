@@ -42,8 +42,9 @@ def installed_build(package):
 
 def offline_installation():
     """Whether this folder was installed from offline packages (same test as bootstrap)."""
+    from .kept_records import offline
     try:
-        return (data_root().parent / 'portable.json').is_file()
+        return offline(data_root().parent)
     except OSError:
         return False
 

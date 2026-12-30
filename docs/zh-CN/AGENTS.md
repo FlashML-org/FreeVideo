@@ -52,7 +52,11 @@ Mac 和其他不适用 Linux 脚本的平台，直接使用安装自带的 Pytho
 接入说明仅限本机访问，无需令牌。说明包含这份安装的 Claude Code 和 Codex 命令、令牌的**文件位置**
 （不会包含令牌值）、HTTP 示例和当前版本可用的功能。Agent 连接后会用所选语言介绍能做什么，
 举两三个你可以提出的要求，然后等待你的要求；如果你改用其他语言，它会跟随你。
-当前会话可以直接使用本机 HTTP，刚配置的 MCP 工具通常下次会话才可用。
+刚配置的 MCP 工具通常下次会话才可用；在那之前，命令能连上本机网络的会话可以直接使用本机 HTTP。
+Codex 运行命令时没有网络，连本机地址也打不开，所以要用工具：把接入说明里 `codex mcp add …` 那一行在终端
+（Windows 用“命令提示符”）里运行一次，或在桌面版的“Settings → MCP servers”里添加同一条命令，再重新打开 Codex。
+不需要关闭它的沙箱。有多张显卡时，接入说明、工具和 `GET /freevideo/agent/v1`（`device.graphics_cards`）
+都会写明能同时生成几条视频，助手会把互不依赖的视频一起提交。
 MCP 初始化也会告诉 Agent 这份安装保存的界面语言，要求用该语言回复，并在你换语言时跟随你。
 无法读取本地文件或连接到本机的网页助手必须如实说明；请使用安装在这台电脑上的 AI 助手。
 
@@ -74,7 +78,7 @@ FreeVideo 需要处于运行状态（启动器，或装有 FreeVideo 节点的 C
 会打印出适用于这个安装的完整命令，例如：
 
 ```bash
-claude mcp add freevideo -- /path/to/FreeVideo/envs/unified/bin/python -B -I -m freevideo_engine.agent.mcp --root /path/to/FreeVideo
+claude mcp add --scope user freevideo -- /path/to/FreeVideo/envs/unified/bin/python -B -I -m freevideo_engine.agent.mcp --root /path/to/FreeVideo
 ```
 
 FreeVideo 的 **AI 全自动** 视图不用这些命令也能接入：那里有一句话，复制后交给 agent，agent 打开其中的地址并按说明操作。

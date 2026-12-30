@@ -287,6 +287,21 @@ def _kind_of(rows):
     return ('ref2va_av' if pictures else 'ref2va_audio') if last == 1. else 'i2va' if pictures else 't2va'
 
 
+def _made_for(folder, count, steps, kind):
+    """Whether all `count` tables are in this folder and are for so many steps of such a request, by the first one's own header.
+
+    A request with pictures and one with sound have the same number of times, so these two are not told apart. It is asked only the
+    first time after the folder's identity.json was damaged; mistaken, the page does not say beforehand that the original weights come."""
+    from . import adaln_assets as assets
+    times = dict(t2va=2, i2va=3, ref2va_audio=3, ref2va_av=4)[kind]         # different ones in a step after the first
+    try:
+        header = assets.tensor_header(folder / '00.safetensors')
+        return (len(header) == steps and header['step_%d' % (steps - 1)]['shape'][0] == 3 * (times if steps > 1 else times - 1)
+                and all((folder / ('%02d.json' % index)).is_file() for index in range(count)))
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return False
+
+
 def original_weights(cache, manifest, sampling, task):
     """What a request needs whose step count (or time shifts) no table was published for: the original modulation
     weights of the model, which the engine downloads once and computes the table from
@@ -311,7 +326,9 @@ def original_weights(cache, manifest, sampling, task):
             if (identity['weights'] == weights and _kind_of(identity['timesteps']) == kind and _for_steps(dict(identity=identity), sampling)):
                 computed = max(computed, sum((marker.parent / ('%02d.json' % index)).is_file() for index in range(len(groups))))
         except (OSError, ValueError, KeyError, IndexError, TypeError):
-            continue
+            # The engine writes this file again and goes on with the tables: they say themselves of how many steps they are.
+            if _made_for(marker.parent, len(groups), sampling['base_steps'], kind):
+                computed = len(groups)
     if computed == len(groups):
         return {}
     missing = []
@@ -433,14 +450,14 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
     for table in selected:
         for row in table['files']:
             check()
-            # The engine verifies a cache's own receipt and content before use.
-            local = assets.asset_path(cache, row['file'])
-            if local.is_file() and local.with_suffix('.json').is_file():
+            # The engine verifies a cache's own receipt and content before use. One that cannot be read counts as none.
+            local, published = assets.asset_path(cache, row['file']), dict(bytes=row['bytes'], sha256=row['sha256'])
+            if local.is_file() and assets.receipt(local.with_suffix('.json')):
                 continue
             path = assets.asset_path(shared, row['file'])
             if provision.verified(path, row, stamps):
-                if not path.with_suffix('.json').is_file():
-                    save(path.with_suffix('.json'), dict(bytes=row['bytes'], sha256=row['sha256']))
+                if assets.receipt(path.with_suffix('.json')) != published:
+                    save(path.with_suffix('.json'), published)
                 continue
             if path.exists():
                 # A damaged or superseded copy must not block every request.

@@ -25,7 +25,7 @@ def inspect(path, *, width=1344, height=768, frames=243, fps=24):
         stream.codec_context.thread_count = 2
         for frame in video_colour.frames(container, stream):
             if count in indices:
-                selected[count] = frame.to_image().resize((448, thumb_height))
+                selected[count] = video_colour.rgb(frame).to_image().resize((448, thumb_height))
             count += 1
     if geometry != (width, height, str(fps)) or count != frames:
         raise ValueError(f'Unexpected actual video geometry: {geometry}, {count} frames')

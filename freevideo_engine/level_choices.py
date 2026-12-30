@@ -141,21 +141,23 @@ def answer(root):
     from .schemes import read, resolve
     if not accel_use.shown():
         return dict(accelerations=False, rows=choices(read.eight_first(read.load()), accelerations=False))
-    from .accel_page import rows_of
+    from .accel_page import any_machine, rows_of
     from .comfy_bridge import engine_model_root
     from .model_providers import default_providers
     from .model_store import Store
+    data, machine, unknown = read.load(), None, {}
     try:
-        data, machine = accel_use._data(accel_use._read(root)), accel_use.machine(root)
-    except accel_use.NotKnown:              # what computer this is: a page asks again when it is opened the next time
-        return dict(accelerations=False, rows=choices(read.load(), accelerations=False), unknown=True)
+        data = accel_use._data(accel_use._read(root))
+        machine = accel_use.machine(root)
+    except accel_use.NotKnown:              # what computer this is: nothing is left out for that, and a page asks again
+        machine, unknown = any_machine(data), dict(unknown=True)
     base = engine_model_root(environ=dict(FREEVIDEO_HOME=str(root)))
     queue = rows_of(data, Store(root, default_providers(base, root)).table()['models'])
 
     def missing(identity):
         row = queue.get(identity)
         return 0 if row is None or row['state'] == 'ready' else max(0, row['bytes'] - row['have_bytes'])
-    return dict(accelerations=True, rows=choices(data, usable=lambda identity: resolve.usable(data, identity, machine), missing=missing))
+    return dict(accelerations=True, rows=choices(data, usable=lambda identity: resolve.usable(data, identity, machine), missing=missing), **unknown)
 
 
 def register_routes(server, web, root):

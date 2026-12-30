@@ -418,6 +418,7 @@ class OnThePage(Saved):
         self.free = {'near': 7, 'far': 10**12}
         self.enterContext(mock.patch.object(beside_install, '_free', lambda folder: self.free['far' if str(folder).startswith(str(self.disk)) else 'near']))
         self.enterContext(mock.patch.object(disk_space, 'free_bytes', lambda folder: self.free['far' if str(folder).startswith(str(self.disk)) else 'near']))
+        self.enterContext(mock.patch.object(disk_space, 'disk_key', lambda folder: 'far' if str(folder).startswith(str(self.disk)) else 'near'))
         self.page.room = lambda: self.free['near']
         self.page.places.room = lambda folder: self.free['far' if str(folder).startswith(str(self.disk)) else 'near']
         row = lambda name, path, disk, **more: dict(dict(name=name, path=path, here=False, own_disk=False, free=self.free[disk], problem=''), **more)
@@ -522,6 +523,25 @@ class OnThePage(Saved):
         self.assertTrue(self.page.save_there())                 # chosen by hand: fetched once more, into the installation
         self.download()
         self.assertEqual({file.split('/')[0] for file in self.fetched}, {'pika-8step'})
+
+    def test_another_folder_of_the_same_disk_shares_its_room(self):
+        """Said together, as the installer asks for it: with that much free it begins, with a byte less it stops."""
+        from freevideo_engine import fast_pack
+        beside_install.whole_folder(self.root, self.spec, 'h3', 'base').mkdir(parents=True)        # begun, so it stays there
+        self.elsewhere()
+        self.enterContext(mock.patch.object(disk_space, 'disk_key', lambda folder: 'one'))
+        room = [10**6]
+        self.enterContext(mock.patch.object(beside_install, '_free', lambda folder: room[0]))
+        self.page.room = lambda: room[0] - fast_pack.RESERVE
+        self.page.places.room = lambda folder: room[0] - fast_pack.RESERVE
+        rows = [row for row in self.rows().values() if row['id'] in ('beside-h3-base', 'beside-h3-turbo-8step')]
+        self.assertEqual({Path(row['folder']).is_relative_to(self.disk) for row in rows}, {True, False})
+        short = self.apply()['short']
+        room[0] += short - 1
+        with self.assertRaises(beside_install.NotEnoughDisk):
+            self.install('turbo-8step')
+        room[0] += 1
+        self.install('turbo-8step')
 
     def test_no_other_place_is_offered_where_it_does_not_help(self):
         self.page.places = None

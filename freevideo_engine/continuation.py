@@ -199,7 +199,7 @@ def first_frame_png(video_path):
     import io
     import av
     with av.open(str(video_path)) as container:
-        image = next(video_colour.frames(container)).to_image()
+        image = video_colour.rgb(next(video_colour.frames(container))).to_image()
     target = io.BytesIO()
     image.convert('RGB').save(target, format='PNG')
     return target.getvalue()

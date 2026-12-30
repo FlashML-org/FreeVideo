@@ -82,13 +82,17 @@ def card_settings(request):
     The canvas's own fields first (prompt, quality, seconds, aspect, seed, pass); what a canvas card has no field of
     its own for (the exact size, custom steps, LoRAs, a frame reference) is kept beside them under the request's own
     names, so running the card asks for what the old run asked for."""
-    settings = dict(prompt=request.get('prompt', ''), seconds=request['seconds'], seed=request['seed'],
+    settings = dict(prompt=request.get('prompt', ''), seconds=request['seconds'], seed=request.get('seed'),
                     width=request['width'], height=request['height'], aspect=aspect(request['width'], request['height']))
+    if settings['seed'] is None:        # a download with its settings names none
+        settings.pop('seed')
     sampling = request.get('sampling')
     if request.get('quality'):
         settings['quality'] = request['quality']
         # The fastest level is one pass and no step plan of QUALITY (agent/schema FAST).
         two_pass = request['quality'] != spec_comfy.contract.FAST and spec_comfy.QUALITY[request['quality']][0]
+    elif sampling is None:              # steps of no level: the card's usual ones
+        return settings
     else:
         settings['sampling'] = dict(sampling)
         two_pass = bool(sampling.get('two_pass'))
@@ -220,7 +224,8 @@ class Legacy:
                 raise LegacyError('not_found', 404)
             relative = path.relative_to(Path(self.input_root).resolve()).as_posix()
             answer = restore.restore_file(path, input_root=self.input_root)
-            work = restore.same_work(path, self.output_root) if answer.get('state') == 'unreadable' and self.output_root else None
+            look = answer.get('state') == 'unreadable' or answer.get('settings_only')     # our own copy knows more
+            work = restore.same_work(path, self.output_root) if look and self.output_root else None
             if work is not None:
                 # A video of this library, downloaded or taken from its folder: the card is that work, as dragged from the library.
                 return dict(self.restore(work=work), work=work)

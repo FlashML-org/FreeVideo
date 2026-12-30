@@ -360,4 +360,6 @@ def register(server=None):
         lambda request, body: breakdowns.cancel(request.match_info['id'], identity(body.get('card'))))))
     routes.post(PREFIX + '/canvases/{id}/next-episode')(guarded(True)(answer(
         lambda request, body: breakdowns.next_episode(request.match_info['id'], key(body)))))
+    from . import old_looks
+    old_looks.register(server)      # what a prompt still says of a character that was changed for another
     return breakdowns

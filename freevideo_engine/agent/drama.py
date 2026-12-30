@@ -468,6 +468,33 @@ def _cap(name):
     return name[:1].upper() + name[1:]
 
 
+def _look(key, person):
+    return '%s is %s.' % (_cap(person.get('name') or key), person['look'].rstrip('.'))
+
+
+def _voice(person):
+    return ' with a %s voice' % person['voice'] if person.get('voice') else ''
+
+
+def _shown_words(play, chosen):
+    """[(what prompt() wrote of someone whose pictures or recording go along, what is left to say of it)]. A prompt is written
+    when the film is planned and the cards are read when a take is sent, so the words are taken out here; those of somebody
+    whose card is gone, does not fit or stays out of a first frame stay in."""
+    from ..prompt_english import in_english
+    pairs = []
+    for characters in (play.get('characters') or {}, in_english(play, {})[0]['characters']):
+        for key, _, images, heard in chosen:
+            person = characters[key]
+            if images and person.get('look'):
+                left = described(person['look'], heard=heard)
+                if left != person['look'].strip():
+                    pairs.append((' ' + _look(key, person), ' ' + _look(key, dict(person, look=left)) if left else ''))
+            if heard and person.get('voice') and not described(person['voice'] + ' voice', heard=True):
+                name = _cap(person.get('name') or key)
+                pairs.append((name + _voice(person) + ' (S', name + ' (S'))
+    return list(dict.fromkeys(pairs))
+
+
 PAPER = re.compile(r'\b(note|letter|paper|card|sign|screen|book|poster|message|menu|map)\b', re.I)
 
 
@@ -489,14 +516,13 @@ def prompt(play, shot):
         person = characters[who]
         first = who not in spoken
         spoken.add(who)
-        voice = (' with a %s voice' % person['voice']) if first and person.get('voice') else ''
+        voice = _voice(person) if first else ''
         language = line.get('language') or person.get('language') or play.get('language') or guess(line['line'])
         return '%s%s (S%d) %s: <d>[%s] %s</d>' % (_cap(person.get('name') or who), voice,
                                                   numbers[who], line.get('how') or 'says', language, line['line'])
 
     def looks():
-        return ['%s is %s.' % (_cap(characters[key].get('name') or key), characters[key]['look'].rstrip('.'))
-                for key in people if characters[key].get('look')]
+        return [_look(key, characters[key]) for key in people if characters[key].get('look')]
 
     def continuity():
         """The film's table of clothes, props and places, the rows of the people in this shot (and 'set'), in every shot.
@@ -651,7 +677,7 @@ def cast_references(play, shot, cards, *, continues=False):
     characters = play.get('characters', {})
     keys = [k for k in cast(play, shot) if isinstance(characters[k].get('card'), str)]
     result = dict(cast_reference=None, people=[], omitted=[], voice_omitted=[], voice_shared=[], missing=[], references=[],
-                  prefix=None, subjects=[], cards={}, pictures_each=None, clip_seconds=[], own_pictures=0)
+                  prefix=None, subjects=[], cards={}, pictures_each=None, clip_seconds=[], own_pictures=0, shown_words=[])
     if not keys:
         return result
     own = shot.get('references') if isinstance(shot.get('references'), list) else None
@@ -718,6 +744,7 @@ def cast_references(play, shot, cards, *, continues=False):
         chosen = [(key, card, images, key == recorded[0]) for key, card, images, _ in chosen]
         result['voice_omitted'] = [key for key in result['voice_omitted'] if key != recorded[0]]
     chosen.sort(key=lambda row: keys.index(row[0]))
+    result['shown_words'] = _shown_words(play, chosen) if not shot.get('prompt') else []        # a prompt of the shot's own is nobody's to cut
     subjects, clips, picture = [], [], shown
     for key, card, images, voice in chosen:
         result['cards'][card['id']] = card['revision']
@@ -808,6 +835,8 @@ def with_cast(text, resolved):
     call this."""
     if not resolved.get('prefix'):
         return text
+    for written, left in resolved.get('shown_words') or ():
+        text = text.replace(written, left)
     return resolved['prefix'] + '\n\n' + ref2va(text, resolved)
 
 

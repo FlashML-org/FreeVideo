@@ -63,7 +63,14 @@ This loopback-only page needs no token. It returns instructions in that language
 installation's Claude Code and Codex commands, the token **file location** (never
 the token), an HTTP example and the features actually available in this version.
 New MCP tools usually need a
-new assistant session; the current session can use HTTP immediately. After
+new assistant session; until then a session whose commands reach this computer's
+network can use HTTP. Codex runs commands without a network, this computer's own
+addresses included, so it needs the tools: run the `codex mcp add …` line of the
+instructions once in a terminal (Command Prompt on Windows), or add the same
+command under Settings → MCP servers in the desktop app, then open Codex again.
+Its sandbox can stay on. With several graphics cards the instructions, the tools
+and `GET /freevideo/agent/v1` (`device.graphics_cards`) say how many videos are
+made at the same time, so an assistant hands in independent videos together. After
 connecting, the assistant replies in the selected language, explains what it can
 do and waits for your request; if you switch languages, it follows you. MCP
 initialization also tells the assistant this installation's saved interface
@@ -91,7 +98,7 @@ On first start it creates two files in the installation folder:
 prints the exact command for this installation, for example:
 
 ```bash
-claude mcp add freevideo -- /path/to/FreeVideo/envs/unified/bin/python -B -I -m freevideo_engine.agent.mcp --root /path/to/FreeVideo
+claude mcp add --scope user freevideo -- /path/to/FreeVideo/envs/unified/bin/python -B -I -m freevideo_engine.agent.mcp --root /path/to/FreeVideo
 ```
 
 The **Autopilot** view in FreeVideo connects an agent without these commands: it shows one sentence to copy and

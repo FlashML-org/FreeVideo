@@ -26,7 +26,7 @@ from .monitoring import save
 from .request_paths import on_network
 from . import interrupted_runs
 from . import report_later
-from . import stopped_run as stopped_text
+from . import macos_resume, stopped_run as stopped_text
 
 # A request's process writes its report last. Once that says the video is made it only has to exit; one that does not is
 # ended after this long, for until then the video is in the library while its task says 99%.
@@ -1257,7 +1257,9 @@ def engine_model_root(source=None, environ=None):
     try:
         return Path(json.loads((io_path(root) / 'machine.json').read_text(encoding='utf-8'))['model_root']).expanduser()
     except (OSError, ValueError, KeyError, TypeError):
-        return root / 'models'
+        from .portable import first_places              # an offline installation has no record before its first start
+        found = first_places(root)
+        return Path(found['model_root']) if found else root / 'models'
 
 
 @plain_errors
@@ -2141,6 +2143,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     elif not model or model == chosen_model.OWN:                # the fastest mode and an upscale keep to its own weights
         model, model_lora = chosen_model.usual(machine, own=bool(model or fast_mode or work))
     machine, model_arguments = chosen_model.choose(machine, model, model_lora)
+    from . import video_needs
+    video_needs.check(root, machine)
     made_for, own_points = chosen_model.made_for(model_arguments), chosen_model.own_points(model_arguments)
     any_first = any_first is True and two_pass and not model_arguments and machine.get('device_backend') != 'mps' and level_steps(None, base_steps) is not None
     made_for = level_steps(made_for, base_steps, any_first)
@@ -2205,12 +2209,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     # installation's explicit caps, otherwise its live automatic policy.
     from .resource_settings import read as read_resources
     resources = read_resources(root, backend=machine.get('device_backend', 'cuda'))
-    # A run of this same request that stopped is gone on with (stopped_run); a continuation and an upscale start anew, and
-    # so does a Mac, whose engine keeps its own steps within one run.
+    # A run of this same request that stopped is gone on with (stopped_run); a continuation and an upscale start anew. The
+    # engine of a Mac takes only a folder of its own: it goes on in a new one from the passes finished there (macos_resume).
     request_identity = None
     text_only = export_inputs is None or getattr(export_inputs, 'text_only', False) is True
-    goes_on = not (force_regenerate or preview or upscale or work or continue_from is not None
-                   or machine.get('device_backend') == 'mps')
+    goes_on = not (force_regenerate or preview or upscale or work or continue_from is not None)
+    mac = machine.get('device_backend') == 'mps'
     def identified(**media):
         from .output_settings import command_option
         from .result_cache import _file
@@ -2230,16 +2234,19 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             return None
     if goes_on and text_only:
         request_identity = identified()
-    # A Mac's engine takes only a folder of its own: a part that stopped there is made again in a new one.
-    run = stopped_run(output_directory, resume_run) if resume_run and machine.get('device_backend') != 'mps' else None
+    run = stopped_run(output_directory, resume_run) if resume_run else None
     if run is not None and (_finished(run / 'video.mp4') or not _same_request(run, prompt, seed, canvas)):
         # A finished work is never written into, nor handed back without the full request check (the saved-result
         # lookup below does that); another request's folder (a new seed, other words or size) is not continued.
         # A new folder then. What the engine continues from is checked again against the whole request.
         run = None
+    look_for = macos_resume.find if mac else stopped_text.find
+    if mac and run is not None and not macos_resume.kept(run):
+        run = None
     if run is None and request_identity:
         # No folder was named: a stopped run of this identical text-only request, if there is one.
-        run = stopped_text.find(output_directory, request_identity)
+        run = look_for(output_directory, request_identity)
+    stopped, run = (run, None) if mac else (None, run)
     resuming = run is not None
     if resuming:
         stopped_text.set_aside(run)
@@ -2264,6 +2271,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         command.append('--any-first-pass')
     if resuming:
         command.append('--resume-run')
+    elif stopped is not None:
+        command += ['--stopped-run', str(stopped)]
     if allow_empty_prompt is True:
         command.append('--allow-empty-prompt')
     if step_cache is not None:
@@ -2313,8 +2322,17 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              'command': command, 'output': str(output), 'source': str(source), 'resources': resources}
     if level is not None:
         state['level'] = level
+    # For the page (stopped_run.goes_on). Sent again, one that Light made in place of the Fast level, or without the chosen set, first
+    # tries that once more, and one that waited while another set was chosen takes the new one: neither is said to go on.
+    if goes_on and not after_fast and stopped_text.chosen_as_now(root, (asked_of or (None, ''))[1]):
+        try:
+            state['made_by'] = stopped_text.made_by(source, root, machine, resources)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     if request_identity:
         state['request_identity'] = request_identity
+    if stopped is not None:
+        state['resumed_from'] = stopped.name
     fallback = pool_fallback()
     if fallback is not None:
         state['multi_gpu_fallback'] = fallback
@@ -2381,7 +2399,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     process, card = None, Card(machine.get('gpu_uuid'))
     # The engine this run starts, and the worker kept between runs, which is started by this program instead.
     told = Told(lambda: [each.pid for each in (process, KEPT.process) if each is not None], card,
-                kept=lambda: goes_on and stopped_text.anything_kept(run))
+                kept=lambda: goes_on and (macos_resume.kept if mac else stopped_text.anything_kept)(run))
     def send_progress(message, event=None):
         told.heard(message)
         if progress:
@@ -2613,10 +2631,11 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             request_identity, _ = inspect_bounded(identify_media, interrupted=interrupted)
             if request_identity:
                 # A run named to go on in its own folder has its files there already.
-                stopped = None if resuming else stopped_text.find(output_directory, request_identity)
-                if stopped is not None and stopped_text.take(stopped, run):
-                    command.append('--resume-run')
-                    state['resumed_from'] = stopped.name
+                if not resuming and stopped is None:
+                    stopped = look_for(output_directory, request_identity)
+                    if stopped is not None and (mac or stopped_text.take(stopped, run)):
+                        command += ['--stopped-run', str(stopped)] if mac else ['--resume-run']
+                        state['resumed_from'] = stopped.name
                 state['request_identity'] = request_identity
                 save(run / 'comfy-request.json', state)
         from .sampling_assets import engine_task, given, prepare as prepare_sampling_assets
@@ -2745,7 +2764,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                                                 interrupted=interrupted, environ=environment)
                 started += again['seconds']
             # The same run folder goes on (as a stopped run does); the first run's log stays beside it.
-            if '--resume-run' not in command:
+            if mac:
+                macos_resume.start_over(run)
+                if went_wrong and '--stopped-run' in command:       # made with the files that were damaged
+                    at = command.index('--stopped-run')
+                    del command[at:at + 2]
+            elif '--resume-run' not in command:
                 command.append('--resume-run')
             state['command'] = command
             os.replace(run / 'generate.log', run / 'generate.before-repair.log')

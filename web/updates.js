@@ -6,7 +6,7 @@ import './glass/library.js';
 import { hasWhatsNew } from './whatsnew_pages.js';
 import { releaseMedia, mediaKind, mediaPath, splitChange } from './release_media.js';
 import { setAwayFor } from './engine_exit.js';
-import { LANGUAGE, LANGUAGE_PARAM, askedLanguage, translator } from './i18n.js';
+import { CATALOG, LANGUAGE, LANGUAGE_PARAM, askedLanguage, notesHeld, translator } from './i18n.js';
 import { localized } from './i18n_tables.js';
 
 // Every platform downloads from one release: the latest vX.Y.Z.
@@ -28,7 +28,7 @@ const identity = candidate => candidate ? [candidate.version, candidate.revision
 const displayVersion = release => release?.product_version ? release.product_version : release?.version || '—';
 // The running release's product version ("0.3.4"), once the first check has answered.
 export const productVersion = () => value?.current_release?.product_version || null;
-const localizedNotes = (release, cn) => release?.release_notes?.[cn ? 'zh' : 'en'];
+const localizedNotes = (release, cn) => notesHeld(CATALOG, release?.release_notes) ?? release?.release_notes?.[cn ? 'zh' : 'en'];
 const versionParts = value => String(value || '').split('.').map(Number);
 const newerThan = (a, b) => {
     const [x, y] = [versionParts(a), versionParts(b)];

@@ -24,7 +24,7 @@ Example: Beat 2, the kitchen. Mia stands at the sink, left of frame, back to the
 
 ## Continuity across shots
 
-- Clothes, hair, props and time of day that stay the same are written once, in the film's continuity table; the prompt carries that row in every shot. A state that changes during the film (a scar that appears, a lantern that goes out, a bandage) is written in the shot where it holds, as that shot's own continuity row for the person: it replaces the table's row for that shot only. Do not put both states in the table, and keep a changing state out of the person's look in the cast as well; every shot would show both.
+- Props, places, time of day, and the clothes and hair of someone without a reference picture, are written once, in the film's continuity table; of someone with one, write only what differs from the picture; the prompt carries that row in every shot. A state that changes during the film (a scar that appears, a lantern that goes out, a bandage) is written in the shot where it holds, as that shot's own continuity row for the person: it replaces the table's row for that shot only. Do not put both states in the table, and keep a changing state out of the person's look in the cast as well; every shot would show both.
 - A new shot starts from what happened, not from the previous last frame: someone arrives, looks, answers. Say where everyone stands at the start.
 - A continuous action across two beats stays in one shot.
 - If the people in one scene look alike, give each a distinct colour of clothing so they are not swapped.
@@ -34,21 +34,22 @@ Example: Mia wears a green raincoat in every shot and Dad a grey cardigan. Shot 
 ## Casting
 
 - One card per person: a clear front picture, and a voice sample of that person only. `freevideo_cast_list` first; reuse a card that matches.
-- Describe each person in the cast and in the prompt the same way, by what is visible: age, build, hair, clothes, one distinguishing item.
+- Someone with a reference picture is not described: words on the face, hair, age, build or clothes stand against the picture, and the video follows the words. Say which picture is who, what they do, and only what the picture does not show or the story changes (a yellow raincoat put on in shot 3). The same holds for a voice with a recording.
+- Describe someone without a picture the same way in every prompt, by what is visible: age, build, hair, clothes, one distinguishing item.
 - At most three people in one generation. Speaker numbers (S1), (S2) follow the order in which people first speak in that one video; the drama tools assign them.
 
-Example: (S1) Mia: girl of about ten, black bob, green raincoat, yellow school bag. (S2) Dad: tall man in his forties, short beard, grey cardigan.
+Example, without pictures: (S1) Mia: girl of about ten, black bob, green raincoat, yellow school bag. (S2) Dad: tall man in his forties, short beard, grey cardigan. With a picture of each: (S1) the girl of <Picture 1>; (S2) the man of <Picture 2>.
 
 ## Writing the prompt
 
 Rules, in this order:
 1. Cuts of 2 to 4 seconds each. A 15 to 20 second generation holds four to six cuts. The speaker starts within half a second of the cut. A walk, a door or a turn takes 2 seconds at most.
 2. Six sections in this order, a blank line between them, each starting with its name and a colon: `subject_definitions:`, `summary:`, `retention_analysis:`, `detailed_description:`, `overall_soundscape:`, `non_diegetic_music:`. Write these names exactly. Add no other headings such as [Style] or [Scene].
-3. `subject_definitions:` has one line per reference picture and per voice, tagged `<Subject 1>`, `<Subject 2>`, `<Audio 1>` in the order the references are attached. Say what each looks like and keep that look in every cut. A `<Subject N>` is any reusable thing: a person, a place, a costume or prop, a style, a motion; one subject may draw on several pictures, for example the face from one and the outfit from another. Cite each voice where it is used: `<Audio 1> is the voice-timbre reference for <Subject 1> (S1)`. The voice supplies timbre and delivery only; the lines are written fresh for the new video.
+3. `subject_definitions:` has one line per reference picture and per voice, tagged `<Subject 1>`, `<Subject 2>`, `<Audio 1>` in the order the references are attached. Say in two or three words who or what it is (the girl, the man, the kitchen) and which picture shows it; the picture tells the looks. A `<Subject N>` is any reusable thing: a person, a place, a costume or prop, a style, a motion; one subject may draw on several pictures, for example the face from one and the outfit from another. Cite each voice where it is used: `<Audio 1> is the voice-timbre reference for <Subject 1> (S1)`. The voice supplies timbre and delivery only; the lines are written fresh for the new video.
 4. `retention_analysis:` has one line per tag: `<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - ...` and `<Audio 1>: reference - ...`.
 5. `summary:` opens with the task type in brackets, `[reference generation]`, or `[reference generation + audio reference]` when a voice reference is attached; one or two sentences of visual style (live-action, 2D animation, 3D CG, claymation, watercolor, vintage film) come before `[Shot 1]`. `detailed_description:` holds the cuts. `[Shot 1]` has no time; later cuts start `[Shot 2] At 00:03.500, ...` with times that only increase and the last cut ends at the length of the generation.
 6. Number speakers once, in the order of their first spoken line in this video, and reuse that number everywhere in it; the number is independent of the `<Subject N>` number and `retention_analysis` carries no (S#). Write it in brackets after the tag: `<Subject 1> (S1) says: <d>[English] It is still warm.</d>`. Write (S1), (S2); never "Speaker 1". Quote the line exactly.
-7. Cite each voice reference in the cut where it is active, and say whether it gives timbre or delivery. Every cut states: the shot size and the camera side and height; who is left, right and centre; where the camera is fixed or how it moves; where each person stands or sits and who they face; what the hands do; each face's expression; the clothes again; light and time of day; who is the only speaker; where each reference picture appears in the cut.
+7. Cite each voice reference in the cut where it is active, and say whether it gives timbre or delivery. Every cut states: the shot size and the camera side and height; who is left, right and centre; where the camera is fixed or how it moves; where each person stands or sits and who they face; what the hands do; each face's expression; light and time of day; who is the only speaker; where each reference picture appears in the cut.
 8. Use concrete details in place of mood words: materials, light direction, gesture, texture, distance, sound source. A line that runs across a cut is marked `<scenetrans>` on both sides and says the voice continues; a line the video ends in the middle of is marked `<cutoff>`. Say what is there. Write the positive version of every wish: "her face stays still, lips pressed together" in place of a negation; "plain blank walls" in place of "no text"; "everyone else listens with lips closed" in place of "nobody speaks". The words no, not, never, without, nobody and does not stay out of the prompt.
 9. Generate two seeds of the first shot, look at them at full size, and continue only when they are right.
 
@@ -57,21 +58,21 @@ Which form the tools write: a shot with cast pictures or references gets the six
 Minimal complete example (a 6 second generation with two cuts; a real one has four to six):
 
 subject_definitions:
-<Subject 1> is the first reference picture: a girl of about ten with a black bob, a green raincoat and a yellow school bag, round face, brown eyes. She looks like this in every cut.
-<Subject 2> is the second reference picture: a tall man in his forties with a short dark beard and a grey cardigan. He looks like this in every cut and speaks in a low calm man's voice.
-<Audio 1> is the voice-timbre reference for <Subject 1> (S1), a clear young girl's voice.
+<Subject 1> is the girl. <Picture 1> shows her appearance.
+<Subject 2> is her father. <Picture 2> shows his appearance. He speaks in a low calm man's voice.
+<Audio 1> is the voice-timbre reference for <Subject 1> (S1).
 
 summary:
 [reference generation + audio reference] Live-action, warm natural light, shallow depth of field. In a warm kitchen at dusk, a girl holds out a mug to her father, who takes it and thanks her.
 
 retention_analysis:
-<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - face, black bob, green raincoat, yellow school bag.
-<Subject 2> (appears in [Shot 1], [Shot 2]): fully_preserved - face, beard, grey cardigan.
+<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved.
+<Subject 2> (appears in [Shot 1], [Shot 2]): fully_preserved.
 <Audio 1>: reference - the target uses the voice timbre of this reference for <Subject 1>.
 
 detailed_description:
-[Shot 1] Medium shot over <Subject 2>'s right shoulder, camera at eye level, locked-off tripod camera, the framing stays fixed for the whole shot. <Subject 1> (S1) stands left of frame in her green raincoat with her yellow school bag on her back, facing him, and holds a white mug out with both hands. <Subject 2> sits at the table on the right of frame, facing her, his grey cardigan in the soft orange light of the window. <Subject 1> says warmly, her eyes on him: <d>[English] It is still warm.</d> Exactly as her voice stops, her lips close and stay closed. <Subject 1> is the only speaker in this shot; <Subject 2> listens with lips closed.
-[Shot 2] At 00:03.000, Close-up of <Subject 2> from the left side, locked-off tripod camera. His bearded face fills the right of frame, his grey cardigan at the bottom edge; his right hand takes the white mug from the left edge of frame. His eyes soften and the corners of his mouth lift. <Subject 2> (S2) says gently: <d>[English] Thank you, Mia.</d> Exactly as his voice stops, his lips close and stay closed. <Subject 2> is the only speaker in this shot; <Subject 1> listens with lips closed.
+[Shot 1] Medium shot over <Subject 2>'s right shoulder, camera at eye level, locked-off tripod camera, the framing stays fixed for the whole shot. <Subject 1> (S1) stands left of frame, facing him, and holds a white mug out with both hands. <Subject 2> sits at the table on the right of frame, facing her, in the soft orange light of the window. <Subject 1> says warmly, her eyes on him: <d>[English] It is still warm.</d> Exactly as her voice stops, her lips close and stay closed. <Subject 1> is the only speaker in this shot; <Subject 2> listens with lips closed.
+[Shot 2] At 00:03.000, Close-up of <Subject 2> from the left side, locked-off tripod camera. His face fills the right of frame; his right hand takes the white mug from the left edge of frame. His eyes soften and the corners of his mouth lift. <Subject 2> (S2) says gently: <d>[English] Thank you, Mia.</d> Exactly as his voice stops, his lips close and stay closed. <Subject 2> is the only speaker in this shot; <Subject 1> listens with lips closed.
 
 overall_soundscape:
 Quiet kitchen at dusk, a soft clink of the mug, two voices close to the microphone.

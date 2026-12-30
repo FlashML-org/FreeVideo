@@ -27,7 +27,7 @@ import traceback
 import uuid
 from urllib.parse import urlsplit
 
-from .. import disk_space, model_repair, network, provision, shared_file
+from .. import disk_space, download_parts, model_repair, network, provision, shared_file
 from ..keep_awake import awake_for
 from ..locking import runtime_lock, windows_open_error
 from ..monitoring import save
@@ -998,6 +998,7 @@ def _bring_in(folder, root, todo, ledger, progress, check):
             for suffix in ('.partial', '.partial.source.json'):     # a download of it that was begun is of no more use
                 part = _side(folder, row, root, suffix)
                 if _owned_intact(part, owned.get(part.relative_to(folder).as_posix())):
+                    download_parts.forget(_side(folder, row, root, '.partial'))
                     part.unlink(missing_ok=True)
                     owned.pop(part.relative_to(folder).as_posix())
             _own(folder, owned, path, row)      # the link or the copy is ours to remove; the file it came from is not
@@ -1582,6 +1583,8 @@ def remove(root=None, check=None, *, engine_root=None, group='image'):
                 try:
                     with _step('remove'):
                         path.unlink()
+                        if kinds.get(entry['file']) == 'beside':        # what several connections had fetched ahead of it
+                            download_parts.forget(_path(folder, entry['file'].removesuffix('.source.json'), kind='beside'))
                 except OSError as error:
                     if not _in_use(error):
                         raise

@@ -134,8 +134,10 @@ def _copy_stream(container, template):
         return container.add_stream(template=template)
 
 
-# The two keys that carry the user's prompt, the graph and the names of the files it read.
-PRIVATE_KEYS = ('prompt', 'workflow')
+# The key of the settings a person asked a download to carry (film_settings.py).
+SETTINGS_KEY = 'freevideo'
+# The keys that carry the user's prompt: ComfyUI's two, with the graph and the names of the files it read, and that one.
+PRIVATE_KEYS = ('prompt', 'workflow', SETTINGS_KEY)
 
 
 # The containers a copy without them can be written in, and the pictures whose text parts can be left out.
@@ -185,7 +187,7 @@ def _says(body):
 
 def _picture_parts(source):
     """The parts of a PNG, WebP or JPEG one after another, whatever the file is called: (kind, bytes, whether the
-    prompt or workflow may be in it). Raises for a file that ends early or is none of them."""
+    prompt, workflow or seed may be in it). Raises for a file that ends early or is none of them."""
     import struct
     whole = os.fstat(source.fileno()).st_size
 
@@ -223,7 +225,8 @@ def _picture_parts(source):
                 raise ValueError('Not a JPEG this reads')
             size = read(2)
             body = read(max(0, struct.unpack('>H', size)[0] - 2))
-            yield kind, kind + size + body, kind in (b'\xff\xe1', b'\xff\xfe') and _says(body)     # Exif or XMP, a comment
+            seed = kind == b'\xff\xfe' and re.fullmatch(rb'seed=-?[0-9]+', body) is not None      # the image engine's comment
+            yield kind, kind + size + body, seed or kind in (b'\xff\xe1', b'\xff\xfe') and _says(body)     # Exif or XMP, a comment
             if kind == b'\xff\xda':
                 break
         while block := source.read(1024 * 1024):        # the picture itself, to the end of the file
@@ -233,7 +236,7 @@ def _picture_parts(source):
 
 
 def without_graph(path, target):
-    """The picture or video at `path` for somebody else: `path` itself when it carries no prompt or workflow, else
+    """The picture or video at `path` for somebody else: `path` itself when it carries no prompt, workflow or seed, else
     `target`, written without them with every pixel and packet as it was. Raises when no such copy can be made."""
     path, target = Path(path), Path(target)
     kind = path.suffix.lower()
@@ -285,8 +288,9 @@ def remove_leftovers(folders, now=None):
             pass
 
 
-def stripped_copy(path, target):
-    """Write the video at `path` to `target` without its prompt and workflow, every packet copied unchanged.
+def stripped_copy(path, target, *, settings=None):
+    """Write the video at `path` to `target` without its prompt and workflow, every packet copied unchanged; with
+    `settings` (film_settings.text_of), that text under SETTINGS_KEY and nothing else of what it was made with.
 
     For a video that leaves this machine: the library's own file keeps both, so dropping it on the canvas
     still restores the graph. Raises when the copy does not match the original packet for packet and in
@@ -300,12 +304,14 @@ def stripped_copy(path, target):
             video = next(iter(source.streams.video), None)
             timescale = video.time_base.denominator if video is not None and video.time_base is not None else None
             container = CONTAINERS.get(path.suffix.lower(), 'mp4')
-            options = ({'movflags': 'faststart', **({'video_track_timescale': str(timescale)} if timescale else {})}
+            options = ({'movflags': 'faststart' if settings is None else 'use_metadata_tags+faststart', **({'video_track_timescale': str(timescale)} if timescale else {})}
                        if container in ('mp4', 'mov') else {})
             with av.open(str(target), 'w', format=container, options=options) as writer:
                 if not source.streams or any(stream.type not in ('video', 'audio') or stream.codec_context is None
                                              for stream in source.streams):
                     raise ValueError('Only videos with nothing but audio and video streams are copied')
+                if settings is not None:
+                    writer.metadata[SETTINGS_KEY] = settings
                 streams = {stream: _copy_stream(writer, stream) for stream in source.streams}
                 for packet in source.demux(*streams):
                     if packet.dts is not None:
@@ -313,7 +319,12 @@ def stripped_copy(path, target):
                         writer.mux(packet)
         if _media(target) != _media(path) or _timing(target) != _timing(path):
             raise ValueError('The download copy does not match the original')
-        if carries_graph(target):
+        if settings is not None:
+            with av.open(str(target)) as check:
+                told = {key.lower(): value for key, value in check.metadata.items() if _tells({key: value})}
+            if told != {SETTINGS_KEY: settings}:
+                raise ValueError('The settings did not read back, or something else is still there')
+        elif carries_graph(target):
             raise ValueError('The download copy still carries the workflow')
     except BaseException:
         target.unlink(missing_ok=True)

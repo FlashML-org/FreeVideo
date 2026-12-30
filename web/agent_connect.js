@@ -17,9 +17,12 @@ export function connectionLabel(agent, t) {
     return {color: 'green', text: t('Assistant connected', '助手已连接'), name: String(agent.name || '').trim() || null};
 }
 
-export function connectionSentence(address, t) {
+// `codex`: the line that registers the tools with Codex, whose commands have no network and so cannot open the address.
+export function connectionSentence(address, t, codex) {
     const url = address + '/freevideo/agent';
-    return t('Connect to FreeVideo: open {url} and follow the instructions.', '请连接 FreeVideo：打开 {url} 并按说明操作。', { url });
+    const open = t('Connect to FreeVideo: open {url} and follow the instructions.', '请连接 FreeVideo：打开 {url} 并按说明操作。', { url });
+    return codex ? `${open}\n${t('If Codex cannot open this address, run the line below once in a terminal, then reopen Codex. If you cannot run it, give it to me unchanged.',
+        '如果 Codex 打不开这个地址，请先在终端运行一次下面这一行，再重新打开 Codex。如果你不能运行，请把它原样发给我。')}\n${codex}` : open;
 }
 
 // Whether this FreeVideo has the Agent interface on: 'on', 'off', 'not_ready' or 'unknown'. Only an explicit
@@ -320,7 +323,7 @@ export function agentConnectCard(t, api, shown = () => true, changed = () => {})
                 lacked = connect ? 'no_address' : 'unreadable';
                 throw new Error('Missing address');
             }
-            text = connectionSentence(connect.address, t);
+            text = connectionSentence(connect.address, t, connect.codex);
             note.hidden = noteSeen() || !(Array.isArray(connect.agents) && connect.agents.length > 0);
             failures = 0; refusal = null; noAnswer = null; render();
             if (await state === 'unknown') { state = agentInterfaceState(api); changed(await state); }

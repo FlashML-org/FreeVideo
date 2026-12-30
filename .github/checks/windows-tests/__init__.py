@@ -16,6 +16,9 @@ if 'FREEVIDEO_USAGE_HABIT' not in os.environ:
 os.environ.setdefault('FREEVIDEO_PAGE_ENVIRONMENT', 'off')
 # Nor times the update sources before a download (launcher_update.fastest_first); its own tests turn it on.
 os.environ.setdefault('FREEVIDEO_UPDATE_PROBE', 'off')
+# Nor asks whether this computer has internet, but in that check's own tests.
+from freevideo_engine import connection as _connection  # noqa: E402
+_connection.Watch.asks = staticmethod(lambda: False)
 # Likewise whether this installation ever generated (first_generation.py): a test's generation never marks the real one.
 if 'FREEVIDEO_FIRST_GENERATION' not in os.environ:
     _first_directory = tempfile.TemporaryDirectory()

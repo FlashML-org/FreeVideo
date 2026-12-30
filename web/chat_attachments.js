@@ -2,10 +2,10 @@
 import {agentPost, agentUpload} from './agent_session.js';
 
 export const ATTACH = {
-    count: 4, bytes: 10 * 1024 * 1024, types: ['image/png', 'image/jpeg', 'image/webp'],
+    count: 256, bytes: 2 * 1024 ** 3, types: ['image/png', 'image/jpeg', 'image/webp'],
     add: ['Add images', '添加图片'], remove: ['Remove', '移除'],
-    tooMany: ['Up to 4 images per message.', '一条消息最多 4 张图片。'],
-    tooLarge: ['Each image must be under 10 MB.', '每张图片不能超过 10 MB。'],
+    tooMany: ['Up to {count} images per message.', '一条消息最多 {count} 张图片。', {count: 256}],
+    tooLarge: ['Each image must be under 2 GB.', '每张图片不能超过 2 GB。'],
     notPicture: ['Only images can be added.', '只能添加图片。'],
     unreadable: ['Could not read this image. Please choose another one.', '无法读取这张图片，请换一张。'],
     failed: ['Could not upload the image. Click it to try again.', '图片上传失败，请点击该图片重试。'],
