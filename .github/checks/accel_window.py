@@ -279,9 +279,62 @@ said.update(now=in_use(), cut=cut, wrong=wrong)
 print(json.dumps(said))
 sys.stdout.flush()
 print('all is said', file=sys.stderr, flush=True)
-if bridge.acceleration is not None: bridge.acceleration.end()
-print('the page has ended', file=sys.stderr, flush=True)
-os._exit(0)'''
+leave = window.close
+'''
+MAKES = 'app, engine_, window, bridge = create_ui(s)\n'
+# The window is opened, closed and let go by the launcher's own main(): what is above from MAKES on runs inside it, as soon as its window
+# is there. This check then lets go of all it holds, `leave` is done, and main() returns; Python ends by itself. It ended with
+# os._exit() before, which the launcher never does: that ends the threads wherever they are and leaves Qt as it is, and on Windows it
+# was an access violation now and then.
+AS_MAIN = r'''
+import gc, types, weakref
+from PySide6.QtCore import QTimer
+from freevideo_engine import modern_launcher
+made_, held_ = modern_launcher.create_ui, {}
+def ui_(session, **more):
+    as_launcher()
+    got = made_(session, **more)
+    globals().update(zip(('app', 'engine_', 'window', 'bridge'), got), s=session)
+    held_.update((name, weakref.ref(globals()[name])) for name in ('s', 'app', 'engine_', 'window', 'bridge'))
+    QTimer.singleShot(0, walk_)
+    return got
+def walk_():
+    try: exec(compile(WALK, 'the walk', 'exec'), globals())
+    except BaseException as error:
+        import traceback
+        print(error, file=sys.stderr) if isinstance(error, SystemExit) else traceback.print_exc()
+        print('the walk stopped', file=sys.stderr, flush=True); os._exit(1)     # before any end
+def lets_go_():
+    # All that came with the window. What stood before it stays, but for the session and its controller: the stand-ins read it.
+    # A module, a class, a function or a text holds none of them; `leave` may, and only its timer has it now.
+    keep = types.ModuleType, type, types.FunctionType, str, int, float, Path
+    for name, value in list(globals().items()):
+        if name in ('leave', 's', 'controller') or name not in before_ and name != 'reading' and not isinstance(value, keep): del globals()[name]
+def left_():
+    # Whether this check still has one of them, and which of them outlive main() in the launcher itself: until Python ends.
+    alive = {name: one() for name, one in held_.items() if one() is not None}
+    mine = [name for name, one in alive.items() if any(who is globals() for who in gc.get_referrers(one))]
+    return 'held by this check: %s; still there after main(): %s' % (mine or 'nothing', ', '.join(alive) or 'nothing')
+modern_launcher.create_ui = ui_
+before_ = {*globals(), 'before_'}
+sys.argv[1:], sys.frozen = [], False            # main() is given its session, as the offline package does; its window is a packaged one's
+modern_launcher.main(globals().pop('s'))
+print('closed as the launcher closes;', left_(), file=sys.stderr, flush=True)
+'''
+LEAVES = r'''
+faulthandler.dump_traceback_later(90, exit=True)        # a window that does not close says where it stands
+bridge.timer.start()
+QTimer.singleShot(0, leave)
+lets_go_()
+'''
+
+
+def opened(window, after=''):
+    """The program of WINDOW, opened by main(). `after` runs when that has returned."""
+    before, makes, walk = window.partition(MAKES)
+    assert makes and 'create_ui(' not in walk
+    return before + 'WALK = ' + repr(walk + LEAVES) + AS_MAIN + after
+
 
 bad = []
 
@@ -361,7 +414,7 @@ class House(Desk):
             del self.env[name]
 
     def window(self, step, language='zh'):
-        done = self.code(self.version, WINDOW, self.engine, self.pictures, step, language, CUDNN, FASTEST)
+        done = self.code(self.version, opened(WINDOW), self.engine, self.pictures, step, language, CUDNN, FASTEST)
         rows = done.stdout.strip().splitlines()
         if done.returncode or not rows:
             waited = next((row[len('nothing came: '):] for row in done.stderr.splitlines() if row.startswith('nothing came: ')), None)
@@ -412,7 +465,7 @@ def often(version, work, address, times=20):
         for count in range(number, times, len(houses)):
             house = houses[number]
             try:
-                done = house.code(version, WINDOW, house.engine, house.pictures, 'words', 'en', CUDNN, FASTEST)
+                done = house.code(version, opened(WINDOW), house.engine, house.pictures, 'words', 'en', CUDNN, FASTEST)
                 code, answered, last = done.returncode, bool(done.stdout.strip()), done.stderr
             except subprocess.TimeoutExpired as error:
                 code, answered, last = None, False, str(error)
