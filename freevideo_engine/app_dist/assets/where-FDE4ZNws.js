@@ -1,1 +1,0 @@
-export{Ka as goTo,qa as placeWord}from"./opening-tbYrs34T.js";

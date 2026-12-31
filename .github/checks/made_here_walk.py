@@ -148,7 +148,9 @@ class Case:
 
     def start(self):
         self.begun, self.before = time.monotonic(), len(self.asked())
-        return subprocess.Popen([sys.executable, '-B', __file__, '--setup', str(self.store), str(self.root)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+        # Into a file: a pipe takes only a few KB on Windows, and a setup whose words nobody reads stands still.
+        with open(self.root / 'said.txt', 'wb') as said:
+            return subprocess.Popen([sys.executable, '-B', __file__, '--setup', str(self.store), str(self.root)], stdout=said, stderr=subprocess.STDOUT)
 
     def asked(self):
         file = self.root / 'asked.txt'
@@ -157,7 +159,8 @@ class Case:
     def press(self):
         """Setup from beginning to end: (its exit code, what was downloaded in this run)."""
         run = self.start()
-        said = run.communicate(timeout=300)[0]
+        run.wait(300)
+        said = (self.root / 'said.txt').read_text(encoding='utf-8', errors='replace')
         now = self.asked()[self.before:]
         print('exit %d after %.1f s; downloaded: %s; not made: %d' % (run.returncode, time.monotonic() - self.begun, ' '.join(now) or 'nothing', said.count('"model_not_made"')), flush=True)
         if run.returncode:
@@ -251,7 +254,7 @@ def main(source, folder):
     while not (case.targets[0].exists() and paths[1].exists()) and time.monotonic() < until and run.poll() is None:
         time.sleep(.001)
     run.kill()
-    run.communicate()
+    run.wait()
     here = [path.is_file() for path in case.targets]
     judge(here[0] and not all(here), 'it was ended in the middle: %d of %d were there' % (sum(here), COUNT))
     time.sleep(.3)          # no longer: one that was not ended too would have made its file by then, and be quiet

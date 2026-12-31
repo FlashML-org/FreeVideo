@@ -1,0 +1,44 @@
+name: mac-issuers
+
+# Does the Mac app get an answer when it asks for a new version, on a Mac that never had a Python installed? The app is built here from
+# the source of the pull request. Only where this check changes, or what it is about.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mac-issuers.yml
+      - .github/checks/mac_issuers.py
+      - freevideo_engine/mac_certificates.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-issuers-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  macos-issuers:
+    # Red for anything but VERDICT: PASS.
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      FREEVIDEO_RELEASE_TRACK: stable
+      PIP_RETRIES: '10'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Build the Apple Silicon launcher as a release does
+        run: |
+          python -m pip install -r constraints/macos-launcher.txt
+          qt=$(python -c "import PySide6; print(PySide6.__path__[0])")/Qt
+          rm -r "$qt/lib/QtQuickTimeline.framework" "$qt/lib/QtQuickTimelineBlendTrees.framework" "$qt/qml/QtQuick/Timeline" \
+            "$qt/qml/QtQuick/VirtualKeyboard"
+          python scripts/build_macos.py --out build/macos
+          test -s build/macos/dist/FreeVideo-Mac-arm64.dmg
+      - name: It asks without the list of certificate issuers that the runner's Python brought
+        run: python -B .github/checks/mac_issuers.py "$RUNNER_TEMP/walk" build/macos/dist/FreeVideo-Mac-arm64.dmg

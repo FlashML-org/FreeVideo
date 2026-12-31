@@ -6,8 +6,7 @@
     "changes": [
       "Speed: after changing the acceleration of one level, you can apply it to all five at once; when the chosen one cannot be used on this computer, you are asked before a video is made.",
       "Canvas: a new upscale card turns a finished video, or one of your own, into a larger one, and the original stays as it is; when a preview looks right, choose \"Run second pass\", and the full video becomes the card's new version, with the preview kept.",
-      "Extend: a video is no longer limited to 8 parts.",
-      "Previews: with \"Medium\" chosen, the preview and the full video made from it are both made at \"Medium\".",
+      "Extend and previews: a video is no longer limited to 8 parts; with \"Medium\" chosen, the preview and the full video made from it are both made at \"Medium\".",
       "Text on the canvas: right-click a text card and choose \"Break into shots…\" to get a new script card; with several shots selected, right-click and choose \"Add shared text\" to give them all the same text.",
       "Prompt enhancement: under the new \"Skill\" key, choose a ready-made one or write what you want, and prompts are rewritten that way.",
       "Workflows: save one as a file, or import a file someone gave you.",
@@ -15,7 +14,8 @@
       "Speech nobody wrote: when someone speaks although no lines were written, right-click the video to make another one; the original stays.",
       "Images: \"Expand image\" paints more around an image while the original stays as it is, on the canvas too; larger images can be made when you enter the size yourself.",
       "Media and Edit: characters, scenes and props can have tags to filter by; videos can be exported without subtitles.",
-      "Other: while a model downloads, videos can still be made with the models already there; \"Generate video\" waits in the queue during the installation and starts afterwards. Model files that are no longer needed are removed automatically."
+      "Other: while a model downloads, videos can still be made with the models already there; \"Generate video\" waits in the queue during the installation and starts afterwards. Model files that are no longer needed are removed automatically.",
+      "Scripts and updates: the description is no longer lost when generating from a shot card made from a script; the problem that made checking for updates fail on some Macs is fixed. If checking for updates keeps failing on your Mac, download the latest version from the releases page and install it this once; updates work normally afterwards."
     ]
   },
   "zh": {
@@ -23,8 +23,7 @@
     "changes": [
       "加速：更换加速后，可以一次用到五个质量档位；所选的加速在这台电脑上用不了时，会先问再生成。",
       "画布：新增放大卡，可以把做好的或自己的视频变成更大的一条，原视频不变；预览满意后点“继续二采”，完整视频会成为这张卡的新版本，预览仍保留。",
-      "接着生成：不再限 8 段。",
-      "预览：质量选“标准”时，预览和之后的完整视频都按“标准”生成。",
+      "接着生成和预览：接着生成不再限 8 段；质量选“标准”时，预览和之后的完整视频都按“标准”生成。",
       "画布文字：右键一张文字卡，选“拆分镜…”，会得到一张新的剧本卡；选中几张视频卡后右键，选“添加共用文字”，一段文字可以给几张卡一起用。",
       "提示词增强：旁边新增“写法”，可以选现成的，也可以写下自己的要求，增强时会照着写。",
       "工作流：可以导出成文件，也可以导入别人给的文件。",
@@ -32,7 +31,8 @@
       "没写台词却有人说话：右键这个视频，可以重新生成一条；原视频保留。",
       "图像：“扩展画面”可以把图片往外多画一些，原图不变，画布上也有；自己填写尺寸时，可以生成更大的图片。",
       "素材和剪辑：角色、场景和道具可以加标签，按标签筛选；导出视频时可以不带字幕。",
-      "其他：下载模型时，可以继续用已有的模型生成视频；安装期间点“生成视频”会排队，安装完成后自动开始；用不到的模型文件会自动清理。"
+      "其他：下载模型时，可以继续用已有的模型生成视频；安装期间点“生成视频”会排队，安装完成后自动开始；用不到的模型文件会自动清理。",
+      "剧本和更新：从剧本分镜的卡片上生成时，画面描述不再丢失；部分 Mac 上检查更新失败的问题已修复。Mac 上一直查不到更新时，请这一次从发布页下载安装，之后可以正常更新。"
     ]
   },
   "history": [

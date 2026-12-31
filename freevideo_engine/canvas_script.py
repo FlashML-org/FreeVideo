@@ -1293,13 +1293,14 @@ def script_of(document, card_id):
     return None
 
 
-def shot_request(document, card_id, cast_views):
+def shot_request(document, card_id, cast_views, words=None):
     """(play, shot) for drama.prompt from a shot card with settings.shot, or None for any other card.
 
     cast_views: the cast library cards linked into this card ({name, description, kind, shown, heard}: whether its
     pictures and its recording go along), in link order. The play's
     style is the table's script card's; its characters are the linked cards and every speaker of a line, so a
-    line by someone without a card still reads as a line. The card's prompt is the shot's action."""
+    line by someone without a card still reads as a line. The card's prompt is the shot's action, or `words`: those
+    of the text or enhance card linked in for it, which are what the card's box shows then."""
     card = _cards(document).get(card_id)
     settings = (card or {}).get('settings') or {}
     fields = settings.get('shot')
@@ -1320,7 +1321,7 @@ def shot_request(document, card_id, cast_views):
         key = names.get(_plain(who), who)
         characters.setdefault(key, dict(name=key))
         lines.append(dict(who=key, line=_text(line['line']), **({'how': _text(line['how'])} if line.get('how') else {})))
-    shot = dict(action=_text(settings.get('prompt')), lines=lines, cast=[k for k in characters if k != VOICE_OVER])
+    shot = dict(action=_text(settings.get('prompt') if words is None else words), lines=lines, cast=[k for k in characters if k != VOICE_OVER])
     for name in ('framing', 'camera', 'sound'):
         if _text(fields.get(name)):
             shot[name] = framing(fields[name]) if name == 'framing' else _text(fields[name])
@@ -1348,10 +1349,39 @@ def in_english(play, shot):
     return play, shot
 
 
-def shot_prompt(document, card_id, cast_views):
-    """The model prompt of a table's shot card (drama.prompt, as an Autopilot film writes it), or None."""
-    request = shot_request(document, card_id, cast_views)
+def shot_prompt(document, card_id, cast_views, words=None):
+    """The model prompt of a table's shot card (drama.prompt, as an Autopilot film writes it), or None. '' where nothing
+    says what happens in it: a size and a camera alone are no video. A description that is a whole prompt already (its
+    parts have names, as an enhance card writes them) is not put into another: it gets what the table says besides."""
+    request = shot_request(document, card_id, cast_views, words)
     if request is None:
         return None
     from .agent import drama
-    return drama.prompt(*request)
+    from .canvas_words import SEEN_PART, with_shared
+    play, shot = request
+    if not shot['action'] and not shot['lines']:
+        return ''
+    if not SEEN_PART.search(shot['action']):
+        return drama.prompt(play, shot)
+    whole = with_shared(shot['action'], [_besides(play, shot)])
+    return re.sub(r'(?m)^([ \t]*overall_soundscape[ \t]*:)', lambda found: found[1] + ' ' + shot['sound'].rstrip('.') + '.', whole, count=1) \
+        if shot.get('sound') else whole
+
+
+def _besides(play, shot):
+    """What the table says of a shot besides its description, in the words of the prompt: its look, size, people, camera and lines."""
+    from .agent import drama
+    seen = drama.prompt(play, dict(shot, action='')).split('\n\noverall_soundscape:')[0]
+    return seen.removeprefix('integrated_multimodal_description: ').removeprefix('[Shot 1]').strip()
+
+
+def shot_undescribed(document, card_id, cast_views):
+    """The model prompt of a table's shot card with nothing said of what happens in it: its look, size, people and camera."""
+    from .agent import drama
+    return drama.prompt(*shot_request(document, card_id, cast_views, ''))
+
+
+def shot_besides(document, card_id, cast_views):
+    """That of a table's shot card, which goes after a description that is still to be written; '' for any other card."""
+    request = shot_request(document, card_id, cast_views, '')
+    return _besides(*request) if request else ''

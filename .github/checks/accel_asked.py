@@ -9,6 +9,10 @@ mouse. Twice, each time with what was remembered of the computer put aside:
   reading  "Speed" is opened and the window closed while the question is still asked. The program that was asked ends too.
 Each time the window is closed the way its X does it, "Exit" is pressed where the launcher asks, and FreeVideo.exe ends with exit code 0.
 
+Before that the installation gets the launcher's own record of it (launcher/installation.json), which the launcher writes at the end of every
+installation and the setup command alone does not: without it nothing is known of the videos made here, and the answer is not kept. The
+question is then asked once without a window, before the record and with it, and both answers are in the log.
+
 What stands in: there is no graphics card here, so its reading (hardware.detect) in the installation's own Python answers with one that is not
 there, as in chosen_accel.py. The question itself, and everything FreeVideo.exe does for it, is real. The page names no graphics card, so it is
 read from what the program writes down; the pictures show the page.
@@ -203,8 +207,45 @@ def card(engine):
     (packages / 'card_that_is_not_there.pth').write_text('import card_that_is_not_there\n', encoding='utf-8')
 
 
+def noted(engine):
+    """The launcher's own record of this installation, as it writes it when it has installed one."""
+    from freevideo_engine import installed_files
+    if installed_files.recorded(engine) is None:
+        files = Path(installed_files.chosen(str(engine.parent))[0])
+        files.mkdir(parents=True, exist_ok=True)
+        installed_files.record(files, json.loads((engine / 'machine.json').read_text(encoding='utf-8'))['source'], engine)
+    return installed_files.recorded(engine) is not None
+
+
+def answers(engine, when):
+    """{machine, estimate}: the question as the launcher asks it, without its window. What comes, and what goes to the other stream, is in the log."""
+    from freevideo_engine import processes
+    from freevideo_engine.model_downloader import installed_python
+    python, source, environ = installed_python(engine)
+    environ = dict(environ, FREEVIDEO_HOME=str(engine), PYTHONIOENCODING='utf-8')
+    environ.pop('CUDA_VISIBLE_DEVICES', None)
+    began = time.monotonic()
+    done = subprocess.run(processes.module_command(ASKED, python=python, source=source), stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8', errors='replace',
+                          env=environ, cwd=str(engine), timeout=ANSWERS)
+    print('   ASKED %s: exit code %d after %.0f s' % (when, done.returncode, time.monotonic() - began), flush=True)
+    said = {}
+    for line in done.stdout.splitlines():
+        print('      ' + line[:700], flush=True)
+        try:
+            said.update(json.loads(line))
+        except ValueError:
+            pass
+    for line in done.stderr.splitlines()[-12:]:
+        print('      other stream: ' + line[:300], flush=True)
+    return said
+
+
 def walk(tools, exe, engine, work, screens):
     card(engine)
+    before = answers(engine, 'without the record of the launcher')
+    tools.must('the launcher\'s record of the installation is there', noted(engine))
+    said = answers(engine, 'with it')
+    tools.check('asked without a window, both are answered: the computer, and what a time is worked out from', said.get('machine') and said.get('estimate'), before, said)
     aside(engine, 'read')
     window = Window(tools, exe, engine, work, 'read', screens)
     try:
@@ -216,10 +257,12 @@ def walk(tools, exe, engine, work, screens):
         tools.check('read: the answer is written down, with the graphics card', machine.get('vendor') == 'nvidia' and machine.get('arch') == 'ada' and isinstance(machine.get('kernels'), list),
                     remembered(engine), window.watch.rows)
         print('   ANSWER after %.0f s: %s' % (time.monotonic() - began, json.dumps(machine)), flush=True)
+        print('   KEPT in', [str(path.relative_to(engine.parent)) for path in engine.parent.rglob('*' + facts(engine).name)], 'and looked for in', facts(engine).relative_to(engine.parent), flush=True)
         tools.check('read: FreeVideo.exe itself asked', any(window.watch.rows.values()), window.watch.rows)
         row = window.pages()
         tools.check('read: the page is there, and says nothing of a computer that could not be read',
-                    row['done'] and not any(name.startswith(('No time estimate yet', 'Not for this graphics card')) for name in row['names']), row)
+                    row['done'] and not any(name.startswith(('No time estimate yet', 'GPU information could not be read', 'Not for this graphics card')) for name in row['names']), row)
+        print('   NAMES', row['names'], flush=True)
         window.closed(tools)
     finally:
         window.end()

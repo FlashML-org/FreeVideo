@@ -1,0 +1,1 @@
+export{i as sayGone}from"./shared-D_BeGB5d.js";

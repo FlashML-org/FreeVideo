@@ -4,7 +4,9 @@
 
 A made-up model of twelve blocks, each a file of its own, is read again and again by the engine's own reader, without a graphics card. Nothing
 of the reader is replaced: the free memory it goes by is the computer's own, made scarce by a second process that holds some of it
-(read_ways.py beside this file) and gives it back. Red is: a block that is not the bytes of its file, a way that is never chosen, one that is
+(read_ways.py beside this file) and gives it back. What a reader has mapped by then it goes on reading from memory for as long as 1.5 GiB stay
+free, so that nothing is chosen: two passes of the first reader show that. The choice is seen with a reader that begins while memory is
+scarce, as a video does. Red is: a block that is not the bytes of its file, a way that is never chosen, one that is
 chosen and never measured against the other again, or a memory that did not change, so that nothing was tried. How fast each way is, is only
 printed. Nothing of the system is changed."""
 import json
@@ -68,6 +70,22 @@ def write(folder):
     return paths, sums, layout, {dtype: torch.zeros(count + 5, dtype=dtype) for dtype, count in sizes.items()}
 
 
+def squeeze():
+    """A second process holds all memory but LEAVE. None: there is no more than that."""
+    size = int(free() - LEAVE * GIB)
+    if size <= 0:
+        return None
+    one = subprocess.Popen([sys.executable, '-B', read_ways.__file__, 'hold', str(size)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    judge(one.stdout.readline().strip() == 'held', 'a second process holds %.1f GiB' % (size / GIB))
+    return one
+
+
+def let_go(one):
+    if one is not None and one.poll() is None:
+        one.stdin.close()
+        one.wait(60)
+
+
 def reader(paths):
     from freevideo_engine import streamed_weights
     source = streamed_weights.SafetensorLayers(paths, ['%d.' % number for number in range(BLOCKS)], host_views=True, beside_compute=True)
@@ -80,6 +98,9 @@ class Walk:
     def __init__(self, source, sums, layout, planes):
         import torch
         self.source, self.sums, self.layout, self.planes, self.uint8, self.other, self.passes = source, sums, layout, planes, torch.uint8, [], 0
+
+    def begin(self, source):
+        self.source = source
 
     def go(self, memory):
         """One pass over the model, as one step of a video; what it came from is told by the reader's own counts."""
@@ -111,7 +132,7 @@ class Walk:
 def main():
     source, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve() / ('read-choice-%d' % os.getpid())
     sys.path.insert(0, str(source))
-    until, holder = time.monotonic() + MINUTES * 60, None
+    until, first, holder = time.monotonic() + MINUTES * 60, None, None
     free()      # refuses where it must not run, before anything is written
     if shutil.disk_usage(folder.parent).free < 3 * BLOCKS * BIG:
         judge(False, 'there is room for the files')
@@ -122,10 +143,13 @@ def main():
         walk = Walk(reader(paths), sums, layout, planes)
         much = [walk.go('much') for _ in range(3)]
         judge(much[-1]['from_memory'] + much[-1]['kept'] == BLOCKS, 'with much memory the blocks stay in it')
-        size = int(free() - LEAVE * GIB)
-        if size > 0:
-            holder = subprocess.Popen([sys.executable, '-B', read_ways.__file__, 'hold', str(size)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-            judge(holder.stdout.readline().strip() == 'held', 'a second process holds %.1f GiB' % (size / GIB))
+        first = squeeze()
+        for _ in range(2):
+            walk.go('little, mapped before')
+        walk.source.release_host_views()        # that video is over: what it had mapped is free for others, and is taken as well
+        let_go(first)
+        holder = squeeze()
+        walk.begin(reader(paths))
         chosen, again, little = None, 0, []
         while len(little) < MOST and again < AGAIN and time.monotonic() < until:
             row = walk.go('little')
@@ -142,18 +166,15 @@ def main():
         judge(len(little) > 1 and all(row['passed'] for row in little[1:]), 'with little memory blocks come from the drive in every pass after the first')
         judge(chosen is not None, 'one way is chosen by what the reads took')
         judge(again >= AGAIN, 'the other way is measured again after that: %d times' % again)
-        if holder:
-            holder.stdin.close()
-            holder.wait(60)
-            holder = None
+        let_go(holder)
+        holder = None
         back = [walk.go('much again') for _ in range(4)]
         judge(back[-1]['from_memory'] + back[-1]['kept'] == BLOCKS, 'with much memory again the blocks stay in it again')
         judge(not walk.other, 'every block of all %d passes has the bytes of its file%s' % (walk.passes, ''.join('\n  ' + line for line in walk.other[:10])))
         walk.source.release_host_views()
     finally:
-        if holder:
-            holder.stdin.close()
-            holder.wait(60)
+        let_go(first)
+        let_go(holder)
         shutil.rmtree(folder, ignore_errors=True)
     print('VERDICT:', 'FAIL' if wrong else 'PASS')
     return bool(wrong)

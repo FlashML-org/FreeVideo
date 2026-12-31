@@ -1,1 +1,0 @@
-export{Ql as freeSpot}from"./opening-tbYrs34T.js";

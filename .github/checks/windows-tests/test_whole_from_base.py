@@ -164,11 +164,12 @@ class WholeFromBase(unittest.TestCase):
     def run_held(self, refused, wait=30.):
         """main() on Windows, where another program lets nobody rename the first file for so many tries: ([what it said], tries)."""
         from freevideo_engine import shared_file
+        from freevideo_engine.long_paths import plain
         asked, tries, real, now = self.put(), [], shared_file.os.replace, [0.]
         first = asked[0][1]
 
         def replace(source, target):
-            if Path(target) == first:
+            if Path(plain(target)) == first:         # on Windows it is given with the long-path prefix
                 tries.append(now[0])
                 if len(tries) <= refused:
                     raise PermissionError(13, 'in use')

@@ -17,6 +17,8 @@ else:
     import sys as _sys
     if _sys.platform == 'win32':
         from . import windows_ssl as _windows_ssl  # noqa: F401  before anything of this process makes a TLS context, as importing aiohttp does
+    elif _sys.platform == 'darwin':
+        from . import mac_certificates as _mac_certificates  # noqa: F401  likewise
     _build_version = _io_path(_build_version)
     from .long_paths import start_process as _start_process
     _start_process()
