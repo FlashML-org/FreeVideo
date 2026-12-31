@@ -6,6 +6,7 @@ resource locks and readiness; this module does not run pip in ComfyUI.
 """
 from collections import deque
 import asyncio
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -115,6 +116,47 @@ def open_launcher_models():
     return dict(asked=True)
 
 
+def fetched_beside(plan, root):
+    """Whether this setup can download its model beside the installation in use, which goes on making videos meanwhile (bootstrap
+    --prefetch-only). Not where the files in use are repaired or replaced, nor where nothing can be made yet."""
+    prepared = plan.get('prepared_model')
+    if not prepared or plan.get('reuse_cache') or plan.get('replace_models') or not plan.get('model_download_bytes'):
+        return False
+    try:
+        machine = json.loads(io_path(Path(root) / 'machine.json').read_text(encoding='utf-8'))
+        if not isinstance(machine, dict) or machine.get('ready') is not True:
+            return False
+        if none_installed(machine):
+            from . import video_needs
+            return video_needs.least(root, machine) == ''
+        return bool(machine.get('cache')) and Path(machine['cache']).resolve() != Path(prepared['cache']).resolve()
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
+
+def videos_made():
+    """Whether a video is being made in this service. The queue does not know one in parts while its descriptions are written, between
+    its parts and while they are joined; what waits in line and is held back is not counted."""
+    from . import comfy_chain
+    from .tasks.activity import ACTIVITY
+    return ACTIVITY.busy('video') or comfy_chain.RUNNER is not None and comfy_chain.RUNNER.working()
+
+
+def engine_held(root):
+    """Whether a video or another task still works with the engine of this installation: setup would be refused."""
+    from .locking import runtime_lock
+    path = io_path(os.environ.get('FREEVIDEO_LOCK_PATH') or Path(root) / 'engine.lock')
+    if not path.is_file():
+        return False
+    try:
+        with runtime_lock(path, inherit=False):
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
 class SetupRunner(Runner):
     token = ''
 
@@ -198,8 +240,24 @@ class Setup:
         self.read_error = None, False
         self.plan = self.selection = None
         self.token = secrets.token_urlsafe(32)
+        # An installation in two steps (fetched_beside): None, 'fetch' while the model is downloaded beside the one in use,
+        # 'turn' while the video in hand is finished; then the setup itself begins, by `then`.
+        self.step = self.then = None
+        self.stopped = False                # Stop was asked for while it downloaded
+        self.lock = threading.RLock()       # the page's requests and the thread that goes on to the second step
+        self.making = lambda: False         # whether a video is being made: told by register()
+        from . import setup_under_way
+        setup_under_way.page_setup(self.working_on)
         from .download_settings import Probe
         self.download_probe = Probe()
+
+    def working_on(self):
+        """The folder an installation runs in now, None while none does (a check or a measurement changes nothing)."""
+        return self.selection['root'] if self.runner.busy and self.step != 'fetch' and self.selection and self.state.get('action') == 'setup' else None
+
+    @property
+    def busy(self):
+        return self.runner.busy or self.step is not None
 
     def discovery(self, download_root=None):
         root = Path(self.selection['root']) if self.runner.busy and self.selection else installation_root(self.source)
@@ -213,14 +271,16 @@ class Setup:
         from .launcher_settings import extra_model_directories
         # Ready without the video model: a first installation puts in the engine alone, and an installation can be for images only.
         from . import video_needs
-        lacks = 'own' if machine is None else '' if self.runner.busy or not none_installed(machine) else video_needs.least(root, machine)
-        return dict(root=str(root), ready=ready, detail=detail, video_installed=machine is not None and (not none_installed(machine) if self.runner.busy else not lacks), video_needs=lacks or '',
+        # While the model is fetched beside, what makes the videos now is still all there is to say.
+        changing = self.runner.busy and self.step != 'fetch'
+        lacks = 'own' if machine is None else '' if changing or not none_installed(machine) else video_needs.least(root, machine)
+        return dict(root=str(root), ready=ready, detail=detail, video_installed=machine is not None and (not none_installed(machine) if changing else not lacks), video_needs=lacks or '',
                     libraries=discover_libraries(self.folder_paths), extra_libraries=extra_model_directories(), token=self.token,
                     environment='Managed FreeVideo environment; ComfyUI packages are kept',
                     restart_required=False, downloads=self.downloads(download_root or root),
                     resources=self.resource_settings(), resources_damaged=self.resources_damaged(),
                     sampling_cache_bytes=total_bytes(), video_model=self.video_model(machine),
-                    first_download_bytes=None if self.runner.busy else video_needs.left(root, lacks) if lacks == 'shared' else self.first_download_bytes(root, machine))
+                    first_download_bytes=None if self.busy else video_needs.left(root, lacks) if lacks == 'shared' else self.first_download_bytes(root, machine))
 
     _first_download = (None, 0., None)      # the folder, when it was counted, how much
 
@@ -286,7 +346,7 @@ class Setup:
 
     @plain_errors
     def model_directories(self, value):
-        if self.runner.busy:
+        if self.busy:
             raise ValueError('Wait for setup to finish before saving model folders')
         from .launcher_settings import model_directory_store
         choices = model_directory_store().save_model_directories(value.get('extra_libraries'))
@@ -340,7 +400,7 @@ class Setup:
 
     def download_token(self, value):
         from .hf_auth import validate
-        if self.runner.busy:
+        if self.busy:
             raise ValueError('Stop setup before changing the token, then resume with retained downloads.')
         self.runner.token = validate(value.get('hf_token', ''))
         self.plan = None
@@ -419,7 +479,7 @@ class Setup:
     @plain_errors
     def inspect(self, value):
         self.status()
-        if self.runner.busy:
+        if self.busy:
             raise ValueError('FreeVideo setup is already running')
         root = self.validate_root(value.get('root'))
         from .bootstrap import offline_installation
@@ -494,7 +554,7 @@ class Setup:
 
     def install(self, value):
         self.status()
-        if self.runner.busy or not self.plan or value.get('plan_id') != self.state.get('plan_id'):
+        if self.busy or not self.plan or value.get('plan_id') != self.state.get('plan_id'):
             raise ValueError('Inspect this installation again before installing')
         if value.get('accept_licenses') is not True or self.plan.get('errors'):
             raise ValueError('Review the plan and accept its model/toolkit licenses first')
@@ -502,16 +562,81 @@ class Setup:
         receipt = self.logs / ('approved-' + uuid.uuid4().hex + '.json')
         save(receipt, self.plan)
         selection = self.selection
+        arguments = [*selection['arguments'], '--plain', '--yes', '--accept-model-license', '--approved-plan', str(receipt)]
+        beside = fetched_beside(self.plan, selection['root'])
+        self.plan = None  # Consent cannot be replayed, even if a worker fails.
+        with self.lock:
+            if beside:
+                self.state = dict(status='running', action='setup')
+                self.events.reset()
+                self.step, self.then, self.stopped = 'fetch', (selection['root'], arguments), False
+                self.runner.start('setup', selection['root'], [*arguments, '--prefetch-only'])
+                threading.Thread(target=self._go_on, name='freevideo-setup-second-step', daemon=True).start()
+            else:
+                self._set_up(selection['root'], arguments)
+        return self.status()
+
+    def downloads_beside(self):
+        """Whether the setup that was reviewed downloads beside the installation in use: nothing has to stop for it yet."""
+        return bool(self.plan and self.selection and fetched_beside(self.plan, self.selection['root']))
+
+    def _set_up(self, root, arguments, released=None):
         # Setup replaces engine packages. The resident worker keeps the ones it loaded after a video (on Windows
         # SageAttention's .pyd files cannot then be removed or replaced, and uv stops with "failed to rename file"),
         # so it is closed first, as the launcher stops its idle ComfyUI before setup and as calibrate does.
-        released = self._release_workers()
+        from . import setup_under_way
+        setup_under_way.begins()
+        released = self._release_workers() if released is None else released
         self.state = dict(status='running', action='setup', released=released)
         self.events.reset()
-        self.plan = None  # Consent cannot be replayed, even if a worker fails.
-        self.runner.start('setup', selection['root'], [*selection['arguments'], '--plain',
-            '--yes', '--accept-model-license', '--approved-plan', str(receipt)])
-        return self.status()
+        self.runner.start('setup', root, arguments)
+
+    def _go_on(self, sleep=time.sleep):
+        """The second step, whether or not a page is open: when the files are there no other video begins, the one in hand is
+        finished, and then the setup starts. Stop, or a download that failed, ends it with the installation as it was."""
+        from . import setup_under_way
+        with contextlib.ExitStack() as turn:
+            self._second_step(turn, setup_under_way, sleep)
+
+    def _second_step(self, turn, setup_under_way, sleep):
+        said = False
+        while True:
+            sleep(1)
+            with self.lock:
+                self.status()
+                if self.step is None:
+                    return
+                if self.step != 'turn':
+                    continue
+                try:
+                    if not said:            # to the page's own process too, where this one is the launcher
+                        said = True
+                        with contextlib.suppress(OSError):
+                            turn.enter_context(setup_under_way.turn(self.then[0]))
+                        continue            # the queue asks once a second: what it had just let through is seen at the next look
+                    if self.making():
+                        continue
+                    root, arguments = self.then
+                    # At every look, not once: a worker that was started meanwhile would keep the packages loaded.
+                    released = self._release_workers()
+                    if engine_held(root):       # by a video on another card, or a worker that is still closing
+                        continue
+                    self._set_up(root, arguments, released)
+                    self.state['stage'] = 'install'
+                except Exception as error:      # noqa: BLE001 - nobody else would end the wait, or say why
+                    self.state = dict(status='failed', action='setup', error=plain_text(error))
+                self.step = self.then = None
+                return
+
+    def cancel(self, reason='stop'):
+        with self.lock:
+            if self.step == 'turn':         # nothing runs: the files stay for the next time
+                self.step = self.then = None
+                self.state = dict(self.state, status='cancelled')
+            else:
+                self.stopped = self.step == 'fetch'
+                self.runner.cancel(reason)
+            return self.status()
 
     def calibrate(self, value):
         """Start the placement sweep on the same worker the installer uses.
@@ -533,7 +658,7 @@ class Setup:
         if not root or not Path(root).is_dir():
             raise ValueError('Install FreeVideo first. The placement test measures an '
                              'installed engine; it cannot run before setup finishes.')
-        if self.runner.busy:
+        if self.busy:
             # Name what is running. The panel shows its progress, and a user
             # who reads only this message otherwise has nothing to wait for.
             running = {'plan': 'the installation check', 'setup': 'the installation',
@@ -593,14 +718,25 @@ class Setup:
 
     @plain_errors
     def status(self):
+        with self.lock:
+            return self._status()
+
+    def _status(self):
         for kind, value in self.events.drain():
+            if kind == 'done' and self.step == 'fetch' and self.stopped and value['status'] == 'complete':
+                value = dict(value, status='cancelled')         # it ended in the moment Stop was pressed
             if kind == 'started':
                 self.state['log'] = value
             elif kind == 'progress':
                 self.state['progress'] = value
             elif kind == 'log':
                 self.state['tail'] = log_tail(self.state.get('tail', '') + value, 8192)
+            elif kind == 'done' and self.step == 'fetch' and value['status'] == 'complete':
+                self.step = 'turn'
+                from . import setup_under_way
+                setup_under_way.begins()
             elif kind == 'done':
+                self.step = self.then = None
                 self.state.update({key: value[key] for key in ('status', 'action', 'error', 'wall_seconds', 'log')})
                 if value['status'] == 'failed' and not value.get('error'):
                     # Older/bootstrap failures may not emit a structured error.
@@ -631,7 +767,8 @@ class Setup:
                         self.state['ready'] = True
                     except (OSError, ValueError) as error:
                         self.state.update(status='failed', error=plain_text(error))
-        return dict(self.state, **self.events.snapshot(), busy=self.runner.busy, interrupted=self._interrupted())
+        return dict(self.state, **self.events.snapshot(), busy=self.busy, interrupted=self._interrupted(),
+                    **({'stage': self.step} if self.step else {}))
 
     def _interrupted(self):
         """Whether the failure on show is only a broken download; read from the error's text once, as the page asks often."""
@@ -654,6 +791,10 @@ def register():
         return
     setup = Setup(source_root(), folder_paths)
     server._freevideo_setup = setup
+    setup.making = videos_made
+    from . import setup_under_way
+    from .comfy_bridge import installation_root
+    setup_under_way.tell(installation_root, videos_made)
 
     @server.routes.get('/freevideo/setup')
     async def info(request):
@@ -711,19 +852,21 @@ def register():
             elif name in ('compatibility-check', 'compatibility-save', 'compatibility-ack'):
                 result = setup.compatibility_settings(value, name)
             elif name == 'install':
-                if STEWARD.video_busy(server):
+                from . import setup_under_way
+                # One that first downloads beside the model in use waits for its turn by itself (Setup._go_on).
+                if (STEWARD.video_busy(server) and not setup_under_way.waiting()
+                        and not setup.downloads_beside()):
                     raise ValueError('Finish or cancel queued requests before installing')
                 result = setup.install(value)
             elif name == 'use':
-                if setup.runner.busy:
+                if setup.busy:
                     raise ValueError('Wait for setup to finish')
                 setup.bind(value.get('root', ''))
                 result = await asyncio.to_thread(setup.discovery)
             elif name == 'launcher-models':
                 result = open_launcher_models()
             elif name == 'cancel':
-                setup.runner.cancel()
-                result = setup.status()
+                result = setup.cancel()
             else:
                 raise ValueError('Unknown setup action')
             return web.json_response(result)

@@ -1263,7 +1263,9 @@ def engine_model_root(source=None, environ=None):
 
 
 @plain_errors
-def installation(source=None, environ=None):
+def installation(source=None, environ=None, *, standing=False):
+    """(folder, record) of the installation, refused while it is not ready. `standing`: only to read what a request may ask for, or to
+    take one that waits its turn: while a setup works on an installation that was ready, the record it began from."""
     from .comfy_launcher_api import repair_hint
     root = installation_root(source, environ)
     try:
@@ -1272,6 +1274,11 @@ def installation(source=None, environ=None):
         raise ValueError('FreeVideo setup is missing. ' + repair_hint() + ' Or run setup.cmd (Windows) or setup.sh (Linux) '
                          'in the FreeVideo folder, or set FREEVIDEO_HOME to your existing installation. '
                          'A prepared engine installation is required.') from error
+    before = None
+    if standing and isinstance(machine, dict) and not machine.get('ready'):
+        from . import setup_under_way
+        before = setup_under_way.standing(root, machine)
+        machine = before or machine
     required = ('root', 'python', 'cache', 'base', 'checkpoint', 'comfy_python',
                 'comfy_root', 'vdn_root', 'model_paths', 'model_root', 'encoder')
     if isinstance(machine, dict) and none_installed(machine):
@@ -1284,7 +1291,7 @@ def installation(source=None, environ=None):
         raise ValueError('FreeVideo device configuration is missing. ' + repair_hint())
     if resolved(Path(machine['root']).expanduser()) != resolved(root):
         raise ValueError('The FreeVideo installation was moved. Rerun setup in the selected folder.')
-    if not io_path(machine['python']).is_file():
+    if before is None and not io_path(machine['python']).is_file():       # its environment may be the thing being renewed
         raise ValueError('The FreeVideo Python environment is missing. Rerun setup in %s.' % root)
     from .comfy_environment import executor_device
     device_id = executor_device(environ)
@@ -1698,12 +1705,17 @@ def work_upscale_media(run, video):
 def upscale_frames(upscale_from, output_directory, *, source=None, environ=None, progress=None, interrupted=None,
                    release_models=None, comfy_metadata=None, kind='4k'):
     """A finished 24 fps video made a new work by frame_upscale, at the 4K size or the quick 1.5x size (kind 'fast'): its
-    own description, seed and length, every frame enlarged by the small model, its sound copied as is. Returns the new
-    video's path."""
+    own description, seed and length, every frame enlarged by the small model, its sound copied as is. A video the person
+    brought in ("name [input]") is made larger as it is shown. Returns the new video's path."""
     from .comfy_continuation import optional_text
     from . import frame_upscale
     upscale_from = optional_text(upscale_from)
-    video, saved = frame_upscale.work_request(output_directory, upscale_from, kind)
+    own = isinstance(upscale_from, str) and upscale_from.endswith(frame_upscale.UPLOADED)
+    if own:
+        from . import host
+        video, saved = frame_upscale.uploaded(host.folders().get_input_directory(), upscale_from, kind)
+    else:
+        video, saved = frame_upscale.work_request(output_directory, upscale_from, kind)
     width, height = frame_upscale.target_size(kind, saved['geometry']['width'], saved['geometry']['height'])
     source = Path(source or source_root()).resolve()
     root, machine = installation(source, environ)
@@ -1719,10 +1731,11 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
     run.mkdir(parents=True, exist_ok=False)
     output = run / 'video.mp4'
     saved_prompt = video.parent / 'prompt.txt'
-    (run / 'prompt.txt').write_text(saved_prompt.read_text(encoding='utf-8') if saved_prompt.is_file() else '',
+    (run / 'prompt.txt').write_text(saved_prompt.read_text(encoding='utf-8') if not own and saved_prompt.is_file() else '',
                                     encoding='utf-8')
     canvas = dict(saved['geometry'], width=width, height=height)
-    state = {'status': 'starting', 'geometry': canvas, 'seed': saved.get('seed'), 'installation': str(root),
+    from .wait_log import current as waited
+    state = {'status': 'starting', **({'waited': row} if (row := waited()) else {}), 'geometry': canvas, 'seed': saved.get('seed'), 'installation': str(root),
              'output': str(output), 'source': str(source), 'upscaled_work': str(video), 'upscale': kind}
     fallback = pool_fallback()
     if fallback is not None:
@@ -1768,12 +1781,12 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
         send({'label': label, 'done': 0, 'total': frames, 'unit': 'frames'})
         result = frame_upscale.upscale(video, output, root=root, device=backend, python=machine['python'],
                                        environ=environment, progress=send, interrupted=interrupted, release_models=release,
-                                       kind=kind)
+                                       kind=kind, shown=own)
         if comfy_metadata:
             from .comfy_metadata import embed_comfy_metadata
             state['workflow_in_video'] = embed_comfy_metadata(output, **comfy_metadata)
         seconds = time.monotonic() - started
-        canvas = dict(canvas, frames=result['frames'], seconds=result['frames'] / 24)
+        canvas = dict(canvas, frames=result['frames'], seconds=result['frames'] / (canvas.get('fps') or 24))
         state.update(status='complete', geometry=canvas, request_seconds=seconds, frame_upscale=result)
         from .upscale_estimate import remember
         remember(root, kind, _estimate_hardware(machine), (saved['geometry']['width'], saved['geometry']['height']),
@@ -1838,23 +1851,10 @@ def request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, ups
                                                         mac=sys.platform == 'darwin', upscale=upscale_factor)
 
 
-def asked_level(requested, fast_mode, base_steps, two_pass, refine_steps, step_cache, preview):
-    """The level a first-pass preview names for itself (generation.REQUESTED_LEVEL_KEY), when its settings are that
-    level's first pass; None otherwise. A preview samples at 2x whatever its level, so its own settings name Light."""
-    from . import tiers
-    if not preview or fast_mode is not None or requested not in tiers.TIERS:
-        return None
-    mac = sys.platform == 'darwin'
-    own = tiers.name_for(base_steps, two_pass, refine_steps, step_cache, mac=mac,
-                         upscale=tiers.upscale_factor(requested, mac))
-    return requested if own == requested else None
-
-
-def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown=None, level=None):
-    """The Quality level a request runs at (``level`` when the request named it), with the time the page showed
-    beside Generate, for its report."""
+def request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown=None):
+    """The Quality level a request runs at, with the time the page showed beside Generate, for its report."""
     from .diagnostic_resources import choice
-    level = level or request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
+    level = request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
     return choice(dict(shown if isinstance(shown, dict) else {}, level=level or 'custom'))
 
 
@@ -2007,9 +2007,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              prompt_rewrite_report=None, preview=False, refine_from=None, report_extra=None,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
-             fast_mode=None, shown_estimate=None, resume_run=None, requested_level=None, region_edit=None, after_fast=None,
-             model='', model_lora='', model_sparse=None, attention=None, any_first=False, chosen=None):
-    # chosen: (the quality level the request names, which choice of it that was), for the record of the video (accel_record).
+             fast_mode=None, shown_estimate=None, resume_run=None, region_edit=None, after_fast=None,
+             model='', model_lora='', model_sparse=None, attention=None, any_first=False, chosen=None, not_used=None):
+    # chosen: (the quality level the request names, which choice of it that was), not_used: {name, why} of an acceleration that was chosen
+    # and is not used (levels.not_used), both for the record of the video (accel_record).
     asked_of = chosen
     from .accel_record import request as acceleration_request
     received = dict(two_pass=two_pass, base_steps=base_steps, refine_steps=refine_steps, upscale_factor=upscale_factor,
@@ -2054,14 +2055,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     from .comfy_continuation import optional_text
     refine_from = optional_text(refine_from)
     refine_from = refine_from if isinstance(refine_from, str) and refine_from.strip() else None
-    # The quality level asked for, kept with the request so the work names it (comfy_library.run_settings): from these
-    # settings, before a preview holds the upscale at 2; a custom plan names none. A preview's second pass keeps the
-    # level its preview was asked with.
+    # The quality level these settings are, kept with the request; a custom plan names none. A preview's second pass
+    # keeps the one of its preview.
     level = request_level(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor)
-    # A preview whose graph does not carry its level's factor (the Agent's, agent/spec.py) names that level itself;
-    # it is taken when these settings are that level's first pass. It changes no setting of the run.
-    asked = asked_level(requested_level, fast_mode, base_steps, two_pass, refine_steps, step_cache, preview)
-    level = asked or level
     upscale = model_of = None
     if refine_from:
         # An upscale continues the preview's own request: its prompt, seed,
@@ -2092,6 +2088,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         voice_reference = '--voice-reference' in arguments
         base_steps = int(argument(arguments, '--base-steps', 8))
         refine_steps = int(argument(arguments, '--refine-steps', 3))
+        # The second pass enlarges what the preview really sampled. Previews of earlier versions were all sampled for 2x,
+        # whatever their level: their command has no factor.
+        factor = float(argument(arguments, '--upscale-factor', 2))
+        upscale_factor = 2 if factor == 2 else factor
         # The second pass never uses a step cache; the preview's own command keeps its flag.
         step_cache = argument(arguments, '--step-cache')
         # And it is made with the model of its first pass, whatever is chosen now.
@@ -2100,9 +2100,6 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         attention = argument(arguments, '--attention')      # the same video is gone on with
         # The preview's own permission for an empty prompt travels with its saved request.
         allow_empty_prompt = allow_empty_prompt or '--allow-empty-prompt' in arguments
-    if preview or upscale:
-        # A preview stays the quick half-size first pass, and its upscale continues that same pass.
-        upscale_factor = 2
     upscale_from = optional_text(upscale_from)
     work = None
     if isinstance(upscale_from, str) and upscale_from.strip():
@@ -2318,7 +2315,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             command += command_option(root)
     if hide_tail and '--hide-tail' not in command:
         command.append('--hide-tail')
-    state = {'status': 'starting', 'geometry': canvas, 'seed': seed, 'installation': str(root),
+    from .wait_log import current as waited
+    state = {'status': 'starting', **({'waited': row} if (row := waited()) else {}), 'geometry': canvas, 'seed': seed, 'installation': str(root),
              'command': command, 'output': str(output), 'source': str(source), 'resources': resources}
     if level is not None:
         state['level'] = level
@@ -2352,14 +2350,13 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         state['upscaled_work'] = str(work[0])
     from .diagnostic_resources import encoder_prewarm as prewarm_summary
     state['encoder_prewarm'] = prewarm_summary(encoder_prewarm)
-    chosen = request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown_estimate,
-                            level=asked)
+    chosen = request_choice(fast_mode, base_steps, two_pass, refine_steps, step_cache, upscale_factor, shown_estimate)
     if chosen:
         state['choice'] = chosen
     from . import accel_record
     noted = accel_record.begin(root, run, asked_of, previous=upscale[0] if upscale else None,
                                before=previous.get('accel') if upscale else None,
-                               request=None if upscale else acceleration_request(**received))
+                               request=None if upscale else acceleration_request(**received), not_used=not_used)
     if noted is not None:
         state['accel'] = noted
     save(run / 'comfy-request.json', state)
@@ -2409,7 +2406,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             if frame_state[0] is not None:
                 value = dict(value, frame_preview=frame_state[0])
             progress(value)
-    from .result_cache import ResultCache, request_key, inspect_bounded
+    from .result_cache import ResultCache, made_of, request_key, inspect_bounded
     cache = ResultCache(output_directory)
     cache_key = None
     tails = [EventTail(run / name) for name in ('generate.log', 'video.encoding.log', 'video.engine.log', 'video.lora.log')]
@@ -2600,8 +2597,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             keyed = dict(keyed, sparse_attention=sparse['settings'])
         if hide_tail_frames:
             keyed = dict(keyed, hide_tail_frames=hide_tail_frames)
+        arguments = made_of(command)      # as it stands before the run: what is added on the way only says how it goes on
         identify = lambda check: request_key(prompt, seed, canvas, keyed, extra, machine,
-                                             resources, source, environment, inspection=check)
+                                             source, environment, inspection=check, arguments=arguments,
+                                             **({'region': region_edit} if region_edit is not None else {}))
         state['result_cache'] = dict(enabled=False, hit=False, forced=force_regenerate)
         reused = None
         if not force_regenerate and not upscale and continue_from is None:
@@ -2690,7 +2689,12 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                     OWNER.close()
                     environment.pop(ENV, None)
                 else:
-                    environment[ENV] = OWNER.start(root, source, machine['python'], environment, busy=True)
+                    waited = time.monotonic()
+                    try:
+                        environment[ENV] = OWNER.start(root, source, machine['python'], environment, busy=True)
+                    finally:
+                        # What this request waited for the engine's process, also one that did not start: next to nothing where it was running already.
+                        state['engine_process_seconds'] = round(state.get('engine_process_seconds', 0) + time.monotonic() - waited, 2)
                     whole_progress.configure(encoder=encoder_held(environment[ENV]))
             from .steward import STEWARD
             STEWARD.tell(environment)

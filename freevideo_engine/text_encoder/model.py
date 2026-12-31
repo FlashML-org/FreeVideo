@@ -174,7 +174,7 @@ class TextModel(nn.Module):
         half = self.cfg.head_dim // 2
         return 1.0 / (self.cfg.rope_theta ** (torch.arange(0, self.cfg.head_dim, 2, dtype=torch.float32, device=device) / self.cfg.head_dim))
 
-    def forward(self, embeds, positions, device, deepstack=None, visual_mask=None, chunk=None):
+    def forward(self, embeds, positions, device, deepstack=None, visual_mask=None, chunk=None, source=None):
         """embeds [1, L, hidden] on ``device``; positions [3, L]; deepstack: list of [n_visual, hidden]."""
         cos, sin = mrope_cos_sin(positions.to(device), self.inv_freq(device), self.cfg.mrope_section, embeds.dtype)
         holder = [embeds]
@@ -185,7 +185,7 @@ class TextModel(nn.Module):
                 x[:, visual_mask] = x[:, visual_mask] + deepstack[index].to(device=x.device, dtype=x.dtype)
             holder[0] = x
 
-        run_units(list(self.layers), device, step)
+        run_units(list(self.layers), device, step, source)
         return holder[0]
 
 
@@ -343,7 +343,7 @@ class VisionTower(nn.Module):
         emb = torch.cat((freqs, freqs), dim=-1)
         return (torch.cat(taps).to(device), torch.cat(weights).to(device), emb.cos().to(device), emb.sin().to(device), segments)
 
-    def forward(self, pixels, grid_thw, device):
+    def forward(self, pixels, grid_thw, device, source=None):
         """Returns (merged features [n / 4, out_hidden], [deepstack features [n / 4, out_hidden], ...])."""
         cfg = self.cfg
         taps, weights, cos, sin, segments = self.position_inputs(grid_thw, device)
@@ -360,7 +360,7 @@ class VisionTower(nn.Module):
                 deepstack.append(self.deepstack_merger_list[indexes.index(index)](x))
             holder[0] = x
 
-        run_units(list(self.blocks), device, step)
+        run_units(list(self.blocks), device, step, source)
         return self.merger(holder[0]), deepstack
 
 
@@ -393,7 +393,12 @@ class TextEncoderModel(nn.Module):
         self.model = TextModel(config.text, kinds)
         self.visual = VisionTower(config.vision)
 
-    def forward(self, inputs, device, chunk=None):
+    def pass_units(self, inputs):
+        """The units whose weights a pass over these inputs streams, in the order it comes to them."""
+        pictures = [grid for grid in (inputs.image_grid_thw, inputs.video_grid_thw) if grid is not None and len(grid)]
+        return list(self.visual.blocks) * len(pictures) + list(self.model.layers)
+
+    def forward(self, inputs, device, chunk=None, source=None):
         """The hidden state after the last decoder layer, [1, L, hidden], in the weights' compute dtype (BF16)."""
         device = torch.device(device)
         cfg = self.config
@@ -404,7 +409,7 @@ class TextEncoderModel(nn.Module):
         features = {}
         for kind, pixels, grid in ((1, inputs.image_pixels, inputs.image_grid_thw), (2, inputs.video_pixels, inputs.video_grid_thw)):
             if grid is not None and len(grid):
-                features[kind] = self.visual(pixels, grid, device)
+                features[kind] = self.visual(pixels, grid, device, source)
         if features:
             mask = (types != 0).to(device)
             visual_mask = mask
@@ -421,4 +426,4 @@ class TextEncoderModel(nn.Module):
             embeds = embeds.clone()
             embeds[:, mask] = merged
         positions = rope_positions(inputs, cfg)
-        return self.model(embeds, positions, device, deepstack, visual_mask, chunk)
+        return self.model(embeds, positions, device, deepstack, visual_mask, chunk, source)

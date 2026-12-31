@@ -32,6 +32,10 @@ def shown():
     return os.environ.get(SWITCH, '1') == '1' and sys.platform != 'darwin'       # no piece of it runs on a Mac
 
 
+class LevelNotHere(ValueError):
+    """A page asked for a level that is another one now, or cannot be used: it is asked again, and nothing else is made instead."""
+
+
 class NotKnown(RuntimeError):
     """It cannot be said now which set is in use, or what computer this is. That is not the recommended set: a page keeps
     what it has."""
@@ -167,7 +171,7 @@ def ready(root):
         except NotKnown as error:
             # The file may only be on its way to be replaced: a moment later it can be read. The computer was waited for already.
             if not isinstance(error.__cause__, OSError) or time.monotonic() >= until:
-                logging.warning('[FreeVideo] A video is made without the chosen acceleration: %s', error)
+                logging.warning('[FreeVideo] A video is made before the chosen acceleration could be looked at: %s', error)
                 return
         time.sleep(.1)
 
@@ -213,10 +217,20 @@ def _data(kept):
     return dict(data, pieces=dict(data['pieces'], **readable(data, kept['added'])))
 
 
+def _facts(root, data):
+    """The computer; while it cannot be said what it is, one that can use everything there is. A set is then made as it was chosen, like
+    a quality level (levels.here): not to be asked is not to be unable, and a video that does fail is finished with Light and says so."""
+    from .accel_page import any_machine
+    try:
+        return machine(root)
+    except NotKnown:
+        return any_machine(data)
+
+
 def request(root, data=None, facts=None, using=None):
     """What a video's request says for the chosen set (accel_page.as_request); None: the recommended one, nothing to say.
     A set that names a model says nothing while that model or its LoRA is not installed: its steps are for that one alone.
-    NotKnown when neither can be said now."""
+    NotKnown when the file cannot be read now."""
     using = using or _in_use(root)
     if not using:
         return None
@@ -225,7 +239,7 @@ def request(root, data=None, facts=None, using=None):
         data = _data(_read(root))
     if any('package' in data['pieces'].get(entry.get('id'), {}) for entry in using['stack']):
         _with_model.add(str(using.get('at') or ''))
-    said = as_request(data, using['stack'], facts or machine(root))
+    said = as_request(data, using['stack'], facts or _facts(root, data))
     if said and said.get('model') and not _fits(said, _installed(_record(root), said['model'], said['model_lora'])):
         return None
     return said
@@ -465,6 +479,17 @@ def waited(row):
         _waited.reset(token)
 
 
+def _keeps_a_sound(prompt, inputs):
+    """Whether a sound among the request's media is used as it is: no way of one run makes such a video."""
+    media = inputs.get('media')
+    held = (prompt.get(str(media[0])) or {}).get('inputs') if isinstance(media, list) and media else None
+    try:
+        rows = json.loads((held or {}).get('assets') or '[]')
+        return any(row.get('use') == 'original' and row.get('enabled') is not False for row in rows)
+    except (AttributeError, TypeError, ValueError):     # the request is refused for it where it is read
+        return False
+
+
 def stamp(prompt, node, root, parts=False):
     """Write the chosen attention and model, and which choice it was, into a request as it is queued. The attention goes with
     every level, the model with the steps it is for (_suits), and a set chosen later changes nothing already waiting. A page
@@ -472,14 +497,16 @@ def stamp(prompt, node, root, parts=False):
     the attention of a set they do not belong to, or as recommended when they were for a model. Where it cannot be said now
     what is in use, such steps are still those of the set the page names, and a failure counts against it; its attention stays
     out, as nobody can say that it is here. A second pass and an upscale go on from a finished video and take what that one
-    had."""
-    from .generation import ATTENTION_KEY, LORA_KEY, MODEL_KEY, REQUESTED_LEVEL_KEY, SET_KEY, SPARSE_KEY, requested_level
+    had. With MUST_KEY a page says that a person chose it there: LevelNotHere is raised where it is no more, instead of making
+    another. What was chosen and is not used is written down beside it (NOT_USED_KEY)."""
+    from .generation import (ASIDE_KEY, ATTENTION_KEY, LORA_KEY, MODEL_KEY, MUST_KEY, NOT_USED_KEY, REQUESTED_LEVEL_KEY, SET_KEY, SPARSE_KEY,
+                             not_used, requested_level)
     inputs = (prompt.get(node) or {}).get('inputs')
     if not isinstance(inputs, dict):
         return
     for key in (ATTENTION_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY):
         inputs.pop(key, None)               # only what is chosen here, never what a file or another program says
-    seen = inputs.pop(SET_KEY, None)
+    seen, must, aside = inputs.pop(SET_KEY, None), inputs.pop(MUST_KEY, None) is True, inputs.pop(ASIDE_KEY, None)
     level = requested_level(prompt, node)
     if not shown() and level == LEVEL:
         inputs.pop(REQUESTED_LEVEL_KEY)     # its steps are left, like any others
@@ -488,6 +515,8 @@ def stamp(prompt, node, root, parts=False):
     named = isinstance(seen, str) and seen and requested_level(prompt, node) == LEVEL
     before = _waited.get()
     folder = using = said = use = None
+    left = not_used(prompt, node)           # what a waiting job says of itself (agent/spec.py), else worked out here
+    inputs.pop(NOT_USED_KEY, None)
     try:
         folder = root()
         if shown():
@@ -501,23 +530,47 @@ def stamp(prompt, node, root, parts=False):
                 from .levels import kept as of_level
                 using = of_level(folder, seen) or using
                 before = using if using and using.get('at') == seen else before
+        if must and named and shown() and seen != (using or {}).get('at'):
+            raise LevelNotHere('The chosen acceleration is another one now')
         if using and not (named and seen != using.get('at')):
             said = request(folder, using=using) if before is None else using.get('request')
             if said and said.get('model'):
                 # A job that waited may name files that are gone since: its turn says so (settle).
-                use = _with(folder, using, said) or dict(request=said, made_for=None, lora=None)
+                use = _with(folder, using, said)
+                if must and named and use is None:
+                    raise LevelNotHere('The files of the chosen acceleration are gone')
+                use = use or dict(request=said, made_for=None, lora=None)
                 use = use if _suits(inputs, use) else None
+            elif said is None and before is None:
+                left = lost(folder, inputs)
+        if isinstance(aside, str) and aside and shown():
+            from .levels import not_used as of_name
+            from .comfy_continuation import optional_text
+            alone = any(optional_text(inputs.get(key)) for key in ('continue_from', 'region_edit'))
+            left = of_name(folder, aside, parts=parts or alone or _keeps_a_sound(prompt, inputs))
+    except LevelNotHere:
+        raise
     except Exception as error:              # noqa: BLE001 - the video is made all the same
         if not isinstance(error, NotKnown):
             logging.exception('[FreeVideo] The chosen acceleration could not be read')
         said = use = None
         if named:
             inputs[SET_KEY] = seen
+    if left:
+        inputs[NOT_USED_KEY] = {name: left[name] for name in ('name', 'why')}
     none = (None, '', 'none')
     if said and named and not parts and not inputs.get('continue_from') and said.get('fast_mode') not in none and inputs.get('fast_mode') in none \
             and _row(dict(inputs, fast_mode=said['fast_mode']))[:3] == _row(said)[:3]:
         # The page sent the steps of the level it names and not that they are Fast's: without its adapter they are no picture.
         # Parts have two passes of eight steps and never those (part_steps).
+        if _keeps_a_sound(prompt, inputs):      # nor does a video on a sound used as it is (generate.py): Light, as the pages ask for it
+            inputs.pop(REQUESTED_LEVEL_KEY, None)
+            inputs.update(RECOMMENDED)
+            from .levels import not_used_at
+            left = not_used_at(folder, using.get('at'), 'this_video')
+            if left:
+                inputs[NOT_USED_KEY] = left
+            return
         inputs['fast_mode'] = said['fast_mode']
     if said:
         inputs[SET_KEY] = str(using.get('at') or '')
@@ -654,6 +707,7 @@ def settle(inputs, output_root):
     elif not named:
         return inputs, None, False, None
     if names[0] and not others:
+        from . import levels
         from .chosen_model import lora_file, made_for, second_pass
         from .two_pass import first_pass_steps, second_pass_steps
         root, machine = comfy_bridge.installation()
@@ -664,8 +718,9 @@ def settle(inputs, output_root):
             # A model as published has no LoRA for the few steps of the two passes a film in parts is made in: the
             # installation's own makes it, and the steps stay as they were asked for, so that the change is said (part_steps).
             if named:
+                said = None if previous or inputs.get('not_used') else levels.not_used_at(root, inputs.get('chosen_set'), 'this_video')
                 inputs = dict(inputs, model='', model_lora='', model_sparse=None, attention='', chosen_set='',
-                              requested_level=None if inputs.get('requested_level') == LEVEL else inputs.get('requested_level'))
+                              **({'not_used': said} if said else {}), requested_level=None if inputs.get('requested_level') == LEVEL else inputs.get('requested_level'))
             return inputs, None, False, None
         if found:
             count, values = made_for(found[1]), dict(inputs, model=names[0], model_lora=names[1])
@@ -698,7 +753,7 @@ def own_points(model, lora):
     """Whether a video with these names (settle) has the last noise levels of its first pass in the second one too."""
     from . import chosen_model, comfy_bridge
     try:
-        machine = comfy_bridge.installation()[1]
+        machine = comfy_bridge.installation(standing=True)[1]
     except (OSError, ValueError, RuntimeError):         # the video itself says so
         return False
     # Without a name it is made with the usual model, which may have an acceleration LoRA of its own.
@@ -715,7 +770,7 @@ def any_first_pass(level, model):
     if model and model != chosen_model.OWN:
         return False
     try:
-        machine = comfy_bridge.installation()[1]
+        machine = comfy_bridge.installation(standing=True)[1]
     except (OSError, ValueError, RuntimeError):         # the video itself says so
         return False
     return not chosen_model.for_usual(machine, own=bool(model))[1]
@@ -814,11 +869,53 @@ def ended(root, at, failed):
     return gone
 
 
-def told(root):
-    """What a page is told: {chosen}, null for the recommended one; {chosen: null, unknown: true} when it cannot be said now,
-    and the page keeps what it has."""
+def lost(root, inputs=None):
+    """{name, why, missing} (levels.lost) of the set in use where no video can be made with it now; None where one can, or none is chosen.
+    With the `inputs` of a request, None too where that would not be made with it anyway: its steps are not the set's (_suits)."""
+    using = _in_use(root)
+    if not using or request(root, using=using) is not None or inputs is not None and not _would_have(root, using, inputs):
+        return None
+    from .levels import lost as of_stack
+    return of_stack(root, using['stack'])
+
+
+def _would_have(root, using, inputs):
+    """Whether a request would be made with a set, were it usable here: one without a model goes with every level, and one with a model
+    with its own steps, or with two passes of the count its LoRA is for. That LoRA may be gone: its count is the set's."""
+    from .levels import here
+    levels = here(root)
+    if not any({'package', 'source'} & set(levels.data['pieces'].get(entry.get('id'), {})) or str(entry.get('id')).startswith('user/') for entry in using['stack']):
+        return not inputs.get('region_edit')
+    if inputs.get('continue_from') or inputs.get('region_edit'):
+        return False
     try:
-        return dict(chosen=chosen(root()))
+        fast, base, two, *_ = mine = _row(inputs)
+        said = levels.values(using['stack'])
+        own = _row(dict(base_steps=said['first'], two_pass=bool(said['second']), refine_steps=said['second'] or None, step_cache=said['cache'], upscale_factor=said['size']))
+    except (TypeError, ValueError, KeyError):
+        return False
+    return mine == own or fast is None and two and base == own[1]
+
+
+def left_out(root, inputs):
+    """{name, why} of the set in use for a job that is made without it (levels.not_used), or None."""
+    try:
+        said = lost(root(), inputs)
+    except NotKnown:
+        return None
+    except Exception:                       # noqa: BLE001 - the job is taken all the same
+        logging.exception('[FreeVideo] The chosen acceleration could not be read')
+        return None
+    return said and dict(name=said['name'], why=said['why'])
+
+
+def told(root):
+    """What a page is told: {chosen}, null for the recommended one, with `lost` beside it where another one was chosen that cannot be
+    used; {chosen: null, unknown: true} when it cannot be said now, and the page keeps what it has."""
+    try:
+        said = dict(chosen=chosen(root()))
+        gone = lost(root()) if said['chosen'] is None else None
+        return dict(said, **({'lost': gone} if gone else {}))
     except NotKnown:
         pass                                # said in the log where it is asked
     except Exception:                       # noqa: BLE001
@@ -833,6 +930,8 @@ def in_grid(root):
         return dict(acceleration=said['chosen'])
     if said.get('unknown'):
         return dict(acceleration_unknown=True)
+    if said.get('lost'):        # chosen, and no video can be made with it now
+        return dict(acceleration_lost={name: said['lost'][name] for name in ('name', 'why')})
     gone = last_given_up(root)
     return dict(acceleration_given_up=gone) if gone else {}
 

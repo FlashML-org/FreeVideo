@@ -52,34 +52,44 @@ def _hash(path):
     return value.hexdigest()
 
 
-def read(name_key, base=None):
-    """{name: tensor} kept for this key, or {} when there is none or it fails its check."""
+def place(name_key, base=None):
+    """The file kept for this key, or None when there is none or it fails its check."""
     base = base or folder()
     path, receipt_path = base / f'{_NAME}{name_key}.safetensors', base / f'{_NAME}{name_key}.json'
     try:
         receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
         info = path.stat()
         if receipt.get('key') != name_key or receipt.get('size') != info.st_size:
-            return {}
+            return None
         if receipt.get('mtime_ns') != info.st_mtime_ns and _hash(path) != receipt.get('sha256'):
-            return {}
+            return None
         with open_tensors(path) as source:
-            names = list(source.keys())
-            if sorted(names) != sorted(receipt.get('names') or []):
-                return {}
-            return {name: source.get_tensor(name) for name in names}
+            return path if sorted(source.keys()) == sorted(receipt.get('names') or []) else None
     except Exception:  # a damaged file (safetensors' own error included) is simply not used
+        return None
+
+
+def read(name_key, base=None):
+    """{name: tensor} kept for this key, or {} when there is none or it fails its check."""
+    path = place(name_key, base)
+    if path is None:
+        return {}
+    try:
+        with open_tensors(path) as source:
+            return {name: source.get_tensor(name) for name in source.keys()}
+    except Exception:
         return {}
 
 
-def write(name_key, tensors, base=None):
-    """Write the tensors for this key; True when the file and its receipt are in place. Never raises."""
+def write(name_key, tensors, base=None, layout=None):
+    """Write the tensors for this key; True when the file and its receipt are in place. Never raises.
+    layout: tensors without values of the same shapes, where each of `tensors` is only made as it is asked for."""
     base = base or folder()
     try:
         import shutil
         header, offset = {}, 0
         for name in sorted(tensors):
-            value = tensors[name]
+            value = (layout or tensors)[name]
             size = value.numel() * value.element_size()
             header[name] = dict(dtype={torch.float16: 'F16', torch.bfloat16: 'BF16', torch.float32: 'F32'}[value.dtype],
                                 shape=list(value.shape), data_offsets=[offset, offset + size])

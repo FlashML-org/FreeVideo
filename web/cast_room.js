@@ -107,7 +107,7 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
     tip(edit, t('Edit', '编辑'), editUse('character'));
     let arm = 0;
     const remove = button('', () => removeCard(), 'fv-action fv-action-secondary fv-cast-remove-card'); remove.append(line('trash'), el('span', t('Delete', '删除')));
-    tip(remove, t('Delete', '删除'), t('Delete it from the library', '从角色库里删除'));
+    tip(remove, t('Delete', '删除'), t('Delete it from the library', '从作品库里删除'));
     actions.append(use, edit, remove);
     const hint = el('p', null, 'fv-cast-hint');
     const voiceBox = el('div', null, 'fv-cast-voice');
@@ -143,7 +143,7 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
         // Not ready (no private token this startup): the connection card's sentence, to restart; nothing was turned off.
         if (state === 'not_ready') message.textContent = refusalHint('not_ready', t);
         else if (state === 'off') message.textContent = t('FreeVideo was started with the Agent interface turned off (FREEVIDEO_AGENT=0), so characters are not available. Remove this setting and restart FreeVideo.', 'FreeVideo 启动时关闭了 Agent 接口（FREEVIDEO_AGENT=0），角色暂时不能用。去掉这个设置后重新启动 FreeVideo。');
-        else if (state === 'error') { message.textContent = t('The character library could not be read. Try Refresh.', '角色库暂时无法读取，请点击刷新。'); message.append(issueButton(t, () => ({where: ['Character library', '角色库'], message: message.firstChild?.textContent || ''}))); }
+        else if (state === 'error') { message.textContent = t('The characters, scenes and props could not be read. Try Refresh.', '角色、场景和道具暂时无法读取，请点击刷新。'); message.append(issueButton(t, () => ({where: ['Character library', '角色库'], message: message.firstChild?.textContent || ''}))); }
         else if (state === 'loading' && !rows.length) message.textContent = t('Loading…', '正在读取…');
         else if (!ordered.length) message.textContent = query ? t('No name matches this search', '没有符合搜索的名称')
             : t('Saved characters, scenes and props appear here. Press New to add one from images.', '保存的角色、场景和道具会出现在这里。点“新建”用图片添加。');

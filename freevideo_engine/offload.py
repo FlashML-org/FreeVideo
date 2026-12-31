@@ -11,7 +11,7 @@ import weakref
 
 import torch
 from . import shared_reading
-from .residual import _locked_block_may_be_small, locked_plane
+from .residual import _locked_block_may_be_small, locked_empty, locked_plane
 
 
 def cpu_weights(layer):
@@ -133,7 +133,7 @@ def pin_limit(needed=None, **pin_options):
 
 @torch.no_grad()
 def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_reserve_bytes=None,
-                      commit_reserve_bytes=0, progress=None, limits=None, source=None):
+                      commit_reserve_bytes=0, progress=None, limits=None, source=None, ahead=None):
     """Pack immutable CPU parameters into persistent pinned planes, one per dtype.
 
     This optional mode trades pageable/mapped storage for locked host residency.
@@ -142,11 +142,12 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
     puts the name of the limit into an empty `limits` list (see live_pin_limits).
     `source`, with the index of each layer in it, reads the files straight into the planes: (weights, {id(layer): index}).
     What a layer's files have beside a shared base is added here, once (shared_reading.Own.settle).
+    `ahead`: a PinAhead that has been reading the same layers since the load began; what it has is taken, the rest is read here.
     """
     if type(commit_reserve_bytes) is not int or commit_reserve_bytes < 0:
         raise ValueError('Commit reserve must be a nonnegative byte count')
     layers = list(layers)
-    layer_groups = []
+    layer_groups, taken = [], []
     for layer in layers:
         by_dtype = {}
         for name, parameter in cpu_weights(layer):
@@ -161,10 +162,22 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
                 setattr(owner, leaf, parameter)
             by_dtype.setdefault(parameter.dtype, []).append((name, parameter))
         index = source[1].get(id(layer)) if source is not None else None
+        ready = None
+        if ahead is not None and index is not None:
+            # Told of while a layer is waited for as well: whoever wants the card back is asked there.
+            now = (lambda: progress(ahead.locked, ahead.planned)) if progress is not None else (lambda: None)
+            ready = ahead.take(index, {name: (p.dtype, tuple(p.shape)) for named in by_dtype.values() for name, p in named}, now)
+            now()
+        if ready is not None:
+            taken.append((layer, by_dtype, ready))
+            continue
         layer_groups.append([(dtype, [p for _, p in named], (index, [n for n, _ in named], layer)) for dtype, named in by_dtype.items()])
 
     cap = live_pin_capacity(headroom_bytes=headroom_bytes, nonlocal_reserve_bytes=nonlocal_reserve_bytes,
                             commit_reserve_bytes=commit_reserve_bytes)
+    pinned = sum(value.numel() * value.element_size() for _, _, ready in taken for value in ready.values())     # `cap` is without them
+    if max_bytes is not None:
+        max_bytes = max(0, max_bytes - pinned)
     budget = max_bytes
     max_bytes = cap if max_bytes is None else min(max_bytes, cap)
 
@@ -181,7 +194,7 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
         groups.extend(entries)
         sizes.extend(current_sizes)
         reserved += current_reserve
-    required = sum(sizes)
+    required = pinned + sum(sizes)
     # Charge the container's non-reclaimable working set, not clean file cache:
     # mmap-backed weights are replaced group by group while pinning, and their
     # clean pages can be reclaimed. Leave a separate 2 GiB process allowance.
@@ -195,22 +208,39 @@ def pin_layer_weights(layers, max_bytes=None, *, headroom_bytes=None, nonlocal_r
             available_cgroup = int(limit) - int((cgroup / 'memory.current').read_text(encoding='utf-8')) + clean_file
             if available_cgroup < reserved + 2 * 2**30:
                 raise MemoryError('Pinned weights exceed cgroup working-set allowance; select a smaller pinned budget')
-    pinned, stays = 0, None
+    stays = None
     if any(streamed is not None for _, _, (streamed, *_) in groups):
         from .streamed_weights import NextLoad
-        stays = NextLoad(required, beside=required)         # the locked copy, and the files it is read from
+        stays = NextLoad(sum(sizes), beside=sum(sizes))         # the locked copy, and the files it is read from
     lacks = [shared_reading.lacking(layer) if dtype == torch.int8 else None for dtype, _, (_, _, layer) in groups]
-    ahead = shared_reading.Ahead(lacks) if sum(own is not None for own in lacks) > 1 else None
+    beside = [shared_reading.lacking(layer) for layer, _, _ in taken]       # read ahead are the base's bytes, for these too
+    changes = shared_reading.Ahead(beside + lacks) if sum(own is not None for own in beside + lacks) > 1 else None
     try:
-        return _pin_groups(groups, lacks, source, stays, required, progress)
+        staging = [shared_reading.Staging(), shared_reading.Staging()]
+        _bind_taken(taken, beside, staging)
+        if taken and progress is not None:
+            progress(pinned, required)
+        return _pin_groups(groups, lacks, source, stays, required, progress, pinned, staging)
     finally:
-        if ahead is not None:
-            ahead.close()
+        if changes is not None:
+            changes.close()
         shared_reading.written()
 
 
-def _pin_groups(groups, lacks, source, stays, required, progress):
-    pinned, turn, staging = 0, 0, [shared_reading.Staging(), shared_reading.Staging()]
+def _bind_taken(taken, beside, staging):
+    """Layers that were locked while the rest of the model loaded (pin_ahead), with what each has beside a shared base."""
+    for turn, ((layer, by_dtype, ready), own) in enumerate(zip(taken, beside)):
+        for named in by_dtype.values():
+            for name, parameter in named:
+                parameter.data = ready[name]
+        if own is not None:
+            own.settle({name: ready[name].view(-1) for name, _ in by_dtype.get(torch.int8, ())}, staging[turn % 2])
+        if (held := getattr(layer, '_freevideo_own', None)) is not None:
+            held.locked += sum(value.numel() * value.element_size() for value in ready.values())
+
+
+def _pin_groups(groups, lacks, source, stays, required, progress, pinned, staging):
+    turn = 0
     for index, (dtype, parameters, (streamed, names, layer)) in enumerate(groups):
         own = lacks[index]
         try:
@@ -483,6 +513,8 @@ class LayerOffloader:
     the same checkpoint source and layer order; only in-memory sources are restored.
     """
 
+    mapped_reads = None         # reads the blocks that lie in a mapped file, where memory has let them go
+
     def __init__(self, layers, device='cuda', prefetch=True, manage_hooks=True, weight_source=None,
                  host_prefetch=None, split=False):
         if torch.is_grad_enabled():
@@ -545,6 +577,10 @@ class LayerOffloader:
                     parameter.data = empty
                     weights[name] = empty
         self.pinned_sources = all(self.pinned_layers)
+        if weight_source is None and not self.pinned_sources:
+            from . import mapped_reads
+            if (way := mapped_reads.wanted()) is not None:
+                self.mapped_reads = mapped_reads.MappedReads(self.cpu, self.pinned_layers, around=way == 'direct')
         # Staging buffers are an optimization over pageable copies, so a host
         # allocator that refuses them must cost transfer speed, not the
         # request. Weight pinning had already taken 14.51 GiB of locked memory
@@ -747,7 +783,7 @@ class LayerOffloader:
                 if _locked_block_may_be_small(size, torch.device(self.device), let_go=let_go):
                     raise RuntimeError('The allocator kept a smaller block')
                 let_go = False
-                self.change_staging[second] = torch.empty(size, dtype=torch.uint8, pin_memory=True)
+                self.change_staging[second] = locked_empty(size, torch.uint8)
         except (RuntimeError, MemoryError):
             self.change_staging_refused = True
             return False
@@ -889,7 +925,7 @@ class LayerOffloader:
         counts = {}
         for _, _, dtype, offset, count, _ in self.layout[index]:
             counts[dtype] = max(counts.get(dtype, 0), offset + count)
-        return {dtype: torch.empty(count, dtype=dtype, pin_memory=True) for dtype, count in counts.items()}
+        return {dtype: locked_empty(count, dtype) for dtype, count in counts.items()}
 
     def adopt_pinned(self, index, planes):
         """Make streamed layer `index` a pinned layer at an idle step boundary; False if there is nothing to adopt.
@@ -939,8 +975,13 @@ class LayerOffloader:
                 [pinned or i in self.cache_candidates for i, pinned in enumerate(self.pinned_layers)])
         return True
 
+    def _read_mapped(self, index, slot):
+        """Names of the weights read from their file into this staging block, because memory no longer had them."""
+        return () if self.mapped_reads is None else self.mapped_reads.into(index, self.layout[index], slot.host)
+
     def _forget_cached(self, index):
-        forget = getattr(self.weight_source, '_forget_cached', None)
+        source = self.mapped_reads if self.weight_source is None else self.weight_source
+        forget = getattr(source, '_forget_cached', None)
         if forget is not None:
             forget(index)
 
@@ -1033,9 +1074,11 @@ class LayerOffloader:
             counts = {}
             if not direct:
                 self.reader_layers += int(source is not None)
+                read_names = self._read_mapped(index, slot) if source is None else ()
                 with source.layer(index, self.layout[index]) if source is not None else nullcontext(self.cpu[index]) as weights:
                     for _, name, dtype, offset, count, _ in self.layout[index]:
-                        slot.host[dtype][offset:offset + count].copy_(weights[name].reshape(-1))
+                        if name not in read_names:
+                            slot.host[dtype][offset:offset + count].copy_(weights[name].reshape(-1))
             read = 0
             for _, _, dtype, offset, count, _ in self.layout[index]:
                 counts[dtype] = max(counts.get(dtype, 0), offset + count)
@@ -1195,9 +1238,10 @@ class LayerOffloader:
                     self.reader_layers += 1
                 source = (self.weight_source.layer(index, self.layout[index]) if self.weight_source is not None and not pinned
                           else nullcontext(self.cpu[index]))
+                read_names = self._read_mapped(index, slot) if self.weight_source is None and not pinned else ()
                 with source as weights:
                     for _, name, dtype, offset, count, _ in self.layout[index]:
-                        if not pinned:
+                        if not pinned and name not in read_names:
                             slot.host[dtype][offset:offset + count].copy_(weights[name].reshape(-1))
                         counts[dtype] = max(counts.get(dtype, 0), offset + count)
             if self.read_ahead is not None and not staged:
@@ -1340,6 +1384,8 @@ class LayerOffloader:
                 'transfers': len(self.transfers),
                 'h2d_bytes': sum(row[4] for row in self.transfers),
                 'host_stage_seconds': sum(row[1] for row in self.transfers),
+                # Layers in a mapped file that were read from it as whole ranges.
+                **(self.mapped_reads.stats() if self.mapped_reads is not None else {}),
                 'host_buffer_wait_seconds': self.host_buffer_wait_seconds,
                 'prefetch_wait_seconds': self.prefetch_wait_seconds,
                 'h2d_seconds': sum(row[2].elapsed_time(row[3]) for row in self.transfers) / 1000,

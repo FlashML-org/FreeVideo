@@ -16,6 +16,7 @@ import time
 from . import slept
 from .log_tail import last_error, said, tail as log_tail
 from .paths import INSTALL_UNREADABLE, data_root
+from .slow_cause import weight_wait
 
 
 class WorkerExit(RuntimeError):
@@ -444,7 +445,7 @@ def local_identity(hardware, cache, weight_delta=None):
                 identity_schema=1, dependency_manifest_sha256=digest(package/'dependencies.json'),
                 manifest_sha256=digest(Path(cache)/'manifest.json'),
                 engine_packages=package_versions(),
-                kernel_packages=kernels['packages'], fa4_overlay_sha256=kernels['fa4_overlay_sha256'],
+                kernel_packages=kernels['packages'],
                 source_sha256={name: digest(package/name) for name in COMPUTE_FILES},
                 **({'weight_delta': weight_delta} if weight_delta else {}))
 
@@ -627,10 +628,7 @@ SAME_WORK = (('attention', 'dense'), ('step_cache', None))
 def read_exposure(metrics):
     """Read time per step the GPU waited for in its slower pass, with the drive's rate: what policy.memory_take_cap reads.
 
-    With host read-ahead the inference thread waits only when a staged layer is late (host_prefetch_wait_seconds), and
-    with two device slots staging runs on the prefetch thread; without either, the inference thread reads each streamed
-    layer itself, so all its staging time is on the critical path. Either way the GPU then waits on the upload
-    (prefetch_wait_seconds). The rate is the bytes the process read from the drive during
+    What the GPU waited for is slow_cause.weight_wait. The rate is the bytes the process read from the drive during
     sampling over the staging time. None when a pass has no offload record or nothing was read.
     """
     worst, staged, steps = 0., 0., 0
@@ -638,11 +636,9 @@ def read_exposure(metrics):
         offload, count = sampled.get('offload'), len(sampled.get('step_seconds') or [])
         if not isinstance(offload, dict) or not count:
             return None
-        waits = [offload.get(key) or 0. for key in ('host_prefetch_wait_seconds', 'prefetch_wait_seconds')]
-        stage = offload.get('host_stage_seconds') or 0.
-        if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (*waits, stage)):
+        waited, stage = weight_wait(offload), offload.get('host_stage_seconds') or 0.
+        if waited is None:
             return None
-        waited = sum(waits) + (0. if offload.get('host_prefetch') or offload.get('prefetch') else stage)
         worst, staged, steps = max(worst, waited / count), staged + stage, steps + count
     reads = [((step.get('process_delta') or {}).get('read_bytes'))
              for step in (metrics.get('sampling_memory') or {}).get('steps') or []]
@@ -690,7 +686,10 @@ def recovered_compute(profile, history, identity, canvas):
                     updates[name] = True
             elif type(value) is int and value > 0 and (type(current) is not int or current <= 0 or value < current):
                 updates[name] = value
-        if not updates:
+        # Eight heads by the count did not fit, in either pass: the tables' own group for both.
+        four = four_heads(profile) or dict(copy.deepcopy(profile), policy=dict(profile.get('policy') or {}, four_heads=True)) \
+            if evidence.get('four_heads') else None
+        if not updates and four is None:
             return profile, decision
         peak = (row.get('observation') or {}).get('peak_reserved_bytes')
         if (type(peak) is int and peak <= REPROBE_PEAK_SHARE * budget * 1e9
@@ -698,11 +697,11 @@ def recovered_compute(profile, history, identity, canvas):
             return profile, dict(applied=False, reprobe=True, source_attempt=row.get('id'),
                                  reason='The recovered request peaked at %.2f of its %.2f GB budget; '
                                         'try the planned partitions again.' % (peak / 1e9, budget))
-        value = copy.deepcopy(profile)
+        value = four or copy.deepcopy(profile)
         value['engine'].update(updates)
         if isinstance(value.get('policy'), dict):
             value['policy']['engine'] = dict(value['engine'])
-        return value, dict(applied=True, source_attempt=row.get('id'), changes=updates,
+        return value, dict(applied=True, source_attempt=row.get('id'), changes=updates, **({} if four is None else {'four_heads': True}),
                            numerical_class='compute-partition',
                            reason='A complete request with this geometry needed these partitions on this machine.')
     return profile, decision
@@ -923,6 +922,23 @@ def floor_placement(profile, kind='gpu_oom'):
     return updated if changed else None
 
 
+def four_heads(profile, first_pass=None):
+    """The profile with the tables' own four heads where the pass that failed was planned with eight by the count
+    (step_budget.eight_heads), or None where it was not. `first_pass`: its policy, where that is the pass that failed. Everything else
+    stays: `four_heads` in the profile's policy also plans the first pass with four."""
+    failed = first_pass['profile'] if first_pass else profile
+    if not (failed.get('policy') or {}).get('counted_heads') or failed['engine'].get('head_chunk') != 8:
+        return None
+    value = copy.deepcopy(profile)
+    policy = value.setdefault('policy', {})
+    if policy.pop('counted_heads', False):
+        value['engine']['head_chunk'] = 4
+        if isinstance(policy.get('engine'), dict):
+            policy['engine']['head_chunk'] = 4
+    policy['four_heads'] = True
+    return value
+
+
 def execute_attempts(history, identity, profile, canvas, launch, *,
                      validate, archive, report, persist, max_retries=2, automatic=True,
                      prepare=None, on_retry=None):
@@ -942,12 +958,13 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     portable = bool(current.get('portable'))   # the route that builds nothing here: one try of its own
     recompiled = False   # kernels compiled again in a clean folder: one try of its own
     alone = False   # sampling without the decoders beside it: one try of its own
+    narrowed = False   # four heads where eight were planned by the count: one try of its own
     sampled_again = beside = False   # numbers that went wrong: one try of its own, `beside` the portable route's
     from .resource_history import settle
     index = -1
     while True:
         index += 1
-        if index > max_retries + rescue + recompiled + alone + beside + (portable and not profile.get('portable')):
+        if index > max_retries + rescue + recompiled + alone + narrowed + beside + (portable and not profile.get('portable')):
             break
         if prepare is not None:
             prepare(current)
@@ -1015,7 +1032,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 if on_retry is not None:
                     on_retry(index, row, current, evidence)
                 continue
-            from .decode_resume import completed_sampling
+            from .decode_resume import completed_sampling, refine_checkpoint_complete
             if (failure['kind'] == 'ram_pressure' and (current.get('policy') or {}).get('host_trial') and not completed_sampling(metrics)
                     and any((r.get('failure') or {}).get('kind') == 'ram_pressure' for r in report['resource_attempts'][:-1])):
                 # Tried below the estimate of system memory with the leanest placement, twice: a third time only takes longer.
@@ -1023,7 +1040,24 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 row['recovery_note'] = 'The computer ran out of system memory twice with the leanest placement.'
                 persist()
                 raise
-            last = index >= max_retries + rescue + recompiled + alone
+            four = (four_heads(current, None if refine_checkpoint_complete(metrics) else report.get('first_pass_policy'))
+                    if automatic and max_retries and not narrowed and failure['kind'] == 'gpu_oom' and failure['retryable']
+                    and (metrics or {}).get('phase', 'sample') == 'sample' and not completed_sampling(metrics)
+                    and not nonlocal_exhausted(failure) else None)
+            if four is not None:
+                # Its own try, before the resource ladder: the group the tables give, with every weight where it was. The pass goes
+                # on after its last whole step, which another group may have made (step_resume).
+                narrowed = row['four_heads'] = True
+                row['recovery_note'] = 'Eight attention heads together did not fit; the same placement with four.'
+                row['retained'] = archive(index, row)
+                current, evidence = four, dict(reason=row['recovery_note'], numerical_class='compute-partition', four_heads=True)
+                if (report.get('recovered_compute') or {}).get('reprobe'):
+                    evidence['after_reprobe'] = True
+                persist()
+                if on_retry is not None:
+                    on_retry(index, row, current, evidence)
+                continue
+            last = index >= max_retries + rescue + recompiled + alone + narrowed
             if (last and automatic and max_retries and not rescue and failure['kind'] in ('gpu_oom', 'ram_pressure')
                     and failure['retryable'] and not resume):
                 # The ladder is used up: one more try with the card to this request alone and the floor settings.
@@ -1093,7 +1127,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 raise
             previous_ram_retries = sum(r.get('failure', {}).get('kind') == 'ram_pressure'
                                        for r in report['resource_attempts'][:-1])
-            previous_gpu_retries = sum(r.get('failure', {}).get('kind') == 'gpu_oom' and not r.get('beside_decoding')
+            previous_gpu_retries = sum(r.get('failure', {}).get('kind') == 'gpu_oom' and not r.get('beside_decoding') and not r.get('four_heads')
                                        for r in report['resource_attempts'][:-1])
             if decode_resume:
                 updated, decision = copy.deepcopy(current), dict(
@@ -1237,14 +1271,19 @@ def complete_observation(metrics, canvas, output, artifacts, telemetry):
     import av
     with av.open(str(output)) as container:
         video, audio = container.streams.video, container.streams.audio
-        if len(video) != 1 or len(audio) != 1:
+        # A redrawn area is laid on the original part: the file has that part's length, and its sound as it was (one
+        # channel, two or more) or none, while the model drew a whole number of its own steps in time.
+        region = metrics.get('region_edit')
+        sounds = 1 if region is None or region['sound_kept'] else 0
+        saved_frames = output_frames if region is None else region['frames']
+        if len(video) != 1 or len(audio) != sounds or saved_frames < 1:
             raise ValueError('The completed MP4 must contain video and audio.')
         stream = video[0]
         # A request rendered at a larger size is saved at the size asked for.
         shown = metrics.get('output_size') or canvas
-        if ((stream.width, stream.height, stream.frames) != (shown['width'],shown['height'],output_frames)
+        if ((stream.width, stream.height, stream.frames) != (shown['width'],shown['height'],saved_frames)
                 or (original_audio is None and float(stream.average_rate) != canvas['fps'])
-                or audio[0].codec_context.channels != (original_audio['channels'] if original_audio else 2)):
+                or (region is None and audio[0].codec_context.channels != (original_audio['channels'] if original_audio else 2))):
             raise ValueError('MP4 metadata does not match the requested output.')
     if original_audio is not None:
         # A skipped audio decode is not an ordinary request timing observation;

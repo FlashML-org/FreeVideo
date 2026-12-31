@@ -210,13 +210,13 @@ class Staging:
             self.done.synchronize()
             self.done = None
         if self.block is None or self.block.numel() < wanted:
-            from .residual import _locked_block_may_be_small
+            from .residual import _locked_block_may_be_small, locked_empty
             let_go, self.block = self.block is not None, None
             size = -(-wanted // ROOM) * ROOM
             try:
                 if _locked_block_may_be_small(size, _card(), let_go=let_go):
                     raise RuntimeError('The allocator kept a smaller block')
-                self.block = torch.empty(size, dtype=torch.uint8, pin_memory=True)
+                self.block = locked_empty(size, torch.uint8)
             except (RuntimeError, MemoryError):
                 self.refused = True
                 return changes

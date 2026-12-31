@@ -18,5 +18,5 @@ export const STEPS_MOST = 9999;
 // The longest side of a video, what its file holds (geometry.py LONGEST_SIDE).
 export const LONGEST_SIDE = 16384;
 // Pictures one image takes, by model (image_gen/service.py MAX_IMAGES, H3_MAX_IMAGES; MOSS-Image reads none).
-export const QWEN_IMAGE_PICTURES = 4;
+export const QWEN_IMAGE_PICTURES = 5;
 export const H3_IMAGE_PICTURES = 16;

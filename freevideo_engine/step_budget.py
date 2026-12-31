@@ -41,9 +41,9 @@ def step_seconds(rows, whole):
     return 5.7 * (rows / 37_296) ** 1.6 if whole else 1.7e-4 * rows
 
 
-def held(architecture, canvas, rows, *, heads, window_batch, whole=False, lora=False):
-    """Bytes a pass with its rows and attention outputs on the card holds there beside its blocks and transfer slot, or None where the
-    count does not answer. `whole`: the weights are of a model where every row attends to every other (base_model).
+def held(architecture, canvas, rows, *, heads, window_batch, whole=False, lora=False, way='direct'):
+    """Bytes a pass holds on the card beside its blocks and transfer slot, or None where the count does not answer. `way`: where its
+    rows and attention outputs lie (step_need.need), on the card unless said. `whole`: the weights are of a model where every row attends to every other (base_model).
     `lora`: one is computed beside the weights."""
     height, width, frames = canvas['height'] // 32, canvas['width'] // 32, canvas['latent_frames']
     video = canvas['video_tokens']
@@ -61,7 +61,29 @@ def held(architecture, canvas, rows, *, heads, window_batch, whole=False, lora=F
     beside = 0
     if lora:
         beside = LORA_SHARED + (0 if whole else LORA_ROW * (rows + text + asked['audio']))
-    return max(step_need.need('direct', fast, whole, architecture, **asked) for fast in kinds) + beside + KEPT + KEPT_PER_ROW * (rows + text)
+    # With the rows in host memory they are not kept on the card for the whole pass.
+    per_row = KEPT_PER_ROW * (rows + text) if way == 'direct' else 0
+    return max(step_need.need(way, fast, whole, architecture, **asked) for fast in kinds) + beside + KEPT + per_row
+
+
+# Eight heads on a small Windows card whose tables stop at four for longer videos. One film of 379 frames at 1344x768 for each group and
+# prompt, two prompts, an RTX PRO 6000 held to 6.7 GB: the pass of 896x512 with its rows on the card took 10.5% less for a step, the one
+# of 1344x768 with rows and attention outputs in host memory 6.6% less. They held 4.6 and 4.7 GB beside the weights where the count says
+# 5.2 and 4.6. Both groups round otherwise, so the picture is another one: films of both were compared without
+# their names and neither was found better. Not measured beyond these rows and frames, nor with references.
+EIGHT_WAYS, EIGHT_ROWS, EIGHT_FRAMES = ('direct', 'host'), 112_896, 379
+EIGHT_ON = True
+
+
+def eight_heads(architecture, canvas, rows, budget, block_bytes, *, way, blocks):
+    """Whether a pass planned with four heads has room for eight, everything else staying where it is. `way`: as step_need.need() has it;
+    `blocks`: how many the card holds, the transfer slots beyond the first with them. MARGIN is not asked: a pass that does not fit
+    after all goes on with four heads after its last whole step (adaptive.execute_attempts), or inside the step (step_pressure)."""
+    if not EIGHT_ON or way not in EIGHT_WAYS or rows != canvas['video_tokens'] or rows > EIGHT_ROWS or canvas['frames'] > EIGHT_FRAMES:
+        return False
+    workspace = held(architecture, dict(canvas, reference_text_tokens=canvas.get('reference_text_tokens') or PROMPT_ROWS), rows,
+                     heads=8, window_batch=4, way=way)
+    return workspace is not None and workspace + UNUSED + OUTSIDE + blocks * block_bytes <= budget
 
 
 def faster(canvas, rows, budget, block_bytes, *, architecture, heads, staged, slot, resident, wanted, most, loaded=0, window_batch=4,

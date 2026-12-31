@@ -107,6 +107,26 @@ MEDIA_KEYS = frozenset(('image', 'images', 'audio', 'video', 'filename', 'file_n
                         'reference_image', 'reference_audio', 'reference_video', 'first_frame', 'last_frame', 'input_file', 'media'))
 
 
+TRUNCATED = '<TRUNCATED: middle omitted>'        # between the two ends read_bounded keeps
+
+
+def _own_record(path):
+    """(what a small record of this installation holds, whether that is all of it). Windows refuses a file for the moment
+    another program has it open."""
+    for wait in (.1, .3, .6, None):
+        try:
+            value = json.loads(io_path(path).read_text(encoding='utf-8'))
+            return (value, True) if isinstance(value, dict) else ({}, False)
+        except FileNotFoundError:
+            return {}, True
+        except PermissionError:
+            if wait is None:
+                return {}, False
+            time.sleep(wait)
+        except (OSError, ValueError, RecursionError):
+            return {}, False
+
+
 class Redactor:
     def __init__(self, replacements=()):
         self.replacements = sorted(((str(a), b) for a, b in replacements if len(str(a)) > 1),
@@ -157,6 +177,20 @@ class Redactor:
                     if isinstance(item, str) and item:
                         self.prompts.add(item)
                     result[key] = '<PROMPT REMOVED>'
+                elif lowered == 'skills' and not isinstance(item, list):
+                    result[key] = self.NAME_LABEL if item else item
+                elif lowered == 'skills':
+                    # Writing styles: their names and texts are somebody's own words, and learned so that an error that repeats them
+                    # loses them too. What is said of them (how much was read) stays.
+                    for row in item:
+                        if isinstance(row, dict):
+                            self._learn_name(row.get('name'))
+                            if isinstance(row.get('text'), str) and row['text'].strip():
+                                # Its short lines are anybody's words ("video"): a log keeps those.
+                                self.prompts.update(self._spellings(row['text']))
+                                self.prompts.update(line for line in row['text'].splitlines() if len(line.strip()) >= 20)
+                    result[key] = [{part: self.NAME_LABEL if part in ('name', 'text') else held for part, held in row.items()}
+                                   if isinstance(row, dict) else self.NAME_LABEL for row in item]
                 elif SENSITIVE.search(key) or key.lower() in (
                         'gpu_uuid', 'machine_id', 'device_uuid', 'hostname', 'username', 'computer_name'):
                     if isinstance(item, str) and len(item) >= 8:
@@ -252,17 +286,22 @@ class Redactor:
 
     def learn_acceleration(self, root):
         """Learn what a person called the levels they saved on the acceleration page, and the LoRAs they added there or on the
-        models page, with where those came from. What FreeVideo itself offers keeps its name."""
-        from .accel_sets import Sets
+        models page, with where those came from. What FreeVideo itself offers keeps its name. False when one of the two records
+        is there and cannot be read: a log could then repeat a name nobody knows. They are read here as they are written, for
+        their own readers take a damaged one for empty and leave out rows of a later version."""
+        from .accel_sets import Sets, named
         from .lora_repo import GENERIC, Added
-        try:
-            kept = Sets(root).read()
-        except OSError:
-            kept = dict(sets=())
-        for row in kept['sets']:
-            self._learn_name(row['name'])
-        pieces = [(row, row['piece'].get('source'), row['piece'].get('show')) for row in kept.get('added', ())]
-        for row, source, shown in [*pieces, *((row, row['source'], row) for row in Added(root).read().values())]:
+        kept, known = _own_record(Sets(root).path)
+        loras, too = _own_record(Added(root).path)
+        rows = lambda value, kind: value if isinstance(value, kind) else kind()
+        for row in rows(kept.get('sets'), list):
+            name = row.get('name') if isinstance(row, dict) else None
+            if isinstance(name, str):
+                self._learn_name(name)
+                self._learn_name(named(name))
+        pieces = [(row, row['piece'].get('source'), row['piece'].get('show')) for row in rows(kept.get('added'), list)
+                  if isinstance(row, dict) and isinstance(row.get('piece'), dict)]
+        for row, source, shown in [*pieces, *((row, row.get('source'), row) for row in rows(loras.get('loras'), dict).values() if isinstance(row, dict))]:
             if row.get('official') is True:
                 continue
             source, shown = (value if isinstance(value, dict) else {} for value in (source, shown))
@@ -271,6 +310,22 @@ class Redactor:
                 base = re.split(r'[\\/]', text)[-1] if isinstance(text, str) else ''
                 if base and re.sub('(?i)' + LORA_SUFFIX + '$', '', base).lower() not in GENERIC:
                     self._lora(base)
+        # One that was damaged and set aside is not read any more, though older logs may still name what stood in it: what can be made out.
+        for path in sorted(Sets(root).path.parent.glob('accel-unreadable-*.json'))[-5:]:
+            try:
+                text = io_path(path).read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                continue
+            for key, said in re.findall(r'"(name|file|repo)"\s*:\s*("(?:[^"\\]|\\.)*")', text):
+                try:
+                    said = json.loads(said)
+                except ValueError:
+                    continue
+                stem = re.sub('(?i)' + LORA_SUFFIX + '$', '', re.split(r'[\\/]', said)[-1])
+                self._learn_name(said if key == 'repo' else None if stem.lower() in GENERIC else stem)
+        shaped = lambda value, kind: isinstance(value, kind) and all(isinstance(row, dict) for row in (value.values() if kind is dict else value))
+        return (known and too and shaped(kept.get('sets', []), list) and shaped(kept.get('added', []), list)
+                and all(isinstance(row.get('piece'), dict) for row in kept.get('added', ())) and shaped(loras.get('loras', {}), dict))
 
     def _learn_text(self, text):
         if text.strip():
@@ -322,7 +377,10 @@ class Redactor:
         value = LORA_IN_FOLDER.sub(r'\1<LoRA>\2', value)
         for name in sorted(self.files, key=len, reverse=True):
             value = value.replace(name, long_paths.media_name(name) if name in self.files and name[-1:] != '\\' else name)
-        forms = sorted({form for prompt in self.prompts for form in self._written(prompt)}, key=len, reverse=True)
+        forms = self._forms()
+        if TRUNCATED in value:
+            before, after = value.split(TRUNCATED, 1)
+            value = self._hide_cut(before, forms, end=True) + TRUNCATED + self._hide_cut(after, forms)
         for prompt in forms:
             value = self._hide_prompt(value, prompt)
         value = self._hide_pieces(value, forms)
@@ -354,6 +412,43 @@ class Redactor:
         value = ABSOLUTE_PATH.sub(self._path_match, value)
         # A picture, clip or sound a person named: its kind and the reason stay, the name does not.
         return long_paths.media_names_removed(value)
+
+    def _forms(self):
+        return sorted({form for prompt in self.prompts for form in self._written(prompt)}, key=len, reverse=True)
+
+    def begun_inside(self, value):
+        """The text of a log that was cut before it, without the rest of a prompt the cut went through."""
+        return self._hide_cut(value, self._forms())
+
+    @staticmethod
+    def _hide_cut(value, forms, end=False, label='<PROMPT REMOVED>'):
+        """Remove what a cut left of a prompt at the beginning of `value` (its last lines or words), or at its `end` (its first ones),
+        however short: next to a cut it is no accident that the words are the same. Blanks and line ends may differ."""
+        longest = 0
+        for form in forms:
+            words = ' '.join(form.split())
+            near = value[-2 * len(form) - 256:] if end else value[:2 * len(form) + 256]
+            places = [(found.start(), found.end()) for found in re.finditer(r'[\s\ufffd]+|\S', near)]       # \ufffd: half a letter
+            if places and re.match(r'[\s\ufffd]', near[places[0][0]]):
+                places = places[1:]
+            if places and re.match(r'[\s\ufffd]', near[places[-1][0]]):
+                places = places[:-1]
+            shown = ''.join(' ' if re.match(r'[\s\ufffd]', near[start]) else near[start] for start, _ in places)
+            for left in range(len(words)):
+                piece = words[:len(words) - left] if end else words[left:]
+                if len(piece) < (2 if NO_WORD_BOUNDARY.search(piece) else 3):
+                    break
+                if not (shown.endswith(piece) if end else shown.startswith(piece)):
+                    continue
+                beside = shown[-len(piece) - 1:-len(piece)] if end else shown[len(piece):len(piece) + 1]
+                edge = piece[0] if end else piece[-1]
+                if beside.isalnum() and edge.isalnum() and not NO_WORD_BOUNDARY.search(beside + edge):
+                    continue            # only a part of a longer word
+                longest = max(longest, len(near) - places[len(places) - len(piece)][0] if end else places[len(piece) - 1][1])
+                break
+        if not longest:
+            return value
+        return value[:-longest] + label if end else label + value[longest:]
 
     @staticmethod
     def _written(prompt):
@@ -487,7 +582,7 @@ def read_bounded(path, limit=FILE_LIMIT):
         head = log_tail.head_of(stream.read(half + log_tail.WINDOW), half)
         start = max(half, info.st_size - half)
         stream.seek(max(half, start - log_tail.WINDOW))
-        return head + b'\n<TRUNCATED: middle omitted>\n' + log_tail.end_of(stream.read(half + 2 * log_tail.WINDOW), half), True
+        return head + b'\n' + TRUNCATED.encode() + b'\n' + log_tail.end_of(stream.read(half + 2 * log_tail.WINDOW), half), True
 
 
 def read_complete(path):
@@ -705,8 +800,7 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
     optimized = latest(root, 'optimization-runs') if installed else None
     redactor = Redactor([(Path.home(), '<HOME>'), *([(plain(root), '<INSTALL>')] if installed else []),
                          *((plain(p), '<' + label.upper() + '>') for label, p in [('setup', setup), ('run', selected), ('optimization', optimized)] if p)])
-    if installed:
-        redactor.learn_acceleration(root)
+    names_known = redactor.learn_acceleration(root) if installed else True
     manifest = {'schema_version': 1, 'engine_version': __version__, 'created_epoch': time.time(),
                 'files': [], 'omitted': [], 'errors': [], 'payload_bytes': 0,
                 'scope': ('Complete eligible local diagnostics. ' if complete else 'Local bounded diagnostics. ') +
@@ -717,6 +811,9 @@ def collect(root, config, run, output, *, complete=False, extra_files=(), notes=
                          ('' if installed else ' No installation folder was chosen: nothing from an installation is included.')}
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
         def add(name, raw, truncated=False):
+            if not names_known and Path(name).suffix == '.log':
+                manifest['omitted'].append({'file': name, 'reason': 'The names of added LoRAs could not be read, so logs are left out'})
+                return
             data = redactor.data(raw, Path(name).suffix)
             if (not complete and (len(manifest['files']) >= FILE_COUNT or
                                   manifest['payload_bytes'] + len(data) > TOTAL_LIMIT)):

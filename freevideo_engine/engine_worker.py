@@ -36,11 +36,12 @@ _LOG = logging.getLogger(__name__)
 class Run:
     """One run on this card: its inputs, its cancel, and its events in order (the last is 'ended')."""
 
-    def __init__(self, run_id, node, inputs, chain, client, queued, job=None, asked=None):
+    def __init__(self, run_id, node, inputs, chain, client, queued, job=None, asked=None, waited=None):
         self.id, self.node, self.inputs, self.chain, self.client = run_id, node, inputs, chain, client
         self.queued = bool(queued)
         self.job = job if isinstance(job, dict) else None   # the page's request this run is (job_record.naming)
         self.asked = asked if isinstance(asked, dict) else {}   # who asked for it and in which words (page_state.asked_for)
+        self.waited = waited        # what it waited for before this card took it (wait_log)
         self.cancel = threading.Event()
         self.events = []
         self.changed = threading.Condition()
@@ -138,10 +139,10 @@ class WorkerHost:
 
 def execute(run, generate=None):
     """Run it; its last event says how it ended. The page service works out a failure's reason (its _failure)."""
-    from . import generation, job_record
+    from . import generation, job_record, wait_log
     generate = generate or generation.run
     try:
-        with job_record.naming(run.job):
+        with job_record.naming(run.job), wait_log.during(run.waited):
             done = generate(dict(run.inputs, chain=run.chain), WorkerHost(run))
     except BaseException as error:   # noqa: BLE001 - every run ends with an event
         cancelled = run.cancel.is_set() or isinstance(error, KeyboardInterrupt) or \
@@ -173,7 +174,8 @@ class Worker:
             if self.current is not None and not self.runs[self.current].ended:
                 return 'busy'
             run = Run(value['run_id'], value.get('node'), value.get('inputs') or {}, value.get('chain'),
-                      value.get('client'), value.get('queued'), value.get('job'), value.get('asked'))
+                      value.get('client'), value.get('queued'), value.get('job'), value.get('asked'),
+                      value.get('waited'))
             self.runs[run.id] = run
             self.current = run.id
             # Ended runs are kept for /state (an answer the page service did not get); the newest 16 are enough.

@@ -22,6 +22,7 @@ SCIPY_USERS = {
     'transformers.utils.import_utils': ('scipy.optimize',),
     'diffusers.utils.import_utils': ('scipy.stats', 'scipy.integrate'),
 }
+LISTS_NAMES = ('diffusers', 'diffusers.schedulers', 'transformers.utils.import_utils')
 
 _lock = threading.Lock()
 _installed = False
@@ -87,7 +88,9 @@ def _checked(name, original, modules):
     def available():
         if not original():
             return False
-        if 'scipy' not in _unusable:
+        # The files that only list names load no SciPy, nor should the answer: whoever takes such a name loads it, and
+        # asks again there.
+        if 'scipy' not in _unusable and sys._getframe(1).f_globals.get('__name__') not in LISTS_NAMES:
             try:
                 for module in modules:
                     importlib.import_module(module)

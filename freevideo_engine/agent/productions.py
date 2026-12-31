@@ -22,7 +22,7 @@ import time
 import uuid
 
 from . import drama, production, schema, spec, errors, operation_receipts, take_qa
-from .jobs import DONE, JobError, chain_after, chain_limit, iso, parts_problems
+from .jobs import DONE, JobError, chain_after, iso, parts_problems
 from .forecast import generation_estimate
 from .length import WAIT_SECONDS, capability_table, single_frame_limit
 from .. import chain_plan, shared_file
@@ -421,12 +421,12 @@ class Productions:
         Each shot is counted at its latest take or planned generation; the backend counts the take that is chosen,
         which can be shorter. Counting the latest one refuses no run that the latest lengths would let finish."""
         runner = getattr(self.jobs.port, 'chain_runner', lambda: None)()
-        problems, earlier, first = [], (0, False), None
+        problems, earlier, first = [], 0, None
         for shot in state['shots']:
             takes = shot['takes'] + [t for group in shot['pending'] for t in group]
             item = deepcopy(takes[-1]['spec']) if takes else None
             if item is None:
-                earlier, first = (0, False), None
+                earlier, first = 0, None
                 continue
             item.pop('ref', None)
             if shot['continues']:
@@ -435,31 +435,25 @@ class Productions:
                 item.pop('continue_from', None)
             try:
                 pinned = spec.normalize(item, port=self.jobs.port)
-                parts, short = chain_after(pinned, runner, earlier)
-                limit = chain_limit(pinned, runner, short)
+                parts, limit = chain_after(pinned, runner, earlier), runner.max_parts if runner is not None else chain_plan.MAX_PARTS
             except (spec.SpecError, ValueError, KeyError, TypeError):
-                earlier, first = (0, False), None  # its length is reported by its own checks
+                earlier, first = 0, None  # its length is reported by its own checks
                 continue
             if not shot['continues'] or first is None:
                 first = shot
             if parts > limit:
                 path = '/screenplay/shots/%d/continue' % (shot['index'] - 1)
-                widest = chain_limit(pinned, runner, False)
-                why = (' when a continuing part is shorter than %d seconds' % chain_plan.FULL_PART_SECONDS
-                       if limit < widest else '')
-                other = ('make every continuing shot of this run at least %d seconds long' % chain_plan.FULL_PART_SECONDS
-                         if limit < widest else 'make the shots of this run fewer or shorter')
                 problems.append(dict(
                     path=path, field=path, got='True', _safe=True,
                     allowed='a new shot (no continue): the video from shot %d would have %d parts' % (first['index'], parts),
                     message=('With shot %d, the continuous video that starts at shot %d would have %d parts; one video can '
-                             'have up to %d parts%s.' % (shot['index'], first['index'], parts, limit, why)),
-                    next='Make shot %d a new shot (set continue to false), or %s.' % (shot['index'], other)))
+                             'have up to %d parts.' % (shot['index'], first['index'], parts, limit)),
+                    next='Make shot %d a new shot (set continue to false), or make the shots of this run fewer or shorter.' % shot['index']))
                 # Count on as if this shot were cut, so each run is reported once.
                 alone = {k: v for k, v in pinned.items() if k != 'continue_from'}
                 earlier, first = chain_after(alone, runner), shot
                 continue
-            earlier = (parts, short)
+            earlier = parts
         return problems
 
     def _recorded(self, request, *, local=True):

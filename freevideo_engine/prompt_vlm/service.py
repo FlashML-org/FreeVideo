@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import assets, rules
+from . import assets, rules, skills
 from .. import known_reasons
 from ..disk_space import ran_out
 
@@ -986,7 +986,9 @@ class Service:
                                                        or stats.get('dialogue_retry') or stats.get('timestamp_retry') or stats.get('left_words_retry'))
                         self.progress(dict(diagnostics=stats))
                         raise
-            self.progress(dict(result, worker_returncode=child.returncode))
+            chosen = value.get('skills') if result.get('phase') == 'complete' else None
+            self.progress(dict(result, worker_returncode=child.returncode,
+                               **({'skills': skills.told(chosen, result.get('diagnostics') or {})} if chosen else {})))
         finally:
             releasing = result_received_at[0] if result_received_at else time.monotonic()
             if child.poll() is None:
@@ -1065,8 +1067,8 @@ def register():
             return web.json_response(dict(error='reload'), status=403)
         try:
             name = request.match_info['action']
-            # Ask jobs carry up to eight questions; rewrite keeps its smaller limit.
-            limit = (512 if name == 'ask' else 128) * 1024
+            # Ask jobs carry up to eight questions, a rewrite its writing styles.
+            limit = dict(ask=512, rewrite=1024).get(name, 128) * 1024
             if request.content_length and request.content_length > limit:
                 raise ValueError('invalid_request')
             value = await request.json()
@@ -1092,5 +1094,5 @@ def register():
             if isinstance(error, OSError):
                 logging.warning('[FreeVideo] Prompt model request failed: %s', type(error).__name__, exc_info=True)
             codes = {'invalid_request', 'invalid_prompt', 'invalid_duration', 'too_many_images',
-                     'unsupported_media', 'mixed_media', 'busy', 'model_missing', 'consent_required', 'unknown_job'}
+                     'unsupported_media', 'mixed_media', 'busy', 'model_missing', 'consent_required', 'unknown_job', 'invalid_skills'}
             return web.json_response(dict(error=str(error) if str(error) in codes else 'invalid_media'), status=400)

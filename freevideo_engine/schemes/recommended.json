@@ -21,16 +21,12 @@
         "attention_global": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ],
         "attention_window": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ]
       },
       "evidence": null,
@@ -64,16 +60,12 @@
         "attention_global": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ],
         "attention_window": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ]
       },
       "evidence": null,
@@ -107,16 +99,12 @@
         "attention_global": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ],
         "attention_window": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ],
         "step_cache": [
           "step_cache/easycache-av"
@@ -153,16 +141,12 @@
         "attention_global": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ],
         "attention_window": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ],
         "step_cache": [
           "step_cache/easycache-av"
@@ -197,16 +181,12 @@
         "attention_global": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ],
         "attention_window": [
           "attention/sage2",
           "attention/torch-flash",
-          "attention/cudnn",
-          "attention/fa2",
-          "attention/fa4"
+          "attention/cudnn"
         ]
       },
       "evidence": null,

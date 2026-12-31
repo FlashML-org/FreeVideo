@@ -93,7 +93,9 @@ const SUBACTIVITY_LABELS = {
 };
 // A video waiting for a task of this FreeVideo that holds the GPU (comfy_bridge: locking.wait_for_own_holders).
 const OWN_WAIT = 'Waiting for another FreeVideo task';
-const ownWait = (message, t) => message.label === OWN_WAIT && Object.hasOwn(BUSY_TASKS, message.waiting_task)
+// And one that began in the same moment as an installation, or is between two of its parts then (setup_under_way.wait).
+const SETUP_WAIT = 'Waiting for the installation to finish';
+const ownWait = (message, t) => message.label === SETUP_WAIT ? t('Waiting for the installation to finish', '等待安装完成') : message.label === OWN_WAIT && Object.hasOwn(BUSY_TASKS, message.waiting_task)
     ? t('Starts when FreeVideo finishes {task}', '{task}完成后开始', { task: t(...BUSY_TASKS[message.waiting_task]) }) : '';
 function subactivity(message, activity, t) {
     const phase = message.phase || message.timing_phase || message.stage;
@@ -232,8 +234,8 @@ function baseActivityLabel(message, t, plan = {}, secondPass = false, references
     if (phase === 'dependencies' && message.stage === 'probe') return named('prepare');
     // The queue's prompts rewritten before their videos (queued_rewrite.py), counted when there are several.
     if (phase === 'queued_rewrite') return {key: 'rewrite', text: valid(message.total) && message.total > 1
-        ? t('Rewriting queued prompts ({current} of {total})', '正在改写排队任务的提示词（{current}/{total}）', {current: message.done, total: message.total})
-        : t('Rewriting queued prompts', '正在改写排队任务的提示词')};
+        ? t('Rewriting queued prompts ({current} of {total})', '正在增强排队任务的提示词（{current}/{total}）', {current: message.done, total: message.total})
+        : t('Rewriting queued prompts', '正在增强排队任务的提示词')};
     const download = DOWNLOADS[message.stage] || (phase === 'dependencies' ? DOWNLOADS.dependencies : null);
     if (download) {
         const detail = [];
@@ -867,7 +869,8 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         const floor = STALL_SECONDS_BY_PHASE[state.phase || state.timing_phase] ?? STALL_SECONDS_BY_PHASE.other;
         const typical = segmentTypical();
         const threshold = Math.max(floor, valid(typical) ? 2 * typical : 0);
-        const shown = !ended && age >= threshold;
+        // Nothing is generated while it waits for another task or an installation: its own line says so, however long.
+        const shown = !ended && age >= threshold && detail?.key !== 'own_wait';
         const wasShown = !stall.hidden;
         const hasReport = diagnostic.hasReport();
         // The separate notice never adds another clock or blocks the run.

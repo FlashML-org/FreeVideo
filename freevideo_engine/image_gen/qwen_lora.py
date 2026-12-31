@@ -21,6 +21,8 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from ..residual import locked_copy
+
 UNUSABLE = 'This LoRA was not trained for the Qwen image model and cannot be used.'
 
 _PREFIXES = ('model.diffusion_model.', 'diffusion_model.', 'base_model.model.', 'transformer.')
@@ -170,7 +172,7 @@ class LoraSet:
                     a, b = a.to(device), b.to(device)
                 elif pin and torch.cuda.is_available():
                     try:
-                        a, b = a.pin_memory(), b.pin_memory()
+                        a, b = locked_copy(a), locked_copy(b)
                     except RuntimeError:
                         pass
                 self.bytes += a.numel() * a.element_size() + b.numel() * b.element_size()

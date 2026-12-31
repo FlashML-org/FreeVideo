@@ -25,7 +25,7 @@ export function pictureRow(item, favorite = false) {
 }
 
 // Where a picture came from, kept by the engine with the picture: the image view, the image editor or a character card.
-export const pictureSource = row => row.origin === 'cast' ? 'cast' : row.origin === 'edit' || row.origin === 'editor' ? 'edit' : 'image';
+export const pictureSource = row => row.origin === 'cast' ? 'cast' : ['edit', 'editor', 'expand'].includes(row.origin) ? 'edit' : 'image';
 
 export const seconds = row => {
     const g = row.geometry || {};

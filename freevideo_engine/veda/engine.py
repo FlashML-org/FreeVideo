@@ -3,6 +3,7 @@ over what is kept, and put the rows back."""
 import torch
 
 from . import predictor, selection, tiling
+from ..residual import locked_copy
 
 # Bounds of one tile-ordered copy of a group of heads; four of them are alive at once.
 CHUNK_SHARE = 8             # of the free memory
@@ -58,7 +59,7 @@ class VedaEngine:
         for held in (self.bundle.proj_q, self.bundle.proj_k):
             if self.pinned and not held[layer].is_pinned():
                 try:
-                    held[layer] = held[layer].pin_memory()
+                    held[layer] = locked_copy(held[layer])
                 except RuntimeError:
                     self.pinned = False
             result.append(held[layer][heads].to(self.device, non_blocking=True))

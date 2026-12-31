@@ -20,6 +20,7 @@ from .continuation import (LATENT_FRAMES, MISSING, OVERLAP_FRAMES, SIZE_MISMATCH
                            validate_path)
 from .editor_frames import orientation, shown_size, turned
 from .hdr_frames import sdr
+from .keyframes import first_pass_picture
 from .video_rate import stream_rate
 
 
@@ -124,7 +125,9 @@ def pending(video_path, canvas):
 def read(video_path, canvas, first, directory):
     """The last 22 frames at both pass sizes and the sound under them, as files of this run.
 
-    `first` is the first pass's width and height. A video at another frame rate gives the
+    `first` is the first pass's width and height, with `left` and `top` when the upscaled video is
+    cropped by a border (keyframes.first_pass_size): the ending is given that border before it is made
+    smaller, or the next part comes out enlarged by it. A video at another frame rate gives the
     pictures a 24 fps copy of it would end with. Runs without a GPU.
     """
     import av
@@ -158,10 +161,14 @@ def read(video_path, canvas, first, directory):
         raise ValueError(UNREADABLE) from error
     width, height = images[0].size
     result = {'frames': frames, 'source': {'width': width, 'height': height, 'fps': rate}}
+    bordered = first.get('left') or first.get('top')
     for name, size in (('hi', canvas), ('lo', first)):
         target = directory / ('continuation-tail-%s.npy' % name)
-        np.save(target, np.stack([np.asarray(_fit(image, size['width'], size['height'])) for image in images]),
-                allow_pickle=False)
+        if name == 'lo' and bordered:
+            kept = [first_pass_picture(np.asarray(_fit(image, canvas['width'], canvas['height'])), first) for image in images]
+        else:
+            kept = [np.asarray(_fit(image, size['width'], size['height'])) for image in images]
+        np.save(target, np.stack(kept), allow_pickle=False)
         result[name] = str(target)
     target = directory / 'continuation-tail-audio.npy'
     np.save(target, sound, allow_pickle=False)
@@ -276,7 +283,7 @@ def freeze(request, canvas, first, directory, base):
                                    snapshot=str((directory / 'continuation-encoded.safetensors').resolve())))
 
 
-CACHE_REVISION = 1  # Raise when encoding changes what the same ending encodes to.
+CACHE_REVISION = 2  # Raise when encoding changes what the same ending encodes to.
 CACHE_KEEP = 8
 
 

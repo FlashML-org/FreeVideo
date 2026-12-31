@@ -51,7 +51,7 @@ def sound_ticks(frames):
     return round(frames * 40 / 24)
 
 
-def probe(video_path):
+def length(video_path):
     """The video's length in 24 fps frames; reads the file's packets and decodes nothing."""
     import av
     try:
@@ -63,18 +63,22 @@ def probe(video_path):
             rate = _rate(stream)
     except (av.FFmpegError, OSError) as error:
         raise ValueError(UNREADABLE) from error
-    total = count if abs(rate - FPS) <= .01 else round(count * FPS / rate)
-    pass_frames(total)  # refuses a video that is too short before anything is loaded
+    return count if abs(rate - FPS) <= .01 else round(count * FPS / rate)
+
+
+def probe(video_path):
+    """The video's length as `length` says it; refuses a video that is too short before anything is loaded."""
+    total = length(video_path)
+    pass_frames(total)
     return total
 
 
-def _passes(video_path, canvas, total, rate):
-    """One array per pass, read in one go through the file; only the pictures of the current pass are held.
+def passes(video_path, canvas, rate, frames, starts):
+    """One array of `frames` pictures per pass, read in one go through the file; only the pictures of the current pass are held.
 
     A video at another frame rate gives the pictures a 24 fps copy of it; past the end the last picture is held.
     """
     import av
-    frames, starts = pass_frames(total), pass_starts(total)
     held = {}                # 24 fps frame index -> picture at the canvas size
     try:
         with av.open(str(validate_path(video_path))) as container:
@@ -101,10 +105,10 @@ def _passes(video_path, canvas, total, rate):
         raise ValueError(UNREADABLE) from error
 
 
-def read(video_path, canvas):
-    """The video's length and shape, and its pictures pass by pass (`clips`). Runs without a GPU."""
+def opened(video_path, canvas):
+    """The video's length, frame rate and shape, which has to be the canvas's."""
     import av
-    total = probe(video_path)
+    total = length(video_path)
     try:
         with av.open(str(validate_path(video_path))) as container:
             rate, pixel = _rate(container.streams.video[0]), container.streams.video[0].sample_aspect_ratio
@@ -116,8 +120,15 @@ def read(video_path, canvas):
     width, height = shown_size(first, pixel)
     if abs(width * canvas['height'] - height * canvas['width']) > 32 * max(width, height):
         raise ValueError(SIZE_MISMATCH)
-    return {'frames': total, 'source': {'width': width, 'height': height, 'fps': rate},
-            'clips': _passes(video_path, canvas, total, rate)}
+    return {'frames': total, 'rate': rate, 'source': {'width': width, 'height': height, 'fps': rate}}
+
+
+def read(video_path, canvas):
+    """The video's length and shape, and its pictures pass by pass (`clips`). Runs without a GPU."""
+    total = probe(video_path)
+    found = opened(video_path, canvas)
+    return {'frames': total, 'source': found['source'],
+            'clips': passes(video_path, canvas, found['rate'], pass_frames(total), pass_starts(total))}
 
 
 def encode(clips, base, *, device='cuda', before_upload=None):

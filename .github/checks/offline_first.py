@@ -7,7 +7,7 @@ nothing of it is fetched again, when it is opened with the network closed once m
     python offline_first.py <work folder> <new FreeVideo.exe> <environment package .zip, or its address> [<bytes> <SHA-256>]
 
 The launcher's own functions from this run's FreeVideo.exe, with the published package and its own Python. No graphics card
-here: the card and its kernel check are stand-ins, and the added model is a few bytes. The acceleration is the published one, whole
+here: the card and its kernel check are stand-ins (whether long paths are opened is really asked, and tried), and the added model is a few bytes. The acceleration is the published one, whole
 (about 22 GB), fetched as the model page has it fetched: by the installation's own downloader, with its own Python and settings.
 Repair is
 pressed in the launcher's own session, without its window; the start it asks for then is the one above.
@@ -54,9 +54,24 @@ kernels = 'freevideo_engine.kernel_capabilities.'
 with patch('freevideo_engine.hardware.driver_reading', return_value=None), patch('freevideo_engine.hardware.driver_too_old', return_value=None), \\
         patch('freevideo_engine.hardware.detect', return_value=card), patch(kernels + 'available_backends'), \\
         patch(kernels + 'receipt_path', return_value=receipt), patch(kernels + 'readiness', return_value=dict(int8_ready=False)), \\
-        patch('freevideo_engine.long_paths.long_paths_unavailable', return_value=False), \\
         patch('freevideo_engine.prepared_model.preferred_format', return_value='fp8'):
     portable.initialize(root)
+# Whether this Windows opens long paths for the process: `initialize` only asks it in a process that was started from a short folder, as deep
+# installations are. So it is asked here as there, and a file is written and read far below, by its ordinary path.
+from freevideo_engine import long_paths
+before = os.environ.get(long_paths.VIEW_ENV)
+os.environ[long_paths.VIEW_ENV] = before or str(root)
+unavailable = long_paths.long_paths_unavailable()
+if before is None: del os.environ[long_paths.VIEW_ENV]
+deep = os.path.join(str(root), 'engine', 'check ' + 'd' * 120, 'e' * 120, 'f' * 60)
+os.makedirs(deep)
+with open(os.path.join(deep, 'long.txt'), 'w', encoding='utf-8') as file: file.write('far below')
+with open(os.path.join(deep, 'long.txt'), encoding='utf-8') as file: read = file.read()
+import shutil
+shutil.rmtree(os.path.join(str(root), 'engine', 'check ' + 'd' * 120))
+print('LONG PATHS', json.dumps(dict(unavailable=unavailable, letters=len(deep), read=read, system=long_paths.system_setting())))
+if unavailable or read != 'far below': raise SystemExit('long paths are not opened')
+if os.name == 'nt' and long_paths.system_setting() is not False: raise SystemExit('the switch of Windows is still on, so that this says nothing of most computers')
 print('ANSWER', json.dumps(json.loads((root / 'engine/machine.json').read_text(encoding='utf-8'))))
 '''
 OPEN = SOURCE + '''
@@ -370,7 +385,7 @@ def ask(python, code, *arguments, limit=600, isolated=True):
         text, line = done.stdout[-2000:] + done.stderr[-4000:], next((l for l in reversed(done.stdout.splitlines()) if l.startswith('ANSWER ')), None)
     except subprocess.TimeoutExpired as error:
         text, line = 'timed out: ' + str(error), None
-    print('     %.0f s' % (time.monotonic() - began), flush=True)
+    print('     %.0f s' % (time.monotonic() - began), *(row for row in text.splitlines() if row.startswith('LONG PATHS ')), flush=True)
     return (json.loads(line[7:]) if line else None), text
 
 
@@ -475,7 +490,17 @@ def before_the_start(work, source, runtime, python):
     return sorted(image['files']) if image else []
 
 
+def as_most_computers():
+    """Long paths are off in Windows until somebody turns them on; the machines of the job have them on."""
+    if os.name == 'nt':
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\FileSystem', 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            print('     long paths in Windows: %s, now 0' % winreg.QueryValueEx(key, 'LongPathsEnabled')[0], flush=True)
+            winreg.SetValueEx(key, 'LongPathsEnabled', 0, winreg.REG_DWORD, 0)
+
+
 def main():
+    as_most_computers()
     work = Path(sys.argv[1]).resolve()
     work.mkdir(parents=True, exist_ok=True)
     room(work, 'to begin with')

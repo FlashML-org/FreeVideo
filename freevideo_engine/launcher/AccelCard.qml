@@ -13,8 +13,8 @@ Item {
     // Attention may have one piece in each of its two places: only the one in the place that is being chosen for is lit.
     function isOn(row) { if (host.wished && host.rowsHave(host.wished)) return row.id === host.wished; var worn = wornOf(row); return !!worn && (!host.spot || worn.slots.indexOf(host.spot) >= 0) }           // the pyramid leads: this list comes a moment after it
     function canBe(row) { return !!wornOf(row) || row.can }
-    // The one the row speaks for: what is on, else what is in use, else the first that can be put on.
-    readonly property var row: rows.filter(isOn)[0] || rows.filter(function(one) { return one.used === true })[0] || rows.filter(canBe)[0] || rows[0] || none
+    // The one the row speaks for: what is on, else what is in use, else the one that keeps this level's way of making, else the first that can be put on.
+    readonly property var row: rows.filter(isOn)[0] || rows.filter(function(one) { return one.used === true })[0] || rows.filter(function(one) { return one.meant === true && canBe(one) })[0] || rows.filter(canBe)[0] || rows[0] || none
     readonly property var worn: wornOf(row)
     readonly property bool on: isOn(row)
     readonly property bool can: canBe(row)

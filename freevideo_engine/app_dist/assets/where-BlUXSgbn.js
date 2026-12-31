@@ -1,1 +1,0 @@
-export{Ca as goTo,wa as placeOf,Ta as placeWord}from"./opening-g61LN2NV.js";

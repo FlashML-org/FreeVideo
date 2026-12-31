@@ -869,6 +869,7 @@ def generate(request, resident=None):
             if pixel_head:
                 # On the CPU already; kept before the transformer goes.
                 pixel_features, pixel_adapter = engine.fast.features.take(), str(engine.fast.adapter)
+                pixel_large = engine.fast.features.large
             sample_finalize_phase('transformer_release')
             # A one-shot worker releases the transformer. An interactive worker
             # keeps it if live memory also covers decoding, otherwise evicts it.
@@ -935,7 +936,7 @@ def generate(request, resident=None):
             from .dwd_decode import pixels_to_file
             metrics.update(pixels_to_file(*pixel_features, audio, request['output'], base=base, adapter=pixel_adapter,
                                           artifacts_dir=artifacts, phase_callback=decode_phase, model_cache=resident,
-                                          output_size=output_size))
+                                          output_size=output_size, large=pixel_large))
             pixel_features = None
             if artifacts:
                 from .step_resume import discard
@@ -955,8 +956,7 @@ def generate(request, resident=None):
                     model_cache=resident, phase_callback=decode_phase, ram_budget_bytes=request.get('ram_budget_bytes'),
                     **decoder))
                 decode_phase('region_compose')
-                metrics['region_edit'].update(region_video.compose(drawn, region, region_clip['pictures'], region_masks,
-                                                                   region_clip['frames'], request['output'],
+                metrics['region_edit'].update(region_video.compose(drawn, region, region_clip, region_masks, request['output'],
                                                                    kept=region_kept))
             finally:
                 drawn.unlink(missing_ok=True)

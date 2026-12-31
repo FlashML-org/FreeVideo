@@ -820,6 +820,10 @@ def ref2va(text, resolved):
             lines.append('<Subject %d> (appears in %s): described - identity, hair, clothing and accessories follow '
                          'the written description.' % (number, appears(number)))
             continue
+        if subject.get('kept'):      # a place or an object of a script's shot (cast_mention.script_cast)
+            lines.append('<Subject %d> (appears in %s): fully_preserved - %s kept exactly as in the reference picture.'
+                         % (number, appears(number), subject['kept']))
+            continue
         lines.append('<Subject %d> (appears in %s): fully_preserved - identity, hair, clothing and accessories are kept '
                      'exactly as in the reference pictures.' % (number, appears(number)))
     for number, subject in enumerate(subjects, 1):

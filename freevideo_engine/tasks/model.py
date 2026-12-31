@@ -200,7 +200,8 @@ def _result(identity, kind, value):
     elif kind == 'image':
         out = {key: _number(value.get(key)) for key in ('width', 'height', 'seed')}
     elif kind == 'enhance':
-        return dict(text=value.get('text') if isinstance(value.get('text'), str) else None)
+        return dict(text=value.get('text') if isinstance(value.get('text'), str) else None,
+                    **({'skills': value['skills']} if isinstance(value.get('skills'), list) else {}))
     else:
         return None
     out['url'] = '%s/%s/result' % (PREFIX, identity)

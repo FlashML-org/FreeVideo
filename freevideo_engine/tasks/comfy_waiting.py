@@ -75,8 +75,9 @@ def rows(port):
 
 
 def signature(port):
+    from .. import setup_under_way
     running, pending = rows(port)
-    return tuple(comfy_queue.ids(running)), tuple(comfy_queue.ids(pending))
+    return tuple(comfy_queue.ids(running)), tuple(comfy_queue.ids(pending)), (setup_under_way.asked() or {}).get('state')
 
 
 def _node(row):

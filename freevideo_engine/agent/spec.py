@@ -21,6 +21,9 @@ LIBRARY_ID = re.compile(contract.SAVED['pattern'].strip('^$'))
 SLUG = re.compile(contract.SLUG['pattern'].strip('^$'))
 
 
+LEVEL_NOT_HERE = 'level_not_here'     # a page's request for a level that cannot be used now, though it could when it was shown
+
+
 class SpecError(ValueError):
     def __init__(self, errors):
         self.errors = errors if isinstance(errors, list) else [errors]
@@ -235,15 +238,52 @@ def own_level(value):
     try:
         found = levels.numbers(comfy_bridge.installation_root, identity)
     except levels.LevelError as error:
-        return fail('/level', 'the id of a level of GET /freevideo/levels that this computer can use', error.code)
+        return fail('/level', 'the id of a level of GET /freevideo/levels that this computer can use',
+                    LEVEL_NOT_HERE if error.code == 'not_here' and value.get('level_must') else error.code)
     except Exception as error:          # noqa: BLE001 - a file that is held or cannot be read stops no video of the five
         logging.warning('[FreeVideo] The quality levels could not be read for a video (%s).', type(error).__name__)
-        if identity not in levels.BUILT_IN:
+        if identity not in levels.BUILT_IN or value.get('level_must'):
             return fail('/level', 'a level that can be read now', 'unavailable')
         return None, None
     if found and value.get('preview') and not found['request']['two_pass'] and identity in levels.BUILT_IN:
         return None, None               # a preview is the two-pass first pass
     return found, identity
+
+
+def without_level(value, spec):
+    """Notes in the request what was chosen for it and is not used: the level a person set aside for this video, or one of the five that
+    they changed and that this computer cannot make now (levels.not_used). A page that says `level_must` is refused instead, to ask."""
+    from .. import comfy_bridge, levels
+    aside = (value.get('level_set_aside') or {}).get('level')
+    if aside:
+        said = levels.not_used(comfy_bridge.installation_root, aside)
+    elif spec.get('level') or value.get('sampling') is not None or value.get('continue_from'):
+        return
+    else:
+        name = value.get('level') or value['quality']
+        said = levels.not_used(comfy_bridge.installation_root, name, 'this_video') if name in levels.changed(comfy_bridge.installation_root) else None
+        if said and value.get('level_must') and said['why'] != 'this_video':
+            fail('/level', 'a level this computer can use now', LEVEL_NOT_HERE)
+    if said:
+        spec['acceleration_not_used'] = said
+
+
+def files_here(value, spec, port=None):
+    """For a request that is about to wait: a level whose model or LoRA is not on this computer is refused to a page that says `level_must`;
+    for whoever else asks it is made as recommended and noted, which its turn would do without a word (accel_use.settle)."""
+    from .. import accel_use, comfy_bridge, levels
+    if spec.get('kind') != 'generate' or not spec.get('level') or not spec.get('model_set') or value.get('continue_from'):
+        return
+    try:
+        said = (levels.kept(comfy_bridge.installation_root, spec['model_set']) or {}).get('request') or {}
+        here = accel_use.there(comfy_bridge.installation_root(), said.get('model'), said.get('model_lora') or '')
+    except Exception as error:          # noqa: BLE001 - its turn looks again
+        logging.warning('[FreeVideo] The files of a level could not be looked for (%s).', type(error).__name__)
+        return
+    if not here:
+        if value.get('level_must'):
+            fail('/level', 'a level whose files are on this computer', LEVEL_NOT_HERE)
+        as_ours(spec, port, 'files')
 
 
 def of_level(found, identity):
@@ -259,26 +299,30 @@ def of_level(found, identity):
                 **({'model_set': found['at']} if said.get('model') or said['attention'] or any_first else {}), **({'any_first': True} if any_first else {}))
 
 
-def as_ours(spec, port=None):
+def as_ours(spec, port=None, why='this_video', light=False):
     """Make a request with one of the five that the person changed as we made it: where what it was changed to cannot make this video
-    and ours can, it is made all the same."""
-    name = spec['level']
+    and ours can, it is made all the same. `light`: at Light, whatever was asked for."""
+    from .. import comfy_bridge, levels
+    name = spec.get('level')
+    said = levels.not_used(comfy_bridge.installation_root, name, why) if name else None
+    if said:
+        spec['acceleration_not_used'] = said
     for key in ('level', 'fast_mode', 'model_set', 'any_first', 'step_cache', 'upscale_factor', 'sampling_note'):
         spec.pop(key, None)
-    spec.update(sampling({'quality': name}, ours=True))
+    spec.update(sampling({'quality': name if name in levels.BUILT_IN and not light else 'light'}, ours=True))      # one of the person's own has no other
     if port is not None:
         spec['single_max_frames'] = single_frame_limit({key: said for key, said in spec.items() if key != 'single_max_frames'}, port=port)
 
 
 def in_parts(spec):
-    """A saved level of one pass for a video that is made in parts or goes on from another: the two passes its parts are made
+    """A saved or changed level of one pass for a video that is made in parts or goes on from another: the two passes its parts are made
     with, as at the page (comfy_continuation.part_steps), and the answer says how many steps those have."""
     from .. import accel_use, chosen_model, comfy_bridge, levels
     from ..comfy_continuation import part_steps
     made_for = second = None
     try:
         said = levels.numbers(comfy_bridge.installation_root, spec['level'])['request']
-        found = said.get('model') and accel_use._installed(comfy_bridge.installation()[1], said['model'], said.get('model_lora') or '')
+        found = said.get('model') and accel_use._installed(comfy_bridge.installation(standing=True)[1], said['model'], said.get('model_lora') or '')
         made_for = chosen_model.made_for(found[1]) if found else None
         second = chosen_model.second_pass(found[0], said['model'], said.get('model_lora') or '') if found else None
     except Exception as error:          # noqa: BLE001 - the engine says the steps again when the parts are made
@@ -291,19 +335,19 @@ def in_parts(spec):
                               'The level\'s own %d steps apply only to a single video.' % (base, refine, spec['base_steps']))
 
 
-def _can_make(spec):
-    """Whether one of the five that the person changed can make this video as it is now."""
-    from .jobs import fast_files_ready, single_block
-    if spec['two_pass']:
-        return True
-    if spec.get('fast_mode'):
-        if not fast_files_ready():
-            return False
-        try:
-            fast_problems(spec)
-        except SpecError:
-            return False
-    return single_block(spec)       # one in parts has two passes
+def _cannot_make(spec):
+    """Why one of the five that the person changed cannot make this video as it is now (levels.NOT_USED); None: it can. One of a single
+    pass makes a video in parts with the two passes of its acceleration (in_parts)."""
+    from .jobs import fast_files_ready
+    if spec['two_pass'] or not spec.get('fast_mode'):
+        return None
+    if not fast_files_ready():
+        return 'files'
+    try:
+        fast_problems(spec)
+    except SpecError:
+        return 'this_video'
+    return None
 
 
 def sampling(value, ours=False):
@@ -431,12 +475,8 @@ def reference_videos(spec):
 
 def plan_options(spec):
     """The length choices a request makes for chain_plan.plan: one generation however long (single), or the length
-    of each part (block_seconds). Absent: the planner decides, as before. With the first-frame reference short parts
-    may be as many as full ones (first_frame), so a part length is not lengthened to make them fewer."""
-    options = {key: spec[key] for key in ('single', 'block_seconds') if key in spec}
-    if 'block_seconds' in options and spec.get('first_frame_reference') is True:
-        options['first_frame'] = True
-    return options
+    of each part (block_seconds). Absent: the planner decides."""
+    return {key: spec[key] for key in ('single', 'block_seconds') if key in spec}
 
 
 def block_problems(spec):
@@ -484,7 +524,7 @@ def saved_length(canvas, spec):
 def normalize(value, *, port=None):
     # Local Python callers retain local media refs. HTTP validates its stricter
     # (content-only) schema first; the client adapts local refs before transport.
-    contract.validate_job(value, local=True)
+    contract.validate_job(value, local=True, page=True)
     kind = value.get('kind', 'generate')
     value = {k: v for k, v in value.items() if v is not None or k == 'seed'}
     original = value
@@ -499,7 +539,7 @@ def normalize(value, *, port=None):
             result['release_gpu_after'] = True
         if value.get('refine_from'):
             ref = value['refine_from']
-            result['refine_from'] = {'from_job' if JOB_ID.fullmatch(ref) else 'library': ref}
+            result['refine_from'] = dict(ref) if isinstance(ref, dict) else {'from_job' if JOB_ID.fullmatch(ref) else 'library': ref}
             if 'upscale_to' in value:
                 # A finished video made larger instead of a preview's second pass: its own request, larger.
                 result['upscale_to'] = value['upscale_to']
@@ -511,6 +551,7 @@ def normalize(value, *, port=None):
                           seed_random=value['seed'] is None,
                           seed=secrets.randbelow(MAX_SEED + 1) if value['seed'] is None else value['seed'],
                           preview=value['preview'], media=generation_media(value.get('media')), **sampling(value))
+            without_level(value, result)
             result['task'] = task(result['media'])
             if value.get('continue_from'):
                 result['continue_from'] = dict(value['continue_from'])
@@ -533,10 +574,12 @@ def normalize(value, *, port=None):
             if port is not None:
                 result['single_max_frames'] = single_frame_limit(result, port=port)
             if result.get('fast_mode') and any(row.get('use') == 'original' for row in (result.get('media') or {}).get('references') or []):
-                result['level'] = 'light'   # one run of two steps cannot follow a sound used as it is (generate.py): Light, as for parts
-                as_ours(result, port)
-            if result.get('level') in (*QUALITY, contract.FAST) and not _can_make(result):
-                as_ours(result, port)
+                as_ours(result, port, light=True)   # one run of two steps cannot follow a sound used as it is (generate.py): Light, as for parts
+            why = _cannot_make(result) if result.get('level') in (*QUALITY, contract.FAST) else None
+            if why == 'files' and value.get('level_must'):
+                fail('/level', 'a level whose files are on this computer', LEVEL_NOT_HERE)
+            if why:
+                as_ours(result, port, why)
             result['frames'], result['output_seconds'] = saved_length(canvas, result)
             if 'block_seconds' in result:
                 block_problems(result)
@@ -586,6 +629,9 @@ def normalize(value, *, port=None):
                 result['scene_image'] = value['scene_image']
         if value.get('mask'):
             result['mask'] = value['mask']
+        if value.get('expand'):
+            result.pop('aspect', None)
+            result['expand'] = dict(value['expand'])      # the picture's own size and these make the new one (image_gen/expand.py)
     elif kind == 'export':
         result.update(editor_project=value['editor_project'], revision=value['revision'])
     elif kind == 'listen':
@@ -618,6 +664,14 @@ def normalize(value, *, port=None):
         result.update(image=value['image'], revision=value['revision'])
     else:
         result.update(text=value['text'], seconds=float(value['seconds']), media=generation_media(value.get('media')))
+        if value.get('skills'):
+            from ..prompt_vlm import skills
+            try:
+                skills.checked(value['skills'])
+                result['skills'] = skills.usable(value['skills'])
+            except ValueError:
+                fail('/skills', 'at most %d writing styles, each a text of at most %d KB in UTF-8' % (skills.MOST, skills.BYTES // 1024),
+                     'invalid_skills')
     result['depends_on'] = dependencies(result)
     return result
 
@@ -635,9 +689,9 @@ def asset_rows(media, file_of):
 
 
 def upscale_factor(spec):
-    """The learned upscale factor a generate spec is sampled with: its level's factor for two passes; 2 for one pass
-    and for a preview, which stays the quick half-size first pass. The job's graph and its plan both read it here."""
-    return spec.get('upscale_factor', 2) if spec['two_pass'] and not spec['preview'] else 2
+    """The learned upscale factor a generate spec is sampled with: its level's factor for two passes, a preview's too
+    (it is that level's first pass); 2 for one pass. The job's graph and its plan both read it here."""
+    return spec.get('upscale_factor', 2) if spec['two_pass'] else 2
 
 
 def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
@@ -656,13 +710,11 @@ def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
         inputs['step_cache'] = spec['step_cache']
     if upscale_factor(spec) != 2:
         inputs['upscale_factor'] = '%g' % upscale_factor(spec)
-    elif spec.get('upscale_factor', 2) != 2 and spec.get('quality') in ('light', 'medium', 'high', 'max'):
-        # A preview of a level whose factor is not 2 samples at 2x and so carries no factor: the graph names the level
-        # it was asked at (generation.REQUESTED_LEVEL_KEY), so the work is recorded at that level. Only a name.
-        inputs['freevideo_level'] = spec['quality']
     if spec.get('model_set'):
         # Steps for the model of that set: made as recommended if it is not the one in use when this is queued.
         inputs.update(freevideo_level='acceleration', freevideo_set=spec['model_set'])
+    if spec.get('acceleration_not_used'):
+        inputs['freevideo_not_used'] = spec['acceleration_not_used']
     if spec.get('fast_mode'):
         inputs['fast_mode'] = spec['fast_mode']
     if spec.get('allow_empty_prompt'):

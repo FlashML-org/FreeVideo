@@ -10,7 +10,7 @@ import math
 from .hardware import Hardware, GiB
 from .system import HOST_WEIGHT_HEADROOM, weight_cache_headroom, residual_host_headroom, host_staging_growth
 import functools
-from . import backend_table, vram_models
+from . import backend_table, tiers, vram_models
 # The measured memory tables live in vram_models; their names stay importable from here.
 from .vram_models import (  # noqa: F401
     BLOCK_BYTES, ALL_HEADS, ACTIVATION_BY_TOKENS, activation_bytes, REFERENCE_BASE_BYTES, REFERENCE_ROW_BYTES,
@@ -962,6 +962,9 @@ class Policy:
     # count before the swap. The model counts resident blocks and not slots, so the estimate stays where it was until
     # the slot is measured on Windows; None when no block was given.
     estimate_resident_blocks: int | None = None
+    # Eight heads by the count where the tables give four (step_budget.eight_heads); `four_heads`: not in this request.
+    counted_heads: bool = False
+    four_heads: bool = False
 
     def to_dict(self):
         # Saved policies of machines without a commit limit, or that took no memory, keep their shape.
@@ -978,6 +981,9 @@ class Policy:
             del value['full_attention']
         if value['estimate_resident_blocks'] is None:
             del value['estimate_resident_blocks']
+        for name in ('counted_heads', 'four_heads'):
+            if not value[name]:
+                del value[name]
         return value
 
     def legacy_profile(self):
@@ -1467,6 +1473,16 @@ def _roomier(hardware, canvas, rows, budget, block_bytes, **now):
         return None
 
 
+def _eight_heads(hardware, canvas, rows, budget, block_bytes, **now):
+    """step_budget.eight_heads for this card; False also where the count fails, and then the plan stays as it is."""
+    try:
+        from . import step_budget
+        return step_budget.eight_heads('sm%d%d' % tuple(hardware.capability), canvas, rows, budget, block_bytes, **now)
+    except Exception as error:
+        _count_failed(type(error).__name__, str(error)[:200])
+        return False
+
+
 @functools.lru_cache(maxsize=16)        # one request asks many times: said once for each reason
 def _count_failed(kind, why):
     import logging
@@ -1497,8 +1513,10 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
             demonstrated_ram_bytes=None, allow_capacity_trial=False, allow_host_trial=False, stage='generation',
             lora_max_block_bytes=0, lora_root_bytes=0, precision='fp8', step_cache_bytes=0,
             commit_cap=None, slot_from_cap=False, loaded_blocks=None, weight_change_bytes=0, new_slot_rules=True,
-            full_attention=False, counted=True, preview_charged=False):
+            full_attention=False, counted=True, preview_charged=False, four_heads=False):
     """precision is the prepared cache's: int8 caches run int8 projections.
+
+    four_heads: eight heads by the count (step_budget.eight_heads) did not fit in this request; the tables' own group is planned.
 
     commit_cap is the sampling budget the Windows commit headroom allows, or None.
     counted=False leaves out step_budget: the placement the memory tables alone give.
@@ -1698,8 +1716,8 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
     capacity_trial = bool(allow_capacity_trial and gpu_budget < residual_floor)
     available = set(available_backends if available_backends is not None else {'cudnn', 'torch-flash'})
     if attention == 'auto':
-        attention = next((name for name in ('sage2', 'torch-flash', 'cudnn', 'fa2', 'fa4') if name in available), '')
-    legs = attention.split('/')
+        attention = next((name for name in ('sage2', 'torch-flash', 'cudnn') if name in available), '')
+    legs = [tiers.RETIRED_ATTENTION.get(leg, leg) for leg in attention.split('/')]
     if len(legs) == 1:
         legs *= 2
     if len(legs) != 2 or any(leg not in available for leg in legs):
@@ -2385,21 +2403,13 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
         resident = min(resident, max(RESIDENT_TARGET, ram_wants))
         if whole_stack:
             resident, pin = 50, 0.
-        elif (full_attention and int8 and not lora and hardware.system == 'Linux' and not unified_memory(hardware)
+        elif (int8 and not lora and hardware.system == 'Linux' and not unified_memory(hardware)
                 and not reference_rows and stage == 'generation' and not capacity_trial):
-            # The model with full attention keeps what the card has room for. No step is faster for it while host memory
-            # holds the rest, but blocks on the card are never read from the drive again, and a model that lies there
-            # whole is still there for the next video instead of being loaded for each one.
-            fitting = vram_models.full_attention_blocks(gpu_budget, effective_tokens, 2 * vram_models.FULL_ATTENTION_BLOCK_BYTES)
-            if fitting is not None and fitting > resident:
-                lockable = max(0, min(22_000_000_000, retention_budget - HOST_WEIGHT_HEADROOM - fast_host - table_host))
-                # A few blocks fewer leave the decoders their place, where host memory locks all that is copied then.
-                beside = vram_models.full_attention_blocks(gpu_budget - vram_models.FULL_ATTENTION_DECODERS_BYTES, effective_tokens,
-                                                           2 * vram_models.FULL_ATTENTION_BLOCK_BYTES)
-                if (beside >= max(resident, 50 - vram_models.FULL_ATTENTION_COPIED_BLOCKS)
-                        and (50 - beside) * block_bytes <= lockable):
-                    fitting = beside
-                resident, pin = fitting, min(lockable, (50 - fitting) * block_bytes) / 1e9
+            lockable = max(0, min(22_000_000_000, retention_budget - HOST_WEIGHT_HEADROOM - fast_host - table_host))
+            more = vram_models.blocks_with_room('full' if full_attention else 'hybrid', gpu_budget, effective_tokens, resident,
+                                                block_bytes, lockable)
+            if more is not None:
+                resident, pin = more, min(lockable, (50 - more) * block_bytes) / 1e9
     # Windows reads non-streamed offloaded blocks into private memory (pread;
     # a section view would be charged to commit in full). The RAM guard counts
     # it, it cannot be reclaimed, and pins planned after that load-all pass find
@@ -2465,6 +2475,16 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
             # caching and every other compute/placement choice intact.
             head = 2
             windows_cpu_head_limited = True
+    counted_heads = False
+    if (small and desktop and int8 and not lora and legs == ['sage2', 'sage2'] and head == 4 and not four_heads and roomier is None
+            and stage == 'generation' and canvas is not None and counted and not capacity_trial and not host_trial and not whole_stack
+            and not no_weights and not full_attention and not reference_rows and not text_rows and window_batch == 4
+            and hardware.architecture in ('ada', 'blackwell-rtx') and fast_mode(canvas) == 'none' and not unified_memory(hardware)):
+        from .frame_preview_decoder import reserve_bytes
+        room = gpu_budget - (0 if preview_charged else reserve_bytes(canvas['width'], canvas['height']))
+        counted_heads = _eight_heads(hardware, canvas, effective_tokens, room, block_bytes, blocks=resident + bool(prefetch),
+                                     way='host' if cpu_outputs else 'staged' if residual_offload else 'direct')
+        head = 8 if counted_heads else head
     engine = dict(attention='/'.join(legs), prefetch=prefetch,
                   adaln_cache=True, adaln_disk_cache=True, inference_kernels=True,
                   # One chunk size for every band, on neutrality rather than
@@ -2538,6 +2558,9 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
                      'of what a step holds and with its margins: from %d heads%s and %d resident blocks to %d heads and %d blocks.'
                      % (windows_workspace / GiB, head, roomier_before[0], ', the residual in host memory' if roomier_before[1] else '',
                         roomier_before[2], head, resident))
+    elif counted_heads:
+        notes.append('Eight attention heads together, not four: by the count of what a step holds they fit beside everything '
+                     'this plan keeps. A pass where they do not goes on with four.')
     elif windows_activation_limited:
         notes.append('The Windows GPU-output activation estimate exceeds the live budget even with zero resident blocks. Start this token count with %s-head groups, %s attention outputs and one host residual buffer; estimated workspace %.2f GiB. Resolution, duration, steps, weights and attention backend are preserved. This is request-specific, not a persistent compatibility downgrade.' % ('two' if head == 2 else 'four', 'host' if cpu_outputs else 'GPU', windows_workspace / GiB))
     elif windows_workspace is not None:
@@ -2663,4 +2686,5 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
                   capacity_trial=capacity_trial, host_trial=host_trial, lora_max_block_bytes=lora_max_block_bytes,
                   lora_root_bytes=lora_root_bytes, weight_change_bytes=weight_change_bytes, full_attention=full_attention,
                   commit_gpu_limit_bytes=commit_limit, ram_taken_bytes=budget.get('ram_taken_bytes', 0),
-                  estimate_resident_blocks=min(50, resident + slot_credit) if prefetch and slot_credit > 0 else None)
+                  estimate_resident_blocks=min(50, resident + slot_credit) if prefetch and slot_credit > 0 else None,
+                  counted_heads=counted_heads, four_heads=four_heads)

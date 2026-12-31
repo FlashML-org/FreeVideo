@@ -19,6 +19,9 @@ ROUTE = {
                            '长视频文件读写失败。请确认 FreeVideo 文件夹可以打开且不是只读，然后重试。'),
     'unknown_chain': ('This long video was not found. Reload the page to see the current list.',
                       '找不到这个长视频。请刷新页面查看当前列表。'),
+    # The acceleration a page asked for is another one now, or cannot be used (accel_use.LevelNotHere); the page asks again.
+    'level_not_here': ('Not started: the level has changed since. Generate again to use it.',
+                       '未开始生成：档位刚才改过。请再生成一次，会按新的档位来。'),
     # The failure card shows it in its own words (web/error_panel.js REDO_CHANGED).
     'redo_request_changed': ('This redo was already submitted with the earlier settings. Check the queue first. '
                              'If you still want the current settings, choose "Redo from here" again.',
@@ -88,6 +91,7 @@ def refusal(failure, invalid_status=400):
     """(body, HTTP status) of what a chain route refuses: a code, an English and a Chinese sentence, and the original
     text only in `detail` (technical details and reports). Codes the engine already gives are kept as they are."""
     from . import chain_plan
+    from .accel_use import LevelNotHere
     from .chain_runner import ChainBusy, ChainPartTooShort, ChainTooLong, RedoRequestChanged
     if isinstance(failure, KeyError):
         return route_body('unknown_chain', 'Unknown chain or part: %s' % failure), 404
@@ -97,6 +101,8 @@ def refusal(failure, invalid_status=400):
         return route_body(code, '%s: %s' % (type(failure).__name__, failure)), 507 if code == 'disk_full' else 500
     if isinstance(failure, ChainBusy):
         return route_body('busy', str(failure)), 409
+    if isinstance(failure, LevelNotHere):
+        return route_body('level_not_here', str(failure)), 409
     if isinstance(failure, RedoRequestChanged):  # Not 409: the part list reads that as another video generating.
         return route_body('redo_request_changed', str(failure)), 400
     if isinstance(failure, ChainTooLong):

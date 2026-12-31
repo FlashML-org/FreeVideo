@@ -1,6 +1,4 @@
 """Validate the pinned VDN first/last-frame conditioning contract."""
-import torch
-
 from . import picture_size
 
 
@@ -65,6 +63,8 @@ def first_pass_conditions(conditions, target, canvas, encoded=None):
 
 
 def validate_conditioning(prompt, tags, conditions, task, width, height):
+    import torch
+
     if prompt.ndim != 2 or prompt.shape[1] != 5120 or not prompt.shape[0]:
         raise ValueError('Expected H3 layer-50 prompt embeddings [L,5120]')
     if tags.ndim != 1 or tags.shape[0] != prompt.shape[0] or not bool(((tags == 0) | (tags == 1)).all()):

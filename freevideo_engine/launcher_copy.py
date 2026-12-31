@@ -195,6 +195,7 @@ ZH.update([
     ('GPU tests finished', '显卡检查已完成'),
     ('Packages preparing', '正在准备组件'), ('Packages removing', '正在移除旧组件'),
     ('Model files verifying', '正在校验模型文件'), ('Model files preparing', '正在准备模型文件'),
+    ('Waiting for the video to finish', '等待视频生成完成'),
     ('Model files assembling', '正在合并模型文件'),
     ('Package files', '离线包文件'), ('Connecting to download server', '正在连接下载服务器'),
     ('Runtime components', '运行组件'), ('video model', '视频模型'), ('video decoder', '视频解码组件'),

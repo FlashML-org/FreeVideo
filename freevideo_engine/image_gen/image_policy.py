@@ -196,7 +196,7 @@ def windows_decode_margin():
 
 def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, height=1024,
                reference_pixels=0, shape=None, link_bytes_per_second=None, sequence_rows=0, floor_margin_bytes=None,
-               untiled_decode_margin_bytes=None, resident_budget_bytes=None):
+               untiled_decode_margin_bytes=None, resident_budget_bytes=None, tiled_only=False):
     """Choose the decoding and the residency for one request.
 
     The decoding comes first: whole-image decoding is several times faster than
@@ -219,6 +219,8 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
 
     ``resident_budget_bytes`` (None: the same budget) bounds only how much stays on the card. The decoding, which can be seen in
     the picture, and whether the request fits go by ``gpu_budget_bytes`` alone.
+
+    ``tiled_only`` leaves out decoding the whole image at once, which takes the most room on the card.
     """
     shape = shape or ImageShape()
     margin = int(max(MIN_MARGIN, MARGIN_FRACTION * gpu_budget_bytes))
@@ -240,7 +242,7 @@ def plan_image(*, gpu_budget_bytes, host_available_bytes=None, width=1024, heigh
 
     kd = kt = kept = 0
     tiling, tile_size = True, SMALL_VAE_TILE
-    for option in ((False, LARGE_VAE_TILE), (True, LARGE_VAE_TILE), (True, SMALL_VAE_TILE)):
+    for option in ((False, LARGE_VAE_TILE), (True, LARGE_VAE_TILE), (True, SMALL_VAE_TILE))[1 if tiled_only else 0:]:
         if fits(0, 0, *option):
             tiling, tile_size = option
             break

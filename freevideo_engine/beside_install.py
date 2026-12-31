@@ -347,9 +347,15 @@ def _said(root, spec, name, package, folder, through):
     known = model_folder.shared(place(root, spec, name, 'base') / spec['models'][name]['cache'])
     try:
         return bool(known) and resolved(known['whole']) == resolved(folder) and resolved(known['change']['path']) == resolved(change) and (
-            known['change']['sha256'] == _change_row(about)['sha256']) and {file: row['sha256'] for file, row in known['files'].items()} == through
+            known['change']['sha256'] == _change_row(about)['sha256']) and _reads(place(root, spec, name, 'base') / spec['models'][name]['cache'], known, through)
     except OSError:
         return False
+
+
+def _reads(cache, known, through):
+    """All of `through` are read as they should be; another one that is named has its own file, which is used (one_base.drop was stopped)."""
+    said = {file: row['sha256'] for file, row in known['files'].items()}
+    return through.items() <= said.items() and all(io_path(cache / file).is_file() for file in said.keys() - through.keys())
 
 
 def _change_row(about):
@@ -640,9 +646,12 @@ def _read_through(root, spec, name, package, folder, through):
 
 
 def _not_needed(root, spec, name, used):
-    """A change the base is not read through, as after the installation's own weights became other ones, is of no use."""
+    """A change the base is not read through, as after the installation's own weights became other ones, is of no use.
+    One that came for the base to be read through it soon is (one_base)."""
+    from . import one_base
+    soon = one_base.spare(root, name, spec=spec)[0]
     for package, about in spec['models'][name]['packages'].items():
-        if about.get('upgrade') and package != used:
+        if about.get('upgrade') and package not in (used, soon):
             _delete(root, whole_folder(root, spec, name, package))
 
 

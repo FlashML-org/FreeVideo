@@ -812,7 +812,8 @@ def worker(value):
                     # stage (another process: the transformer is released before the head loads).
                     features, grid = engine.fast.features.take()
                     tick = time.monotonic()
-                    torch.save(dict(features=features, grid=list(grid), adapter=str(engine.fast.adapter)),
+                    torch.save(dict(features=features, grid=list(grid), adapter=str(engine.fast.adapter),
+                                    large=[list(at) for at in engine.fast.features.large]),
                                artifacts / 'pixel-features.pt')
                     result['feature_save_seconds'] = time.monotonic() - tick
                     del features
@@ -850,7 +851,7 @@ def worker(value):
             tick = time.monotonic()
             result['decode'] = pixels_to_file(kept['features'], tuple(kept['grid']), initial['audio'], value['output'],
                 base=value['base'], adapter=kept['adapter'], artifacts_dir=artifacts,
-                output_size=value.get('output_size'), device='mps')
+                output_size=value.get('output_size'), device='mps', large=kept.get('large', ()))
             del kept
             result.update(work_seconds=time.monotonic() - tick, success=True)
             return

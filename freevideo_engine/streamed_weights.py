@@ -400,8 +400,8 @@ class NextLoad:
             self.keep = self.fits and size < seconds * self.SLOW
 
 
-def _in_memory(path, start, end):
-    """Whether the system may still hold these bytes of a file: three looks that never wait for the drive. Where it cannot
+def _in_memory(path, start, end, looks=3):
+    """Whether the system may still hold these bytes of a file: a few looks that never wait for the drive. Where it cannot
     say, they are read as any file is.
 
     A look that finds nothing brings its page in. Each time they fall elsewhere, or after three steps every block that is
@@ -413,7 +413,7 @@ def _in_memory(path, start, end):
         handle = os.open(path, os.O_RDONLY)
         try:
             os.posix_fadvise(handle, 0, 0, os.POSIX_FADV_RANDOM)       # that page, not its neighbours too
-            return all(held(handle, start + int((end - start) * (part + random.random()) / 3)) is not False for part in range(3))
+            return all(held(handle, start + int((end - start) * (part + random.random()) / looks)) is not False for part in range(looks))
         finally:
             os.close(handle)
     except OSError:     # not there: the read says so
@@ -846,18 +846,19 @@ class SafetensorLayers:
             choice = self._choice(reads) if around and self.find_out else None
             if choice is not None:
                 around, tells = choice.around(index)
+            # One read through the cache to measure it, where around it is the chosen way.
+            probe = choice is not None and choice.chosen is True and not around
             around = around and self.around_cache
             self._read_pieces(pieces, low_page_priority=not keep, around=around)
             if choice is not None and self.around_cache:        # else: the drive refused such reads
-                if choice.took(around, tells, size, time.perf_counter() - started) is False:
-                    self.around_cache = False
+                choice.took(around, tells, size, time.perf_counter() - started)
             kind = 'kept' if keep else 'passed'
             with self.cache_lock:
                 self.read_stats[kind + '_layers'] += 1
                 self.read_stats[kind + '_bytes'] += size
                 self.read_stats[kind + '_seconds'] += time.perf_counter() - started
             # Nothing of a layer read around the cache is in memory: a view would read all of it once more, page by page.
-            if self.host_views is not None and not (around and self.around_cache):
+            if self.host_views is not None and not ((around or probe) and self.around_cache):
                 if host_view_fits(size, self.host_view_reserve):
                     self._adopt(index, reads, size)
                     if index in self.host_views:
@@ -913,14 +914,11 @@ class SafetensorLayers:
         return not self.shared_files.isdisjoint(paths)
 
     def _choice(self, paths):
-        """read_choice.ReadChoice for the drive of these files; None once it is known that around the cache is no faster there."""
+        """read_choice.ReadChoice for the drive of these files."""
         with self.cache_lock:
             if self.read_choice is None:
                 from .read_choice import ReadChoice
                 self.read_choice = ReadChoice(os.stat(next(iter(paths))).st_dev)
-        if self.read_choice.chosen is False:
-            self.around_cache = False
-            return None
         return self.read_choice
 
     def _forget_cached(self, index):

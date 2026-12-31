@@ -98,7 +98,11 @@ class PromptQueue:
     def held_back(self, run_ids):
         """Which of these waiting runs are requests the paused queue holds; a run added without a request (a chain's
         part, the task store's) is none. Takes no lock: the executor asks while PromptQueue may be asking it."""
+        from . import setup_under_way
         from .tasks import queue_hold
+        if setup_under_way.asked() is not None and not setup_under_way.only_next():         # nothing can be made: all of them stay in line
+            self._idle_since = None
+            return set(run_ids)
         found = [self.rows.get(key) for key in run_ids]
         paused = set(queue_hold.held(self.server, [(row['number'], row['prompt_id'], row['prompt'], row['extra'])
                                                    for row in found if row is not None]))
@@ -123,7 +127,10 @@ class PromptQueue:
         inputs = prompt[node].get('inputs') or {}
         from . import accel_use, comfy_bridge
         if not again:
-            accel_use.stamp(prompt, node, comfy_bridge.installation_root)
+            try:
+                accel_use.stamp(prompt, node, comfy_bridge.installation_root)
+            except accel_use.LevelNotHere as error:
+                raise Refused(str(error), kind='level_not_here') from None
         try:
             from .tasks.engine_chain import NeedsComfyUI, graph_inputs
             values = graph_inputs(prompt, node, self.folders)
@@ -582,7 +589,7 @@ def register():
                 import asyncio
                 return answer(await asyncio.to_thread(queue.submit, body))
             except Refused as refused:
-                return answer(refused.body, 400)
+                return answer(refused.body, 409 if refused.body['error']['type'] == 'level_not_here' else 400)
 
         @server.routes.get(base + '/prompt')
         @guarded(write=False)

@@ -10,11 +10,13 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import time
 
 from .long_paths import io_path, plain
 
 REPLACED = re.compile(r'.+\.replaced-\d{8}(-\d+)?')       # model_repair.replacement, image_pack
 GOING = '.removing'
+DAY = 86400
 
 
 class Left:
@@ -94,21 +96,90 @@ def _away(folders):
         shutil.rmtree(aside, ignore_errors=True)
 
 
-def _decoder(root):
-    """The video decoder as it was published, beside the smaller files made of it (vae_files), which are what is read. Setup
-    deletes them, but not where they were moved, touched or linked since, or lie in a folder of the person's own."""
+def _published_decoder(root):
+    """([(file, its row, the smaller file made of it, the row of that)], whether they lie in the installation's own folder: none
+    of the folders on the way to them leads elsewhere, to a person's own library, as setup asks before it deletes)."""
     from . import vae_files
-    from .network import hash_file
+    from .installation_cleanup import local_path
     from .storage import checked_real_path, resolved
     machine = json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8'))
     if not machine.get('model_root'):
-        return
+        return [], False
     models = Path(machine['model_root'])
     rows = json.loads((Path(__file__).parent / 'model_files.json').read_text(encoding='utf-8'))
-    old = [(models / row['file'], row) for row, new in vae_files._pairs(rows) if vae_files._there(models, new) and vae_files._there(models, row) and _regular(models / row['file'])]
+    there = [(models / row['file'], row, models / new['file'], new) for row, new in vae_files._pairs(rows)
+             if vae_files._there(models, new) and vae_files._there(models, row) and _regular(models / row['file'])]
+    ours = bool(there) and resolved(checked_real_path(models)).is_relative_to(resolved(checked_real_path(root)) / 'models')
+    return there, ours and all(local_path(root, path) for path, *_ in there)
+
+
+def _read_by_others(root):
+    """Whether another installation that was opened here is set to read this one's model files. One that cannot be asked now may be."""
+    from .other_installations import opened
+    try:
+        others = opened(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    for other in others:
+        try:
+            if not io_path(other).samefile(io_path(root)) and io_path(json.loads(io_path(Path(other) / 'machine.json').read_text(
+                    encoding='utf-8'))['model_root']).resolve().is_relative_to(io_path(root / 'models').resolve()):
+                return True
+        except (FileNotFoundError, NotADirectoryError, KeyError):
+            continue        # gone, or not set up
+        except (OSError, ValueError, TypeError):
+            return True
+    return False
+
+
+def tidy_decoder(root, known=None, *, stand_aside=None, now=None):
+    """Delete what _decoder lists by itself: each file only where both it and the smaller one made of it are what was published,
+    byte for byte, have been here for a day, and nobody else has them. `known`: what this found out before of files that stay, so
+    that gigabytes are not read again at each start; the answer is what to give it next time. `stand_aside()` is called all along
+    the reading, and returns when the disk is free."""
+    from .failed_copies import here_since
+    from .locking import runtime_lock
+    from .network import hash_file
+    from .storage import managed_model
+    root, now, known, kept = Path(root), time.time() if now is None else now, dict(known or {}), {}
+    pairs, ours = _published_decoder(root)
+    if not ours or _read_by_others(root):
+        return known
+
+    def look(path):
+        info = _regular(path)
+        return None if info is None or not managed_model(root, path) or now - here_since(info) < DAY else [info.st_size, info.st_mtime_ns]
+
+    def published(path, row, seen):
+        if known.get(path.name) == seen:
+            kept[path.name] = seen
+            return False
+        # The smaller one is read for every video: what the system keeps of it in memory stays there.
+        if hash_file(io_path(path), discard_cache='superseded_by' in row, progress=(lambda done, total: stand_aside()) if stand_aside else None) == row['sha256']:
+            return True
+        kept[path.name] = seen
+        return False
+    for path, row, small, new in pairs:
+        before = look(path), look(small)
+        if None not in before and known.get(path.name) == before[0]:
+            kept[path.name] = before[0]         # it stays whatever the smaller one is
+            continue
+        if None in before or not published(small, new, before[1]) or not published(path, row, before[0]):
+            continue
+        with runtime_lock(root / 'setup.lock', inherit=False):          # BlockingIOError: an installation goes on; the next start
+            if (look(path), look(small)) == before:
+                io_path(path).unlink()
+    return kept
+
+
+def _decoder(root):
+    """The video decoder as it was published, beside the smaller files made of it (vae_files), which are what is read. Setup
+    deletes them, but not where they were moved, touched or linked since, or lie in a folder of the person's own."""
+    from .network import hash_file
+    pairs, ours = _published_decoder(root)
+    old = [(path, row) for path, row, _, _ in pairs]
     if not old:
         return
-    ours = resolved(checked_real_path(models)).is_relative_to(resolved(checked_real_path(root)) / 'models')
 
     def clean():
         for path, row in old:

@@ -17,8 +17,8 @@ MODEL = 'vdn'                         # of a run that names no other model
 TIERS = ('light', 'medium', 'high', 'max', 'fast')
 CLASSES = ('speed', 'style', 'other')
 # The engine's names for a pair of backends (attention.ALIASES; test_schemes_observe keeps the two alike).
-ATTENTION = {'original': 'cudnn/fa4', 'dense': 'cudnn/cudnn', 'sage2': 'sage2/sage2', 'sage2-window': 'cudnn/sage2',
-             'fa2-window': 'cudnn/fa2', 'sdpa': 'torch-flash/torch-flash'}
+ATTENTION = {'original': 'cudnn/cudnn', 'dense': 'cudnn/cudnn', 'sage2': 'sage2/sage2', 'sage2-window': 'cudnn/sage2',
+             'fa2-window': 'cudnn/cudnn', 'sdpa': 'torch-flash/torch-flash'}
 REASONS = ('profile', 'history', 'compatibility')   # when several apply, the first here is named
 WHYS = ('kernel', 'memory', 'request', 'retry', 'unexplained') + REASONS
 STATES = ('recommended', 'original', 'untested', 'cannot_run')

@@ -3,7 +3,7 @@
 // line "Held by FreeVideo itself: <keys>" under a busy failure, and in the progress while a video waits for it.
 export const BUSY_TASKS = Object.freeze({
     picture: ['making an image', '生成图片'],
-    prompt: ['rewriting a prompt', '改写提示词'],
+    prompt: ['rewriting a prompt', '增强提示词'],
     music: ['making music', '制作配乐'],
     stems: ['separating tracks', '分离音轨'],
     dubbing: ['dubbing', '配音'],

@@ -647,9 +647,9 @@ export const jobs = createJobStore({storage: (() => { try { return globalThis.lo
 export function queuedRewriteWords(row, t) {
     const state = row?.status === 'queued' ? row.meta?.enhance?.state : null;
     // Short enough for a row of the works column at its default width.
-    return state === 'waiting' ? t('To be rewritten', '等待改写提示词')
-        : state === 'rewriting' ? t('Rewriting prompt', '正在改写提示词')
-        : state === 'rewritten' ? t('Prompt rewritten', '提示词已改写') : '';
+    return state === 'waiting' ? t('To be rewritten', '等待增强提示词')
+        : state === 'rewriting' ? t('Rewriting prompt', '正在增强提示词')
+        : state === 'rewritten' ? t('Prompt rewritten', '提示词已增强') : '';
 }
 
 // A rewritten prompt on hover: its start, so the tip stays five or six lines high (a rewrite can run to 12000 characters).

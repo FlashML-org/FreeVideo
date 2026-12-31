@@ -919,8 +919,9 @@ class PolicyTests(unittest.TestCase):
         # Where host memory cannot hold what is copied, the slot that reads ahead from the drive stays the only one.
         little = plan(328, 2996, replace(laptop, ram_total=16 * GiB, ram_available=11 * GiB))
         self.assertEqual((little['head_chunk'], little['prefetch']), (8, False))
-        # Past the measured length or rows, or with a LoRA, four heads stay.
-        self.assertEqual(plan(379)['head_chunk'], 4)
+        # Past the measured length or rows, or with a LoRA, four heads stay; without references the count of a step goes on to 379
+        # frames (test_eight_heads).
+        self.assertEqual((plan(379)['head_chunk'], plan(379, 770)['head_chunk'], plan(396)['head_chunk']), (8, 4, 4))
         self.assertEqual(plan(362, 2996)['head_chunk'], 4)
         self.assertEqual(plan(328, lora_max_block_bytes=20 * 2**20)['head_chunk'], 4)
 
@@ -2153,9 +2154,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_unknown_or_unavailable_backend_is_not_silent_fallback(self):
         with self.assertRaises(ValueError):
-            choose(hardware(), attention='fa2', available_backends={'cudnn'})
+            choose(hardware(), attention='sage2', available_backends={'cudnn'})
         with self.assertRaises(ValueError):
-            choose(hardware(capability=(7, 5)), attention='fa4', available_backends={'fa4'})
+            choose(hardware(capability=(7, 5)), attention='unknown', available_backends={'cudnn'})
 
     def test_live_free_memory_not_nominal_size_controls_headroom(self):
         a = choose(hardware(vram=12, ram=32, free=10, available=20))

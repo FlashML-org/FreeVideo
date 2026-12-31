@@ -261,10 +261,11 @@ def network_access(url, lan, host=None):
     """(address of the page, whether LAN access is on, its one address or None) for a saved or typed address.
 
     An address other devices can reach asks for LAN access: the page itself answers only this computer, and they come
-    through the access proxy, with its link. 0.0.0.0 opens every address; one address of this computer only that one."""
+    through the access proxy, with its link. 0.0.0.0 opens every address; one address of this computer only that one, also
+    after LAN access was off for a while."""
     hostname = urlsplit(url).hostname
     if loopback_host(hostname):
-        return url, lan is True, host if lan is True and host else None
+        return url, lan is True, host or None
     return loopback_url(url), True, None if ipaddress.ip_address(hostname).is_unspecified else hostname
 
 
@@ -440,6 +441,15 @@ def bind_check(hostname, port):
             raise
 
 
+def address_here(host):
+    """Whether this computer still has the one address LAN access was opened on (another network gives another)."""
+    try:
+        bind_check(host, 0)
+    except OSError as error:
+        return error.errno != errno.EADDRNOTAVAIL
+    return True
+
+
 def lan_error(reason, message):
     """The launcher's message, with the lan_page reason code the phone panel shows."""
     error = ValueError(message)
@@ -589,7 +599,7 @@ def _chain_working(row):
     """A listed chain that is being made or is about to be; not one that waits for a paused queue."""
     state = row.get('state')
     return (row.get('joining') is True or state in ('running', 'cancelling')
-            or state == 'queued' and row.get('waiting_for') != 'queue_paused')
+            or state == 'queued' and row.get('waiting_for') not in ('queue_paused', 'setup', 'setup_unfinished'))
 
 
 def chains_state(url, timeout=3):
@@ -723,6 +733,19 @@ def pictures_held(url, timeout=3):
         return int(get_json(loopback_url(url) + '/freevideo/image-gen/line', timeout=timeout).get('held') or 0)
     except (OSError, ValueError, AttributeError, TypeError):
         return 0
+
+
+def only_wait_for_setup(url, timeout=3):
+    """Whether all this service has in its queue are videos that wait for an installation to end (setup_under_way): they stand in the
+    queue again once the service is back, and nothing is made before."""
+    from .tasks.model import PREFIX
+    try:
+        if get_json(loopback_url(url) + '/queue', timeout=timeout)['queue_running'] or pictures_left(url, timeout) or chains_state(url, timeout) != 'idle':
+            return False
+        rows = [entry for line in get_json(loopback_url(url) + PREFIX + '/queue', timeout=timeout)['queue']['lines'].values() for entry in line]
+        return bool(rows) and all(entry.get('held') or (entry.get('model_wait') or {}).get('kind') == 'setup' for entry in rows)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return False
 
 
 def ends_work(url, timeout=3):
@@ -1098,6 +1121,17 @@ class Controller:
         self.selection = dict(self.selection, lan_access=False)
         self.state = dict(self.state, selection=dict(self.selection), lan_status='stopped')
 
+    def _address_away(self):
+        """The one address the user opened is gone (another network): FreeVideo goes on here, no other address is opened in its
+        place, and LAN access comes back with it (check_access_proxy)."""
+        self.stop_access_proxy()
+        self.selection = dict(self.selection, lan_access=True)
+        self.state = dict(self.state, selection=dict(self.selection), lan_status='address-away')
+        self.access_polled = time.monotonic()
+
+    def waits_for_address(self):
+        return self.access_proxy is None and self.state.get('lan_status') == 'address-away'
+
     def refresh_access_links(self):
         self.access_polled = time.monotonic()
         password_set = lan_password.is_set(self.selection['engine'])
@@ -1134,7 +1168,8 @@ class Controller:
 
     def check_access_proxy(self):
         """Poll child lifetimes and refresh network links without moving ComfyUI."""
-        if self.access_proxy is None:
+        waits = self.waits_for_address()
+        if self.access_proxy is None and not waits:
             return
         if self.server is not None and self.server.poll() is not None:
             with self._server_lock:
@@ -1143,7 +1178,7 @@ class Controller:
                 self._access_stopped()
                 # An engine that ended while open keeps its "stopped" notice.
                 self.state = dict(self.state, status='restart-required' if self.state.get('engine_exit') else 'ready')
-        elif self.access_proxy.poll() is not None:
+        elif not waits and self.access_proxy.poll() is not None:
             from .launcher_session import log_error
             log_error('Access from other devices stopped: its program ended with exit code %s' % self.access_proxy.poll())
             self._access_stopped()
@@ -1151,6 +1186,10 @@ class Controller:
             if self.server is None and server_info(self.selection['url'])['status'] == 'offline':
                 self._access_stopped()
                 self.state = dict(self.state, status='ready')
+            elif self.selection.get('lan_host') and not address_here(self.selection['lan_host']):
+                self._address_away()
+            elif waits:
+                self._start_access_proxy(waited=True)
             else:
                 self.refresh_access_links()
 
@@ -1165,10 +1204,10 @@ class Controller:
             return
         child = getattr(self, 'comfy_controller', None) or self
         proxy = child.access_proxy
-        if proxy is None:
+        if proxy is None and not child.waits_for_address():
             return
         exited = ((child.server is not None and child.server.poll() is not None)
-                  or proxy.poll() is not None)
+                  or proxy is not None and proxy.poll() is not None)
         if not exited and time.monotonic() - child.access_polled < 5:
             return
         def work():
@@ -1180,7 +1219,7 @@ class Controller:
                 # why goes to the launcher's log, which a report carries.
                 import traceback
                 from .launcher_session import log_error
-                code = proxy.poll()
+                code = proxy.poll() if proxy is not None else None
                 log_error('Access from other devices stopped%s:\n%s' % (
                     '' if code is None else ' (its program ended with exit code %s)' % code, traceback.format_exc()))
                 child._access_stopped()
@@ -1455,7 +1494,7 @@ class Controller:
             if phase.get('total') and self.section:
                 self.stage(self.section, done=phase.get('done', 0), total=phase['total'], label=phase.get('label', ''))
             if self.cancelled.is_set():
-                self.setup.runner.cancel(self.stop_reason)
+                self.setup.cancel(self.stop_reason)
             if not row['busy'] and row['status'] != 'running':
                 if self.cancelled.is_set() or row['status'] == 'cancelled':
                     # This launcher stopped setup: setup's own words on the way out ("interrupted by signal") are no failure.
@@ -1580,8 +1619,12 @@ class Controller:
         stopped()
         if not selected['ready']:
             self.stage('engine', label='Prepare FreeVideo')
-            self._stop_server_for_setup(selected['url'])
             current = self.setup.status()
+            if self.setup.downloads_beside():
+                # The page stays open and makes videos during the download; it is stopped when the files are there, between two.
+                self.setup.making = lambda: self._still_making(selected['url'])
+            else:
+                self._stop_server_for_setup(selected['url'])
             self.setup.install(dict(plan_id=current.get('plan_id'), accept_licenses=True))
             self._wait_setup()
         stopped()
@@ -1741,14 +1784,30 @@ class Controller:
         self.state = dict(self.state, selection=dict(selected))
         return loopback_url(url), selected
 
+    def _still_making(self, url):
+        """Whether our page still makes a video; it is stopped once it does not."""
+        try:
+            self._stop_server_for_setup(url)
+        except RuntimeError as error:
+            if str(error) != SETUP_WAITS_FOR_JOB:
+                raise
+            return True
+        return False
+
     def _stop_server_for_setup(self, url):
         """Setup or source rebinding replaces packages that our ComfyUI's resident worker
         keeps loaded after a video (Windows refuses to replace SageAttention's
         _fused.pyd), and a model switch must not leave the old model in that
         worker. Stop our own idle server; connecting after setup starts it
         again. A running job is never stopped, in a server another program started either."""
-        if ends_work(loopback_url(self.server_address or url)):
+        address = loopback_url(self.server_address or url)
+        waiting = ends_work(address) and only_wait_for_setup(address)
+        if not waiting and ends_work(address):
             raise RuntimeError(SETUP_WAITS_FOR_JOB)
+        root = (self.selection or {}).get('root')
+        if waiting and root and self.owns_server():
+            from . import kept_queue
+            kept_queue.ask(root)            # they are in the queue again when the page is
         if self.owns_server():
             self.stop_owned_server()
 
@@ -1826,11 +1885,11 @@ class Controller:
         saved = self.selection or {}
         self._configure_access(dict(lan_access=saved.get('lan_access'), **({'lan_host': saved['lan_host']} if saved.get('lan_host') else {})), connect=True)
 
-    def _start_access_proxy(self):
+    def _start_access_proxy(self, waited=False):
         from . import lan_page
         engine = self.selection['engine']
         try:
-            self._open_access_proxy()
+            self._open_access_proxy(waited)
         except Exception as error:
             # The page's phone panel shows why instead of waiting; a launcher closing is not a failure.
             if not (self._closed or self.cancelled.is_set()):
@@ -1838,9 +1897,12 @@ class Controller:
             raise
         lan_page.forget_failure(engine)
 
-    def _open_access_proxy(self):
+    def _open_access_proxy(self, waited=False):
         from .comfy_service import TOKEN, check_proxy, folder, start_proxy, token
-        self.selection = selected = dict(self.selection, lan_access=False)
+        # Off until it answers. One that waited for its address stays on meanwhile, as the switch shows it.
+        if self.waits_for_address() and not waited:
+            self.state = dict(self.state, lan_status='')
+        self.selection = selected = dict(self.selection, lan_access=waited)
         self.state = dict(self.state, selection=dict(selected))
         if not self.owns_server():
             info = server_info(selected['url'])
@@ -1856,14 +1918,8 @@ class Controller:
             port = selected.get('lan_port')
             if type(port) is not int or not 1 <= port <= 65535:
                 port = (urlsplit(selected['url']).port or 80) + 1
-            try:
-                if host != '0.0.0.0':
-                    bind_check(host, 0)
-            except OSError as error:
-                if error.errno != errno.EADDRNOTAVAIL:
-                    raise
-                # The one address the user opened is gone (another network): never open the others in its place.
-                raise lan_error('failed', 'This address does not belong to this computer. Enter one of its IP addresses or 0.0.0.0.') from error
+            if host != '0.0.0.0' and not address_here(host):
+                return self._address_away()
             candidate = next_free_address(address(host, port - 1)) if port <= 65535 else None
             if candidate is None:
                 raise lan_error('ports_in_use', 'The ports for LAN access and the ports after them are in use or reserved by the system. Close the programs using these ports, then turn it on again.')

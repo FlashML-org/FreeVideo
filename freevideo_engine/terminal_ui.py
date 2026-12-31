@@ -553,8 +553,8 @@ class LogProgress:
                 update(done=0, total=0, detail=PROGRESS[0] + Path(event['file']).name + ' → ' + event['keep_as'],
                        scope='model-repair', unit='items')
             elif kind == 'model_ready':
-                if event.get('operation') == 'verify':
-                    continue  # Local verification cannot reset download ETA.
+                if event.get('operation') in ('verify', 'make'):
+                    continue  # Local verification cannot reset download ETA; what is made is counted by model_making.
                 self.model_source = ''
                 self.model_backend = ''
                 update(done=0, total=0, detail='Verified ' + Path(event['file']).name, scope='verified', unit='items')
@@ -567,6 +567,10 @@ class LogProgress:
                 update(done=event.get('index', 0), total=event.get('total', 0),
                               activity='count', name='Model files preparing',
                               detail=('Reuse verified FP8 ' if event.get('reused') else 'Prepare FP8 ') + event['group'], scope='prepare-fp8', unit='items')
+            elif kind == 'model_making':
+                update(done=event['index'], total=event['total'], activity='count',
+                              name='Waiting for the video to finish' if event.get('waits') else 'Model files preparing',
+                              detail='' if event.get('waits') else 'Prepare FP8 ' + event['file'], scope='prepare-whole', unit='items')
             elif kind == 'storage_compacted':
                 update(done=0, total=0, activity='', name='',
                        detail='Storage ready · %.2f GiB released' % (event['released_bytes'] / 2**30))

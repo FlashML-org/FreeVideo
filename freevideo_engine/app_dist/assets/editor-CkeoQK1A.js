@@ -1,0 +1,1 @@
+function e(){let e=null,t=t=>e===null||e===t;return{mine:t,down(t){e=t},up(n){return t(n)?(e=null,!0):!1}}}export{e as t};

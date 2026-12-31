@@ -50,7 +50,7 @@ HOST_WINDOW = ('samples', 'min_commit_available_bytes', 'min_physical_available_
 WEIGHT_PLACEMENT = ('transfers', 'h2d_bytes', 'host_stage_seconds', 'h2d_seconds',
     'host_buffer_wait_seconds', 'prefetch_wait_seconds', 'pinned_model_bytes', 'pinned_host_allocated_bytes',
     'pinned_layer_count', 'streamed_layer_count', 'pinned_buffer_bytes', 'pageable_buffer_bytes', 'cuda_buffer_bytes',
-    'direct_read_layers', 'direct_read_bytes',
+    'direct_read_layers', 'direct_read_bytes', 'mapped_read_layers', 'mapped_read_bytes',
     'host_prefetch_reads', 'host_prefetch_wait_seconds', 'host_prefetch_buffer_bytes',
     'pass_cache_budget_bytes', 'pass_cache_bytes', 'pass_cache_hits', 'pass_cache_layer_count',
     'shared_base_kept_layers', 'shared_base_layers')
@@ -991,6 +991,8 @@ def planning(rows):
         room = card_room(row.get('card_room'))
         if room:
             item['card_room'] = room
+        if row.get('read_after_models') in ('emptied', 'stopped'):
+            item['read_after_models'] = row['read_after_models']
         from .exit_diagnostics import OWN_MEMORY_KEYS
         own = numbers(row.get('own_memory'), OWN_MEMORY_KEYS)
         if own:

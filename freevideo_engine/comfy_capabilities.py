@@ -31,7 +31,7 @@ def _hash(value):
 def _machine_context():
     from .background_compile import compile_owed
     from .comfy_bridge import installation
-    root, machine = installation()
+    root, machine = installation(standing=True)
     machine = dict(machine)
     device = machine.get('device_identity') if machine.get('device_backend') == 'mps' else machine.get('gpu_uuid')
     # Older machine.json stores totals only in its setup plan. Match the saved
@@ -365,10 +365,11 @@ def _usage_query(query):
             raise ValueError('Use image dimensions of at least 256.')
         # The estimate is for what would be made: a size past Qwen-Image's area is made smaller.
         from .image_gen.image_model import QWEN, within_most
-        width, height = within_most(QWEN, width, height)
+        from .image_gen.service import MAX_IMAGES
         count = int(query.get('image_references', '0'))
-        if not 0 <= count <= 4:
-            raise ValueError('Use at most four image references.')
+        if not 0 <= count <= MAX_IMAGES:
+            raise ValueError(f'Use at most {MAX_IMAGES} image references.')
+        width, height = within_most(QWEN, width, height, count > 0)
         # Image preflight normalizes each reference to 1024**2 pixels.
         return dict(kind=kind, width=width, height=height, reference_pixels=count * 1024**2)
     _, size, task, _, references = _query(query)

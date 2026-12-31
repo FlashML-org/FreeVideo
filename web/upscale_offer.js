@@ -143,11 +143,13 @@ export function createUpscaleOffer(read, readTimes = null) {
     }
     // Whether this computer has answered for this work's detailed step (what it said last stands while it is asked again).
     const known = row => { const size = upscaleSource(row); return !size || answers.has(key(size)); };
+    // The most frames of its size in one step here; undefined while that is not answered, null when it could not be told.
+    const frames = row => { const size = upscaleSource(row); return size ? answers.get(key(size))?.value : undefined; };
     // A change of free memory or engine state can change every answer, and a finished upscale every time.
     const forget = () => { answers.clear(); times.clear(); old.clear(); };
     // The same, for where the rows are read before the new answers are here: what was said last stands until then.
     const renew = () => { for (const kept of [...answers.values(), ...times.values()]) old.add(kept); };
-    return {prepare, offer, known, forget, renew, seconds};
+    return {prepare, offer, known, frames, forget, renew, seconds};
 }
 
 // The upscale rows of one finished video, the same wherever they are offered (the library's right-click menu, the
@@ -174,6 +176,23 @@ export function upscaleTime(seconds, rate = false) {
     const hours = Math.round(seconds / 1800) / 2;
     return rate ? ['About {hours} h · 24 fps', '约 {hours} 小时 · 24 帧/秒', { hours }] : ['About {hours} h', '约 {hours} 小时', { hours }];
 }
+// The time a way's row says; the detailed one with the 24 fps it writes, for a source at another rate.
+const noteOf = (row, offer, kind) => upscaleTime(offer?.seconds?.(row, kind), kind === 'detailed' && (row.geometry?.fps ?? 24) !== 24);
+
+// All three ways for one video, also those that cannot be done, each with why not (`why`, null when it can): 'preview', '4k' (it is
+// that large already), 'over' (it would be larger than 4K), 'words' (no saved prompt), 'step' (a side is no multiple of 64), 'mac',
+// 'size' (not one second of this size here), 'seconds' (longer than the `most` seconds this computer makes at once) or 'checking'
+// (not answered yet). `mac`: the detailed step is not made on a Mac.
+export function upscaleWays(row, offer, mac = false) {
+    const g = row?.geometry || {}, preview = Boolean(row?.preview), size = upscaleSize(g.width, g.height);
+    const frames = offer?.frames(row), most = Number.isSafeInteger(frames) ? Math.floor(frames / 12) / 2 : 0;
+    const detailed = mac ? 'mac' : row?.saved_request === false ? 'words' : !size ? 'step' : !Number.isSafeInteger(frames) ? 'checking'
+        : framesOn24(g) <= frames ? null : most > 0 ? 'seconds' : 'size';
+    const fast = fastSize(g.width, g.height), large = upscale4kSize(g.width, g.height);
+    return [['upscale-fast', 'fast', fast, 'fast', fast ? null : 'over'], ['upscale', 'detailed', size, '', detailed], ['upscale-4k', '4k', large, '4k', large ? null : '4k']]
+        .map(([id, kind, larger, to, why]) => ({id, kind, to, why: preview ? 'preview' : why, width: larger?.width ?? 0, height: larger?.height ?? 0,
+            ...(why === 'seconds' ? {most, seconds: Math.round(framesOn24(g) / 2.4) / 10} : {}), note: why || preview ? null : noteOf(row, offer, kind)}));
+}
 export const UPSCALE_QUEUED = ['Queued. It appears in "Creations" when done.', '已加入队列，完成后在“作品”里。'];
 export const UPSCALE_FAILED = ['Could not start upscaling: ', '未能开始放大：'];
 export function upscaleChoices(row, offer) {
@@ -184,6 +203,6 @@ export function upscaleChoices(row, offer) {
         const size = `${larger.width} × ${larger.height}`;
         const label = kind === 'detailed' ? ['Upscale to {size} (detailed)', '放大到 {size}（精细）', { size }] : ['Upscale to {size}', '放大到 {size}', { size }];
         const use = ROW_USE[kind === '4k' && !detailed ? '4k-alone' : kind];
-        return {id, kind, width: larger.width, height: larger.height, options, label, use, note: upscaleTime(offer?.seconds?.(row, kind), kind === 'detailed' && (row.geometry?.fps ?? 24) !== 24)};
+        return {id, kind, width: larger.width, height: larger.height, options, label, use, note: noteOf(row, offer, kind)};
     });
 }

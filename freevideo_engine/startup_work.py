@@ -120,6 +120,12 @@ def tidy_models(wait=time.sleep):
         root = comfy_bridge.installation()[0]
         model_shelf.tidy(root)
         model_shelf.go_on(root)
+
+        def stand_aside():
+            while busy():
+                wait(5.)
+        stand_aside()
+        model_shelf.tidy_decoder(root, stand_aside)
     except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         logging.info('[FreeVideo] Earlier weights not deleted: %s', type(error).__name__)
 

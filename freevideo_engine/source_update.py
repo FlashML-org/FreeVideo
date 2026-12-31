@@ -161,16 +161,32 @@ def note_again(candidate, home, folder):
     if path.exists():
         return
     try:
-        value = source.manifest(source.read_json(source.io_path(folder) / 'receipt.json')['manifest'])
+        value = applied(folder)
         if same_build(value['build'], candidate):
             source.atomic_json(path, {'overlay': Path(folder).name, 'identity': value['identity']})
     except (OSError, ValueError, KeyError, TypeError):
         pass
 
 
+def applied(folder):
+    """The manifest of an update applied here, as far as it says what it is. A newer executable may take more source
+    than this one: the release signature vouches for a manifest over this one's limits. It is known by it, gone forward to and
+    cleared away; what this executable itself opens or fetches goes through source.manifest as ever."""
+    receipt = source.read_json(source.io_path(folder) / 'receipt.json')
+    value = receipt['manifest']
+    if receipt['sha256'] != source.sha(source.canonical(value)):
+        raise ValueError('Overlay receipt changed')
+    try:
+        return source.manifest(value)
+    except ValueError:
+        if not signed(value):
+            raise
+        return value
+
+
 def made_for(folder):
-    """The base an applied update was made for: only an executable with that base can open it."""
-    return source.manifest(source.read_json(source.io_path(folder) / 'receipt.json')['manifest'])['base']
+    """The base an applied update names as its own: only an executable with that base can open it, and checks it all then."""
+    return source.read_json(source.io_path(folder) / 'receipt.json')['manifest']['base']
 
 
 def intact(folder, count):
@@ -179,10 +195,8 @@ def intact(folder, count):
     without the update, as an older version."""
     folder = source.io_path(folder)
     try:
-        receipt = source.read_json(folder / 'receipt.json')
-        value = source.manifest(receipt['manifest'])
-        if (receipt['sha256'] != source.sha(source.canonical(value)) or folder.name != source.overlay_name(value)
-                or not signed(value)):
+        value = applied(folder)
+        if folder.name != source.overlay_name(value) or not signed(value):
             return False
         files = [path for path in (folder / 'files').rglob('*') if not path.is_dir()]
         for path in files:
@@ -204,9 +218,8 @@ def cleanup(home, keep):
         try:
             if folder.is_symlink() or {p.name for p in folder.iterdir()} != {'receipt.json', 'files'}:
                 continue
-            receipt = source.read_json(folder / 'receipt.json')
-            value = source.manifest(receipt['manifest'])
-            if source.overlay_name(value) != folder.name or receipt['sha256'] != source.sha(source.canonical(value)):
+            value = applied(folder)
+            if source.overlay_name(value) != folder.name:
                 continue
             composed = home / 'source-overlay' / folder.name
             if composed.exists():

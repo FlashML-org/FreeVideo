@@ -376,7 +376,8 @@ def output_summary(report, relative_video):
                 sampling_plan=sampling_plan(report),
                 low_memory=bool(report.get('low_memory_mode')),
                 compatible_mode=report.get('compat_route') == 'no-local-build',
-                virtual_memory=virtual_memory_short(video) is not None,
+                # The page's advice is to leave the page file to Windows: said where that was not so already.
+                virtual_memory=(virtual_memory_short(video, report.get('resource_planning')) or dict(managed=True))['managed'] is False,
                 thermal=thermal_slowdown(worker_gpu(report)),
                 power_limit=power_limited(worker_gpu(report)),
                 shared_gpu=shared_gpu_note(worker_gpu(report)),

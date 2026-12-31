@@ -553,7 +553,7 @@ def first_pass_policy(profile, canvas, sampling_plan):
                       precision='int8' if profile['engine'].get('linear_compute') == 'int8' else 'fp8',
                       canvas=first, allow_capacity_trial=policy.get('capacity_trial', False),
                       allow_host_trial=policy.get('host_trial', False),
-                      loaded_blocks=profile['engine'].get('resident_blocks')).legacy_profile()
+                      loaded_blocks=profile['engine'].get('resident_blocks'), four_heads=policy.get('four_heads', False)).legacy_profile()
     selected['engine']['steps'] = sampling_plan['base_steps']
     selected['policy']['engine']['steps'] = sampling_plan['base_steps']
     return dict(geometry=first, profile=selected)
@@ -597,6 +597,13 @@ def clamp_first_pass_for_retry(first_policy, retry_profile):
     return policy, clamped
 
 
+def keeps_everything_on_retry(attempts):
+    """Whether only the head group ever went back (adaptive.four_heads): the first pass is planned with it, and nothing else of its
+    placement is narrowed to what the second pass has. What an earlier attempt narrowed stays narrowed."""
+    decisions = [row.get('decision') or {} for row in attempts or []]
+    return bool(decisions and decisions[-1].get('four_heads') and not any(each.get('changes') for each in decisions[:-1]))
+
+
 def keeps_first_pass_on_retry(attempts, max_retries):
     """Whether the retry now starting may keep the first pass's planned placement.
 
@@ -606,6 +613,10 @@ def keeps_first_pass_on_retry(attempts, max_retries):
     sizes were the cause cannot fail the request twice.
     """
     rows = list(attempts or [])
+    if rows and (rows[-1].get('decision') or {}).get('four_heads'):
+        return True
+    # A return to four heads is no rung of the ladder: the attempt after it is the first one that is.
+    rows = [row for row in rows if not (row.get('decision') or {}).get('four_heads')]
     if len(rows) != 2 or len(rows) - 1 >= max_retries:
         return False
     decision = rows[-1].get('decision') or {}

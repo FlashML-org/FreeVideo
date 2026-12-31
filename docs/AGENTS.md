@@ -208,7 +208,7 @@ released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` re
 | `prompt` | required | H3 prompt text, or `{"from_job": id}` of an `enhance` job; add `"fallback": text` to generate from that text when the rewrite fails (the job then has `prompt_fallback: true`). `GET /guide` explains the format. |
 | `width`, `height` | 1344 × 768 | Multiples of 32, 256 to 16384 (the most a side of a video file has); how large a video this computer has the memory for shows when it is made. For another size, use the nearest multiple on each side (1000 × 560 → 992 × 544 or 992 × 576). |
 | `aspect`, `megapixels` | 16:9, 0.98 | Instead of width/height, computed exactly as the studio does. 9:16 gives 768 × 1344. |
-| `seconds` | 10 | 1.625 to 7200, at most 8 parts (see below). Under 30 s defaults to one generation when the device supports the size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s (the last part can be 2 s when `continue_from` continues a saved video), and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Single-block output keeps its 17n+5 canvas; multi-block output is cut to the planned duration. `POST /plan` shows the plan. |
+| `seconds` | 10 | 1.625 to 7200. Under 30 s defaults to one generation when the device supports the size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s (the last part can be 2 s when `continue_from` continues a saved video), and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Single-block output keeps its 17n+5 canvas; multi-block output is cut to the planned duration. `POST /plan` shows the plan. |
 | `single` | false | `true`: one generation however long, when this device fits the size and length. |
 | `block_seconds` | | The length of each part of a video in parts, whole seconds from 5. |
 | `seed` | random | The job reports the seed it used. |
@@ -221,8 +221,8 @@ released), `no_answer`, or `nothing_held` (already free). `release_gpu_after` re
 | `loras` | | `[{"name": "style.safetensors", "strength": 0.8}]`, names from ComfyUI's `loras` folders (listed in `GET /`; trigger words saved for a LoRA are in `lora_trigger_words` and are added to the prompt unless `add_trigger_words` is false). Strength −100 to 100. |
 | `allow_empty_prompt` | false | `true` with `"prompt": ""` generates without a description. |
 | `add_trigger_words` | true | `false`: the prompt is generated exactly as written. |
-| `preview` | false | Two-pass only: stop after the half-size first pass. |
-| `refine_from` | | A finished preview job (or saved video id): run its full-size second pass. Use it alone. |
+| `preview` | false | Two-pass only: stop after the first pass, a lower-resolution video. |
+| `refine_from` | | A finished preview job (or saved video id): run its full-size second pass. Use it alone. `{"file": …}` names an uploaded video, with `upscale_to` `"fast"` or `"4k"` only. |
 | `upscale_to` | | With `refine_from` a finished video (not a preview): make it larger from its own request: `""` the detailed 1.5× step, `"fast"` the quick 1.5× size, `"4k"` the 4K size. |
 | `force_regenerate` | false | Skip the saved-result cache. |
 | `label`, `project`, `metadata` | | Your own bookkeeping, returned with the job. |
@@ -322,9 +322,9 @@ cores; three 6.6 s clips took 7–8 s.
 
 ## A short drama in one request
 
-The drama tools are for a film of several shots, each picked from takes. One video, however many parts it takes, is one `generate` job; 30 s or more, or beyond the device limit, continues and joins automatically. One video has at most 8 parts: continuing a saved video counts the parts it already has, and a request past the limit is refused with the longest `seconds` that still fits. To polish an idea first, run `enhance`, then `generate`.
+The drama tools are for a film of several shots, each picked from takes. One video, however many parts it takes, is one `generate` job; 30 s or more, or beyond the device limit, continues and joins automatically. One video can be up to 7200 s long; continuing a saved video counts the parts it already has. To polish an idea first, run `enhance`, then `generate`.
 
-Cut by default. Wherever the film can change shot, make the new shot from the reference pictures it should have (cast cards, scene pictures) instead of continuing the previous video. Continue a video only for a long take that cannot be cut, an action that must stay unbroken, or sound that must stay unbroken, and continuing again and again is not recommended. Each continued part is at least 5 seconds, and the last one can be as short as 2 seconds. One video has at most 8 parts (the first and 7 continuations, about 110 seconds in all) when every continued part is at least 10 seconds; with a continued part shorter than 10 seconds it has at most 4 parts, unless first_frame_reference is true. Filling that is not recommended. Past it, cut to a new shot.
+Cut by default. Wherever the film can change shot, make the new shot from the reference pictures it should have (cast cards, scene pictures) instead of continuing the previous video. Continue a video only for a long take that cannot be cut, an action that must stay unbroken, or sound that must stay unbroken, and continuing again and again is not recommended. Each continued part is at least 5 seconds, and the last one can be as short as 2 seconds. One video can be up to 2 hours long and has no smaller limit on its parts, but past 8 parts people and colors may change more and more: cut to a new shot where the film allows it, and make the long take where the user wants it.
 
 ```json
 {"jobs": [

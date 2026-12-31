@@ -1,8 +1,10 @@
 // Picture size: any area inside the model's range at the chosen shape, in steps of 32 pixels. "Standard" and
 // "High" are two quick points on the scale, not the only choices. The engine checks width and height, not tiers.
-// Each model is limited by the pixels its maker lists, not by a side length: H3 Image 4 to 16 MP, Qwen-Image 2.1 up
-// to 2400 × 1792, MOSS-Image up to 4 MP (2048 × 2048). A side is at least 256, so the longest side a model can reach
-// is its area over 256, and no side passes what a picture can be saved with (image_model.MOST_SIDE, 65472).
+// Each model is limited by its pixels (image_model.MOST_PIXELS), not by a side length: H3 Image 4 MP to 5632 × 4224,
+// Qwen-Image 2.1 up to 16 MP (4096 × 4096) from words alone, MOSS-Image up to 6 MP (2816 × 2112). A side is at least 256,
+// so the longest side a model can reach is its area over 256, and no side passes what a picture can be saved with
+// (image_model.MOST_SIDE, 65472). Qwen-Image makes more than its recommended area only up to a width and
+// a height (QWEN_SIDES).
 import { createFrameChip } from './glass/frame_picker.js';
 import { el, t, tip } from './image_view_ui.js';
 
@@ -10,11 +12,11 @@ export const SNAP = 32;
 export const MP = 1e6;
 export const H3 = 'minimax-h3-image', QWEN = 'qwen-image-2.1-turbo', MOSS = 'moss-image-sft';
 export const RANGES = Object.freeze({
-    [H3]: Object.freeze({minArea: 2048 * 2048, maxArea: 4096 * 4096, minSide: 256, maxSide: 65472, step: .5 * MP,
+    [H3]: Object.freeze({minArea: 2048 * 2048, maxArea: 5632 * 4224, minSide: 256, maxSide: 65472, step: .5 * MP,
         presets: Object.freeze({standard: 2048 * 2048, high: 4096 * 4096})}),
-    [QWEN]: Object.freeze({minArea: 0, maxArea: 2400 * 1792, minSide: 256, maxSide: 16800, step: .1 * MP,
+    [QWEN]: Object.freeze({minArea: 0, maxArea: 4096 * 4096, minSide: 256, maxSide: 16800, anyShape: 2400 * 1792, longSide: [4704, 4096], step: .1 * MP,
         presets: Object.freeze({standard: 1024 * 1024, high: 1280 * 1280})}),
-    [MOSS]: Object.freeze({minArea: 0, maxArea: 2048 * 2048, minSide: 256, maxSide: 16384, step: .1 * MP,
+    [MOSS]: Object.freeze({minArea: 0, maxArea: 2816 * 2112, minSide: 256, maxSide: 23232, step: .1 * MP,
         presets: Object.freeze({standard: 1024 * 1024, high: 2048 * 2048})}),
 });
 export const RATIOS = Object.freeze(['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3']);
@@ -28,10 +30,16 @@ export function ratioValue(ratio) {
     return w > 0 && h > 0 ? w / h : 1;
 }
 
+// The most pixels this model makes at this shape (image_model.most_pixels, from words alone).
+export function mostArea(model, ratio) {
+    const {maxArea, anyShape, longSide} = rangeOf(model), r = ratioValue(ratio);
+    return longSide ? Math.max(anyShape, Math.min(maxArea, Math.floor(longSide[r < 1 ? 1 : 0] ** 2 / Math.max(r, 1 / r) + .001))) : maxArea;
+}
+
 // The areas this model accepts at this shape: its own area limits, narrowed by the side limits.
 export function areaRange(model, ratio) {
     const range = rangeOf(model), r = ratioValue(ratio), long = Math.max(r, 1 / r);
-    return {min: Math.max(range.minArea, range.minSide ** 2 * long), max: Math.min(range.maxArea, range.maxSide ** 2 / long)};
+    return {min: Math.max(range.minArea, range.minSide ** 2 * long), max: Math.min(mostArea(model, r), range.maxSide ** 2 / long)};
 }
 
 const snap = (value, mode = 'round') => Math.max(SNAP, Math[mode](value / SNAP) * SNAP);
@@ -41,11 +49,14 @@ const clampSide = (value, range) => Math.min(Math.floor(range.maxSide / SNAP) * 
 export function sizeFor(model, ratio, area) {
     const range = rangeOf(model), r = ratioValue(ratio), limits = areaRange(model, r);
     const target = Math.min(limits.max, Math.max(limits.min, Number(area) || range.presets.standard));
+    // The quick points of H3 Image and MOSS-Image do not round past the high one's own 16 and 4 MP.
+    if ((model === H3 || model === MOSS) && target <= range.presets.high) limits.max = Math.min(limits.max, range.presets.high);
     const w0 = Math.sqrt(target * r), h0 = w0 / r;
     let width = clampSide(snap(w0), range), height = clampSide(snap(h0), range);
     // Rounding may step outside the area limits; go the other way on the side that moved most.
     if (width * height < limits.min) { width = clampSide(snap(w0, 'ceil'), range); height = clampSide(snap(h0, 'ceil'), range); }
-    if (width * height > limits.max) { width = clampSide(snap(w0, 'floor'), range); height = clampSide(snap(h0, 'floor'), range); }
+    // The limit at the shape the steps made: Qwen-Image's longest side stands when only the other one was rounded up.
+    if (width * height > (range.longSide ? mostArea(model, width / height) : limits.max)) { width = clampSide(snap(w0, 'floor'), range); height = clampSide(snap(h0, 'floor'), range); }
     return {width, height};
 }
 

@@ -300,14 +300,13 @@ export function videoTimestamp(row, t, language = LANGUAGE) {
 // The levels by the names a saved video's settings use (comfy_library.run_settings, from tiers).
 const SAVED_LEVELS = Object.freeze({light: 'Light', medium: 'Medium', high: 'High', max: 'Max'});
 
-// A saved video's quality level as the level control names it; '' when its settings name none. A preview's second pass
-// that ran at another level than the one asked names the level it ran at, as coming from a preview.
+// A saved video's quality level as the level control names it; '' when its settings name none.
 export function runLevelText(settings, t) {
-    const level = settings?.level;
+    const level = (!settings?.made?.own && settings?.made?.level) || settings?.level;
     const tier = level === 'fast' ? FAST_EFFORT : SAMPLING_EFFORTS.find(item => item.name === SAVED_LEVELS[level]);
     if (!tier) return '';
     const name = effortName(t, tier);
-    return settings.preview_first ? t('{level} (Preview first)', '{level}（先出预览）', {level: name}) : name;
+    return settings.preview ? t('{level} (Preview)', '{level}（预览）', {level: name}) : name;
 }
 
 // The settings a work was made with, as [label, words] lines in the order the info shows them: a picture's model (the
@@ -325,7 +324,7 @@ export function runSettingsLines(row, t, facts = null) {
     }
     const settings = row?.settings || {};
     const level = runLevelText(settings, t);
-    if (level) lines.push([t('Quality level', '质量档位'), level, !!settings.preview_first]);
+    if (level) lines.push([t('Quality level', '质量档位'), level, !!settings.preview]);
     if (Number.isSafeInteger(settings.seed) && settings.seed >= 0) lines.push([t('Seed', '种子'), String(settings.seed)]);
     const loras = (Array.isArray(settings.loras) ? settings.loras : []).filter(item => typeof item?.name === 'string' && item.name && Number.isFinite(item.strength));
     if (loras.length) lines.push(['LoRA', loras.map(item => `${item.name} ${item.strength}`).join(t(', ', '、'))]);
@@ -333,7 +332,7 @@ export function runSettingsLines(row, t, facts = null) {
     return lines;
 }
 
-// The words in brackets at the end of a value ("Light (Preview first)") stay one piece: an inline block, placed whole on the
+// The words in brackets at the end of a value ("Light (Preview)") stay one piece: an inline block, placed whole on the
 // next line where the line has no room for it, and never wider than the line (max-width), so it can still wrap inside.
 export function holdNote(element) {
     const text = element?.lastChild;

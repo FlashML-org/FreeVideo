@@ -25,6 +25,8 @@ def planned(system, profile, canvas):
     """What to watch in the pass that `profile` was planned for, or None where eight heads are not new."""
     from .policy import WINDOWS_INT8_HEAD8_LONG_FRAMES, WINDOWS_INT8_HEAD8_LONG_ROWS, WINDOWS_SMALL_HEAD8_FRAMES
     engine = profile['engine']
+    if (system == 'Windows' and engine.get('head_chunk') == 8 and (profile.get('policy') or {}).get('counted_heads')):
+        return dict(video_tokens=canvas['video_tokens'], frames=canvas['frames'])
     if (system != 'Windows' or engine.get('head_chunk') != 8 or engine.get('linear_compute') != 'int8'
             or not WINDOWS_SMALL_HEAD8_FRAMES < canvas['frames'] <= WINDOWS_INT8_HEAD8_LONG_FRAMES
             or rows(canvas) > WINDOWS_INT8_HEAD8_LONG_ROWS):

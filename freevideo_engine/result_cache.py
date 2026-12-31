@@ -9,6 +9,7 @@ import threading
 import time
 from collections import OrderedDict
 
+from . import proxy_identity
 from .monitoring import save
 from .storage import fingerprint
 
@@ -193,13 +194,58 @@ def media_identity(extra, file=_file):
     return media
 
 
-def request_key(prompt, seed, canvas, sampling_plan, extra, machine, resources, source, environment, *, inspection=None):
+# What the engine's command says beside the request itself, and how many values follow it: where this run reads and writes,
+# how much memory it may take, and what is in the key by its content.
+NOT_ASKED = {'--out': 1, '--prompt-file': 1, '--conditioning': 1, '--media': 1, '--region-edit': 1, '--upscale-from': 1,
+             '--resume-run': 0, '--stopped-run': 1, '--allow-empty-prompt': 0,
+             '--gpu-reserve-gib': 1, '--ram-reserve-gib': 1, '--vram-gib': 1, '--ram-gib': 1,
+             '--hide-tail': 0}      # where it is used, its frames are in the sampling plan's part of the key
+
+
+# How this run is started and on which card, not what it makes: the process, its records and what it is known by, new at every start of
+# FreeVideo. Some are added on the way, and the key is taken again at the end. The card is in the key by its kind (_card).
+STARTED = {'FREEVIDEO_RESIDENT_SESSION', 'FREEVIDEO_RUNTIME_LOCK_FD', 'FREEVIDEO_RUNTIME_LOCK_HANDLE', 'FREEVIDEO_CARD_HOLDERS',
+           'FREEVIDEO_HOST_PID', 'FREEVIDEO_COMFY_LOG', 'FREEVIDEO_START_TOKEN', 'FREEVIDEO_SERVICE_NOTE', 'FREEVIDEO_LAUNCHER_SESSION',
+           proxy_identity.ENV, 'FREEVIDEO_LAUNCHER_BRIDGE', 'FREEVIDEO_POOL_TOKEN', 'FREEVIDEO_POOL_CONTROL',
+           'FREEVIDEO_EXECUTOR_DEVICE', 'FREEVIDEO_OWN_VISIBLE_DEVICES', 'FREEVIDEO_USER_VISIBLE_DEVICES', 'FREEVIDEO_USER_DEVICE_ORDER',
+           'FREEVIDEO_GPU_ALLOW', 'FREEVIDEO_MULTI_GPU', 'FREEVIDEO_LOCK_PATH', 'CUDA_VISIBLE_DEVICES', 'CUDA_DEVICE_ORDER',
+           'FREEVIDEO_BACKGROUND_COMPILE', 'FREEVIDEO_PROMPT_PRESTART',
+           'FREEVIDEO_MAPPED_READS'}         # the last: where the same bytes come from
+
+
+def _card(machine):
+    """The installation's record with its card by kind where that is known: another card of the same kind makes the same video."""
+    if not machine.get('gpu_name'):
+        return machine
+    machine = {k: v for k, v in machine.items() if k != 'gpu_uuid'}
+    if isinstance(machine.get('hardware'), dict):
+        machine['hardware'] = {k: v for k, v in machine['hardware'].items() if k != 'gpu_uuid'}
+    return machine
+
+
+def made_of(command):
+    """The arguments of an engine command (what follows `generate`) that say what is made, in their order.
+
+    Every one that is not in NOT_ASKED: one that is added later counts from its first day, so a finished video is never
+    handed back for a request that differs in it. At worst the same video is made once more."""
+    rest, result = list(command[command.index('generate') + 1:]), []
+    while rest:
+        word = rest.pop(0)
+        if word in NOT_ASKED:
+            del rest[:NOT_ASKED[word]]
+        else:
+            result.append(word)
+    return result
+
+
+def request_key(prompt, seed, canvas, sampling_plan, extra, machine, source, environment, *, inspection=None, region=None,
+                arguments=()):
     """Fail closed to ordinary generation if an installation cannot be identified.
 
-    Automatic placement is a policy, not a fixed free-memory reading. Preserve
-    its code, user settings and GPU identity; changing live free RAM alone must
-    not prevent reusing an already finished video. Force regeneration bypasses
+    Placement never changes the video: neither the memory that is free nor the
+    memory the person leaves to other programs is in the key. Force regeneration bypasses
     lookup when measuring a new placement or fresh performance.
+    `arguments`: made_of() the the engine's command, so that nothing it is told is left out here.
     """
     def phase(name, operation):
         return inspection.measure(name, operation) if inspection else operation()
@@ -207,6 +253,10 @@ def request_key(prompt, seed, canvas, sampling_plan, extra, machine, resources, 
         return _file(path, content=content, inspection=inspection)
     def tree(path, code=False):
         return _tree(path, code=code, inspection=inspection)
+    def given(word):
+        # A file that is named by its place can be replaced there.
+        path = Path(word)
+        return [word, file(path)] if path.is_absolute() and path.is_file() else word
     try:
         root = Path(machine['root'])
         code = phase('code', lambda: {'engine': tree(Path(source) / 'freevideo_engine', code=True),
@@ -225,11 +275,11 @@ def request_key(prompt, seed, canvas, sampling_plan, extra, machine, resources, 
             # Mac placement has its own unified-memory policy. NVIDIA's
             # compatibility levels do not apply; machine below retains the
             # actual Apple device identity, without a fabricated GPU UUID.
-            settings = dict(resources=resources, macos=platform.mac_ver()[0])
+            settings = dict(macos=platform.mac_ver()[0])
         else:
             from .compatibility import Store
             compatibility = phase('settings', lambda: Store(root).status({'gpu_uuid': machine['gpu_uuid'], 'system': platform.system()}))
-            settings = dict(resources=resources, compatibility=compatibility['level'])
+            settings = dict(compatibility=compatibility['level'])
         tuning = root / 'tuning' / 'state.json'
         if tuning.exists():
             saved = json.loads(tuning.read_text(encoding='utf-8'))
@@ -259,17 +309,18 @@ def request_key(prompt, seed, canvas, sampling_plan, extra, machine, resources, 
         if inspection:
             inspection.phases['inputs'] = time.monotonic() - input_started
             inspection.check()
-        # How this run is started, not what it makes. Some of it is added on the way, and the key is taken again at the end.
-        ignored = {'FREEVIDEO_RESIDENT_SESSION', 'FREEVIDEO_RUNTIME_LOCK_FD', 'FREEVIDEO_RUNTIME_LOCK_HANDLE', 'FREEVIDEO_CARD_HOLDERS'}
         prefixes = ('FREEVIDEO_', 'CUDA_', 'NVIDIA_', 'PYTORCH_', 'TORCH_', 'TRITON_')
         if native:
             prefixes += ('MLX_', 'MTL_', 'METAL_')
-        compute_env = {k: v for k, v in environment.items() if k not in ignored and k.startswith(prefixes)}
+        compute_env = {k: v for k, v in environment.items() if k not in STARTED and k.startswith(prefixes)}
         return _key(dict(schema=2, prompt=prompt, seed=seed, canvas=canvas, sampling_plan=sampling_plan,
-                         media=media, conditioning=conditioning, machine=machine, settings=settings,
+                         media=media, conditioning=conditioning, machine=_card(machine), settings=settings,
                          models=models, code=code, packages=packages, environment=compute_env,
+                         **({'arguments': [given(word) for word in arguments]} if arguments else {}),
                          **({'original_audio': {k: v for k, v in extra['original_audio'].items() if k != 'path'}}
-                            if extra.get('original_audio') else {})))
+                            if extra.get('original_audio') else {}),
+                         # A redrawn area: the video it is drawn into, by its content, and where and when in it.
+                         **({'region_edit': dict(region, clip=file(region['clip'], content=True))} if region is not None else {})))
     except TimeoutError:
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):

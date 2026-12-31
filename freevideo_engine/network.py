@@ -976,7 +976,7 @@ _CURL_CLASSES = dict([*((code, 'tls') for code in (35, 51, 53, 54, 58, 59, 60, 6
 # download_here's own reasons for stopping a transfer.
 _REASON_CLASSES = {'no-progress': 'no-progress', 'slow-transfer': 'slow', 'faster-source': 'faster-source',
                    'integrity-mismatch': 'integrity', 'response-size-exceeded': 'size',
-                   'web-page': 'web-page', 'incomplete-answer': 'size', 'curl-unavailable': 'download-tool',
+                   'web-page': 'web-page', 'incomplete-answer': 'incomplete', 'curl-unavailable': 'download-tool',
                    'source-does-not-support-range': 'no-resume', 'redirect-refused': 'redirect'}
 
 
@@ -1418,11 +1418,13 @@ ROUND_PROGRESS_BYTES = 64 * 2**20
 OUTAGE_SECONDS, TOGETHER_SECONDS = float('inf'), 5     # an installation waits for the network it had, a whole night too
 RECONNECT_WAITS = 5, 10, 20, 60     # between the rounds of a download that waits for its connection; the last one goes on
 REQUEST_WAITS = 30 * 60             # a video that needs a file waits this long for a connection it had: others stand behind it
-AWAY_SECONDS = 15                   # a download that had a connection and gets nothing for so long says so, whichever try it is at
+AWAY_SECONDS = 15                   # a download that gets nothing for so long, or reaches no source, says so, whichever try it is at
+UNANSWERED_SECONDS = 60             # the same where no source answered at all: that can also be a first connection that is slow
 REST_SECONDS = 10 * 60              # a source with no connection and not one byte so far is asked again after this
 WRONG_FILES = 3                     # a file that arrives whole and fails its check this often is not waited for
 STAYS = 2                           # how often a source that broke off is asked again at once, unless much arrived since
 NO_CONNECTION = frozenset(('dns', 'connect', 'timeout', 'reset', 'proxy', 'no-progress'))
+NO_WAY = frozenset(('dns', 'connect'))      # those that a slow network or a slow proxy does not give
 _arrived = [None]           # when a byte last came in, by any download of this process
 
 
@@ -1531,13 +1533,14 @@ told = [None]       # who shows this process's downloads: called with the second
 
 
 def says_away(network):
-    """Whether nothing has come in for a while, by any download of this process, though something did before: then whoever shows the
-    download hears it, once a second. The tries of one round alone take most of a minute, and a silent connection has its own limit."""
-    if not told[0] or _arrived[0] is None or 'asked_since' not in network:
+    """Whether nothing has come in for a while, by any download of this process, though something did before, or though every source was
+    asked and none could be reached: then whoever shows the download hears it, once a second. The tries of one round alone take most
+    of a minute, and a silent connection has its own limit. A first connection that is only slow is not one that is away."""
+    if not told[0] or 'asked_since' not in network or _arrived[0] is None and 'unreached' not in network:
         return False
     now = time.monotonic()
-    seconds = now - max(network['asked_since'], _arrived[0])
-    if seconds < AWAY_SECONDS:
+    seconds = now - max(network['asked_since'], _arrived[0] or network['asked_since'])
+    if seconds < (AWAY_SECONDS if _arrived[0] is not None else network['unreached']):
         return False
     if now - network.get('said_away', now - 1) >= 1:
         network['said_away'] = now
@@ -1824,9 +1827,12 @@ def download(candidates, path, expected, *args, keep_going=False, **options):
     source record) go to a short folder first, and whatever is left there comes back, also after a failure.
     One process at a time fetches a given path (download_lease).
     """
+    from . import model_notes
     path = Path(path)
     with download_lease(path, options.get('network'), options.get('category', 'download')):
         try:
+            if not io_path(path).is_file():
+                model_notes.put(io_path(path.with_suffix(path.suffix + '.partial')), expected)
             if keep_going is False:
                 return _download(candidates, path, expected, *args, **options)
             network = options['network'] = dict(options.get('network') or {}, keep_going=True, asked_since=time.monotonic())
@@ -2383,7 +2389,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         continue
                 current_size = parts.held() if parts else partial.stat().st_size if partial.exists() else 0
                 if parts:
-                    if current_size < size and process.returncode not in (23, 35) and not (stalled or slow or oversized or faster is not None):
+                    if (current_size < size and process.returncode not in (23, 35) and not parts.away(process.returncode, status)
+                            and not (stalled or slow or oversized or faster is not None)):
                         # Not a word against the source yet: it is asked once more, in the usual way where it does not give parts, or
                         # where several connections twice broke off before they had brought much.
                         broke_early[name, route] = 0 if parts.got_on() else broke_early.get((name, route), 0) + 1
@@ -2578,6 +2585,10 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                       retained_bytes=partial.stat().st_size, reason='resume-unavailable')
                 retain_partial(partial, 'restart-approved', network=network, category=category, source=name)
         cycle += 1
+        network.pop('unreached', None)
+        why = {row['error_class'] for row in failures.values()}
+        if {row[0] for row in candidates} <= {name for name, _ in failures} and why <= NO_CONNECTION:
+            network['unreached'] = AWAY_SECONDS if why <= NO_WAY else UNANSWERED_SECONDS
         have = partial.stat().st_size if partial.exists() else 0
         if patient and not rejected and have >= reached + ROUND_PROGRESS_BYTES:
             cycle, reached = 1, have

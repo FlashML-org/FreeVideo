@@ -109,10 +109,7 @@ def validate(payload, *, saved=False):
         else:
             planned = chain_plan.plan(payload['seconds'], payload.get('single', False), payload.get('max_frames'),
                                       payload.get('single_limit_seconds'), payload.get('block_seconds'),
-                                      continued=source is not None,
-                                      # as the page's plan reads it; a task request names it `first_frame` (plan_options)
-                                      first_frame=any(payload.get(key) is True
-                                                      for key in ('first_frame_reference', 'first_frame')))
+                                      continued=source is not None)
         inputs = prompt[node]['inputs']
         text, seed = payload.get('text', inputs.get('text')), payload.get('seed', inputs.get('seed'))
         if not isinstance(text, str):
@@ -258,6 +255,18 @@ def reworks(record):
     """Whether the chain works on a video already made: its second pass, or a region of it drawn again."""
     inputs = record['snapshot']['prompt'][record['node']]['inputs']
     return bool(inputs.get('refine_from') or inputs.get('region_edit'))
+
+
+def redrawn_from(record):
+    """Where the part begins in a video drawn again in a selected area (region_video.seams); nothing for any other chain."""
+    asked = record['snapshot']['prompt'][record['node']]['inputs'].get('region_edit')
+    if not asked:
+        return {}
+    from . import region_video
+    try:
+        return region_video.seams(json.loads(asked) if isinstance(asked, str) else asked)
+    except (AttributeError, TypeError, ValueError):
+        return {}
 
 
 def divided(texts):

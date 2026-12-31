@@ -1,0 +1,1 @@
+var e=e=>e?.closest(`[data-list-row]`)?.dataset.listRow??null,t=e=>`[data-list-row="${CSS.escape(e)}"]`;export{e as n,t};

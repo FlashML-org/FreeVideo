@@ -8,14 +8,20 @@ from functools import lru_cache
 from pathlib import Path
 import json
 
-# A .json like the engine's other tables: launchers already installed take no other kind of data file in an update.
+from . import packed_text
+
 WORDS = Path(__file__).parent / 'word_tables' / 'hant_words.json'
+
+
+def entries():
+    """{word: how it is written, '' where its characters say so}, as scripts/hant_words.py made it."""
+    return json.loads(packed_text.read(WORDS))
 
 
 @lru_cache(maxsize=1)
 def _table():
     single, words = {}, {}
-    for key, value in json.loads(WORDS.read_text(encoding='utf-8')).items():
+    for key, value in entries().items():
         if len(key) == 1:
             single[key] = value
         else:

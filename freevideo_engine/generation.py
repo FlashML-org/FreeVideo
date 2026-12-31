@@ -98,7 +98,12 @@ SET_KEY = 'freevideo_set'
 MODEL_KEY, LORA_KEY = 'freevideo_model', 'freevideo_model_lora'
 # False: that set leaves out the sparse attention the model brings. Not there: the engine uses it where it was measured.
 SPARSE_KEY = 'freevideo_model_sparse'
-GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY, ATTENTION_KEY, SET_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY)
+# What was chosen and is not used for this video, {name, why} (levels.not_used), for its record on this computer.
+NOT_USED_KEY = 'freevideo_not_used'
+# What a page says of its request (accel_use.stamp takes both out): that it is refused rather than made without the acceleration it
+# names, and the id of the level the person set aside for this video.
+MUST_KEY, ASIDE_KEY = 'freevideo_set_must', 'freevideo_set_aside'
+GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY, ATTENTION_KEY, SET_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY, NOT_USED_KEY, MUST_KEY, ASIDE_KEY)
 
 
 def requested_level(prompt, node_id):
@@ -120,6 +125,16 @@ def chosen_set(prompt, node_id):
     node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
     value = (node.get('inputs') or {}).get(SET_KEY) if isinstance(node, dict) else None
     return value if isinstance(value, str) else ''
+
+
+def not_used(prompt, node_id):
+    """What a request's graph says was chosen and is not used (NOT_USED_KEY), or None."""
+    from .levels import NOT_USED
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    value = (node.get('inputs') or {}).get(NOT_USED_KEY) if isinstance(node, dict) else None
+    if not isinstance(value, dict) or value.get('why') not in NOT_USED or not isinstance(value.get('name'), str):
+        return None
+    return dict(name=value['name'][:200], why=value['why'])
 
 
 def chosen_model(prompt, node_id):
@@ -184,7 +199,7 @@ def validate_inputs(text, width, height, seconds, seed, continue_from='', frames
             validate_steps(base_steps, refine_steps, two_pass)
             if preview and not two_pass:
                 return message(InputError('preview', 'Preview first needs the faster second pass.'))
-        comfy_bridge.installation()
+        comfy_bridge.installation(standing=True)        # a setup under way is waited for when its turn comes (run)
     except (OSError, ValueError, KeyError) as error:
         from .continuation import UNSUPPORTED
         if str(error).startswith(UNSUPPORTED):
@@ -231,11 +246,11 @@ FIELDS = ('text', 'width', 'height', 'seconds', 'seed', 'first', 'last', 'refere
           'continue_from', 'frames', 'first_frame_reference', 'voice_reference', 'hide_tail', 'step_cache',
           'upscale_factor', 'allow_empty_prompt', 'chain', 'upscale_from', 'upscale_to', 'fast_mode',
           'shown_estimate', 'not_rewritten', 'requested_level', 'region_edit', 'attention', 'chosen_set',
-          'model', 'model_lora', 'model_sparse')
+          'model', 'model_lora', 'model_sparse', 'not_used')
 # Inputs added after parts were first saved for the engine: a request without one reads its default.
 LATER = {'upscale_from': '', 'upscale_to': '', 'fast_mode': 'none', 'shown_estimate': None, 'not_rewritten': False,
          'requested_level': None, 'region_edit': '', 'attention': '', 'chosen_set': '',
-         'model': '', 'model_lora': '', 'model_sparse': None}
+         'model': '', 'model_lora': '', 'model_sparse': None, 'not_used': None}
 
 
 NO_REDRAW_ON_MAC = 'Redrawing an area is not available on Mac yet'
@@ -290,22 +305,27 @@ def run(inputs, host):
     engine's own choice), chosen_set (which choice of a set that was, '' for none), model and model_lora (the names of that
     set's model and its acceleration LoRA, '' for the installation's own model) and model_sparse (False: without the sparse
     attention that model brings). Returns dict(output, report, measured, summary, relative, output_root, reused)."""
-    from . import accel_use
+    from . import accel_use, first_generation, setup_under_way
+    first_generation.mark()             # a generation starts: Create stops offering its first-run example prompts
+    if setup_under_way.wait(comfy_bridge.installation_root(), cancelled=lambda: host.cancel_requested(), publish=lambda row: host.publish(row)) and host.cancel_requested():
+        host.publish({'label': 'Generation cancelled', 'phase': 'cancelled', 'overall': {'status': 'cancelled'}})
+        raise InterruptProcessingException('Cancelled')
     # What was asked for, for the video's record: taken before a film's own model takes the place of the chosen one (settle),
     # and it stays so when the video is made without it.
     asked = accel_use.queued(inputs.get('requested_level'), inputs.get('attention') or '', inputs.get('chosen_set') or '')
     named = (asked[0], asked[2]) if accel_use.shown() else (None, '')
+    chosen_one = bool(inputs.get('model')) and not inputs.get('continue_from') and not inputs.get('not_used')
     inputs, made_for, set_gone, second = accel_use.settle(inputs, lambda: host.output_root())      # asked for only where a set needs it
+    if set_gone and chosen_one:
+        from .levels import gone_at
+        inputs = dict(inputs, not_used=gone_at(comfy_bridge.installation_root, asked[2]))
     (text, width, height, seconds, seed, first, last, references, loras, conditioning, media, two_pass,
      force_regenerate, base_steps, refine_steps, preview, refine_from, continue_from, frames, first_frame_reference,
      voice_reference, hide_tail, step_cache, upscale_factor, allow_empty_prompt, chain, upscale_from,
      upscale_to, fast_mode, shown_estimate,
      not_rewritten, requested_level, region_edit, attention, chosen_set, model,
-     model_lora, model_sparse) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
+     model_lora, model_sparse, not_used_of) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
     requested_level, attention, chosen_set = accel_use.queued(requested_level, attention, chosen_set)
-    # A generation starts: Create stops offering its first-run example prompts.
-    from . import first_generation
-    first_generation.mark()
     from .comfy_continuation import optional_text
     upscale_from = optional_text(upscale_from)
     upscale_to = optional_text(upscale_to) if upscale_from else None
@@ -545,12 +565,12 @@ def run(inputs, host):
                 **({'model': model, 'model_lora': model_lora} if model and why is None else {}),
                 **({'model_sparse': False} if model and model_sparse is False and why is None else {}),
                 **({'chosen': named} if named[0] or named[1] else {}),
+                **({'not_used': not_used_of} if not_used_of else {}),
                 **({'any_first': True} if any_first and reason is None else {}),
                 **(upscale_option(upscale_factor) if reason is None or not steps_chosen else {}),
                 **(fast_mode_option(fast_mode) if reason is None else {}),
                 **({'after_fast': why} if why is not None else {}),
                 **({'shown_estimate': shown_estimate} if shown_estimate and why is None else {}),
-                **({'requested_level': requested_level} if requested_level and reason is None else {}),
                 # A part an earlier attempt stopped making goes on from its run folder (chain_runner keeps it).
                 **({'resume_run': chain['resume_run']} if chain is not None and chain.get('resume_run') else {}),
                 **({'report_extra': {'chain': report_fields(chain)}} if chain is not None else {}))

@@ -33,15 +33,16 @@ from . import canvas_origin, canvas_prompts
 from .geometry import LONGEST_SIDE
 
 SCHEMA_VERSION = 1
+# 'skill' is a writing style for the prompt enhance cards it is linked into (settings.skill: the one of the user's list it is).
 # 'join' joins the videos linked into it ('clip' links, in their order) into one new video (video_concat).
-CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'lora', 'enhance', 'join')
+CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'skill', 'lora', 'enhance', 'join')
 # Each use names the request field the link fills (schema.py): references, first, last, middle, continue_from,
 # prompt, the sound items of references, refine_from, and the clips of an assembly.
 # 'lora' brings a LoRA card's file, strength and trigger words into the card it enters (C20).
 # 'frame' only says where a picture came from (a frame kept from a video): it feeds nothing, so it is not GENERATING.
-LINK_USES = ('reference', 'first', 'last', 'middle', 'continue', 'prompt', 'sound', 'refine', 'clip', 'frame', 'lora')
+LINK_USES = ('reference', 'first', 'last', 'middle', 'continue', 'prompt', 'shared', 'sound', 'refine', 'clip', 'frame', 'lora', 'skill')
 # Uses that make the target from the source: following them must never lead back to where it started.
-GENERATING = ('first', 'last', 'middle', 'continue', 'refine', 'reference', 'sound', 'prompt', 'lora')
+GENERATING = ('first', 'last', 'middle', 'continue', 'refine', 'reference', 'sound', 'prompt', 'shared', 'lora')
 LINK_FIELDS = ('use', 'order', 'at', 'mode', 'voice_only', 'enabled', 'depth', 'lines', 'sound', 'range', 'mask', 'mask_of',
                'start', 'early_steps')
 # A refine link's mask: a PNG in ComfyUI's input folder (the name an upload answered), white where the picture is drawn
@@ -222,7 +223,7 @@ def _words_naming(change, identity, links):
     for card in sorted({link['to']['card'] for link in links if link['from']['card'] == identity}):
         into = {**change.cut.get(card, {}), **{key: change.document['links'][key] for key in change.touching(card)}}
         into = {key: link for key, link in into.items() if link['to']['card'] == card}
-        given = [cards[link['from']['card']].get('text') for link in into.values() if link['use'] == 'prompt' and link['from']['card'] in cards]
+        given = [cards[link['from']['card']].get('text') for link in into.values() if link['use'] in ('prompt', 'shared') and link['from']['card'] in cards]
         for text in ((cards[card].get('settings') or {}).get('prompt'), *given):
             if isinstance(text, str) and text.strip():
                 rows.append(dict(to=card, text=text, links=sorted(into)))

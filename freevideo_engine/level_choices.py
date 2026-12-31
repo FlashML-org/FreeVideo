@@ -95,8 +95,8 @@ def move(rows, have, *, to=None, steps=None):
     (the larger of two as near), and with another acceleration no fewer than it is usually run with, which are the person's to ask
     for; a second pass that is not there is only kept off where the person could have had one. What a count takes away is kept in
     `before` {second, scale, cache} and comes back with the first count that has it. A second pass takes a step cache away as well. An `id` that is not in the rows is a maker
-    that is gone: nothing is known of it but its counts. The pages do the same by themselves: tests/data/level_choices.json is
-    what both are checked with."""
+    that is gone: nothing is known of it but its counts. Every page asks for it here (levels.moved, accel_page); the cases it is
+    checked with are in tests/data/level_choices.json."""
     def of(identity):
         return next((row for row in rows if row['id'] == identity), None)
 
@@ -109,10 +109,9 @@ def move(rows, have, *, to=None, steps=None):
         first = at(row, _near(counts, first['usual']))
     count = first['steps']
     gone = have.get('before') or {}
-    # One that a count took away was not the person's to keep off, whatever goes with that count now. Another acceleration is taken with
-    # its own second pass, unless one was kept off with the steps that usually have one.
-    could = 'second' not in gone and (have['second'] > 0 or before is not None and len(before['second']) > 1
-                                      and (row['id'] == have['id'] or have['steps'] == before['usual']))
+    # One that a count took away was not the person's to keep off, whatever goes with that count now. What is made in one pass stays so
+    # with another acceleration too, unless the one before knows no second pass at all: then the new one is taken with its own.
+    could = 'second' not in gone and (have['second'] > 0 or before is not None and len(before['second']) > 1)
     was, left = have if could else gone, {}
     if len(first['second']) == 1:
         second = first['second'][0]

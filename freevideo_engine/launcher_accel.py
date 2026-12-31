@@ -136,8 +136,8 @@ def installed_page(folder):
 
 # What is only shown. Once the page is closed nobody looks at it, and it is not worked out any more.
 SHOWN = {'options', 'look', 'code', 'look_link', 'look_file', 'look_places', 'read_code', 'check', 'poll'}
-WRITTEN = {'act', 'restore_level', 'restore_all', 'use', 'restore', 'remove', 'save', 'wear_code', 'save_code', 'take_from_code', 'take_back', 'drop_added'}    # that write a level
-CHANGES = {'act', 'wear', 'restore_level', 'restore_all'}       # of what is on: its names are shown before anything that takes a while
+WRITTEN = {'act', 'others', 'restore_level', 'restore_all', 'use', 'restore', 'remove', 'save', 'wear_code', 'save_code', 'take_from_code', 'take_back', 'drop_added'}    # that write a level
+CHANGES = {'act', 'others', 'wear', 'restore_level', 'restore_all'}       # of what is on: its names are shown before anything that takes a while
 LEAVE = 5.0          # seconds a closed page has for the changes made last
 
 
@@ -167,7 +167,7 @@ ACTIONS = dict(
     closeLink=('close_link', (), None), check=('check', (), None), lookPlaces=('look_places', (), None),
     choosePlace=('choose_place', (), None), saveThere=('save_there', (), 'use'), closePlaces=('close_places', (), None),
     pause=('pause', (), None), stop=('stop', (), None), takeBack=('take_back', (), None), lostTold=('lost_told', (), None),
-    chooseLink=('choose_link', (), None))
+    chooseLink=('choose_link', (), None), others=('others', (), None))
 ABOUT = dict(options=1, look=2, code=1)         # how many of the first arguments say what an answer is about
 
 
@@ -683,6 +683,11 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         @Slot()
         def takeBack(self):
             self.run('takeBack')
+
+        @Slot()
+        @Slot(str)
+        def others(self, kind=''):
+            self.run('others', *([kind] if kind else []))
 
         @Slot()
         def pause(self):

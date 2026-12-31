@@ -647,6 +647,8 @@ def prepared_precision(prepared):
 
 
 def model_target(row, model_dir, encoder_dir, prepared_dir=None):
+    if row.get('at'):                   # it belongs to a model beside (one_base.along)
+        return Path(row['at'])
     from .model_status import family
     if family(row) == 'image':
         from .image_gen.image_pack import target
@@ -688,10 +690,21 @@ def installation_model_files(prepared, reuse_cache, sampling_caches, model_dir=N
     return files
 
 
+def measured_capability(root):
+    """The card's capability as this installation measured it. Without that note, one that takes per-tensor weights: the two
+    kinds of FP8 files are about the same size."""
+    try:
+        major, minor = read_state(Path(root) / 'kernel-capabilities.json')['hardware']['capability']
+        return int(major), int(minor)
+    except (KeyError, TypeError, ValueError):
+        return 10, 0
+
+
 def first_download_bytes(root):
     """What a new installation's video model is still to download, for a page to say before anything was checked: the files of the
-    int8 model a new installation takes, less those already at their place with their size. The check itself may find more to
-    use (a cache of another program) or, on a card that takes FP8, plan another model: this is "about"."""
+    int8 model a new installation takes, less those already at their place with their size. An installation without a video model
+    has it written down which kind of weights this card takes: that kind is counted. The check itself may find more to use
+    (a cache of another program), or on a new installation's card plan the other kind: this is "about"."""
     from . import prepared_model
     from .long_paths import io_path
     root = Path(root)
@@ -699,9 +712,13 @@ def first_download_bytes(root):
     saved = read_machine(root)
     model_dir = Path(saved.get('model_root') or root / 'models' / 'vdn').expanduser()
     encoder_dir = Path(saved.get('encoder_model_root') or root / 'models' / 'encoder').expanduser()
-    prepared = prepared_model.select(capability=(0, 0), root=root, scale_granularity='int8_convrot')
-    left = 0
-    for row in installation_model_files(prepared, None, True, model_dir):
+    if saved.get('prepared_format') == 'fp8':
+        prepared = prepared_model.select(capability=measured_capability(root), root=root)
+    else:
+        prepared = prepared_model.select(capability=(0, 0), root=root, scale_granularity='int8_convrot')
+    from . import one_base, whole_from_base
+    left, rows = 0, installation_model_files(prepared, None, True, model_dir)
+    for row in whole_from_base.fetched(root, prepared, rows) + one_base.along(root, prepared, rows):
         try:
             there = io_path(Path(model_target(row, model_dir, encoder_dir, prepared['directory']))).stat().st_size == row['bytes']
         except OSError:
@@ -1137,6 +1154,9 @@ def plan(args, *, local_progress=None, stage=None):
         image_download = found['total_bytes'] - found['verified_bytes']
     from .model_folder import without_held
     files = [] if only_image else without_held(installation_model_files(prepared, reuse_cache, sampling_caches, model_dir, shared=only_shared), prepared)
+    from . import one_base
+    beside_files = one_base.along(root, prepared, files)
+    files += beside_files
     local_reuse = None
     local_folder = getattr(args, 'reuse_models', None)
     local_manifest = getattr(args, 'reuse_models_manifest', None)
@@ -1204,6 +1224,10 @@ def plan(args, *, local_progress=None, stage=None):
                 parent = existing_parent(model_target(row, model_dir, encoder_dir, prepared_dir).parent)
                 record['method'] = 'hardlink' if not local_reuse['copy_mode'] and can_link(record['source'], parent) else 'copy'
                 local_reuse['linked_bytes' if record['method'] == 'hardlink' else 'copy_bytes'] += row['bytes']
+    from . import whole_from_base
+    made = whole_from_base.instead(root, prepared, files, but=(local_reuse or {}).get('matches', {}))
+    made_here = {row['file'] for row, *_ in made}
+    files += [small for _, small, _ in made]
     groups = {}
     present = 0
     model_entries = []
@@ -1271,7 +1295,7 @@ def plan(args, *, local_progress=None, stage=None):
         entry = groups.setdefault(str(device), {'path': str(device), 'needed_bytes': 0,
                                                 'free_bytes': disk_space.free_bytes(device)})
         local = (local_reuse or {}).get('matches', {}).get(row['repo'] + '/' + row['file'])
-        model_entries.append((row, ('verified' if check_download_list else 'found') if size_matches else 'verified' if local else 'download'))
+        model_entries.append((row, ('verified' if check_download_list else 'found') if size_matches else 'verified' if local or row['file'] in made_here else 'download'))
         entry['needed_bytes'] += 0 if size_matches or local and local['method'] == 'hardlink' else row['bytes']
         partial = path.with_suffix(path.suffix + '.partial')
         if not size_matches and not local and partial.is_file() and partial.stat().st_size <= row['bytes']:
@@ -1396,8 +1420,10 @@ def plan(args, *, local_progress=None, stage=None):
             'only': only if only_image or only_shared else 'all',
             'image_group': saved.get('image_group') if only_shared else image_group,      # the image model that is here stays in the record
             'model_download_bytes': (image_download if only_image else
-                                     sum(r['bytes'] for r in files) - present - (local_reuse or {}).get('reused_bytes', 0)),
+                                     sum(r['bytes'] for r in files if r['file'] not in made_here) - present - (local_reuse or {}).get('reused_bytes', 0)),
             'package_download_bytes': package_download_bytes,
+            **(dict(beside_files=[row['at'] for row in beside_files]) if beside_files else {}),
+            **(dict(from_base=sorted(made_here)) if made_here else {}),
             'existing_model_bytes_size_matched': present, 'disks': disk_plan['disks'],
             'additional_environment_cache_safety_gib': extra,
             'preparation_ram_estimate_gib': ('Bounded hash/header verification; no transformer loaded or converted' if prepared else
@@ -1610,8 +1636,10 @@ def confirmed(args, value, ask=input, ui=None):
         changed |= value['model_download_bytes'] > reviewed.get('model_download_bytes', -1)
         changed |= (value.get('package_download_bytes') or 0) > (reviewed.get('package_download_bytes') or 0)
         changed |= bool(reviewed.get('allow_model_restart')) != bool(value.get('allow_model_restart'))
-        for key in ('root', 'roots', 'copy_mode', 'copy_bytes'):
+        for key in ('root', 'roots', 'copy_mode'):
             changed |= (reviewed.get('local_models') or {}).get(key) != (value.get('local_models') or {}).get(key)
+        # Less to copy, as less to download: what an earlier step of the same plan brought in.
+        changed |= ((value.get('local_models') or {}).get('copy_bytes') or 0) > ((reviewed.get('local_models') or {}).get('copy_bytes') or 0)
         changed |= sum(disk['needed_bytes'] for disk in value['disks']) > sum(disk['needed_bytes'] for disk in reviewed.get('disks', []))
         if changed or reviewed.get('errors'):
             raise ValueError('The installation plan changed. Detect configuration again and review the new plan before installing.')
@@ -3676,8 +3704,8 @@ def run_main(argv, shown, waited=None, rounds=0):
         parser.error('--auto-resources cannot be combined with --vram-gib or --ram-gib')
     if args.copy_existing_models and not (args.reuse_models or args.reuse_models_manifest):
         parser.error('--copy-existing-models requires --reuse-models or --reuse-models-manifest')
-    if args.prefetch_only and args.prepared_format == 'auto':
-        parser.error('--prefetch-only needs --prepared-format int8 or fp8')
+    if args.prefetch_only and args.prepared_format == 'auto' and args.approved_plan is None:
+        parser.error('--prefetch-only needs --prepared-format int8 or fp8, or a reviewed plan')
     if ui is None:
         ui = TerminalUI(platform.system() + ' setup', plain=args.plain, no_color=args.no_color,
                         verbose=args.verbose, show_location=args.verbose)

@@ -166,8 +166,9 @@ def wanted():
     return supported() and _reads_beside_compute(not windows())
 
 
-def upload(path, units):
-    """An Upload for these units, or None: another system, no room for the buffers, or a file that memory can keep."""
+def upload(path, units, kept=None):
+    """An Upload for these units, or None: another system, no room for the buffers, or a file that memory can keep. `kept` is
+    called for the last of these."""
     import torch
     from .encoder_checkpoint import mapped_identity
     from .encoder_read_ahead import can_keep
@@ -179,6 +180,8 @@ def upload(path, units):
     if identity is None or not wanted() or not torch.cuda.is_available() or sum(row[2] for unit in units for row in unit) < WORTH:
         return None
     if can_keep(identity[0]):
+        if kept is not None:
+            kept()
         return None
     memory, limited = system_memory(), cgroup_memory().get('reclaimable_available_bytes')
     room = min(value for value in (memory.get('physical_available_bytes') or memory['available_bytes'], limited) if value is not None)

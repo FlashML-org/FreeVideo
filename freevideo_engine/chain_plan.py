@@ -17,11 +17,14 @@ SINGLE_SECONDS, BLOCK_SECONDS, SHORTEST_BLOCK = 30, 15, 5
 # the same numbers.
 RULES = json.loads((Path(__file__).resolve().parents[1] / 'web' / 'chain_rules.js').read_text(encoding='utf-8')
                    .partition('=')[2].strip().removesuffix(';'))
-# A part that continues another is at least MIN_PART_SECONDS (the first part is not held to it). A video with a
-# continuing part shorter than FULL_PART_SECONDS has at most SHORT_MAX_PARTS parts, or MAX_PARTS with the
-# first-frame reference; every other video has at most MAX_PARTS.
+# A part that continues another is at least MIN_PART_SECONDS (the first part is not held to it). A video has as many
+# parts as its length takes: MAX_PARTS is what the longest video (MAX_SECONDS) holds in the shortest parts. People and
+# colours stay as they were over about STEADY_PARTS parts and may drift after them: the planner prefers longer parts to
+# more of them, and the pages say so past that many. The first frame of the video is shown to a part only when it is
+# asked for: shown to all of them, it brought the things of the opening back into parts that had nothing to do with them.
 MIN_PART_SECONDS, FULL_PART_SECONDS = RULES['min_part_seconds'], RULES['full_part_seconds']
-MAX_PARTS, SHORT_MAX_PARTS = RULES['max_parts'], RULES['short_max_parts']
+MAX_PARTS, STEADY_PARTS = RULES['max_parts'], RULES['steady_parts']
+SHORT_STEADY_PARTS = 4     # of a video with a continuing part shorter than FULL_PART_SECONDS
 # The length a new continuation starts with, and its length on devices that cannot continue with a full part.
 CONTINUE_SECONDS, SHORT_CONTINUE_SECONDS = RULES['continue_seconds'], RULES['short_continue_seconds']
 # The last part of a video, and nothing that another part continues, may be as short as MIN_TAIL_SECONDS.
@@ -55,12 +58,6 @@ def _tail_lengths(total, following):
         lengths[-2] = round(lengths[-2] - (MIN_TAIL_SECONDS - lengths[-1]), 6)
         lengths[-1] = MIN_TAIL_SECONDS
     return lengths if all(length >= MIN_PART_SECONDS for length in lengths[:-1]) else None
-
-
-def parts_limit(short, first_frame=False, max_parts=MAX_PARTS):
-    """The most parts one video may have: fewer when one of its continuing parts is short, unless every
-    continuing part also sees the first frame."""
-    return max_parts if not short or first_frame else min(max_parts, SHORT_MAX_PARTS)
 
 
 class PlanError(ValueError):
@@ -103,30 +100,22 @@ def _lengths(total, first, following, least, continued):
     return lengths
 
 
-def _over(lengths, first_frame, most):
-    """Whether this cut of a new video has more parts than a video with such parts may have."""
-    return len(lengths) > parts_limit(any(length < FULL_PART_SECONDS for length in lengths[1:]), first_frame, most)
+def _short(lengths):
+    """Whether a continuing part of this cut of a new video is short."""
+    return any(length < FULL_PART_SECONDS for length in lengths[1:])
 
 
-def _reach(block, head, follow, first_frame, most):
-    """The longest new video parts of `block` seconds make (app/src/studio/limits/grid.ts longestSeconds)."""
-    following = min(block, follow)
-    if following < MIN_PART_SECONDS:
-        return 0
-    return min(block, head) + following * (parts_limit(following < FULL_PART_SECONDS, first_frame, most) - 1)
-
-
-def _longer(total, block, head, follow, continued, most, fine=None):
-    """The shortest part length past `block` that cuts this video into no more than `most` parts (and passes `fine`),
-    with its first and continuing lengths and the cut; None when no length up to one generation does. Every length
-    tried is one a person can set by hand (`block_seconds`), and gives the same blocks."""
+def _longer(total, block, head, follow, continued, most):
+    """The shortest part length past `block` that cuts this video into no more than `most` parts, with its first and
+    continuing lengths and the cut; None when no length up to one generation does. Every length tried is one a person
+    can set by hand (`block_seconds`), and gives the same blocks."""
     for longer in range(max(block + 1, math.ceil(round(total, 6) / most)), min(SINGLE_SECONDS, head) + 1):
         first, following = min(longer, head), min(longer, follow)
         for least in (FULL_PART_SECONDS, MIN_PART_SECONDS):
             lengths = _lengths(total, first, following, least, continued)
             if lengths is not None:
                 break
-        if lengths is not None and len(lengths) + continued <= most and (fine is None or fine(lengths)):
+        if lengths is not None and len(lengths) + continued <= most:
             return longer, first, following, lengths
     return None
 
@@ -140,23 +129,23 @@ def single_seconds(max_frames=None):
 
 
 def plan(seconds, single=False, max_frames=None, single_limit_seconds=None, block_seconds=None, continued=False,
-         max_parts=None, first_frame=False):
+         max_parts=None):
     """`max_frames`: the most frames this device generates at once for the current settings (unknown: 15 s).
 
     `continued`: the video goes on from a saved one, so its first block too spends OVERLAP frames on what
     came before and adds only the rest.
 
-    `max_parts`: the most parts one video may have; `first_frame`: every continuing part also sees the first
-    frame, which keeps that limit when a part is short. A video that needs more parts is refused here, before
-    anything is submitted; a continued one adds to parts this planner does not know, so it counts one for them
-    and the server checks the rest on submission.
+    `max_parts`: the most parts one video may have. A video that needs more is refused here, before anything is
+    submitted; a continued one adds to parts this planner does not know, so it counts one for them and the server
+    checks the rest on submission.
 
     Continuing parts are FULL_PART_SECONDS or longer whenever the length allows it, else at least MIN_PART_SECONDS.
 
-    Parts are BLOCK_SECONDS long unless `block_seconds` is given. Where that would make more parts than a video may
-    have (`max_parts`, else MAX_PARTS) and this device generates longer ones, they are lengthened as little as
-    needed, up to SINGLE_SECONDS, and the plan says so in `lengthened`. A given `block_seconds` is lengthened the
-    same way only for a new video it reaches whose length the part rules cannot cut with it.
+    Parts are BLOCK_SECONDS long unless `block_seconds` is given. Where that would make more than STEADY_PARTS parts
+    and this device generates longer ones, they are lengthened as little as needed, up to SINGLE_SECONDS, and the
+    plan says so in `lengthened`; a video longer still has the fewest parts this device can make it in. A given
+    `block_seconds` is kept, however many parts it makes, and lengthened only for a new video whose length cannot be
+    cut with it, or not without short parts.
     """
     _number(seconds, 'Length')
     if type(single) is not bool:
@@ -218,12 +207,14 @@ def plan(seconds, single=False, max_frames=None, single_limit_seconds=None, bloc
         if continued and following >= MIN_PART_SECONDS:
             lengths = _tail_lengths(total, following)  # the last part may be shorter than the others
     lengthened = None
-    most = MAX_PARTS if max_parts is None else max_parts
-    # A part length of the person's own that reaches this far, but not in parts the rules allow: a little longer does.
-    if (block_seconds is not None and not continued and not (fits and seconds <= SINGLE_SECONDS)
-            and (lengths is None or _over(lengths, first_frame, most))
-            and total <= _reach(block, head, follow, first_frame, most)):
-        longer = _longer(total, block, head, follow, continued, most, lambda cut: not _over(cut, first_frame, most))
+    most = STEADY_PARTS if max_parts is None else min(STEADY_PARTS, max_parts)
+    # A part length of the person's own that cannot cut this length, or only with short parts in a video long enough to
+    # drift with them: a little longer does.
+    own = block_seconds is not None and not continued
+    if own and (lengths is None or block >= FULL_PART_SECONDS and _short(lengths) and len(lengths) > SHORT_STEADY_PARTS):
+        longer = _longer(total, block, head, follow, continued, MAX_PARTS if lengths is None else len(lengths))
+        if longer is not None and lengths is not None and _short(longer[3]):
+            longer = None
         if longer is not None:
             lengthened, first, following, lengths = longer
     if lengths is None:
@@ -231,20 +222,17 @@ def plan(seconds, single=False, max_frames=None, single_limit_seconds=None, bloc
             raise PlanError('device_limit', 'This device cannot generate this length at this size')
         raise PlanError('length_not_splittable', 'This length cannot be cut into parts of the requested length')
     if block_seconds is None and len(lengths) + continued > most:
-        longer = _longer(total, block, head, follow, continued, most)
-        if longer is not None:
+        longest = min(SINGLE_SECONDS, head)
+        fewest = _longer(total, longest - 1, head, follow, continued, MAX_PARTS)    # the cut into the longest parts
+        longer = _longer(total, block, head, follow, continued,
+                         most if fewest is None else max(most, len(fewest[3]) + continued))
+        if longer is not None and len(longer[3]) < len(lengths):
             lengthened, first, following, lengths = longer
     if max_parts is not None:
         parts = len(lengths) + continued  # a continued video has at least one part before these
-        short = any(length < FULL_PART_SECONDS for length in lengths[0 if continued else 1:])
-        allowed = parts_limit(short, first_frame, max_parts)
-        if parts > allowed and fits and seconds <= SINGLE_SECONDS:
+        if parts > max_parts and fits and seconds <= SINGLE_SECONDS:
             return alone  # one generation makes this length: never refuse it for the parts a short block length gives
-        if parts > allowed and allowed < max_parts:
-            raise PlanError('too_many_short_parts', 'With a part shorter than %d seconds, one continuous shot can have up to '
-                            '%d parts. Make every part at least %d seconds long, or use fewer parts.'
-                            % (FULL_PART_SECONDS, allowed, FULL_PART_SECONDS))
-        if parts > allowed:
+        if parts > max_parts:
             raise PlanError('too_many_parts', 'One continuous shot can have up to %d parts. Make it shorter.' % max_parts)
     frames_all = int(round(FPS * total))
     blocks, shown = [], 0

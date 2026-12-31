@@ -1755,7 +1755,7 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         if (!stopped) void poll();
         // Another sentence came first: the page reads it, and this one stays in the box.
         if (error?.code === 'invalid_request') return t('A newer message was sent first. This one was not sent.', '已有更新的消息，此条未发送。');
-        if (WAIT_FOR_AGENT.includes(error?.code) || error?.code === 'session_full') return t('Not sent: ', '没发出去：') + failureReason({error}, t);
+        if (WAIT_FOR_AGENT.includes(error?.code) || error?.code === 'session_full') return t('Not sent: ', '没有发送成功：') + failureReason({error}, t);
         return t('Could not stop. Click again; if it keeps failing, report the problem.', '未能停止。请再点一次；仍然失败时，请提交问题。');
     }
 
@@ -1975,10 +1975,10 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             const waiting = !refused && (WAIT_FOR_AGENT.includes(error?.code) || !error && state.agent.connected !== true);
             const exhausted = entry.attempts >= SEND_ATTEMPTS;
             entry.automatic = waiting && !exhausted;
-            const explanation = refused || error && !waiting ? t('Not sent: ', '没发出去：') + failureReason({error}, t)
-                : exhausted ? t('Not sent. Click "Retry".', '没有发出，请点“重试”。')
+            const explanation = refused || error && !waiting ? t('Not sent: ', '没有发送成功：') + failureReason({error}, t)
+                : exhausted ? t('Not sent. Click "Retry".', '没有发送成功，请点“重试”。')
                 : waiting ? waitingNotice() : t('The connection is unstable. Click "Retry".', '网络不稳，请点“重试”。');
-            entry.error = waiting || /^(Not sent|没发出|没有发出)/.test(explanation) ? explanation : t('Could not send: ', '没有发送成功：') + explanation;
+            entry.error = waiting || /^(Not sent|没有发送成功)/.test(explanation) ? explanation : t('Could not send: ', '没有发送成功：') + explanation;
             if (entry.session === state.session) {
                 if (waiting && error?.code === 'not_connected') state = {...state, agent: {connected: false, name: null}};
                 say(entry.errorCode === 'session_full' ? '' : explanation);  // the failed bubble carries the report button

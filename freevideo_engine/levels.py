@@ -234,6 +234,12 @@ class Levels:
         reasons = {'removed' if row['id'].startswith('user/') else 'not_here' if reason in ('planned', 'unknown') else 'this_computer' for reason, row in found}
         return next((why for why in ('removed', 'this_computer') if why in reasons), 'not_here'), [row for _, row in found]
 
+    def name(self, acceleration):
+        """What the acceleration of a level (`values`) is called; '' for one that is not known here any more."""
+        row = next((row for row in self.rows if row['id'] == acceleration), None)
+        piece = row['first'][0]['piece'] if row else acceleration
+        return str(self.data['pieces'].get(piece, {}).get('show', {}).get('name') or '')
+
     def _missing(self, request):
         """What of its files is not on this computer, as accel_again names it; the level can be chosen all the same."""
         try:
@@ -316,6 +322,30 @@ class Levels:
         """A level as the acceleration page has put it together. `before`: what a count of steps took away (level_choices.move),
         where the fields are others now. Nothing it waited for is waited for any more."""
         return self._write(lambda kept: self._wear(kept, identity, stack, before))
+
+    def give(self, stacks):
+        """Several levels at once, {level: (stack, before)}: all of them or none."""
+        def work(kept):
+            for identity, (stack, before) in stacks.items():
+                self._wear(kept, identity, stack, before)
+        return self._write(work)
+
+    def written(self, kept, identity):
+        """What the file says of a level, for put_back: of one of the five its changes (None: as we made it), of a saved one its row."""
+        return copy.deepcopy(kept['levels'].get(identity) if identity in BUILT_IN else next((row for row in kept['sets'] if row['uid'] == identity), None))
+
+    def put_back(self, were):
+        """{level: written()} as it was, all at once. A saved one that was deleted since stays so, and keeps a new name."""
+        def work(kept):
+            for identity, was in were.items():
+                kept['waiting'].pop(identity, None)
+                if identity in BUILT_IN:
+                    kept['levels'].pop(identity, None)
+                    if was:
+                        kept['levels'][identity] = copy.deepcopy(was)
+                else:
+                    kept['sets'][:] = [dict(was, name=row['name']) if was and row['uid'] == identity else row for row in kept['sets']]
+        return self._write(work)
 
     def arrived(self, identity, waited):
         """What a level waited for is here: it has it from now on, unless something else was chosen since."""
@@ -600,6 +630,71 @@ def _asked(rows, identity):
     return None
 
 
+NOT_USED = ('files', 'deleted', 'this_computer', 'this_video', 'asked')       # why a video was not made with what was chosen
+
+
+def _why_not(row, why=None):
+    """A row of the list as `not_used` says it."""
+    said = {'removed': 'deleted'}.get(row['why'], 'this_computer') if not row['usable'] else why or ('files' if row['missing'] else 'asked')
+    lacks = [one['name'] for one in row['missing'] if one.get('name')]
+    return dict(name=(row.get('piece_name') or (lacks[0] if lacks else ''))[:200], why=said)
+
+
+def not_used(root, identity, why=None, parts=False):
+    """{name, why} of the acceleration a person put on this level, for a video that is made without it; None: the level is as we made
+    it. `why` (NOT_USED) is worked out here: with files gone, or on a computer that cannot use it, that is the reason whatever was
+    asked; else it is `why`, or 'asked': the person chose the recommended one for this video.
+    `parts`: it is made in parts, goes on from a video, redraws an area or is on a sound used as it is, which the Fast way never does,
+    so nobody was asked. `name` is '' where nobody knows it any more."""
+    try:
+        if identity == USING:
+            from . import accel_use
+            said = accel_use.lost(_folder(root))
+            return said and dict(name=said['name'], why=said['why'])
+        if identity.startswith(ONCE):   # as an earlier video was made: no level has its name
+            return dict(name='', why=why or 'asked')
+        levels = here(_folder(root))
+        row = next((row for row in levels.listing()['levels'] if row['id'] == identity), None)
+        if row is None:
+            return None if identity in BUILT_IN else dict(name='', why='deleted')
+        if not (row['own'] or row['changed']):
+            return None
+        said = _why_not(dict(row, piece_name=levels.name(row['values']['acceleration'])), why)
+        fast = (row['request'] or {}).get('fast_mode') not in (None, 'none')
+        return dict(said, why='this_video') if parts and fast and said['why'] == 'asked' else said
+    except Exception as error:          # noqa: BLE001 - the video is made all the same, and its record says nothing of it
+        logging.warning('[FreeVideo] What a video is made without could not be noted (%s).', type(error).__name__)
+        return None
+
+
+def gone_at(root, at):
+    """{name, why} for a video whose level (`at`) or set in use had its files here when it was asked for, and not when its turn came."""
+    name = ''
+    try:
+        levels = here(_folder(root))
+        row = next((row for row in levels.listing()['levels'] if at and row['at'] == at), None)
+        using = _read(levels.sets)['using']
+        if row:
+            name = levels.name(row['values']['acceleration'])
+        elif using and using.get('at') == at:
+            name = lost(root, using['stack'])['name']
+    except Exception as error:          # noqa: BLE001 - it is said without the name
+        logging.warning('[FreeVideo] What a video is made without could not be named (%s).', type(error).__name__)
+    return dict(name=name[:200], why='files')
+
+
+def lost(root, stack):
+    """{name, why, missing} of a set in use that no video can be made with now, as a row of the list says it (accel_use.told)."""
+    from .accel_page import as_request
+    levels = here(_folder(root))
+    values = levels.values(stack)
+    row = levels._view(USING, None, stack, values)
+    # This computer can run it: then its files are what is not here.
+    row['usable'] = row['usable'] or as_request(levels.data, stack, levels.machine) is not None
+    said = _why_not(dict(row, piece_name=levels.name(row['values']['acceleration'])), 'files')
+    return dict(said, missing=row['missing'])
+
+
 def kept(root, at):
     """{at, request} of the level that a request was made with (numbers), as a waiting job keeps it (accel_use.kept), also when it was
     changed since the page showed it; None: that was before this service was started, and it is another now, or no level at all."""
@@ -612,6 +707,16 @@ def kept(root, at):
     if not at or not said['levels'] and not said['sets']:
         return None
     return next((dict(at=at, request=row['request']) for row in here(folder).listing()['levels'] if row['at'] == at and row['request']), None)
+
+
+def not_used_at(root, at, why):
+    """not_used() of the level a request names by its `at`; None also where no level of now has it."""
+    try:
+        identity = next((row['id'] for row in here(_folder(root)).listing()['levels'] if row['at'] == at), None)
+    except Exception as error:          # noqa: BLE001 - as not_used
+        logging.warning('[FreeVideo] What a video is made without could not be noted (%s).', type(error).__name__)
+        return None
+    return identity and not_used(root, identity, why)
 
 
 def changed(root):

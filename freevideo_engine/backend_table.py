@@ -18,7 +18,7 @@ from . import tiers
 PLANNER = 'planner'
 PLATFORMS = ('cuda', 'mac')          # switching is open on cuda only; mac is one fixed row per level
 BANDS = ('exact', 'close', 'changed')
-ATTENTION = ('cudnn', 'torch-flash', 'sage2', 'fa2', 'fa4')      # attention.BACKENDS, spelled out so this file imports nothing heavy
+ATTENTION = ('cudnn', 'torch-flash', 'sage2')      # attention.BACKENDS, spelled out so this file imports nothing heavy
 DIT_QUANT = ('int8', 'bf16-weight-only', 'native-fp8')           # the engine's linear_compute values
 # Draft names, fixed when the planner reads the table (steps B and C): the engine has no option of this name yet.
 ENCODER_QUANT = ('bf16', 'nvfp4')

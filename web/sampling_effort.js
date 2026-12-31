@@ -73,7 +73,8 @@ export const setLevelOf = (levels, chosen) => {
         upscale: r.two_pass === true ? upscaleOf(r.upscale_factor) : 2};
     return levels.find(tier => !tier.fast && tier.steps === row.steps && tier.twoPass === row.twoPass && tier.stepCache === row.stepCache
         && tier.upscale === row.upscale && (!row.twoPass || row.refine === (tier.refine ?? 3)))
-        ?? Object.freeze({name: 'Set', zh: '', chosen: true, at: chosen.at, label: chosen.name || '', original: chosen.original === true, ...row});
+        ?? Object.freeze({name: 'Set', zh: '', chosen: true, at: chosen.at, label: chosen.name || '', original: chosen.original === true,
+            keeps: Boolean(r.model_lora) && r.two_pass === true, ...row});
 };
 export const withSetLevel = (levels, chosen) => {
     const tier = setLevelOf(levels, chosen);
@@ -85,6 +86,7 @@ export const withSetLevel = (levels, chosen) => {
 // The quality levels as the person has them (GET /freevideo/levels, freevideo_engine/levels.py): each of the five with the numbers
 // they gave it (`changed`), then those they saved, by id. `maker`: made with another acceleration, whose counts are its own;
 // `quick`: that acceleration makes a whole video in one run (`fast_mode`), as Fast does, and no other;
+// `keeps`: two passes with an acceleration LoRA of its own (`model_lora`), so the parts of a video made in parts keep the level's own steps;
 // `asked`: a video names the level (`at`), as more than its numbers goes with it, or as its two passes are made only for a level. One that cannot be had here is told so and
 // is made as ours, or cannot be chosen when it is the person's own (`lost`).
 // `whyNot(row)`: what is said of a level of their own that cannot be used now (this computer has not what it needs, or it was turned off).
@@ -93,7 +95,7 @@ export const withOwnLevels = (levels, rows, whyNot = () => '') => {
     const quick = request => Boolean(request.fast_mode) && request.fast_mode !== 'none';
     const numbers = request => ({steps: request.base_steps, twoPass: request.two_pass === true, refine: request.two_pass === true ? request.refine_steps : undefined,
         stepCache: stepCacheOf(request.step_cache), upscale: request.two_pass === true ? upscaleOf(request.upscale_factor) : 2,
-        maker: Boolean(request.model), quick: quick(request), asked: Boolean(quick(request) || request.model || request.attention || request.two_pass === true && request.base_steps !== 8)});
+        maker: Boolean(request.model), keeps: Boolean(request.model_lora) && request.two_pass === true, quick: quick(request), asked: Boolean(quick(request) || request.model || request.attention || request.two_pass === true && request.base_steps !== 8)});
     const said = row => ({at: row.at, lost: row.usable === false, stopped: row.stopped === true});
     const five = levels.map(tier => {
         const row = tier.chosen ? null : rows.find(one => !one.own && one.id === tier.name.toLowerCase());

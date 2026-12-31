@@ -3,6 +3,7 @@ from pathlib import Path
 
 from . import continuation as chain
 from . import continuation_tail as encoded
+from .keyframes import first_pass_size
 
 
 def prepare(args, canvas, media, artifacts, original_audio=None):
@@ -78,9 +79,9 @@ def prepare(args, canvas, media, artifacts, original_audio=None):
         details['continue_anchor'] = request['anchor']
     if getattr(args, 'voice_reference', False):
         from .generate import dialogue_reason
-        # The film's own opening sound gives way to its first frame; a sound that was given is used beside it (as generate.py).
+        # The film's own opening sound gives way to its first frame, where there is one to show; a sound that was given is used beside it (as generate.py).
         reason = ('original_audio' if own_sound else
-                  'first_frame' if 'first_frame_reference' in details and not pictures and own_voice is None else
+                  'first_frame' if details.get('first_frame_reference', {}).get('used') and own_voice is None else
                   'anchor' if anchor is not None and own_voice is None else 'conditioning' if args.conditioning else
                   dialogue_reason(Path(args.prompt_file).read_text(encoding='utf-8') if args.prompt_file else None))
         details['voice_reference'] = dict(requested=True, used=False, reason=reason)
@@ -105,7 +106,7 @@ def freeze(request, canvas, sampling, cache, base, artifacts):
                 **{key: request[key] for key in ('audio_context', 'source_video', 'anchor', 'pictures', 'sound', 'video_only')
                    if key in request})
     if 'tail' in request:
-        return encoded.freeze(request, canvas, sampling['first'], artifacts, base)
+        return encoded.freeze(request, canvas, first_pass_size(sampling) or sampling['first'], artifacts, base)
     if 'snapshot' not in request:
         return chain.persist_snapshot(request, artifacts / 'continuation-source.safetensors')
     return request

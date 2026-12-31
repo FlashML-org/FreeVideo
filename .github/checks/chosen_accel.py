@@ -11,6 +11,8 @@ started, and over its address, as the page does it:
  4. that is downloaded as the page downloads it (about 22 GB), and nothing is listed any more;
  5. a video is asked for with each of the two, and the command the engine was started with names the chosen acceleration, not another,
     and as many steps as that one was made for.
+ 6. two LoRA files a person has put into the folder of their own are listed, and looked into as Create does it: the one made for this model can
+    be used, and of the one that is made for another size it is said which layer does not fit.
 With the last argument it looks at a version that has the fault: Windows is given one of its options twice, so the question fails before
 anything is started, and another acceleration cannot be chosen, or not be used. The check passes when it sees both.
 
@@ -24,11 +26,13 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import import_time          # beside this file
@@ -252,6 +256,33 @@ def video(name, service, engine, token, body, package, other, known):
         print('     ' + ' '.join(Path(part).name if os.path.isabs(part) else part for part in command[command.index('generate'):])[:900], flush=True)
 
 
+def lora(path, layer, rows, columns, rank=4):
+    """A small LoRA file for one layer, of zeros."""
+    sizes, tensors, at = {'A': (rank, columns), 'B': (rows, rank)}, {}, 0
+    for half, shape in sizes.items():
+        size = shape[0] * shape[1] * 4
+        tensors['diffusion_model.%s.lora_%s.weight' % (layer, half)], at = dict(dtype='F32', shape=shape, data_offsets=[at, at + size]), at + size
+    head = json.dumps(tensors).encode()
+    path.write_bytes(struct.pack('<Q', len(head)) + head + bytes(at))
+
+
+def own_loras(service):
+    from freevideo_engine.lora_check import LAYOUT
+    layer, (rows, columns) = 'transformer_blocks.0.attn.orig.to_k', LAYOUT['transformer_blocks.0.attn.orig.to_k']
+    folder, fits, other = service.files / 'models/loras', '我的 LoRA 1.safetensors', 'made for another size.safetensors'
+    folder.mkdir(parents=True, exist_ok=True)
+    lora(folder / fits, layer, rows, columns)
+    lora(folder / other, layer, rows + 8, columns)
+    status, listed = service.ask('GET', '/freevideo/lora/files')
+    check('two LoRA files put into the folder are listed', status == 200 and {fits, other} <= set(listed['files']), status, listed, folder)
+    status, good = service.ask('GET', '/freevideo/lora/check?' + urllib.parse.urlencode(dict(name=fits)))
+    check('the LoRA made for this model can be used', status == 200 and good.get('usable') is True, status, good, service.text())
+    status, bad = service.ask('GET', '/freevideo/lora/check?' + urllib.parse.urlencode(dict(name=other)))
+    check('the LoRA of another size is refused, with the layer that does not fit', status == 200 and bad.get('usable') is False and bad.get('reason') == 'shape' and bad.get('layer') == layer,
+          status, bad, service.text())
+    print('     compared with %s' % ('the installed model, %s' % good['precision'] if isinstance(good, dict) and good.get('precision') else 'the sizes every one of these models has'), flush=True)
+
+
 def walk(engine, work):
     machine = json.loads((engine / 'machine.json').read_text(encoding='utf-8'))
     packages = Path(inside(machine['python'], PLACE))
@@ -300,6 +331,7 @@ def walk(engine, work):
         token, known = ensure_token(engine), set()
         video('a level of one\'s own', service, engine, token, dict(level=own['id']), OWN[1], LIGHT[1], known)
         video('the changed Light', service, engine, token, dict(quality='light'), LIGHT[1], OWN[1], known)
+        own_loras(service)
     finally:
         service.end()
 

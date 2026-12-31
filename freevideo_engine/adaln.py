@@ -81,10 +81,10 @@ class StepRows:
     @staticmethod
     def host_buffer(count, dtype, device):
         """Locked, or ordinary memory where a locked buffer cannot be had."""
-        from .residual import _locked_block_may_be_small
+        from .residual import _locked_block_may_be_small, locked_empty
         try:
             if not _locked_block_may_be_small(count * dtype.itemsize, device):
-                return torch.empty(count, dtype=dtype, pin_memory=True)
+                return locked_empty(count, dtype)
         except RuntimeError:
             pass
         return torch.empty(count, dtype=dtype)

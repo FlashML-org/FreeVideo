@@ -91,19 +91,16 @@ def resolve_paths(value, *, folders=None):
         from .. import host
         folders = host.folders()
     names = set(folders.get_filename_list('loras'))
-    roots = [Path(root).resolve() for root in folders.get_folder_paths('loras')]
 
+    # A listed file may be a link, or lie in a linked folder, that leads anywhere: the user put it there, and the video
+    # side reads it too. What may be asked for is the list's own names only (no .. and no absolute path, checked above).
     def resolve(name):
         try:
             path = Path(folders.get_full_path_or_raise('loras', name)).resolve(strict=True)
         except (OSError, ValueError, KeyError):
             raise ValueError('lora_not_found') from None
-        if not any(path.is_relative_to(root) for root in roots):
-            raise ValueError('invalid_loras')
         if not path.is_file():
             raise ValueError('lora_not_found')
-        if path.suffix.lower() != '.safetensors':
-            raise ValueError('invalid_loras')
         return path
 
     from ..comfy_assets import listed_lora, resolve_loras

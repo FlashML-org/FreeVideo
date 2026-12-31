@@ -21,7 +21,7 @@ import uuid
 
 from . import assets, errors, operation_receipts, schema, spec, voice_clean
 from .jobs import ACTIVE, DONE, JobError, iso
-from .. import picture_size, reference_words, shared_file
+from .. import picture_size, reference_words, shared_file, work_tags
 from ..picture_open import open_picture
 
 CARD = re.compile(r'c[0-9a-f]{12}')
@@ -850,7 +850,8 @@ class Cast:
             self._released(files, immediate=True)
             self.jobs.forget_children_of('cast', card['id'])  # its finished shots keep no prompts or pictures either
             self.changed.notify_all()
-            return result
+        work_tags.forget(['cast:' + card['id']])  # outside the lock: it reads and writes a file
+        return result
 
     def _before_delete(self, card):
         """A generation ends with its card; Jobs also refuses to start it once the card is gone."""

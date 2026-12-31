@@ -294,6 +294,7 @@ export function imageGenError(code, info, t) {
         invalid_dimensions: ['The image size is outside what the chosen model supports. Change the size and try again.', '图片尺寸超出所选模型支持的范围。请调整尺寸后重试。'],
         invalid_seed: ['The seed is not valid. Clear it or use a smaller whole number, then try again.', '随机种子无效。请清空种子或改用较小的整数后重试。'],
         too_many_images: ['There are more reference images than the chosen model supports. Remove some and try again.', '参考图超过所选模型支持的数量。请减少参考图后重试。'],
+        expand_unpainted: ['Nothing was painted around it. Try again.', '外面没有画出来，请重试。'],
         output_unwritable: ['FreeVideo could not save this image. Try again.', 'FreeVideo 未能保存这张图片，请重试。'],
         invalid_layout: ['A layout box cannot be used. Draw it larger or change its words, then generate again.', '有一个布局框无法使用。请把它画大一些或修改文字，再生成。'],
         invalid_media: ['This image could not be read. Choose another image.', '这张图无法读取。请重新选择一张。'],
@@ -511,7 +512,7 @@ export function pageImageReport({error, stage, step, memory, error_type} = {}, v
 // The failures the person fixes by changing a setting or making room (image_gen/failure.py NO_REPORT; a test keeps the two
 // equal): the engine makes no report for them and the card offers no "Report a problem".
 export const NO_REPORT = new Set([
-    'busy', 'cancelled', 'disk_full', 'duplicate_lora', 'invalid_dimensions', 'invalid_layout', 'invalid_lora_model',
+    'busy', 'cancelled', 'disk_full', 'duplicate_lora', 'expand_unpainted', 'invalid_dimensions', 'invalid_layout', 'invalid_lora_model',
     'invalid_lora_strength', 'invalid_loras', 'invalid_media', 'invalid_points', 'invalid_prompt', 'invalid_request',
     'invalid_seed', 'lora_needs_moss', 'lora_needs_qwen', 'lora_not_found', 'lora_words_only', 'mixed_lora_models',
     'segment_not_installed', 'small_memory',
@@ -602,7 +603,8 @@ export function imagePackUnavailableMessage(info, t) {
         ? t('Downloading. Available when finished.', '正在下载，完成后可用。') : imagePackMessage(info, t);
 }
 
-// The editor's model (Qwen-Image 2.1) makes up to this many pixels, each side at least 256. A larger canvas is
+// An edit is asked for in up to this many pixels, each side at least 256 (Qwen-Image 2.1 makes more where a size is
+// chosen, image_model.MOST_PIXELS; here more would only make every edit of a large photo slower). A larger canvas is
 // generated at its fitted size and the result is laid over the canvas like any other layer.
 const MOST_PIXELS = 2400 * 1792;
 export function fitGenerationSize(width, height) {

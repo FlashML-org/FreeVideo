@@ -127,8 +127,6 @@ def add_vdn(root=None):
             sys.path.insert(0, str(path))
     from .app_control import tolerate_blocked_scipy
     tolerate_blocked_scipy()
-    from .fa4_guard import activate
-    activate()
     return root
 
 

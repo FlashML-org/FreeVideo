@@ -136,7 +136,7 @@ def scrub(value):
     return _tokens_removed(EMAIL.sub('<email>', value))
 
 
-def summary(report, machine=None, engine_exit=None, latest=False, unmatched=False, own=False, acceleration=''):
+def summary(report, machine=None, engine_exit=None, latest=False, unmatched=False, own=False, acceleration='', not_responding=()):
     """The diagnostic summary: the same redacted fields the report form uses, no prompt or picture.
 
     report is the parsed diagnostic report of the latest generation (or None);
@@ -146,6 +146,7 @@ def summary(report, machine=None, engine_exit=None, latest=False, unmatched=Fals
     unmatched says a failure was asked about and no generation record is its own; own, that nothing failed: it is
     about one finished generation (how long it took).
     acceleration is what the quality levels are now and what is missing for them, in one line (accel_report.line), or ''.
+    not_responding: the times FreeVideo did not answer not long ago (loop_stall.recent: numbers and function names).
     """
     out = {}
     analysis = report.get('analysis') if isinstance(report, dict) else None
@@ -156,13 +157,15 @@ def summary(report, machine=None, engine_exit=None, latest=False, unmatched=Fals
         out['generation_record'] = 'no report of this generation' if own else 'none matching this failure'
     if isinstance(engine_exit, dict) and engine_exit:
         out['engine_exit'] = engine_exit
+    if not_responding:
+        out['not_responding'] = list(not_responding)
     hardware = {}
     if isinstance(machine, dict) and isinstance(machine.get('hardware'), dict):
         hardware.update({k: v for k, v in machine['hardware'].items() if k in HARDWARE_KEYS})
     if isinstance(analysis, dict):
         if isinstance(analysis.get('hardware'), dict):
             hardware.update({k: v for k, v in analysis['hardware'].items() if k in HARDWARE_KEYS})
-        for key in ('version', 'status', 'request_seconds', 'choice', 'geometry', 'config', 'stages', 'budgets', 'accel'):
+        for key in ('version', 'status', 'request_seconds', 'choice', 'installation', 'geometry', 'config', 'stages', 'budgets', 'accel'):
             if key in analysis:
                 out[key] = analysis[key]
         planning = analysis.get('resource_planning')
@@ -181,7 +184,9 @@ def summary(report, machine=None, engine_exit=None, latest=False, unmatched=Fals
         out['hardware'] = hardware
     if acceleration:
         out['acceleration'] = acceleration
-    # Bound the whole summary; drop the largest optional parts first.
+    # Bound the whole summary; drop the largest optional parts first. Of the times it did not answer the last says most.
+    if len(json.dumps(out, separators=(',', ':'), ensure_ascii=False)) > MAX_DIAGNOSTICS and len(not_responding) > 1:
+        out['not_responding'] = out['not_responding'][:1]
     for key in ('stages', 'config', 'errors', 'budgets', 'geometry', 'acceleration', 'accel', 'memory'):
         if len(json.dumps(out, separators=(',', ':'), ensure_ascii=False)) <= MAX_DIAGNOSTICS:
             break
@@ -249,5 +254,12 @@ def collect(report_id=None, failure=False, own=False):
         acceleration = line(installation_root())
     except Exception:   # it is read beside the report, and never instead of it
         pass
+    stalls = []
+    try:
+        from .comfy_bridge import installation_root
+        from .loop_stall import recent
+        stalls = recent(installation_root())
+    except Exception:   # as above
+        pass
     # Named, but its record could not be read: the report has no generation of its own either.
-    return summary(report, machine, stopped, latest, unmatched or (failure or own) and report is None, own, acceleration)
+    return summary(report, machine, stopped, latest, unmatched or (failure or own) and report is None, own, acceleration, stalls)

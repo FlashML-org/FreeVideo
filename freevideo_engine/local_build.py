@@ -3,8 +3,8 @@
 Windows Smart App Control, or another application control policy, refuses the unsigned extension modules that Triton
 (and torch.compile through it) builds on the computer when a video starts: "DLL load failed while importing cuda_utils:
 An Application Control policy has blocked this file." On such a computer FreeVideo runs a route that needs no module
-built here: PyTorch's own kernels, eager instead of compiled, and attention that ships inside PyTorch (sage2 and FA4
-are built here too on Windows).
+built here: PyTorch's own kernels, eager instead of compiled, and attention that ships inside PyTorch (sage2
+is built here too on Windows).
 
 The first refusal seen in a video is kept on the computer (local-build.json in the data folder) for this engine
 version; that video goes on in a fresh worker on this route, and so do later ones. A new version checks again.

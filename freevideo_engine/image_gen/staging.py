@@ -5,6 +5,8 @@ experiments can replace it without changing the Agent request/result contract.
 People are validated by compose before reaching this function.
 """
 
+NUMBERS = {3: 'three', 4: 'four'}
+
 
 def scene_prompt(people):
     """The measured pos2 wording, with scene first and integer percentages.
@@ -36,6 +38,11 @@ def scene_prompt(people):
         sentences.append(f'{labels[near]} is closer to the camera and larger, '
                          f'{labels[far]} is farther away and smaller.')
     sentences.append("Keep each face and the clothes as in the character's own image and match the lighting of the scene.")
+    if len(people) > 2:
+        # Without the number, someone was left out or drawn twice in a third of the pictures of three and four; of two, never.
+        # Each one's place in longer words kept the number too, but painted the ground of the scene away.
+        sentences.append(f'The result shows exactly {NUMBERS.get(len(people), len(people))} people, all of them in the frame and each only once: '
+                         f'{", ".join(labels[:-1])} and {labels[-1]}.')
     for index, person in enumerate(people, 2):
         if 'facing' in person or person.get('framing', 'full') != 'full':
             sentences.append(position_prompt([person], first_image=index))

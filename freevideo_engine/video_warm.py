@@ -2,7 +2,8 @@
 
 'light' (the panel was opened or touched) reads the text encoder and the video model's files into the OS file cache,
 as far as free memory goes. 'full' (a video is likely next: the prompt is being written, the tray was closed back to
-the prompt) starts the resident worker, places the text encoder on the card under the installation lease, loads the
+the prompt) starts the resident worker, places the text encoder on the card under the installation lease (into memory
+only, where it would fill the card), loads the
 video model with the last video's settings where it fits (engine_preload) and reads the video model's files ahead.
 When the panel or the last video is on the fastest level, it first builds that level's adapter folder on the CPU
 (fast_setup), which the first such video otherwise builds before its model loads. 'conservative' only keeps ready what the resident worker already holds.
@@ -307,8 +308,10 @@ class VideoWarmer:
         level, mode = value.get('level', 'light'), value.get('mode', 'eager')
         page = page_settings(value.get('settings')) if level == 'full' else None
         from .resident_process import OWNER
+        from . import setup_under_way
         try:
-            if self.busy():
+            # Nor for an installation that is about to replace the packages the worker loads, or does already.
+            if self.busy() or setup_under_way.asked() is not None:
                 return skipped('busy')
         except Exception:
             return skipped('busy')
@@ -471,7 +474,8 @@ class VideoWarmer:
         self.wait_for_file_read(halt)
         if halt.is_set():
             return dict(placed, state='cancelled', **fast)
-        read = self.read_ahead(root, machine, encoder=False, decoder=True, settings=settings)
+        # An encoder that would have filled the card is read into memory first: the first video then takes it from there.
+        read = self.read_ahead(root, machine, encoder=placed.get('crowds') is True, decoder=True, settings=settings)
         return dict(placed, video_files=read['state'], decoder_read=read.get('decoder_read', False), **fast,
                     **({'decoder_skipped': read['decoder_skipped']} if read.get('decoder_skipped') else {}))
 
@@ -534,7 +538,7 @@ class VideoWarmer:
 
     @staticmethod
     def place(endpoint, machine, environment, descriptor, halt):
-        from . import resident_process
+        from . import resident_process, server_mode
         from .hardware import detect
         from .idle_encoder import place_now
         from .kernel_capabilities import available_backends
@@ -551,7 +555,7 @@ class VideoWarmer:
                                         model_paths=machine.get('model_paths')),
                          descriptor=descriptor, environment=environment, directory=Path(endpoint).parent,
                          gpu_budget_bytes=policy.gpu_budget_bytes, ram_budget_bytes=policy.ram_budget_bytes,
-                         allocator=policy.allocator_config, limits=dict(system=hardware.system), stop=halt)
+                         allocator=policy.allocator_config, limits=dict(system=hardware.system), stop=halt, ahead=not server_mode.enabled())
 
     def preload(self, endpoint, environment, descriptor, halt, settings, gpu=None):
         """place_engine, marked as under way so that a video with the same geometry waits for it (stop(join=...)).

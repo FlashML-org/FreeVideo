@@ -16,6 +16,7 @@ RUN_KEY = 'freevideo_network_run'
 HEADER = 'X-FreeVideo-Proxy-Hop'
 PEER = 'X-FreeVideo-Proxy-Peer'
 ORIGIN = 'X-FreeVideo-Proxy-Origin'
+HERE = 'X-FreeVideo-Proxy-Here'            # this computer's own address the device came in by, whatever address it named
 DEVICE = 'X-FreeVideo-Proxy-Device'
 PROGRAM = 'X-FreeVideo-Proxy-Program'      # the id of the key a program on another computer sent (lan_programs)
 # The proof a signed-in browser sends with a change (a form post, which cannot send a header: a PROOF_FIELD field).
@@ -44,7 +45,8 @@ def headers(request, secret, said=None):
     socket = request.transport.get_extra_info('sockname') if request.transport else None
     host = ('[%s]' if ':' in socket[0] else '%s') % socket[0] if socket else ''
     origin = '%s://%s' % (request.scheme, said) if said else '%s://%s:%d' % (request.scheme, host, socket[1]) if socket else ''
-    return [(HEADER, secret or 'unconfigured'), (PEER, str(peer[0]) if peer else ''), (ORIGIN, origin)]
+    return [(HEADER, secret or 'unconfigured'), (PEER, str(peer[0]) if peer else ''), (ORIGIN, origin),
+            (HERE, str(socket[0]) if socket else '')]
 
 
 def trusted(request):

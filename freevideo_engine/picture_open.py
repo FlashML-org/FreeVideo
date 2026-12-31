@@ -17,7 +17,18 @@ def open_picture(source):
     if image.format in ('JPEG', 'MPO') and not _scales(image.fp):
         # Every other kind decodes at its own size only: asking for a smaller one is not taken.
         image.draft = lambda mode, size: None
-    return image
+    return _eight_bits(image) if image.mode.startswith('I;16') else image
+
+
+def _eight_bits(image):
+    """A picture of 16-bit greys (a scan, a depth map) in the 256 greys it is shown with. Pillow turns every value above 255
+    into white where such a picture is made RGB."""
+    with image:
+        wide = image if image.mode == 'I;16' else image.convert('I')      # the other byte order cannot be scaled as it is
+        grey = wide.point(lambda value: value * (1 / 257) + .5).convert('L')
+        grey.info, grey.format = {key: value for key, value in image.info.items() if key != 'transparency'}, image.format
+        grey.getexif().update(image.getexif())
+    return grey
 
 
 def shown_size(path):

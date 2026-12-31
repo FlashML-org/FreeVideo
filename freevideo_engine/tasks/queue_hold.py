@@ -21,9 +21,14 @@ _LOG = logging.getLogger(__name__)
 
 def held(server, rows):
     """The prompt ids among these waiting rows (ComfyUI's shape: number, id, graph, extra data) that the paused queue
-    holds back; empty while it is not paused."""
+    holds back; empty while it is not paused. All of them while a setup has to end first, and as if it was paused
+    while one waits for the videos in hand (setup_under_way)."""
+    from .. import setup_under_way
+    next_up = bool(rows) and setup_under_way.only_next()
+    if rows and not next_up and setup_under_way.asked() is not None:
+        return {comfy_queue.prompt_id(row) for row in rows}
     try:
-        if not rows or not page_chain.paused(server):
+        if not rows or not (next_up or page_chain.paused(server)):
             return set()
         jobs = getattr(server, '_freevideo_agent', None)
         known = comfy_waiting.known_to_store(jobs) if jobs is not None else set()

@@ -9,6 +9,7 @@ import torch
 
 from . import dit_joined
 from .lora_online import shared_down
+from .residual import locked_empty
 
 
 def install(transformer, policy, chunk=0, *, cpu_outputs=False, projection_chunk=1024):
@@ -21,7 +22,7 @@ def install(transformer, policy, chunk=0, *, cpu_outputs=False, projection_chunk
         key = ('full', shape, dtype)
         if getattr(policy, 'host_output_key', None) != key:
             release_readouts(policy)
-            policy.host_outputs = (torch.empty(shape, dtype=dtype, pin_memory=True),)
+            policy.host_outputs = (locked_empty(shape, dtype),)
             policy.host_output_key = key
             policy.host_copies = LockedCopies()
         return policy.host_outputs[0]

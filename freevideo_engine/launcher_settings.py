@@ -91,6 +91,9 @@ def sanitize(value):
     offline = value.get('offline_models')
     if isinstance(offline, list) and all(isinstance(p, str) for p in offline):
         result['offline_models'] = list(dict.fromkeys(offline))
+    imported = value.get('imported_dirs')               # those of model_dirs that importing a package added, not the person
+    if isinstance(imported, list) and all(isinstance(p, str) for p in imported):
+        result['imported_dirs'] = list(dict.fromkeys(imported))
     archives = value.get('imported_archives')
     if isinstance(archives, list):
         result['imported_archives'] = [

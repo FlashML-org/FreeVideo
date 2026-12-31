@@ -24,14 +24,14 @@ from .loras import ERRORS as LORA_ERRORS, MESSAGES as LORA_MESSAGES
 ERRORS = frozenset(('no_memory', 'small_memory', 'busy_video', 'busy', 'pack_missing', 'model_unavailable', 'model_unreadable',
                     'device_unavailable', 'gpu_kernels_failed', 'worker_exit', 'worker_stuck', 'timeout', 'cancelled', 'disk_full',
                     'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed', 'too_many_images', 'output_unwritable',
-                    'invalid_media', 'invalid_points', 'segment_not_installed', 'generation_failed')) | LORA_ERRORS
+                    'invalid_media', 'invalid_points', 'segment_not_installed', 'expand_unpainted', 'generation_failed')) | LORA_ERRORS
 # Causes the next picture meets too, whatever its seed: no room on the disk, a model that is missing or damaged, a graphics
 # card that is gone, a reference picture or a LoRA that cannot be used. Only for these is the rest of a batch taken out (service.batch_ended).
 LASTING = frozenset(('disk_full', 'output_unwritable', 'pack_missing', 'model_unavailable', 'model_unreadable', 'device_unavailable',
                      'gpu_kernels_failed', 'small_memory', 'invalid_media', 'invalid_dimensions', 'too_many_images')) | LORA_ERRORS
 NO_REPORT = frozenset(('small_memory', 'busy', 'invalid_request', 'invalid_prompt', 'invalid_dimensions', 'invalid_seed',
                        'too_many_images', 'invalid_media', 'invalid_points', 'segment_not_installed', 'cancelled',
-                       'disk_full', 'invalid_layout')) | LORA_ERRORS
+                       'disk_full', 'invalid_layout', 'expand_unpainted')) | LORA_ERRORS
 STAGES = ('start', 'load', 'text', 'encode', 'denoise', 'decode')
 KINDS = ('generate', 'edit', 'cast', 'compose', 'download', 'install')
 # Each failure in English and Chinese. The image page writes the same sentences in imageGenError (a test keeps the
@@ -63,6 +63,7 @@ MESSAGES = {
                     '上一次生成还没有完全结束，这张图片未能开始生成。请稍后重试；如再次出现，请重启 FreeVideo。'),
     'timeout': ('This image took too long and was stopped. Try again.',
                '这张图片用时过长，已停止。请重试。'),
+    'expand_unpainted': ('Nothing was painted around it. Try again.', '外面没有画出来，请重试。'),
     'disk_full': ('Saving the image failed: the disk is full. Free some space, then generate again.',
                  '保存图片时出错：磁盘空间不够，空出空间后再生成。'),
     'generation_failed': ('Image generation ran into an error. Try again.',
@@ -184,6 +185,8 @@ def classify_exception(error, *, stage='start', cancelled=False):
         seen.add(id(error))
         chain.append(error)
         error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    if chain and isinstance(chain[0], ValueError) and str(chain[0]) == 'expand_unpainted':
+        return 'expand_unpainted'
     if chain and commit_exhausted(chain[0]):
         return 'no_memory'
     for item in chain:

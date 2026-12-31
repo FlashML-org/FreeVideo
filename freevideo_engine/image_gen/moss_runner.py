@@ -1,6 +1,6 @@
 """The MOSS-Image runner the image worker uses for a request that names `moss-image-sft`.
 
-Same surface as ``H3Runner`` (``generate``, ``idle``, ``at_boundary``, ``stats``, ``close``). Text prompts only:
+What the worker asks of it stands in ``runner.PictureRunner``. Text prompts only:
 the model takes no reference pictures, so a request that carries any is refused with a clear error.
 """
 import os
@@ -8,6 +8,7 @@ import secrets
 from pathlib import Path
 
 from . import image_pack
+from .runner import PictureRunner
 
 STUB_ENV = 'FREEVIDEO_MOSS_STUB'
 
@@ -17,9 +18,7 @@ def folder(model_root):
     return image_pack.base(model_root) / 'moss-image'
 
 
-class MossRunner:
-    full_card = False
-
+class MossRunner(PictureRunner):
     def __init__(self, pack_dir, *, device='cuda', progress=None):
         self.pack_dir = Path(pack_dir)
         self.model_root = self.pack_dir.parent

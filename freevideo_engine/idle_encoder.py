@@ -309,13 +309,14 @@ def watch(endpoint, worker_request, environment, descriptor, result_path, cancel
 
 
 def place_now(endpoint, encoding, *, descriptor, environment, directory, gpu_budget_bytes, ram_budget_bytes,
-              allocator, limits=None, stop=None):
+              allocator, limits=None, stop=None, ahead=False):
     """Place the encoder on the card for a picture that is being set up, under the caller's lease, and wait for it.
 
     ``encoding`` names the encoder recipe only (encoder, comfy_root, model_paths): no prompt or picture is sent.
     ``stop`` (set when a picture is asked for, or a video or another task takes the card) and live RAM pressure
     cancel it: a speculative placement does not page in its weights ahead and can take longer than the picture's own
-    load of the encoder, so a picture never waits for it. watch() decides how long it has to yield."""
+    load of the encoder, so a picture never waits for it. watch() decides how long it has to yield. ``ahead``: nothing was
+    asked for yet, so it is placed only where it leaves other programs room (encode_worker.crowds)."""
     from .ram import ProcessMemory
     from .resident_process import ENV
     directory = Path(directory)
@@ -325,7 +326,7 @@ def place_now(endpoint, encoding, *, descriptor, environment, directory, gpu_bud
         path.unlink(missing_ok=True)
     result = dict(state='skipped', scope='Idle GPU encoder weights; no prompt encoding')
     save(worker_request, dict({k: encoding[k] for k in ('encoder', 'comfy_root', 'model_paths') if k in encoding},
-                              idle_preload=True, cancel=str(cancelled), metrics=str(result_path),
+                              idle_preload=True, ahead=ahead, cancel=str(cancelled), metrics=str(result_path),
                               idle_resources=dict(limits or {}, automatic=True), gpu_budget_gb=gpu_budget_bytes/1e9,
                               ram_budget_bytes=int(ram_budget_bytes)))
     environment = dict(environment, **{ENV: str(endpoint)}, PYTORCH_ALLOC_CONF=allocator, PYTORCH_CUDA_ALLOC_CONF=allocator)

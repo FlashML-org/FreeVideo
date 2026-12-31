@@ -26,13 +26,20 @@ def say_used(root, folder=None):
             save(note, dict(root=str(root)), durable=True)
 
 
-def opened():
-    """The engine folders of the installations that this person's launcher opened last: the settings name two at most."""
+def opened(strict=False):
+    """The engine folders of the installations that this person's launcher opened last: the settings name two at most. `strict`:
+    raises where they are there and cannot be read, for a caller that would delete what another one uses."""
     from . import launcher_settings
     found = []
-    with suppress(OSError, RuntimeError, ValueError):
+    with suppress(*(() if strict else (OSError, RuntimeError, ValueError))):
         for path in launcher_settings.model_directory_store().paths:
             for file in (path, path.with_suffix('.previous.json')):
+                if strict:
+                    try:
+                        if not isinstance(json.loads(io_path(file).read_text(encoding='utf-8')), dict):
+                            raise ValueError('The settings of the launcher cannot be read')
+                    except FileNotFoundError:
+                        continue
                 found.append((launcher_settings.read(file).get('installation') or {}).get('engine'))
     return list(filter(None, found))
 

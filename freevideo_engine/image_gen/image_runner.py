@@ -16,6 +16,7 @@ import torch
 
 from . import card_room, card_steps, image_policy
 from .image_stream import ResidentStack, StreamedStack
+from .runner import PictureRunner
 
 GiB = 2**30
 COMMIT_FLOOR = 2 * GiB   # commit that must remain after private copies of the weights
@@ -109,7 +110,7 @@ class _Placement:
             torch.cuda.empty_cache()
 
 
-class ImageRunner:
+class ImageRunner(PictureRunner):
     """Load the pack once, then ``generate`` repeatedly.
 
     ``gpu_budget_bytes`` caps what a request may plan against (None reads the
@@ -310,7 +311,7 @@ class ImageRunner:
         self.room = planned
         return self.ceiling
 
-    def plan(self, width, height, reference_images=None):
+    def plan(self, width, height, reference_images=None, tiled_only=False):
         width, height = width // 32 * 32, height // 32 * 32
         reference_pixels = 0
         resolution = self.generator.reference_resolution
@@ -337,16 +338,34 @@ class ImageRunner:
             reference_pixels=reference_pixels, shape=self.shape,
             floor_margin_bytes=None if getattr(getattr(self, 'device', None), 'type', None) == 'mps' else image_policy.FLOOR_MARGIN,
             untiled_decode_margin_bytes=None if getattr(getattr(self, 'device', None), 'type', None) == 'mps'
-            else image_policy.windows_decode_margin())
+            else image_policy.windows_decode_margin(), **(dict(tiled_only=True) if tiled_only else {}))
+
+    def _placed(self, width, height, reference_images=None):
+        """The request's plan. A model that is whole on the card and cannot stay so for it goes back to host memory here."""
+        plan = self.plan(width, height, reference_images)
+        if not self.full_card or self._all_on_card(plan):
+            return plan
+        if self._host_holds_copy() is False:
+            # Decoding the whole image at once is what most often has no room beside the model: in tiles it may stay.
+            tiled = self.plan(width, height, reference_images, tiled_only=True)
+            if self._all_on_card(tiled):
+                return tiled
+        self._to_streamed()
+        return self.plan(width, height, reference_images)
 
     def generate(self, prompt, *, width, height, seed=None, reference_images=None, edit_mask=None,
-                 loras=None, progress=None, cancel=None):
+                 loras=None, progress=None, cancel=None, reference_resolution=None):
+        """``reference_resolution``: read the pictures at this side squared instead of the usual one, for this picture only."""
+        if reference_resolution is not None:
+            usual, self.generator.reference_resolution = self.generator.reference_resolution, reference_resolution
+            try:
+                return self.generate(prompt, width=width, height=height, seed=seed, reference_images=reference_images,
+                                     edit_mask=edit_mask, loras=loras, progress=progress, cancel=cancel)
+            finally:
+                self.generator.reference_resolution = usual
         # A request without a seed draws one here, and stats() reports it: the picture can be made again.
         self.last_seed = seed = secrets.randbits(32) if seed is None else seed
-        plan = self.plan(width, height, reference_images)
-        if self.full_card and not self._all_on_card(plan):
-            self._to_streamed()
-            plan = self.plan(width, height, reference_images)
+        plan = self._placed(width, height, reference_images)
         self.last_plan = plan
         if not plan.feasible and (plan.host_mode == 'insufficient' or getattr(getattr(self, 'device', None), 'type', 'cuda') == 'cpu'):
             raise MemoryError('; '.join(plan.reasons) or 'the image model does not fit this machine')
@@ -402,6 +421,14 @@ class ImageRunner:
         return (plan.feasible and _kept(plan) == len(self.dit_stack.layers)
                 and plan.te_resident_layers == len(self.te_stack.layers))
 
+    def _host_holds_copy(self, beyond=0):
+        """Whether the model that is whole on the card can be written to host memory with HOST_LEAST_BYTES and ``beyond`` left;
+        None when free memory cannot be read."""
+        from . import keep
+        free = keep.host_available_bytes()
+        size = sum(stack.layer_bytes * len(stack.layers) for stack in (self.dit_stack, self.te_stack))
+        return None if free is None else free >= size + keep.HOST_LEAST_BYTES + beyond
+
     @property
     def copies_to_leave(self):
         """True while leaving the card means writing the whole model to host memory first."""
@@ -415,9 +442,7 @@ class ImageRunner:
             return False
         if self.full_card:
             from . import keep
-            free = keep.host_available_bytes()
-            size = sum(stack.layer_bytes * len(stack.layers) for stack in (self.dit_stack, self.te_stack))
-            if free is None or free < size + keep.HOST_LEAST_BYTES + keep.HOST_EASY_BYTES:
+            if not self._host_holds_copy(beyond=keep.HOST_EASY_BYTES):
                 return False
             self._to_streamed()
             return True
@@ -426,6 +451,10 @@ class ImageRunner:
             if given < card and hasattr(stack, 'release_card'):
                 given += stack.release_card(card - given)
         return given > 0
+
+    def slim(self):
+        """False: it has no part that is loaded again on its own."""
+        return False
 
     def at_boundary(self):
         """False when a failure left a weights streamer inside a layer pass; the next request cannot use it."""

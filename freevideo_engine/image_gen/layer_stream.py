@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
+from ..residual import locked_empty
+
 READ_AHEAD = 3
 READ_THREADS = 4
 
@@ -145,7 +147,7 @@ class DiskLayerStream:
             self.free[kind] = []
             for _ in range(self.ahead + 3):
                 self.free[kind].append(len(self.slots))
-                self.slots.append({n: torch.empty(p.shape, dtype=p.dtype, pin_memory=self.pinned)
+                self.slots.append({n: locked_empty(p.shape, p.dtype) if self.pinned else torch.empty(p.shape, dtype=p.dtype)
                                    for n, p in params.items()})
                 self.slot_kind.append(kind)
 

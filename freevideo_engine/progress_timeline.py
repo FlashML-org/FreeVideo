@@ -25,6 +25,7 @@ PHASES = frozenset((
     'Preparing offloaded weight storage',
     'Saving MP4 and audio',
     'Waiting for free memory before the second pass',
+    'Waiting for the installation to finish',
     'backend',
     'cancelled',
     'cancelling',

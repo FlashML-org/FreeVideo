@@ -21,6 +21,15 @@ def encoder_on_gpu(clip):
     return clip.on_device('cuda')
 
 
+def read_for_every_pass(passes, path):
+    """Whether an encoder that reads beside its work takes its file from the drive for each of `passes` (one for each set of
+    references): memory cannot hold it."""
+    if passes < 2:
+        return False
+    from .encoder_read_ahead import can_keep
+    return not can_keep(Path(path).stat().st_size)
+
+
 def cancel_check(cancel):
     """Raise PreloadCancelled once the cancel file exists: speculative work yields to foreground work."""
     from .idle_encoder import PreloadCancelled
@@ -34,6 +43,21 @@ def cancel_check(cancel):
 
 # How often the encoder's placement takes the live RAM reading between module transfers (see preload).
 RAM_CHECK_SECONDS = .5
+
+
+# Before any video was asked for, the encoder goes to the card only whole and with this much left there for other programs.
+AHEAD_CARD_FREE = 2 * 2**30
+
+
+def crowds(clip, request, held):
+    """Whether the encoder, placed before any video was asked for (`ahead`), would fill the card.
+
+    Where it does not fit whole, a part of it saves the first video only that part's way from memory to the card, a second or
+    two, and other programs find the card full for as long as nobody makes anything."""
+    if not request.get('ahead'):
+        return False
+    free = (request.get('idle_resource_decision') or {}).get('live_free_bytes')
+    return type(free) is int and free + held - clip.model_bytes() < AHEAD_CARD_FREE
 
 
 def preload(clip, request, resident):
@@ -73,6 +97,8 @@ def preload(clip, request, resident):
             result.update(state='ready', reason='Encoder already fully resident')
         elif resident.available() < 2*GiB:
             result.update(state='skipped', reason='Keep useful resident models; insufficient spare GPU workspace')
+        elif crowds(clip, request, before):
+            result.update(state='skipped', crowds=True, reason='The card stays free for other programs until a video is asked for')
         else:
             check()
             save(request['metrics'], result)
@@ -245,6 +271,18 @@ def h3_image_pictures(paths):
     return pictures
 
 
+def host_growth(rows):
+    """Host memory the encoder added, from the stage it was looked up in on: the most of any stage. None: not measured."""
+    from .system import inference_memory_sample
+    started, used = False, []
+    for row in rows:
+        started = started or row['stage'] == 'encoder_load'
+        value = inference_memory_sample(row['memory']) if started and row.get('memory') else None
+        if value is not None:
+            used.append(value)
+    return max(used) - used[0] if len(used) > 1 else None
+
+
 def _reserve(resident):
     """Non-local budget a pinning encoder leaves free; None without a resident bank (the default reserve)."""
     return resident.nonlocal_reserve() if resident is not None else None
@@ -309,7 +347,7 @@ def _encode(args, request, resident, trace):
     if resident is not None and not idle:
         # The guard counts the whole session, retained engine weights included,
         # from the first sample; free host room before CUDA setup, not after.
-        resident.make_room('encoder', 0, ram_need=8*2**30)
+        resident.make_room('encoder', 0, ram_need=resident.encoder_host_bytes())
     phase('encoder_cuda_setup')
     if idle:
         from .idle_encoder import gpu_preload_budget
@@ -387,6 +425,8 @@ def _encode(args, request, resident, trace):
             raise ValueError('FL2VA encoding requires the H3 base for VAE conditioning')
         from .paths import vdn_root
         sys.path.insert(0, str(vdn_root()))
+        from .lean_imports import load_library
+        load_library('src.inference.encode_keyframes')
         from src.inference.encode_keyframes import put_on_canvas
         with open_picture(keyframes['first']) as first, open_picture(keyframes['last']) as last:
             images, height, width = put_on_canvas([first, last])
@@ -401,13 +441,15 @@ def _encode(args, request, resident, trace):
     # eager full-GPU loading before the native memory planner runs.
     clip = None
     # The room the encoder may use under the resident models' plan (None: no plan, only the card's own free room limits it).
-    room_cap = None
+    room_cap, deferred = None, False
     if resident is not None:
-        from .resident_models import file_identity, key
+        from .resident_models import file_identity, gpu_bytes, key
         encoder_key = key(dict(file=file_identity(path), library='text_encoder-%s' % text_encoder.VERSION, type='MINIMAX'))
         clip = resident.take('encoder', encoder_key)
         estimated = Path(path).stat().st_size * 1.4 + 2*2**30
-        if not idle and clip is None:
+        if not idle and clip is None and resident.encoder_may_stream():
+            deferred = True         # whether the video model has to go for it is asked once the prompt's length is known
+        elif not idle and clip is None:
             # Measured: a cold encoder load peaks near 8 GiB of guarded host memory
             # (7.7 GiB PSS); retained engine weights must make room for that.
             resident.make_room('encoder', min(resident.gpu_budget, estimated), model=clip, ram_need=8*2**30)
@@ -478,15 +520,36 @@ def _encode(args, request, resident, trace):
     budget_bytes = int(float(request['gpu_budget_gb']) * 1e9) if request.get('gpu_budget_gb') else None
 
     retry_reserve = 0
-    if resident is not None and encoder_cache_hit:
-        resident.encoder_room(clip, tokens, estimated)
-        loading['resident_admission'] = list(resident.decisions)
+    # The video model stays on the card and the encoder's weights only pass through, where one of the two has to be read again.
+    beside = False
+
+    def make_way():
+        """The whole encoder's room, the video model's too if need be. Returns what the encoder may take of the card then."""
+        nonlocal beside, room_cap
+        beside = False
+        if encoder_cache_hit:
+            resident.encoder_room(clip, tokens, estimated)
+        elif deferred:
+            resident.make_room('encoder', min(resident.gpu_budget, estimated), model=clip, ram_need=8*2**30)
         room_cap = room_cap_for(resident)
+        return room_cap
     # A fresh worker after a lost CUDA context (see encoder_retry) leaves one more GiB of the card free.
     extra_reserve = request.get('extra_reserve_gib')
     if type(extra_reserve) in (int, float) and extra_reserve > 0:
         retry_reserve += int(extra_reserve * 2**30)
         loading['extra_reserve_gib'] = float(extra_reserve)
+    if resident is not None:
+        whole = workspace.need('whole', size) + retry_reserve
+        held = gpu_bytes(clip)
+        again = early_reference is not None and read_for_every_pass(len(stages), path)
+        beside = resident.encoder_beside_engine(whole, max(clip.model_bytes(), held) + whole if encoder_cache_hit else estimated, held, again=again)
+        loading['encoder_beside_video_model'] = beside
+        if beside:
+            gpu_memory.empty_cache()    # what sampling left in the allocator would count as this pass's work (SpillGuard.used)
+            room_cap = room_cap_for(resident) + held
+        elif encoder_cache_hit or deferred:     # else the room was made, and read, before the encoder was
+            make_way()
+        loading['resident_admission'] = list(resident.decisions)
     # Pinning the host-side layers (faster streaming) is not planned yet: placement streams from the mapped file.
     pin_bytes = None
     loading['readonly_registration'] = False
@@ -506,7 +569,7 @@ def _encode(args, request, resident, trace):
         loading.setdefault('encoder_workspace', []).append(details)
         phase('encoder_compute', load_seconds=load_seconds, gpu=snapshot(torch, clip, windows_memory=True))
         print(json.dumps({'event': 'encoder_compute_start'}), flush=True)
-        if not encoder_cache_hit:
+        if not encoder_cache_hit and not beside:
             # On a slow drive the video model's files are read while the encoder computes. Once per request: a
             # retry's placement closes the reader above and does not start it again (it is recorded as stopped).
             start_model_read_ahead(trace, request)
@@ -516,7 +579,8 @@ def _encode(args, request, resident, trace):
             start_read_ahead(trace, path, request)
         encoded, attempts = encode_with_recovery(
             clip, tokens, torch, phase, workspace=workspace, reader=reader, guard=guard, budget_bytes=budget_bytes,
-            pin_bytes=pin_bytes, on_placed=on_placed, reserve_bytes=retry_reserve, room_cap_bytes=room_cap)
+            pin_bytes=pin_bytes, on_placed=on_placed, reserve_bytes=retry_reserve, room_cap_bytes=room_cap,
+            make_way=make_way if beside else None)
         stop_read_ahead(trace)
         loading['encoder_attempts'] = attempts
         if early_reference is not None:
@@ -530,7 +594,8 @@ def _encode(args, request, resident, trace):
                                                ref_items=stage_options.get('minimax_ref_items'))
                 stage_encoded, stage_attempts = encode_with_recovery(
                     clip, tokens, torch, phase, workspace=workspace, reader=reader, guard=guard,
-                    budget_bytes=budget_bytes, pin_bytes=pin_bytes, on_placed=on_placed, reserve_bytes=retry_reserve, room_cap_bytes=room_cap)
+                    budget_bytes=budget_bytes, pin_bytes=pin_bytes, on_placed=on_placed, reserve_bytes=retry_reserve,
+                    room_cap_bytes=room_cap, make_way=make_way if beside else None)
                 stage_task = task_for(stage_media)
                 stage_value = to_cache(stage_encoded, prompt, task=stage_task)
                 stage_value['task'] = stage_task
@@ -543,6 +608,14 @@ def _encode(args, request, resident, trace):
         # it is not attributed to packing/saving on the host.
         torch.cuda.synchronize()
         phase('encoder_conditioning_pack', gpu=snapshot(torch, clip, windows_memory=True))
+        if getattr(clip, 'streamed', None) is not None:
+            loading['encoder_streamed'] = clip.streamed
+        if resident is not None and not gpu_ready_at_start:
+            from .encoder_read_ahead import can_keep
+            resident.encoder_encoded(host_growth(loading['load_stages']),
+                loading.get('encoder_streamed') or loading['encoder_workspace'][-1].get('around_file_cache'),
+                # What was found before the reads counts: a container counts the file's own pages as taken afterwards.
+                getattr(clip, 'file_kept', False) or can_keep(Path(path).stat().st_size))
     finally:
         stop_layer_window(trace)
         guard.disarm()
@@ -623,6 +696,8 @@ def _encode(args, request, resident, trace):
                 if latent is not None:
                     conditions[idx] = latent
         if any(c is None for c in conditions):
+            from .lean_imports import load_library
+            load_library('diffusers.modular_pipelines.minimax_h3.encoders')
             from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
             from .vae_weights import load_video_encoder
             from src.inference.render import PIXEL_MEAN, PIXEL_STD

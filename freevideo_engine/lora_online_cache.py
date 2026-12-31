@@ -15,6 +15,7 @@ from .media_request import digest, verify_files
 # Fields every progress event of this module carries; the Fast adapter's own preparation sets fast=True.
 EVENT_EXTRA = {}
 from .monitoring import save
+from .adaln import serial_ops
 from . import interval_heads, lora_names, model_folder, online_lora_folders
 from .storage import fingerprint
 from .tensor_io import open_tensors
@@ -101,6 +102,32 @@ def _take_factors(beside, block, patches, output):
     (output / spec['file']).unlink(missing_ok=True)
     os.link(folder / spec['file'], output / spec['file'])   # Where the volume cannot link, it is built from the LoRA file.
     return group, modules
+
+
+@serial_ops()
+def _factors(patches, linears):
+    """(a, b) of every patch, in the order of the patches. A file is opened once for all of its patches: with many
+    LoRAs, opening one anew for every layer took longer than reading them. Each step is a small one on the processor, and
+    a team of threads that waits for a busy computer at every step takes far longer than one thread (adaln.serial_ops)."""
+    found, files = [None] * len(patches), {}
+    for place, patch in enumerate(patches):
+        files.setdefault(patch['file'], []).append(place)
+    for file, places in files.items():
+        with open_tensors(file) as source:
+            for place in places:
+                patch = patches[place]
+                dtype = getattr(torch, linears[patch['target']].get('input_dtype', 'bfloat16'))
+                a = source.get_tensor(patch['A']).to(dtype=dtype).clone()
+                b = source.get_tensor(patch['B'])
+                if patch['split'] is not None:
+                    b = b.chunk(3, dim=0)[patch['split']]
+                if patch['swap']:
+                    b = torch.cat(b.chunk(2, dim=0)[::-1], dim=0)
+                b = b.to(dtype=dtype).contiguous().clone()
+                if not bool(torch.isfinite(a).all() and torch.isfinite(b).all()):
+                    raise ValueError('LoRA contains nonfinite or overflowing factors')
+                found[place] = a, b
+    return found
 
 
 def _written(output, label, values):
@@ -211,21 +238,9 @@ def prepare(cache, adapters, output_root=None):
                 block_bytes[str(block)] = beside[1]['online_lora']['block_bytes'][str(block)]
                 continue
         values, modules = {}, {}
-        for patch in patches:
-            name = patch['target']
-            branches = modules.setdefault(name, [])
-            prefix = name + '._freevideo_lora.' + str(len(branches))
-            dtype = getattr(torch, manifest['linears'][name].get('input_dtype', 'bfloat16'))
-            with open_tensors(patch['file']) as source:
-                a = source.get_tensor(patch['A']).to(dtype=dtype).clone()
-                b = source.get_tensor(patch['B'])
-                if patch['split'] is not None:
-                    b = b.chunk(3, dim=0)[patch['split']]
-                if patch['swap']:
-                    b = torch.cat(b.chunk(2, dim=0)[::-1], dim=0)
-                b = b.to(dtype=dtype).contiguous().clone()
-            if not bool(torch.isfinite(a).all() and torch.isfinite(b).all()):
-                raise ValueError('LoRA contains nonfinite or overflowing factors')
+        for patch, (a, b) in zip(patches, _factors(patches, manifest['linears'])):
+            branches = modules.setdefault(patch['target'], [])
+            prefix = patch['target'] + '._freevideo_lora.' + str(len(branches))
             values[prefix + '.a'], values[prefix + '.b'] = a, b
             branches.append(dict(scale=patch['scale'], rank=a.shape[0]))
         label = f'{int(block):02d}' if block != 'root' else 'root'

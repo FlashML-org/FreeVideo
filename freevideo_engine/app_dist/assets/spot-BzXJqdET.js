@@ -1,1 +1,0 @@
-export{Pl as freeSpot}from"./opening-g61LN2NV.js";

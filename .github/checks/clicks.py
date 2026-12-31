@@ -47,7 +47,7 @@ class Red(Exception):
 
 
 def throwaway():
-    if os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true':
+    if os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('This moves the mouse, writes the desktop icon and installs into the Python that runs it: only on a Windows runner that is thrown away.')
 
 

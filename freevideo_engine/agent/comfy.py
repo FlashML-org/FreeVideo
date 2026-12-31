@@ -330,7 +330,8 @@ class ComfyPort:
         return service
 
     def video_model_wait(self):
-        """The base video model while it is still on its way (queued, downloading, paused, checking), which every video needs:
+        """The base video model while it is still on its way (queued, downloading, paused, checking), which every video needs, or the
+        setup that has to end first (kind 'setup': setup_under_way.asked):
         {model_id, kind, state, done, total, speed, eta_s}, or None when it is ready or not in the table. Other video-kind
         rows (optional models) never hold a video back. The table is read at most once every two seconds (the scheduler asks every tick)."""
         import time
@@ -342,6 +343,10 @@ class ComfyPort:
         return dict(info) if info else None
 
     def _read_video_wait(self):
+        from .. import setup_under_way
+        setup = setup_under_way.asked()
+        if setup is not None:
+            return setup
         try:
             from .. import model_routes
             store, _base = model_routes.build()

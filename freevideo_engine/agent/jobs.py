@@ -47,6 +47,8 @@ CANCEL_SECONDS = .25   # how often a job that waits for its turn looks whether i
 # The ways of running FreeVideo on this computer. One process runs one of them; a row the other one ran is taken
 # over at a restart (Jobs.switch_local), never left waiting for an executor that will not come back.
 LOCAL_EXECUTORS = ('comfy', 'engine')
+# How long a finished video whose card is asked back (release_gpu_after) waits for an engine process that still ends the request.
+RELEASE_WAIT_SECONDS = 8.
 GPU_KINDS = ('vlm', 'enhance', 'image', 'music', 'stems', 'finish_sound', 'voice', 'voice_say')
 IMAGE_ERRORS = errors.IMAGE_ERRORS
 IMAGE_WAIT_ERRORS = ('busy', 'busy_video')
@@ -193,10 +195,10 @@ def continuation_problems(spec, prefix='', *, editor=None):
     if not (any(block['after'] for block in editor['blocks']) if editor is not None
             else spec.get('continue_from') or not single_block(spec)):
         return []
-    if not spec['two_pass'] and spec.get('level') in schema.QUALITY:
+    if not spec['two_pass'] and spec.get('level') and not spec.get('fast_mode') and not spec['preview']:
+        specs.in_parts(spec)        # in parts as at the page, with the acceleration that was chosen
+    elif not spec['two_pass'] and spec.get('level') in schema.QUALITY:
         specs.as_ours(spec)         # a sound used as it is, or a block after this one: known only now
-    elif not spec['two_pass'] and spec.get('level') and not spec.get('fast_mode') and not spec['preview']:
-        specs.in_parts(spec)        # a saved one: in parts as at the page
     why = ' when continuing a saved video or generating multiple blocks'
     problems = []
     # Which of the two it is, and the longest one run makes with these settings, for pages to say in their own words.
@@ -397,28 +399,13 @@ def length_problem(seconds, continued, prefix='', *, minimum=None, frames=None):
     return problem
 
 
-def short_parts(blocks, continued, full):
-    """Whether any continuing part of these blocks is shorter than `full` frames: such a video has fewer parts."""
-    return any(block['frames'] < full for index, block in enumerate(blocks) if index or continued)
-
-
-def chain_after(spec, runner, earlier=(0, False)):
-    """(parts, short) of the video a normalized generate spec makes: a new video, or with continue_from the video
-    of `earlier` (parts, short) it continues. The count parts_problems and the backend hold to the limit."""
-    from ..chain_plan import FULL_PART_FRAMES, plan
+def chain_after(spec, runner, earlier=0):
+    """How many parts the video a normalized generate spec makes has: a new video, or with continue_from the video of
+    `earlier` parts it continues. The count parts_problems and the backend hold to the limit."""
+    from ..chain_plan import plan
     continued = bool(spec.get('continue_from'))
-    blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued,
-                  **specs.plan_options(spec))['blocks']
-    parts, short = earlier if continued else (0, False)
-    full = runner.full_part_frames if runner is not None else FULL_PART_FRAMES
-    return parts + len(blocks), bool(short) or short_parts(blocks, continued, full)
-
-
-def chain_limit(spec, runner, short):
-    """The most parts the video of a normalized spec may have, as the backend counts them."""
-    from ..chain_plan import MAX_PARTS, parts_limit
-    return parts_limit(short, spec.get('first_frame_reference') is True,
-                       runner.max_parts if runner is not None else MAX_PARTS)
+    blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued, **specs.plan_options(spec))['blocks']
+    return (earlier if continued else 0) + len(blocks)
 
 
 def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=None):
@@ -426,12 +413,12 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
 
     The chain backend refuses the same request when the chain is created, with the same sentence.
     `work` is the saved video continue_from names (output-relative), or None while it cannot be told.
-    `planned` is (parts, short) of the video an unfinished job it continues will make, when that is known instead.
+    `planned` is how many parts the video an unfinished job it continues will make has, when that is known instead.
     """
     if spec['kind'] != 'generate' or spec.get('refine_from'):
         return []
-    from ..chain_plan import MIN_TAIL_SECONDS, PlanError, parts_limit, plan
-    from ..chain_runner import ChainShortPartsTooMany, ChainTooLong
+    from ..chain_plan import MIN_TAIL_SECONDS, PlanError, plan
+    from ..chain_runner import ChainTooLong
     from ..chain_store import reference
     continued, frames = bool(spec.get('continue_from')), single_frame_limit(spec)
     if editor is None:
@@ -444,31 +431,22 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
             return [length_problem(spec['seconds'], continued, prefix, minimum=MIN_TAIL_SECONDS, frames=frames)]
     if runner is None:
         return []
-    # A video with a continuing part shorter than full_part_frames has fewer parts, unless every part sees the first frame.
-    limit, full = runner.max_parts, runner.full_part_frames
-    short_limit = parts_limit(True, spec.get('first_frame_reference') is True, limit)
-
-    def short_blocks(blocks):
-        return short_parts(blocks, continued, full)
+    limit = runner.max_parts
     try:
         with runner.lock:
             if editor is not None:
                 rows = [dict(id=b['id'], after=reference(b.get('after')), before=reference(b.get('before')),
                              inputs=dict(frames=b['frames'])) for b in editor['blocks']]
-                lineage = runner._lineage(dict(id=None, blocks=rows)).values()
-                earlier, needed = 0, max(parts for parts, _ in lineage)
-                short = max((parts for parts, flag in lineage if flag), default=0)
+                earlier, needed = 0, max(parts for parts, _ in runner._lineage(dict(id=None, blocks=rows)).values())
             else:
                 # A source the backend has no record of counts as one part, as it does there.
-                earlier, made_short = ((runner._work_lineage(work, ()) if work else (planned or (1, False)))
-                                       if continued else (0, False))
+                earlier = (runner._work_parts(work, ()) if work else planned or 1) if continued else 0
                 needed = earlier + len(chain['blocks'])
-                short = needed if made_short or short_blocks(chain['blocks']) else 0
     except (ValueError, KeyError, TypeError):
         return []  # Not a chain the backend accepts; it says why when the chain is created.
-    if needed <= limit and short <= short_limit:
+    if needed <= limit:
         return []
-    error = ChainTooLong(needed, limit) if needed > limit else ChainShortPartsTooMany(short, short_limit)
+    error = ChainTooLong(needed, limit)
     if editor is not None:
         problem, got = schema.diagnostic(prefix + '/target', 'a range that takes at most %d parts' % error.limit, None), '%d parts' % error.parts
     else:
@@ -478,7 +456,7 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
                 blocks = plan(seconds, max_frames=frames, continued=continued, **specs.plan_options(spec))['blocks']
             except ValueError:
                 return False
-            return earlier + len(blocks) <= (short_limit if made_short or short_blocks(blocks) else limit)
+            return earlier + len(blocks) <= limit
         shortest = MIN_TAIL_SECONDS
         fit = next((s for s in range(int(spec['seconds']), shortest - 1, -1) if fits(s)), None)
         if fit is None:
@@ -486,16 +464,9 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
             got = 'a video of %d parts' % earlier
         else:
             problem, got = dict(schema.diagnostic(prefix + '/seconds', 'at most %d' % fit, spec['seconds']), most=fit), None
-    sound = any(item.get('use') == 'original' for item in (spec.get('media') or {}).get('references') or [])
     if editor is None and got is not None:      # no length goes on from it: the page says so in its own words
-        problem = dict(problem, reason='parts_most_sound' if sound and isinstance(error, ChainShortPartsTooMany) else 'parts_most', most_parts=error.limit)
+        problem = dict(problem, reason='parts_most', most_parts=error.limit)
     message = problem['message'] if got is None else problem['message'].replace('received None', 'received ' + got)
-    if isinstance(error, ChainShortPartsTooMany):
-        # Say why, and which way out is open: the first frame is not locked when the audio is used as it is.
-        from ..chain_plan import FULL_PART_SECONDS
-        message += (' Short parts drift in framing and colour over several parts unless every part also sees the first frame; '
-                    + ('that is not available when an audio reference is used as it is, so make every continuing part at least %d seconds long.'
-                       if sound else 'set first_frame_reference or make every continuing part at least %d seconds long.') % FULL_PART_SECONDS)
     return [dict(problem, got=got or problem['got'], message='%s %s' % (error, message))]
 
 
@@ -1412,13 +1383,9 @@ class Jobs:
             elif save:
                 self.retry_pending()
             return
-        if row['kind'] == 'generate' and row.get('spec', {}).get('release_gpu_after') is True:
-            # The agent runs another model on this card next, so the card is free before the job reads as done.
-            from ..tasks.engine_executor import release_idle
-            try:
-                release_idle('agent_requested', row.get('chain_id') or (self.run_handle(row) or {}).get('run_id'))
-            except Exception:
-                pass
+        if row['kind'] == 'generate' and row.get('spec', {}).get('release_gpu_after') is True and not row.pop('_card_asked', False):
+            self.ask_card(row)
+        row.pop('_card_until', None)     # a resumed job waits anew
         row.update(status=status, finished_at=self.clock(), updated_at=self.clock())
         row.pop('slept_seconds', None)
         if (napped := slept.since(row.pop('_asleep', None))) is not None:
@@ -1433,6 +1400,41 @@ class Jobs:
             self.keep_recipe(row)
         if save:
             self.save(row)
+
+    def ask_card(self, row):
+        """Ask the card back that this job's video was made on: release_idle's answer, {} when it could not be asked."""
+        from ..tasks.engine_executor import release_idle
+        try:
+            return release_idle('agent_requested', row.get('chain_id') or (self.run_handle(row) or {}).get('run_id')) or {}
+        except Exception:
+            return {}
+
+    def giving_card_back(self, row):
+        """Whether an ended video waits before it reads as done: the agent runs another model on this card next, and the engine
+        process still ends the request (it answers 'busy' and keeps the card). Asked again at each tick, never waited for here
+        (the caller has the lock), for RELEASE_WAIT_SECONDS at most, and not when another job takes the card: that one uses what
+        is loaded."""
+        if row['status'] not in ACTIVE or row.get('spec', {}).get('release_gpu_after') is not True:
+            return False
+        if self.ask_card(row).get('reason') == 'busy' and not self.card_wanted(row):
+            until = row.setdefault('_card_until', time.monotonic() + RELEASE_WAIT_SECONDS)
+            if time.monotonic() < until:
+                return True
+        row['_card_asked'] = True       # it ends now, and need not ask once more; one that ends otherwise meanwhile does
+        return False
+
+    def card_wanted(self, row):
+        """Whether another job uses the card, or is about to: not one the person holds back, nor one that waits for a model's download
+        or for another job. With several cards, one that is being made is on a card of its own."""
+        several = self.scheduler() is not None
+        def next_up(other):
+            if other['status'] != 'waiting' or other.get('_dispatching'):
+                return not several or other['status'] not in ('running', 'cancelling')
+            return not (self.paused or self.holds and other.get('held') is True or other.get('waiting_for') == ['model']
+                        or any(self.jobs[name]['status'] in ACTIVE for name in other.get('depends_on', ()) if name in self.jobs))
+        return not several and self.runner_busy() or any(
+            next_up(other) for other in self.active() if other is not row
+            and (other['kind'] in GPU_KINDS or other['kind'] == 'generate' and self.executor_for(other).local_gpu))
 
     def keep_recipe(self, row):
         """The work a generate job saved says how it was made (recipe.json beside the video, recipe.py). Not part of
@@ -1658,7 +1660,7 @@ class Jobs:
         batch = isinstance(value, dict) and 'jobs' in value
         if priority is not None and priority not in PRIORITIES:
             raise JobError('invalid_request', 'priority is one of %s' % ', '.join(PRIORITIES))
-        schema.validate(schema.batch_schema.shared(local=True) if batch else schema.job_schema.shared(local=True), value)
+        schema.validate(schema.batch_schema.shared(local=True, page=True) if batch else schema.job_schema.shared(local=True, page=True), value)
         schema.preflight_submission(value)
         if key is not None or value.get('ref') is not None:
             with self.lock:
@@ -1691,6 +1693,7 @@ class Jobs:
                 item = substitute(item, names)
                 try:
                     normalized = specs.normalize(item, port=_Warmed(self.port))
+                    specs.files_here(item, normalized, _Warmed(self.port))
                     self.resolve_image_cast(normalized)
                 except specs.SpecError as error:
                     problems.extend(schema.prefix_diagnostic(e, prefix) for e in error.errors)
@@ -1731,6 +1734,10 @@ class Jobs:
                         row['executor'] = self.executor.name
                     if spec['kind'] == 'generate' and acceleration is not None:
                         row['acceleration'] = deepcopy(acceleration)
+                        if acceleration == {} and not any(spec.get(key) for key in ('acceleration_not_used', 'level', 'refine_from', 'upscale_to')):
+                            lost = accel_use.left_out(comfy_bridge.installation_root, spec)
+                            if lost:
+                                spec['acceleration_not_used'] = lost
                     if spec.get('level') and spec.get('model_set'):
                         try:
                             row['acceleration'] = levels.kept(comfy_bridge.installation_root, spec['model_set']) or row.get('acceleration')
@@ -1757,6 +1764,8 @@ class Jobs:
             if len(rows) > schema.MAX_BATCH:
                 problems.append(schema.diagnostic('/jobs', 'at most %d jobs after expanding takes' % schema.MAX_BATCH,
                                                   len(rows)))
+            if any(problem.get('reason') == specs.LEVEL_NOT_HERE for problem in problems):
+                raise JobError(specs.LEVEL_NOT_HERE, 'The chosen acceleration cannot be used now')
             if problems:
                 raise specs.SpecError(problems)
             chains = [r for r in rows if r['kind'] == 'generate' and not r['spec'].get('refine_from')]
@@ -2438,6 +2447,8 @@ class Jobs:
                 note = one_pass_note(spec.get('base_steps', 8))
             if note:
                 result['notice'] = note
+            if spec.get('acceleration_not_used'):
+                result['acceleration_not_used'] = deepcopy(spec['acceleration_not_used'])
         if row.get('prompt_fallback'):
             result['prompt_fallback'] = True
             result['prompt_fallback_code'] = row.get('prompt_fallback_code') or 'rewrite_failed'
@@ -2450,6 +2461,9 @@ class Jobs:
             if result['waiting_for'] == ['model'] and not pending:
                 ask = getattr(self.port, 'video_model_wait', None)
                 result['waiting'] = ask() if ask is not None else None
+                if (result['waiting'] or {}).get('kind') == 'setup':
+                    said = 'This video is queued. The installation is not finished yet; the video starts by itself once it is.'
+                    result['notice'] = said + (' ' + result['notice'] if result.get('notice') else '')
             if row['kind'] == 'image' and not pending and row.get('waiting_for'):
                 # Only once it was really held back; a picture just submitted has not been looked at yet.
                 result['notice'] = IMAGE_WAIT_NOTICES[self.held_back_by(row)[0]]
@@ -2491,6 +2505,8 @@ class Jobs:
             result['error'] = dict(result['error'], next=USER_STOP_NEXT)
         if detail:
             result['spec'] = {k: v for k, v in spec.items() if k not in ('depends_on',)}
+            if spec.get('skills'):      # up to 64 KB each: what they are called is enough here
+                result['spec']['skills'] = [dict(name=one['name'], bytes=len(one['text'].encode('utf-8'))) for one in spec['skills']]
             if row.get('comfy'):
                 result['comfy'] = row['comfy']
         return result
@@ -2855,7 +2871,7 @@ class Jobs:
         words = (other.get('result') or {}).get('text') if other['status'] == 'succeeded' else None
         if other['kind'] == 'enhance' and words:
             origin = (row['spec'].get('metadata') or {}).get('canvas')
-            return canvas_words.finished(words, origin.get('words') if isinstance(origin, dict) else None)
+            return canvas_words.finished(words, origin.get('words') if isinstance(origin, dict) else None, canvas_words.shared_with(row['spec']))
         # Only a rewrite that did not come through falls back; a job that writes no prompt is an error.
         if other['kind'] != 'enhance' or not isinstance(fallback, str):
             raise JobError('dependency_failed', 'Job %s produced no prompt text' % dependency)
@@ -3019,11 +3035,21 @@ class Jobs:
         except Exception:
             return None
 
+    def made_parts(self, spec):
+        """How many parts the video a request continues has, made or still to be made; 0 when not known."""
+        runner, work = self.chain_runner(), self.continued_work(spec)
+        try:
+            if not work:
+                return self.planned_parts(spec) or 0
+            with runner.lock:
+                return runner._work_parts(work, ())
+        except Exception:
+            return 0
+
     def planned_parts(self, spec, rows=()):
-        """(parts, short) of the video the unfinished job a request continues will make, from that job's own plan, `short`: whether
-        a continuing part of it is; None when not known."""
+        """How many parts the video the unfinished job a request continues will make has, from that job's own plan; None when not known."""
         from ..chain_plan import plan
-        runner, total, short, seen = self.chain_runner(), 0, False, set()
+        runner, total, seen = self.chain_runner(), 0, set()
         try:
             while True:
                 identity = (spec.get('continue_from') or {}).get('from_job')
@@ -3036,16 +3062,15 @@ class Jobs:
                     return None
                 continued = bool(spec.get('continue_from'))
                 blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued, **specs.plan_options(spec))['blocks']
-                total, short = total + len(blocks), short or short_parts(blocks, continued, runner.full_part_frames)
+                total += len(blocks)
                 if not continued:
-                    return total, short
+                    return total
                 work = self.continued_work(spec)
                 if work is not None:
                     with runner.lock:
-                        parts, earlier = runner._work_lineage(work, ())
-                    return total + parts, short or earlier
+                        return total + runner._work_parts(work, ())
                 if 'from_job' not in spec['continue_from']:
-                    return total + 1, short  # A source the backend has no record of counts as one part there.
+                    return total + 1  # A source the backend has no record of counts as one part there.
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
 
@@ -3109,9 +3134,14 @@ class Jobs:
             node, asked = 'fv' + row['id'][1:], None     # a second pass or an upscale is asked for without words
             if spec.get('refine_from'):
                 ref = spec['refine_from']
-                video = self.job_video(ref['from_job']) if 'from_job' in ref else self.port.library_video(ref['library'])
-                graph = (executor.upscale(node, self.port.output_relative(video), spec['upscale_to'])
-                         if 'upscale_to' in spec else executor.second_pass(node, self.port.output_relative(video)))
+                if 'file' in ref:
+                    from ..frame_upscale import UPLOADED
+                    video = ref['file'] + UPLOADED
+                else:
+                    video = self.port.output_relative(self.job_video(ref['from_job']) if 'from_job' in ref
+                                                      else self.port.library_video(ref['library']))
+                graph = (executor.upscale(node, video, spec['upscale_to'])
+                         if 'upscale_to' in spec else executor.second_pass(node, video))
             else:
                 prompt = spec['prompt']
                 asked = prompt.get('fallback') if isinstance(prompt, dict) else prompt
@@ -3291,11 +3321,22 @@ class Jobs:
         waits = scheduler.memory_waits() if scheduler is not None else None
         if not waits:
             return None
+        ids = self._runs_of(row)
+        return next((dict(short_bytes=short, cards=len(scheduler.cards)) for key, short in waits.items() if key in ids), None)
+
+    def waits_alone(self, row):
+        """{cards} of a video that waits, a graphics card being free, for one that has to run alone."""
+        scheduler = self.scheduler()
+        first = scheduler.waits_alone() if scheduler is not None else None
+        return dict(cards=len(scheduler.cards)) if first is not None and first in self._runs_of(row) else None
+
+    def _runs_of(self, row):
+        """The run ids of a video: its own, or those of its parts."""
         handle = self.run_handle(row) or {}
         ids = {handle.get('run_id'), handle.get('prompt_id')}
         if row.get('chain_id'):
             ids |= {block.get('prompt_id') for block in self.chain(row['chain_id'])['blocks']}
-        return next((dict(short_bytes=short, cards=len(scheduler.cards)) for key, short in waits.items() if key in ids), None)
+        return ids
 
     def _poll_chain(self, row):
         try:
@@ -3364,7 +3405,7 @@ class Jobs:
                     error = output_error
                 elif code == 'generation_failed':
                     error = self.generation_failure(row, chain)
-            if row['status'] != status or row.get('result') != result or row.get('error') != error:
+            if (row['status'] != status or row.get('result') != result or row.get('error') != error) and not self.giving_card_back(row):
                 self.finish(row, status, result=result, error=error)
         elif row['status'] != status:
             self.touch(row, status=status, **({'started_at': self.clock()} if status == 'running'
@@ -3420,6 +3461,12 @@ class Jobs:
             if should_publish:
                 self.publish_generation_diagnostics(row, node)
             return
+        waited = '_card_until' in row
+        if self.giving_card_back(row):
+            if should_publish:
+                self.publish_generation_diagnostics(row, node)
+            return
+        should_publish = should_publish or waited       # what was written while it waited says it still runs
         if outcome['success'] and summary:
             # The result is kept (on disk) before the executor may clear its copy.
             self.finish(row, 'succeeded', result=self.generation_result(row, summary))
@@ -3568,7 +3615,7 @@ class Jobs:
         the text another job wrote for it."""
         found = []
         source = spec.get('refine_from')
-        if isinstance(source, dict):
+        if isinstance(source, dict) and 'file' not in source:
             try:
                 video = self.job_video(source['from_job']) if 'from_job' in source else self.port.library_video(source['library'])
                 found.append(Path(video).with_name('prompt.txt').read_text(encoding='utf-8'))
@@ -3692,7 +3739,7 @@ class Jobs:
         from ..image_gen import image_model
         model = self.made_with(spec, len(spec.get('images') or ()))
         # Named whenever the service could choose another: a mask must reach Qwen-Image even when the page chose H3.
-        if model != 'qwen-image-2.1-turbo' or spec.get('model') or spec.get('mask'):
+        if model != 'qwen-image-2.1-turbo' or spec.get('model') or spec.get('mask') or spec.get('expand'):
             value['model'] = model
         if 'aspect' in spec:
             value.update(zip(('width', 'height'), image_model.size(model, spec['aspect'], spec.get('tier', 'standard'))))
@@ -3712,6 +3759,8 @@ class Jobs:
             value.update(prompt=self.rewritten(row, first, spec['prompt']) if first else spec['prompt'], images=[image_reference(self.port, name) for name in spec['images']])
             if spec.get('mask'):
                 value['mask'] = image_reference(self.port, spec['mask'])
+            if spec.get('expand'):      # its own sizes; the model's is chosen there (image_gen/expand.py)
+                value['expand'] = spec['expand']
             metadata = spec.get('metadata') or {}
             if metadata.get('cast_card') and metadata.get('cast_part') == 'back':
                 value['cast_view'] = 'back'
@@ -3735,13 +3784,14 @@ class Jobs:
         # The words of a picture card say only that it has LoRAs (picture_made), and name their model when it is known.
         loras = spec.get('loras')
         needed = self.port.lora_model(loras) if isinstance(loras, list) and loras and not spec.get('model') else None
-        if loras and not needed or spec.get('people') or spec.get('mask'):
+        if loras and not needed or spec.get('people') or spec.get('mask') or spec.get('expand'):
             needed = image_model.QWEN   # LoRAs of another model beside these are named by the picture service
         prefer = needed
-        # More pictures or more pixels than Qwen-Image takes goes to H3 Image when it is installed.
+        # More pictures than Qwen-Image takes goes to H3 Image when it is installed, and so does a size past the ones
+        # Qwen-Image recommends: H3 Image makes it whole on a small card, where Qwen-Image has to make it smaller.
         width, height = spec.get('width') or 0, spec.get('height') or 0
         if not prefer and (count > MAX_IMAGES
-                or width * height > image_model.MOST_PIXELS[image_model.QWEN]):
+                or width * height > image_model.QWEN_RECOMMENDED):
             prefer = 'minimax-h3-image'
         model = self.port.image_model(spec.get('model'), prefer=prefer)
         if model == 'moss-image-sft' and not spec.get('model'):
@@ -3814,6 +3864,8 @@ class Jobs:
             origin = (spec.get('metadata') or {}).get('canvas_enhance')
             if isinstance(origin, dict) and isinstance(origin.get('picture'), dict):
                 value = self.picture_rewrite(spec['text'], media, origin['picture'])
+            if spec.get('skills'):
+                value['skills'] = spec['skills']
             if isinstance(origin, dict) and origin.get('again') is True:
                 value['variation'] = int(hashlib.sha256(row['id'].encode('ascii')).hexdigest()[:7], 16)    # another at each press
         else:
@@ -3877,7 +3929,7 @@ class Jobs:
                             'output_tokens', 'decode_tokens_per_second')}
         if phase == 'complete':
             if row['kind'] == 'enhance':
-                result = dict(text=state.get('text'), timings=timings)
+                result = dict(text=state.get('text'), timings=timings, **({'skills': state['skills']} if state.get('skills') else {}))
             else:
                 result = dict(answers=state.get('answers') or [], timings=timings)
             self.finish(row, 'succeeded', result=result)

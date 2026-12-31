@@ -115,14 +115,14 @@ def words(request):
     return {key: html.escape(value) for key, value in COPY[language(request)].items()}
 
 
-def password(request, action, *, incorrect=False, minutes=0, retry_after=0, status=401):
+def password(request, action, *, incorrect=False, minutes=0, retry_after=0, status=401, back=''):
     copy = words(request)
     return page(request, (
         '<h1>{password_title}</h1><p>{password_why}</p><p class="bad" role="alert" data-retry-after="{after}">{message}</p>'
-        '<form method="post" action="{action}"><label>{password}<input type="password" name="password" autocomplete="current-password" required autofocus></label>'
+        '<form method="post" action="{action}">{back}<label>{password}<input type="password" name="password" autocomplete="current-password" required autofocus></label>'
         '<label class="keep"><input type="checkbox" name="remember" value="1" checked>{remember}</label>'
         '<button type="submit">{submit}</button></form>').format(
-            **copy, after=retry_after, action=action,
+            **copy, after=retry_after, action=action, back='<input type="hidden" name="back" value="%s">' % html.escape(back) if back.startswith('/app/') else '',
             message=copy['retry'].format(minutes=minutes) if minutes else copy['incorrect'] if incorrect else ''), status=status, form=True)
 
 

@@ -16,7 +16,7 @@ FACTOR = 1.5
 # this computer admits for an upscale from the quality level with these steps (web/upscale_offer.js UPSCALE_PLAN).
 PLAN = dict(two_pass=True, base_steps=8, refine_steps=3, step_cache=None, upscale_factor=FACTOR)
 from . import video_colour
-from .frame_upscale import NotUpscalable, packet_times, rate_of, work_request as frame_work_request
+from .frame_upscale import NotUpscalable, UPLOADED, packet_times, rate_of, work_request as frame_work_request
 from .moved_works import same_work
 from .request_paths import on_network
 
@@ -41,6 +41,8 @@ def work_request(output_directory, relative):
     prompt and seed saved with the work, so a video without a saved request is refused."""
     if not isinstance(relative, str) or not relative.strip() or on_network(relative):
         raise NotUpscalable('outside')
+    if relative.endswith(UPLOADED):
+        raise NotUpscalable('no_request')       # a video the person brought in was made from no request
     output_root = Path(output_directory).resolve()
     video = (output_root / relative).resolve()
     try:
@@ -179,6 +181,8 @@ def _quick(output_directory, relative, code):
     """`code` where the quick size can be made of this video, else None."""
     if code is None:
         return None
+    if relative.endswith(UPLOADED):
+        return code         # what the quick size cannot make larger either, it says itself when it opens the file
     try:
         frame_work_request(output_directory, relative, 'fast')
     except NotUpscalable:

@@ -1,9 +1,10 @@
 """Redraw or remove a selected area of one video part (Redraw area in the edit view).
 
-The request names the part's video, the frame the selection was drawn on and its shapes in 0-1 coordinates of
-the picture. The part is read at the canvas, encoded, and sampled once at full size with every unselected latent
+The request names the part's video, which of its frames the part shows, the frame the selection was drawn on and its
+shapes in 0-1 coordinates of the picture. Those frames are read at the canvas, encoded, and sampled once at full size with every unselected latent
 cell held on the original (video_mask). The drawn pictures are laid over the original's inside the feathered
-selection only, so every pixel outside it is the original's, and the original's own sound packets are kept.
+selection only, so every pixel outside it is the original's, and the original's own sound packets are kept. Frames
+the part does not show stay as they are: the finished video still has room to make the part longer (SPARE each way).
 Removing draws the selection with a fixed prompt of the engine's own; the user writes nothing.
 """
 import json
@@ -16,7 +17,7 @@ from . import picture_size, shared_file, video_colour
 
 REMOVE_PROMPT = ('The same scene with nothing in that place: only the background and surroundings that were '
                  'behind it, continuous with the rest of the picture, as if the thing had never been there.')
-TOO_LONG = 'This part is longer than one generation. Split it first.'
+SPARE = 240              # frames kept before and after the part of a longer video, at most: 10 s
 NO_POINTS = 'Point selection cannot be used on a video yet; draw a rectangle.'
 EMPTY = 'The selection is empty.'
 SHAPE_KINDS = ('rect', 'point')
@@ -68,7 +69,32 @@ def parse(value):
     start = value.get('start', REMOVE_START)
     if not isinstance(start, (int, float)) or isinstance(start, bool) or not 0 <= start < 1:
         raise ValueError('start must be at least 0 and below 1')
-    return dict(clip=clip, frame=frame, remove=remove, shapes=checked, start=float(start))
+    span = {}
+    if value.get('sound') is not None:
+        if type(value['sound']) is not int or value['sound'] < 0:
+            raise ValueError('The sound of the part must be a whole number of samples')
+        span['sound'] = value['sound']
+    if value.get('first') is not None or value.get('count') is not None:
+        first, count = value.get('first', 0), value.get('count')
+        if type(first) is not int or first < 0 or type(count) is not int or count < 1:
+            raise ValueError('The frames to redraw must be whole numbers')
+        span.update(first=first, count=count)
+    return dict(clip=clip, frame=frame, remove=remove, shapes=checked, start=float(start), **span)
+
+
+def kept_from(first):
+    """The first frame of the video the finished one keeps, for a part that starts at `first`. The sound is kept in whole
+    packets of 1024 samples at 32000 a second, which begin with a frame every 96 frames."""
+    return max(0, first - SPARE) // 96 * 96
+
+
+def seams(region):
+    """Where the part begins in the finished video: its frame and its sound sample (32000 a second). `sound`: the sample it
+    begins with in the video redrawn, where that is not its first frame's (a part that went on from another)."""
+    first = region.get('first', 0)
+    start = kept_from(first)
+    sound = region.get('sound', round(first * 32000 / 24))
+    return dict(skip_frames=first - start, skip_audio_samples=max(0, sound - start * 32000 // 24))
 
 
 def _rect_mask(size, shape):
@@ -98,7 +124,7 @@ def frame_masks(region, frames, size, *, pictures=None, tracker=None):
     if points:
         if tracker is None:
             raise ValueError(NO_POINTS)
-        prompt = dict(frame=min(region['frame'], frames - 1),
+        prompt = dict(frame=min(max(0, region['frame'] - region.get('first', 0)), frames - 1),
                       points=[(p['x'] * size[0], p['y'] * size[1]) for p in points],
                       labels=[0 if p['subtract'] else 1 for p in points])
         tracked = np.asarray(tracker(pictures, [prompt]), dtype=bool)
@@ -117,23 +143,36 @@ def frame_masks(region, frames, size, *, pictures=None, tracker=None):
     return masks
 
 
+def _span(region, total):
+    """(first, count) of the part in a file of `total` frames: all of it where the request names none."""
+    first = region.get('first', 0)
+    if first >= total:
+        raise ValueError('The part to redraw is not in the video')
+    return first, min(region.get('count', total), total - first)
+
+
+def _drawn(count):
+    """The frame count the model draws for a part of `count` frames: its shortest video at least, in one pass."""
+    from .geometry import aligned_frames
+    from .redo_audio import MIN_FRAMES
+    return aligned_frames(max(count, MIN_FRAMES))
+
+
 def probe(region):
     """The part's length in 24 fps frames and the frame count the model draws for it (one pass)."""
-    from .redo_audio import probe as frames_of, pass_frames, PASS_FRAMES
-    total = frames_of(region['clip'])
-    if total > PASS_FRAMES:
-        raise ValueError(TOO_LONG)
-    return total, pass_frames(total)
+    from .redo_audio import length
+    count = _span(region, length(region['clip']))[1]
+    return count, _drawn(count)
 
 
 def read(region, canvas):
-    """The part's pictures at the canvas as one array (frames drawn, H, W, 3) and its length."""
+    """The part's pictures at the canvas as one array (frames drawn, H, W, 3), its length, and the file's (`total`)."""
     from . import redo_audio
-    clip = redo_audio.read(region['clip'], canvas)
-    if clip['frames'] > redo_audio.PASS_FRAMES:
-        raise ValueError(TOO_LONG)
-    pictures = next(iter(clip['clips']))
-    return dict(frames=clip['frames'], source=clip['source'], pictures=pictures)
+    clip = redo_audio.opened(region['clip'], canvas)
+    first, count = _span(region, clip['frames'])
+    drawn = _drawn(count)
+    pictures = next(iter(redo_audio.passes(region['clip'], canvas, clip['rate'], drawn, [first])))
+    return dict(frames=count, total=clip['frames'], source=clip['source'], pictures=pictures)
 
 
 # Removing starts the selection from keyframes the image model cleaned (region_clean), not from noise: the
@@ -301,9 +340,40 @@ def _pictures(path):
             yield _picture(frame, container.streams.video[0].sample_aspect_ratio)
 
 
-def compose(drawn, region, pictures, masks, total, output, kept=None):
-    """The finished part: drawn pictures inside each feathered selection over the original's, `total` frames at 24
-    fps, with the original's sound packets as they are. `drawn` is the decoded sample (an MP4)."""
+def _around(region, clip):
+    """The original's pictures the finished video has before and after the part, at the part's size: two iterators."""
+    from . import redo_audio
+    first, count = _span(region, clip['total'])
+    start, end = kept_from(first), min(clip['total'], first + count + SPARE)
+    height, width = clip['pictures'].shape[1:3]
+
+    def pictures(begin, stop):
+        if stop > begin:
+            canvas = dict(width=width, height=height)
+            for one in redo_audio.passes(region['clip'], canvas, clip['source']['fps'], 1, range(begin, stop)):
+                yield one[0]
+    return pictures(start, first), pictures(first + count, end), start, end
+
+
+def _sound_between(reader, stream, start, end):
+    """The original's sound packets of the frames kept, as they are, from the start of the finished video."""
+    whole = start == 0 and end is None
+    shift = 0 if whole else round(start / 24 / stream.time_base)
+    stop = None if end is None else end / 24 / stream.time_base
+    for packet in reader.demux(stream):
+        if packet.dts is None or not packet.size:
+            continue
+        if not whole:
+            if start and packet.pts < shift or stop is not None and packet.pts >= stop:
+                continue
+            packet.pts, packet.dts = packet.pts - shift, packet.dts - shift
+        yield packet
+
+
+def compose(drawn, region, clip, masks, output, kept=None):
+    """The finished video at 24 fps: drawn pictures inside each feathered selection over the original's for the part
+    (`clip`, as read), the frames around it and the original's sound packets as they are. `drawn` is the decoded sample
+    (an MP4)."""
     import av
     from fractions import Fraction
     from PIL import Image
@@ -312,9 +382,11 @@ def compose(drawn, region, pictures, masks, total, output, kept=None):
     from .continuation_tail import FPS
     from .video_mask import paste_back
     output = Path(output)
+    pictures, total = clip['pictures'], clip['frames']
     height, width = pictures.shape[1:3]
+    before, after, start, end = _around(region, clip)
     temporary = output.with_name(output.stem + '.part.mp4')
-    count = 0
+    count = written = 0
     with av.open(region['clip']) as reader, \
             av.open(str(temporary), 'w', format='mp4', options={'movflags': 'use_metadata_tags+faststart'}) as writer:
         stream = video_colour.written(writer.add_stream('libx264', rate=FPS))
@@ -324,6 +396,17 @@ def compose(drawn, region, pictures, masks, total, output, kept=None):
         video_threads.pin(stream)      # after the options: it adds to them
         sound = reader.streams.audio[0] if reader.streams.audio else None
         sound_out = _copy_stream(writer, sound) if sound is not None else None
+
+        def write(picture):
+            nonlocal written
+            frame = av.VideoFrame.from_image(picture)
+            frame.pts, frame.time_base = written, Fraction(1, FPS)
+            for packet in stream.encode(frame):
+                writer.mux(packet)
+            written += 1
+
+        for picture in before:
+            write(Image.fromarray(picture))
         for index, made in enumerate(_pictures(drawn)):
             if index >= total:
                 break
@@ -336,21 +419,18 @@ def compose(drawn, region, pictures, masks, total, output, kept=None):
                 array = np.array(pasted)
                 array[keep] = pictures[index][keep]
                 pasted = Image.fromarray(array)
-            frame = av.VideoFrame.from_image(pasted)
-            frame.pts, frame.time_base = index, Fraction(1, FPS)
-            for packet in stream.encode(frame):
-                writer.mux(packet)
+            write(pasted)
             count += 1
+        for picture in after:
+            write(Image.fromarray(picture))
         for packet in stream.encode(None):
             writer.mux(packet)
         if sound_out is not None:
-            for packet in reader.demux(sound):
-                if packet.dts is None or not packet.size:
-                    continue
+            for packet in _sound_between(reader, sound, start, end if end < clip['total'] else None):
                 packet.stream = sound_out
                 writer.mux(packet)
     if count != total:
         temporary.unlink(missing_ok=True)
         raise ValueError('The drawn part is shorter than the original')
     shared_file.replace(temporary, output)
-    return dict(frames=count, sound_kept=sound_out is not None)
+    return dict(frames=written, sound_kept=sound_out is not None)

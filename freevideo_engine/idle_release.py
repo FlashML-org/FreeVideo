@@ -128,6 +128,8 @@ def register():
     server._freevideo_idle_release = True
     root = installation_root()
     threading.Thread(target=Watch(root).run, name='freevideo-idle-models', daemon=True).start()
+    from . import one_base          # needs to know what is work and what is loaded, as this does
+    one_base.start(root)
 
     @server.routes.get('/freevideo/idle-models')
     async def idle_models(request):

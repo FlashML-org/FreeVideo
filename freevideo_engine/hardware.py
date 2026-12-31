@@ -589,19 +589,10 @@ def _detect_local():
 def installed_backends():
     import importlib.metadata
     result = {'cudnn', 'torch-flash'}
-    for name, module, distribution in [('sage2', 'sageattention', 'sageattention'), ('fa2', 'flash_attn_2_cuda', 'flash-attn')]:
+    for name, module, distribution in [('sage2', 'sageattention', 'sageattention')]:
         try:
             if importlib.metadata.version(distribution).startswith('2.') and importlib.util.find_spec(module) is not None:
                 result.add(name)
         except (ImportError, ModuleNotFoundError, ValueError):
             pass
-    spec = importlib.util.find_spec('flash_attn')
-    if spec and any((Path(p) / 'cute' / 'interface.py').is_file() for p in spec.submodule_search_locations or []):
-        result.add('fa4')
-    try:
-        distribution = importlib.metadata.distribution('flash-attn-4')
-        if Path(distribution.locate_file('flash_attn/cute/interface.py')).is_file():
-            result.add('fa4')
-    except importlib.metadata.PackageNotFoundError:
-        pass
     return result
