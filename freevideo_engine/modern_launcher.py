@@ -77,6 +77,15 @@ def launcher_open(name):
     return found
 
 
+def _take_down(*things):
+    """Each of them is gone on return, in this order. After exec() has ended, processEvents() leaves what deleteLater()
+    marked: it would stay until Python ends, which takes things down in no order of ours."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    for thing in things:
+        thing.deleteLater()
+        QCoreApplication.sendPostedEvents(thing, QEvent.Type.DeferredDelete.value)
+
+
 def _ask_version(old, new, write):
     try:
         from PySide6.QtCore import QObject, Slot
@@ -109,7 +118,7 @@ def _ask_version(old, new, write):
         if not engine.rootObjects():
             return None, False
         app.exec()
-        engine.deleteLater()
+        _take_down(engine)
         return Older.result or ('cancel', False)
     except Exception:  # noqa: BLE001 - the question never keeps the app from starting
         return None, False
@@ -1052,6 +1061,14 @@ def create_ui(session, *, show=True, instance=None, forward=True):
                     page.end()
             session.close()
 
+        def take_down(self):
+            """The last thing before main() returns; no event is handled after it. The QML tree goes before what it reads
+            here (this object, the theme), the icon beside the clock before its menu. The application stays: PySide ends
+            it itself, once the threads that Python waits for have ended; they may still tell this object something."""
+            self.setParent(None)        # the engine would take it, and the icon, along
+            _take_down(engine, *filter(None, (self.tray, self.menu)))
+            self.tray = self.menu = None
+
         def show_window(self):
             """Bring the window back from the background (tray, Dock, or a second start of the launcher)."""
             if self.tray is not None:
@@ -1478,9 +1495,8 @@ def main(session=None):
             # The program may still finish a copy of itself for the desktop icon; a start meanwhile opens at once instead
             # of asking a window that is gone.
             bridge.instance.close()
-        # Destroy the QML tree before its Python context properties.
-        engine.deleteLater()
         app.processEvents()
+        bridge.take_down()
     if silent:
         raise SystemExit(ended[0] if ended else run.fail('the window was closed'))
 
