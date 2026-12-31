@@ -53,6 +53,8 @@ KEYS = {
     'freevideo.canvas.aiSeen': 16 * KB,
     # Whether finished videos in view keep playing: 'on' or 'off'.
     'freevideo.canvas.loop': 1 * KB,
+    # The plugin cards whose other settings are unfolded (plugins/nodeBox.tsx): the last 60 cards' ids.
+    'freevideo.canvas.nodeOpen': 16 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
     'freevideo.app.studio_draft': 256 * KB,
     # Which words of a prompt still say how a character looked who was changed for another (app/src/generate/oldLooks.ts): places alone.
@@ -106,6 +108,8 @@ KEYS = {
     'freevideo.canvas.asked': MB,
     # The before-generating clean hint's switch (app/src/queue/cleanHint.ts): 'on' or 'off' ("don't show again").
     'freevideo.cleanup.hint': 1 * KB,
+    # Whether an ordinary export includes the canvas's recipe unless unticked (app/src/canvas/recipePref.ts): '1' or '0'.
+    'freevideo.canvas.export-recipe': 1 * KB,
     'freevideo.feedback-draft': 64 * KB,
 }
 # Keys whose values name files without keeping them (private_refs: a deleted file may still go, and leaves the creation
@@ -119,6 +123,9 @@ FAMILIES = (
     ('fv-editor-outbox', re.compile(r'fv-editor-outbox(?::[A-Za-z0-9_-]{1,64})?'), 8 * MB, COPIES),
     ('comfy-workflow-draft', re.compile(r'Comfy\.Workflow\.Draft[^\x00-\x1f\x7f]{0,200}'), 8 * MB, COPIES),
     ('fv-editor-view', re.compile(r'fv-editor-view:e-[0-9a-f]{32}'), 256 * KB, 256),
+    # A plugin's settings, one value per plugin (internal; app/src/plugins/settings.tsx): its id as plugin_host.ID
+    # in its folder form (<owner>__<name>; a bare name from before ids had an owner is still read).
+    ('plugin-settings', re.compile(r'plugin\.(?:[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}__)?[a-z0-9][a-z0-9-]{0,63}\.settings'), 64 * KB, COPIES),
 )
 # Families whose copies hold typed words anywhere inside them: one with the prompt of a deleted work is removed whole
 # (forget), reads as gone while that removal waits, and is not kept when it is sent again.

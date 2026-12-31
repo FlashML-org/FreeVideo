@@ -32,14 +32,17 @@ NOT_HERE = tuple('tests.test_beside_places.Disks.' + name for name in (
         'tests.test_source_bytecode.RemoveTests.test_a_folder_that_leads_elsewhere_is_not_followed',
         'tests.test_source_bytecode.RemoveTests.test_files_that_cannot_be_deleted_count_as_none',
         'tests.test_model_shelf.Shelf.test_what_lies_behind_a_link_in_the_lora_folder_is_not_listed',
-        'tests.test_stop_new_process.Stopping.test_elsewhere_a_new_process_is_asked_as_before')
+        'tests.test_stop_new_process.Stopping.test_elsewhere_a_new_process_is_asked_as_before',
+        # A path of Linux that is written as one of the network.
+        'tests.test_plugin_node_run.NodeRunTests.test_a_node_runs_where_freevideos_own_folders_read_as_network_paths')
 # A test file, or one group of its cases, that is to run, and the file and the words in it by which a source has what it is about.
 ALSO = (('test_card_room', 'card_room.py', ''), ('test_unreadable_local_files', 'compatibility.py', 'def set_aside('),
         ('test_windows_ssl.WindowsStore', '__init__.py', 'windows_ssl'), ('test_windows_ssl.EveryProcess', '__init__.py', 'windows_ssl'),
         ('test_beside_places', 'beside_places.py', ''), ('test_accel_packages', 'beside_places.py', ''),
         ('test_beside_download_cut', 'beside_places.py', ''), ('test_download_parts', 'download_parts.py', ''),
         ('test_engine_bytecode', 'engine_bytecode.py', ''), ('test_source_bytecode', 'source_bytecode.py', ''),
-        ('test_model_shelf', 'model_shelf.py', 'def tidy_decoder('), ('test_stop_new_process', 'processes.py', 'NEW_SECONDS'))
+        ('test_model_shelf', 'model_shelf.py', 'def tidy_decoder('), ('test_stop_new_process', 'processes.py', 'NEW_SECONDS'),
+        ('test_plugin_node_run', 'plugin_node_run.py', ''))
 # Single cases that only mean something on a real Windows, in files whose other cases run everywhere. In a run on another system such a file
 # is green without them, so they are named here, each by itself; those of tests.test_windows that other jobs name are not repeated.
 CASES = ('test_environment_aside.Aside.test_on_windows_with_a_python_of_the_environment_running', 'test_keep_awake.NativeTests',

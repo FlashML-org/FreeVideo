@@ -1,0 +1,106 @@
+{
+  "id": "landscape-to-portrait",
+  "name": "Landscape to vertical",
+  "version": "1.0.0",
+  "api": 2,
+  "kinds": [
+    "node"
+  ],
+  "author": "FreeVideo",
+  "description": "Turns landscape video vertical: fill with blur or crop.",
+  "usage": {
+    "text": "1. Right-click a landscape video in Creations and choose \"Make vertical\".\n2. Choose \"Fill with blurred image\" to keep the whole image, or \"Crop from the center\" to cut off the sides. It starts at once.\n3. The vertical video appears in Creations. The original is not changed."
+  },
+  "workflows": [
+    {
+      "file": "workflows/vertical.freevideo.json",
+      "label": {
+        "en": "Turn a wide video vertical",
+        "zh-Hans": "横屏视频改成竖屏",
+        "zh-Hant": "橫式影片改成直式",
+        "de": "Querformat-Video hochkant machen",
+        "es": "Pasar un video a vertical",
+        "fr": "Passer une vidéo en vertical",
+        "pt-BR": "Deixar um vídeo na vertical",
+        "id": "Ubah video menjadi vertikal",
+        "it": "Rendere verticale un video",
+        "pl": "Zmień film na pionowy",
+        "ru": "Сделать видео вертикальным",
+        "tr": "Yatay videoyu dikey yap",
+        "uk": "Зробити відео вертикальним"
+      },
+      "picture": "workflows/vertical.webp",
+      "media": {
+        "c0": {
+          "file": "workflows/vertical.mp4",
+          "from": "Made with FreeVideo",
+          "licence": "Apache-2.0"
+        }
+      }
+    }
+  ],
+  "icon": "icon.svg",
+  "engine": {
+    "entry": "engine.py"
+  },
+  "issues": "https://github.com/FlashML-org/FreeVideo/issues/new",
+  "i18n": {
+    "zh-Hans": {
+      "name": "横屏转竖屏",
+      "description": "把横屏视频转成竖屏，可补模糊画面或从中间裁切。",
+      "usage": "1. 在“作品库”里右键一段横屏视频，选“转成竖屏”。\n2. 选“上下补模糊画面”，画面完整保留；选“从中间裁切”，两侧会被裁掉。选好后立即开始。\n3. 做好的竖屏视频出现在作品库里，原视频不变。"
+    },
+    "de": {
+      "name": "Quer- zu Hochformat",
+      "description": "Macht Videos hochkant: mit Unschärfe oder Zuschnitt.",
+      "usage": "1. Klicken Sie unter „Werke“ mit der rechten Maustaste auf ein Video im Querformat und wählen Sie „Hochformat erstellen“.\n2. Wählen Sie „Mit unscharfem Bild füllen“, um das ganze Bild zu behalten, oder „Mittig zuschneiden“, um die Seiten abzuschneiden. Es startet sofort.\n3. Das Video im Hochformat erscheint unter „Werke“. Das Original bleibt unverändert."
+    },
+    "es": {
+      "name": "Horizontal a vertical",
+      "description": "Pasa videos a vertical: con desenfoque o recorte.",
+      "usage": "1. Haga clic con el botón derecho en un video horizontal en \"Creaciones\" y elija \"Convertir a vertical\".\n2. Elija \"Rellenar con imagen desenfocada\" para conservar toda la imagen, o \"Recortar desde el centro\" para cortar los lados. Empieza de inmediato.\n3. El video vertical aparece en \"Creaciones\". El original no cambia."
+    },
+    "fr": {
+      "name": "Paysage vers vertical",
+      "description": "Met une vidéo en vertical : fond flou ou recadrage.",
+      "usage": "1. Faites un clic droit sur une vidéo en paysage dans « Créations » et choisissez « Passer en vertical ».\n2. Choisissez « Remplir avec une image floutée » pour garder toute l’image, ou « Recadrer depuis le centre » pour couper les côtés. Le traitement démarre aussitôt.\n3. La vidéo verticale apparaît dans « Créations ». L’original n’est pas modifié."
+    },
+    "id": {
+      "name": "Lanskap ke vertikal",
+      "description": "Ubah video jadi vertikal: isi buram atau pangkas.",
+      "usage": "1. Klik kanan video lanskap di “Karya” dan pilih “Jadikan vertikal”.\n2. Pilih “Isi dengan gambar buram” untuk mempertahankan seluruh gambar, atau “Pangkas dari tengah” untuk memotong sisi-sisinya. Proses langsung dimulai.\n3. Video vertikal muncul di “Karya”. Aslinya tidak berubah."
+    },
+    "pt-BR": {
+      "name": "Horizontal para vertical",
+      "description": "Deixa o vídeo na vertical: com desfoque ou corte.",
+      "usage": "1. Clique com o botão direito em um vídeo horizontal em \"Criações\" e escolha \"Deixar vertical\".\n2. Escolha \"Preencher com imagem desfocada\" para manter a imagem inteira, ou \"Cortar a partir do centro\" para cortar os lados. Começa na hora.\n3. O vídeo vertical aparece em \"Criações\". O original não muda."
+    },
+    "ru": {
+      "name": "Горизонтальное в вертикальное",
+      "description": "Делает видео вертикальным: размытый фон или обрезка.",
+      "usage": "1. Щелкните правой кнопкой горизонтальное видео в разделе «Работы» и выберите «Сделать вертикальным».\n2. Выберите «Заполнить размытым фоном», чтобы сохранить весь кадр, или «Обрезать по центру», чтобы обрезать края. Обработка начнется сразу.\n3. Вертикальное видео появится в разделе «Работы». Оригинал не изменится."
+    },
+    "tr": {
+      "name": "Yataydan dikeye",
+      "description": "Yatay videoyu dikey yapar: bulanık dolgu veya kırpma.",
+      "usage": "1. “Eserler” bölümünde yatay bir videoya sağ tıklayın ve “Dikey yap” seçeneğini seçin.\n2. Görüntünün tamamını korumak için “Bulanık görüntüyle doldur”, kenarları kesmek için “Ortadan kırp” seçeneğini seçin. İşlem hemen başlar.\n3. Dikey video “Eserler” bölümünde görünür. Orijinal değişmez."
+    },
+    "uk": {
+      "name": "Горизонтальне у вертикальне",
+      "description": "Робить відео вертикальним: розмите тло або обрізання.",
+      "usage": "1. Клацніть правою кнопкою горизонтальне відео в розділі «Роботи» і виберіть «Зробити вертикальним».\n2. Виберіть «Заповнити розмитим тлом», щоб зберегти весь кадр, або «Обрізати по центру», щоб обрізати краї. Обробка почнеться одразу.\n3. Вертикальне відео з’явиться в розділі «Роботи». Оригінал не зміниться."
+    },
+    "it": {
+      "name": "Da orizzontale a verticale",
+      "description": "Rende verticale un video: sfondo sfocato o ritaglio.",
+      "usage": "1. In Creazioni, fare clic con il pulsante destro su un video orizzontale e scegliere “Rendi verticale”.\n2. Scegliere “Riempi con immagine sfocata” per mantenere l'immagine intera, oppure “Ritaglia dal centro” per tagliare i lati. L'elaborazione parte subito.\n3. Il video verticale compare in Creazioni. L'originale non viene modificato."
+    },
+    "pl": {
+      "name": "Z poziomu do pionu",
+      "description": "Zmienia wideo na pionowe: rozmyte tło lub kadrowanie.",
+      "usage": "1. W widoku Prace kliknij prawym przyciskiem poziome wideo i wybierz „Zmień na pionowe”.\n2. Wybierz „Wypełnij rozmytym obrazem”, aby zachować cały obraz, albo „Kadruj od środka”, aby odciąć boki. Przetwarzanie zaczyna się od razu.\n3. Pionowe wideo pojawi się w widoku Prace. Oryginał pozostaje bez zmian."
+    }
+  },
+  "licence": "Apache-2.0",
+  "permissions": []
+}

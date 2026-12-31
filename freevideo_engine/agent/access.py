@@ -36,6 +36,13 @@ def is_agent(name):
     return bool(name) and not OWN_CLIENT.match(name)
 
 
+def carries_token(request):
+    """Whether a request comes with an assistant's token, right or wrong. Such a request is never the page's own: it is
+    given no key of the page, and one it brings counts for nothing."""
+    header = request.headers.get('Authorization', '')
+    return header[:7].lower() == 'bearer ' or bool(request.headers.get('X-FreeVideo-Agent'))
+
+
 def peer_address(request):
     peer = request.transport.get_extra_info('peername') if request.transport else None
     try:

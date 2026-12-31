@@ -1,0 +1,1 @@
+export{fo as goTo,po as placeWord}from"./opening-B9qlYNVu.js";

@@ -1,0 +1,1 @@
+export{eo as queueClient}from"./opening-B9qlYNVu.js";

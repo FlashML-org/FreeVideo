@@ -1,0 +1,1 @@
+export{l as videoFromPicture}from"./creation-eiPIZq10.js";

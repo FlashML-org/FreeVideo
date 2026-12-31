@@ -32,7 +32,7 @@ PREEMPTIONS = 8
 BUSY_WAITS = 8
 SPEED = dict(zh=4.5, en=2.8)      # units per second of a voice, when the line gave no rate of its own
 RECOGNITION_CODES = {'no_sound': 'invalid_request', 'too_long': 'invalid_request', 'language': 'speech_language'}
-DUB_CODES = {'out_of_memory': 'out_of_memory', 'model_missing': 'voice_model_missing',
+DUB_CODES = {'out_of_memory': 'out_of_memory', 'model_missing': 'voice_model_missing', 'voice_off': 'voice_model_missing',
              'invalid_request': 'invalid_request', 'disk_space': 'storage_unavailable'}
 # A text read aloud looks at the voice itself, so it can say that there is none in it.
 READ_CODES = dict(DUB_CODES, no_voice='no_speech', no_audio='no_speech', reference_short='no_speech')

@@ -1,0 +1,106 @@
+{
+  "id": "seamless-loop",
+  "name": "Seamless loop",
+  "version": "1.0.0",
+  "api": 2,
+  "author": "FreeVideo",
+  "description": "Loops a video. People may look doubled at the join.",
+  "usage": {
+    "text": "1. Right-click a video in Creations and choose \"Seamless loop\".\n2. Set \"Blend length\": the end of the video is blended into its start. Then choose \"Process\".\n3. The looping video appears in Creations. It is shorter than the original by the blend length."
+  },
+  "workflows": [
+    {
+      "file": "workflows/loop.freevideo.json",
+      "label": {
+        "en": "Loop a video without a cut",
+        "zh-Hans": "做成无缝循环的视频",
+        "zh-Hant": "做成無縫循環的影片",
+        "de": "Ein Video nahtlos schleifen",
+        "es": "Repetir un video sin cortes",
+        "fr": "Boucler une vidéo sans coupure",
+        "pt-BR": "Repetir um vídeo sem cortes",
+        "id": "Ulangi video tanpa jeda",
+        "it": "Ripetere un video senza stacchi",
+        "pl": "Zapętl film bez cięcia",
+        "ru": "Зациклить видео без склейки",
+        "tr": "Videoyu kesintisiz döngüye al",
+        "uk": "Зациклити відео без стику"
+      },
+      "picture": "workflows/loop.webp",
+      "media": {
+        "c0": {
+          "file": "workflows/loop.mp4",
+          "from": "Made with FreeVideo",
+          "licence": "Apache-2.0"
+        }
+      }
+    }
+  ],
+  "kinds": [
+    "node"
+  ],
+  "icon": "icon.svg",
+  "engine": {
+    "entry": "engine.py"
+  },
+  "issues": "https://github.com/FlashML-org/FreeVideo/issues/new",
+  "i18n": {
+    "zh-Hans": {
+      "name": "无缝循环",
+      "description": "让画面和声音首尾自然衔接；人物走动时，衔接处会有重影。",
+      "usage": "1. 在“作品库”里右键一段视频，选“无缝循环”。\n2. 调整“过渡长度”，视频结尾的这一段会融进开头。然后点“开始处理”。\n3. 做好的循环视频出现在作品库里，比原视频短一段过渡长度。"
+    },
+    "de": {
+      "name": "Nahtlose Schleife",
+      "description": "Videoschleife. Am Übergang sind Doppelbilder möglich.",
+      "usage": "1. Klicken Sie unter „Werke“ mit der rechten Maustaste auf ein Video und wählen Sie „Nahtlose Schleife“.\n2. Stellen Sie „Überblendlänge“ ein: So viel vom Ende des Videos geht in den Anfang über. Wählen Sie dann „Verarbeiten“.\n3. Das Video in Schleife erscheint unter „Werke“. Es ist um die Überblendlänge kürzer als das Original."
+    },
+    "es": {
+      "name": "Bucle continuo",
+      "description": "Video en bucle. En la unión, alguien puede verse doble.",
+      "usage": "1. Haga clic con el botón derecho en un video en \"Creaciones\" y elija \"Bucle continuo\".\n2. Ajuste \"Duración de la transición\": esa parte del final se funde con el principio. Después elija \"Procesar\".\n3. El video en bucle aparece en \"Creaciones\". Su duración es la del original menos la de la transición."
+    },
+    "fr": {
+      "name": "Boucle continue",
+      "description": "Vidéo en boucle. Effet de double possible au raccord.",
+      "usage": "1. Faites un clic droit sur une vidéo dans « Créations » et choisissez « Boucle continue ».\n2. Réglez « Durée du fondu » : cette partie de la fin se fond dans le début. Choisissez ensuite « Traiter ».\n3. La vidéo en boucle apparaît dans « Créations ». Elle est plus courte que l’original de la durée du fondu."
+    },
+    "id": {
+      "name": "Loop mulus",
+      "description": "Video berulang. Di sambungan, orang bisa tampak ganda.",
+      "usage": "1. Klik kanan video di “Karya” dan pilih “Loop mulus”.\n2. Atur “Durasi transisi”: bagian akhir video sepanjang ini dilebur ke awalnya. Lalu pilih “Proses”.\n3. Video loop muncul di “Karya”. Video ini lebih pendek dari aslinya sepanjang durasi transisi."
+    },
+    "pt-BR": {
+      "name": "Loop contínuo",
+      "description": "Vídeo em loop. Na emenda, pode haver imagem dupla.",
+      "usage": "1. Clique com o botão direito em um vídeo em \"Criações\" e escolha \"Loop contínuo\".\n2. Ajuste \"Duração da transição\": essa parte do final se funde com o começo. Depois escolha \"Processar\".\n3. O vídeo em loop aparece em \"Criações\". A duração dele é a do original menos a da transição."
+    },
+    "ru": {
+      "name": "Бесшовный цикл",
+      "description": "Видео по кругу. На стыке люди могут двоиться.",
+      "usage": "1. Щелкните правой кнопкой видео в разделе «Работы» и выберите «Бесшовный цикл».\n2. Задайте «Длина перехода»: эта часть конца видео плавно перейдет в начало. Затем выберите «Обработать».\n3. Зацикленное видео появится в разделе «Работы». Оно короче оригинала на длину перехода."
+    },
+    "tr": {
+      "name": "Kesintisiz döngü",
+      "description": "Videoyu döngüye alır. Geçişte kişiler çift görünebilir.",
+      "usage": "1. “Eserler” bölümünde bir videoya sağ tıklayın ve “Kesintisiz döngü” seçeneğini seçin.\n2. “Geçiş süresi” değerini ayarlayın: videonun sonundaki bu bölüm başına karışır. Ardından “İşle” düğmesine basın.\n3. Döngü videosu “Eserler” bölümünde görünür. Orijinalden geçiş süresi kadar kısadır."
+    },
+    "uk": {
+      "name": "Безшовний цикл",
+      "description": "Зациклює відео. На стику люди можуть двоїтися.",
+      "usage": "1. Клацніть правою кнопкою відео в розділі «Роботи» і виберіть «Безшовний цикл».\n2. Задайте «Тривалість переходу»: ця частина кінця відео плавно перейде в початок. Потім виберіть «Обробити».\n3. Зациклене відео з’явиться в розділі «Роботи». Воно коротше за оригінал на тривалість переходу."
+    },
+    "it": {
+      "name": "Loop continuo",
+      "description": "Video in loop. Possibili sdoppiamenti alla giunzione.",
+      "usage": "1. In Creazioni, fare clic con il pulsante destro su un video e scegliere “Loop continuo”.\n2. Impostare “Durata della dissolvenza”: la fine del video si fonde con l'inizio. Scegliere quindi “Elabora”.\n3. Il video in loop compare in Creazioni. È più corto dell'originale della durata della dissolvenza."
+    },
+    "pl": {
+      "name": "Płynna pętla",
+      "description": "Zapętla wideo. Na złączeniu obraz może się dwoić.",
+      "usage": "1. W widoku Prace kliknij prawym przyciskiem wideo i wybierz „Płynna pętla”.\n2. Ustaw „Długość przejścia”: taki fragment końca wideo przenika w jego początek. Potem wybierz „Przetwórz”.\n3. Zapętlone wideo pojawi się w widoku Prace. Jest krótsze od oryginału o długość przejścia."
+    }
+  },
+  "licence": "Apache-2.0",
+  "permissions": []
+}

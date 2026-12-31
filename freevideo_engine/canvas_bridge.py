@@ -28,6 +28,7 @@ import threading
 
 from . import canvas_cast, canvas_materials, canvas_origin, request_paths, video_colour
 from .agent import drama
+from .canvas_store import is_node, running_jobs
 from .agent.jobs import JobError
 from .edit_names import edit_name
 
@@ -79,6 +80,8 @@ def places_in(document):
                 found.setdefault(version['ref'], []).append((card['id'], card.get('title'), version['id'], version['id'] == current))
         if card.get('ref'):
             found.setdefault(card['ref'], []).append((card['id'], card.get('title'), None, True))
+        for job in running_jobs(card):
+            found.setdefault('job:' + job, []).append((card['id'], card.get('title'), None, True))
     return found
 
 
@@ -180,7 +183,9 @@ def card_rows(document, identity, views):
     card = next((c for c in _cards(document) if c['id'] == identity), None)
     if card is None:
         return None, None
-    row, skip = shot_row(card, views)
+    # Asked for by itself, the video a plugin's node made goes in too; in a sequence it is left out, or the shot it was
+    # made from would be in the edit twice.
+    row, skip = shot_row(dict(card, type='shot') if is_node(card) else card, views)
     return ([row], []) if row is not None else ([], [skip])
 
 
@@ -1449,7 +1454,7 @@ def register(server=None, *, output_root=None, projects=None):
         refs = {ref for ref in refs if isinstance(ref, str) and ref.startswith('job:')}
         return (await asyncio.to_thread(canvases.resolve, refs) or {}) if refs else {}
 
-    # The same as a sequence's, for one shot card: a new edit with its current version, never added to another.
+    # The same as a sequence's, for one shot card or one plugin node's: a new edit with its current version, never added to another.
     @routes.post(PREFIX + '/canvases/{id}/cards/{card}/edit')
     @guarded(True)
     async def card_edit(request, body):

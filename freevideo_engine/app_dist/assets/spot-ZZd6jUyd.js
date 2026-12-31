@@ -1,0 +1,1 @@
+export{Iu as freeSpot}from"./opening-B9qlYNVu.js";

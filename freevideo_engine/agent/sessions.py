@@ -17,6 +17,7 @@ from . import errors, schema
 from .jobs import JobError
 from .spec import SpecError
 from .. import shared_file
+from ..monitoring import save
 
 MAX_EVENT_BYTES = 16 * 1024
 STORY_BYTES, STORY_LINE = 12_000, 2000  # A film's outline in the chat: bytes of one message, characters of one line.
@@ -124,6 +125,11 @@ class Sessions:
         self._stop_refused = {}                  # When an agent's changes were refused for it, and which.
         self._stops, self._stops_heard = {}, {}  # The user's last stop since FreeVideo started, and which agent was told of it.
         self._others_seq = {}  # Last event somebody else wrote: an answer, a step, a question.
+        self._busy = {}  # sid: the reader that took words of the user's there and has not waited for more since
+        self._has = {}  # (sid, reader): the user's newest words it has, by its inbox or by reading the conversation
+        self._elsewhere_gone = ''  # When the newest words from elsewhere were said that an agent was given in a conversation deleted since.
+        self._over = {}  # sid: how far the words there are over: the agent that was given them has waited for more since
+        self._undone = {}  # (sid, reader): after which line there the words start that it has and has not waited for more since
         self._user_seq = {}  # Last event the user wrote; unread() skips the file when nothing is newer.
         self._turn = {}  # [last message the user wrote, the one they gave up on]: a turn is given up until they speak again.
         self._stage = {}  # What the agent last said it was doing: (key, when). Not kept across restarts.
@@ -137,7 +143,7 @@ class Sessions:
         self._waiters = {}
         self._partial = set()
         self._closing = set()  # Being deleted: no new work may start in them.
-        self._contexts = {}  # sid -> ({seq: context}, {seq: whole text}, {seq: name}, {seq: where it was written}, {seq: withdrawn}, {confirmation: notes on its answer}, {seq of a name a device gave}), read from the side file on first use.
+        self._contexts = {}  # sid -> ({seq: context}, {seq: whole text}, {seq: name}, {seq: where it was written}, {seq: withdrawn}, {confirmation: notes on its answer}, {seq of a name a device gave}, {seq: at, of what was sent on this computer}), read from the side file on first use.
         self.root.mkdir(parents=True, exist_ok=True)
         # Since a device was last heard: the seconds FreeVideo ran, by a clock nobody sets, and when they were counted last.
         self._device_quiet, self._counted = self._quiet_kept(), self.steady()
@@ -147,6 +153,7 @@ class Sessions:
             self._device_given = 1
         self._quiet_written = self._device_quiet
         self._load()
+        self._elsewhere_gone = self._saved_gone()
 
     def _path(self, sid):
         _check(schema.obj(dict(id=schema.SESSION), ('id',)), dict(id=sid))
@@ -158,14 +165,29 @@ class Sessions:
     # What a message from the canvas is about (canvas, selected cards, proposal), and the whole of a message or a name
     # too long for a line, are kept beside the conversation, in context/<sid>.jsonl, never in the conversation's own lines:
     # FreeVideo 0.6.18 checks every line against its event schema and drops a line with a field it does not know or a
-    # text too long, and every line after it. Readers get them merged in.
+    # text too long, and every line after it. Readers get them merged in; not that a message was sent on this computer
+    # ({seq, at, here}), which is for said_here alone.
+    # The time alone of _elsewhere_gone, so that a restart does not forget it.
+    @property
+    def _gone_path(self):
+        return self.root / 'context' / 'elsewhere-deleted.json'
+
+    def _saved_gone(self):
+        try:
+            at = json.loads(self._gone_path.read_text(encoding='utf-8'))['at']
+            return at if isinstance(at, str) and datetime.fromisoformat(at.replace('Z', '+00:00')) else _stamp(self.clock())
+        except FileNotFoundError:
+            return ''
+        except (OSError, ValueError, KeyError, TypeError):
+            return _stamp(self.clock())     # not known: only what is said from now on
+
     def _context_path(self, sid):
         return self.root / 'context' / (sid + '.jsonl')
 
     def _beside(self, sid):
         found = self._contexts.get(sid)
         if found is None:
-            found = {}, {}, {}, {}, {}, {}, set()
+            found = {}, {}, {}, {}, {}, {}, set(), {}
             place = dict(seq=schema.number(1, integer=True), mid=schema.CHAT_ID)
             try:
                 with self._context_path(sid).open('rb') as stream:
@@ -195,6 +217,10 @@ class Sessions:
                             if isinstance(row, dict) and 'withdrawn' in row:
                                 _check(schema.obj(dict(place, withdrawn={'const': True}), ('seq', 'mid', 'withdrawn')), row)
                                 found[4][row['seq']] = (row['mid'], True)
+                                continue
+                            if isinstance(row, dict) and 'here' in row:
+                                _check(schema.obj(dict(seq=place['seq'], at=schema.string(40), here={'const': True}), ('seq', 'at', 'here')), row)
+                                found[7][row['seq']] = row['at']
                                 continue
                             kind = 'text' if isinstance(row, dict) and 'text' in row else 'context'
                             _check(schema.obj(dict(place, **{kind: dict(type='string') if kind == 'text'
@@ -229,7 +255,7 @@ class Sessions:
     def _with_context(self, sid, rows):
         # Only onto the very message it was written for: same place and same message id. A conversation an older
         # FreeVideo continued, or whose number a new one took, does not borrow another message's context or words.
-        contexts, texts, _, origins, withdrawn, _, _ = self._beside(sid)
+        contexts, texts, _, origins, withdrawn, *_ = self._beside(sid)
 
         def merged(row):
             if row.get('type') == 'control' and 'title' in row:
@@ -432,6 +458,18 @@ class Sessions:
         with self.lock:
             self._get(sid)
             try:
+                # What an agent was told from elsewhere it still knows when the conversation is gone (said_here).
+                given = self._given(sid)
+                self._elsewhere_gone = max([self._elsewhere_gone, *(at for seq, at, here in self._user_words(sid, 0) if not here and seq <= given)])
+            except OSError:
+                self._elsewhere_gone = _stamp(self.clock())
+            if self._elsewhere_gone:
+                try:
+                    self._gone_path.parent.mkdir(parents=True, exist_ok=True)
+                    save(self._gone_path, dict(at=self._elsewhere_gone))
+                except OSError:
+                    logging.getLogger(__name__).warning('Could not note when the last words from elsewhere were said')
+            try:
                 named = sorted(set(re.findall(r'(?<![0-9a-f])[0-9a-f]{64}\.(?:png|jpg|jpeg|webp)',
                                               self._path(sid).read_text(encoding='utf-8', errors='replace'))))
             except OSError:
@@ -446,7 +484,7 @@ class Sessions:
             self._contexts.pop(sid, None)
             self._closing.discard(sid)
             waiters = self._waiters.pop(sid, ())
-            for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._others_seq, self._turn, self._stage, self._acted, self._said, self._titles, self._stops):
+            for kept in (self._meta, self._ids, self._clients, self._initial_seq, self._user_seq, self._others_seq, self._turn, self._stage, self._acted, self._said, self._titles, self._stops, self._over):
                 kept.pop(sid, None)
             self._chosen.discard(sid)
             self._device_named.discard(sid)
@@ -463,6 +501,10 @@ class Sessions:
             self._may_use = {key for key in self._may_use if key[0] != sid}
             for key in [key for key in self._taken if key[0] == sid]:
                 del self._taken[key]
+            self._busy.pop(sid, None)
+            for kept in (self._has, self._undone):
+                for key in [key for key in kept if key[0] == sid]:
+                    del kept[key]
         for loop, signal in waiters:
             try:
                 loop.call_soon_threadsafe(signal.set)
@@ -676,7 +718,7 @@ class Sessions:
                     logging.getLogger(__name__).warning('A withdrawn answer was not marked on disk (%s)', type(error).__name__)
         taken = max([seq for (own, _), seq in self._readers.items() if own == sid], default=self._initial_seq[sid])
         # Asked with every look into the inbox: the conversation is read only when a device's words may still wait there.
-        _, _, _, origins, withdrawn, _, _ = self._beside(sid)
+        _, _, _, origins, withdrawn, *_ = self._beside(sid)
         if not any(seq > taken and place == 'device' and withdrawn.get(seq, (None,))[0] != mid for seq, (mid, place) in origins.items()):
             return
         waiting = [row for row in self._with_context(sid, self._events(sid, taken, self.max_events))
@@ -699,7 +741,7 @@ class Sessions:
         with self.lock:
             if sid not in self._meta:
                 return []
-            _, _, _, origins, withdrawn, _, _ = self._beside(sid)
+            _, _, _, origins, withdrawn, *_ = self._beside(sid)
             return sorted(seq for seq, (mid, _) in withdrawn.items() if origins.get(seq, (None,))[0] == mid)
 
     @staticmethod
@@ -707,9 +749,10 @@ class Sessions:
         """What an assistant is given of these rows: not the words that were withdrawn."""
         return [row for row in rows if not row.get('withdrawn')]
 
-    def append(self, sid, event: dict, *, by, client=None, context=None, origin=None) -> dict:
+    def append(self, sid, event: dict, *, by, client=None, context=None, origin=None, here=False) -> dict:
         """origin: 'host' or 'device', where a message the user sends was written; told by the service that took the
-        request, never by the event itself, and kept beside the conversation (_beside), as its context is."""
+        request, never by the event itself, and kept beside the conversation (_beside), as its context is.
+        `here`: the server saw the user send this message on this computer (said_here); no reader is told."""
         _check(schema.obj(dict(by=schema.enum(('user', 'agent', 'builtin', 'system'))), ('by',)), dict(by=by))
         _check(schema.obj(dict(client=schema.nullable(schema.string(80)))), dict(client=client))
         if not isinstance(event, dict):
@@ -804,6 +847,13 @@ class Sessions:
                 self._keep_beside(sid, {'seq': result['seq'], 'mid': result['mid'], 'from': origin})
                 self._beside(sid)[3][result['seq']] = (result['mid'], origin)
                 result = dict(result, **{'from': origin})
+            if here is True and kind == 'message' and by == 'user':
+                # After the line, and by its time too: another message that gets this number does not borrow it.
+                try:
+                    self._keep_beside(sid, dict(seq=result['seq'], at=result['at'], here=True))
+                    self._beside(sid)[7][result['seq']] = result['at']
+                except OSError:
+                    logging.getLogger(__name__).warning('Where a message was sent from could not be saved; it counts as sent from elsewhere')
             self._fold(sid, result)
             if kind == 'control' and event['action'] == 'stopped':
                 self._stops[sid] = result['seq']
@@ -1076,6 +1126,14 @@ class Sessions:
         with self.lock:
             return sid in self._meta and client in self._clients[sid]
 
+    def about_else(self, sid) -> bool:
+        """Whether this conversation is kept apart from the user's others: a message in it says it is about something else."""
+        with self.lock:
+            return self._about_else(sid)
+
+    def _about_else(self, sid):      # the lock is held
+        return any(context.get('aside') for _, context in self._beside(sid)[0].values())
+
     def spoken(self, sid) -> bool:
         """Whether the user has said anything in this conversation."""
         with self.lock:
@@ -1113,7 +1171,8 @@ class Sessions:
                           key=lambda r: (r['updated_at'], r['id']), reverse=True)
             return [dict(id=r['id'], title=title or 'Tasks', updated_at=r['updated_at'], current=r['id'] == current,
                          **({} if r['id'] in self._said else dict(unspoken=True)),
-                         **({} if title else dict(untitled=True)))        # the page has its own word for one with no name
+                         **({} if title else dict(untitled=True)),        # the page has its own word for one with no name
+                         **({'aside': True} if self._about_else(r['id']) else {}))
                     for r in rows[:limit] for title in [self._titles.get(r['id']) or self._said.get(r['id']) or worked[r['id']]]]
 
     def read_until(self, sid, reader) -> int:
@@ -1222,6 +1281,74 @@ class Sessions:
             said, gave_up = self._turn.get(sid, (0, 0))
             return said if said and gave_up != said and not meta.get('stopped') and self._others_seq.get(sid, 0) < said else None
 
+    def said_here(self, sid, client) -> str | None:
+        """The message (as turn() names one) `client` works for there, when the user said all of it on this computer; else None.
+        All of it: the last message and each one before it that is not over yet; what this agent was given is over once it asks
+        for more itself, whoever did the work since. None too when the conversation is gone, stopped or given up.
+
+        An agent names the conversation it works in itself, so what an agent was given in the others counts as well. Words
+        from elsewhere newer than this turn: None, whether they are over or not, for only the agent says that they are.
+        Older ones: None while this agent works on them. Newer words said here: theirs is the message told, so going back
+        to an earlier conversation is no new turn. What another device wrote reaches an agent by other ways too (a cast card,
+        a canvas, a conversation's name): None from then on, until it was given words written here since (as in may_use). A
+        question agreed to on another device brings no words: it ends this sentence alone."""
+        with self.lock:
+            if self._device_given and self._host_given.get(sid, 0) <= self._device_given and not self._long_quiet():
+                return None
+            said, gave_up = self._turn.get(sid, (0, 0))
+            if sid not in self._meta or sid in self._closing or self._meta[sid]['stopped'] or not said or said == gave_up:
+                return None
+            try:
+                words = self._user_words(sid, min(self._over_for(sid, client), said - 1))
+                if not words or words[-1][0] != said or not all(here for _, _, here in words):
+                    return None
+                since = newest = words[-1][1]
+                if self._elsewhere_gone >= since:
+                    return None
+                told = f'{sid}.{said}'
+                for other, (last, _) in self._turn.items():
+                    if other == sid or other not in self._meta or not last:
+                        continue
+                    first = self._initial_seq.get(other, 0)
+                    over = max(self._over_for(other, client), first)
+                    if last <= over and self._meta[other]['updated_at'] < since:
+                        continue
+                    for seq, at, here in self._user_words(other, 0):
+                        if seq > self._given(other):
+                            break
+                        if not here and (at >= since or seq > over and client in self._clients[other]):
+                            return None
+                        if here and at > newest:
+                            newest, told = at, f'{other}.{seq}'
+                where, seq = told.rsplit('.', 1)
+                if self._agreed_elsewhere(sid, said) or self._agreed_elsewhere(where, int(seq)):
+                    return None
+            except OSError:
+                return None
+            return told
+
+    def _over_for(self, sid, client):      # the lock is held
+        """How far the words there are over for this agent: not those it still has itself, or one it shares them with has."""
+        names = (client, *self._shares.get(sid, {}).get(client, ()))
+        return min([self._over.get(sid, 0), *(self._undone[sid, name] for name in names if (sid, name) in self._undone)])
+
+    def _agreed_elsewhere(self, sid, after):      # the lock is held
+        """Whether a question asked there was agreed to since that message, and not on this computer as far as is known."""
+        notes = self._beside(sid)[5]
+        return any(notes.get(row['id'], set()) & {'host', 'device', 'unknown'} != {'host'} for row in self._events(sid, after, self.max_events)
+                   if row['type'] == 'confirm' and row['by'] == 'user' and row['state'] == 'approved')
+
+    def _given(self, sid):      # the lock is held
+        """How far any agent was given what the user said there; what was there when FreeVideo started counts as given."""
+        given = [seq for table in (self._readers, self._has) for (where, _), seq in table.items() if where == sid]
+        return max([self._initial_seq.get(sid, 0), *given])
+
+    def _user_words(self, sid, after):      # the lock is held
+        """[(seq, at, whether it was sent on this computer)] of the user's messages after `after`."""
+        here = self._beside(sid)[7]
+        return [(row['seq'], row['at'], here.get(row['seq']) == row['at']) for row in self._events(sid, after, self.max_events)
+                if row['by'] == 'user' and row['type'] == 'message']
+
     def abandoned(self, sid) -> bool:
         """The user gave up on the turn they last spoke in, and has not spoken since."""
         with self.lock:
@@ -1272,7 +1399,42 @@ class Sessions:
                     or row['type'] == 'control' and row['action'] in ('abandoned', 'retried'))]
             if not peek:
                 self._heard(sid, found)
+            if found:
+                self._busy[sid], self._has[key] = reader, self._user_seq[sid]
+                self._undone.setdefault(key, after)
             return found
+
+    def rests(self, reader: str) -> None:
+        """This reader waits for the user's next words: what it was asked before, in any conversation, is over."""
+        with self.lock:
+            self._rest(reader)
+
+    def _rest(self, reader):
+        for sid in [sid for sid, who in self._busy.items() if who == reader]:
+            del self._busy[sid]
+        for key in [key for key in self._undone if key[1] == reader]:
+            del self._undone[key]
+        for sid, clients in self._clients.items():
+            if reader in clients:
+                self._over[sid] = max(self._over.get(sid, 0), self._readers.get((sid, reader), self._initial_seq.get(sid, 0)))
+
+    def reads(self, sid, reader: str, *, after: int, until: int, waits: bool) -> None:
+        """This reader reads the conversation itself, not its inbox. Words of the user's it did not have yet are taken as
+        from there; waiting for what comes after the newest of them is waiting for more."""
+        with self.lock:
+            newest, key = self._user_seq.get(sid, 0), (sid, reader)
+            had = self._has.get(key, self._initial_seq.get(sid, 0))
+            if after < newest <= until and newest > had:
+                self._busy[sid], self._has[key] = reader, newest
+                self._undone.setdefault(key, had)
+            elif waits and newest <= after:
+                self._rest(reader)
+
+    def working(self, sid) -> bool:
+        """Whether an assistant took the user's words here and has not come back for more: an answer in between (it says
+        at once that it starts) does not end its turn. Kept for this run only."""
+        with self.lock:
+            return sid in self._busy
 
 
 class Confirmations:

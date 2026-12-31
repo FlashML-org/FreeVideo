@@ -400,6 +400,7 @@ class Session:
         self.browser_url = None
         self.port_notice_url = None
         self.browser_error = ''
+        self.pending_link = None  # ('plugin', id) or ('code', code) from a freevideo:// link, opened once ready
         # What the opened page reported about loading FreeVideo (web/health.js).
         from .page_check import PageCheck
         self.page_check = PageCheck()
@@ -2837,8 +2838,21 @@ class Session:
         return urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                            urlencode(query), parsed.fragment))
 
+    def open_link(self, link):
+        """A freevideo:// link (link_scheme): open the page at that plugin now when FreeVideo is open, else once it is.
+        Never installs anything; the plugins page asks first."""
+        from .link_scheme import parse
+        found = parse(link)
+        if found is None:
+            return False
+        self.pending_link = found
+        if self.controller.state.get('status') == 'open' and not self.closing:
+            self.open_browser()
+        return True
+
     def open_browser(self, page=None):
-        """Open FreeVideo's address in the browser; page: another address on the same server (the ComfyUI node view)."""
+        """Open FreeVideo's address in the browser; page: another address on the same server (the ComfyUI node view).
+        A pending freevideo:// link goes along as freevideo_open=plugin:<id> or code:<code>, once."""
         if self.controller.state.get('status') != 'open':
             return
         from .windows_ux import open_browser
@@ -2847,6 +2861,12 @@ class Session:
             return
         self.browser_url = self.controller.state['url']
         address = self._browser_url(page or self.browser_url)
+        if self.pending_link and not page:
+            from .link_scheme import page_parameter
+            parsed = urlsplit(address)
+            query = parse_qsl(parsed.query, keep_blank_values=True) + [('freevideo_open', page_parameter(self.pending_link))]
+            address = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+            self.pending_link = None
         moved_from = None if page else self.controller.state.get('moved_from')
         if moved_from and self.port_notice_url != self.browser_url:
             parsed = urlsplit(address)
@@ -3565,6 +3585,25 @@ class Session:
         except Exception as error:
             self.error = str(error)
 
+    relaunch_engine = False   # the engine asked to be started again (plugin_restart), once nothing is being made
+
+    def _relaunch_engine_when_idle(self):
+        """A plugin the registry stopped keeps threads it started until the engine restarts, so the engine asks for it
+        ('relaunch'): once nothing is being made the engine stops, then starts as the person's own Start would
+        (_start_after_relaunch). Only an engine this launcher started; never under an update or another operation."""
+        if not self.relaunch_engine or self.task_busy() or self.update_restarting:
+            return
+        owns = getattr(self.controller, 'owns_server', None)
+        if not callable(owns) or owns() is not True:
+            self.relaunch_engine = False   # not this launcher's engine: nothing of ours to restart
+            return
+        if self._queue_busy() is not False:
+            return   # a video is being made, or not known yet: looked at again at the next tick
+        self.relaunch_engine = False
+        self.relaunch_start = True
+        self.queue_state = None
+        self.controller.run('stop_engine')
+
     def _start_after_relaunch(self):
         """The start the launcher that opened this one could not make: made once, as the person's own click would."""
         if (not self.relaunch_start or self.closing or getattr(self.controller, 'busy', False) or self.page != 'launcher'
@@ -3746,6 +3785,8 @@ class Session:
                 self.bridge_pending = False
                 if self.update_intent or self.pending_update:
                     self.dismiss_update()
+            elif request and request['action'] == 'relaunch':
+                self.relaunch_engine = True   # the engine asks for its own restart (plugin_restart)
             elif request or (self.bridge_pending and not self.controller.busy):
                 self.bridge_pending = False
                 self.update(source='browser')
@@ -4719,6 +4760,7 @@ class Session:
         self._recover_silent_start()
         self._replace_broken_code()
         self._repair_lost_python()
+        self._relaunch_engine_when_idle()
         self._start_after_relaunch()
         self._start_after_stop()
         self._resume_interrupted_setup()
@@ -4913,6 +4955,9 @@ class Session:
             self.browser_attempted = False
             self.reload_expected = False
         installing = bool((getattr(self.controller, 'selection', None) or {}).get('page_only'))   # the first start's engine is still being installed
+        if self.pending_link and not busy and not self.closing and row.get('status') == 'open' and not installing:
+            # A link opens its own tab, even when a FreeVideo page is open already: that page cannot be told to go there.
+            self.open_browser()
         if not busy and not self.closing and row.get('status') == 'open' and not self.browser_attempted and not installing:
             # After an update, open pages reload themselves; open a new tab
             # only if none of them returns. So does a page this launcher opened before FreeVideo started again (a
@@ -5379,6 +5424,7 @@ class Session:
         task = row.get('task', {})
         port_from = int(row['moved_from']) if row.get('status') == 'open' and 'moved_from' in row else 0
         port_to = (urlsplit(row.get('selection', {}).get('url') or row['url']).port or 80) if port_from else 0
+        core_repair_needed = row.get('status') == 'open' and row.get('core_repair_needed') is True
         progress = progress_view(task.get('progress') or {}, language)
         offline_review = self.importer.state.get('status') == 'review'
         offline_progress = self.page == 'progress' and self.offline_review_page is not None
@@ -5833,7 +5879,7 @@ class Session:
                          if row.get('lan_status') == 'stopped' else
                          self.t('No LAN address found. Connect to Wi-Fi or a wired network first.', '未找到局域网地址，请先连接 Wi-Fi 或有线网络。')
                          if row.get('lan_status') == 'no-address' else ''),
-            port_from=port_from, port_to=port_to,
+            port_from=port_from, port_to=port_to, core_repair_needed=core_repair_needed,
             engine_exit_text=self.engine_exit_text(row),
             old_versions=self.old_versions_text(), copied_models=self.copied_models_text(),
             archives=self.archives_text(), archives_confirm=self.archives_confirm_text(),

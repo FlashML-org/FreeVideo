@@ -36,6 +36,9 @@ SCHEMA_VERSION = 1
 # 'skill' is a writing style for the prompt enhance cards it is linked into (settings.skill: the one of the user's list it is).
 # 'join' joins the videos linked into it ('clip' links, in their order) into one new video (video_concat).
 CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'skill', 'lora', 'enhance', 'join')
+# A plugin's own kind of card, "<plugin>.<name>" (internal; app/src/plugins/api.ts cards.type): kept as it is, whether
+# or not the plugin is installed; nothing here runs it.
+PLUGIN_TYPE = re.compile(r'(?:[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/)?[a-z0-9][a-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
 # Each use names the request field the link fills (schema.py): references, first, last, middle, continue_from,
 # prompt, the sound items of references, refine_from, and the clips of an assembly.
 # 'lora' brings a LoRA card's file, strength and trigger words into the card it enters (C20).
@@ -54,12 +57,57 @@ MAX_SAMPLE = 2 ** 40
 # (core/cardBox); set when the card is added, and again when a picture the person edited becomes the card's current
 # version (Edit image on the canvas, grow/tools); never read by generation (settings are what a run sends).
 NATURAL_MAX = 65536                                      # a file's side in pixels, at most
-CARD_FIELDS = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions', 'legacy', 'natural')
+# fit: a plugin's card as tall as what it shows ({h}: FIT_LEAST to FIT_MOST, core/cardBox), written by the page that draws
+# it with a fit operation alone: a change of layout, not of the canvas (not undone, ends no redo; apply).
+FIT_LEAST, FIT_MOST = 180, 900
+CARD_FIELDS = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions', 'legacy', 'natural', 'fit')
 UPDATABLE = ('rect', 'z', 'title', 'text', 'locked', 'current', 'settings', 'ref', 'versions', 'natural')
 # A version is {id, ref} and may carry a review mark: picked or rejected (no field = not marked).
 VERSION_FIELDS = ('id', 'ref', 'flag')
 VERSION_FLAGS = ('pick', 'reject')
 MAX_REF = 300
+# What a plugin node's card ("<plugin>.node-<name>") made last: settings.outputs ({output: a reference, a list of them,
+# {text}: words that begin "image: a man" are no file, or {file}: a GIF, to look at and save, never linked on}) and settings.made ({output: [the cards those came down as]}). Only the engine writes them, with a results
+# operation; settings sent by anyone else keep what the canvas holds, and undo and redo pass them by. (A made that is a
+# list is the page's own note of an earlier interface, settings like any other.)
+# settings.ran, {job, at}: the run they are from and when it ended, so an earlier one never takes their place.
+# settings.running, {jobs}: the runs of the last press that no version can stand for (words, a file, a list), first to start
+# first. Each goes as its results come; one that failed or was cancelled stays, to be said on the card, until the next press.
+# settings.earlier, {runs: [outputs, ...]}: what the runs before the last one gave, of those that gave more than the version the
+# card has of them, so a card put back to an earlier version gives what that run made beside it (canvas_nodes.run_shown).
+RESULTS = ('outputs', 'made', 'ran', 'running', 'earlier')
+# settings.from_plugin, {plugin, words}: on a text card a plugin node's words came down as, which plugin wrote them and
+# their digest (words_mark). While the card's text has that digest the words are the plugin's; once a person changes them
+# they are the person's. Only the engine writes it, with a results operation: an update leaves it as it is, a copy takes
+# it along, and an undo brings it back with the text. What a plugin's page writes on any card (an update or a new card
+# whose operation says `wrote`: the plugin's id, put there by the page around it) is noted here as well, on every kind of
+# card: {also: {digest: plugin}} for its title, the words in its settings and the names there that are more than a plain
+# name, {all: plugin} once they are too many to note one by one. On a plugin's own card only the title is noted: the rest
+# is the plugin's anyway. The whole of a text a plugin wrote in is the plugin's, a few words added to the person's too. A person's
+# change makes the whole of it the person's again: that much a plugin can still pass on. How a prompt names what is linked
+# to its card is no such change, the page writes that by itself as links come and go (_named_since).
+FROM_PLUGIN = 'from_plugin'
+WROTE_MOST = 200
+PLUGIN_ID = re.compile(r'(?:[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/)?[a-z0-9][a-z0-9-]{0,63}')
+_WORD = r'(?:[A-Z]?[a-z0-9]{1,14}|[A-Z0-9]{1,14})'
+SETTING_NAME = re.compile(r'%s(?:[_.:/-]%s|[A-Z][a-z0-9]{1,14})?|[0-9a-f]{32,64}' % (_WORD, _WORD))
+# What the page writes into a prompt by itself: what stands where the name of something linked stood (web/reference_words.js,
+# every language), and the number something linked goes by with the word before it (app/src/studio/media/numbers.ts).
+PLACEHOLDER = (r'\[(?:Referenz entfernt|Removed reference|Referencia eliminada|Référence supprimée|Referensi dihapus|Riferimento rimosso|Usunięta referencja|Referência removida'
+               r'|Опорный материал удален|Kaldırılan referans|Опорний файл вилучено|素材已移除)\]'
+               r'|\[(?:Ausgeschaltet|Turned off|Desactivado|Désactivé|Dinonaktifkan|Disattivato|Wyłączono|Desativado|Отключено|Kapatıldı|Вимкнено|已关闭|已關閉)\s?[:：][^\[\]\n]*\]')
+_HAN = '图片|圖片|照片|图|圖|视频|視頻|影片|音频|音頻|音訊'
+_LETTERS = ('images?|pictures?|photos?|bild(?:er)?|imagen|imágenes|imagem|imagens|immagin[ei]|obraz(?:y|u|ie|em|ów|om|ach|ami)?|zdjęci(?:e|a|u|em|om|ach|ami)|zdjęć|gambar|görsel|resim|изображени[еяюий]|изображением'
+            '|картинк[аеиу]|картинок|зображенн[яіюи]|зображенням|зображень|videos?|vídeos?|wideo|audios?')
+NUMBERED = (r'<(?:Picture|Video|Audio) \d+>|第\s*(?:\d+|[一二三四五六七八九十])\s*[张張幅]\s*(?:参考|參考)?(?:图片|圖片|图|圖|照片)'
+            r'|@?(?:%s|(?<![^\W\d_])(?:%s))(?=[ \t\u00a0]*#?(?:\d|[一二三四五六七八九十]))|#?\d+|[一二三四五六七八九十]' % (_HAN, _LETTERS))
+RESULT_REF = re.compile(r'(?:work|image|input):(?!/|[A-Za-z]:)[^\\\x00-\x1f]+')   # never a path from a drive's top
+# A file a node kept that no card can take (plugin_node_queue.kept_file serves it): <plugin-files>/<day>/<id>/<name>.
+KEPT_FILE = re.compile(r'plugin-files(?:/(?!\.)[^/\\:\x00-\x1f]+){3}')
+RESULT_NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+RESULT_PORTS, RESULT_EACH, RESULT_TEXT = 100, 1000, 1024 * 1024      # as plugin_host.LIMITS says of a node: ports, made_per_port, words
+EARLIER_MOST = 32       # of the runs before the last one, the newest
+LANGUAGE, SAID_MOST, SAID_TEXT = re.compile(r'[a-z]{2,3}(-[A-Za-z0-9]{2,8})*'), 24, 2000
 ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 KEY = re.compile(r'^[A-Za-z0-9_.:-]{1,128}$')
 # A canvas holds any number of cards, links, groups and annotations, with text, titles and versions of any length. The
@@ -196,13 +244,255 @@ def as_used(document):
     return document
 
 
+def is_node(card):
+    return isinstance(card, dict) and '.node-' in str(card.get('type') or '')
+
+
+def results(card):
+    """What a plugin node's card made last ({outputs, made}, those it has); {} for any other card."""
+    settings = card.get('settings') if is_node(card) else None
+    return {name: settings[name] for name in RESULTS if isinstance(settings.get(name), dict)} if isinstance(settings, dict) else {}
+
+
+def running_jobs(card):
+    """The jobs a plugin node's card shows without a version of its own for them (settings.running), first to start first."""
+    jobs = results(card).get('running', {}).get('jobs')
+    return [job for job in jobs if isinstance(job, str)] if isinstance(jobs, list) else []
+
+
+def earlier_runs(card):
+    """What the runs before a plugin node's card's last one gave (settings.earlier), in the order of their versions."""
+    runs = results(card).get('earlier', {}).get('runs')
+    return [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
+
+
+def _with_results(card, settings, kept):
+    """`settings` for a plugin node's card with the results `kept` in place of any they bring; other cards' as they are."""
+    if not is_node(card):
+        return settings
+    own = {name: value for name, value in (settings or {}).items() if name not in ('outputs', 'ran', 'running', 'earlier') and not (name == 'made' and isinstance(value, dict))}
+    return dict(own, **deepcopy(kept)) if own or kept or settings is not None else None
+
+
+def words_mark(text):
+    """The digest from_plugin keeps of a plugin's words, the space around them aside."""
+    return hashlib.sha256(text.strip().encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+
+
+def _with_mark(settings, held):
+    """A card's new `settings` with the from_plugin the card `held` had, and none when it had none."""
+    kept = (held.get('settings') or {}).get(FROM_PLUGIN)
+    if kept is None and FROM_PLUGIN not in (settings or {}):
+        return settings
+    return dict({name: value for name, value in (settings or {}).items() if name != FROM_PLUGIN}, **({} if kept is None else {FROM_PLUGIN: deepcopy(kept)}))
+
+
+def texts_on(card):
+    """Every text on a card that is not a text card's own words: its title, its settings' values, what its node made aside."""
+    def within(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for one in value.values():
+                yield from within(one)
+        elif isinstance(value, list):
+            for one in value:
+                yield from within(one)
+    yield from within([card.get('title'), None if card['type'] == 'text' else card.get('text')])
+    yield from within({name: value for name, value in (card.get('settings') or {}).items()
+                       if name != FROM_PLUGIN and not (is_node(card) and name in RESULTS)})
+
+
+def is_own(card):
+    """A card of a plugin's own kind that its page draws, not a node's."""
+    return '.' in card['type'] and not is_node(card)
+
+
+def odd_names(value):
+    """Every name in a card's settings that could be a sentence: a plugin may use any (a scene's, a file's)."""
+    if isinstance(value, dict):
+        for name, one in value.items():
+            if not SETTING_NAME.fullmatch(name):
+                yield name
+            yield from odd_names(one)
+    elif isinstance(value, list):
+        for one in value:
+            yield from odd_names(one)
+
+
+def _written_on(card):
+    return {card.get('title') or ''} if is_own(card) else {*texts_on(card), *odd_names(card.get('settings'))}
+
+
+def _sound(settings):
+    """`settings` with a from_plugin from elsewhere (a file, another canvas) cut down to what the engine itself could have noted."""
+    if not isinstance(settings, dict) or FROM_PLUGIN not in settings:
+        return settings
+    held, kept = settings[FROM_PLUGIN], {}
+    if isinstance(held, dict):
+        if isinstance(held.get('plugin'), str) and isinstance(held.get('words'), str):
+            kept.update(plugin=held['plugin'], words=held['words'])
+        also = {digest: one for digest, one in held['also'].items() if isinstance(one, str)} if isinstance(held.get('also'), dict) else {}
+        kept.update({name: value for name, value in (('also', also), ('all', held.get('all'))) if value and isinstance(value, (str, dict))})
+    return dict({name: value for name, value in settings.items() if name != FROM_PLUGIN}, **({FROM_PLUGIN: kept} if kept else {}))
+
+
+def _prompts_on(card):
+    """The texts of a card's settings that follow its links: its prompt, and the two it is chosen from (canvas_prompts)."""
+    settings = card.get('settings') or {}
+    by = settings.get('prompt_by') if isinstance(settings.get('prompt_by'), dict) else {}
+    return {text for text in (settings.get('prompt'), by.get('ai'), by.get('own')) if isinstance(text, str) and text.strip()}
+
+
+def _named_since(change, before, card):
+    """`card` with the plugin's prompts and words still noted as the plugin's where all that differs since `before` is how
+    they name what is linked: the page changes that by itself when a link is made, moved, switched or taken off."""
+    mark = (card.get('settings') or {}).get(FROM_PLUGIN)
+    if not isinstance(mark, dict):
+        return card
+    also, words = mark.get('also') if isinstance(mark.get('also'), dict) else {}, before.get('text') if before['type'] == 'text' else None
+    had = _prompts_on(before)
+    theirs = {text: also[words_mark(text)] for text in had if words_mark(text) in also}
+    signed = isinstance(words, str) and words.strip() and mark.get('words') == words_mark(words)
+    if not theirs and not signed:
+        return card
+    people = [one for one in (*change.document['cards'].values(), *change.before.values()) if isinstance(one, dict) and one.get('type') == 'cast']
+    names = sorted({one['title'] for one in people if isinstance(one.get('title'), str) and one['title'].strip()}, key=len, reverse=True)
+    named = re.compile('|'.join([PLACEHOLDER, *('@?' + re.escape(name) for name in names), NUMBERED]), re.I)
+    bare = lambda text: ''.join(named.sub('', text).split())
+    new, text = dict(mark), card.get('text')
+    if signed and isinstance(text, str) and text.strip() and text != words and bare(text) == bare(words):
+        new['words'] = words_mark(text)
+    was = {bare(text): plugin for text, plugin in theirs.items()}
+    found = {words_mark(text): was[bare(text)] for text in _prompts_on(card) - had if bare(text) in was}
+    if found:
+        new['also'] = dict(list({**also, **found}.items())[-WROTE_MOST:])
+    return card if new == mark else dict(card, settings=dict(card['settings'], **{FROM_PLUGIN: new}))
+
+
+def _by_plugin(operation, before, card, path):
+    """`card` with what `operation` wrote on it noted as its plugin's (FROM_PLUGIN); `before`: the card as it was, or None."""
+    plugin = operation.get('wrote')
+    if plugin is None:
+        return card
+    if not isinstance(plugin, str) or not PLUGIN_ID.fullmatch(plugin):
+        raise _invalid(path + '/wrote', "a plugin's id")
+    mark = (_sound(card.get('settings')) or {}).get(FROM_PLUGIN) or {}
+    if card['type'] == 'text' and (card.get('text') or '').strip() and card.get('text') != (before or {}).get('text'):
+        mark.update(plugin=plugin, words=words_mark(card['text']))
+    here, had = _written_on(card), _written_on(before) if before else set()
+    new = {words_mark(text): plugin for text in here if text.strip() and text not in had}
+    if new:
+        also = {**{digest: one for digest, one in mark.get('also', {}).items() if digest not in new}, **new}
+        if len(also) > WROTE_MOST:      # what is no longer on the card goes first
+            still = {words_mark(text) for text in here}
+            also = {digest: one for digest, one in also.items() if digest in still}
+        if len(also) > WROTE_MOST:
+            mark['all'] = plugin
+        mark['also'] = dict(list(also.items())[-WROTE_MOST:])
+    return dict(card, settings=dict(card.get('settings') or {}, **{FROM_PLUGIN: mark})) if mark else card
+
+
+def _mark_words(change, node):
+    """Write on each text card the words of `node`'s card came down as whose they are."""
+    held = results(node)
+    for port, made in held.get('made', {}).items():
+        given = held.get('outputs', {}).get(port)
+        words = given.get('text') if isinstance(given, dict) else None
+        for identity in made if isinstance(words, str) else ():
+            card = change.document['cards'].get(identity)
+            # Which cards an output came down as is only what the canvas says, and a canvas may be someone else's.
+            if card is not None and card['type'] == 'text' and (card.get('text') or '') == words:
+                kept = (card.get('settings') or {}).get(FROM_PLUGIN)
+                mark = dict(kept if isinstance(kept, dict) else {}, plugin=node['type'].partition('.')[0], words=words_mark(words))
+                change.put('cards', identity, dict(card, settings=dict(card.get('settings') or {}, **{FROM_PLUGIN: mark})))
+
+
+def _without_results(card):
+    """A card as undo and redo compare it: what its node made is not something its author changed."""
+    return dict(card, settings=_with_results(card, card.get('settings'), {}) or None) if is_node(card) else card
+
+
+def is_result_ref(value):
+    return isinstance(value, str) and len(value) <= MAX_REF and bool(RESULT_REF.fullmatch(value)) and '..' not in value.split(':', 1)[1].split('/')
+
+
+def is_kept_file(value):
+    return isinstance(value, str) and len(value) <= MAX_REF and bool(KEPT_FILE.fullmatch(value))
+
+
+def is_sentence(value):
+    """A plugin's sentence in the languages it gives: {en, zh, ..., values?: {name: words or a number}},
+    no longer in all than one text."""
+    plain = lambda one: isinstance(one, str) and len(one) <= SAID_TEXT
+    number = lambda one: type(one) in (int, float) and -1e20 < one < 1e20  # a 64-bit seed fits; a longer whole number may not become a float at all
+    values = value.get('values', {}) if isinstance(value, dict) else None
+    return isinstance(values, dict) and len(value) <= SAID_MOST and len(values) <= SAID_MOST \
+        and all(isinstance(name, str) and RESULT_NAME.fullmatch(name) and (plain(one) or number(one)) for name, one in values.items()) \
+        and all(name == 'values' or isinstance(name, str) and LANGUAGE.fullmatch(name) and plain(one) for name, one in value.items()) \
+        and sum(len(one) for one in (*value.values(), *values.values()) if isinstance(one, str)) <= RESULT_TEXT
+
+
+def _results(value, path, *, cards=None):
+    """{outputs, made} checked. `cards`: an imported document's cards; what does not fit is then left out, not refused."""
+    lenient, out = cards is not None, {}
+    if not isinstance(value, dict):
+        raise _invalid(path, 'the results {outputs, made}')
+    words = lambda item: isinstance(item, dict) and 'text' in item and set(item) <= {'text', 'said'} and isinstance(item['text'], str) and len(item['text']) <= RESULT_TEXT and ('said' not in item or is_sentence(item['said']))
+    kept = lambda item: isinstance(item, dict) and set(item) == {'file'} and is_kept_file(item['file'])
+    fits = dict(outputs=lambda item: is_result_ref(item) or words(item) or kept(item) or isinstance(item, list) and len(item) <= RESULT_EACH and all(is_result_ref(one) for one in item),
+                made=lambda item: isinstance(item, list) and len(item) <= RESULT_EACH
+                and all(isinstance(one, str) and ID.match(one) and (not lenient or one in cards) for one in item))
+    for name in RESULTS:
+        held = value.get(name)
+        if held is None or name in ('ran', 'running') and lenient:
+            continue
+        if name == 'ran':
+            if not isinstance(held, dict) or set(held) != {'job', 'at'} or not isinstance(held['job'], str) or not ID.match(held['job']):
+                raise _invalid(f'{path}/ran', 'the run {job, at}')
+            out[name] = dict(job=held['job'], at=_number(held['at'], f'{path}/ran/at', 0, 1e12))
+            continue
+        if name == 'running':
+            if not isinstance(held, dict) or set(held) != {'jobs'} or not isinstance(held['jobs'], list) or not 0 < len(held['jobs']) <= RESULT_EACH \
+                    or not all(isinstance(one, str) and ID.match(one) for one in held['jobs']):
+                raise _invalid(f'{path}/running', 'the runs {jobs}')
+            out[name] = dict(jobs=list(held['jobs']))
+            continue
+        if name == 'earlier':
+            runs = held.get('runs') if isinstance(held, dict) else None
+            sound = [run for run in runs if isinstance(run, dict) and 0 < len(run) <= RESULT_PORTS
+                     and all(isinstance(port, str) and RESULT_NAME.fullmatch(port) and fits['outputs'](item) for port, item in run.items())] if isinstance(runs, list) else []
+            if not lenient and (set(held) != {'runs'} or not sound or sound != runs or len(runs) > EARLIER_MOST):
+                raise _invalid(f'{path}/earlier', 'what earlier runs gave {runs}')
+            if sound:
+                out[name] = dict(runs=deepcopy(sound[-EARLIER_MOST:]))
+            continue
+        if not isinstance(held, dict) or not lenient and len(held) > RESULT_PORTS:
+            if lenient:
+                continue
+            raise _invalid(f'{path}/{name}', f'at most {RESULT_PORTS} outputs by name')
+        out[name] = {}
+        for port, item in held.items():
+            if lenient and name == 'made' and isinstance(item, list):
+                item = [one for one in item if isinstance(one, str) and one in cards]
+            if isinstance(port, str) and RESULT_NAME.fullmatch(port) and fits[name](item) and len(out[name]) < RESULT_PORTS:
+                out[name][port] = deepcopy(item)
+            elif not lenient:
+                raise _invalid(f'{path}/{name}/{port}', 'a work:, image: or input: reference, a list of them, {text} or {file: a file a plugin kept}' if name == 'outputs' else 'ids of cards')
+    return out
+
+
 def refs(document):
-    """Every object reference the document names, removed cards and versions included: what the object layer views."""
+    """Every object reference the document names, removed cards and versions and what a plugin node made included: what the
+    object layer views."""
     found = set()
 
     def card(value):
         if value.get('ref'):
             found.add(value['ref'])
+        for item in (item for run in (results(value).get('outputs', {}), *earlier_runs(value)) for item in run.values()):
+            found.update(one for one in (item if isinstance(item, list) else [item]) if is_result_ref(one))
+        found.update('job:' + job for job in running_jobs(value))
         found.update(version['ref'] for version in value.get('versions', ()) if version.get('ref'))
     for value in document['cards'].values():
         card(value)
@@ -279,6 +569,11 @@ def _rect(value, path):
 def _field(name, value, path):
     if name == 'rect':
         return _rect(value, path)
+    if name == 'fit':
+        if (not isinstance(value, dict) or set(value) != {'h'} or type(value['h']) is not int
+                or not FIT_LEAST <= value['h'] <= FIT_MOST):
+            raise _invalid(path, f'{{h}}: a whole number from {FIT_LEAST} to {FIT_MOST}')
+        return dict(h=value['h'])
     if name == 'natural':
         if (not isinstance(value, dict) or set(value) != {'width', 'height'}
                 or not all(type(value[k]) is int and 0 < value[k] <= NATURAL_MAX for k in ('width', 'height'))):
@@ -341,8 +636,9 @@ def _card(value, path):
     unknown = set(value) - {'id', 'type', *CARD_FIELDS}
     if unknown:
         raise _invalid(path + '/' + sorted(unknown)[0], 'a card field: id, type, ' + ', '.join(CARD_FIELDS))
-    if value.get('type') not in CARD_TYPES:
-        raise _invalid(path + '/type', 'a card type: ' + ', '.join(CARD_TYPES))
+    kind = value.get('type')
+    if kind not in CARD_TYPES and not (isinstance(kind, str) and PLUGIN_TYPE.fullmatch(kind)):
+        raise _invalid(path + '/type', 'a card type: ' + ', '.join(CARD_TYPES) + ", or a plugin's <plugin>.<name>")
     if 'rect' not in value:
         raise _invalid(path + '/rect', 'a rectangle {x, y, w, h}')
     card = dict(id=_identity(value.get('id'), path + '/id'), type=value['type'])
@@ -585,12 +881,14 @@ def _link(value, path, change):
 
 
 # Applying operations ------------------------------------------------------------------------------------------
-PLACED = ('rect', 'z')       # where a card stands on the canvas, not what it holds
+PLACED = ('rect', 'z', 'fit')       # where a card stands on the canvas, not what it holds
 
 
-def _jobs(document):
+def named_jobs(document):
+    """The jobs the cards of `document` name: their versions', those of settings.running, a rewrite's."""
     found = {version['ref'][4:] for card in document['cards'].values() for version in card.get('versions') or ()
              if str(version.get('ref')).startswith('job:')}
+    found.update(job for card in document['cards'].values() for job in running_jobs(card))
     for card in document['cards'].values():     # and the job writing a prompt enhance card's words
         state = (card.get('settings') or {}).get('enhance') if card['type'] == 'enhance' else None
         if isinstance(state, dict) and isinstance(state.get('job'), str):
@@ -760,7 +1058,12 @@ def _apply(change, operation, path, *, imported=False):
         card = _card(operation.get('card'), path + '/card')
         if card['id'] in document['cards'] or card['id'] in document['trash']:
             raise _invalid(path + '/card/id', 'an id no other card on this canvas uses')
-        change.put('cards', card['id'], card)
+        # A new card has made nothing (a copy of one that has, too); an imported one keeps what it had (_imported).
+        if is_node(card) and 'settings' in card and not imported:
+            card['settings'] = _with_results(card, card['settings'], {})
+        if 'settings' in card:
+            card['settings'] = _sound(card['settings'])
+        change.put('cards', card['id'], _by_plugin(operation, None, card, path))
     elif kind == 'update':
         identity = _identity(operation.get('id'), path + '/id')
         if identity not in document['cards']:
@@ -773,6 +1076,39 @@ def _apply(change, operation, path, *, imported=False):
             if name not in UPDATABLE:
                 raise _invalid(f'{path}/set/{name}', 'a card field: ' + ', '.join(UPDATABLE))
             card[name] = _field(name, value, f'{path}/set/{name}')
+        if 'settings' in values:
+            card['settings'] = _with_mark(_with_results(card, card['settings'], results(document['cards'][identity])), document['cards'][identity])
+        card = _named_since(change, document['cards'][identity], card)
+        change.put('cards', identity, _by_plugin(operation, document['cards'][identity], card, path))
+    elif kind == 'results':
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document['cards']:
+            raise _gone(path + '/id', 'a card on this canvas')
+        card = deepcopy(document['cards'][identity])
+        if not is_node(card):
+            raise _invalid(path + '/id', "a plugin node's card")
+        unknown = set(operation) - {'op', 'id', 'version', *RESULTS}
+        if unknown:
+            raise _invalid(f'{path}/{sorted(unknown)[0]}', 'id, outputs, made, version')
+        card['settings'] = _with_results(card, card.get('settings') or {}, _results(operation, path))
+        if operation.get('version') is not None:
+            # Its main result, when that is one picture, video or sound: a version of the card itself, the one it shows.
+            version = _field('versions', [operation['version']], path + '/version')[0]
+            if version.get('ref') is None:
+                raise _invalid(path + '/version', '{id, ref}')
+            card['versions'] = _field('versions', [*card['versions'], version], path + '/version')
+            card['current'] = version['id']
+        change.put('cards', identity, card)
+        _mark_words(change, card)
+    elif kind == 'fit':
+        # The height a plugin's card is drawn at (its type "<plugin>.<name>"; a plugin node's card has its own size).
+        identity = _identity(operation.get('id'), path + '/id')
+        if identity not in document['cards']:
+            raise _gone(path + '/id', 'a card on this canvas')
+        card = deepcopy(document['cards'][identity])
+        if not is_plugin_card(card):
+            raise _invalid(path + '/id', "a plugin's card")
+        card['fit'] = _field('fit', dict(h=operation.get('h')), path + '/h')
         change.put('cards', identity, card)
     elif kind == 'remove':
         identity = _identity(operation.get('id'), path + '/id')
@@ -959,17 +1295,42 @@ def _apply(change, operation, path, *, imported=False):
             raise _invalid(path + '/id', 'an id no other card on this canvas uses')
         branch = dict(id=new, type=source['type'], rect=_rect(operation.get('rect'), path + '/rect'), z=source.get('z', 0),
                       title=source.get('title'), locked=False, current=version, versions=[deepcopy(source['versions'][index])],
-                      settings=deepcopy(source.get('settings')))
+                      settings=_with_results(source, deepcopy(source.get('settings')), {}))
         change.put('cards', new, {name: value for name, value in branch.items() if value is not None or name == 'current'})
     else:
         raise _invalid(path + '/op', 'an operation: add, update, remove, restore, link, unlink, group, join, leave, ungroup, reorder, title, '
                                      'remove_version, restore_version, split, settings, update_link, add_note, update_note, remove_note')
 
 
-def _operations(value):
-    """A change's operations: any number of them, applied together or not at all, and taken back by one undo."""
+def _operations(value, *, engine=False):
+    """A change's operations: any number of them, applied together or not at all, and taken back by one undo. Fit
+    operations come alone: a change of layout (layout()). A results operation is taken from the engine alone."""
     if not isinstance(value, list) or not value:
         raise _invalid('/operations', 'a list of one or more operations')
+    for index, operation in enumerate(() if engine else value):
+        if isinstance(operation, dict) and operation.get('op') == 'results':
+            raise _invalid(f'/operations/{index}/op', "an operation other than results: only the engine writes what a plugin's node made")
+    fits = sum(1 for operation in value if isinstance(operation, dict) and operation.get('op') == 'fit')
+    if fits and fits != len(value):
+        raise _invalid('/operations', 'fit operations alone, or none')
+
+
+def layout(operations):
+    """Whether a change only says how tall plugins' cards are drawn: it is kept as a change of layout, not one of its
+    author's (undo and redo pass it by, and it does not end what their redo could bring back)."""
+    return isinstance(operations, list) and bool(operations) and all(
+        isinstance(operation, dict) and operation.get('op') == 'fit' for operation in operations)
+
+
+def is_plugin_card(card):
+    """A plugin's own card ("<plugin>.<name>"), not a plugin node's ("<plugin>.node-<name>")."""
+    kind = card.get('type') if isinstance(card, dict) else None
+    return isinstance(kind, str) and '.' in kind and '.node-' not in kind
+
+
+def without_fit(value):
+    """A card as compared for undo and proposals: its fit is layout, which the page writes again whenever it differs."""
+    return {name: item for name, item in value.items() if name != 'fit'} if isinstance(value, dict) else value
 
 
 def dry_run(document, operations, now, by=None):
@@ -1251,13 +1612,15 @@ def _step_back(document, start, end, held=frozenset()):
         if (area, identity) in held:
             plans.append(dict(old=old, new=new, current=current, fields=None, back=False))
         elif area == 'cards' and isinstance(old['value'], dict) and isinstance(new['value'], dict) and isinstance(current, dict):
-            fields = {name for name in set(old['value']) | set(new['value']) if old['value'].get(name) != new['value'].get(name)}
-            changed = {name for name in fields if current.get(name) != new['value'].get(name)}
+            was, then, now = (_without_results(value) for value in (old['value'], new['value'], current))
+            fields = {name for name in set(was) | set(then) if was.get(name) != then.get(name)} - {'fit'}
+            changed = {name for name in fields if now.get(name) != then.get(name)}
             if changed & set(TOGETHER):
                 changed |= fields & set(TOGETHER)
             plans.append(dict(old=old, new=new, current=current, fields=fields, changed=changed, back=None))
         else:
-            plans.append(dict(old=old, new=new, current=current, fields=None, back=current == new['value']))
+            same = without_fit(current) == without_fit(new['value']) if area == 'cards' else current == new['value']
+            plans.append(dict(old=old, new=new, current=current, fields=None, back=same))
     cards = {plan['new']['id']: plan for plan in plans if plan['new']['area'] == 'cards'}
     # The recently removed versions of a card that goes back field by field follow its versions, and its versions them.
     for plan in plans:
@@ -1299,6 +1662,10 @@ def _step_back(document, start, end, held=frozenset()):
                     card[name] = old['value'][name]
                 else:
                     card.pop(name, None)
+            if 'settings' in going and is_node(card):
+                settings = _with_results(card, card.get('settings'), results(current))
+                if settings is not None:
+                    card['settings'] = settings
             patches.append(dict(new, value=card))
         elif plan['back']:
             patches.append(dict(new, value=old['value']))
@@ -1988,11 +2355,17 @@ class CanvasStore:
                     if error.path and error.path.startswith(f'{path}/{field}'):
                         error.path = path + error.path[len(f'{path}/{field}'):]
                     raise
+        for identity, card in change.document['cards'].items():
+            if results(card):
+                card['settings'] = _with_results(card, card['settings'], _results(results(card), f'/document/cards/{identity}/settings', cards=change.document['cards']))
+                _mark_words(change, card)
         _consistent(change)
         return change.document
 
-    def apply(self, identity, base_revision, key, operations, *, by=None):
+    def apply(self, identity, base_revision, key, operations, *, by=None, engine=False):
         """Apply all `operations` to `base_revision`, or none. Returns {revision, key, by, patches, replayed}.
+        `engine`: the operations are the engine's own and may write what a plugin's node made; never set for operations
+        that came from a page, an assistant or a file.
 
         base_revision None applies to whatever the canvas holds now: only for FreeVideo's own bookkeeping (by='server',
         such as a finished job's version becoming its saved work), never for a change someone made looking at the canvas.
@@ -2002,7 +2375,7 @@ class CanvasStore:
         again sets the same values."""
         if not isinstance(key, str) or not KEY.match(key):
             raise _invalid('/key', 'an idempotency key of 1-128 letters, digits, ., :, - or _')
-        _operations(operations)
+        _operations(operations, engine=engine)
         if base_revision is not None and (isinstance(base_revision, bool) or not isinstance(base_revision, int)):
             raise _invalid('/base_revision', 'the revision the change was based on')
         digest = _digest(dict(base=base_revision, ops=operations))
@@ -2030,7 +2403,8 @@ class CanvasStore:
                     except (ValueError, TypeError, RecursionError):
                         raise _invalid('/operations', 'JSON values only: finite numbers, text, true, false, null, lists and '
                                                       'objects') from None
-                    result = self._commit(identity, revision, change, key, digest, 'change', by, operations, now)
+                    result = self._commit(identity, revision, change, key, digest, 'layout' if layout(operations) else 'change',
+                                          by, operations, now)
                     self._record(lambda: self.db.execute('COMMIT'), result['patches'])
                     self._note_held(identity, result)
                     return result
@@ -2234,7 +2608,7 @@ class CanvasStore:
                 if net is None:
                     raise CanvasError('undo_blocked', 'It is too long ago to be taken back.', reason='too_old', revision=revision)
                 patches, kept = _turn_back(document, *net)
-                making = _jobs(document)
+                making = named_jobs(document)
                 if not patches:
                     raise CanvasError('undo_blocked', SPENT, reason='changed_since', revision=revision)
                 change = _Change(document, self.clock())
@@ -2249,7 +2623,7 @@ class CanvasStore:
                                           change.now, turn=turn)
                     self._record(lambda: self.db.execute('COMMIT'), result['patches'])
                     self._note_held(identity, result)
-                    return dict(result, kept=kept, gone=sorted(making - _jobs(change.document)))
+                    return dict(result, kept=kept, gone=sorted(making - named_jobs(change.document)))
                 return self._change(identity, change, work)
             except BaseException:
                 if self.db.in_transaction:

@@ -1,0 +1,133 @@
+# Making a GitHub project into a plugin
+
+Say everything to the user in the user's language, in plain written sentences, without exclamation marks. Use this when the user gives a GitHub address, or asks to make an existing project, node, demo or library into a FreeVideo plugin.
+
+## 1. Check first
+
+Call `freevideo_plugin_port_check` with the address. Do nothing else with the project before it answers. Follow `licence.answer`:
+
+- `port`: go on without asking. In the final report, say in one sentence: zh "原项目使用 {licence} 许可，可以移植。移植版会保留原作者署名和许可证。" / en "The original project uses the {licence} licence, so it can be ported. The port keeps the original authors' credit and licence."
+- `same`: the port must be published under the same licence. Port it without asking. When the user wants to publish it, say this once, together with which key to press (references/plugin-publish.md): zh "原项目使用 {licence} 许可，移植版也必须使用同样的许可：发布后，任何人拿去修改再发布时都要公开源码。" / en "The original project uses the {licence} licence, so the port must use it too: anyone who changes and republishes it must publish their source."
+- `author`: stop: it cannot be ported or published. Say the one sentence for `licence.why`, and never say a project has no licence unless `why` is `none`:
+  - `unrecognised`: the project states a licence, but FreeVideo could not recognise it. Say: zh "未能识别原项目的许可证，所以不能移植，也不能发布。许可证内容可以在这里查看：{look}" / en "The original project's licence could not be recognised, so it cannot be ported or published. The licence can be read here: {look}". `look` holds the addresses. Do not offer to write to the author.
+  - `not_portable`: zh "原项目的许可证是 {licences}，FreeVideo 目前不支持移植这样授权的项目。" / en "The original project's licence is {licences}. FreeVideo does not currently port projects licensed this way." {licences} are the `spdx` names in `found` and `third_party`, each once, without `unknown`. Do not offer to write to the author.
+  - `none`: zh "原项目没有写明许可证，所以不能移植，也不能发布。可以请原作者补上许可证，或者由原作者自己发布。需要我写好给原作者的 issue 文字吗？" / en "The original project states no licence, so it cannot be ported or published. Its author can add a licence or publish it themselves. Shall I write the text of an issue for the author?" When the user agrees, show the text and the address {repository}/issues/new, and say: zh "请登录 GitHub，打开这个地址，粘贴文字后自行提交。提交后，issue 会公开显示。" / en "Sign in to GitHub, open this address, paste the text and submit it yourself. The issue will be public." Never submit it, and never use the user's account for it. Write the issue in English unless the project is clearly in another language:
+    - title: "Adding a licence"
+    - body: "Hello. I would like to use {project} in FreeVideo, a free application that generates video and images on people's own computers, as a plugin. I could not find a licence in the repository, so it cannot be ported or shared. Would you consider adding one, such as MIT or Apache-2.0? Thank you for your work."
+
+If the project already is a FreeVideo plugin (the port check answers already_a_plugin), do not port it. When it is in the plugin list, tell the user that the plugins page installs it; for a changed version, start from the installed one with based_on (references/plugin-make.md). When it is not in the list, do not install it (references/plugin-make.md, "You install only what you made here"); say zh “这个仓库已经是 FreeVideo 插件，但不在插件目录里。目前只能安装插件目录里的插件。” / en “This repository already is a FreeVideo plugin, but it is not in the plugin list. Only plugins in the plugin list can be installed for now.” and stop, also when the user wants a changed version: do not copy its code.
+
+Four lists of the answer are read before writing anything:
+- `weights`: every model the project downloads. `licence` is None when nobody has said: find it out from the model's own page or README (not from the code's licence, which does not cover the model) and tell the user what it says before you port the node. A model whose maker allows research or non-commercial use only, or says the licence is unclear, is not used in a plugin meant for others: name the model and its terms, and offer one that does the same job under clear terms. When the maker allows commercial use but the data it was trained on is restricted, it can be used; say so in one sentence in the plugin's description of its model.
+- `models`: the "models" section of plugin.json for those weights, ready to paste (address, size, SHA-256, licence). Keep the files the ported nodes use and take the others out. A model without `licence` is one whose licence nobody stated: write down what you found out. For each address in `models_to_look_up`, call `freevideo_plugin_model_file`; for a repository, with the address of the file the code loads.
+- `credits`: the projects and people the files and the README name as the source of code, with their licence on GitHub. For each node you port, open the lines in `where` that belong to its files, and read every project whose `sections` (the README headings it is named under) has the node's name: all of them are credited, however little is theirs. A file that came from a project under another licence keeps that licence, whatever the pack says: under GPL or AGPL the port must be published under the same licence; with no licence, that file is not ported. Say which.
+- `nodes`: the pack's nodes, by whether they have a place on the canvas (`fits`, or the reason: `objects`, `text_only`), with what each takes and gives. `unread` names nodes whose inputs or outputs the check could not read: read their code to find out, and do not say that they cannot be ported because of this.
+
+Check that each node has a place on the canvas. A node can be used there only when it is one of these:
+- it gives back an image, a video, a sound or a mask, whatever it takes: any number of images, videos, sounds and masks, each an input of its own, or one input that takes several;
+- it takes an image, a video or a sound and gives back text, such as a caption: the text becomes a card (`'as': 'card'`).
+Not on the canvas: nodes that only handle text or numbers. Nodes under `objects` are parts of a chain (a model, a latent, a conditioning handed to the next node): port the chain as one node. A plugin that draws its own card (fv.cards.type) is not held to this.
+When no node fits, say so and stop before making anything; when some fit, port those and name the others in the final report.
+When no node of the project can be used because they only handle text or numbers, say zh “这个项目的节点只处理文字或数字，目前不能在画布上使用，所以没有移植。” / en “The nodes in this project only handle text or numbers. They cannot be used on the canvas for now, so they were not ported.” and stop. For each one left out of a part port, say in the last report zh “{skipped} 只处理文字或数字，目前不能在画布上使用，所以没有移植。” / en “{skipped}: not ported, because they only handle text or numbers and cannot be used on the canvas for now.”
+
+Never decide the licence yourself, and never go on when the answer is `author`, even if the user insists.
+
+## 2. Read, do not run
+
+The project is copied to `staged` as files to read. Never run, import or install anything from it: no setup.py, no pip install, no scripts, no notebooks. Read its code to learn three things:
+- what goes in and what comes out;
+- which model it uses;
+- which libraries it needs.
+
+## 3. Write the plugin
+
+- Make the plugin in the user's plugins folder as usual (references/plugin-make.md, which also has every key named below: "What a node takes and gives", "Models", "Limits").
+- Use FreeVideo's slots and components: a card, a processing step, an effect, an export step or a settings page. Use FreeVideo's model interface. Do not copy the project's own interface.
+- Give it names of its own, short and in plain words, in English and Chinese: the plugin and each node at most 10 Chinese characters or 24 letters, everything it takes, media and settings alike, at most 6 or 18 ("Person", "Scene", not "Input 1"). No brackets, no version, none of the original's class names. The page writes under the plugin's name what it was ported from (`ported_from`): do not say it again in the description or in how to use it. A unit is never part of a name ("Edge blur px"): it goes in `'unit'`, and the card writes it beside the value. The check stops a plugin whose names break these rules, and one whose settings, inputs, outputs or options lack English or Chinese.
+- With nothing changed, the port gives what the original gives with nothing changed: the same method, the same defaults. People who know the original compare the two, and another result looks like a broken port. Where you found something better, offer it as a choice or a setting that is off by default, and tell the user about it.
+- Put the settings a person changes most first: at most two are marked `'main': True` and are at hand on the card, at most three more are behind "Advanced". What is left over keeps the original's default inside the code. Leave out settings nobody would change (devices, batch sizes, debugging). Give one way to set one thing: a size as a percentage or in pixels, not both.
+- Write only the code the plugin needs. Leave out the project's demo, training and benchmark code.
+- Dependencies follow the plugin rules:
+  - FreeVideo's own libraries are named without a version;
+  - only packages with ready-made wheels;
+  - nothing installed while running;
+  - no eval or exec.
+- Model weights: declare them ("Models" in plugin-make), never copy them into the plugin. If `weights` says `restricted`, the plugin shows zh "仅限非商业用途" / en "Non-commercial use only"; tell the user once: zh "这个模型的权重只允许非商业使用，插件上会标出“仅限非商业用途”。" / en "This model's weights allow non-commercial use only; the plugin is marked "Non-commercial use only"."
+- Never copy compiled files (.so, .dll, .pyd, wheels) from the project.
+
+## 3b. A ComfyUI custom node pack
+
+Many projects people bring are ComfyUI custom nodes (a `custom_nodes` folder with `NODE_CLASS_MAPPINGS`). Read them as files like any other project and make one FreeVideo node of each class that does something a person would run on its own (`freevideo_plugin_api` with `node` has the exact call). The correspondence:
+
+| ComfyUI | FreeVideo node plugin |
+|---|---|
+| `NODE_CLASS_MAPPINGS` key, `NODE_DISPLAY_NAME_MAPPINGS` | `api.node(name, label={'en': ..., 'zh': ...}, ...)`: name is lowercase letters, digits and underscores, starting with a letter, at most 48 characters; the display name becomes the label |
+| `INPUT_TYPES()` `required` and `optional` | `inputs=[...]`, under the names the original uses; an optional text, number or choice gets a `default`, an optional image, video, sound or mask `'optional': True` |
+| `("INT", {default, min, max, step})`, `("FLOAT", {...})` | `type: 'number'` with `default`, `min`, `max`, `step` |
+| a number or text that is a moment in a video or sound (`start_time`, `"0:00"`, `skip_first_frames`, `end_sec`) | `type: 'time'`, in seconds, in place of `number` or `text`; turn it into the original's frames inside `run`. How long something lasts (a fade, a pause) stays a number |
+| `("STRING", {default, multiline})` | `type: 'text'`. When the model reads English only, add `'english': True` |
+| `("BOOLEAN", {default})` | `type: 'boolean'` |
+| `("COLOR", {default})`, a `STRING` that holds a colour (`"#ffffff"`, `"255, 255, 255"`), or three numbers for red, green and blue | one `type: 'color'` with a `default` such as `'#ffffff'`; turn `#rrggbb` into what the original code expects inside `run`. Go by the default value, not by the name (`color_match` is no colour). A colour with transparency (`#rrggbbaa`, four numbers): keep the first three here and give the fourth a slider "Opacity" / 不透明度 with the original's value as its default |
+| many settings | `'main'` for the ones a person changes most (see above), one `'group'` for those that belong together, `'when'` for one that only counts with one choice of another (never write "only with ..." into its label), `'unit'` for a unit |
+| a list of strings in place of a type, `(["a", "b"],)` | `type: 'choice'`, `options=['a', 'b']` (with a `label` for a display name; at most 1000); an option that is a file name from a models folder becomes a choice of the models declared, each with `"when": "asked"` |
+| `("IMAGE",)` input | `type: 'image'`; see below for the tensor. An input that takes a batch of pictures that are not frames gets `'many'` |
+| `("MASK",)` input | `type: 'mask'` with `'of'`, the image input it belongs to |
+| a video as a batch of IMAGE frames, or `VIDEO` | `type: 'video'`: a path; read the frames with PyAV |
+| `("AUDIO",)` input | `type: 'audio'`: the path of a sound file (a video linked there gives its sound as WAV, in time with its picture). ComfyUI's `{"waveform": [batch, channels, samples], "sample_rate": n}` is that file decoded with PyAV |
+| `("LATENT",)`, `MODEL`, `CLIP`, `VAE`, `CONDITIONING` and other objects | not ports: a FreeVideo node passes only text, numbers, booleans, choices and media files between nodes. Do the whole chain inside the one node (load, encode, process, decode); if a class only exists to hand such an object to the next class, leave it out |
+| `RETURN_TYPES`, `RETURN_NAMES` | `outputs=[{'name': ..., 'type': ...}]`, each with a `label`; the tuple the function returns becomes `{output name: value}`. Several files of one kind: `'many'`; text that is a work of its own: `'as': 'card'`; the result people look at first: `'main': True` |
+| `FUNCTION = "run"` and its method | the body of `run(values, context)`; read `values['name']`; a media output is a file written inside `context.out`, and its path is the value |
+| `raise ValueError("...")` for what the person gave (nothing found, too short, a wrong file) | `raise context.refuse(...)`. A bug stays an exception |
+| `CATEGORY`, `OUTPUT_NODE`, `IS_CHANGED`, `VALIDATE_INPUTS`, `control_after_generate` | not needed; a seed is a number input |
+| `WEB_DIRECTORY`, `PromptServer` routes | a page part (`web/index.js`) and `api.route`, only when the node needs one |
+
+Tensors, with numpy and torch (FreeVideo has both; never install either):
+- Import torch, torchvision, transformers, scipy and every package of requirements.txt inside the node's function (and the vendored model code there too), never at the top of the engine file: FreeVideo reads the engine file in a small environment without them, and stops a plugin it cannot read.
+- IMAGE in ComfyUI is a float32 tensor shaped `[batch, height, width, 3]`, values 0 to 1, RGB. From the path: `PIL.Image.open(path).convert('RGB')`, then `torch.from_numpy(numpy.asarray(image, dtype='float32') / 255.)[None]`. Back to a file: `(tensor[0].clamp(0, 1).mul(255).round().byte().cpu().numpy())` into `PIL.Image.fromarray(...).save(context.out / 'name.png')`.
+- A batch of more than one is frames: write it as a video (PyAV, `libx264`, `yuv420p`; a numpy frame goes in with `av.VideoFrame.from_ndarray(frame, format='rgb24')`), not as several pictures.
+- MASK is `[batch, height, width]`, floats 0 to 1, 1 selected: the grey picture divided by 255. Back: a grey PNG, white = selected. ComfyUI's Load Image gives the inverse of the picture's alpha as its mask; the mask input already is what it selects.
+- VIDEO: decode with PyAV into `[frames, height, width, 3]` the same way; keep the sound by copying the audio stream (`add_stream_from_template`).
+- Sizes: ComfyUI image models want multiples of 8 or 64; round up inside the node and crop back.
+
+Models and files:
+- `folder_paths.models_dir`, `get_filename_list`, `get_full_path`: the folder `api.model` gives; never look in a ComfyUI folder.
+- Weights the pack downloads (`hf_hub_download`, `urllib`, `wget`): declare them in plugin.json as `models`, from `models` of the check. For a `.pth`, `.pt`, `.ckpt` or `.bin` file use the .safetensors file of the same model when there is one; otherwise say that the plugin can be used on this computer and cannot be published with that file. Load one only with `torch.load(path, weights_only=True)`.
+- Model code the pack pulls in with `trust_remote_code` or by copying a repository: vendor the inference part into the plugin as the licence allows, and replace compiled operators with plain torch where a wheel does not exist.
+
+Packages (`requirements.txt`, `install.py`, `pyproject.toml`):
+- torch, torchvision, torchaudio, xformers, triton and the other engine packages: remove them; they are FreeVideo's. A package FreeVideo ships (numpy, pillow, av, einops, safetensors, transformers, diffusers, huggingface-hub and the like) stays only without a version.
+- Anything else stays only when it has a ready-made wheel for Windows, macOS and Linux; a package that compiles on install, or comes from a git address, is replaced by plain code or left out with one sentence to the user.
+- `install.py`, `pip install` in code, `subprocess` calls to pip, `os.system`: remove. The check refuses them.
+- opencv: use PIL and numpy for simple things (resizing, colour tables, drawing). Name `opencv-python-headless` (never the other opencv packages) for blurs with a large radius, morphology, contours, inpainting and the like: written again in numpy or torch they run many times slower on a computer without an NVIDIA card.
+- A second Python file of the plugin is imported by its name after `sys.path.append(str(Path(__file__).parent))`; `from .other import x` does not work in an engine file. Name it after the plugin (`film_grain_colours.py`, not `utils.py`): plugins share one Python.
+
+## 4. Credit
+
+- Copy LICENSE, NOTICE and every copyright line exactly as they are.
+- In each file you changed, keep its header and add one line: `Modified for FreeVideo by {porter} ({date})`.
+- Put `ported_from` in plugin.json exactly as the check returned it (repository, its GitHub numbers, commit, licence and authors). Never change it by hand.
+- Every project and person in `credits` that a ported file came from is named at the top of that file with its address and licence, also when the pack itself says it only in its README; its licence text goes into the plugin when the pack's LICENSE is not the same one.
+- When the plugin goes into a folder of the original project itself, and its author publishes it, name the GitHub account that made the port as `porter` in plugin.json (`"porter": "<login>"`). That person has to agree before the plugin can be listed, by writing `/agree <the plugin's id>` under the request from that account; tell the user so. In every other case leave `porter` out: it is the account that publishes.
+- The commit in `ported_from` has to be on the original's main branch: port from there, not from a fork or another branch.
+- Never name the user as the original author.
+
+## 5. Check and try it before publishing
+
+- Check the plugin (`freevideo_plugin_check`) and fix every row; under `hints` it also names what publishing would refuse in plugin.json, the licence, the fonts, the requirements and the size of the files. The plugin list checks more after the user has published it (the code, keys, wheels, the original project): only then does `freevideo_plugin_status` report what it found. Fix every finding you can. For one you cannot fix, say in one sentence what it is and that the plugin cannot be published until it is fixed; never paste the finding's code or path.
+- Try it with a sample input and look at the result (`freevideo_plugin_try`; a list of paths for an input that takes several; once you give any input, one that may stay empty and is not named is left empty).
+- A look that is computed at once from the picture (colour, grain, blur, no model) gets a `preview` function too, so that the large picture follows the slider.
+- Compare with the original where the user has a result of it (or the project shows one with its input and settings): run the port with the same input, settings and seed, then call `freevideo_plugin_compare` with the two files. Read its `notes` and look at `shot` (original, port, difference). `identical` and `very_close`: say so with the numbers. `close` or `different`: find the cause and correct it; a colour or brightness shift, a moved picture, another length or a late sound is a fault of the port. Only grain made from other random numbers is no fault: say that its strength is the same and the grains are not. With no result to compare with, say that the port was not compared; never say they are the same without having compared. ComfyUI's own save node writes the prompt into its files; that does not change the numbers.
+- Write down every way the port differs from the original and put the list in the final report, also what you corrected and what you offer beyond the original: inputs left out, another model, another order of random numbers, other edges or lengths. A difference the user does not know of looks like a mistake.
+- Make the example and the effect picture from that run. Every node that makes a picture or a video gets an example picture of its own: run `freevideo_plugin_try` with `example` true, which saves the result in `examples/` (of a video, its middle frame) and gives its place, and name that place in `api.node(..., example=...)`. A node that makes only sounds or text needs none. The card shows it before the first run; a person looks at a plugin before it is listed, and one without a picture or an icon tells them and everybody else little.
+- Tell the user three things; the user publishes it with the key on the page (references/plugin-publish.md):
+  - the result;
+  - the credit line: zh "移植自 {original_repo}（{original_author}），由 {porter} 移植" / en "Ported from {original_repo} by {porter}; original work by {original_author}";
+  - the licence: zh "许可证 {licence}，与原项目相同" / en "Licence {licence}, the same as the original".
+
+## Never
+
+- Never promise more than the tries showed: a model that finds things by a description picks the wrong one now and then; the instructions say what to do then (another method, other words).
+- Never port a project whose answer is `author`.
+- Never remove or reword a licence, notice or copyright line.
+- Never run the original project's code on this computer.
+- Never publish a port as the user's own work.

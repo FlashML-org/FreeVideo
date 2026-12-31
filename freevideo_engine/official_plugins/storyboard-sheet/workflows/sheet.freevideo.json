@@ -1,0 +1,58 @@
+{
+ "kind": "freevideo.workflow",
+ "version": 1,
+ "name": "Lay a video out as a storyboard",
+ "clip": {
+  "kind": "freevideo.cards",
+  "version": 1,
+  "canvas": null,
+  "origin": {
+   "x": 0,
+   "y": 0
+  },
+  "inputs": [],
+  "cards": [
+   {
+    "key": "c0",
+    "id": "c0",
+    "type": "shot",
+    "dx": 0,
+    "dy": 0,
+    "w": 320,
+    "h": 180,
+    "versions": [],
+    "current": null
+   },
+   {
+    "key": "c1",
+    "id": "c1",
+    "type": "freevideo/storyboard-sheet.node-sheet",
+    "dx": 400,
+    "dy": 0,
+    "w": 320,
+    "h": 180,
+    "versions": [],
+    "current": null,
+    "settings": {
+     "fields": {
+      "frames": 9
+     }
+    }
+   }
+  ],
+  "links": [
+   {
+    "use": "reference",
+    "order": 0,
+    "from": {
+     "key": "c0",
+     "port": "out"
+    },
+    "to": {
+     "key": "c1",
+     "port": "video"
+    }
+   }
+  ]
+ }
+}

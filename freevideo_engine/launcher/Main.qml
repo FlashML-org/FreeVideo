@@ -1827,8 +1827,10 @@ ApplicationWindow {
                                     // On a narrow window the address stays one line; the middle gives way so the host and the language tail stay readable.
                                     wrapMode: win.narrow && (s.status === "open" || !!s.restarting) ? Text.NoWrap : Text.Wrap; elide: win.narrow && (s.status === "open" || !!s.restarting) ? Text.ElideMiddle : Text.ElideNone }
                                 FText { objectName: "portMovedNote"; visible: s.status === "open" && s.port_from > 0 && !s.restarting; text: t("Port %1 is in use by another program, so FreeVideo now uses port %2 and will keep using this address.", "端口 %1 已被其他程序占用，FreeVideo 改用端口 %2，以后也使用这个地址。").arg(s.port_from).arg(s.port_to); font.pixelSize: 13; color: theme.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true; Layout.topMargin: -2 }
+                                FText { objectName: "coreRepairNote"; visible: s.core_repair_needed; Layout.fillWidth: true; wrapMode: Text.Wrap; text: t("Parts a plugin changed are not repaired yet.", "插件改动过的组件还没修复好。"); font.pixelSize: 13; color: theme.warning }
                             }
                         }
+                        FButton { objectName: "coreRepairButton"; visible: s.core_repair_needed; primary: true; Layout.leftMargin: statusHead.stacked ? 0 : 64 + statusHead.columnSpacing; text: t("Repair", "修复"); enabled: s.can_repair; onClicked: backend.action("repair", false) }
                         FButton { objectName: "deviceChangeCheck"; visible: deviceCheck; primary: true; Layout.leftMargin: statusHead.stacked ? 0 : 64 + statusHead.columnSpacing; text: t("Check again", "重新检查"); enabled: s.can_repair; onClicked: backend.action("repair", false) }
                         FMeter { objectName: "statusMeter"; visible: s.busy; present: s.status !== "failed"; Layout.fillWidth: true; fraction: win.fraction(s.overall); active: present }
                         Flow {

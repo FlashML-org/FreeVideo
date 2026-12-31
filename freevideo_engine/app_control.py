@@ -48,6 +48,17 @@ def blocked_file(error):
     return str(error.path) if _load_code(error) == BLOCKED_BY_POLICY else None
 
 
+def refused(error):
+    """Whether Windows' application control kept a library from being loaded, told by this error or by one it was raised for."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if getattr(error, 'winerror', None) == BLOCKED_BY_POLICY or blocked_file(error):
+            return True
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return False
+
+
 def describe(error):
     """The error text, with the Windows code appended when application control refused the file or no memory was left for it."""
     text = str(error)

@@ -30,7 +30,7 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
-from . import schema, errors, assets, restart
+from . import schema, errors, assets, plugin_jobs, restart
 from .. import canvas_origin, canvas_words, editor_live, shared_file, slept
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..chain_store import FORGET_AGAIN_SECONDS, FORGET_AT_ONCE
@@ -751,7 +751,10 @@ def forget_record(row):
     a short failure code, and the work number (run folder) or picture file it made. Everything it was asked or
     answered - prompts, labels, lines, questions, pictures, local paths - is gone. Pure: ``row`` is not changed."""
     value = {key: deepcopy(row[key]) for key in _KEPT if key in row}
-    value['spec'] = {}
+    # Which message of the person's a plugin's card ran for, by number and digest: deleting what it made is no new turn (canvas_nodes.Asked).
+    metadata = (row.get('spec') or {}).get('metadata')
+    asked = metadata.get('asked') if row.get('kind') == 'plugin_node' and isinstance(metadata, dict) else None
+    value['spec'] = dict(metadata=dict(asked=dict(turn=asked.get('turn'), same=asked.get('same')))) if isinstance(asked, dict) else {}
     value['work_deleted'] = True
     error = row.get('error')
     if isinstance(error, dict) and isinstance(error.get('code'), str):
@@ -897,7 +900,7 @@ class Jobs:
 
         def readable(row):
             return (isinstance(row, dict) and specs.JOB_ID.fullmatch(str(row.get('id')))
-                    and row.get('kind') in ('generate', 'assemble', 'export', 'listen', 'voice_lines', 'image_edit') + GPU_KINDS
+                    and row.get('kind') in ('generate', 'assemble', 'export', 'listen', 'voice_lines', 'image_edit', plugin_jobs.KIND) + GPU_KINDS
                     and row.get('status') in ACTIVE + DONE and isinstance(row.get('spec'), dict)
                     and type(row.get('created_at')) in (int, float) and math.isfinite(row['created_at'])
                     and (self._receipts is None or (type(row.get('_receipt_revision', 0)) is int
@@ -1019,6 +1022,7 @@ class Jobs:
                     ended = restart.after_restart(row, self.clock(), self.port)
                     if ended is not None:
                         self.finish(row, ended[0], error=ended[1], save=False)
+                # A plugin's node handed over is not in this table: plugin_jobs.poll asks the plugin queue, which kept its answer.
                 row['_restored'] = True
                 if row['kind'] == 'generate' and row['status'] in ACTIVE:
                     # Waiting, queued or running when the process restarted: this process runs it
@@ -1370,7 +1374,9 @@ class Jobs:
             self.release_gpu(row)
 
     def _finish(self, row, status, *, result=None, error=None, save=True):
-        if error is not None:
+        if error is not None and row['kind'] == plugin_jobs.KIND:
+            error = plugin_jobs.failure(error, row.get('request_id') or errors.request_id())
+        elif error is not None:
             error = errors.capture_other_usage(error)
             code = error.get('code', 'internal_error')
             report_id = error.get('report_id')
@@ -1395,7 +1401,7 @@ class Jobs:
                 elif said:
                     error['message'] = said
                 error.update(facts)
-        if error is not None:
+        if error is not None and row['kind'] != plugin_jobs.KIND:
             error = {k: v for k, v in error.items() if k not in errors.REASON_KEYS}
             error = dict(error, request_id=row.get('request_id') or error['request_id'], **failure_reasons)
             if row['kind'] != 'image' and isinstance(report_id, str) and re.fullmatch(r'[a-f0-9]{32}', report_id):
@@ -1692,19 +1698,30 @@ class Jobs:
                 assumed_single_seconds=single_seconds(None), requested_seconds=longest['seconds'],
                 width=longest['width'], height=longest['height'], jobs=len(unknown)))
 
-    def submit_request(self, value, *, client=None, key=None, parent=None, editor=None, priority=None):
+    def submit_request(self, value, *, client=None, key=None, parent=None, editor=None, priority=None, nodes=False):
+        """`nodes`: a batch with plugin nodes in it (plugin_jobs), which only the canvas itself sends."""
         batch = isinstance(value, dict) and 'jobs' in value
         if priority is not None and priority not in PRIORITIES:
             raise JobError('invalid_request', 'priority is one of %s' % ', '.join(PRIORITIES))
-        schema.validate(schema.batch_schema.shared(local=True, page=True) if batch else schema.job_schema.shared(local=True, page=True), value)
-        schema.preflight_submission(value)
+        if nodes:
+            # Asked again with the same key it is answered from the receipt below, also when a plugin has gone since.
+            with self.lock:
+                _, replay = self.idempotency('submit', value, key, client)
+                if replay is not None:
+                    return replay, True
+            inputs, awaited = plugin_jobs.prepare(value['jobs'], self.jobs)
+            plugin_jobs.validate(value, inputs, awaited)
+        else:
+            schema.validate(schema.batch_schema.shared(local=True, page=True) if batch else schema.job_schema.shared(local=True, page=True), value)
+            schema.preflight_submission(value)
+            inputs = value['jobs'] if batch else [value]
+            awaited = [{}] * len(inputs)
         if key is not None or value.get('ref') is not None:
             with self.lock:
                 _, replay = self.idempotency('submit', value, key, client)
                 if replay is not None:
                     return replay, True
-        inputs = value['jobs'] if batch else [value]
-        source = self.warm_capabilities(inputs)
+        source = self.warm_capabilities([raw for raw in inputs if raw.get('kind') != plugin_jobs.KIND])
         # A video that waits is made with the acceleration chosen now, not with one chosen before its turn comes.
         from .. import accel_use, comfy_bridge, levels, video_request
         videos = [raw for raw in inputs if raw.get('kind', 'generate') == 'generate']
@@ -1731,10 +1748,13 @@ class Jobs:
                 if editor is None:          # a project's own blocks are H3's
                     item, model_note = video_request.with_chosen(item, comfy_bridge.installation_root())
                 try:
-                    normalized = specs.normalize(item, port=_Warmed(self.port))
+                    normalized = plugin_jobs.normalize(item) if item.get('kind') == plugin_jobs.KIND else specs.normalize(item, port=_Warmed(self.port))
                     if model_note:
                         normalized['model_note'] = model_note
-                    specs.files_here(item, normalized, _Warmed(self.port))
+                    if awaited[i]:
+                        plugin_jobs.awaiting(normalized, substitute(awaited[i], names))
+                    if item.get('kind') != plugin_jobs.KIND:
+                        specs.files_here(item, normalized, _Warmed(self.port))
                     self.resolve_image_cast(normalized)
                 except specs.SpecError as error:
                     problems.extend(schema.prefix_diagnostic(e, prefix) for e in error.errors)
@@ -1753,7 +1773,7 @@ class Jobs:
                 problems.extend(middle_problems(normalized, prefix))
                 problems.extend(part_prompt_problems(normalized, prefix))
                 try:
-                    self.port.check(normalized)
+                    self.port.check(plugin_jobs.checkable(normalized))
                 except specs.SpecError as error:
                     problems.extend(schema.prefix_diagnostic(e, prefix) for e in error.errors)
                 if normalized.get('fast_mode') and not fast_files_ready():
@@ -1960,6 +1980,8 @@ class Jobs:
             self.port.image_cancel(row['_image'])
         elif row['kind'] in ('vlm', 'enhance') and row.get('_vlm'):
             self.port.vlm_cancel(row['_vlm'])
+        elif row['kind'] == plugin_jobs.KIND:
+            plugin_jobs.stop(row)
         return row
 
     def continuation_ready(self):
@@ -2501,7 +2523,10 @@ class Jobs:
             result['notice'] = said + (' ' + result['notice'] if result.get('notice') else '')
         if row['status'] == 'waiting':
             pending = [d for d in row.get('depends_on', ()) if self.jobs.get(d, {}).get('status') not in DONE]
-            result['waiting_for'] = pending or self.held_back_by(row) or self.behind_sound(row) or (['gpu'] if row['kind'] in GPU_KINDS + ('generate',) else [])
+            result['waiting_for'] = pending or self.held_back_by(row) or self.behind_sound(row) or (['gpu'] if row['kind'] in GPU_KINDS + ('generate',) or plugin_jobs.on_card(row) else [])
+            holder = plugin_jobs.holding(row) if result['waiting_for'] == ['gpu'] else None
+            if holder:
+                result['waiting_on_plugin'] = holder
             if result['waiting_for'] == ['model'] and not pending:
                 ask = getattr(self.port, 'video_model_wait', None)
                 result['waiting'] = ask() if ask is not None else None
@@ -2616,6 +2641,8 @@ class Jobs:
                 if message.get(key):
                     value[key] = message[key]
             return {k: v for k, v in value.items() if v is not None}
+        if row['kind'] == plugin_jobs.KIND:
+            return plugin_jobs.progress(row)
         return dict(phase=row.get('_phase') or ('running' if row['status'] == 'running' else 'queued'),
                     **({'detail': row['_detail']} if row.get('_detail') else {}))
 
@@ -2792,7 +2819,7 @@ class Jobs:
         of them or in ComfyUI's queue, and a video never overtakes an earlier GPU job.
         """
         dispatches = []
-        generation_ahead = vlm_ahead = cards_taken = False
+        generation_ahead, vlm_ahead, cards_taken = False, plugin_jobs.on_card(), False
         self.ticks += 1
         for row in sorted(self.active(), key=turn_key):
             try:
@@ -2811,10 +2838,12 @@ class Jobs:
                         self.poll_image(row)
                     elif kind in ('vlm', 'enhance') and row.get('_vlm'):
                         self.poll_vlm(row)
+                    elif kind == plugin_jobs.KIND and not row.get('_dispatching'):
+                        plugin_jobs.poll(self, row)
                     if row['status'] in ACTIVE:
                         generation_ahead |= kind == 'generate' and local
                         # Music that is still fetching its model (an hour on a slow line) is not on the GPU yet.
-                        vlm_ahead |= kind in GPU_KINDS and row.get('_phase') != 'downloading'
+                        vlm_ahead |= kind in GPU_KINDS and row.get('_phase') != 'downloading' or plugin_jobs.on_card(row)
                     continue
                 if self.parent_refused(row):
                     continue
@@ -2829,6 +2858,8 @@ class Jobs:
                     continue   # what a restart cut off comes first
                 if self.paused or (self.holds and row.get('held') is True):
                     continue   # held back by the person; it takes no turn, so what is behind it goes ahead
+                if kind == plugin_jobs.KIND and not plugin_jobs.room():
+                    continue   # the plugin queue holds as many as it takes
                 if kind == 'generate' and local and self.wait_model(row):
                     continue   # the video model is still arriving: it takes no turn, what is behind it goes ahead
                 if kind == 'generate' and not local:
@@ -2846,7 +2877,7 @@ class Jobs:
                             continue   # nor does one behind it get a card
                     elif not specs.one_run(row['spec']) and (self.runner_busy() or self.activity.busy('video', exclude_owner=self)):
                         continue
-                elif kind in GPU_KINDS:
+                elif kind in GPU_KINDS or plugin_jobs.on_card(row):
                     chain_busy = self.runner_busy()
                     video_busy = generation_ahead or chain_busy or self.activity.busy('video', exclude_owner=self)
                     image_busy = self.activity.busy('image', exclude_owner=self)
@@ -2869,7 +2900,7 @@ class Jobs:
                 self.poll_failure(row, error)
                 if row['status'] in ACTIVE:
                     generation_ahead |= row['kind'] == 'generate' and self.executor_for(row).local_gpu
-                    vlm_ahead |= row['kind'] in GPU_KINDS
+                    vlm_ahead |= row['kind'] in GPU_KINDS or plugin_jobs.on_card(row)
         return dispatches
 
     @staticmethod
@@ -3001,6 +3032,8 @@ class Jobs:
         result = None
         try:
             await asyncio.to_thread(check)
+            if plugin_jobs.waits(row['spec']):
+                await asyncio.to_thread(plugin_jobs.fill, self, row)
             await asyncio.to_thread(self.hold_gpu, row)   # the steward may take a while to make room
             if row['kind'] == 'generate':
                 executor = self.executor_for(row)
@@ -3021,12 +3054,15 @@ class Jobs:
                 await asyncio.to_thread(self.touch, row, status='running', started_at=self.clock())
                 result = await self.assemble_in_turn(row)
                 succeeded = True
+            elif row['kind'] == plugin_jobs.KIND:
+                await asyncio.to_thread(plugin_jobs.start, self, row)
             else:
                 result = await asyncio.to_thread(run)
                 succeeded = True
         except JobError as error:
             if row['kind'] != 'image' or not self.wait_image(row, error.code):
-                failure = ('cancelled' if error.code == 'cancelled' else 'failed', error.view())
+                view = dict(error.details, code=error.code) if row['kind'] == plugin_jobs.KIND else error.view()
+                failure = ('cancelled' if error.code == 'cancelled' else 'failed', view)
         except specs.SpecError as error:
             failure = ('failed', dict(code='invalid_request', message=str(error), details=error.errors))
         except Exception as error:  # noqa: BLE001 - a job must always end with a reason

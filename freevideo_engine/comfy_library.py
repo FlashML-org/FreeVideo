@@ -361,6 +361,10 @@ def _read_entry(root, path, relative, with_agent):
             summary['encoder_file'].pop('path', None)
         if not (root / summary['report']).is_file():
             summary['report'] = None
+        # A work a plugin's node made: which plugin and node, and the work it was made from (the page marks it).
+        node = report.get('plugin_node')
+        if isinstance(node, dict) and all(isinstance(node.get(key), str) for key in ('plugin', 'node')):
+            summary['plugin_node'] = {key: node[key][:120] for key in ('plugin', 'node', 'source') if isinstance(node.get(key), str)}
         # A video made without a request of its own (the editor's merged export) can go to 4K but not up one step.
         summary['saved_request'] = (path.parent / 'comfy-request.json').is_file()
         settings = run_settings(path.parent, root / 'FreeVideo')
@@ -751,8 +755,9 @@ _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 
 
 def prompt_title(output_directory, identity):
-    """An exported edit's name, or a joined film's, as its receipt keeps it (editor_export.name, sequence.label), on one
-    line and at most 120 letters; None for a generated video or when there is none."""
+    """An exported edit's name, or a joined film's, as its receipt keeps it (editor_export.name, sequence.label), or what a
+    plugin's work was called when it was made (plugin_node.title), on one line and at most 120 letters; None for a
+    generated video or when there is none."""
     path = _video(output_directory, identity)
     root = Path(output_directory).resolve() / 'FreeVideo'
     saved = path.with_suffix('.request.json')
@@ -761,8 +766,8 @@ def prompt_title(output_directory, identity):
             return None
         with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
             report = json.loads(stream.read(1 << 20).decode('utf-8'))
-        name = ((report.get('editor_export') or {}).get('name') or (report.get('sequence') or {}).get('label')) \
-            if isinstance(report, dict) else None
+        name = ((report.get('editor_export') or {}).get('name') or (report.get('sequence') or {}).get('label')
+                or (report.get('plugin_node') or {}).get('title')) if isinstance(report, dict) else None
     except (OSError, ValueError, AttributeError):
         return None
     if not isinstance(name, str):
