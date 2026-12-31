@@ -1,0 +1,1 @@
+export{Xl as loadFailedWords}from"./opening-tbYrs34T.js";

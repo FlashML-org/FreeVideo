@@ -45,22 +45,24 @@ LOGIN_PATH = '/m/login'
 # The phone's own page of 0.6, a conversation with the assistant and its jobs: kept for one version at this address, which
 # nothing links to. /m/ opens FreeVideo itself, on a phone as on a computer.
 OLD_PHONE_PATH = '/m/old'
-def password_page(request, *, incorrect=False, retry_after=0, status=401):
+def password_page(request, *, incorrect=False, retry_after=0, status=401, back=''):
     response = device_pages.password(request, LOGIN_PATH, incorrect=incorrect, retry_after=retry_after,
-                                     minutes=math.ceil(retry_after / 60), status=status)
+                                     minutes=math.ceil(retry_after / 60), status=status, back=back)
     if retry_after:
         response.headers['Retry-After'] = str(retry_after)
         response.headers['X-FreeVideo-Retry-After'] = str(retry_after)
     return response
 
 
-def asked_on(request):
-    """Where a right password leads: back to the page of FreeVideo it was asked on, else to FreeVideo's first page."""
+def asked_on(request, back=''):
+    """Where a right password leads: back to the page of FreeVideo it was asked on, else to FreeVideo's first page. `back`: that
+    page as the form carries it once a password was wrong, when the page asking is the sign-in's own."""
     try:
-        said = urlsplit(request.headers.get('Referer', ''))
+        said = urlsplit(back or request.headers.get('Referer', ''))
     except ValueError:
         return '/'
-    if said.netloc != request.host or not said.path.startswith('/app/'):
+    ours = not said.scheme and not said.netloc if back else said.netloc == request.host
+    if not ours or not said.path.startswith('/app/'):
         return '/'
     return said.path + ('?' + said.query if said.query else '')
 
@@ -160,8 +162,9 @@ async def needs_proof(request, secret):
 # (freevideoNative), so the page's check for other programs wrapping fetch still sees through them.
 # A device whose sign-in has ended (another password, another link, not remembered) is refused every request: the open page
 # is loaded again, once, and the password or the link is asked for, instead of failing at each press. Not while there are
-# words in the box being written in, or in the assistant's, which are kept nowhere else (a phone's browser asks nothing
-# before it leaves): then the next refusal is looked at. Half a second is waited, as words that could not be sent are put
+# words in the box being written in, or in one of the assistant's (its chat's, the canvas bar's, a sentence being changed), or
+# files put on there, which are kept nowhere else (a phone's browser asks nothing before it leaves; a finger on Send takes
+# the focus out of the box): then the next refusal is looked at. Half a second is waited, as words that could not be sent are put
 # back into their box first.
 # scripts/test_proxy_page_proof.mjs runs this text.
 PROOF_SCRIPT_PATH = '/m/proof.js'
@@ -178,7 +181,8 @@ PAGE_PROOF_SCRIPT = r"""(() => {
     let left = false, waits = 0;
     const words = box => !!box && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(box.type || '')
         && !!String('value' in box ? box.value : box.isContentEditable ? box.textContent : '').trim();
-    const writing = () => words(document.activeElement) || [...document.querySelectorAll('.fv-chat-input textarea')].some(words);
+    const writing = () => words(document.activeElement) || [...document.querySelectorAll('.fv-chat-input textarea, .fv-aib-box, .fv-chat-edit-box')].some(words)
+        || document.querySelectorAll('.fv-aib-files:not(.fv-chat-sent) li').length > 0;
     const seen = (answer, url) => {
         if (left || !answer || answer.status !== 401 && answer.status !== 429 || !own(url)) return answer;
         if (!answer.headers.get('X-FreeVideo-Signed-Out') && !/^text\/html/i.test(answer.headers.get('Content-Type') || '')) return answer;
@@ -349,6 +353,7 @@ def create(upstream, token, engine=None):
             texts = fields.get('password', [''])
             text = texts[0] if len(texts) == 1 else ''
             remember = fields.get('remember') == ['1']
+            back = asked_on(request, fields.get('back', [''])[0])
         except (ValueError, UnicodeError):
             return web.Response(status=400)
         ip = request.remote or ''  # Never trust X-Forwarded-For for attempt limits.
@@ -360,22 +365,22 @@ def create(upstream, token, engine=None):
             await asyncio.sleep(max(0, LOGIN_DELAY - (time.monotonic() - started)))
             await asyncio.to_thread(auth.reload, shared_file.TRIES)
             if not auth.enabled or auth.record != record:
-                return password_page(request, incorrect=True)
+                return password_page(request, incorrect=True, back=back)
             now = time.monotonic()
             remaining = auth.attempts.remaining(ip, now)
             if remaining:
                 auth.log(ip, 'locked')
-                return password_page(request, retry_after=remaining, status=429)
+                return password_page(request, retry_after=remaining, status=429, back=back)
             if not correct:
                 remaining = auth.attempts.failed(ip, now)
                 if remaining:
                     auth.log(ip, 'locked')
                 return password_page(request, incorrect=True, retry_after=remaining,
-                                     status=429 if remaining else 401)
+                                     status=429 if remaining else 401, back=back)
             value = await asyncio.to_thread(auth.issue, remember, time.time())
             auth.attempts.success(ip)
             auth.log(ip, 'success')
-            response = web.Response(status=303, headers={'Location': asked_on(request), 'Cache-Control': 'no-store'})
+            response = web.Response(status=303, headers={'Location': back, 'Cache-Control': 'no-store'})
             response.set_cookie(DEVICE_COOKIE, value, max_age=REMEMBER_SECONDS if remember else None,
                                 httponly=True, samesite='Lax', secure=request.secure, path='/')
             return response

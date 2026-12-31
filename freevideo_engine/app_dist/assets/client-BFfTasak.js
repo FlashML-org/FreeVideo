@@ -1,1 +1,0 @@
-import{wh as e}from"./opening-g61LN2NV.js";export default e();

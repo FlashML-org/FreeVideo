@@ -1,23 +1,25 @@
 // Shows @mentions of characters in the accent colour. The textarea keeps the text; while a mention is present a copy of
 // the text (same font, wrapping and scroll) is drawn over it and the textarea's own glyphs are made transparent.
 import {mentionRanges} from './cast_mention.js';
-import {lineSeconds} from './lora_triggers.js';
+import {lineLengths} from './lora_triggers.js';
 
 const COPIED = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariantLigatures', 'letterSpacing', 'wordSpacing', 'lineHeight',
     'textIndent', 'textTransform', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'direction'];
 
-// One prompt per line: the length written at a line's end ([8s]) is drawn in the accent colour (the danger colour when it is
-// out of `range`), and a line without one shows the Duration's length after it, faint (s2-bl2 B). Not part of the text.
+// One prompt per line: a length that counts is drawn in the accent colour (the danger colour when it is out of `range`),
+// and a line without one shows the Duration's length after it, faint (s2-bl2 B). Not part of the text.
 export function lengthMarks(text, {fallback, range}) {
     const marks = [], ghosts = [];
-    let offset = 0;
+    const byNumber = new Map(lineLengths(text).lines.map(found => [found.line, found]));
+    let offset = 0, number = 0;
     for (const line of text.split('\n')) {
-        const found = lineSeconds(line);
-        if (found.seconds !== null) {
-            const start = offset + Math.max(line.lastIndexOf('['), line.lastIndexOf('【')), end = offset + line.trimEnd().length;
+        // Numbered as lineLengths numbers them; a line that is only a length is not among them.
+        const found = line.trim() ? byNumber.get(++number) : undefined;
+        if (found?.mark) {
+            const lead = offset + line.length - line.trimStart().length;
             const over = range && (found.seconds < range.shortest || (range.longest != null && found.seconds > range.longest));
-            marks.push({start, end, className: over ? 'fv-line-seconds fv-line-over' : 'fv-line-seconds'});
-        } else if (fallback && line.trim()) ghosts.push({at: offset + line.trimEnd().length, text: fallback});
+            marks.push({start: lead + found.mark.start, end: lead + found.mark.end, className: over ? 'fv-line-seconds fv-line-over' : 'fv-line-seconds'});
+        } else if (found && fallback) ghosts.push({at: offset + line.trimEnd().length, text: fallback});
         offset += line.length + 1;
     }
     return {marks, ghosts};

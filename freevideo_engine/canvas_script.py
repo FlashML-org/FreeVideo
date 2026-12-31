@@ -129,6 +129,12 @@ def seconds_of(value):
     return int(number) if number == int(number) else number
 
 
+def _name(text):
+    """A person's name as it is typed: "@Lin", as a text card or a prompt names a character, is Lin."""
+    name = text.strip()
+    return name.lstrip('@＠').strip() or name
+
+
 def lines_of(value):
     """A dialogue cell -> [{who, line, how?}]. 'Lin: Hello' and '林（轻声）：来了。' name who speaks; a line
     without a name keeps who empty (a voice over, or one the table did not attribute)."""
@@ -141,7 +147,7 @@ def lines_of(value):
         if match and not re.search(r'[。！？!?]', match[1]):
             line = match[3].strip().strip('“”"「」')
             if line:
-                row = dict(who=match[1].strip(), line=line)
+                row = dict(who=_name(match[1]), line=line)
                 if match[2]:
                     row['how'] = match[2].strip()
                 rows.append(row)
@@ -153,7 +159,7 @@ def lines_of(value):
 def names_of(value):
     seen = []
     for name in NAME_SPLIT.split(_text(value)):
-        name = name.strip()
+        name = _name(name)
         if name and name not in ('-', '—', '无', '無', '/') and name not in seen:
             seen.append(name)
     return seen
@@ -294,8 +300,8 @@ def parse_beats(text):
             beats.append(dict(kind='scene', text=line))
             continue
         match = LINE.match(line)
-        if match and match[1].casefold() not in NOT_SPEAKERS and not CUES.fullmatch(match[1]) and match[4].strip():
-            beat = dict(kind='line', who=match[1], text=match[4].strip().strip('“”"「」'))
+        if match and _name(match[1]).casefold() not in NOT_SPEAKERS and not CUES.fullmatch(_name(match[1])) and match[4].strip():
+            beat = dict(kind='line', who=_name(match[1]), text=match[4].strip().strip('“”"「」'))
             how = match[2] or match[3]
             if how:
                 beat['how'] = how.strip()

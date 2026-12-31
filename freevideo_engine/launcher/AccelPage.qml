@@ -74,7 +74,9 @@ Item {
         var known = ready && view.goes && (!(view.acts < accel.asked()) || other && other !== touched)
         if (!other) touched = litLevel
         var there = known && goes ? dressed(goes.map(function(row) { return Object.assign({notes: [], bytes: 0}, row) })).filter(function(row) { return row.kind === tab })[0] : null
-        toast.hush()
+        // What was said of one level, or of the five, stays while another is looked at; only its Undo is that level's.
+        if (!(other && toast.alone && toast.visible && view.alone)) toast.hush()
+        else if (!view.alone.done) toast.tell(sayAlone(view.alone), othersToo(view.alone), false, sayAlone(view.alone, "", true))
         next = known && goes && goes.length ? goes : null; wished = there && layerOf(there.id) === null ? there.id : ""; wishedAct = accel.asked() + 1
         if (next) unmet.restart()
     }
@@ -323,6 +325,58 @@ Item {
         return why(item.why || item.code)
     }
 
+    // One level was changed and others of the five are not like it, or they were asked for too: word for word what the web page says
+    // (aloneWords in app/src/settings/accel/words.ts).
+    function othersToo(alone) { return !alone.done && alone.others.length > 0 }
+    // What a change says besides that something was changed: what came off with it, or where it is used.
+    function besidesWords() {
+        var row = view.said.items.filter(function(item) { return item.slot !== "model" && (item.code !== "replaced" || item.slot === "step_cache") })[0]
+        return row ? sayItem(row) : ""
+    }
+    // `brief`: which levels were changed and nothing more, where there is no room for the rest.
+    function sayAlone(alone, first, brief) {
+        function name(id) { return nameOfSet(sets.filter(function(row) { return row.id === id })[0] || {id: id}) }
+        function names(ids) { return together(ids.map(name)) }
+        var out = alone.kept_out.filter(function(row) { return (row.name || "") === (alone.kept_out[0].name || "") }), changed = alone.changed || [], broke = alone.broke || [], lost = alone.became[0], piece = called(alone.name) || "", said = []
+        // Counts and caches go only to the levels that are made the same way.
+        var some = (alone.kind === "steps" || alone.kind === "step_cache") && ["fast", "light", "medium", "high", "max"].some(function(id) { return id !== alone.level && changed.indexOf(id) < 0 })
+        if (alone.done) {
+            if (out.length) { var left = {level: names(out.map(function(row) { return row.level })), piece: called(out[0].name) || piece}
+                said.push(out.length > 1 ? t("{level} were not changed; they cannot use {piece}", "{level}没有换，不能用 {piece}", left) : t("{level} was not changed; it cannot use {piece}", "{level}没有换，不能用 {piece}", left)) }
+            if (alone.waits.length) said.push(waitWords(alone, names(alone.waits)))
+            else if (broke.length) said.push(broke.length > 1 ? t("{level} were not changed; the download did not finish", "{level}没有换，下载未完成", {level: names(broke)}) : t("{level} was not changed; the download did not finish", "{level}没有换，下载未完成", {level: names(broke)}))
+            else if (!out.length && !some) said.push(t("All five levels were changed", "五档都换了"))
+            else if (!out.length && changed.length) said.push(changed.length > 1 ? t("{level} were changed too; the others keep their steps", "{level}也换了，其余的步数不变", {level: names(changed)}) : t("{level} was changed too; the others keep their steps", "{level}也换了，其余的步数不变", {level: names(changed)}))
+        }
+        var all = !said.length || !out.length && !alone.waits.length && !broke.length
+        if (!said.length) said.push(t("Only {level} was changed", "只换了{level}", {level: name(alone.level)}))
+        if (brief) return said.length > 1 ? said.map(function(one) { return one + t(".", "。") }).join(t(" ", "")) : said[0]
+        if (lost && all) said.push(becameWords(alone.became.filter(function(row) { return row.what === lost.what && row.n === lost.n && row.m === lost.m }).map(function(row) { return name(row.level) }), piece, lost))
+        if (view.queued) said.push(t("Videos already waiting stay as they are", "已排队的视频不变"))
+        var same = alone.same || []
+        if (piece && same.length > 1 && !alone.waits.length) said.push(t("{level} are the same with {piece}", "{level}用 {piece} 时相同", {level: t("{a} and {b}", "{a}和{b}", {a: same.slice(0, -1).map(name).join(t(", ", "、")), b: name(same[same.length - 1])}), piece: piece}))
+        said = [first || ""].concat(said).filter(Boolean)
+        return said.length > 1 ? said.map(function(one) { return /[.。]$/.test(one) ? one : one + t(".", "。") }).join(t(" ", "")) : said[0]
+    }
+    function waitWords(alone, level) {
+        var size = alone.waits_bytes && fetched(alone.waits_bytes) ? win.gb(alone.waits_bytes) : "", many = alone.waits.length > 1
+        if (size && alone.waits.length >= 4) return t("The other levels need {size} and change when the download is done", "其他档要下载 {size}，完成后换上", {size: size})
+        if (!size) return many ? t("The others were changed; {level} change when the download is done", "其余都换了，{level}下载完成后换上", {level: level}) : t("The others were changed; {level} changes when the download is done", "其余都换了，{level}下载完成后换上", {level: level})
+        return many ? t("The others were changed; {level} need {size} and change when the download is done", "其余都换了，{level}要下载 {size}，完成后换上", {level: level, size: size})
+            : t("The others were changed; {level} needs {size} and changes when the download is done", "其余都换了，{level}要下载 {size}，完成后换上", {level: level, size: size})
+    }
+    function becameWords(rows, piece, row) {
+        function times(n) { return Number(n || 0).toLocaleString(Qt.locale(uiLanguage), "f", n % 1 ? 1 : 0) }
+        var many = rows.length > 1, level = together(rows)
+        switch (row.what) {
+        case "second_on": return many ? t("With {piece}, {level} now have a second pass that upscales {n} times", "换成 {piece} 后，{level}多了二采，放大 {n} 倍", {piece: piece, level: level, n: times(row.n)})
+            : t("With {piece}, {level} now has a second pass that upscales {n} times", "换成 {piece} 后，{level}多了二采，放大 {n} 倍", {piece: piece, level: level, n: times(row.n)})
+        case "second_off": return many ? t("With {piece}, {level} have no second pass", "换成 {piece} 后，{level}不做二采", {piece: piece, level: level}) : t("With {piece}, {level} has no second pass", "换成 {piece} 后，{level}不做二采", {piece: piece, level: level})
+        case "size": return t("With {piece}, the second pass of {level} upscales {n} times instead of {m}", "换成 {piece} 后，{level}的二采放大 {n} 倍，原来是 {m} 倍", {piece: piece, level: level, n: times(row.n), m: times(row.m)})
+        }
+        return ""
+    }
+
     // ---- what the wardrobe shows -------------------------------------------------------------------------------
     // Every list comes with the view it belongs to: none is ever drawn beside another state of the pyramid. What is asked for is
     // only which of the two places the next piece is for.
@@ -349,7 +403,12 @@ Item {
         if (view.ready !== true) return
         if (wished && !(view.acts < wishedAct) && !view.layers.some(function(row) { return row.id === wished })) unwish()
         if (next && !(view.acts < wishedAct)) { next = null; unmet.stop() }
-        if (view.said.serial !== heard) {
+        var alone = view.alone || null, about = alone ? JSON.stringify(Object.assign({}, alone, {others: 0})) : ""
+        if (alone && about !== aloneSaid && heard >= 0) {       // said once for what it is about, in place of "Changed to …" and "Changed"
+            var besides = view.said.serial !== heard ? besidesWords() : ""
+            heard = view.said.serial; asked = false
+            toast.tell(sayAlone(alone, besides), othersToo(alone), view.can_undo === true, sayAlone(alone, "", true))
+        } else if (view.said.serial !== heard) {
             var first = heard < 0; heard = view.said.serial
             if (!first && pasting.opened && view.said.items.length && view.said.items[0].code.indexOf("code_") === 0) pasting.wrong = sayItem(view.said.items[0])
             else if (!first && view.said.items.length) {
@@ -357,6 +416,7 @@ Item {
                 toast.say(view.said.items.map(sayItem).filter(function(text, i, all) { return all.indexOf(text) === i }).slice(0, 2).join(t("; ", "；")), !whole && view.can_undo && !code.match(/^(code_(?!worn)|not_|required|added_in_use|set_)/), whole)
             } else if (!first) toast.opacity = 0          // something else was done: what was said of the change before is over
         }
+        aloneSaid = about
         if (pasting.opened && pasting.hurried && view.code && !view.code.waits) pasting.wear(view.code)
         land()
         if (couldRestore && !view.can_restore && toast.restore) toast.opacity = 0      // the set is back: nothing is left to undo there
@@ -366,6 +426,7 @@ Item {
         stateBefore = now
     }
     property string stateBefore: ""
+    property string aloneSaid: ""
     property bool asked: false
     property bool couldRestore: false
 
@@ -712,7 +773,7 @@ Item {
     // The sets, and undo and more.
     RowLayout {
         id: head
-        anchors.left: parent.left; anchors.leftMargin: page.small ? 20 : 36; anchors.right: wardrobe.left; anchors.rightMargin: folded || packed ? 8 : 20
+        anchors.left: parent.left; anchors.leftMargin: page.small ? 20 : 36; anchors.right: wardrobe.left; anchors.rightMargin: packed ? 4 : folded ? 8 : 20
         anchors.top: parent.top; anchors.topMargin: 24; spacing: folded || packed ? 0 : 4; height: 36
         // The names stand closer first, "Restore default" is its mark, and then the person's own levels have a row of their own.
         FontMetrics { id: nameFont; font.family: backend.fontFamily; font.pixelSize: 15; font.weight: Font.DemiBold }
@@ -720,12 +781,19 @@ Item {
         readonly property var ours: page.sets.filter(function(row) { return !row.own })
         readonly property real room: width - (page.small ? 2 * 36 + 3 * spacing : 4 * 36 + 5 * spacing)      // beside the keys, "Restore default" as its mark
         // In a small window the five names stand there whole, or one key has the present one and opens the list of all: none is
-        // ever cut. Before the row is folded the names stand closest, and saving a new one goes into the menu beside them.
+        // ever cut. Before the row is folded the names stand closest, and the two keys beside them are narrower: saving a new one is
+        // in sight in every width.
         FontMetrics { id: lowFont; font.family: backend.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
         readonly property real least: page.small && page.side > 0 ? ours.reduce(function(sum, row) { return sum + Math.ceil(lowFont.advanceWidth(page.nameOfSet(row))) }, 6) : 0       // from the width of the page alone, as the row's own depends on the answer
         readonly property bool close: least > 6 && least + 20 * ours.length - 4 > page.side - 81
-        readonly property bool folded: close && least + 14 * ours.length - 2 > page.side - 21
+        // How wide the names are at their closest, whichever of them is the present one, and what is left beside them with both keys at their narrowest.
+        FontMetrics { id: lowPlain; font.family: backend.fontFamily; font.pixelSize: 13 }
+        readonly property real closest: ours.reduce(function(sum, row) { return sum + lowPlain.advanceWidth(page.nameOfSet(row)) }, 4 + 14 * ours.length)
+                                        + ours.reduce(function(most, row) { var name = page.nameOfSet(row); return Math.max(most, lowFont.advanceWidth(name) - lowPlain.advanceWidth(name)) }, 0)
+        readonly property real spare: page.side - 33 - closest
+        readonly property bool folded: close && spare < -1
         readonly property bool packed: close && !folded
+        readonly property int keySide: packed ? Math.min(36, 26 + Math.floor(Math.max(0, spare) / 2)) : 36
         readonly property real foldRoom: page.side + 12 - 2 * 36
         readonly property int foldSize: ours.reduce(function(most, row) { return Math.max(most, nameFont.advanceWidth(page.nameOfSet(row))) }, 0) + 28 + 18 <= foldRoom ? 15 : 13
         readonly property int foldSide: foldSize === 15 ? 14 : 11
@@ -744,7 +812,7 @@ Item {
         }
         Shelf { id: shelf; objectName: "accelShelf"; visible: !head.folded; Layout.fillWidth: true; Layout.preferredWidth: contentWidth; Layout.maximumWidth: contentWidth; Layout.preferredHeight: 42; Layout.leftMargin: -3; count: head.folded ? 0 : head.shown; gap: head.packed ? 2 : 4 }
         // Beside the names, and in sight however many there are.
-        RoundKey { objectName: "accelSaveNew"; visible: page.levelId !== "" && !head.packed; path: "M12 5v14M5 12h14"; mark: 16; tip: t("Save as a new level", "另存为一档"); onClicked: page.saveNew() }
+        RoundKey { objectName: "accelSaveNew"; visible: page.levelId !== ""; implicitWidth: head.keySide; path: "M12 5v14M5 12h14"; mark: 16; tip: t("Save as a new level", "另存为一档"); onClicked: page.saveNew() }
         Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
         Button {
             id: reset
@@ -757,7 +825,7 @@ Item {
         }
         RoundKey { objectName: "accelRestoreMark"; visible: !page.small && !head.worded && !!page.level && page.level.changed === true; path: page.restoreMark; tip: reset.text; onClicked: page.restoreLevel() }
         RoundKey { objectName: "accelUndo"; visible: !page.small; path: "M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"; tip: t("Undo", "撤销"); enabled: page.ready && page.view.can_undo; onClicked: page.undo() }
-        RoundKey { id: more; objectName: "accelMore"; path: "M5 12h.01M12 12h.01M19 12h.01"; tip: menu.opened ? "" : t("More", "更多"); Accessible.name: t("More", "更多"); onClicked: menu.opened ? menu.close() : menu.open() }
+        RoundKey { id: more; objectName: "accelMore"; implicitWidth: head.keySide; path: "M5 12h.01M12 12h.01M19 12h.01"; tip: menu.opened ? "" : t("More", "更多"); Accessible.name: t("More", "更多"); onClicked: menu.opened ? menu.close() : menu.open() }
     }
 
     readonly property string restoreMark: "M4 12a8 8 0 1 0 2.5-5.8M4 4v5h5"
@@ -777,6 +845,11 @@ Item {
         }
     }
 
+    component ToastKey: FText {
+        signal pressed()
+        wrapMode: Text.NoWrap; color: theme.accent; font.weight: Font.DemiBold
+        MouseArea { anchors.fill: parent; anchors.margins: -8; cursorShape: Qt.PointingHandCursor; onClicked: { toast.opacity = 0; parent.pressed() } }
+    }
     component Row1: Button {
         id: entry
         property string path: ""
@@ -795,13 +868,13 @@ Item {
         property real edge: -9999                // it stays on the page: a long line does not reach over the panes at the left
         onAboutToShow: edge = 12 - more.mapToItem(page, 0, 0).x
         // The lines are as wide as the menu, so its width is worked out from what each of them needs.
-        width: 12 + Math.max(180, share.implicitWidth, paste.implicitWidth, saveRow.visible ? saveRow.implicitWidth : 0, undoRow.visible ? undoRow.implicitWidth : 0, restoreRow.visible ? restoreRow.implicitWidth : 0, name.visible ? Math.max(name.implicitWidth, bare.implicitWidth) : 0, whose.visible ? whose.implicitWidth : 0)
+        width: 12 + Math.max(180, share.implicitWidth, tooRow.visible ? tooRow.implicitWidth : 0, paste.implicitWidth, undoRow.visible ? undoRow.implicitWidth : 0, restoreRow.visible ? restoreRow.implicitWidth : 0, name.visible ? Math.max(name.implicitWidth, bare.implicitWidth) : 0, whose.visible ? whose.implicitWidth : 0)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         background: Sheet { }
         contentItem: Column {
-            Row1 { id: saveRow; objectName: "accelSaveRow"; visible: head.packed && page.levelId !== ""; path: "M12 5v14M5 12h14"; text: t("Save as a new level", "另存为一档"); onClicked: { menu.close(); page.saveNew() } }
             Row1 { id: undoRow; objectName: "accelUndoRow"; visible: page.small; enabled: page.ready && page.view.can_undo; opacity: enabled ? 1 : .4; path: "M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"; text: t("Undo", "撤销"); onClicked: { menu.close(); page.undo() } }
             Row1 { id: restoreRow; objectName: "accelRestoreRow"; visible: page.small && !!page.level && page.level.changed === true; path: page.restoreMark; text: t("Restore default", "恢复默认"); onClicked: { menu.close(); page.restoreLevel() } }
+            Row1 { id: tooRow; objectName: "accelOthersRow"; visible: page.ready && !!page.view.differs && page.view.differs.indexOf(page.tab) >= 0; path: "M12 4 4 8.2l8 4.2 8-4.2zM4 12.2l8 4.2 8-4.2M4 16.2l8 4.2 8-4.2"; text: t("Use this \"{kind}\" setting for the other levels", "把“{kind}”用到其他档", {kind: page.kindWords[page.tab] || ""}); onClicked: { menu.close(); accel.others(page.tab) } }
             Row1 { id: share; objectName: "accelShare"; path: "M12 15V4m-4 4 4-4 4 4M5 13v6h14v-6"; text: t("Share this level", "分享这一档"); onClicked: { menu.close(); accel.makeCode(page.own ? page.own.id : "", true) } }
             Row1 { id: bare; objectName: "accelShareBare"; visible: !!page.own; path: share.path; text: t("Share without the name", "分享，不带名字"); onClicked: { menu.close(); accel.makeCode(page.own.id, false) } }
             Row1 { id: paste; objectName: "accelPaste"; path: "M9 4h6v3H9zM9 5.5H6V20h12V5.5h-3M9 12h6M9 16h4"; text: t("Paste a share code", "粘贴分享码"); onClicked: { menu.close(); pasting.open() } }
@@ -1793,30 +1866,56 @@ Item {
     Rectangle {
         id: toast
         property string words: ""
+        property string brief: ""           // the same in fewer words
         property bool undo: false
         property bool restore: false
-        function say(text, undo, restore) { if (!text) return; toast.words = text; toast.undo = !!undo; toast.restore = !!restore; opacity = 1; clock.interval = undo || restore ? 5000 : 2600; clock.restart() }
+        property bool alone: false          // it is about one level, or the five
+        property bool too: false            // with the key that changes the others as well
+        function say(text, undo, restore) { if (!text) return; toast.words = text; toast.undo = !!undo; toast.restore = !!restore; toast.alone = toast.too = false; toast.brief = ""; opacity = 1; clock.interval = undo || restore ? 5000 : 2600; clock.restart() }
+        // There is time to look at another level and then to press for the others.
+        function tell(text, too, undo, brief) { say(text, undo, false); toast.alone = true; toast.too = too; toast.brief = brief; clock.interval = 12000; if (overToast.hovered) clock.stop(); else clock.restart() }
         parent: pasting.opened ? Overlay.overlay : page
         // It keeps to the pyramid's side: it never covers the kinds.
-        readonly property real room: !pasting.opened && page.ready ? wardrobe.x : page.width
-        x: Math.round((parent ? pasting.opened ? parent.width : room : 0) / 2 - width / 2); z: 40;
+        readonly property real room: corner ? wardrobe.x + wardrobe.width - free + 24 : !pasting.opened && page.ready ? wardrobe.x : page.width
+        // What is said of the levels stands beside the estimated time, under the wardrobe, where it lies over nothing; while another key or
+        // line has its place there, above the foot and what is noted there. Where all of it is too high for the corner, it is said in fewer words.
+        readonly property bool corner: alone && page.ready && !pasting.opened && !noted.visible && !go.visible && !keys.stops && !keys.takes
+        // Its keys may stand below the words. In the corner of a wider window they stay beside them: more is said in the same height.
+        readonly property bool stands: page.narrow || too && !corner
+        readonly property real free: foot.x + eta.implicitWidth + 16
+        readonly property real most: page.height - 12 - (wardrobe.y + wardrobe.height) - 6
+        readonly property bool tooHigh: corner && brief !== "" && 18 + (whole.under ? whole.height + 6 + toastKeys.height : whole.height) > most
+        FText {
+            id: whole
+            readonly property bool under: toast.stands && toastKeys.width > 0 && implicitWidth + 14 + toastKeys.width > toast.room - 60
+            visible: false; text: toast.words; width: Math.min(implicitWidth, toast.room - 60 - (toastKeys.width > 0 && !under ? toastKeys.width + 14 : 0))
+        }
+        x: corner ? wardrobe.x + wardrobe.width - width : Math.round((parent ? pasting.opened ? parent.width : room : 0) / 2 - width / 2); z: 40;
         // At the foot, above the estimated time and what is noted over it, which is what a change moves: that stays in sight. Over the paste sheet, at its top.
-        y: pasting.opened ? 72 : foot.y - height - 8;       // the foot is as high as its line of words above the time, where there is one
+        y: pasting.opened ? 72 : corner ? page.height - 12 - height : (alone && aside.visible && aside.height > 0 ? aside.y : foot.y) - height - 8;       // the foot is as high as its line of words above the time, where there is one
         opacity: 0; visible: opacity > 0
         width: Math.min(saying.implicitWidth + 36, room - 24); height: saying.implicitHeight + 18; radius: 20; color: page.tone.toast
         function hush() { clock.stop(); fading.enabled = false; opacity = 0; fading.enabled = true }      // what it was about is taken back: gone in the same frame
         Behavior on opacity { id: fading; NumberAnimation { duration: 200 } }
         Timer { id: clock; onTriggered: toast.opacity = 0 }
+        HoverHandler { id: overToast; enabled: toast.alone; onHoveredChanged: if (hovered) clock.stop(); else if (toast.opacity > 0) clock.restart() }       // it does not go while it is pointed at
         Accessible.role: Accessible.AlertMessage; Accessible.name: toast.words
-        readonly property bool folded: page.narrow && (undo || restore) && sayWords.implicitWidth + 14 + back.implicitWidth > room - 60     // its key stands below the words
+        readonly property bool folded: stands && toastKeys.width > 0 && sayWords.implicitWidth + 14 + toastKeys.width > room - 60     // its keys stand below the words
         Item {
             id: saying
             anchors.centerIn: parent
-            implicitWidth: toast.folded ? Math.max(sayWords.width, back.width) : sayWords.width + (back.visible ? 14 + back.width : 0)
-            implicitHeight: toast.folded ? sayWords.height + 6 + back.height : Math.max(sayWords.height, back.visible ? back.height : 0)
-            FText { id: sayWords; objectName: "accelToast"; text: toast.words; width: Math.min(implicitWidth, toast.room - 60 - (back.visible && !toast.folded ? back.implicitWidth + 14 : 0)); y: toast.folded ? 0 : Math.round((parent.height - height) / 2) }
-            FText { id: back; objectName: "accelToastUndo"; x: toast.folded ? parent.width - width : sayWords.width + 14; y: toast.folded ? parent.height - height : Math.round((parent.height - height) / 2); wrapMode: Text.NoWrap; visible: toast.undo || toast.restore; text: t("Undo", "撤销"); color: theme.accent; font.weight: Font.DemiBold
-                MouseArea { anchors.fill: parent; anchors.margins: -8; cursorShape: Qt.PointingHandCursor; onClicked: { toast.opacity = 0; toast.restore ? accel.restore() : page.undo() } } }
+            implicitWidth: toast.folded ? Math.max(sayWords.width, toastKeys.width) : sayWords.width + (toastKeys.width > 0 ? 14 + toastKeys.width : 0)
+            implicitHeight: toast.folded ? sayWords.height + 6 + toastKeys.height : Math.max(sayWords.height, toastKeys.height)
+            FText { id: sayWords; objectName: "accelToast"; text: toast.tooHigh ? toast.brief : toast.words; width: Math.min(implicitWidth, toast.room - 60 - (toastKeys.width > 0 && !toast.folded ? toastKeys.width + 14 : 0)); y: toast.folded ? 0 : Math.round((parent.height - height) / 2) }
+            // The ground of a key goes 8 past its words on each side: 20 between two keeps them apart. Where they have no room side by side, one stands under the other.
+            Grid {
+                id: toastKeys
+                readonly property bool apart: tooKey.visible && backKey.visible && tooKey.implicitWidth + 20 + backKey.implicitWidth > toast.room - 60
+                columns: tooKey.visible && backKey.visible && !apart ? 2 : 1; spacing: 20; horizontalItemAlignment: Grid.AlignRight
+                x: toast.folded ? parent.width - width : sayWords.width + 14; y: toast.folded ? parent.height - height : Math.round((parent.height - height) / 2)
+                ToastKey { id: tooKey; objectName: "accelToastOthers"; visible: toast.too; text: t("Change the others too", "其他档也换"); onPressed: accel.others() }
+                ToastKey { id: backKey; objectName: "accelToastUndo"; visible: toast.undo || toast.restore; text: t("Undo", "撤销"); onPressed: toast.restore ? accel.restore() : page.undo() }
+            }
         }
     }
 

@@ -2,6 +2,7 @@
 import collections
 import contextlib
 import torch
+from .residual import locked_empty
 
 # The first copies through a freshly locked buffer, and the first tiles of its
 # first projection, are followed by a wait for the device. A deferred CUDA
@@ -122,7 +123,7 @@ class HeadReadouts:
         self.widths = tuple(head_widths)
         self.dtype = dtype
         self.tile_rows = tile_rows
-        self.groups = [torch.empty((self.capacity, width), dtype=dtype, pin_memory=True) for width in head_widths]
+        self.groups = [locked_empty((self.capacity, width), dtype) for width in head_widths]
         self.copies = LockedCopies()
 
     def supports(self, rows, head_widths, dtype, tile_rows):

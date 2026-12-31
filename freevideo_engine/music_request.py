@@ -459,12 +459,63 @@ def no_narrator(text):
     return scene + '\n\n' + rest[:sounds.start(1)] + written + rest[sounds.end(1):]
 
 
-def for_model(text):
+# Any speech, voice or song in the scene, however it is told: such a prompt is left as it is.
+_VOICED = re.compile(r"\b(?:talk\w*|speak\w*|spoke\w*|speech\w*|say\w*|said|tell\w*|told|ask\w*|answer\w*|repl(?:y|ies|ied)|chat\w*|convers\w*|discuss\w*|argu\w*|debat\w*|"
+                     r"whisper\w*|shout\w*|yell\w*|scream\w*|call(?:s|ed|ing)?|cheer\w*|chant\w*|pray\w*|recit\w*|read(?:s|ing)?\s+(?:aloud|out)|interview\w*|podcast\w*|"
+                     r"present(?:er|s|ing)\b|lectur\w*|announc\w*|report(?:er|s|ing)\b|host(?:s|ing)?\b|anchor\w*|vlog\w*|narrat\w*|voice\w*|dialog\w*|words?|lines?|lyric\w*|"
+                     r"lip[- ]?sync\w*|sing\w*|sang|sung|song\w*|choir\w*|choral|vocal\w*|karaoke|opera\w*|rap(?:s|per|ping)?|hum(?:s|ming|med)?|phone\s+call|"
+                     r"greet\w*|thank\w*|promis\w*|confess\w*|explain\w*|introduc\w*|comment\w*|jok(?:e|es|ing)|mutter\w*|murmur\w*|mouth(?:s|ed|ing))\b|"
+                     r"说|讲(?!究)|话|聊|谈|问(?!题)|答(?!案)|喊|叫(?!声)|嚷|吼|骂|告诉|介绍|解释|宣布|播报|主持|采访|直播|演讲|朗[读诵]|诵|念|祷告|祈祷|欢呼|吆喝|呼唤|低语|耳语|"
+                     r"旁白|对白|台词|人声|配音|唱|歌|合唱|哼|曲|戏(?!剧性)|语|道[：:]|嘴|口型", re.I)
+# Sounds people make without words, asked for by whoever writes them.
+_UTTERED = re.compile(r"\b(?:laugh\w*|giggl\w*|chuckl\w*|cry|cries|crying|cried|sob\w*|wail\w*|weep\w*|babbl\w*|coo(?:s|ing)|gasp\w*|pant(?:s|ing)|groan\w*|moan\w*|grunt\w*|sigh\w*|"
+                      r"cough\w*|sneez\w*|whistl\w*|beatbox\w*|crowds?|audience|applau\w*|applaud\w*|sounds?|audio|noises?|sfx|asmr|silent|silence|mute[ds]?)\b|"
+                      r"笑出|大笑|哈哈|欢笑|笑声|哭|啜泣|呜咽|呻吟|喘|叹|咳|喷嚏|口哨|咿呀|鼓掌|掌声|观众|人群|声|音效|静音|默片", re.I)
+_ENGLISH = re.compile(r"\b(?:the|a|an|and|of|in|on|at|with|to|is|are|her|his|their|from|by|into)\b", re.I)
+DESCRIPTION = 'integrated_multimodal_description: [Shot 1] '
+SECTION_NAME = re.compile(r'(?m)^[ \t]*[a-z]{2,40}(?:_[a-z]{2,40}){1,4}[ \t]*:', re.I)      # the name of any section, of a video with pictures too
+
+
+def _one_language(text):
+    """Whether it is English or Chinese all through, as far as can be told: nothing else is understood here."""
+    letters = [each for each in text if each.isalpha()]
+    chinese = sum('\u4e00' <= each <= '\u9fff' for each in letters)
+    if any(not each.isascii() and not '\u4e00' <= each <= '\u9fff' for each in letters):
+        return False
+    return chinese >= .8 * len(letters) if chinese else len(_ENGLISH.findall(text)) * 14 >= len(text.split())
+
+
+def in_sections(text):
+    """A prompt that `no_music` has just added its score to, with the person's words, as they are, in the section for the description: under
+    words that stand in no section the model often plays music all the same, most of all under Chinese ones (5 of 6 films; in the
+    section 0 of 6). Nothing is said of the sounds: a line on them takes a voice away here and there that the words ask for in a way no
+    list finds (an auctioneer, a roll call; without it none was lost in 12 pairs). Only for a video made from words alone: with pictures
+    the sections have other names. Left as it is at any doubt, first of all where somebody may speak."""
+    end = '\n\n' + NOTE
+    if not NO_MUSIC_RULE or not isinstance(text, str) or not text.endswith(end):
+        return text
+    body = text[:-len(end)].rstrip()
+    if not body or SECTION_NAME.search(body):
+        return text
+    kinds, rows = _asked(body)
+    rows = rows if 'music' in kinds else _asked_between(body)
+    seen = _seen(body)
+    for a, b, _ in rows:                # "no dialogue", "only the sound of the wind" are what is asked for, not the scene
+        seen = seen[:a] + ' ' * (b - a) + seen[b:]
+    from .prompt_vlm.rules import split_source
+    if (not rows or '\ufffc' in seen or _OPEN_QUOTE.search(body) or re.search(r"[<>«»‹›@]|(?<!\w)['‘]", body) or split_source(body)[2] or _VOICED.search(seen)
+            or _SPOKEN.search(seen) or _UTTERED.search(seen) or _HEARD.search(seen) or _SHOT.search(seen) or _ONE_OF_THEM.search(seen) or _MOMENT.search(seen)
+            or _CAPITALS.search(body) or any(not _NOT_A_NAME.fullmatch(found['name'] or found['cue']) for found in _NAMED.finditer(seen)) or not _one_language(body)):
+        return text
+    return DESCRIPTION + text
+
+
+def for_model(text, words_only=False):
     """(the text for the video model, the names of the rules that changed it). Every request for a video takes its text
-    through here, on every system and for every part of a longer video."""
+    through here, on every system and for every part of a longer video. `words_only`: it is made without a picture, video or sound."""
     used = []
-    for name, rule in (('no_music', no_music), ('no_narrator', no_narrator)):
-        told = rule(text)
+    for name, rule in (('no_music', no_music), ('in_sections', in_sections if words_only else None), ('no_narrator', no_narrator)):
+        told = rule(text) if rule else text
         if told != text:
             used.append(name)
             text = told

@@ -335,6 +335,28 @@ def full_attention_blocks(budget, tokens, slot_bytes):
     return max(0, min(49, int((budget - work - slot_bytes) // FULL_ATTENTION_BLOCK_BYTES)))
 
 
+# What the room left on a card is used for, by the attention of the model: the function that says how many blocks fit, or None
+# where more blocks than host memory asks for gain nothing. Hybrid: 8 blocks measured faster than 29 or 48 at the same cap, and
+# with the room of a 24 GB card filled the decoders lost their place and were loaded again for each video. Full: no step is
+# faster while host memory holds the rest, but blocks on the card are never read from the drive again, and a model that lies
+# there whole is still there for the next video instead of being loaded for each one.
+ROOM_FOR_BLOCKS = {'full': full_attention_blocks, 'hybrid': None}
+
+
+def blocks_with_room(attention, budget, tokens, asked, block_bytes, lockable):
+    """The blocks a card budget keeps where that is more than the `asked` that host memory needs there, else None. `lockable`: the
+    host bytes that may be locked for the blocks copied at each step."""
+    fits = ROOM_FOR_BLOCKS[attention]
+    fitting = fits and fits(budget, tokens, 2 * FULL_ATTENTION_BLOCK_BYTES)
+    if fitting is None or fitting <= asked:
+        return None
+    # A few blocks fewer leave the decoders their place, where host memory locks all that is copied then.
+    beside = fits(budget - FULL_ATTENTION_DECODERS_BYTES, tokens, 2 * FULL_ATTENTION_BLOCK_BYTES)
+    if beside >= max(asked, 50 - FULL_ATTENTION_COPIED_BLOCKS) and (50 - beside) * block_bytes <= lockable:
+        return beside
+    return fitting
+
+
 class H3ImageVram:
     """The memory model of H3 Image. The picture planner (image_gen/image_policy.py) keeps its own tables and stages; this
     class names the model and calls it, and holds no number of its own. The planner's default shape is another model's,

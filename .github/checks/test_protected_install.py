@@ -115,7 +115,7 @@ class Protection:
             step()
 
 
-@unittest.skipUnless(STAND_IN or os.name == 'nt' and os.environ.get('GITHUB_ACTIONS') == 'true', 'only on a throwaway Windows build machine')
+@unittest.skipUnless(STAND_IN or os.name == 'nt' and os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted', 'only on a throwaway Windows build machine')
 class ProtectedTests(Folders):
     test_a_new_a_moved_and_an_emptied_model_folder = None       # they have a run of their own
     test_a_folder_that_cannot_be_made_is_named_on_the_card_and_in_the_line_of_the_report = None

@@ -4,6 +4,9 @@ The container transfers ownership: passing a GPU Tensor directly to Module
 would leave it alive in Module's argument tuple throughout both sublayers.
 Copies retain dtype and shape; normalization and residual kernels are unchanged.
 """
+import ctypes
+import math
+import sys
 import threading
 import time
 import torch
@@ -22,6 +25,8 @@ ROW_TILE = 8192
 # "invalid argument" or land outside it. The residual's size changes only between passes, so the first buffer of a
 # new size is allocated after the device has finished with the old one and the allocator's cache has been emptied.
 # Same size: nothing is touched. Smaller blocks are rounded up to their bucket and cannot come back too small.
+# That holds for one thread that asks for one after the other. Another thread may give a smaller block back between the two,
+# so how long a block really is gets asked of the driver too (locked_empty).
 LOCKED_RENEW_BYTES = 1 << 20
 _last_locked_bytes = 0
 _last_locked_lock = threading.Lock()
@@ -51,14 +56,87 @@ def _locked_block_may_be_small(nbytes, device, let_go=False):
         return False
 
 
-def locked_plane(count, dtype, device):
+SHORT_BLOCKS = 5        # blocks in a row that are said to be short, each asked for with the cache empty
+_ask_driver = None      # cuPointerGetAttribute; False: not to be had
+
+
+def driver():
+    """What says how long a block is, or None: another maker's card has no such library."""
+    global _ask_driver
+    if _ask_driver is None:
+        try:
+            ask = (ctypes.WinDLL('nvcuda.dll') if sys.platform == 'win32' else ctypes.CDLL('libcuda.so.1')).cuPointerGetAttribute
+            ask.argtypes, ask.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64], ctypes.c_int
+            _ask_driver = ask
+        except (AttributeError, OSError):
+            _ask_driver = False
+    return _ask_driver or None
+
+
+def locked_room(tensor):
+    """Bytes from the beginning of a tensor in locked memory to the end of the allocation it lies in; None where the driver
+    does not say."""
+    ask = driver()
+    if ask is None:
+        return None
+    begin, size, at = ctypes.c_uint64(), ctypes.c_size_t(), tensor.data_ptr()
+    for into, attribute in ((begin, 11), (size, 12)):       # CU_POINTER_ATTRIBUTE_RANGE_START_ADDR, CU_POINTER_ATTRIBUTE_RANGE_SIZE
+        if ask(ctypes.byref(into), attribute, at) != 0:
+            # It answers a thread that has a context. A block out of the allocator's cache gives it none; any call of the runtime does.
+            if not torch.cuda.is_initialized():
+                return None
+            torch.cuda.mem_get_info()
+            if ask(ctypes.byref(into), attribute, at) != 0:
+                return None
+    room = begin.value + size.value - at
+    return room if begin.value <= at and room > 0 else None
+
+
+def locked_empty(shape, dtype, sure=False):
+    """A locked tensor that has all the memory its shape says, whatever other threads give back to the allocator meanwhile.
+
+    A block that is too short goes back and the cache is emptied, so the next one is new. Where new ones are said to be short
+    again and again, it is the driver that cannot be believed, and blocks are taken as they come, as where it says nothing.
+    `sure`: an error in both cases, for a caller that can do without."""
+    global _ask_driver
+    from .torch_compat import empty_host_cache
+    wanted = math.prod((shape,) if isinstance(shape, int) else shape) * dtype.itemsize
+    for left in reversed(range(SHORT_BLOCKS)):
+        tensor = torch.empty(shape, dtype=dtype, device='cpu', pin_memory=True)
+        if wanted <= LOCKED_RENEW_BYTES:        # rounded up to its bucket
+            return tensor
+        room = locked_room(tensor)
+        if room is not None and room >= wanted:
+            return tensor
+        if room is None:
+            break
+        if left:
+            tensor = None
+            empty_host_cache(torch)
+        else:
+            _ask_driver = False
+    if sure:
+        raise RuntimeError('The driver does not say how long a locked block is')
+    return tensor
+
+
+def locked_copy(tensor):
+    """As tensor.pin_memory(), strides and all, in memory that is long enough for it (locked_empty)."""
+    if tensor.is_pinned() or not tensor.numel():
+        return tensor.pin_memory()
+    tensor = tensor.detach()
+    span = 1 + sum((size - 1) * stride for size, stride in zip(tensor.shape, tensor.stride()))
+    return locked_empty(span, tensor.dtype).as_strided(tensor.shape, tensor.stride()).copy_(tensor)
+
+
+def locked_plane(count, dtype, device, sure=False):
     """A locked buffer for weights on their way to the device, not one the allocator kept from a smaller request: a text
     layer and a video block fall into the same bucket. Where its cache cannot be emptied the buffer is taken as it
     comes, as before: sending every block through pageable memory would cost each step."""
     device = torch.device(device)
     if device.type == 'cuda':
         _locked_block_may_be_small(count * dtype.itemsize, device)
-    return torch.empty(count, dtype=dtype, pin_memory=True)
+    return locked_empty(count, dtype, sure)
 
 
 class ResidualState:
@@ -124,7 +202,7 @@ class ResidualState:
         # Pageable storage remains the fallback when pages cannot be locked.
         if self.device.type == 'cuda' and not _locked_block_may_be_small(self._nbytes(), self.device):
             try:
-                host = torch.empty(self.shape, dtype=self.dtype, device='cpu', pin_memory=True)
+                host = locked_empty(self.shape, self.dtype)
             except RuntimeError:
                 pass
             else:

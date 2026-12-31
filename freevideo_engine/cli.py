@@ -30,7 +30,7 @@ def resource_arguments(parser):
     parser.add_argument('--gpu-reserve-gib', type=float,
                         help='Explicit foreground VRAM growth reserve (minimum 0.2 GiB); automatic planning may shrink its default reserve for a tight request')
     parser.add_argument('--ram-reserve-gib', type=float, help='Override headroom kept beyond current system RAM usage')
-    parser.add_argument('--attention', default='auto', help='auto, sage2, cudnn, torch-flash, fa2, fa4, or global/window')
+    parser.add_argument('--attention', default='auto', help='auto, sage2, cudnn, torch-flash, or global/window')
 
 
 def main():
@@ -93,7 +93,6 @@ def main():
     setup = sub.add_parser('setup', help='Install the pinned upstream model-code dependency')
     setup.add_argument('--vdn-root', type=Path)
     setup.add_argument('--install-packages', action='store_true')
-    setup.add_argument('--fa4-guard', action='store_true', help='Prepare the validated isolated FA4 b26 SM120 fix')
     prepare = sub.add_parser('prepare', help='Prepare official merged weights and an FP8 cache')
     prepare.add_argument('--base', type=Path, required=True)
     prepare.add_argument('--checkpoint', type=Path, required=True)
@@ -185,7 +184,7 @@ def main():
                                'a larger first pass (44%% / 69%% of the pixels) for the same output size.')
     upscale = generate.add_mutually_exclusive_group()
     upscale.add_argument('--preview', action='store_true',
-                         help='Two-pass only: stop after the half-resolution first pass, save it as a quick preview, '
+                         help='Two-pass only: stop after the smaller first pass, save it as a quick preview, '
                               'and keep that pass so the preview can be upscaled later')
     upscale.add_argument('--refine-from', type=Path, metavar='PREVIEW.mp4',
                          help="Upscale a finished preview: reuse its first pass, then the latent upscale, the refinement "
@@ -270,7 +269,7 @@ def main():
         from .two_pass import render_canvas
         canvas = render_canvas(canvas)[0]
         hardware = Hardware.from_dict(json.loads(args.hardware_json.read_text(encoding='utf-8'))) if args.hardware_json else detect()
-        available = {'sage2', 'cudnn', 'torch-flash', 'fa2', 'fa4'} if args.hardware_json else available_backends(hardware, probe_missing=False)
+        available = {'sage2', 'cudnn', 'torch-flash'} if args.hardware_json else available_backends(hardware, probe_missing=False)
         policy = choose(hardware, **{key: getattr(args, key) for key in
                         ['vram_gib', 'ram_gib', 'attention', 'gpu_reserve_gib', 'ram_reserve_gib']},
                         available_backends=available, canvas=canvas)
@@ -290,9 +289,6 @@ def main():
     elif args.command == 'setup':
         from .install import install
         install(args.vdn_root, packages=args.install_packages)
-        if args.fa4_guard:
-            from .fa4_guard import prepare
-            write_json({'fa4_overlay': str(prepare())})
     elif args.command == 'prepare':
         from .paths import add_vdn
         add_vdn()

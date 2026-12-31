@@ -120,6 +120,12 @@ def variant_at(root, catalog, cache):
     return None, Path(plain(cache))
 
 
+def placed(variant):
+    """The files installations of this variant have from FreeVideo: those it needs, and `earlier_files`, which only earlier versions
+    downloaded. Those are not missed where they are not and stay where they are, until the whole variant goes."""
+    return [*variant['files'], *variant.get('earlier_files', ())]
+
+
 @plain_errors
 def complete(root, catalog, name):
     """Every catalog file of the variant is present, regular, local and of its catalogued size, or is a weight file that is read
@@ -273,7 +279,7 @@ def retire(root, catalog, name):
         except OSError:
             return 1
         return 1 + peers.get((info.st_dev, info.st_ino), 0) if info.st_ino else 1
-    for row in catalog['variants'][name]['files']:
+    for row in placed(catalog['variants'][name]):
         path = folder / row['file']
         if path.exists() or path.is_symlink():
             info = unshared_file(path, links(path))
@@ -412,7 +418,7 @@ def allowed(root, catalog, name):
     """The paths removal may touch for one retired variant: catalog files and their own metadata names."""
     folder = variant_folder(root, catalog, name)
     rows = {}
-    for row in catalog['variants'][name]['files']:
+    for row in placed(catalog['variants'][name]):
         rows[str(folder / row['file'])] = ('catalog', row)
         rows[str(folder / (row['file'] + SIDECAR))] = ('sidecar', row)
     return folder, rows

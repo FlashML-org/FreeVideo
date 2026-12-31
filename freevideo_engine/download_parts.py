@@ -31,6 +31,9 @@ GLOBAL = ('--silent', '--show-error', '--config', '-')
 # not honoured (more bytes than asked for), a range that is refused.
 NOT_THIS_WAY = (2, 3, 26, 33, 63)
 TOO_MANY = ('403', '416', '429', '501', '503')
+# The address or the proxy's was not found: that is the network, however many connections there were.
+NOT_FOUND = (5, 6)
+NOT_CONNECTED = (7, 28)
 BUSY = ('403', '429', '503')         # of these, what a site says that counts connections: those just ended may count for a moment yet
 LET_GO_SECONDS = 2
 
@@ -178,6 +181,13 @@ class Parts:
     def got_on(self):
         """Whether this try brought enough for the next one to be made in the same way."""
         return self.held() - self.began >= PART_BYTES
+
+    def away(self, code, status):
+        """Whether nobody was there at all, which says nothing against several connections. One that was turned away or never
+        answered may also be a source that takes only one: where parts lie ahead, several have worked, and those parts are kept."""
+        if self.held() > self.began or any(line.strip() not in ('', '000') for line in status.splitlines()):
+            return False
+        return code in NOT_FOUND or code in NOT_CONNECTED and bool(pieces(self.partial))
 
     def refused(self, code, status):
         """curl has ended: whether this source is to be asked in the usual way from now on."""

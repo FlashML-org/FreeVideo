@@ -27,7 +27,7 @@ PART = 2**16
 class Source(http.server.BaseHTTPRequestHandler):
     """/good, /slow; /no-range answers with the whole file; /one-only takes one connection at a time (429); /late the same, and counts
     one for a second after it has ended; /breaks ends in the middle;
-    /closes says nothing; /stutters breaks off in the middle of every sixth answer; /page answers each part with a page of its own."""
+    /closes says nothing; /cut breaks off all that runs once `path_open` is false, until `cut` says that this is over; /stutters breaks off in the middle of every sixth answer; /page answers each part with a page of its own."""
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, *_):
@@ -68,6 +68,9 @@ class Source(http.server.BaseHTTPRequestHandler):
                 if self.path.startswith('/breaks') and site.sent >= len(data) // 2:
                     self.close_connection = True
                     return
+                if self.path.startswith('/cut') and not site.path_open and not site.cut:
+                    self.close_connection = True
+                    return
                 if self.path.startswith('/stutters') and turn % 6 == 5 and at >= len(body) // 2:
                     self.close_connection = True
                     return
@@ -89,7 +92,7 @@ def site(data, pause=.004):
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Source)
     server.data, server.pause, server.mutex = data, pause, threading.Lock()
     server.now = server.most = server.sent = 0
-    server.asked = []
+    server.asked, server.path_open, server.cut = [], True, False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -121,7 +124,7 @@ class SeveralConnections(unittest.TestCase):
     def fetch(self, *sources, progress=None, data=None, **more):
         data = self.data if data is None else data
         options = dict(size=len(data), env=bare_env(), category='image-models', stall_seconds=3, keep_partial=True)
-        options.update({key: more.pop(key) for key in ('category', 'cycles', 'slow_seconds', 'low_speed_limit') if key in more})
+        options.update({key: more.pop(key) for key in ('category', 'cycles', 'slow_seconds', 'low_speed_limit', 'patient', 'wait_out') if key in more})
         network.download(list(sources), self.path, hashlib.sha256(data).hexdigest(), progress,
                          network=dict(timeout_seconds=2, quiet=True, event_callback=self.events.append, **more), **options)
 
@@ -235,6 +238,53 @@ class SeveralConnections(unittest.TestCase):
             self.fetch(('hf-mirror', url + '/closes'), ('modelscope', url + '/good'))
         self.assertEqual(self.path.read_bytes(), self.data)
         self.assertEqual(self.tries(), [('hf-mirror', 4), ('hf-mirror', 4), ('hf-mirror', 1), ('modelscope', 4)])
+
+    @unittest.skipIf(os.name == 'nt', 'A shell stands in for the curl that finds no network')
+    def test_no_network_for_a_minute_keeps_the_parts_that_lie_ahead(self):
+        # A minute of a real computer without a network: each curl ends at once, for its name server or the source is not there.
+        real = network.curl_process
+        for code in (6, 7, 28, 5):
+            with self.subTest(code=code), site(self.data, pause=.03) as (server, url):
+                self.events.clear()
+                self.path.unlink(missing_ok=True)
+                state = dict(left=9, ahead=None)
+
+                def cut(command, **options):
+                    if server.sent < 6 * PART or not state['left']:
+                        return real(command, **options)
+                    state['left'] -= 1
+                    server.cut = True
+                    ahead = {start: count for start, count, _ in download_parts.pieces(self.partial)}
+                    if state['ahead'] is None:
+                        state['ahead'] = ahead
+                    self.assertEqual(ahead, state['ahead'], 'a part went while there was no network')
+                    return real(['sh', '-c', 'cat > /dev/null; printf "000\\n000\\n"; exit %d' % code], **options)
+
+                def leaves(done, *_):
+                    if server.sent >= 6 * PART and server.path_open:
+                        server.path_open = False            # what runs breaks off
+                server.path_open = True
+                with patch.object(network, 'curl_process', cut), patch.object(network, 'PATIENT_WAITS', (.01,)), \
+                        patch.object(network, 'RETRY_DELAYS', (.01,)), patch.object(network, 'outage_goes_on', return_value=True):
+                    self.fetch(('modelscope', url + '/cut'), ('official', url + '/cut'), progress=leaves, patient=True, wait_out=True, cycles=4)
+                self.assertEqual(self.path.read_bytes(), self.data)
+                self.assertEqual(state['left'], 0)
+                self.assertTrue(state['ahead'], 'nothing lay ahead: this shows nothing')
+                self.assertEqual({count for _, count in self.tries()[:-1]}, {4}, 'several connections all the way')
+                again = server.sent - len(self.data)
+                self.assertLess(again, 2 * PART, 'what lay ahead was fetched again')
+                self.assertEqual(self.left(), ['model.safetensors'])
+
+    @unittest.skipIf(os.name == 'nt', 'A shell stands in for the curl that is turned away')
+    def test_a_source_that_turns_several_connections_away_is_asked_over_one(self):
+        real = network.curl_process
+
+        def one_only(command, **options):
+            return real(['sh', '-c', 'cat > /dev/null; exit 7'] if '--parallel' in command else command, **options)
+        with site(self.data) as (server, url), patch.object(network, 'curl_process', one_only):
+            self.fetch(('modelscope', url + '/good'))
+        self.assertEqual(self.path.read_bytes(), self.data)
+        self.assertEqual(self.tries(), [('modelscope', 4), ('modelscope', 4), ('modelscope', 1)])
 
     def test_a_page_in_place_of_the_parts_never_gets_into_what_is_there(self):
         for begun in (0, 5 * PART + 9):

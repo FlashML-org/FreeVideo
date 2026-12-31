@@ -275,7 +275,8 @@ def load_video_decoder(base, *, resident_blocks, weight_source=None, linear_fp16
     Without the Linear cache every parameter keeps from_pretrained's FP32.
     `placed` may take finished parameters away while the rest is read (load_state).
     """
-    from diffusers import AutoencoderKLMiniMaxH3
+    from .lean_imports import load_library
+    AutoencoderKLMiniMaxH3 = load_library('diffusers', 'AutoencoderKLMiniMaxH3')
     directory = Path(base) / 'vae'
     model = skeleton(AutoencoderKLMiniMaxH3, directory)
     if type(resident_blocks) is not int or not 0 <= resident_blocks <= len(model.decoder.transformer_blocks):
@@ -315,7 +316,8 @@ def load_video_encoder(base, *, before_upload=None, device='cuda'):
     are final, before any weight reaches the device.
     """
     import torch
-    from diffusers import AutoencoderKLMiniMaxH3
+    from .lean_imports import load_library
+    AutoencoderKLMiniMaxH3 = load_library('diffusers', 'AutoencoderKLMiniMaxH3')
     directory = Path(base) / 'vae'
     model = skeleton(AutoencoderKLMiniMaxH3, directory)
     model.decoder = None
@@ -333,7 +335,8 @@ def load_video_encoder(base, *, before_upload=None, device='cuda'):
 
 def load_audio_vae(base, *, before_upload=None, device='cuda'):
     """The complete audio VAE in FP32, including the buffers stored in its checkpoint."""
-    from diffusers import AutoencoderKLMiniMaxH3Audio
+    from .lean_imports import load_library
+    AutoencoderKLMiniMaxH3Audio = load_library('diffusers', 'AutoencoderKLMiniMaxH3Audio')
     directory = Path(base) / 'audio_vae'
     model = skeleton(AutoencoderKLMiniMaxH3Audio, directory)
     if before_upload is not None:

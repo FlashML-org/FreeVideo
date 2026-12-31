@@ -13,7 +13,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-from . import __version__, network
+from . import __version__, model_notes, network
 from .long_paths import io_path, plain_errors
 from .model_status import FAMILIES, NAMES, family
 
@@ -138,7 +138,8 @@ def download_files(entries):
     for row, status in entries:
         if status != 'download':
             continue
-        mirror = None if row.get('official_only') else network.modelscope_mapping(row)
+        # ModelScope has another version of a text that comes with FreeVideo (model_notes): a list with that address would never check.
+        mirror = None if row.get('official_only') or model_notes.carried(row.get('sha256')) else network.modelscope_mapping(row)
         result.append(dict(group=family(row), repo=row['repo'], hf_revision=row['revision'],
             modelscope_repo=mirror['repo'] if mirror else '', modelscope_revision=mirror['revision'] if mirror else '',
             modelscope_file=mirror.get('file', row['file']) if mirror else '',

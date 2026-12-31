@@ -32,7 +32,8 @@ LAYER_GIB = 0.225   # one bf16 DiT layer
 INT8_LAYER_GIB = 0.106
 INT8_GIB = 5.05     # the whole int8 DiT, its bf16 parts included
 INT8_ENCODER_GIB = 6.5   # the int8 encoder's layers; its vocabulary stays in the file
-ENCODING_GIB = 1.5       # beside them while a prompt is encoded (an estimate, not measured)
+ENCODING_GIB = 1.5       # beside them while a prompt is encoded: more than it takes (0.4 with the BF16 files and a long prompt)
+DECODING_GIB = 3.5       # the most the tiled decoding holds, what the allocator keeps for it included
 KEEP_MARGIN_GIB = 1.5
 PROMPTS_KEPT = 16   # encoded prompts a worker holds in host memory (a few MB each)
 SIDE_MULTIPLE = 16
@@ -44,7 +45,7 @@ class Cancelled(Exception):
 
 
 def fit_size(width, height):
-    """The nearest sizes MOSS can draw: multiples of 16, each side at least MIN_SIDE, up to its 4 MP."""
+    """The nearest sizes MOSS can draw: multiples of 16, each side at least MIN_SIDE, up to its most pixels."""
     from .image_model import MOSS, within_most
     return within_most(MOSS, *(max(MIN_SIDE, round(value / SIDE_MULTIPLE) * SIDE_MULTIPLE) for value in (width, height)))
 
@@ -71,8 +72,11 @@ def folder_key(folder):
 
 
 def working_gib(width, height):
-    """Card memory a picture's own values take beside the weights (measured with the BF16 files)."""
-    return 0.3 + 2.4 * width * height / 1e6
+    """Card memory a picture's own values take beside the weights (measured with the BF16 files at 1, 4, 6 and 9 MP). The
+    decoding takes the most, and stops growing at the size of one tile; the sampling is far below it at 4 MP, 1.9 GiB, and
+    above it from about 6 MP on."""
+    pixels = width * height / 1e6
+    return min(max(DECODING_GIB, 1. + 0.45 * pixels), 0.3 + 2.4 * pixels)
 
 
 def keep_layers(vram_gib, width, height, layers=LAYERS, layer_gib=LAYER_GIB):

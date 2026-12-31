@@ -228,11 +228,11 @@ const FIELD_NAMES = `
     color columns confirm confirmations connect content context contiguous continue continue_from continuity contrast
     copyOf count crop cues current cursor cuts cx cy data_base64 degrees delete depth description detail digest
     direction director disconnect do document documents drama early_steps edge edit editor editor_project enabled end
-    end_sample episode error estimate_s estimate_seconds events exposure extend face facing fallback feather feet file
+    end_sample episode error estimate_s estimate_seconds events expand exposure extend face facing fallback feather feet file
     file_names files fill first first_frame_reference flag flipX flipY font force_regenerate format frame frames framing
     freevideo freevideo_enhance from from_job gap gpu guide h hardness height hello highlights hue id image images
     imports inbox index inputs inspect invert items job jobs keep keep_dialogue_volume keep_inputs keep_source_audio key
-    kind l label lan lang language last lay layer layer_id layers left level library limit line lineHeight line_height lines
+    kind l label lan lang language last lay layer layer_id layers left level level_must level_set_aside library limit line lineHeight line_height lines
     link links list locate locked loras margin mask mask_of material max_tokens media megapixels message metadata mid
     middle missing mode model music name near new next nh noise note notes now nw objects offset op opacity operations ops order
     origin original_name original_text other outline output part part_prompts parts password patch path people pieces
@@ -242,9 +242,9 @@ const FIELD_NAMES = `
     reset reshoot_seconds restore resume revises revision revisions right rotate rotation run sampling saturation save
     say scale scene scene_image schema scope screenplay script seconds seed segment segments selection separate_first
     session sessions set setting settings shadow shadows shape sharpen sheet shelves shot shots showcase since single
-    size snapshot sound source source_size sources speaker src stage start start_sample state status step_cache stop
+    size skills snapshot sound source source_size sources speaker src stage start start_sample state status step_cache stop
     strength stroke stroke_width subject summary system t take takes takes_per_shot target target_seconds task
-    temperature text text_height thumbnail thumbs tier tint title to tolerance tool top total_seconds track transition
+    temperature text text_height then thumbnail thumbs tier tint title to tolerance tool top total_seconds track transition
     transition_seconds try ttl_s turn two_pass type types u until upscale_factor upscale_to upto url use v v1 version
     via vibrance video vignette visible voice voice_only w wait weight what which whitebox who why width words work
     works ws x y zoom`;

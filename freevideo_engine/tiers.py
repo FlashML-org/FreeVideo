@@ -28,14 +28,17 @@ REFINE_STEPS = 3
 STEP_CACHES = (None, 'easycache-av', 'fbcache')
 # What a request may name for its attention (attention.BACKENDS, which loads torch; tests/test_attention_request.py keeps the two
 # alike). No level names one: without it the engine takes the best this computer passed its checks for.
-ATTENTIONS = ('cudnn', 'torch-flash', 'sage2', 'fa2', 'fa4')
+ATTENTIONS = ('cudnn', 'torch-flash', 'sage2')
+# The names of two backends that were taken out; a request that still says one is read as the backend beside it here.
+RETIRED_ATTENTION = {'fa2': 'cudnn', 'fa4': 'cudnn'}
 
 
 def attention(value):
-    """'global/window' of a request's attention, or None where it leaves the choice to the engine."""
+    """'global/window' of a request's attention, or None where it leaves the choice to the engine. A work made with a backend
+    that was taken out can be made again: its name is read as the one that stands for it."""
     if value in (None, '', 'auto'):
         return None
-    parts = value.split('/') if isinstance(value, str) else []
+    parts = [RETIRED_ATTENTION.get(part, part) for part in value.split('/')] if isinstance(value, str) else []
     if len(parts) not in (1, 2) or any(part not in ATTENTIONS for part in parts):
         raise ValueError('Attention must be one or two (global/window) of ' + ', '.join(ATTENTIONS))
     return '/'.join((parts * 2)[:2])

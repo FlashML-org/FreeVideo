@@ -1,23 +1,24 @@
-"""Official decomposed attention or portable cuDNN/Sage window calls."""
+"""Official attention plan with portable cuDNN/Sage window calls."""
 import types
 from collections import defaultdict
 
 import torch
 
+from .tiers import RETIRED_ATTENTION
 from .backends import get_backend
 from .paths import add_vdn
 add_vdn()
 from src.models.softmax_attention.decomposed import _plan
 
 
-ALIASES = {'original': 'cudnn/fa4', 'dense': 'cudnn/cudnn',
+ALIASES = {'original': 'cudnn/cudnn', 'dense': 'cudnn/cudnn',
            'sage2': 'sage2/sage2', 'sage2-window': 'cudnn/sage2',
-           'fa2-window': 'cudnn/fa2', 'sdpa': 'torch-flash/torch-flash'}
-BACKENDS = ('cudnn', 'torch-flash', 'sage2', 'fa2', 'fa4')
+           'fa2-window': 'cudnn/cudnn', 'sdpa': 'torch-flash/torch-flash'}
+BACKENDS = ('cudnn', 'torch-flash', 'sage2')
 
 
 def split_backend(backend, allowed=BACKENDS):
-    parts = ALIASES.get(backend, backend).split('/')
+    parts = [RETIRED_ATTENTION.get(p, p) for p in ALIASES.get(backend, backend).split('/')]
     if len(parts) == 1:
         parts *= 2
     if len(parts) != 2 or any(p not in allowed for p in parts):
@@ -46,7 +47,7 @@ class WindowAttention:
         self.batches = None
         self.calls = 0
         self.window_calls = 0
-        names = ((*BACKENDS, 'fa2_varlen', 'fa4_varlen', 'sage2_varlen')
+        names = ((*BACKENDS, 'sage2_varlen')
                  if self.device_backend.capabilities.name == 'cuda'
                  else self.device_backend.capabilities.attention_candidates)
         self.backend_calls = {part + '_' + name: 0 for part in ('global', 'window') for name in names}
@@ -97,18 +98,11 @@ class WindowAttention:
             self.offsets = (plan.cu_q.tolist(), plan.cu_k.tolist()) if plan.has_windows else ([], [])
             self.current_plan = plan
             self.batches = None
-        if (batches and plan.has_windows and self.window_batch > 1 and not self.window_varlen
-                and self.window_backend not in ('fa2', 'fa4') and self.batches is None):
+        if (batches and plan.has_windows and self.window_batch > 1 and not self.window_varlen and self.batches is None):
             self.batches = self._window_batches(plan)
         return plan
 
     def __call__(self, q, k, v, layout, bounds, scale, anchor_frames='none'):
-        if (self.global_backend, self.window_backend) == ('cudnn', 'fa4'):
-            plan = _plan(layout, bounds, anchor_frames, q.device)
-            self.backend_calls['global_cudnn'] += bool(len(plan.dense_q))
-            self.backend_calls['window_fa4_varlen'] += bool(plan.has_windows)
-            self.window_calls += 1
-            return self.kernels.decomposed(q, k, v, layout, bounds, scale, anchor_frames)
         plan = self.prepare(layout, bounds, q.device, anchor_frames)
         out = torch.empty_like(q)
         if len(plan.dense_q):
@@ -117,8 +111,7 @@ class WindowAttention:
                 rows = plan.dense_q[start:start + chunk]
                 out[rows] = self.dense(q[rows], k, v, scale)
         if plan.has_windows:
-            if ((self.window_varlen and self.window_backend == 'sage2')
-                    or self.window_backend in ('fa2', 'fa4')):
+            if self.window_varlen and self.window_backend == 'sage2':
                 out[plan.win_q] = self.kernels.varlen(
                     self.window_backend, q[plan.win_q], k[plan.kv_gather], v[plan.kv_gather],
                     plan, scale, smooth_k=self.varlen_smooth_k)

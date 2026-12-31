@@ -78,9 +78,10 @@ def worker_greeting(allocator):
 
 def preload(request, bank, torch):
     """A warm-up's video model with the last video's settings (see engine_preload); nothing is sampled."""
-    from . import engine_preload
+    from . import engine_preload, lean_imports
     from .engine_preload import place
     from .monitoring import save
+    lean_imports.engine()
     from .runtime import Engine
     bank.configure(request['gpu_budget_bytes'], request.get('ram_budget_bytes'),
                    ram_budget_is_estimate=request.get('ram_budget_is_estimate') is True)
@@ -149,12 +150,18 @@ def main():
                 print(json.dumps({'event': 'worker_start', 'pid': os.getpid(), 'epoch': time.time(),
                                   'resident': True}), flush=True)
 
-            def stage(name):
+            marked = started
+
+            def stage(name, **more):
+                nonlocal marked
                 # The video worker's start-up has no other timing: a cold first
                 # request spent 49 s here before the model began to load.
                 if module == 'freevideo_engine.worker':
-                    print(json.dumps({'event': 'worker_stage', 'stage': name,
-                                      'seconds': time.perf_counter() - started, 'epoch': time.time()}), flush=True)
+                    now = time.perf_counter()
+                    # `seconds` counts from the start; `stage_seconds` is what this stage took.
+                    print(json.dumps({'event': 'worker_stage', 'stage': name, 'seconds': now - started,
+                                      'stage_seconds': now - marked, 'epoch': time.time(), **more}), flush=True)
+                    marked = now
             metrics = None
             diagnostics = None
             held = None
@@ -191,8 +198,10 @@ def main():
                     if module.endswith('.worker') and request.get('engine_preload'):
                         preload(request, bank, torch)
                     elif module.endswith('.worker'):
-                        from .worker import generate
-                        stage('engine_import')
+                        from .lean_imports import compiled, engine
+                        fresh = 'freevideo_engine.worker' not in sys.modules
+                        generate = engine()
+                        stage('engine_import', **(compiled() if fresh else {}))
                         bank.configure(request['gpu_budget_bytes'], request.get('ram_budget_bytes'),
                                        ram_budget_is_estimate=request.get('ram_budget_is_estimate') is True)
                         generate(request, resident=bank)

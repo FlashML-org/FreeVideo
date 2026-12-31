@@ -11,7 +11,7 @@ from .staging import position_prompt, scene_prompt
 from .. import picture_size
 from ..picture_open import open_picture
 
-MAX_PEOPLE = 3  # the model takes 4 pictures: the people (or none) plus the layout or the scene
+MAX_PEOPLE = 4  # beside them the model is given the layout or the scene
 TOLERANCE = 9
 
 

@@ -7,9 +7,14 @@ import torch
 import torch.nn.functional as F
 
 # Row tile of the down projection and the cap on the projections one layer call
-# keeps (a rank-r projection of n rows is n * r values per branch).
+# keeps (a rank-r projection of n rows is n * r values per bundle of branches).
 TILE_ROWS = 512
 SHARED_LIMIT_BYTES = 256 * 2**20
+# The largest rank the fused kernel takes in one block, and so the most a bundle of several branches holds.
+FUSED_RANK = 256
+# Of the float32 sum of several bundles, where their projections are there already: more rows per kernel call for the
+# narrow slice of a head group.
+SUM_BYTES = 16 * 2**20
 _shared = None
 
 
@@ -71,7 +76,7 @@ def branch_factors(model, manifest):
 
 @contextlib.contextmanager
 def shared_down():
-    """Compute each branch's down projection of one input once for a layer call.
+    """Compute the branches' down projections of one input once for a layer call.
 
     The head groups of an attention block all project the same input rows, and
     each applied the branches to its own channel slice, repeating the
@@ -87,29 +92,69 @@ def shared_down():
         _shared = previous
 
 
-def _down(branch, rows):
-    """rows @ A in bounded row tiles, kept for the other head groups when it fits."""
+def _bundles(branches):
+    """The branches in their order, those whose ranks fit one kernel call together; one of a larger rank is by itself."""
+    bundles, held = [], 0
+    for branch in branches:
+        rank = branch.a.shape[0]
+        if not bundles or held + rank > FUSED_RANK:
+            bundles.append([])
+            held = 0
+        bundles[-1].append(branch)
+        held += rank
+    return bundles
+
+
+def _strength(bundle):
+    """What the sum of a bundle is multiplied by. The largest of its strengths: equal ones then round no factor, and
+    none of the others grows."""
+    return bundle[0].scale if len(bundle) == 1 else max((branch.scale for branch in bundle), key=abs) or 1.
+
+
+def _side_a(bundle, strength):
+    """The down factors of a bundle as one matrix, each at its strength relative to the bundle's. Scaled here rather
+    than in the projections: one small product per call, and what it rounds averages out over the width."""
+    if len(bundle) == 1:
+        return bundle[0].a
+    return torch.cat([branch.a if branch.scale == strength else branch.a * (branch.scale / strength) for branch in bundle])
+
+
+def _side_b(bundle, channels):
+    if len(bundle) == 1:
+        return bundle[0].b if channels is None else bundle[0].b[channels].contiguous()
+    return torch.cat([branch.b if channels is None else branch.b[channels] for branch in bundle], dim=1)
+
+
+def _down(bundle, strength, rows):
+    """rows @ A in bounded row tiles, kept for the other head groups when it fits; else None."""
     cache = _shared
-    key = id(branch)
+    key = id(bundle[0])
     if cache is not None:
         entry = cache.get(key)
         if entry is not None and entry[0] == rows.data_ptr() and entry[1] == rows.shape:
             return entry[2]
     z = None
     if cache is not None and len(rows) and rows.is_cuda and rows.dtype in (torch.bfloat16, torch.float16):
-        size = len(rows) * branch.a.shape[0] * rows.element_size()
+        size = len(rows) * sum(branch.a.shape[0] for branch in bundle) * rows.element_size()
         if cache['bytes'] + size <= SHARED_LIMIT_BYTES:
-            first = F.linear(rows[:TILE_ROWS], branch.a)
+            a = _side_a(bundle, strength)
+            first = F.linear(rows[:TILE_ROWS], a)
             z = first.new_empty((len(rows), first.shape[1]))
             z[:TILE_ROWS].copy_(first)
             for start in range(TILE_ROWS, len(rows), TILE_ROWS):
-                z[start:start + TILE_ROWS].copy_(F.linear(rows[start:start + TILE_ROWS], branch.a))
+                z[start:start + TILE_ROWS].copy_(F.linear(rows[start:start + TILE_ROWS], a))
             cache['bytes'] += size
             cache[key] = (rows.data_ptr(), rows.shape, z)
     return z
 
 
 def apply(module, raw, output, channels=None):
+    """Add the module's branches to `output`, which is rounded once however many they are.
+
+    Added one after the other, each would round the 16-bit output again, and a change smaller than its step would be
+    lost: forty branches at a fortieth of the strength left little more than a third of what one leaves at the whole.
+    Their factors are put side by side instead, so one projection yields the sum; ranks too large for that are summed
+    in float32 first. A branch by itself is added straight to the output, with its own factors."""
     branches = getattr(module, '_freevideo_lora', None)
     if branches is None:
         return output
@@ -117,22 +162,32 @@ def apply(module, raw, output, channels=None):
     target = output.reshape(-1, output.shape[-1])
     if not target.is_contiguous():
         raise ValueError('LoRA projection output must be contiguous')
-    for branch in branches:
-        b = branch.b if channels is None else branch.b[channels].contiguous()
-        whole = _down(branch, rows) if channels is not None else None
-        if whole is not None and whole.shape[1] <= 256:
+    parts = []
+    for bundle in _bundles(branches):
+        strength = _strength(bundle)
+        whole = _down(bundle, strength, rows) if channels is not None else None
+        parts.append((whole, _side_a(bundle, strength) if whole is None else None, _side_b(bundle, channels), strength))
+    step = TILE_ROWS
+    if parts and all(whole is not None and whole.shape[1] <= FUSED_RANK for whole, *_ in parts):
+        if len(parts) == 1:
             from .lora_kernels import up_add
-            up_add(whole, b, target, branch.scale)
-            continue
-        # Bound workspace independently of the video/reference token count.
-        for start in range(0, len(rows), TILE_ROWS):
-            z = whole[start:start + TILE_ROWS] if whole is not None else F.linear(rows[start:start + TILE_ROWS], branch.a)
-            result = target[start:start + TILE_ROWS]
-            if z.is_cuda and z.dtype in (torch.bfloat16, torch.float16) and z.shape[1] <= 256:
+            whole, _, b, strength = parts[0]
+            up_add(whole, b, target, strength)
+            return output
+        step = max(TILE_ROWS, SUM_BYTES // (4 * target.shape[1]))
+    # Bound workspace independently of the video/reference token count.
+    for start in range(0, len(rows), step):
+        result = target[start:start + step]
+        total = result if len(parts) == 1 else result.to(torch.promote_types(result.dtype, torch.float32))
+        for whole, a, b, strength in parts:
+            z = whole[start:start + step] if whole is not None else F.linear(rows[start:start + step], a)
+            if z.is_cuda and z.dtype in (torch.bfloat16, torch.float16) and z.shape[1] <= FUSED_RANK:
                 from .lora_kernels import up_add
-                up_add(z, b, result, branch.scale)
+                up_add(z, b, total, strength)
             else:
-                result.add_(F.linear(z, b), alpha=branch.scale)
+                total.add_(F.linear(z, b).to(total.dtype), alpha=strength)
+        if total is not result:
+            result.copy_(total)
     return output
 
 

@@ -203,8 +203,7 @@ function paintLength(tray, dialog) {
     const plan = section.querySelector('.fv-at-plan');
     if (plan) {
         const time = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1);
-        // More than eight parts is refused by the planner, which says so itself (below, as the problem line).
-        const text = !one && block && !block.disabled && count > 1 && count <= 8
+        const text = !one && block && !block.disabled && count > 1
             ? say(tray, '{seconds} s this time · made in {count} parts and joined', '这次 {seconds} 秒 · 分 {count} 段生成后接起来', { seconds: time, count }) : '';
         if (plan.textContent !== text) plan.textContent = text;
         toggle(plan, 'fv-at-gone', !text);

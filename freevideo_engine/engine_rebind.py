@@ -66,6 +66,7 @@ def _pin_options(engine):
 def _lock_additions(engine, layer):
     """Lock the new branches of a layer whose weights are locked already. False: there is no room for them."""
     from .offload import _pin_reservation, cpu_weights, live_pin_capacity
+    from .residual import locked_copy
     added = [value for _, value in cpu_weights(layer) if value.numel() and not value.is_pinned()]
     if not added:
         return True
@@ -73,7 +74,7 @@ def _lock_additions(engine, layer):
         return False
     try:
         for value in added:
-            value.data = value.pin_memory()
+            value.data = locked_copy(value)
     except (RuntimeError, MemoryError):
         return False
     return True

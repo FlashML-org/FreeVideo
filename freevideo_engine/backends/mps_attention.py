@@ -23,9 +23,6 @@ class MPSAttentionKernels:
     def varlen(self, *args, **kwargs):
         raise NotImplementedError('MPS packed varlen attention is not implemented')
 
-    def decomposed(self, *args, **kwargs):
-        raise NotImplementedError('CUDA FA4 decomposition is not an MPS kernel')
-
 
 def prepare_qk(value, norm, rotary_emb, chunk):
     """Preserve the full per-head reduction and each token's rotary position."""

@@ -34,16 +34,20 @@ class Through:
             return self._built
 
     def _rows(self):
+        return self._sorted()[0]
+
+    def _sorted(self):
+        """(this pack's rows, the other rows of the table)"""
         store, base = self._table()
         rows = {row['id']: row for row in store.table()['models']}
-        return [rows[i] for i in self._ids if i in rows]
+        return [rows[i] for i in self._ids if i in rows], [row for i, row in rows.items() if i not in self._ids]
 
     def status(self):
         install = self.state()   # before the files are looked for: see swap_lora.Installer.status
         return dict(self._installer.status(), install=install)
 
     def state(self):
-        rows = self._rows()
+        rows, others = self._sorted()
         if not rows:
             return self._installer.state()
         busy = [row for row in rows if row['state'] in ('queued', 'downloading', 'checking')]
@@ -57,6 +61,9 @@ class Through:
         value = install_value(pick)
         if busy:
             value['done'], value['total'] = sum(r['done'] or 0 for r in busy), sum(r['total'] or 0 for r in busy)
+            # Downloads run one at a time: nothing arrives here until the other one has ended.
+            if all(r['state'] == 'queued' for r in busy) and any(r['state'] in ('downloading', 'checking') for r in others):
+                value['waiting'] = True
         return value
 
     def start(self, groups=None):

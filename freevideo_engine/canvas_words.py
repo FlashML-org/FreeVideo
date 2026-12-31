@@ -3,7 +3,10 @@
 An enhance card numbers its own pictures (<Picture 1> is the first picture linked into it) and a card that takes its
 words numbers its own, so a label is moved to the number the same picture has there, and one whose picture that card
 does not have becomes plain words. Characters are named as @Name. When the words are written in the same run, this is
-done as they arrive (agent/jobs.py), from the data the run left in the job's metadata.canvas.words (`frame`)."""
+done as they arrive (agent/jobs.py), from the data the run left in the job's metadata.canvas.words (`frame`).
+
+Words shared by several cards are put after a prompt as they stand (`with_shared`), and never go into a rewrite: where the
+prompt is written later they wait with the job and are put after what was written, or after the words it falls back on."""
 import json
 import re
 
@@ -26,6 +29,35 @@ def placed(text, labels):
             return found[0].replace(name, labels[name])
         return '' if found[1] or found[2] else 'the reference picture'
     return _LABEL.sub(put, text)
+
+
+# The parts of a prompt written in fields (a script's shot, one written by the enhancement): what is seen, then what is heard.
+SEEN_PART = re.compile(r'(?m)^[ \t]*(?:integrated_multimodal_description|detailed_description)[ \t]*:')
+HEARD_PART = re.compile(r'(?m)^[ \t]*(?:overall_soundscape|non_diegetic_music)[ \t]*:')
+
+
+def with_shared(own, shared):
+    """A prompt with the shared words after it, a line each (app/src/links/shared.ts, tests/data/canvas_shared_cases.json); where
+    it is written in fields, after what is seen: at its very end they would say what the music is. The words themselves are not
+    touched."""
+    shared = [text for text in shared if text.strip()]
+    seen = SEEN_PART.search(own) if shared else None
+    heard = HEARD_PART.search(own, seen.end()) if seen else None
+    if heard:
+        return '\n'.join([own[:heard.start()].rstrip(), *shared]) + '\n\n' + own[heard.start():]
+    return '\n'.join([*([own] if own.strip() else []), *shared])
+
+
+def shared_with(spec):
+    """The shared words a job with a prompt written later puts after it ('' for none): a video keeps them beside the words it
+    falls back on, a picture keeps how many letters of those they are."""
+    prompt = spec.get('prompt')
+    if isinstance(prompt, dict):
+        return prompt['then'] if isinstance(prompt.get('then'), str) else ''
+    origin = (spec.get('metadata') or {}).get('canvas')
+    kept = origin.get('words') if isinstance(origin, dict) else None
+    length = kept.get('shared') if isinstance(kept, dict) else None
+    return prompt[-length:] if isinstance(prompt, str) and type(length) is int and length > 0 else ''
 
 
 def said(text, names, instead, rows, continued):
@@ -67,10 +99,10 @@ def fit(metadata):
             origin['words'] = words
 
 
-def frame(labels, people=None):
+def frame(labels, people=None, shared=0):
     """What a job keeps to finish words that are not written yet, or None when they are sent as they come. `people` is
-    said's arguments after the text, as a dict."""
-    kept = {}
+    said's arguments after the text, as a dict; `shared` the letters at the end of a picture's own prompt that are shared words."""
+    kept = dict(shared=shared) if shared else {}
     if labels:
         kept['labels'] = labels
     if people and people['names']:
@@ -81,12 +113,14 @@ def frame(labels, people=None):
     return kept or None
 
 
-def finished(text, kept):
-    """The words as the card sends them, from `frame`'s data (anything else leaves them as they are)."""
+def finished(text, kept, shared=''):
+    """The words as the card sends them, from `frame`'s data (anything else leaves them as they are), with the `shared` ones
+    after them: those number the card's own media already."""
     if not isinstance(kept, dict):
-        return text
+        return with_shared(text, [shared])
     if isinstance(kept.get('labels'), dict):
         text = placed(text, kept['labels'])
+    text = with_shared(text, [shared])
     people = kept.get('people')
     if isinstance(people, dict) and '@' in text:
         try:

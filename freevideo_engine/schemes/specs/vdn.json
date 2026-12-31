@@ -161,9 +161,7 @@
       "fallback": [
         "attention/sage2",
         "attention/torch-flash",
-        "attention/cudnn",
-        "attention/fa2",
-        "attention/fa4"
+        "attention/cudnn"
       ],
       "by": [
         {
@@ -181,9 +179,7 @@
       "fallback": [
         "attention/sage2",
         "attention/torch-flash",
-        "attention/cudnn",
-        "attention/fa2",
-        "attention/fa4"
+        "attention/cudnn"
       ],
       "by": [
         {

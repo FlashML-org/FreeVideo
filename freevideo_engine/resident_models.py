@@ -42,6 +42,11 @@ PROMPT_LENGTH = 'reference_text_tokens'
 RESIDENT_BLOCK_SHORTFALL = 2
 # Models given back by the bank itself, kept for the worker's status (decisions are cleared with each request).
 EVICTIONS_KEPT = 20
+# Host memory of a prompt's encoding: a cold load through mapped pages (measured 7.7 GiB), and the least that is left for one
+# whose weights are read around the file cache (measured about 1 GiB).
+ENCODER_HOST_BYTES, ENCODER_HOST_LEAST = 8*GiB, 3*GiB
+# Card memory that stays free beside an encoder that streams next to the video model.
+ENCODER_BESIDE_SPARE = GiB
 
 
 def retention_order(history):
@@ -265,6 +270,14 @@ def release_encoder(encoder, manager=None):
     return True
 
 
+def reads_around_cache():
+    """Whether the text encoder's weights can come from the drive without the file cache (encoder_upload). Not on Windows:
+    not measured there."""
+    from .encoder_upload import wanted
+    from .system import windows
+    return not windows() and wanted()
+
+
 def sampling_workspace(options, canvas):
     """(bytes, source, rows): what sampling this size takes on the card beside the video model's weights, before a measurement."""
     from .policy import activation_bytes, windows_gpu_output_workspace
@@ -325,6 +338,10 @@ class ModelBank:
         # While the text encoder is placed on Windows: a callable giving the GPU bytes the commit headroom backs
         # (what this process holds included), or None. Other stages plan with their own budgets.
         self.commit_cap = None
+        # The text encoder's weights read around the file cache while it computes: whether that works here (None: not tried
+        # yet), and the host memory the last encoding added (encoder_encoded).
+        self.encoder_reads_beside = None
+        self.encoder_grew = None
 
     def configure(self, gpu_budget, ram_budget=None, *, gpu_reserve=0, ram_budget_is_estimate=None):
         self.gpu_budget = int(gpu_budget)
@@ -489,11 +506,79 @@ class ModelBank:
                 break
         return fits
 
+    def encoder_host_bytes(self):
+        """Host memory the next prompt's encoding takes beside what this process holds.
+
+        ENCODER_HOST_BYTES where its weights come through mapped pages. Read around the file cache they pass through three
+        locked buffers: a GiB more than the last encoding added in this process, and never less than ENCODER_HOST_LEAST.
+        """
+        if self.encoder_reads_beside is False or not reads_around_cache():
+            return ENCODER_HOST_BYTES
+        return min(ENCODER_HOST_BYTES, max(ENCODER_HOST_LEAST, int(self.encoder_grew or 0) + GiB))
+
+    def encoder_encoded(self, grew, streamed, kept_in_memory=False):
+        """What an encoding showed: the host bytes it added, and what it read beside its work (Encoder.streamed, or None).
+        `kept_in_memory`: the system can hold the whole file, so nothing had to be read so."""
+        if type(grew) is int and grew >= 0:
+            self.encoder_grew = grew
+        if streamed is not None:
+            self.encoder_reads_beside = streamed.get('failed') is None
+        elif not kept_in_memory:
+            self.encoder_reads_beside = False
+
+    def encoder_may_stream(self):
+        """Whether encoder_beside_engine() is a question here at all: before the prompt's length is known."""
+        return self.engine_on_gpu() and self.encoder_reads_beside is not False and reads_around_cache()
+
+    def encoder_beside_engine(self, need, full, held=0, *, again=False):
+        """Whether the encoder leaves the card to the video model and streams its weights through the pass.
+
+        `need`: what the pass takes on the card then; `full`: the encoder whole on the card with its work; `held`: its weights
+        there now. Only where another model would have to go for the whole encoder: loading that again is more than the pass
+        loses, for the encoder's file is read for this prompt either way, and sampling takes the encoder's place on the card
+        after it. An encoder that is there whole reads nothing: then the others go for its pass where that is enough, the video
+        model never. Where the pass has no room beside the others, they go for it here, the one used last longest.
+        `again`: this request encodes more than once and memory does not keep the file, so that each pass would read all of it
+        from the drive: then the encoder goes to the card whole, read once.
+        """
+        if not self.encoder_may_stream():
+            return False
+        room = self.available() + held
+        others = sum(gpu_bytes(entry['model']) for role, entry in self.entries.items() if role not in ('engine', 'encoder'))
+        whole = held >= full - need > 0         # its weights are on the card, all of them
+        if room + (others if whole or again else 0) >= full and self.ram_fits(ENCODER_HOST_BYTES):
+            self._others_go(full - held, 'The text encoder is on the card whole; the video model stays beside it')
+            return False
+        if again:
+            return False
+        wanted = need + ENCODER_BESIDE_SPARE
+        if room + others < wanted or not self.ram_fits(self.encoder_host_bytes()):
+            return False
+        self._others_go(wanted - held, 'The text encoder works beside the video model; cached weights are reclaimable')
+        return self.available() + held >= wanted
+
+    def _others_go(self, room, reason):
+        """Drop what is neither the video model nor the encoder until `room` is free, the one used last longest."""
+        for role in sorted(self.entries, key=lambda item: self.entries[item]['used']):
+            if self.available() >= room:
+                break
+            if role not in ('engine', 'encoder') and gpu_bytes(self.entries[role]['model']):
+                self.drop(role, reason)
+
+    def next_request_host_bytes(self):
+        """The host memory settle() leaves for the next request beside the models it keeps. Where encoding needs little, at
+        least what the idle worker must leave free, or it would give everything back seconds later (resident_process)."""
+        need = self.encoder_host_bytes()
+        if need >= ENCODER_HOST_BYTES:
+            return need
+        from .resident_process import host_margin
+        return min(ENCODER_HOST_BYTES, max(need, host_margin()))
+
     def settle(self, pinned=0):
         """Keep as many independent components as the next cold start permits.
 
         The RAM guard counts the whole session, so retained engine weights
-        plus the next encoder's start (about 8 GiB) must stay inside the
+        plus the next encoder's start (next_request_host_bytes) must stay inside the
         budget, and so must the host weights a fresh plan would pin beyond those
         the engine already holds: measured, a retained copy left no room to
         pin and sampling took 95 s instead of 38 s. Evict lower-priority
@@ -503,7 +588,8 @@ class ModelBank:
         # A retained engine's pinned weights are reused by the next request
         # rather than pinned again, so they count once, in the session's use.
         held = sum(pinned_cpu_storages(self.entries['engine']['model']).values()) if 'engine' in self.entries else 0
-        need = 8*GiB + max(0, int(pinned) - held)
+        start = self.next_request_host_bytes()
+        need = start + max(0, int(pinned) - held)
         if not self.ram_fits(need):
             self.converted_store.clear()
         order = eviction_order(self.habit())
@@ -520,7 +606,7 @@ class ModelBank:
                 if asked is not None:
                     self.decisions[-1]['evidence'] = dict(asked, source='next_request_start')
                 if role == 'engine':
-                    need = 8*GiB + int(pinned)
+                    need = start + int(pinned)
 
     def tidy(self):
         """Give the system back what settling and the finished video no longer use. It decides nothing and nothing of the
@@ -1106,9 +1192,9 @@ class ModelBank:
         no host memory at all (settle() keeps such a model on the card).
         """
         order = eviction_order(self.habit())
-        freed = 0
+        freed, start = 0, self.next_request_host_bytes()
         for role in (*order, *(role for role in self.entries if role not in order)):
-            if self.ram_fits(max(0, 8*GiB - freed)):
+            if self.ram_fits(max(0, start - freed)):
                 return True
             if role == 'engine':
                 # settle() keeps a model wholly on the card: dropping it frees no host memory.
@@ -1122,7 +1208,7 @@ class ModelBank:
                     freed += host_bytes(entry['model']) or 0
                 else:
                     freed += sum(pinned_cpu_storages(entry['model']).values()) + parked_bytes(entry['model'])
-        return self.ram_fits(max(0, 8*GiB - freed))
+        return self.ram_fits(max(0, start - freed))
 
     def fit_observed_decoder(self, options, observed):
         """Options and peak for a decoder that has run before, with the allocator's slack.

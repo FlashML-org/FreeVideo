@@ -7,7 +7,7 @@ class CUDABackend(DeviceBackend):
     capabilities = BackendCapabilities(
         name='cuda', memory_model='dedicated',
         linear_policies=('native-fp8', 'bf16-weight-only', 'int8'),
-        attention_candidates=('cudnn', 'torch-flash', 'sage2', 'fa2', 'fa4'),
+        attention_candidates=('cudnn', 'torch-flash', 'sage2'),
         pinned_host_weights=True, streamed_weights=True)
 
     def __init__(self, *, torch_module=None):

@@ -76,8 +76,7 @@ def spare_compute_trials(row, engine, peak_bytes, headroom_bytes):
                            ('window_batch', 4 * rows * max(1, engine['head_chunk']) * 128 * 2)):
         if name == 'ff_chunk' and engine.get('linear_compute') != 'native-fp8':
             continue
-        if name == 'window_batch' and (engine.get('window_varlen') or
-                engine['attention'].split('/')[-1] in ('fa2', 'fa4')):
+        if name == 'window_batch' and engine.get('window_varlen'):
             continue
         current = engine.get(name, 0)
         upper = rows if name != 'window_batch' else canvas.get('latent_frames', 1)

@@ -72,7 +72,7 @@ export function createStudioLength({api, node, seconds, advanced, fields, t, fie
     const TOO_LONG = () => t('This shot is too long. Choose a shorter duration. ', '这个镜头太长，请缩短时长。');
     const hint = el('p', 'fv-muted fv-length-hint');
     const writeHint = () => noParts ? hint.textContent = NO_PARTS
-        : hint.replaceChildren(t('Each run makes one continuous shot, split into up to 8 parts when longer. ', '每次生成一个连续镜头，较长时自动分段，最多 8 段。'), ...storyboard());
+        : hint.replaceChildren(t('Each run makes one continuous shot, split into parts when longer. ', '每次生成一个连续镜头，较长时自动分段。'), ...storyboard());
     writeHint();
     fields.after(hint);
     const modelNotice = el('div', 'fv-muted fv-length-model'); modelNotice.hidden = true; modelNotice.setAttribute('role', 'status');

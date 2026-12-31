@@ -1,6 +1,7 @@
 """Peer and browser-origin policy, independent of bearer authentication."""
 import ipaddress
 import re
+import socket as sockets
 from urllib.parse import urlsplit
 
 from .jobs import JobError
@@ -9,6 +10,9 @@ from ..origin_scheme import effective_scheme
 
 
 RESERVED_CLIENT = 'task:'
+# Private networks between computers (Tailscale) number their devices from this range, and so do some internet providers their
+# customers: is_private is False for it, and an address of it says nothing by itself (between_computers).
+SHARED = ipaddress.ip_network('100.64.0.0/10')
 # The client field of the tasks FreeVideo itself asks for: the page and the remote devices (task:page, page:<tab>, page),
 # a canvas's cards, a cast member's pictures, a film's shots.
 OWN_CLIENT = re.compile(r'(task|page|canvas|cast|production)(:|$)', re.I)
@@ -42,6 +46,30 @@ def peer_address(request):
         return address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped else address
     except (TypeError, ValueError, IndexError):
         return None
+
+
+def leaves_by(address):
+    """This computer's own address its way to `address` starts from, or None. Connecting a UDP socket sends nothing."""
+    try:
+        with sockets.socket(sockets.AF_INET, sockets.SOCK_DGRAM) as probe:
+            probe.connect((str(address), 9))
+            return ipaddress.ip_address(probe.getsockname()[0])
+    except (OSError, ValueError):
+        return None
+
+
+def between_computers(request, address):
+    """Whether a device with an address of SHARED came over a network this computer is itself on by such an address: it
+    connected to that address, and the way back to it starts there. Only on the word of FreeVideo's own proxy, which has asked
+    for the link's key or the password; every other rule holds for it as for a device of the local network."""
+    if address.version != 4 or address not in SHARED or not proxy_identity.trusted(request):
+        return False
+    try:
+        here = ipaddress.ip_address(request.headers.get(proxy_identity.HERE, '').split('%')[0])
+    except ValueError:
+        return False
+    here = getattr(here, 'ipv4_mapped', None) or here
+    return here.version == 4 and here in SHARED and leaves_by(address) == here
 
 
 def lan_enabled():
@@ -81,7 +109,8 @@ def check(request, *, local=False, lan=False):
     # Only explicitly listed browser routes may use a verified proxy device.
     local_only = local and not (proxied and lan and bool(proxy_identity.device(request)))
     if (proxied and (not proxy_identity.trusted(request) or local_only or not others_allowed(request))
-            or address is None or not address.is_loopback and (local_only or not address.is_private or not others_allowed(request))):
+            or address is None or not address.is_loopback and (
+                local_only or not (address.is_private or between_computers(request, address)) or not others_allowed(request))):
         raise JobError('local_only', 'Peer is not permitted')
     socket = request.transport.get_extra_info('sockname') if request.transport else None
     # Why the request was refused, in facts of this computer only (never what the request itself named): the page says

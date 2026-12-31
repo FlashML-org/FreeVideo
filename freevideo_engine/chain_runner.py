@@ -59,7 +59,12 @@ def _split_value(record, text):
                 seconds=[row['new_frames'] / chain_plan.FPS for row in record['blocks']])
 
 
-def _ordered_texts(record, value):
+# The prompt model writes all parts in one answer of at most 3400 tokens (prompt_vlm). At 24 parts each still has about
+# 140, a sentence or two; with more the answer ends before the last part, and it was asked twice for nothing.
+MODEL_SPLIT_PARTS = 24
+
+
+def _ordered_texts(record, value, around=None):
     """Part texts when the description could not be split: its sentences in order, with the LoRA trigger
     words every part carries, or None for a description without sentences."""
     from .lora_triggers import apply_chain_triggers
@@ -67,12 +72,34 @@ def _ordered_texts(record, value):
     if not isinstance(value['text'], str):
         return None
     try:
+        texts = order_split(value)
         probe = dict(snapshot=deepcopy(record['snapshot']), node=record['node'],
-                     blocks=[dict(inputs=dict(text=text)) for text in order_split(value)])
+                     blocks=[dict(inputs=dict(text=text)) for text in (around(texts) if around is not None else texts)])
         apply_chain_triggers(probe)
     except Exception:
         return None
     return [row['inputs']['text'] for row in probe['blocks']]
+
+def _counted(asked):
+    """The answer of a count that asks for others on the way: each generator yields the count it needs next. A video made
+    of hundreds of works, each going on from the one before, is counted without a call inside a call for each."""
+    waiting, answer, error = [asked], None, None
+    while waiting:
+        try:
+            asked = waiting[-1].throw(error) if error is not None else waiting[-1].send(answer)
+        except StopIteration as done:
+            waiting.pop()
+            answer, error = done.value, None
+        except Exception as raised:  # noqa: BLE001 - given to the count that asked, which may know an answer without it
+            waiting.pop()
+            answer, error = None, raised
+        else:
+            waiting.append(asked)
+            answer, error = None, None
+    if error is not None:
+        raise error
+    return answer
+
 
 class ChainBusy(ValueError):
     pass
@@ -109,18 +136,6 @@ class ChainTooLong(ValueError):
         super().__init__('One continuous shot can have up to %d parts. Make it shorter.' % limit)
         self.parts, self.limit = parts, limit
         self.message_zh = '一个连续镜头最多 %d 段，请缩短。' % limit
-
-
-class ChainShortPartsTooMany(ChainTooLong):
-    """A video with a short continuing part, continued through more parts than such a video may have."""
-    code = 'chain_short_parts'
-
-    def __init__(self, parts, limit):
-        full = chain_plan.FULL_PART_SECONDS
-        ValueError.__init__(self, 'With a part shorter than %d seconds, one continuous shot can have up to %d parts. '
-                            'Make every part at least %d seconds long, or use fewer parts.' % (full, limit, full))
-        self.parts, self.limit = parts, limit
-        self.message_zh = '有短于 %d 秒的段时，一个连续镜头最多 %d 段。请把每段加长到至少 %d 秒，或减少段数。' % (full, limit, full)
 
 
 class ChainPartTooShort(ValueError):
@@ -173,7 +188,7 @@ class ChainRunner:
         self.seeds = seeds or random.SystemRandom()
         self.max_parts = max_parts or store.MAX_PARTS
         self.min_part_frames = chain_plan.MIN_PART_FRAMES if min_part_frames is None else min_part_frames
-        # Continuing parts below this are short and hold their video to fewer parts. A runner given a lower
+        # Continuing parts below this are short, which is kept with the video for the ones that go on from it. A runner given a lower
         # shortest part (a test host) lowers this with it unless it is given too.
         self.full_part_frames = (full_part_frames if full_part_frames is not None else chain_plan.FULL_PART_FRAMES
                                  if min_part_frames is None else min(min_part_frames, chain_plan.FULL_PART_FRAMES))
@@ -232,7 +247,8 @@ class ChainRunner:
         self.thread.start()
 
     def _held(self, record):
-        return bool(record.get('page') and self.hold is not None and self.hold())
+        """Truthy while it may not begin: One of setup_under_way.HELD for an installation that has to end first, True for a paused queue."""
+        return self.hold() if record.get('page') and self.hold is not None else False
 
     def _save(self, record):
         record['updated'] = self.wall()
@@ -371,8 +387,8 @@ class ChainRunner:
         waiting = self._waiting(record)
         if waiting is not None:
             value['waiting'] = waiting
-        value['waiting_for'] = ('queue_paused' if record['state'] == 'queued' and record['id'] not in self.active_ids()
-                                and self._held(record) else None)
+        held = self._held(record) if record['state'] == 'queued' and record['id'] not in self.active_ids() else None
+        value['waiting_for'] = held if isinstance(held, str) else 'queue_paused' if held else None
         return value
 
     def _waiting(self, record):
@@ -399,6 +415,9 @@ class ChainRunner:
     def _lineage(self, record, seen=()):
         """For each block of `record`: its parts as `_depths` counts them, and whether any continuing part
         among them is short."""
+        return _counted(self._count_lineage(record, seen))
+
+    def _count_lineage(self, record, seen):
         rows = {row['id']: row for row in record['blocks']}
         lineage, pending = {}, list(rows)
         while pending:
@@ -409,8 +428,10 @@ class ChainRunner:
                 if any(isinstance(value, str) and value not in lineage for value in sources):
                     rest.append(identity)
                     continue
-                found = [lineage[value] if isinstance(value, str) else self._source_lineage(value, seen + (record['id'],))
-                         for value in sources]
+                found = []
+                for value in sources:
+                    found.append(lineage[value] if isinstance(value, str)
+                                 else (yield self._count_source(value, seen + (record['id'],))))
                 short = bool(sources) and row['inputs']['frames'] < self.full_part_frames
                 lineage[identity] = (1 + sum(parts for parts, _ in found), short or any(flag for _, flag in found))
             if len(rest) == len(pending):
@@ -418,21 +439,21 @@ class ChainRunner:
             pending = rest
         return lineage
 
-    def _source_parts(self, value, seen):
-        return self._source_lineage(value, seen)[0]
-
-    def _source_lineage(self, value, seen):
+    def _count_source(self, value, seen):
         if 'chain' not in value:
-            return self._work_lineage(value['work'], seen)
+            return (yield self._count_work(value['work'], seen))
         self._referenced_block(value)
         if value['chain'] in seen:
             raise ValueError('Chain references cannot contain a cycle')
-        return self._lineage(self.records[value['chain']], seen)[value['block']]
+        return (yield self._count_lineage(self.records[value['chain']], seen))[value['block']]
 
     def _work_parts(self, work, seen):
         return self._work_lineage(work, seen)[0]
 
     def _work_lineage(self, work, seen):
+        return _counted(self._count_work(work, seen))
+
+    def _count_work(self, work, seen):
         key = _work_key(work)
         receipt = self._receipts().get(key)
         if receipt and receipt[0] not in seen:
@@ -453,7 +474,7 @@ class ChainRunner:
                 names = [row['id'] for row in record['blocks'] if row.get('output') and _work_key(row['output']) == key]
             if names:
                 try:
-                    lineage = self._lineage(record, seen)
+                    lineage = yield self._count_lineage(record, seen)
                 except (KeyError, ValueError):
                     if not outside:
                         raise
@@ -484,15 +505,9 @@ class ChainRunner:
                                                 else self.min_part_frames)]
         if short:
             raise ChainPartTooShort(min(short) / chain_plan.FPS, chain_plan.MIN_PART_SECONDS)
-        lineage = self._lineage(record).values()
-        parts = max(parts for parts, _ in lineage)
+        parts = max(parts for parts, _ in self._lineage(record).values())
         if parts > self.max_parts:
             raise ChainTooLong(parts, self.max_parts)
-        inputs = record['snapshot']['prompt'][record['node']].get('inputs') or {}
-        limit = chain_plan.parts_limit(True, inputs.get('first_frame_reference') is True, self.max_parts)
-        parts = max((parts for parts, flag in lineage if flag), default=0)
-        if parts > limit:
-            raise ChainShortPartsTooMany(parts, limit)
 
     def _asked(self, name, client_id, page, retry):
         """The chain the request `name` already made, as its answer: that was lost with the connection, and the page sent the
@@ -966,6 +981,7 @@ class ChainRunner:
             for key in ('skip_frames', 'skip_audio_samples'):
                 value = (saved or {}).get(key)
                 skips[key] = value if type(value) is int and value >= 0 else 0
+            skips.update(store.redrawn_from(record))
             block.update(output=output, report_id=report_id)
             block.update(continuation=saved, **skips)
             block.pop('run_folder', None)   # made: making it again (redo) starts afresh
@@ -1431,20 +1447,32 @@ class ChainRunner:
         def cancelled():
             return record['state'] == 'cancelling' or self.closed.is_set()
         split = getattr(self.host, 'split_texts', None)
-        parts, reason = None, 'unavailable'
+        parts, reason, written, around = None, 'unavailable', value, None
         if isinstance(value['text'], str):
             # Times written in the description say which part each moment belongs to: nothing is left to the prompt model.
-            from .prompt_vlm.rules import timed_split
+            from .prompt_vlm.rules import by_sections, timed_split
+            try:
+                value, around = by_sections(value)      # of the six sections only the description is sorted
+            except Exception:
+                logging.exception('[FreeVideo] Reading the sections of the description failed')
             try:
                 parts = timed_split(value)
             except Exception:
                 logging.exception('[FreeVideo] Splitting the description by its times failed')
-        if parts is None and split is not None:
+        if parts is None and len(record['blocks']) > MODEL_SPLIT_PARTS:
+            reason = 'unusable'     # more parts than one answer holds: the sentences go to them in order
+        elif parts is None and split is not None:
             try:
                 parts, reason = split(value, cancelled)
             except Exception:
                 logging.exception('[FreeVideo] Splitting the description failed')
                 parts, reason = None, 'failed'
+        if around is not None and parts is not None and all(isinstance(part, str) and part.strip() for part in parts):
+            try:
+                parts = around(parts)
+            except Exception:
+                logging.exception('[FreeVideo] Putting the sections around the parts failed')
+                parts, value, around = None, written, None
         with self.lock:
             record['split'].pop('note', None)
             if parts is None and cancelled():
@@ -1461,15 +1489,15 @@ class ChainRunner:
                         record['split']['note'] = 'spread'
                 except Exception:
                     for row in record['blocks']:
-                        row['inputs']['text'] = value['text']
+                        row['inputs']['text'] = written['text']
                     record['split'].update(state='failed', reason='failed')
             else:
                 # Without the prompt model the sentences go to the parts in order, so no part plays the whole
                 # story again; the page says why. A description without sentences goes to every part.
                 if parts is not None:
                     reason = 'unusable'
-                texts = _ordered_texts(record, value)
-                for row, text in zip(record['blocks'], texts or [value['text']] * len(record['blocks'])):
+                texts = _ordered_texts(record, value, around)
+                for row, text in zip(record['blocks'], texts or [written['text']] * len(record['blocks'])):
                     row['inputs']['text'] = text
                 record['split'].update(state='failed', reason=reason if reason in store.SPLIT_REASONS else 'failed')
                 if reason == 'too_long':

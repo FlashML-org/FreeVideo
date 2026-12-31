@@ -547,6 +547,7 @@ def list_videos(output_directory, *, before=None, limit=24, favorite=None):
         if key[1] + '/video.mp4' in tokens:
             summary['report_id'] = tokens[key[1] + '/video.mp4']
         facts[key[1]] = entry['source'], entry['prompt']
+        _not_used(root, key[1], summary)
         rows.append(dict(summary, id=key[1], bytes=info.st_size, favorite=entry['favorite'],
                          created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
                          cursor=str(key[0]) + ':' + key[1]))
@@ -614,10 +615,25 @@ def library_video(output_directory, identity):
         REPORTS.roots.add(root / 'FreeVideo')
     if identity + '/video.mp4' in tokens:
         summary['report_id'] = tokens[identity + '/video.mp4']
+    _not_used(root, identity, summary)
     row = dict(summary, id=identity, bytes=info.st_size, favorite=entry['favorite'],
                created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat())
     _tasks(root, [row], {identity: (entry['source'], entry['prompt'])})
     return row
+
+
+def _not_used(root, identity, row):
+    """A joined video keeps no request, so what was chosen for it and not used (levels.not_used) is read of the part it begins with."""
+    if row.get('settings') or row.get('saved_request'):
+        return
+    from .comfy_chain import first_part
+    part = first_part(identity)
+    try:
+        said = part and (run_settings(root / 'FreeVideo' / part, root / 'FreeVideo').get('made') or {}).get('acceleration_not_used')
+    except (OSError, ValueError, TypeError, AttributeError):
+        return          # the part is gone or cannot be read: the video is listed without it
+    if said:
+        row['acceleration_not_used'] = said
 
 
 def videos_together(output_directory, identity):
@@ -667,6 +683,7 @@ def videos_together(output_directory, identity):
             row['agent'] = dict(entry['agent'])
         if one + '/video.mp4' in reports:
             row['report_id'] = reports[one + '/video.mp4']
+        _not_used(root, one, row)
         return row
 
     def words(one):
@@ -1246,12 +1263,12 @@ def run_settings(folder, root):
     arguments = command[command.index('generate') + 1:]
     def value(flag):
         return arguments[arguments.index(flag) + 1] if flag in arguments[:-1] else None
-    # The level: the one the request recorded as asked for (comfy_bridge.generate), when the run's own settings are that
-    # level, and always for a first-pass preview, which is that level's first pass. A preview's second pass that ran
-    # otherwise (a 1.5x level's preview goes on at 2x) names the level it ran at, marked as coming from a preview. A
-    # work from before the record names the level its settings are; one that came from a preview (the preview or its
-    # second pass) names none, as which level was asked cannot be told. Settings that are no level show their steps.
+    # The level: the one its command is, for a preview and its second pass as for any other. Previews of earlier versions
+    # were all sampled for 2x, a 1.5x level's as well, and went on so: they and their second passes name the 2x level
+    # they were made at, whichever was asked for. Settings that are no level show their steps.
     from .comfy_bridge import request_level
+    if '--continue-from' in arguments or '--upscale-from' in arguments:
+        result['of_another'] = True         # its request needs that video: not one to be asked for again by itself
     actual = steps = None
     try:
         fast = value('--fast-mode')
@@ -1263,15 +1280,11 @@ def run_settings(folder, root):
             actual = request_level(fast, steps, two_pass, refine, value('--step-cache'), upscale)
     except ValueError:
         steps = None
-    recorded = state.get('level') if state.get('level') in (*tiers.TIERS, 'fast') else None
-    preview = '--preview' in arguments
-    if recorded is not None and (preview or actual == recorded):
-        result['level'] = recorded
-    elif actual is not None and (recorded is not None or not (preview or '--refine-from' in arguments)):
+    if '--preview' in arguments:
+        result['preview'] = True
+    if actual is not None:
         result['level'] = actual
-        if recorded is not None and '--refine-from' in arguments:
-            result['preview_first'] = True
-    elif actual is None and steps is not None:
+    elif steps is not None:
         result['steps'] = steps
     if state.get('after_fast'):
         from .fast_fallback import SET, SET_MISSING, SET_OFF, notes
@@ -1897,15 +1910,31 @@ def release_second_pass(output_directory, preview, video):
     first: asked again for its second pass, it is that video that is given (second_pass_of). Raises OSError, and frees nothing,
     while that video is not on the disk for certain."""
     from .monitoring import save
-    if not _PREVIEW:
-        return dict(freed_bytes=0, left=[])
     preview, video = Path(preview), Path(video)
     _keep_video(video.parent)
     record = preview.parent / 'comfy-request.json'
     state = json.loads(record.read_text(encoding='utf-8'))
     save(record, dict(state, second_pass=video.parent.parent.name + '/' + video.parent.name), durable=True)
+    if not _PREVIEW:
+        return dict(freed_bytes=0, left=[])
     with _RELEASING:
         return release_decoded(preview.parent, _PREVIEW)
+
+
+def second_pass_state(output_directory, identity):
+    """Of a saved preview: 'made' when the video its second pass made is there, 'gone' when it cannot be gone on from (its record
+    of the first pass is not there; the large files are made again: preview.source), else None."""
+    from .preview import CUDA_FILES, MAC_FILES, REMADE
+    preview = _video(output_directory, identity)
+    try:
+        made = json.loads((preview.parent / 'comfy-request.json').read_text(encoding='utf-8')).get('second_pass')
+        if isinstance(made, str) and _ID.fullmatch(made) and _video(output_directory, made).is_file():
+            return 'made'
+    except (OSError, ValueError, AttributeError):
+        pass
+    folder = preview.with_suffix('.artifacts')
+    names = MAC_FILES if sys.platform == 'darwin' else CUDA_FILES
+    return None if all((folder / name).is_file() for name in names if name not in REMADE) else 'gone'
 
 
 def second_pass_of(output_directory, preview, state):
@@ -3785,8 +3814,9 @@ def register():
             raise web.HTTPInternalServerError(text='Could not save the favorite') from None
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
-    from . import work_tags
+    from . import less_speech, work_tags
     work_tags.add_routes(server.routes)
+    less_speech.add_routes(server.routes, folder_paths)
 
     @server.routes.get('/freevideo/library/working-files')
     async def working_files(request):

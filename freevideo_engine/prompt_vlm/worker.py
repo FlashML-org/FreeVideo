@@ -208,7 +208,7 @@ def begin(stats):
         stats['available_memory_at_start_bytes'] = available_memory()
     import hashlib
     stats['code_sha256'] = {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                            for name in ('core.py', 'worker.py', 'rules.py')}
+                            for name in ('core.py', 'worker.py', 'rules.py', 'skills.py')}
     emit(phase='loading', diagnostics=dict(stats))
     torch, transformers = import_dependencies()
     if 'prewarm_import_seconds' not in stats:
@@ -280,6 +280,50 @@ def kv_positions(input_tokens, answer_tokens=None):
     if answer_tokens is not None:
         return input_tokens + answer_tokens + 256
     return input_tokens + 2 * OUTPUT_TOKENS + 256
+
+
+def input_limit(stats, most=6500):
+    """The longest input of a rewrite; the writing styles in it are on top of what the words and pictures have."""
+    return most + stats.get('skill_tokens', 0)
+
+
+def count_skills(processor, value, stats):
+    """Note what the writing styles take of the input."""
+    from . import skills
+    text = skills.framed(value.get('skills'))
+    if text:
+        stats['skill_tokens'] = len(processor.tokenizer(text, add_special_tokens=False).input_ids)
+
+
+def without_skills(value, stats, why):
+    """The same request without its writing styles, and in stats why they are not used (skills.told)."""
+    stats.pop('skill_tokens', None)
+    stats['skills_unused'] = why
+    return {key: item for key, item in value.items() if key != 'skills'}
+
+
+def worse(plan, bare, skills):
+    """Whether the styles cost a request more than words: the room to correct an answer, the picture part on the card, or the layers all
+    being there. `bare` is the placement without their `skills` tokens; a few more layers in the computer's memory where some are anyway do not count."""
+    return bool(bare and (plan['positions'] - skills < bare['positions'] or plan['vision_on_host'] and not bare['vision_on_host']
+                          or plan['keep'] is not None and bare['keep'] is None))
+
+
+def placed(folder, torch, value, stats, checkpoint, prepare):
+    """(model, device, what `prepare(value)` made of the request). The writing styles never cost a request its place: where the
+    model fits, or fits as well (worse), only without them, or is tried against the figures, the request is written without them."""
+    if value.get('skills') and (stats.get('try_card') or stats.get('try_ram')):
+        value = without_skills(value, stats, 'memory')
+    made = prepare(value)
+    try:
+        return (*load_model(folder, torch, stats, checkpoint), made)
+    except ValueError as error:
+        if str(error) not in ('out_of_memory', 'ram_space', 'skill_space') or 'skill_tokens' not in stats:
+            raise
+    for name in ('placement_refused', 'gpu_free_needed_bytes', 'gpu_free_needed_text_only_bytes', 'gpu_free_needed_with_images_bytes'):
+        stats.pop(name, None)       # of the request with them
+    made = prepare(without_skills(value, stats, 'memory'))
+    return (*load_model(folder, torch, stats, checkpoint), made)
 
 
 def reserved_tokens(stats):
@@ -361,7 +405,7 @@ def retry_allowed(tokens, stats):
     if tokens + OUTPUT_TOKENS > stats.get('kv_positions', tokens + OUTPUT_TOKENS):
         stats['dialogue_retry_skipped'] = 'gpu_space'
         return False
-    return tokens <= 6500
+    return tokens <= input_limit(stats)
 
 
 def placement(weights, int8_saving, kv, allocator_budget):
@@ -481,6 +525,9 @@ def load_model(folder, torch, stats, checkpoint):
             needed = gpu_needed(weights, shapes, free, tokens, answer, not stats.get('image_count'), *video)
             plan = place(needed)
             stats.update(placement_tried='gpu_free_below_floor', gpu_free_needed_bytes=needed)
+        skills = stats.get('skill_tokens', 0)
+        if plan and skills and worse(plan, gpu_plan(weights, shapes, free, tokens - skills, answer, not stats.get('image_count'), *video), skills):
+            raise ValueError('skill_space')
         # When the layers do not all fit, keep activation/KV space and the
         # desktop outside the budget for the layers that stay on the GPU.
         weight_budget = min(9 * 2**30, max(0, free - 2 * 2**30))
@@ -673,12 +720,15 @@ def image(folder, value, stats):
         content.extend([{'type': 'text', 'text': image_picture_text(value, row, ratio)},
                         {'type': 'image', 'image': picture}])
     content.append({'type': 'text', 'text': image_user_text(value)})
-    messages = [{'role': 'system', 'content': image_instruction(value)}, {'role': 'user', 'content': content}]
-    inputs = tokenize(processor, messages, image_tokens(len(value['media'])) * 32 * 32)
-    if inputs.input_ids.shape[-1] > IMAGE_INPUT_TOKENS:
-        raise ContextLength(inputs.input_ids.shape[-1], IMAGE_INPUT_TOKENS, len(value['media']))
-    stats.update(input_tokens=int(inputs.input_ids.shape[-1]), preprocess_seconds=time.monotonic() - preparing)
-    model, device = load_model(folder, torch, stats, checkpoint)
+    def prepare(value):
+        count_skills(processor, value, stats)
+        messages = [{'role': 'system', 'content': image_instruction(value)}, {'role': 'user', 'content': content}]
+        inputs = tokenize(processor, messages, image_tokens(len(value['media'])) * 32 * 32)
+        if inputs.input_ids.shape[-1] > input_limit(stats, IMAGE_INPUT_TOKENS):
+            raise ContextLength(inputs.input_ids.shape[-1] - stats.get('skill_tokens', 0), IMAGE_INPUT_TOKENS, len(value['media']))
+        stats.update(input_tokens=int(inputs.input_ids.shape[-1]), preprocess_seconds=time.monotonic() - preparing)
+        return messages, inputs
+    model, device, (messages, inputs) = placed(folder, torch, value, stats, checkpoint, prepare)
     loaded = time.monotonic()
     checkpoint('prefill', 'rewriting')
     shown = [0.]
@@ -730,7 +780,10 @@ def image(folder, value, stats):
                 except InvalidOutput:
                     pass        # the first one stands
         return caption if image_style(value) == 'qwen-zh' else own_words(caption, value, stats)
-    caption = varied(write, value, stats)
+    def again(value):
+        nonlocal messages, inputs
+        messages, inputs = prepare(value)
+    caption = styled(write, again, value, stats, device)
     stats['stage'] = 'complete'
     emit(phase='complete', text=caption, diagnostics=dict(stats))
 
@@ -852,9 +905,53 @@ def varied(write, value, stats):
         try:
             return write(value['variation'])
         except InvalidOutput:
-            for name in ('dialogue_retry', 'media_retry', 'picture_retry', 'timestamp_retry', 'left_words_retry', 'facts_retry', 'subject_kept_original'):
-                stats.pop(name, None)       # of the one not used
+            forget_retries(stats)
     return write(None)
+
+
+def slow(stats, device):
+    """Whether every word written takes long: with layers in the computer's memory, or on the processor."""
+    return bool(stats.get('streamed_layers')) or str(device) == 'cpu'
+
+
+OWN_WORDS = ('timing_kept_original', 'subject_kept_original')      # the user's own text stands for the rewrite
+STYLE_FAULTS = ('lines_moved', 'words_lost', 'words_added')        # what a writing style did to the user's words
+
+
+def styled(write, again, value, stats, device):
+    """What `write` makes of a request, the styles' own part in it kept apart: where nothing usable comes of them, or only the user's
+    own words, or where what the user wrote was lost, moved or added to, `again(request)` prepares the same request without them and
+    it is written once more. A slow computer has no time for a correction with them as well: `write` gives up on them instead."""
+    from .rules import InvalidOutput
+    if 'skill_tokens' not in stats:
+        return varied(write, value, stats)
+    kept = None
+    try:
+        text = write(value.get('variation')) if slow(stats, device) else varied(write, value, stats)
+    except InvalidOutput:
+        pass
+    else:
+        kept = [name for name in (*OWN_WORDS, *STYLE_FAULTS) if stats.get(name)]
+        if not kept:
+            return text
+    forget_retries(stats)
+    again(without_skills(value, stats, 'output'))
+    try:
+        return write(None)
+    except InvalidOutput:
+        if kept is None or 'words_added' in kept:
+            raise       # nothing usable, or words that are not the user's
+        forget_retries(stats)
+        stats.pop('skills_unused')      # what was made with them is used after all
+        stats.update(dict.fromkeys(kept, True))
+        return text
+
+
+def forget_retries(stats):
+    """What was noted of a rewrite that is not used."""
+    for name in ('dialogue_retry', 'media_retry', 'picture_retry', 'timestamp_retry', 'left_words_retry', 'facts_retry', 'subject_kept_original',
+                 'timing_kept_original', *STYLE_FAULTS, 'timestamp_rescaled', 'references_added', 'caption_cut'):
+        stats.pop(name, None)
 
 
 def rewrite(folder, value, stats):
@@ -864,31 +961,33 @@ def rewrite(folder, value, stats):
                  persistent_model=False)
     torch, checkpoint = begin(stats)
     from transformers import AutoProcessor
-    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, LEFT_WORDS_RETRY, add_references, facts_retry, fit_time_points, instruction, label, language, left_words, lost_facts, lost_marks, lost_writing, missing_lines, notes_left, user_text, without_backdrop, words_corrected
+    from .rules import DIALOGUE_RETRY, TIMESTAMP_RETRY, TIMING_RETRY, ContextLength, InvalidOutput, LEFT_WORDS_RETRY, add_references, added_words, facts_retry, fit_time_points, instruction, label, language, left_words, lost_facts, lost_marks, lost_words, lost_writing, missing_lines, moved_lines, notes_left, user_text, without_backdrop, words_corrected
     checkpoint('preprocess')
     preparing = time.monotonic()
     processor = AutoProcessor.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
-    messages = [{'role': 'system', 'content': instruction(value)}]
-    content = []
+    pictures = []
     for row in value['media']:
-        content.extend([{'type': 'text', 'text': f'{label(row)} ({row["role"]})'},
-                        {'type': 'image', 'image': open_image(row['path'])}])
-    content.append({'type': 'text', 'text': user_text(value)})
-    messages.append({'role': 'user', 'content': content})
-    inputs = tokenize(processor, messages)
-    # Each picture takes up to 512 tokens; a request past the limit gives each fewer before it is refused.
-    shrunk = {}
-    for per_image in (256, 128, 64):
-        if inputs.input_ids.shape[-1] <= 6500 or not value['media']:
-            break
-        shrunk = dict(max_pixels=per_image * 32 * 32)
-        inputs = tokenize(processor, messages, **shrunk)
-    if value['media']:
-        stats['image_tokens_per_image'] = shrunk.get('max_pixels', 512 * 32 * 32) // (32 * 32)
-    if inputs.input_ids.shape[-1] > 6500:
-        raise ContextLength(inputs.input_ids.shape[-1], 6500, len(value['media']))
-    stats.update(input_tokens=int(inputs.input_ids.shape[-1]), preprocess_seconds=time.monotonic() - preparing)
-    model, device = load_model(folder, torch, stats, checkpoint)
+        pictures.extend([{'type': 'text', 'text': f'{label(row)} ({row["role"]})'},
+                         {'type': 'image', 'image': open_image(row['path'])}])
+    def prepare(value):
+        count_skills(processor, value, stats)
+        messages = [{'role': 'system', 'content': instruction(value)},
+                    {'role': 'user', 'content': pictures + [{'type': 'text', 'text': user_text(value)}]}]
+        inputs = tokenize(processor, messages)
+        # Each picture takes up to 512 tokens; a request past the limit gives each fewer before it is refused.
+        shrunk = {}
+        for per_image in (256, 128, 64):
+            if inputs.input_ids.shape[-1] <= input_limit(stats) or not value['media']:
+                break
+            shrunk = dict(max_pixels=per_image * 32 * 32)
+            inputs = tokenize(processor, messages, **shrunk)
+        if value['media']:
+            stats['image_tokens_per_image'] = shrunk.get('max_pixels', 512 * 32 * 32) // (32 * 32)
+        if inputs.input_ids.shape[-1] > input_limit(stats):
+            raise ContextLength(inputs.input_ids.shape[-1] - stats.get('skill_tokens', 0), 6500, len(value['media']))
+        stats.update(input_tokens=int(inputs.input_ids.shape[-1]), preprocess_seconds=time.monotonic() - preparing)
+        return messages, inputs, shrunk
+    model, device, (messages, inputs, shrunk) = placed(folder, torch, value, stats, checkpoint, prepare)
     inputs = inputs.to(device)
     loaded = time.monotonic()
     checkpoint('prefill', 'rewriting')
@@ -918,7 +1017,7 @@ def rewrite(folder, value, stats):
             return (words_corrected(text, second, value['text']) and now <= len(facts)
                     or now < len(facts) and len(left_words(second, value['text'])) <= len(left) and not lost_writing(text, second, value['text']))
         missing, marks = missing_lines(text, value['text']), lost_marks(text, value['text'])
-        rewritten, rejected = None, None
+        rewritten, rejected, chosen = None, None, text
         references, late, last = [], False, text
         try:
             rewritten = validate_rewrite(text, value, stats)
@@ -931,6 +1030,9 @@ def rewrite(folder, value, stats):
                 # Time points are checked first; ask for any media reference the draft also left out.
                 references = error.details['missing_references']
         left, facts = left_words(text, value['text']), lost_facts(text, value['text'])
+        if 'skill_tokens' in stats and slow(stats, device) and (rejected or marks or lost_words(text, value['text']) or added_words(text, value['text'])):
+            # Without the styles this is mended more surely than by asking once more with them, and there is no time for both (styled).
+            raise rejected or InvalidOutput('style_words', text, value)
         if missing or marks or references or late or left or facts:
             # Every correction shares one turn and the existing context/cache allowance.
             correction = ''
@@ -978,9 +1080,9 @@ def rewrite(folder, value, stats):
                         stats['output_rejections'].append(error.details)
                         raise error
                     lost = len(missing_lines(second, value['text'])) + len(lost_marks(second, value['text']))
-                    if len(again) < 1800 and (references or late or lost < len(missing) + len(marks)
-                                              or lost == len(missing) + len(marks) and mended(second)):
-                        rewritten = candidate
+                    before = len(missing) + len(marks)
+                    if len(again) < 1800 and (references or late or lost < before or lost == before and mended(second)):
+                        rewritten, chosen = candidate, second
                 except InvalidOutput as error:
                     if references and not late:
                         rejected = error  # Reported if the labels cannot be added below either.
@@ -1000,7 +1102,7 @@ def rewrite(folder, value, stats):
                                                  retried=bool(stats.get('timestamp_retry')))
                 except InvalidOutput:
                     continue
-                stats['timestamp_rescaled'] = True
+                stats['timestamp_rescaled'], chosen = True, each
                 break
         if rewritten is None and references and not late:
             # Still without a media label after the correction (or no room for one, or a correction that came back broken
@@ -1013,7 +1115,7 @@ def rewrite(folder, value, stats):
                     rewritten = validate_rewrite(added, value, stats, retried=bool(stats.get('media_retry')))
                 except InvalidOutput:
                     continue
-                stats['references_added'] = labels
+                stats['references_added'], chosen = labels, each
                 break
         if rewritten is None:
             rejected.details = dict(rejected.details, retried=bool(stats.get('media_retry') or stats.get('dialogue_retry') or stats.get('timestamp_retry')))
@@ -1026,8 +1128,17 @@ def rewrite(folder, value, stats):
             rewritten = value['text']
         else:
             rewritten = without_backdrop(rewritten, value)
+            if 'skill_tokens' in stats:
+                # Said to nobody: a writing style that brings one of these is left out (styled). What the model itself wrote is looked
+                # at: a line it left out has been put at the end by now.
+                stats.update({name: True for name, wrong in (('lines_moved', moved_lines), ('words_lost', lost_words), ('words_added', added_words))
+                              if wrong(chosen, value['text'])})
         return own_words(rewritten, value, stats)
-    rewritten = varied(write, value, stats)
+    def again(value):
+        nonlocal messages, inputs, shrunk
+        messages, inputs, shrunk = prepare(value)
+        inputs = inputs.to(device)
+    rewritten = styled(write, again, value, stats, device)
     stats['stage'] = 'complete'
     emit(phase='complete', text=rewritten, diagnostics=dict(stats))
 

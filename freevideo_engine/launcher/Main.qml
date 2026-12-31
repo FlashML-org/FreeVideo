@@ -110,7 +110,8 @@ ApplicationWindow {
     // Model packages alone: the environment comes from the internet, and there certainly is none (session.needs_connection).
     readonly property bool noInternet: !!s.offline.no_internet && (s.page === "comfy" ? firstPickOffline : offlineSelected)
     readonly property string noInternetText: t("Connect to the internet to install the environment.", "运行环境需要联网安装。请连接网络后继续。")
-    readonly property bool reuseSelected: (s.form.model_dirs || []).length > 0
+    // The folders the person chose; those of imported packages are used as well, and named by what the packages hold.
+    readonly property bool reuseSelected: (s.own_model_folders || []).length > 0
     // The model step of a first automatic install: download the models, or use existing model folders. Every other way
     // into the model step (an installation already there, the offline environment, model packages) keeps its page.
     readonly property bool firstModels: !!s.first_models
@@ -693,7 +694,7 @@ ApplicationWindow {
         if (needsRuntime) return t("Next", "下一步")
         // Automatic install sets up the environment and opens FreeVideo; Offline install goes on to its import page.
         if (s.page === "comfy" && s.environment_alone) return t("Install", "安装")  // the environment package alone: no model step
-        if (s.page === "comfy" && s.first_start) return firstPickOffline || reuseSelected ? t("Next", "下一步") : s.install_continues ? t("Continue install", "继续安装") : t("Install", "安装")
+        if (s.page === "comfy" && s.first_start) return firstPickOffline || s.form.model_dirs.length > 0 ? t("Next", "下一步") : s.install_continues ? t("Continue install", "继续安装") : t("Install", "安装")
         if (s.page === "comfy") return t("Continue", "继续")
         if (needsPackages) return t("Choose offline packages", "选择离线包")
         if (s.page === "models") return usingRuntime && !offlineSelected ? t("Download models & continue", "下载模型并继续") : t("Check & continue", "检查并继续")
@@ -890,7 +891,8 @@ ApplicationWindow {
                     }
                     FMeter { Layout.fillWidth: true; fraction: win.fraction(s.overall); active: true; subdued: true }
                     // Two lines at most, so a whole sentence (the check's) is read, not cut off; a longer step name still ends in "…".
-                    FText { objectName: "busyNote"; text: win.checkingNewModel ? t("FreeVideo starts automatically when the check is done.", "检查完成后自动启动 FreeVideo。") : s.overall.label || (s.stopping ? t("Stopping…", "正在停止…") : t("Preparing…", "正在准备…")); font.pixelSize: theme.micro; color: theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
+                    // What an installation waits for is said whole: its second half is what the person wants to know.
+                    FText { objectName: "busyNote"; text: win.checkingNewModel ? t("FreeVideo starts automatically when the check is done.", "检查完成后自动启动 FreeVideo。") : s.overall.label || (s.stopping ? t("Stopping…", "正在停止…") : t("Preparing…", "正在准备…")); font.pixelSize: theme.micro; color: theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: s.waits_for_video ? 6 : 2; elide: Text.ElideRight }
                 }
             }
             FButton {
@@ -1131,7 +1133,7 @@ ApplicationWindow {
                             FButton { objectName: "chooseOtherFolder"; visible: s.failure.kind === "disk-missing" && s.form.new_comfy && !diskChoices.length; enabled: s.can_manage
                                       text: t("Choose a folder…", "选择文件夹…"); onClicked: backend.browse("disk") }
                             FButton { objectName: "diskCleanupButton"; visible: s.failure.kind === "disk"; enabled: s.can_cleanup || filesShown; text: filesShown ? t("Clean up…", "清理…") : t("Clean download cache", "清理缓存"); onClicked: if (filesShown) showFiles(); else { settingsTab = "general"; settingsOpen = true; backend.cleanupDownloads(false) } }
-                            FButton { objectName: "changeSource"; visible: s.failure.kind === "download" || s.failure.kind === "model-source"; text: t("Change source", "切换下载源"); onClicked: { settingsTab = "downloads"; settingsOpen = true } }
+                            FButton { objectName: "changeSource"; visible: s.failure.kind === "download" && s.failure.wrong_file !== "all" || s.failure.kind === "model-source"; text: t("Change source", "切换下载源"); onClicked: { settingsTab = "downloads"; settingsOpen = true } }
                             FButton { objectName: "changeAddress"; visible: s.failure.kind === "port-taken"; text: t("Change address", "更改地址"); onClicked: { settingsTab = "advanced"; settingsOpen = true } }
                             // A model folder that held too much to check: check again without it, or remove it under "Reuse models".
                             // Offline packages download nothing, so there the folder can only be removed (the main button).
@@ -1399,7 +1401,7 @@ ApplicationWindow {
                             text: t("Download models", "下载模型")
                             detail: t("Downloads all the models needed.", "联网下载所需的全部模型。")
                             checked: !reuseSelected; enabled: !s.busy
-                            onClicked: { backend.edit("model_dirs", []); rebindModelSource() }
+                            onClicked: { backend.edit("model_dirs", s.form.model_dirs.filter(function(folder) { return s.own_model_folders.indexOf(folder) < 0 })); rebindModelSource() }
                         }
                         FChoice {
                             id: useFoldersChoice; objectName: "useModelFolders"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
@@ -1423,7 +1425,7 @@ ApplicationWindow {
                             FButton { id: addFolderKey; objectName: "addModelFolder"; text: t("Add folder", "添加目录"); enabled: s.can_manage; onClicked: backend.browse("model_dirs") }
                         }
                         Repeater {
-                            model: s.form.model_dirs
+                            model: s.own_model_folders
                             delegate: Rectangle {
                                 id: folderRow
                                 required property string modelData; required property int index
@@ -1450,7 +1452,7 @@ ApplicationWindow {
                                         FText { text: modelData; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1 }
                                         FText { objectName: "modelFolderAway-" + index; visible: s.model_folders_away.indexOf(modelData) >= 0; text: t("The disk is not connected", "这块硬盘没有连接"); color: theme.warning; font.pixelSize: theme.micro; Layout.fillWidth: true; wrapMode: Text.WordWrap; elide: Text.ElideRight; maximumLineCount: 2 }
                                     }
-                                    FButton { id: removeFolderButton; objectName: "removeModelFolder-" + index; text: t("Remove", "移除"); flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro; enabled: !s.busy; onClicked: backend.removeFolder(index) }
+                                    FButton { id: removeFolderButton; objectName: "removeModelFolder-" + index; text: t("Remove", "移除"); flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro; enabled: !s.busy; onClicked: backend.removeFolder(s.form.model_dirs.indexOf(modelData)) }
                                 }
                             }
                         }
@@ -1582,7 +1584,7 @@ ApplicationWindow {
                             }
                         }
                     }
-                    FText { visible: s.offline.models > 0; text: "✓  " + t("Model packages: {count}", "已导入模型包：{count}", {count: s.offline.models}); color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                    ImportedPackages { objectName: "modelsStepImported"; Layout.fillWidth: true }
                 }
 
                 FCard {
@@ -2427,7 +2429,7 @@ ApplicationWindow {
                                     text: visible ? [s.failure.kind === "unknown" ? t("The offline package was not imported", "离线包未能导入") : s.failure.title || "", win.failureText].filter(function(line) { return line.trim() }).join("\n") : "" }
                             FMeter { visible: ["running", "preparing"].indexOf(s.offline.status) >= 0; Layout.fillWidth: true; fraction: win.fraction(s.offline); active: visible }
                             FText { id: modelsImportLine; objectName: "modelsImportLine"; onVisibleChanged: if (visible) bringSoon.restart(); visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                            FText { visible: s.offline.models > 0; text: "✓  " + t("Model packages: {count}", "已导入模型包：{count}", {count: s.offline.models}); color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                            ImportedPackages { objectName: "modelsPaneImported"; Layout.fillWidth: true }
                         }
                         FCard {
                             objectName: "modelsFolderCard"; visible: modelsPane.method === "folders"; reveal: true; Layout.fillWidth: true; padding: 20; spacing: 10
@@ -2437,7 +2439,7 @@ ApplicationWindow {
                                 FButton { objectName: "modelsAddFolder"; text: t("Add folder", "添加目录"); enabled: s.can_manage; onClicked: backend.browse("model_dirs") }
                             }
                             Repeater {
-                                model: s.form.model_dirs
+                                model: s.own_model_folders
                                 delegate: Rectangle {
                                     required property string modelData; required property int index
                                     objectName: "modelsFolderRow-" + index
@@ -2450,7 +2452,7 @@ ApplicationWindow {
                                             FText { text: modelData; font.pixelSize: theme.micro + 1; Layout.fillWidth: true; elide: Text.ElideMiddle; maximumLineCount: 1 }
                                             FText { objectName: "modelsFolderAway-" + index; visible: s.model_folders_away.indexOf(modelData) >= 0; text: t("The disk is not connected", "这块硬盘没有连接"); color: theme.warning; font.pixelSize: theme.micro; Layout.fillWidth: true; wrapMode: Text.WordWrap; elide: Text.ElideRight; maximumLineCount: 2 }
                                         }
-                                        FButton { objectName: "modelsRemoveFolder-" + index; text: t("Remove", "移除"); flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro; enabled: !s.busy; onClicked: backend.removeFolder(index) }
+                                        FButton { objectName: "modelsRemoveFolder-" + index; text: t("Remove", "移除"); flat: true; implicitHeight: theme.heightSm; font.pixelSize: theme.micro; enabled: !s.busy; onClicked: backend.removeFolder(s.form.model_dirs.indexOf(modelData)) }
                                     }
                                 }
                             }
@@ -2462,7 +2464,7 @@ ApplicationWindow {
                             FText { objectName: "modelsCheckReason"; visible: s.can_manage && !s.busy && !modelsCheckKey.enabled; color: theme.muted; font.pixelSize: theme.micro + 1
                                     text: modelsPane.method === "folders" ? t("Add a model folder first.", "请先添加模型目录。") : t("Choose model packages first.", "请先选择模型包。") }
                             FButton { id: modelsCheckKey; objectName: "modelsCheckInstall"; primary: true; text: t("Check & continue", "检查并继续")
-                                      enabled: s.can_manage && !s.busy && (modelsPane.method === "folders" ? reuseSelected : s.offline.models > 0 || reuseSelected)
+                                      enabled: s.can_manage && !s.busy && (modelsPane.method === "folders" ? reuseSelected : s.offline.models > 0 || s.form.model_dirs.length > 0)
                                       onClicked: { backend.action("install-models", false); win.pane = "page" } }
                         }
                     }
@@ -2982,12 +2984,18 @@ ApplicationWindow {
                         FGroup {
                             Layout.fillWidth: true; title: t("Local network", "局域网")
                             FSwitch { id: lanAccess; objectName: "lanAccessSwitch"; Layout.fillWidth: true; text: t("LAN access", "局域网访问"); checked: !!s.form.lan_access; enabled: !s.busy; onToggled: backend.edit("lan_access", checked) }
+                            // Only where LAN access was opened on one address of this computer.
+                            Flow {
+                                objectName: "lanOneAddress"; visible: !!s.form.lan_access && !!s.lan_one; Layout.fillWidth: true; spacing: 12
+                                FText { objectName: "lanOneText"; text: s.lan_one_away ? t("%1 is no longer an address of this computer. Other devices cannot open FreeVideo.", "%1 已不是这台电脑的地址，其他设备打不开").arg(s.lan_one || "") : t("Other devices can only use %1", "其他设备只能用 %1 打开").arg(s.lan_one || ""); color: s.lan_one_away ? theme.warning : theme.text; font.pixelSize: theme.micro; width: Math.min(implicitWidth, parent.width); height: Math.max(20, implicitHeight); verticalAlignment: Text.AlignVCenter }
+                                FButton { objectName: "lanEveryAddress"; text: t("Use all addresses", "改为所有地址"); link: true; flat: true; flushLeft: true; implicitHeight: 20; font.pixelSize: theme.micro; enabled: !s.busy; onClicked: backend.edit("lan_every", true) }
+                            }
                             FText { objectName: "lanAccessMessage"; text: s.lan_message || ""; visible: !!text; color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             FText { objectName: "lanAccessHint"; text: s.lan_password_set ? t("When on, other devices on the same network can open FreeVideo with the link below and enter the password the first time.", "开启后，同一网络中的其他设备可以用下面的链接打开 FreeVideo，第一次打开时要输入密码。") : t("When on, other devices on the same network can open FreeVideo with the link below. Anyone with the link can use it, so keep it private.", "开启后，同一网络中的其他设备可以用下面的链接打开 FreeVideo。拿到链接的人都能使用，请勿公开。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             // The Chinese line breaks after the comma, keeping the second half whole.
                             Flow {
                                 objectName: "lanFirewallHint"
-                                visible: Qt.platform.os === "windows" && !!s.form.lan_access && !(s.lan_qr && s.lan_qr.length > 0)
+                                visible: Qt.platform.os === "windows" && !!s.form.lan_access && !s.lan_one_away && !(s.lan_qr && s.lan_qr.length > 0)
                                 Layout.fillWidth: true
                                 // The whole sentence in English (and in a language file that translates it whole); Chinese
                                 // has two halves, each through t(), the second only where the first stops at the comma.
@@ -3101,7 +3109,7 @@ ApplicationWindow {
                             Layout.fillWidth: true; title: t("Server address", "服务地址")
                             FField { objectName: "listenAddress"; Layout.fillWidth: true; value: s.form.url; enabled: !s.form.lan_access; onEditingFinished: backend.edit("url", text) }
                             FText { objectName: "addressError"; visible: s.field_error.key === "url"; text: visible ? s.field_error.message : ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                            FText { objectName: "listenAddressHint"; text: t("Entering 0.0.0.0 or this computer's LAN IP turns on \"LAN access\"; other devices then need its link.", "填 0.0.0.0 或本机的局域网 IP，会开启“局域网访问”，其他设备要用它的链接打开。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                            FText { objectName: "listenAddressHint"; text: s.form.lan_access && s.lan_one ? t("Other devices can only use %1. Change it under \"Local network\" in Preferences.", "其他设备只能用 %1 打开，可在“偏好”的“局域网”里改。").arg(s.lan_one) : t("Entering 0.0.0.0 or this computer's LAN IP turns on \"LAN access\"; other devices then need its link.", "填 0.0.0.0 或本机的局域网 IP，会开启“局域网访问”，其他设备要用它的链接打开。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             FText { visible: Qt.platform.os === "windows"; text: t("Windows will ask for permission. Check \"Private networks\", then click \"Allow access\".", "Windows 会弹出确认框，请勾选“专用网络”，再点“允许访问”。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             // Programs on other computers (scripts, assistants): off until switched on here, and only while LAN access is on.
                             FDivider { visible: !!s.lan_password_available }

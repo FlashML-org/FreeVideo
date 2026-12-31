@@ -9,8 +9,9 @@ length and division, the video takes them as they are and is not divided anew.""
 from copy import deepcopy
 
 from . import canvas_origin
+from .chain_plan import MAX_PARTS
 
-MOST = 32                       # parts kept, more than any video has (chain_plan.MAX_BLOCKS)
+MOST = MAX_PARTS                # parts kept: as many as any video has
 LETTERS = 20000                 # letters of one part's words, at most
 WRITING = ('pending', 'running')
 
@@ -66,7 +67,7 @@ def rewritten(jobs, row):
     if not isinstance(words, str) or row.get('prompt_fallback'):
         return None
     frame = canvas_of(row).get('words')
-    words = canvas_words.finished(words, frame if isinstance(frame, dict) else None)
+    words = canvas_words.finished(words, frame if isinstance(frame, dict) else None, canvas_words.shared_with(row.get('spec') or {}))
     return words if flat(words) != flat(before) else None
 
 

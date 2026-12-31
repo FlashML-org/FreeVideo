@@ -52,6 +52,72 @@ def _described(kind, thing, number, shows):
     return '%s: %s%s. <Picture %d> shows the %s.' % (kind, thing['name'], ': ' + description if description else '', number, shows)
 
 
+def _ranges(person, numbers):
+    """The person's <Picture N> as [first, last] pairs, side-by-side numbers joined."""
+    pictures = []
+    for number in sorted(numbers[index] for index in person['rows'] if index in numbers):
+        if pictures and number == pictures[-1][1] + 1:
+            pictures[-1][1] = number
+        else:
+            pictures.append([number, number])
+    return pictures
+
+
+def _sounds(rows):
+    """The row indexes of the sounds, in <Audio N> order."""
+    return [i for i, row in enumerate(rows) if AUDIO.search(row.get('file') or '')
+            or (row.get('voice_only') is True and not IMAGE.search(row.get('file') or ''))]
+
+
+# A full stop with more after it, not that of "Mr." or an initial.
+SENTENCE_END = re.compile(r'(?<!\b[A-Z])(?<!\b[A-Z][a-z])(?<!\bMrs)\.(?= )')
+
+
+def script_cast(text, rows):
+    """A script's shot with whose each picture is said in front, as the films the assistant makes say it: it names nobody with "@".
+    `rows` are the reference rows in the order sent: {file, use?, voice_only?, cast?: {id, name, setting?, prop?}}.
+    The prompt has a name in English where that is known, and words whose English is not have it as the script does: both are found."""
+    from ..prompt_english import english
+    people = _people(rows)
+    if not people:
+        return text
+    numbers, sounds = picture_numbers(rows), _sounds(rows)
+    subjects, place, tags = [], None, {}
+    for person in people:
+        audio = None
+        if person['setting']:
+            place = place or len(subjects) + 1
+        elif not person['prop']:
+            # A recording played as it is stays in the count, but is nobody's voice.
+            voice = next((i for i in sounds if AUDIO.search(rows[i].get('file') or '') and rows[i].get('use') != 'original'
+                          and (rows[i].get('cast') or {}).get('id') == rows[person['rows'][0]]['cast']['id']), None)
+            audio = None if voice is None else sounds.index(voice) + 1
+        name = 'the place, with everything in it' if person['setting'] else english(person['name'])
+        subjects.append(dict(name=name, description=None, pictures=[tuple(pair) for pair in _ranges(person, numbers)], audio=audio,
+                             kept='the place and what stands in it are' if person['setting'] else 'the object is' if person['prop'] else None))
+        if not person['setting']:
+            for said in (name, person['name']):
+                tags.setdefault(said.strip(), len(subjects))
+    prefix, head = drama.subject_definitions(subjects), 'integrated_multimodal_description: [Shot 1]'
+    if text.startswith(head):
+        # Whole words only, so a name is never taken out of the middle of another word, and one that starts with a capital only so
+        # written: Will is a person, will is not. What is said aloud keeps its names.
+        story, end, rest = text.partition('\n\noverall_soundscape:')
+        parts = re.split(r'(<d>.*?</d>)', story, flags=re.S)
+        for said, number in sorted(tags.items(), key=lambda row: -len(row[0])):
+            if said:
+                same = 0 if said[0].isupper() else re.I
+                parts[::2] = [re.sub(r'(?<![\w<])%s(?!\w)' % re.escape(said), '<Subject %d>' % number, part, flags=same) for part in parts[::2]]
+        if place:
+            # After the first sentence, which says how it is filmed; before anything is said.
+            first = SENTENCE_END.search(parts[0], len(head))
+            at = first.end() if first else len(head)
+            parts[0] = parts[0][:at] + ' The scene is in <Subject %d>.' % place + parts[0][at:]
+        text = ''.join(parts) + end + rest
+    # Named already, and so not again: for the assistant's films ref2va does that itself.
+    return drama.with_cast(text, dict(prefix=prefix, references=[True], subjects=[dict(subject, name='') for subject in subjects]))
+
+
 def expand_cast(text, rows, *, continued=False):
     """The prompt with its mentions written out. `rows` are the reference rows in the order they are sent:
     {file, voice_only?, cast?: {id, name, handle?, description?, setting?, prop?}}. `continued`: the video continues
@@ -86,16 +152,10 @@ def expand_cast(text, rows, *, continued=False):
     described += [_described('prop', thing, first(thing), 'object') for thing in things]
     if not order and not described:
         return result
-    sounds = [] if continued else [i for i, row in enumerate(rows) if AUDIO.search(row.get('file') or '')
-                                   or (row.get('voice_only') is True and not IMAGE.search(row.get('file') or ''))]
+    sounds = [] if continued else _sounds(rows)
     subjects = []
     for person in order:
-        pictures = []
-        for number in sorted(numbers[index] for index in person['rows'] if index in numbers):
-            if pictures and number == pictures[-1][1] + 1:
-                pictures[-1][1] = number
-            else:
-                pictures.append([number, number])
+        pictures = _ranges(person, numbers)
         heard = person['voice'] in sounds
         subjects.append(dict(name=person['name'], description=told(person['description'], heard=heard), pictures=pictures,
                              audio=sounds.index(person['voice']) + 1 if heard else None))

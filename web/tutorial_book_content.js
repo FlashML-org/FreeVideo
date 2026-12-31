@@ -47,7 +47,7 @@ export const TUTORIAL_CHAPTERS = [
             settings: {quality: 'High', width: 960, height: 544, seconds: 5},
         },
         limits: {
-            zh: ['尺寸越大、时长越长，用时和显存占用越多。', '提示词中的文字内容不一定能准确显示在画面里。', '开启“提示词增强”后，提示词会在本机被改写得更详细。'],
+            zh: ['尺寸越大、时长越长，用时和显存占用越多。', '提示词中的文字内容不一定能准确显示在画面里。', '开启“提示词增强”后，会在本机把提示词写得更详细。'],
             en: ['A larger size and a longer length take more time and memory.', 'Text named in the prompt may not appear exactly in the picture.', 'With "Prompt enhancement" on, the prompt is rewritten in more detail on this computer.'],
         },
     },
@@ -177,7 +177,7 @@ export const TUTORIAL_CHAPTERS = [
     {
         id: 'cast-sheet',
         goto: ['cast-add'],
-        title: {zh: '角色库和角色设定图', en: 'Characters and character sheets'},
+        title: {zh: '角色和角色设定图', en: 'Characters and character sheets'},
         summary: {zh: '把人物保存为角色，之后在提示词中用 @ 引用。', en: 'Save a person as a character, then mention it with @ in later prompts.'},
         media: {
             type: 'image',
@@ -237,20 +237,20 @@ export const TUTORIAL_CHAPTERS = [
     {
         id: 'replace-two-people',
         goto: ['replace-person'],
-        title: {zh: '替换两个人物', en: 'Replace two people'},
-        summary: {zh: '源视频里有两个人时，用两张人物图分别替换。', en: 'When the source video has two people, replace each with its own image.'},
+        title: {zh: '替换两个或三个人物', en: 'Replace two or three people'},
+        summary: {zh: '源视频里有两个人或三个人时，每人用一张人物图替换。', en: 'When the source video has two or three people, replace each with their own image.'},
         media: {
             type: 'image',
             src: {zh: 'replace-two-people-1.webp', en: 'replace-two-people-2.webp'},
             alt: {zh: '创作面板：“替换人物”开关、两格人物图和“人物图按画面中人物从左到右的顺序对应。”已用红框标出。', en: 'The creation panel, with the "Replace person" switch, the two person image slots and the note on their order outlined in red.'},
         },
         steps: {
-            zh: ['展开创作面板的“素材”，打开“替换人物”，在“源视频”中添加视频。', '在“人物图 1”中添加第一张人物图；右边会出现“人物图 2”，再添加第二张。', '人物图按画面中人物从左到右的顺序对应：人物图 1 替换左边的人，人物图 2 替换右边的人。', '点人物图右上角的 × 可以移除一张。', '点“生成视频”。'],
-            en: ['Expand "Media" in the creation panel, turn on "Replace person" and add the video under "Source video".', 'Add the first image under "Person image 1". "Person image 2" appears next to it; add the second image there.', 'The pictures are matched to the people in the video from left to right: image 1 replaces the person on the left, image 2 the person on the right.', 'Choose × at the top right of an image to remove it.', 'Choose "Generate video".'],
+            zh: ['展开创作面板的“素材”，打开“替换人物”，在“源视频”中添加视频。', '在“人物图 1”中添加第一张人物图；右边会出现“人物图 2”，再添加第二张；有三个人时，接着添加第三张。', '人物图按画面中人物从左到右的顺序对应：第一张替换最左边的人，最后一张替换最右边的人。', '点人物图右上角的 × 可以移除一张。', '点“生成视频”。'],
+            en: ['Expand "Media" in the creation panel, turn on "Replace person" and add the video under "Source video".', 'Add the first image under "Person image 1". "Person image 2" appears next to it; add the second image there, and a third in the same way.', 'The pictures are matched to the people in the video from left to right: the first replaces the person furthest left, the last the person furthest right.', 'Choose × at the top right of an image to remove it.', 'Choose "Generate video".'],
         },
         limits: {
-            zh: ['一次最多替换 2 个人物。', '替换人物与首帧、尾帧请选其一使用。'],
-            en: ['Up to 2 people can be replaced in one request.', 'A request uses either Replace person or first and last frames.'],
+            zh: ['一次最多替换 3 个人物。', '替换人物与首帧、尾帧请选其一使用。'],
+            en: ['Up to 3 people can be replaced in one request.', 'A request uses either Replace person or first and last frames.'],
         },
     },
     {
@@ -375,14 +375,14 @@ export const TUTORIAL_CHAPTERS = [
     {
         id: 'run-modes',
         title: {zh: '一次生成多条：批量、每行一条提示词和循环', en: 'Several at once: batch, one prompt per line, loop'},
-        summary: {zh: '用同一组设置连续生成多个版本，或一次试几种写法。', en: 'Make several takes with the same settings in a row, or try several prompts at once.'},
+        summary: {zh: '用同一组设置连续生成多个版本，或一次试几条提示词。', en: 'Make several takes with the same settings in a row, or try several prompts at once.'},
         media: {
             type: 'image',
             src: {zh: 'run-modes-1.webp', en: 'run-modes-2.webp'},
             alt: {zh: '“高级选项”窗口：“生成方式”中的“批量”、“生成数量”和“每行一条提示词”已用红框标出。', en: 'The Advanced window, with "Batch", "Number of videos" and "One prompt per line" under "Generation mode" outlined in red.'},
         },
         steps: {
-            zh: ['点创作面板底部的“高级选项”（滑杆图标）。', '在“生成方式”中选“批量”，填写“生成数量”，再点生成：用当前设置连续生成这么多个视频，每个换一个种子。', '要一次试几种写法，打开“每行一条提示词”，在提示词框中每行写一条，每行生成一个视频。', '选“循环”后点“开始循环”，会一直生成新版本；点“完成当前后停止”结束。'],
+            zh: ['点创作面板底部的“高级选项”（滑杆图标）。', '在“生成方式”中选“批量”，填写“生成数量”，再点生成：用当前设置连续生成这么多个视频，每个换一个种子。', '要一次试几条提示词，打开“每行一条提示词”，在提示词框中每行写一条，每行生成一个视频。', '选“循环”后点“开始循环”，会一直生成新版本；点“完成当前后停止”结束。'],
             en: ['Choose "Advanced" (the sliders icon) at the bottom of the creation panel.', 'Under "Generation mode", choose "Batch", set "Number of videos", then generate: that many videos are made in a row with the current settings, each with a new seed.', 'To try several prompts at once, turn on "One prompt per line" and write one prompt per line in the prompt box. Each line becomes one video.', 'Choose "Loop" and then "Start loop" to keep making new takes; choose "Stop after this video" to end it.'],
         },
         limits: {
@@ -409,8 +409,8 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['接着生成的每一段至少 5 秒，最后一段可短至 2 秒。一个连续镜头最多 8 段，有短于 10 秒的段时最多 4 段；创作面板中时长最长 60 秒；分镜剧本可在剪辑视图中逐个镜头添加，或用 AI 全自动。', '分段生成和接着生成需要 NVIDIA 显卡或 Mac。', '段数越多，衔接处越容易出现变化；适合切换镜头处，可直接开始新的一段。'],
-            en: ['Each added part is at least 5 seconds, and the last one can be as short as 2 seconds. One continuous shot has at most 8 parts, or 4 when a part is shorter than 10 seconds, and the creation panel accepts up to 60 seconds. For a storyboard, add shots one by one in Edit, or use Autopilot.', 'Generating in parts and Extend need an NVIDIA graphics card or a Mac.', 'The more parts are joined, the more the joins may change. Where a cut fits, cut to a new shot and start a fresh part.'],
+            zh: ['接着生成的每一段至少 5 秒，最后一段可短至 2 秒。一条视频最长 2 小时；分镜剧本可在剪辑视图中逐个镜头添加，或用 AI 全自动。', '分段生成和接着生成需要 NVIDIA 显卡或 Mac。', '段数越多，人物和颜色越容易和开头不一样；适合切镜头的地方，可以另起一个镜头。'],
+            en: ['Each added part is at least 5 seconds, and the last one can be as short as 2 seconds. A video can be up to 2 hours long. For a storyboard, add shots one by one in Edit, or use Autopilot.', 'Generating in parts and Extend need an NVIDIA graphics card or a Mac.', 'The more parts, the more people and colors may drift from the start; where a cut fits, start a new shot instead.'],
         },
     },
     {
@@ -455,8 +455,8 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['同一个连续镜头最多 8 段，有短于 10 秒的段时最多 4 段；另起的独立镜头不计入。', '接着生成和另起镜头都需要 NVIDIA 显卡或 Mac。'],
-            en: ['One continuous shot has at most 8 parts, or 4 when a part is shorter than 10 seconds. A separate shot does not count toward them.', 'Extend and new shots both need an NVIDIA graphics card or a Mac.'],
+            zh: ['同一个连续镜头段数越多，人物和颜色越容易和开头不一样；另起的独立镜头不受影响。', '接着生成和另起镜头都需要 NVIDIA 显卡或 Mac。'],
+            en: ['The more parts one continuous shot has, the more people and colors may drift from the start. A separate shot starts afresh.', 'Extend and new shots both need an NVIDIA graphics card or a Mac.'],
         },
     },
     {
@@ -480,8 +480,8 @@ export const TUTORIAL_CHAPTERS = [
             settings: {},
         },
         limits: {
-            zh: ['同一个连续镜头最多 8 段，有短于 10 秒的段时最多 4 段；在时间线后面另起的新镜头不计入。', '接着生成需要 NVIDIA 显卡或 Mac。'],
-            en: ['One continuous shot has at most 8 parts, or 4 when a part is shorter than 10 seconds; a new shot started later on the timeline does not count.', 'Extending needs an NVIDIA graphics card or a Mac.'],
+            zh: ['同一个连续镜头段数越多，人物和颜色越容易和开头不一样；在时间线后面另起的新镜头不受影响。', '接着生成需要 NVIDIA 显卡或 Mac。'],
+            en: ['The more parts one continuous shot has, the more people and colors may drift from the start; a new shot started later on the timeline starts afresh.', 'Extending needs an NVIDIA graphics card or a Mac.'],
         },
     },
     {

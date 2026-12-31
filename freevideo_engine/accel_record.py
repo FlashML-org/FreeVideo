@@ -87,10 +87,11 @@ def request(*, two_pass, base_steps, refine_steps, upscale_factor, step_cache, f
     return out
 
 
-def begin(root, run, chosen, previous=None, before=None, request=None):
+def begin(root, run, chosen, previous=None, before=None, request=None, not_used=None):
     """What goes into the request's record as `accel`; None where there is no page or nothing could be read. `chosen`: (the level the
     request names, `at`). `previous`: the folder of the preview this goes on from, and `before` its record: it keeps what that had.
-    `request`: what this one was asked with (request()), kept for the page of the work."""
+    `request`: what this one was asked with (request()), kept for the page of the work. `not_used`: {name, why} of an acceleration that was chosen and is not used;
+    its name, which a person may have given, stays in that file, and the record has the reason alone."""
     if not on():
         return None
     try:
@@ -104,12 +105,14 @@ def begin(root, run, chosen, previous=None, before=None, request=None):
                 pass
             return dict(chosen=said) if said else {}
         level, at = chosen or (None, '')
-        save(Path(run) / LEVEL_FILE, dict(id=None, at=at or '', request=request), plain_paths=False)
+        left = dict(not_used=not_used) if not_used else {}
+        reason = dict(not_used=not_used['why']) if not_used else {}
+        save(Path(run) / LEVEL_FILE, dict(id=None, at=at or '', request=request, **left), plain_paths=False)
         said, identity = _chosen(root, level, at)
         if said is None:
-            return {}
-        save(Path(run) / LEVEL_FILE, dict(id=identity, at=at or '', request=request), plain_paths=False)
-        return dict(chosen=said)
+            return reason
+        save(Path(run) / LEVEL_FILE, dict(id=identity, at=at or '', request=request, **left), plain_paths=False)
+        return dict(chosen=said, **reason)
     except Exception as error:      # noqa: BLE001 - the video is made all the same
         logging.warning('[FreeVideo] The chosen acceleration could not be noted for the report (%s).', type(error).__name__)
         return None
@@ -394,6 +397,7 @@ def _clean(value):
     value = _map(value)
     if not value:
         return None
+    from . import levels
     from .schemes import read
     data = read.load()
 
@@ -427,6 +431,8 @@ def _clean(value):
     result = {}
     if value.get('chosen'):
         result['chosen'] = stack(_map(value['chosen']))
+    if value.get('not_used') in levels.NOT_USED:
+        result['not_used'] = value['not_used']
     used = _map(value.get('used'))
     if used:
         out = result['used'] = stack(used)
@@ -482,10 +488,37 @@ def made(folder, state):
         return None
 
 
+def _as_made(command, identity, request, at=''):
+    """(the level a finished video is named by, the request another of the same is asked with), from the level and the request
+    that were chosen; `at`: the level was one the person had changed. Previews of earlier versions were sampled for 2x whatever was chosen, and so were their second passes; and a
+    video that Light made instead of Fast or of a set is no work of what was chosen."""
+    if '--upscale-from' in command or '--fast-mode' in command:
+        return identity, request
+    from . import tiers
+    from .comfy_bridge import request_level
+    two = '--no-two-pass' not in command
+    steps, refine = int(_argument(command, '--base-steps') or 8), int(_argument(command, '--refine-steps') or 3)
+    factor = float(_argument(command, '--upscale-factor') or 2) if two else 2.
+    asked, previewed = _map(request), bool({'--preview', '--refine-from'} & set(command))
+    if previewed and not at and two and factor == 2 and tiers.TIERS.get(identity, {}).get('upscale', 2) != 2:
+        # The assistant's asked for 2x themselves, under the level's name.
+        return None, dict(asked, upscale_factor='2') if asked else request
+    if not asked:
+        kept = identity not in BUILT or not previewed \
+            or identity == request_level(None, steps, two, refine, _argument(command, '--step-cache'), factor)
+        return identity if kept else None, request
+    if two and asked.get('two_pass') and str(asked.get('upscale_factor') or 2) != '%g' % factor:
+        return None, dict(asked, upscale_factor='%g' % factor)
+    if asked.get('fast_mode') not in (None, 'none') or (bool(asked.get('two_pass')), asked.get('base_steps')) != (two, steps):
+        return None, request
+    return identity, request
+
+
 def _made(folder, state):
     """{level, own, pieces: [{kind, id, name, bytes}], first, second, second_from, at, request} of a finished video; None for one made before this
     was kept. `kind`: the piece's place in the stack. `bytes`: what would have to be downloaded to make it again, 0 where it is here.
-    `request`: what it was asked with (request()), for another of the same (accel_again). All of it is for this computer's page only."""
+    `request`: what it was asked with (request()), for another of the same (accel_again). `acceleration_not_used`: {name, why} (levels.not_used),
+    there only where another one was chosen. All of it is for this computer's page only."""
     used = _map(_map(_map(state).get('accel')).get('used'))
     if not used or not on():        # switched off since: the saved sets are not read
         return None
@@ -519,7 +552,9 @@ def _made(folder, state):
     command = state.get('command') or []
     # Not the level of a film that was made with its own model instead of that level's.
     other = any(_map(row).get('why') == 'continues_other_model' for row in _list(_map(_map(state).get('accel')).get('differences')))
-    level = None if other else said.get('id')
+    named, request = _as_made(command, said.get('id'), said.get('request'), said.get('at'))
+    level = None if other else named
     second = None if '--no-two-pass' in command else int(_argument(command, '--refine-steps') or 3)
     return dict(level=level, own=bool(level) and level not in BUILT, pieces=pieces, first=int(_argument(command, '--base-steps') or 8),
-                second=second, second_from=used.get('second_from'), at='' if other else said.get('at') or '', request=said.get('request'))
+                second=second, second_from=used.get('second_from'), at='' if other else said.get('at') or '', request=request,
+                **({'acceleration_not_used': said['not_used']} if isinstance(said.get('not_used'), dict) else {}))

@@ -72,6 +72,13 @@ def details(root, identity):
     from .two_pass import SCALES
     if plan.get('enabled') is True and plan.get('scale') in SCALES[1:]:
         result['sampling_plan']['scale'] = plan['scale']
+    # Its level by the settings every other place names it by (comfy_library.run_settings), not by the plan: a small video's names no factor.
+    from .comfy_library import run_settings
+    settings = run_settings(path.parent, Path(root)/'FreeVideo')
+    if settings:
+        made = settings.get('made') or {}
+        result['settings'] = {**{k: settings[k] for k in ('level', 'preview', 'steps') if k in settings},
+                              **({'made': {k: made.get(k) for k in ('level', 'own')}} if made else {})}
     result['id'] = identity
     result['graph'] = saved_graph(path)
     return result

@@ -54,9 +54,7 @@ def main(arguments=None):
     hardware = detect()
     available = available_backends(hardware)
     if args.backends is None:
-        candidates = ['cudnn/fa4', 'cudnn/sage2', 'sage2/sage2', 'cudnn/cudnn', 'torch-flash/torch-flash']
-        if 'fa2' in available:
-            candidates += ['cudnn/fa2', 'fa2/fa2']
+        candidates = ['cudnn/sage2', 'sage2/sage2', 'cudnn/cudnn', 'torch-flash/torch-flash']
         args.backends = [name for name in candidates if all(leg in available for leg in name.split('/'))]
     if args.profile:
         profile = json.loads(args.profile.read_text(encoding='utf-8'))
@@ -85,7 +83,7 @@ def main(arguments=None):
               'scope': 'Identical model/cache/conditioning/seed and resource policy; only attention changes. Sampling excludes encoding/loading/decode. Full mode includes loading/decode, but uses cached conditioning.',
               'capacity_scope': 'Placement budgets plus observed memory. Hard-limit claims require a matching outer MPS/cgroup measurement.',
               'rows': [], 'warmups': [], 'success': False}
-    for name in ('torch', 'triton', 'triton-windows', 'sageattention', 'flash-attn', 'flash-attn-4', 'nvidia-cudnn-cu12',
+    for name in ('torch', 'triton', 'triton-windows', 'sageattention', 'nvidia-cudnn-cu12',
                  'nvidia-cutlass-dsl', 'cuda-bindings', 'cuda-core'):
         try:
             report['versions'][name] = importlib.metadata.version(name)

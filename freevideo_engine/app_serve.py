@@ -7,7 +7,8 @@ What each address answers:
   and HTML is not one of them; a development build's plain ``index.html`` is read too. The page,
   which the browser checks again on every visit (the service worker goes to the network first), so the first visit
   after an update reads the new file names.
-* ``/app/assets/<name>``: the build's files, named after their content, kept by the browser for a year.
+* ``/app/assets/<name>``: the build's files, named after their content, kept by the browser for a year. One that the
+  package carries in another folder already is answered from there (build.json, ``elsewhere``).
 * ``/app/locales/<tag>.json``: one language's text as ``web/locales`` has it. ``/app/tutorial/<file>``: the tutorial's
   pictures and clips from ``web/tutorial`` (ETag, Range). ``/app/tour/<file>``: the feature cards' clips and posters
   from ``web/assets/tour``, only those the source package carries (``freevideo_source_bootstrap.TOUR_FILES``; ETag,
@@ -263,6 +264,27 @@ def package_files(record):
     return files
 
 
+# The folders of the package a build may leave one of its files in (app/src/bundling/elsewhere.mjs, app/vite.config.ts).
+ELSEWHERE = ('freevideo_engine/assets/accel', 'web/vendor/three', 'web/assets/tour')
+
+
+def elsewhere(record):
+    """{address in the build: (path in the package, sha256)} of the files the package carries once, in another folder.
+    A record without the table (a build before there was one) has none. ValueError when it is not such a table: only
+    files directly in the folders above."""
+    table = record.get('elsewhere', {})
+    if not isinstance(table, dict):
+        raise ValueError('not a table')
+    found = {}
+    for name, item in table.items():
+        path, digest = (item.get('path'), item.get('sha256')) if isinstance(item, dict) else (None, None)
+        if not (name.startswith('assets/') and REPORTED_FILE.match(name) and '..' not in name and isinstance(path, str)
+                and path.rpartition('/')[0] in ELSEWHERE and isinstance(digest, str) and DIGEST.match(digest)):
+            raise ValueError('not a file of the package')
+        found[name] = path, digest
+    return found
+
+
 def read_record(path):
     """The JSON object in a build record; ValueError when it is not one."""
     value = json.loads(Path(path).read_text(encoding='utf-8'))
@@ -276,8 +298,8 @@ def check_build(root):
 
     The build's own build.json is {"build": id, "files": {name: sha256}}: it names only the built files (the package is
     public) and the id is taken from that table. Every file it names must be there, not empty and as built, and every
-    file the page names must be one of them. In a development tree (app/src beside it) app/build.json must name the
-    same build, and the sources it lists must be as built with none added since."""
+    file the page names must be one of them. Its "elsewhere" table names files the package has in other folders, checked in
+    the same way. In a development tree (app/src beside it) app/build.json must name the same build, and the sources it lists must be as built with none added since."""
     root = Path(root)
     index = page_file(root)
     if index is None:
@@ -289,6 +311,7 @@ def check_build(root):
         files = package_files(record)
         if files is None:
             raise ValueError('not a whole record')
+        away = elsewhere(record)
     except (OSError, ValueError, TypeError, AttributeError):
         return 'bad_record', 'build.json'
     try:
@@ -311,9 +334,16 @@ def check_build(root):
             return 'missing_file', name
         if not as_built(found, digest):
             return 'stale_build', name
+    tree = root.parent.parent
+    # The files the package has once, in another folder: as whole as the build's own, and named by their address.
+    for name, (path, digest) in sorted(away.items()):
+        found = inside(tree, path)
+        if found is None or found.stat().st_size == 0:
+            return 'missing_file', name
+        if not as_built(found, digest):
+            return 'stale_build', name
     # A development tree: the sources are in app/src of the same tree (the build is app/dist or
     # freevideo_engine/app_dist, two levels down either way), and the page shown must be built from them.
-    tree = root.parent.parent
     own = tree / 'app' / 'src'
     if own.is_dir():
         if not (tree / 'app' / 'build.json').is_file():
@@ -389,6 +419,7 @@ class Page:
         self.lock = threading.Lock()
         self.seen = self.checked_at = None
         self.reason, self.detail = 'check_failed', ''
+        self.away = {}
 
     def html(self, path):
         """(etag, body) of the page kept as index.html.json, read again only when the file changed."""
@@ -411,6 +442,7 @@ class Page:
             if self.checked_at is None or now != self.seen:
                 try:
                     found = check_build(self.root)
+                    self.away = {} if found[0] else elsewhere(read_record(self.root / 'build.json'))
                 except Exception as error:
                     found = 'check_failed', type(error).__name__
                 self._note(*found)
@@ -466,6 +498,9 @@ class Page:
         shown = self.status() is None
         found = inside(self.root, tail) if shown and tail not in UNSERVED else None
         if tail.startswith('assets/'):
+            if found is None and shown and tail in self.away:
+                # Kept in another folder of the package; the address has the content in its name like the others.
+                found = inside(self.root.parent.parent, self.away[tail][0])
             return ('file', found, IMMUTABLE) if found else ('missing',)
         if found is not None and tail.lower() != 'index.html':
             # The service worker is read again on every visit, so an update reaches the page at once.

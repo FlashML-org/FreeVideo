@@ -112,6 +112,7 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
     from .exit_diagnostics import exit_reading, memory_sample
     # A worker that the system ends cannot report its own memory: this process reads it.
     telemetry['memory_at_start'] = memory_sample()
+    telemetry['asked_at'] = time.time()     # with the worker's own marks: how long it took to start (start_times)
     if paging_guard is not None:
         from .host_pressure import sample as host_pressure
         from .paging_guard import PagingStop, StepEvents
@@ -457,12 +458,67 @@ def card_room_beside(hardware, state, environment):
         return {}
 
 
+def empty_idle_worker(environment, descriptor, keep_worker):
+    """FreeVideo's own idle models give back their memory: the worker is emptied and stays (`keep_worker`), or ends."""
+    from .resident_process import release_idle_cache, SessionRestarted
+    lease_scope = runtime_lock() if descriptor is None else nullcontext(descriptor)
+    with lease_scope as lease:
+        try:
+            return release_idle_cache(environment, lease, trim=keep_worker)
+        except SessionRestarted:
+            return dict(released=True, reason='Old worker already confirmed stopped')
+
+
+def forget_worker(environment):
+    from .resident_process import ENV
+    environment.pop(ENV, None)
+    os.environ.pop(ENV, None)
+
+
+def read_beside_own_models(detect, environment, descriptor, asked=None):
+    """(the hardware, what became of FreeVideo's own idle models for it: None, 'emptied' or 'stopped').
+
+    Reading the card takes a CUDA context, a few hundred MB there. Models that FreeVideo itself keeps ready may fill a small card to
+    the last of it: then they go, first out of the worker and then with it, and the card is read once more after each. Any other
+    failure, and one with nothing of ours on the card, is raised as it is."""
+    from .resident_process import ENV, status
+    try:
+        return detect(), None
+    except RuntimeError as error:
+        if not getattr(error, 'torch_probe_failed', False) or not environment.get(ENV):
+            raise
+        try:
+            state = asked() if asked is not None else status(environment)
+        except (OSError, RuntimeError, ValueError):
+            raise error from None
+        held = (state or {}).get('reclaimable_gpu_bytes')
+        if not state or not state.get('idle') or type(held) is not int or held <= 0:
+            raise
+        failed = error
+    for keep_worker in (True, False) if sys.platform.startswith('linux') else (False,):
+        print(json.dumps(dict(event='release_idle_cache', trim=keep_worker,
+            reason='The card could not be read beside the cached models; releasing them and reading it again')), flush=True)
+        try:
+            stopped = empty_idle_worker(environment, descriptor, keep_worker).get('released') is not False
+        except (OSError, RuntimeError) as error:
+            raise failed from error
+        if stopped:
+            forget_worker(environment)
+        try:
+            return detect(), 'stopped' if stopped else 'emptied'
+        except RuntimeError as error:
+            failed = error
+            if stopped:
+                break
+    raise failed
+
+
 def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environment=None):
     """Plan with idle-cache accounting; reclaim once if it prevents admission."""
     from .hardware import detect
     from .policy import choose, choose_or_try, ResourceBudgetError
     from .kernel_capabilities import available_backends
-    from .resident_process import credit, release_idle_cache, status_meanwhile, ENV, SessionRestarted
+    from .resident_process import credit, status_meanwhile, ENV
     environment = os.environ if environment is None else environment
     released = None
     # A kept worker is first emptied and stays (Linux); the next pass measures again and only a worker that is still
@@ -472,13 +528,17 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
         # The idle worker answers while the card is read: each takes about 0.2 s and neither waits for the other. After it
         # was told to let go of something, it is asked once the memory is back, as the card is.
         asked = dict(asked=status_meanwhile(environment)) if attempt == 0 and environment.get(ENV) else {}
-        raw = detect()
+        raw, own_models = read_beside_own_models(detect, environment, descriptor, **asked)
+        if own_models:
+            asked, trimmed = {}, own_models == 'emptied'
         if released is not None:
             released_row, expected_free = released
             raw, released_row['recovery']['gpu_return'] = await_released_gpu(raw, expected_free, detect)
         encoding_stage = stage == 'before-encoding' and bool(getattr(args, 'prompt_file', None))
         hardware, state = credit(raw, environment, reuse_encoder=encoding_stage, keep_worker=trimmed, **asked)
         row = dict(stage=stage, raw=raw.to_dict(), adjusted=hardware.to_dict(), idle_cache=state)
+        if own_models:
+            row['read_after_models'] = own_models
         if stage == 'before-encoding' and not evidence:     # once a video
             note_card_room(row, hardware, state, environment)
         release_first = False
@@ -684,12 +744,7 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
         print(json.dumps(dict(event='release_idle_cache', stage=stage, trim=keep_worker,
             reason='Cached models prevent next-stage loading; releasing them and measuring again',
             resources=row.get('resource_error', row.get('budget_bytes')))), flush=True)
-        lease_scope = runtime_lock() if descriptor is None else nullcontext(descriptor)
-        with lease_scope as lease:
-            try:
-                row['recovery'] = release_idle_cache(environment, lease, trim=keep_worker)
-            except SessionRestarted:
-                row['recovery'] = dict(released=True, reason='Old worker already confirmed stopped')
+        row['recovery'] = empty_idle_worker(environment, descriptor, keep_worker)
         if row['recovery'].get('released') is False and keep_worker:
             # Emptied, not stopped: the worker keeps its process and CUDA context, which the video shares.
             trimmed = True
@@ -698,8 +753,7 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
         idle_gpu = (state or {}).get('reclaimable_gpu_bytes')
         if type(idle_gpu) is int and idle_gpu > 0 and row['recovery'].get('released'):
             released = (row, min(raw.vram_total, raw.vram_free + idle_gpu))
-        environment.pop(ENV, None)
-        os.environ.pop(ENV, None)
+        forget_worker(environment)
 
 
 def _runtime_libraries(error, record):
@@ -859,6 +913,7 @@ def _run(args):
                                summary as continuation_summary, validate_snapshot, persist_snapshot, restore_snapshot,
                                audio_context, MISSING as CONTINUATION_MISSING)
     from .continuation_tail import pending as encoded_continuation, freeze as freeze_tail
+    from .keyframes import first_pass_size
     continuation_directory = continuation_first = None
 
     def freeze_continuation(value):
@@ -1047,15 +1102,16 @@ def _run(args):
         if pictures:
             continuation['pictures'] = len(pictures)
         if voice_reference is not None:
-            # The film's own opening sound gives way to its first frame; a sound that was given is used beside it. The second
-            # pass of a preview made before that leaves the sound out like its first pass, which is kept.
-            beside = own_voice is not None
-            if beside and refine_source:
+            # The film's own opening sound gives way to its first frame, where there is one to show; a sound that was given is
+            # used beside it. The second pass of a preview made before that leaves the sound out like its first pass, which is kept.
+            beside, shown = own_voice is not None, first_frame is not None and first_frame['used']
+            if refine_source and (beside or first_frame is not None and not shown):
                 from .preview import continuation_sound
-                beside = continuation_sound(refine_source)
+                heard = continuation_sound(refine_source)
+                beside, shown = beside and heard, shown or first_frame is not None and not heard
             if original_audio is not None:
                 voice_reference['reason'] = 'original_audio'
-            elif first_frame is not None and not pictures and not beside:
+            elif shown and not pictures and not beside:
                 voice_reference['reason'] = 'first_frame'
             elif continue_anchor is not None and not beside:
                 voice_reference['reason'] = 'anchor'
@@ -1173,7 +1229,7 @@ def _run(args):
                                     made_for=made_for, own_points=own_points)
         if two_pass and not planned['enabled'] and base_steps != first_pass_steps(made_for):
             raise ValueError(planned['reason'] + ' A continuation needs two-pass generation.')
-        continuation_first = planned['first']
+        continuation_first = first_pass_size(planned) or planned['first']
         continuation = usable_continuation(continuation, canvas, None if active_loras else with_change(manifest, weight_delta), planned)
     if fast_spec is not None and manifest.get('precision') != 'int8':
         raise ValueError('The fastest mode needs the int8 model')
@@ -1413,7 +1469,7 @@ def _run(args):
                     raise ValueError('A nonempty prompt is required')
                 # What the prompt asks to leave out, in the form the model follows: read as the user wrote it. The changed text
                 # is what every cache below is asked with; the report names the rules, never the words.
-                prompt_text, told = for_model(prompt_text)
+                prompt_text, told = for_model(prompt_text, words_only=task_for(media) == 't2va' and continue_from is None)
                 if told:
                     report['prompt_rules'] = told
                 if first_frame is not None and first_frame['used']:
@@ -1690,6 +1746,8 @@ def _run(args):
                     if 'policy' in selected:
                         selected['policy'].update({k: v for k, v in live.get('policy', {}).items()
                                                   if k not in ('engine', 'decoder')})
+                        if selected['policy'].get('four_heads'):
+                            selected['policy'].pop('counted_heads', None)   # the new plan's, which this retry does not follow
                         if 'commit_gpu_limit_bytes' not in live.get('policy', {}):
                             selected['policy'].pop('commit_gpu_limit_bytes', None)
                         if 'ram_taken_bytes' not in live.get('policy', {}):
@@ -1820,14 +1878,14 @@ def _run(args):
                     request['sampling_gpu_limit_bytes'] = limit
                 else:
                     request.pop('sampling_gpu_limit_bytes', None)
-                from .two_pass import clamp_first_pass_for_retry, first_pass_policy, keeps_first_pass_on_retry
+                from .two_pass import clamp_first_pass_for_retry, first_pass_policy, keeps_everything_on_retry, keeps_first_pass_on_retry
                 retry_keeps = (not args.profile and not request['automatic_pass_cache'] and keeps_first_pass_on_retry(
                     report.get('resource_attempts'), getattr(args, 'resource_retries', 2)))
                 if request['automatic_pass_cache'] or retry_keeps:
                     first_policy = first_pass_policy(selected, canvas, sampling_plan)
                     if first_policy is not None:
                         first_policy['profile'], _ = apply_compatibility(first_policy['profile'], compatibility_state)
-                        if retry_keeps:
+                        if retry_keeps and not keeps_everything_on_retry(report.get('resource_attempts')):
                             # A recovery attempt narrows placement, not the first pass's arithmetic
                             # partitions: keep those and never exceed what the retry frees.
                             # With the pass cache off only the compute options (chunks, residual

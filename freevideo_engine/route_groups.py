@@ -20,6 +20,7 @@ GROUPS = (
     ('comfy_updates', True),
     ('reload_keep', True),
     ('user_store', True),
+    ('skill_store', False),  # the writing styles the prompt enhancement can be given
     ('comfy_library', True),
     ('comfy_editor', True),
     ('editor_export', True),
@@ -62,7 +63,7 @@ OPTIONAL = {'comfy_chain': 'Chain routes', 'image_gen.service': 'Image generatio
             'canvas_routes': 'Canvas routes', 'canvas_proposals_routes': 'Canvas assistant routes', 'canvas_objects': 'Canvas runs',
             'canvas_bridge': 'Canvas bridge routes', 'canvas_script_routes': 'Script routes', 'canvas_legacy': 'Old-user canvas routes', 'app_serve': 'App page routes', 'model_routes': 'Model table routes',
             'env_clean': 'Health check routes', 'keep_awake': 'Keeping the computer awake', 'idle_release': 'Letting idle models go',
-            'speed_routes': 'Generation speed routes'}
+            'speed_routes': 'Generation speed routes', 'skill_store': 'Writing style routes'}
 
 
 def register(package):

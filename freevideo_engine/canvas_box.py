@@ -5,7 +5,8 @@ picture) covers what 320 x 180 covers in its own frame, with neither side over 4
 1:1 240 x 240, 4:3 277 x 208, 21:9 367 x 157. What goes into one stands in the inputs' column, 168 wide: a character
 168 x 210, a script 168 x 150; a scene covers what 320 x 180 covers and a prop what 210 x 210 does, in the shape of its
 picture (canvas_cast). An imported file is as large as any card of its own frame (320 x 180 while its frame is not
-known). A text card is 240 wide and as high as its words make it within 76 to 360, an enhanced prompt 320 with 3 to 13 lines:
+known). A text card is 240 wide and as high as its words make it within 76 to 360, an enhanced prompt 320 with 3 to 13 lines, a skill as a text card
+with its name over the words:
 the lines are counted by the rule below, never measured. A sound (an empty audio card, or a file named as one) is 320 x 128. A card that makes something takes its frame from its own aspect
 ('w:h'), else its size to make (settings.width/height), else the size of the file it shows (card.natural, read only:
 a dropped picture's pixels); with none of these it is 320 x 180. An imported file's frame is its natural size only:
@@ -25,8 +26,10 @@ INPUTS = dict(cast=dict(w=INPUT_W, h=210), script=dict(w=INPUT_W, h=150), lora=d
 PLACES = dict(setting=CARD_SIZE, prop=dict(w=210, h=210))   # a scene and a prop without a picture, and what each covers with one
 SOUND_SIZE = dict(w=320, h=128)   # a sound: an empty audio card, or an imported sound file (cardBox.ts SOUND_SIZE)
 TEXT = dict(least=76, most=360, pad=16, line=22, wide=14, narrow=7.5)   # words in a card: 14/22 inside 16 all round
-WORDS = dict(text=240, enhance=320)   # the cards that are words, and how wide each is
+WORDS = dict(text=240, enhance=320, skill=240)   # the cards that are words, and how wide each is
 ENHANCE = dict(more=60, least=3, most=13)   # a prompt enhance card: its name over 3 to 13 lines (cardBox.ts ENHANCE)
+SKILL = dict(head=28, least=120, empty=142)   # a skill: its name over its words, or over its keys while empty (cardBox.ts SKILL)
+SHARED = dict(head=28, foot=36)   # over a text card's words while they are shared, its name; under them, what is shared into it (cardBox.ts HEAD, FOOT)
 SOUND_FILE = re.compile(r'\.(wav|flac|m4a|mp3|ogg|aac|opus)$', re.I)
 _FRAME = re.compile(r'(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)')
 DEFAULT_FRAME = dict(image='16:9', shot='16:9')   # the frame a card made here has until one is chosen (cardBox.ts DEFAULT_FRAME)
@@ -131,6 +134,9 @@ def card_size(card):
         if kind == 'enhance':
             rows = min(ENHANCE['most'], max(ENHANCE['least'], lines(text, WORDS['enhance'])))
             return dict(w=WORDS['enhance'], h=ENHANCE['more'] + TEXT['line'] * rows)
+        if kind == 'skill':
+            least = SKILL['least'] if text.strip() else SKILL['empty']
+            return dict(w=WORDS['skill'], h=SKILL['head'] + min(TEXT['most'], max(least, 2 * TEXT['pad'] + TEXT['line'] * lines(text, WORDS['skill']))))
         # A text card standing in a column of frames is as wide as an enhanced prompt (settings.wide), as cardBox.ts does.
         settings = card.get('settings')
         width = WORDS['enhance'] if kind == 'text' and isinstance(settings, dict) and settings.get('wide') is True else WORDS[kind]

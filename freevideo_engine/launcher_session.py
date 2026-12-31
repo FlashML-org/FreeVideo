@@ -333,18 +333,22 @@ class Session:
         self.controller = controller or Controller(self.source)
         self.upgrade = ModelUpgrade(self.source, address=self.service_address)
         self.model_switch = None
-        self.package_count = (None, 0)
+        self.package_count = (None, dict(count=0, usable=[], incomplete=[]))
         self.store = store or Store(launcher_root())
         saved = self.store.read()
         home = Path(os.environ.get('USERPROFILE') or os.environ.get('HOME') or launcher_root().parent)
         self.form = dict(comfy='', destination=str(home / 'FreeVideo'), engine='', python='',
                          url='http://127.0.0.1:8188', models='', model_dirs=[], model_method='auto', environment_method='auto',
-                         separate=False, repair=False, new_comfy=True, offline_runtime='', offline_models=[],
+                         separate=False, repair=False, new_comfy=True, offline_runtime='', offline_models=[], imported_dirs=[],
                          imported_archives=[], kept_archives=[], sampling_caches=not saved.get('installation'),
                          image_model=False, prompt_model=False, prompt_hint_dismissed=False,
                          install_model='video', install_image='h3')
         self.form['lan_access'] = self.form['lan_moved'] = False
         self.form.update({k: v for k, v in saved.items() if k in self.form})
+        if 'imported_dirs' not in saved and self.form['offline_models']:       # saved by a version that did not tell them apart
+            from .offline_packages import package_model_dirs
+            folders = [folder for root in self.form['offline_models'] for folder in package_model_dirs(root)]
+            self.form['imported_dirs'] = list(dict.fromkeys(folders + [plain(resolved(folder)) for folder in folders]))
         if 'environment_method' not in saved and self.form['offline_runtime']:
             self.form['environment_method'] = 'manual'
         if self.form['model_method'] == 'reuse':
@@ -610,10 +614,16 @@ class Session:
                    [self.form['engine'].strip(), self.install_location()])
         return next(filter(None, map(disk_space.away, filter(None, folders))), '')
 
+    def own_model_folders(self):
+        """The folders of models to use again that the person chose. Those that importing offline packages added are used just as well,
+        but are inside FreeVideo's own folder: the window names the packages instead."""
+        imported = self.form.get('imported_dirs') or ()
+        return [folder for folder in self.form.get('model_dirs') or () if folder not in imported]
+
     def model_folders_away(self):
         """The folders of models to use again whose disk is not there: they are left out of the check, and their models would
         be downloaded once more."""
-        folders = tuple(self.form.get('model_dirs') or ())
+        folders = tuple(self.own_model_folders())
         return folders and disk_space._cache.get(('models', folders), lambda: [row for row in folders if disk_space.away(row)]) or []
 
     def disk_is_away(self):
@@ -889,6 +899,9 @@ class Session:
             if proxy.chosen() != before:
                 self._engine_write(lambda root: self.probe.select(root))        # a download under way takes the new way
             return
+        if key == 'lan_every':
+            # Every address instead of the one: what typing 0.0.0.0 does.
+            return self.edit('url', 'http://0.0.0.0:%d' % (urlsplit(local_url(self.form['url'])).port or 80))
         if key not in self.form:
             return
         if self.controller.busy or self.importer.busy or self.cleaner.busy or self.archives_busy:
@@ -947,9 +960,13 @@ class Session:
                 and self.form['comfy'] == self.selected.get('root') and self.form['engine'] == self.selected.get('engine')):
             selected = dict(self.controller.selection or self.selected, url=local_url(self.form['url']),
                             lan_access=self.form.get('lan_access') is True)
-            selected.pop('lan_host', None)              # switched by hand: every address, as the switch says
+            # The one address stays the one while LAN access is off and on again; another typed here takes its place,
+            # and only 0.0.0.0 (or its key) opens every one.
+            if lan_host is not None:
+                selected.pop('lan_host', None)
             if lan_host:
                 selected['lan_host'] = lan_host
+            lan_host = selected.get('lan_host')
             previous_status = self.controller.state.get('status')
             self.selected = selected
             if key == 'url':
@@ -983,7 +1000,10 @@ class Session:
             self.form['model_dirs'] = [root for root in self.form['model_dirs'] if io_path(root) not in old]
             roots = model_packages_at(value)
             self.form.update(offline_runtime='', offline_models=roots)
-            self.form['model_dirs'] += [str(Path(root) / 'models') for root in roots]
+            folders = [str(Path(root) / 'models') for root in roots]
+            self.form['model_dirs'] += folders
+            self.form['imported_dirs'] = [folder for folder in self.form.get('imported_dirs') or () if folder in self.form['model_dirs']] + folders + [
+                plain(resolved(folder)) for folder in folders]            # as a folder added later writes them
         self.import_retry = None
         self.cleaner.plan = None
         self.cleaner.state = dict(status='idle', bytes=0, error='')
@@ -1014,11 +1034,16 @@ class Session:
         folder = self.form['destination'] if self.form['new_comfy'] else self.form['comfy']
         return disk_space.location(folder, need_bytes=need, suggest=self.form['new_comfy'])
 
-    def add_folder(self, folder):
+    def add_folder(self, folder, imported=False):
+        """`imported`: by importing an offline package, not by the person, whose own choice of the same folder counts more."""
         from .local_models import library_roots
         # Saved folders that were deleted since are dropped instead of blocking the new one.
         kept = [p for p in self.form['model_dirs'] if io_path(Path(p).expanduser()).is_dir()]
-        self.edit('model_dirs', library_roots(kept + [folder]))
+        own, name = self.own_model_folders(), library_roots([str(folder)])[0]
+        folders = library_roots(kept + [folder])
+        marked = [path for path in self.form.get('imported_dirs') or () if path in folders and path != name]
+        self.form['imported_dirs'] = marked + ([name] if imported and name in folders and name not in own else [])
+        self.edit('model_dirs', folders)
 
     def set_download_scope(self, scope):
         scope = 'image' if scope == 'image' else 'video'
@@ -4721,7 +4746,7 @@ class Session:
                 if package['kind'] == 'runtime':
                     earlier = self.form['offline_runtime']
                     if earlier and plain(earlier) != plain(package['root']) and io_path(Path(earlier) / 'models').is_dir():
-                        self.add_folder(plain(Path(earlier) / 'models'))    # another version: the models already here serve it
+                        self.add_folder(plain(Path(earlier) / 'models'), imported=True)    # another version: the models already here serve it
                     self.edit('offline_runtime', package['root'])
                     self.edit('environment_method', 'manual')
                 else:
@@ -4730,7 +4755,7 @@ class Session:
                         self.form['offline_models'] = roots + [package['root']]
                     from .offline_packages import package_model_dirs
                     for folder in package_model_dirs(package['root']):
-                        self.add_folder(folder)
+                        self.add_folder(folder, imported=True)
             if imported.get('packages'):
                 if not restoring:
                     self.edit('model_method', 'manual')
@@ -5309,8 +5334,8 @@ class Session:
         self.report_opened = (key, time.monotonic())
         return True
 
-    def offline_model_count(self):
-        """Usable model packages, counted again only when something that changes the count did.
+    def offline_models(self):
+        """Usable model packages (offline_packages.imported_models), counted again only when something that changes the count did.
 
         Counting checks every file an installed runtime lists, hundreds of them, and the
         snapshot is read several times a second: counting on each read kept the window
@@ -5322,12 +5347,25 @@ class Session:
                self.cleaner.busy, cleanup.get('status'), cleanup.get('bytes'),
                bool(self.upgrade.active), bool(self.model_switch))
         if self.package_count[0] != key:
-            from .offline_packages import model_package_count
-            self.package_count = (key, model_package_count(self.form['offline_runtime'], self.form['offline_models']))
+            from .offline_packages import imported_models
+            self.package_count = (key, imported_models(self.form['offline_runtime'], self.form['offline_models']))
         return self.package_count[1]
 
+    def offline_model_names(self):
+        """What the imported packages hold, as words inside a sentence."""
+        from .model_status import NAMES
+        language, found = self.ui_language(), self.offline_models()
+
+        def word(key):
+            text = self.t(*NAMES[key])
+            if language == 'de':        # its nouns have a capital anywhere
+                return text
+            return (text[:1].translate({ord('İ'): 'i', ord('I'): 'ı'}) if language == 'tr' else text[:1]).lower() + text[1:]
+        return dict(imported=('、' if language in ('zh-Hans', 'zh-Hant', 'ja') else ', ').join(map(word, found['usable'])),
+                    incomplete=[word(key) for key in found['incomplete']])
+
     def snapshot(self):
-        from .failure_details import REPAIR_KINDS, launcher_failure, redacted_launcher_error, display_launcher_error, model_mismatch_package
+        from .failure_details import REPAIR_KINDS, WRONG_FILE, launcher_failure, redacted_launcher_error, display_launcher_error, model_mismatch_package
         from .launcher_copy import display, log_name, progress_view, source_name
         language = self.ui_language()     # engine progress text in any language with a file
         row = self.controller.state
@@ -5350,6 +5388,11 @@ class Session:
         if (self.first_use_run or self.first_use_installing() or self.first_use_failure()) and (row.get('overall') or {}).get('label') in ENV_ONLY_PHASES:
             # The first install sets up the environment alone: its parallel phase downloads no model, so it does not say so.
             overall = dict(overall, label=self.t(*ENV_ONLY_PHASES[row['overall']['label']]))
+        waits_for_video = task.get('stage') == 'turn' and self.controller.busy
+        if waits_for_video:
+            # Nothing is installed until the video in hand is done; the share stays where the download brought it.
+            overall, progress = dict(overall, label=self.t('Downloaded. Installation starts when the video being generated is done.',
+                                                           '下载完成，正在生成的视频做完后开始安装。')), {}
         if self.importer.busy:
             # The sidebar's Working card follows the offline import, not the idle installer.
             state = self.importer.state
@@ -5464,7 +5507,8 @@ class Session:
                   and launcher_failure(error, zh=False).get('kind') in ('download', 'model-source')):
                 # The setup stopped on the network: the row says so, as the card above does.
                 # Any other failure leaves the row "Paused"; the card carries its own cause.
-                shown = ('Network interrupted', '网络中断')
+                wrong = launcher_failure(error, zh=False).get('wrong_file')
+                shown = WRONG_FILE[wrong][0] if wrong else ('Network interrupted', '网络中断')
             models.append(dict(id=name, title=self.t(*NAMES[name]), state=state, links=not offline_review,
                 detail=self.t(*shown), done=done, total=total,
                 found=item.get('existing_bytes', 0), download=item.get('download_bytes', 0),
@@ -5749,7 +5793,7 @@ class Session:
                                if self.model_switch and overall.get('total') else None),
             offline=dict(progress_view(self.importer.state, language), runtime=bool(self.form['offline_runtime']),
                 runtime_supported=runtime_packages_supported(), no_internet=self.connection.is_gone and self.needs_connection(),
-                models=self.offline_model_count(), runtime_needed=self.runtime_needed(),
+                models=self.offline_models()['count'], **self.offline_model_names(), runtime_needed=self.runtime_needed(),
                 guide=package_instructions(self.runtime_needed(), t=self.t)),
             video_model_guide=self.both(video_instructions),
             adaln_dialog=self.adaln_dialog_view(error, update),
@@ -5759,14 +5803,14 @@ class Session:
             version_checking=self.version_checking(),
             field_error=dict(self.field_error or {}), retry_kind=self.retry_kind(), notice=self.notice,
             device_change=self.device_change() if self.page == 'launcher' and self.can_repair() else None,
-            focus_model_folder=self.focus_model_folder, model_folders_away=self.model_folders_away(),
+            focus_model_folder=self.focus_model_folder, own_model_folders=self.own_model_folders(), model_folders_away=self.model_folders_away(),
             # Qt reads a list as an array; LEVELS is a tuple.
             compatibility=dict(self.compatibility, levels=list(self.compatibility.get('levels') or ())),
             report=dict(self.report, error=self.t(*EXPORT_FAILURES.get(self.report.get('reason') or 'other',
                                                                          EXPORT_FAILURES['other']))
                         if self.report.get('status') == 'error' else self.report.get('error', '')),
             models=models, overall=overall, progress=progress, detail=detail,
-            progress_text=file_text, remaining_seconds=remaining, offline_text=self.t(*interrupted) if offline else '',
+            waits_for_video=waits_for_video, progress_text=file_text, remaining_seconds=remaining, offline_text=self.t(*interrupted) if offline else '',
             # The elapsed row is only shown while working. An idle clock would
             # keep publishing changed snapshots after a launch has failed.
             elapsed=duration(time.monotonic()-self.started) if self.started and busy else '', summary=' · '.join(estimate),
@@ -5779,6 +5823,7 @@ class Session:
             unopened=(self.browser_address or '') if self.browser_error and not self.error else '',     # the page no browser was opened for
             access_links=(list(self.controller.access_links) if row.get('status') == 'open'
                           and isinstance(self.controller.access_links, list) else []),
+            lan_one=str((self.selected or {}).get('lan_host') or ''), lan_one_away=row.get('lan_status') == 'address-away',
             lan_qr=self.lan_qr_rows(), lan_password_set=self.lan_password_state()[1],
             lan_programs=lan_programs, lan_programs_ended=lan_programs_ended, lan_programs_message=self.lan_programs_message(),
             can_stop_engine=row.get('status') == 'open' and getattr(self.controller, 'owns_server', lambda: False)() is True,

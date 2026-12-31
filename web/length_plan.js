@@ -33,7 +33,7 @@ export function readLengthPlan(reply) {
 
 export function classifyPlanError(reply) {
     if (reply?.code === 'device_limit') return 'continuation_unavailable';
-    if (reply?.code === 'too_long' || ['too_many_parts', 'too_many_short_parts', 'length_not_splittable'].includes(reply?.code)) return 'too_long';
+    if (reply?.code === 'too_long' || ['too_many_parts', 'length_not_splittable'].includes(reply?.code)) return 'too_long';
     // A length below the shortest video is the same answer every time: say so, do not offer another try.
     if (['too_short', 'block_too_short', 'block_too_long'].includes(reply?.code)) return reply.code;
     if (reply?.code === 'invalid') return 'other';

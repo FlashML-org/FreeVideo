@@ -435,9 +435,10 @@ def _read(root):
         return copy.deepcopy(_unsaved[str(root)])
     try:
         value = json.loads(io_path(Path(root) / FILE).read_text(encoding='utf-8'))
-        return dict(asked=dict(value.get('asked') or {}), done=value.get('done')) if isinstance(value, dict) else dict(asked={}, done=None)
+        value = value if isinstance(value, dict) else {}
+        return dict(asked=dict(value.get('asked') or {}), done=value.get('done'), stays=dict(value.get('stays') or {}))
     except (OSError, ValueError, TypeError):
-        return dict(asked={}, done=None)
+        return dict(asked={}, done=None, stays={})
 
 
 _mutex, _unsaved = threading.RLock(), {}
@@ -622,6 +623,15 @@ def _one(root, identity):
         value['done'] = dict(id=identity, kind=row['kind'], name=row['name'], bytes=max(0, before - left))
     _write(root, done)
     return False
+
+
+def tidy_decoder(root, stand_aside=None):
+    """The decoder as it was published goes by itself where the smaller one made of it is there whole (disk_others)."""
+    from .disk_others import tidy_decoder as tidied
+    root, before = Path(root), _read(root)['stays']
+    after = tidied(root, before, stand_aside=stand_aside)
+    if after != before:
+        _write(root, lambda value: value.update(stays=after))
 
 
 def _nothing_on(root, model, spec):

@@ -59,7 +59,7 @@ export function createRequestAssets({t, api, request, onError = () => {}}) {
             if (item.action === 'unavailable') continue;
             if (item.kind === 'prompt-vlm') {
                 const wait = timeAfter(item.bytes, rate, t);
-                rows.push(t('First prompt rewrite downloads {size}{wait}', '首次改写提示词会先下载 {size}{wait}', { size: size(item.bytes), wait }));
+                rows.push(t('First prompt rewrite downloads {size}{wait}', '首次增强提示词会先下载 {size}{wait}', { size: size(item.bytes), wait }));
             } else if (item.kind === 'lora') {
                 const names = (item.names || []).map(short);
                 rows.push(t('LoRA not found: {names}', '找不到 LoRA：{names}', { names: names.join(t(', ', '、')) }));

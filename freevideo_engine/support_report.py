@@ -12,6 +12,7 @@ import time
 from . import __version__
 from .monitoring import OtherPrograms, last_samples, power_limited, shared_gpu, thermal_slowdown, worker_gpu
 from . import interrupted_runs
+from .slow_cause import weight_wait
 from .speedups import used
 from .diagnostics import Redactor, is_link, read_bounded
 from .diagnostic_resources import decode_ahead, kernel_receipt
@@ -81,7 +82,19 @@ def code_identity():
     return dict(version=__version__, files_sha256=values)
 
 
-def virtual_memory_short(engine):
+# Waiting under this share of a pass is not felt: two videos of one size differ by a few percent.
+WAITED_SHARE = .05
+
+
+def _waited(row):
+    """Whether this sampling pass waited for its weights long enough to be felt."""
+    seconds = [value for value in (number(value) for value in row.get('step_seconds') or []) if value]
+    whole = sum(seconds) or number(row.get('sample_seconds'))
+    waited = weight_wait(mapping(row.get('offload')))
+    return bool(whole and waited and waited >= WAITED_SHARE * whole)
+
+
+def virtual_memory_short(engine, planning=None):
     """What Windows virtual memory running out cost this request, or None.
 
     Only limits measured while it ran and named 'commit' count: the page file a
@@ -89,20 +102,28 @@ def virtual_memory_short(engine):
     than planned; 'read_ahead' with the sampling passes (1-based) that gave up
     their extra read-ahead block. Low physical memory, a GPU driver limit or a
     refused allocation are not this, and other systems record no commit limit.
+    Nor is a limit that cost nothing: only passes that waited for their weights count (_waited). 'managed': the page
+    file was already left to Windows (`planning`: the request's resource_planning), so there is nothing to change.
     """
     engine = mapping(engine)
     passes = engine.get('sampling_passes')
     rows = [mapping(row) for row in passes] if isinstance(passes, list) and passes else [engine]
+    waited = [_waited(row) for row in rows]
+    if not any(waited):
+        return None
     read_ahead = [index for index, row in enumerate(rows, 1)
-                  if mapping(row.get('offload')).get('host_prefetch_shared_reason') in ('live_host_pressure', 'host_headroom')
+                  if waited[index - 1] and mapping(row.get('offload')).get('host_prefetch_shared_reason') in ('live_host_pressure', 'host_headroom')
                   and mapping(row.get('offload')).get('host_prefetch_shared_limit') == 'commit']
     pinned = mapping(engine.get('load_breakdown')).get('host_pin_limit') == 'commit'
     if not (pinned or read_ahead):
         return None
-    return dict(pinned=pinned, read_ahead=read_ahead)
+    managed = [mapping(mapping(mapping(row).get('host_pressure')).get('page_file')).get('system_managed')
+               for row in (planning if isinstance(planning, list) else [])]
+    return dict(pinned=pinned, read_ahead=read_ahead, managed=True in managed)
 
 
-def summarize(report, engine, encoding):
+def summarize(report, engine, encoding, start=None):
+    """start: what start_times.read said of this request's worker."""
     profile = mapping(report.get('profile'))
     policy = mapping(profile.get('policy'))
     cache_hit = any(mapping(report.get(k)).get(flag) is True for k, flag in
@@ -128,6 +149,11 @@ def summarize(report, engine, encoding):
             stages[-1].update(reused_from_preview=True, label_zh='文本编码（复用预览的结果）')
     total = number(report.get('request_seconds'))
     measured = sum(row['seconds'] for row in stages if row['seconds'] is not None)
+    waited = number(mapping(start).get('seconds'))
+    if waited is not None and (total is None or measured + waited <= total + .01):
+        # Before the model's own timer; it was part of the rest until now.
+        stages.insert(1, dict(stage='engine_start', label_zh='启动视频进程与载入程序', seconds=waited))
+        measured += waited
     accounting = 'partial: missing stage timers' if any(r['seconds'] is None for r in stages) else 'complete stage timers'
     if total is not None and measured <= total + .01:
         stages.append(dict(stage='other_or_unmeasured', label_zh='其他／未单独计时', seconds=max(0., total-measured)))
@@ -233,7 +259,7 @@ def summarize(report, engine, encoding):
             helpers['helpers_mean_percent'], OtherPrograms.share_percent, round(100 * helpers['share'])),
             message_zh='这次请求计算期间，FreeVideo 的其他任务占用了约 %d%% 的显卡，其中 %d%% 的时间里不低于 %d%%，所以比独占显卡时慢。' % (
             helpers['helpers_mean_percent'], round(100 * helpers['share']), OtherPrograms.share_percent)))
-    short = virtual_memory_short(engine)
+    short = virtual_memory_short(engine, report.get('resource_planning'))
     if short:
         done = (['locked fewer model layers in memory while loading'] if short['pinned'] else []) + (
             ['gave up its extra read-ahead block in sampling pass%s %s' % ('es' if len(short['read_ahead']) > 1 else '',
@@ -242,8 +268,10 @@ def summarize(report, engine, encoding):
         done_zh = (['加载时少锁定了部分模型层'] if short['pinned'] else []) + (
             ['第 %s 遍采样停用了额外的提前读取缓冲' % '、'.join(map(str, short['read_ahead']))] if short['read_ahead'] else [])
         hints.append(dict(kind='measured', message='Windows was low on virtual memory (system commit) during this request, '
-            'so FreeVideo %s. Increasing virtual memory can make generation faster.' % ' and '.join(done),
-            message_zh='这次请求中 Windows 虚拟内存（提交内存）不足，FreeVideo 因此%s。调大虚拟内存可以加快生成。' % '，'.join(done_zh)))
+            'so FreeVideo %s, and the graphics card waited for model layers. %s' % (' and '.join(done),
+            'Windows already manages its size.' if short['managed'] else 'Increasing virtual memory can make generation faster.'),
+            message_zh='这次请求中 Windows 虚拟内存（提交内存）不足，FreeVideo 因此%s，采样时显卡要等模型层。%s' % ('，'.join(done_zh),
+            '它的大小已由系统管理。' if short['managed'] else '调大虚拟内存可以加快生成。')))
     attempts = report.get('resource_attempts', [])
     failures = [dict(state=r.get('state'), failure=r.get('failure')) for r in attempts
                 if isinstance(r, dict) and r.get('failure')] if isinstance(attempts, list) else []
@@ -427,6 +455,62 @@ def multi_gpu_fallback(value):
     return dict(reason=value['reason'], **counts)
 
 
+def learned(output, request, bridge, preview_source=None, notes=()):
+    """(the redactor of one run's report and log, whether its logs may be shown): it knows what the person wrote for this video, what
+    they called things and where the files are. Not shown when what they wrote cannot be read: it could stand in them.
+    `notes`: a list, told why."""
+    redactor = Redactor([(str(output.parent), '<RUN>')])
+    try:
+        redactor.replacements.append((str(Path.home()), '<HOME>'))
+    except (OSError, RuntimeError):
+        pass
+    include_logs = True
+    prompts = [output.parent / 'prompt.txt', output.with_suffix('.artifacts') / 'prompt.txt']
+    if preview_source:
+        prompts += [preview_source.parent / 'prompt.txt', preview_source.with_suffix('.artifacts') / 'prompt.txt']
+    # The bridge prompt exists before the worker creates its artifacts.
+    # Live exports during startup must redact it too.
+    for prompt in prompts:
+        if not prompt.exists():
+            continue
+        try:
+            if is_link(prompt) or is_link(prompt.parent):
+                raise ValueError('Linked prompt omitted')
+            raw, truncated = read_bounded(prompt, 64*1024)
+            if truncated:
+                raise ValueError('Prompt exceeds redaction limit')
+            text = raw.decode('utf-8', errors='replace').strip()
+            if text:
+                redactor.prompts.add(text)
+        except (OSError, ValueError):
+            include_logs = False
+            if isinstance(notes, list):
+                notes.append('Log text omitted: prompt could not be read safely for redaction')
+    # The run's own request files name its LoRAs; logs and errors repeat those names.
+    for name in ('media.json', 'lora-request.json'):
+        for folder in (output.parent, output.with_suffix('.artifacts')):
+            if (folder / name).is_file() and not is_link(folder / name):
+                try:
+                    redactor.structured(json.loads(read_bounded(folder / name, 256*1024)[0].decode('utf-8-sig')))
+                except (OSError, ValueError):
+                    pass
+    # What they called their own levels, and the LoRAs they added for them, stands in no request of the video.
+    from .comfy_bridge import installation_root
+    try:
+        root = installation_root()
+    except (OSError, ValueError):
+        root = None                     # no installation: nothing was called anything
+    if root is not None and not redactor.learn_acceleration(root):
+        include_logs = False
+        if isinstance(notes, list):
+            notes.append('Log text omitted: the names of added LoRAs could not be read safely for redaction')
+    redactor.structured(request)  # Learn prompts before redacting repeated error text.
+    redactor.structured(bridge)
+    redactor.learn_names(request)
+    redactor.learn_names(bridge)
+    return redactor, include_logs
+
+
 def write(output, report=None, bridge=None, *, _retry=None, live=False, restarted=False, timeline=None):
     """Bounded JSON/log reads only. Failure to write must not fail generation.
 
@@ -500,48 +584,11 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 memory=mapping(last_stage.get('memory'))))
         bridge = mapping(bridge) or read_json('comfy-request', output.parent / 'comfy-request.json')
         agent_poll = read_json('agent-generation-poll', output.parent / 'agent-generation-poll.json')
-        redactor = Redactor([(str(output.parent), '<RUN>')])
-        try:
-            redactor.replacements.append((str(Path.home()), '<HOME>'))
-        except (OSError, RuntimeError):
-            pass
-        include_logs = True
         preview_source = mapping(request.get('upscaled_preview')).get('output')
         preview_source = Path(preview_source) if isinstance(preview_source, str) and preview_source else None
         if preview_source and preview_source.name in ('', '.', '..'):
             preview_source = None
-        prompts = [output.parent / 'prompt.txt', output.with_suffix('.artifacts') / 'prompt.txt']
-        if preview_source:
-            prompts += [preview_source.parent / 'prompt.txt', preview_source.with_suffix('.artifacts') / 'prompt.txt']
-        # The bridge prompt exists before the worker creates its artifacts.
-        # Live exports during startup must redact it too.
-        for prompt in prompts:
-            if not prompt.exists():
-                continue
-            try:
-                if is_link(prompt) or is_link(prompt.parent):
-                    raise ValueError('Linked prompt omitted')
-                raw, truncated = read_bounded(prompt, 64*1024)
-                if truncated:
-                    raise ValueError('Prompt exceeds redaction limit')
-                text = raw.decode('utf-8', errors='replace').strip()
-                if text:
-                    redactor.prompts.add(text)
-            except (OSError, ValueError):
-                include_logs = False
-                notes.append('Log text omitted: prompt could not be read safely for redaction')
-        # The run's own request files name its LoRAs; logs and errors repeat those names.
-        for name in ('media.json', 'lora-request.json'):
-            for folder in (output.parent, output.with_suffix('.artifacts')):
-                if (folder / name).is_file() and not is_link(folder / name):
-                    try:
-                        redactor.structured(json.loads(read_bounded(folder / name, 256*1024)[0].decode('utf-8-sig')))
-                    except (OSError, ValueError):
-                        pass
-        redactor.structured(request)  # Learn prompts before redacting repeated error text.
-        redactor.structured(bridge)
-        redactor.learn_names(request)
-        redactor.learn_names(bridge)
+        redactor, include_logs = learned(output, request, bridge, preview_source, notes)
         preview = None
         try:
             preview = preview_receipts(preview_source, read_json) if preview_source else None
@@ -588,7 +635,25 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                                        gpu=read_json('.engine.gpu.json', engine_output.with_suffix('.engine.gpu.json')))
         if not request.get('encoding_resources'):
             request['encoding_resources'] = dict(ram=read_json('.encoding.memory.json'))
-        summary = summarize(request, engine, encoding)
+        from .start_times import read_file as read_start
+        try:
+            start = {} if encoder_retry else read_start(engine_output.with_suffix('.engine.log'),
+                                                        mapping(request.get('resources')).get('asked_at'))
+        except Exception:   # one strange line of a log must not cost the whole report
+            start = {}
+            notes.append('engine start: not read')
+        summary = summarize(request, engine, encoding, start)
+        if start:
+            summary['engine_start'] = start
+        try:
+            from .comfy_bridge import installation_root
+            from .desktop_runtime import launcher_root
+            from .install_past import collect as install_past
+            past = install_past(installation_root(), launcher_root())
+        except Exception:
+            past = {}
+        if past:
+            summary['installation'] = past
         try:
             from .precompile_state import collect as precompile_status
             precompile = precompile_status()
@@ -623,7 +688,7 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                         encoding=request.get('encoding_resources') or dict(ram=read_json('.encoding.memory.json')),
                         scope='Keep working RAM, PSS/RSS, commit and whole-GPU/allocator observations separate. '
                               'Cached encoder receipts do not describe this request’s peak.'),
-            bridge={k:bridge[k] for k in ('status', 'error', 'bridge_seconds', 'bridge_wall_seconds', 'sampling_cache_install', 'encoder_prewarm', 'traceback', 'busy_lock', 'ended_after_success_seconds') if k in bridge},
+            bridge={k:bridge[k] for k in ('status', 'error', 'bridge_seconds', 'engine_process_seconds', 'waited', 'bridge_wall_seconds', 'sampling_cache_install', 'encoder_prewarm', 'traceback', 'busy_lock', 'ended_after_success_seconds') if k in bridge},
             collection_notes=notes, log_tails={})
         try:
             # What the Generation speed page says of this run, so a reader starts from it and can see a wrong one.

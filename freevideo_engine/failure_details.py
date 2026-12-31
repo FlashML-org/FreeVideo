@@ -26,7 +26,7 @@ ENGINE_BUSY_DETAIL = (
     '请在它完成后重试。若没有其他任务在进行，请关闭重复运行的 FreeVideo 后重试。',
 )
 # What a task of this FreeVideo that holds the lock is doing (locking.OWN_TASKS; web/busy_tasks.js has the same words).
-OWN_TASK_WORDS = dict(picture=('making an image', '生成图片'), prompt=('rewriting a prompt', '改写提示词'),
+OWN_TASK_WORDS = dict(picture=('making an image', '生成图片'), prompt=('rewriting a prompt', '增强提示词'),
                       music=('making music', '制作配乐'), stems=('separating tracks', '分离音轨'),
                       dubbing=('dubbing', '配音'), preload=('preloading the video model', '预加载视频模型'),
                       compile=('preparing GPU acceleration', '准备显卡加速'),
@@ -1287,6 +1287,7 @@ SOURCE_REASONS = {
     'slow': ('Download too slow', '下载速度过低'),
     'integrity': ('File checksum did not match', '文件校验不符'),
     'size': ('File size did not match', '文件大小不符'),
+    'incomplete': ('Connection interrupted', '连接中断'),       # what came is the file's, only not all of it
     'web-page': ('The source returned a web page instead of the file', '下载源返回的是网页，不是文件'),
     'no-resume': ('Resume not supported', '不支持续传'),
     'faster-source': ('Dropped for a faster source', '速度较慢，已换用其他源'),
@@ -1440,6 +1441,33 @@ DOWNLOAD_INTERRUPTED = (
     ('Check your network or change the source or connection mode in Settings → Downloads, then retry.',
      '检查网络，或在“设置 → 下载”中切换下载源、连接模式后重试。'))
 
+# A source answered with another file than the one asked for (its checksum or size), and no other source had the right one. By what
+# the others did: away, or wrong as well; `one` where only one source was asked, as the connection mode has it.
+WRONG_FILE_TITLE = ('The download source sent the wrong file', '下载源给的文件不对')
+WRONG_FILE = {
+    'one': (WRONG_FILE_TITLE, ('Check your network or proxy, or change the connection mode in Settings → Downloads, then retry.',
+                               '检查网络或代理，或在“设置 → 下载”中切换连接模式后重试。')),
+    'some': (WRONG_FILE_TITLE, ('The other sources could not be reached. Check your network or proxy, or change the connection mode in '
+                                'Settings → Downloads, then retry.',
+                                '其他下载源连不上。检查网络或代理，或在“设置 → 下载”中切换连接模式后重试。')),
+    'all': (('Every download source sent the wrong file', '所有下载源给的文件都不对'),
+            ('Other downloaded files are kept. Send us the report and we\'ll tune FreeVideo for your device.',
+             '其他已下载的文件会保留。把报告发给我们，我们会针对你的设备专门优化。')),
+}
+_NOT_REACHED = {'timeout', 'dns', 'refused', 'connect', 'reset', 'unreachable', 'proxy', 'tls', 'no-progress', 'slow', 'incomplete'}
+
+
+def wrong_file(lines):
+    """Which of WRONG_FILE the sources tried come to; '' where something else stood in the way of one of them."""
+    sources = {}
+    for found in filter(None, map(_SOURCE_LINE.match, lines)):
+        sources.setdefault(found['source'], set()).add(found['cls'])
+    others = [classes for classes in sources.values() if not classes & {'integrity', 'size'}]
+    if len(others) == len(sources) or any(classes - _NOT_REACHED for classes in others):
+        return ''
+    return 'some' if others else 'all' if len(sources) > 1 else 'one'
+
+
 # A source answered, but its certificate was refused: a wrong clock, or a program that opens HTTPS connections with a
 # certificate of its own. A revocation check that found no server is a network failure, and a handshake alone says nothing.
 CERTIFICATE_REFUSED = re.compile(
@@ -1485,9 +1513,14 @@ def launcher_failure(value, *, zh=False, **options):
     classes = {found['cls'] for found in map(_SOURCE_LINE.match, lines) if found}
     if 'disk-full' in classes:
         text += '\nNot enough disk space'
+    wrong = wrong_file(lines)
+    if wrong:
+        text += '\nWrong file from the download source: ' + wrong
     failure = _launcher_failure(text, zh=zh, certificate=certificate_refused(text, lines), **options)
     if failure.get('kind') == 'download' and classes and classes <= {'access-denied', 'file-in-use'}:
         failure = _launcher_failure('being used by another process' if 'file-in-use' in classes else 'Access is denied', zh=zh, **options)
+    if wrong and failure.get('kind') == 'download':
+        failure['wrong_file'] = wrong
     sources = source_lines(lines, zh) if failure.get('kind') != SETUP_TOOL_DOWNLOAD else []
     if sources:
         failure['sources'] = '\n'.join(sources)
@@ -1985,6 +2018,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
          ('FreeVideo could not download a tool it needs for installation from any source. Check the network connection and '
           'click "Retry installation"; files already downloaded are kept.',
           'FreeVideo 未能从任何下载源获取安装所需的工具。请检查网络连接后点“重试安装”，已下载的文件会保留。')),
+        *((r'(?m:^)Wrong file from the download source: %s(?m:$)' % which, 'download', *words) for which, words in WRONG_FILE.items()),
         (r'Model download paused|unexpected-transfer-size|ConnectionError|ConnectTimeout|ReadTimeout|HTTP probe failed|Could not resolve host|SSL certificate|Every download source failed|All Git sources failed|All package sources failed|Python download failed on every route', 'download',
          *DOWNLOAD_INTERRUPTED),
         (r'FreeVideo cannot read its program files', 'unreadable-files',
@@ -2417,10 +2451,14 @@ def _transfer_broken(line, exception=None):
 
 def download_interrupted(error):
     """Whether a failed setup stopped on its downloads: Retry goes on from the files kept, and nothing else needs doing. The
-    page says that in its own words, never with the error's."""
+    page says that in its own words, never with the error's. 'wrong-file' where the sources that
+    answered sent another file, 'wrong-file-all' where every source did."""
     text = str(error or '')
     causes = [line.strip() for line in text.splitlines() if re.match(r'\s*[\w.]+(?:Error|Exception|timeout):', line)]
-    kind = launcher_failure(text).get('kind')
+    failure = launcher_failure(text)
+    kind = failure.get('kind')
+    if failure.get('wrong_file'):
+        return 'wrong-file-all' if failure['wrong_file'] == 'all' else 'wrong-file'
     return kind in ('download', 'model-source') or kind == 'unknown' and bool(causes) and _transfer_broken(causes[-1])
 
 

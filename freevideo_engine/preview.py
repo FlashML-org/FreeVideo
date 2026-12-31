@@ -1,4 +1,4 @@
-"""Previews: a two-pass request that stops after its half-resolution first pass.
+"""Previews: a two-pass request that stops after its smaller first pass.
 
 The first pass is kept beside the preview MP4, so an upscale continues from the
 same latents: the learned latent upscale, the refinement steps and a full

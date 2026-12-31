@@ -1650,8 +1650,8 @@ export function openStudio(node, {extendFrom = null} = {}) {
         if (!(seconds > 0)) return '';
         const time = seconds < 60 ? t('{seconds} s', '{seconds} 秒', { seconds: Math.max(5, Math.round(seconds / 5) * 5) })
             : t('{minutes} min', '{minutes} 分钟', { minutes: Math.round(seconds / 60) });
-        return joined ? t('includes about {time} to rewrite the prompt', '含改写提示词约 {time}', { time })
-            : t('Includes about {time} to rewrite the prompt', '含改写提示词约 {time}', { time });
+        return joined ? t('includes about {time} to rewrite the prompt', '含提示词增强约 {time}', { time })
+            : t('Includes about {time} to rewrite the prompt', '含提示词增强约 {time}', { time });
     }
     function fastShortfall() { const cell = fastCell(); return cell && !cell.fits ? cell : null; }
     // Where the page cannot tell yet: 'checking' (the planner's grid is not in) holds the key; 'linked' (the size comes from
@@ -4002,10 +4002,9 @@ export function openStudio(node, {extendFrom = null} = {}) {
     runbar.replaceChildren(runrow);
     stageBar.end.append(queueActions);
     // Duration: the − 5 s + stepper in the console's row (its number is typed in place). It stops at the shortest and
-    // at the longest this computer makes (what one run holds, the planner's figure, times the 8 parts a video may
-    // have; 60 s until that is known); a typed length beyond either becomes that end. Its hover card says when the
-    // length is made in parts.
-    const longest = () => { try { const one = lengthControl?.absent ? null : lengthControl?.options().singleLimit; return one > 0 ? Math.max(5, Math.floor(one) * 8) : 60; } catch { return 60; } };
+    // at 2 hours, the longest a video can be (60 s until what one run holds is known); a typed length beyond either
+    // becomes that end. Its hover card says when the length is made in parts.
+    const longest = () => { try { const one = lengthControl?.absent ? null : lengthControl?.options().singleLimit; return one > 0 ? 7200 : 60; } catch { return 60; } };
     // A locked length says what decides it: the audio used as is (the old field's lock shows that) or a connected node.
     // The line that says a typed length was brought to the shortest or longest sits with the console's other lines.
     const durationNote = fieldNote(seconds, {t, place: () => lengthWhy.isConnected ? lengthWhy : null, className: 'fv-length-why'});

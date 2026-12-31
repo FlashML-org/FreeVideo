@@ -435,7 +435,7 @@ def run(args):
                 if not prompt.strip() and not getattr(args, 'allow_empty_prompt', False):
                     raise ValueError('A nonempty prompt is required')
                 prompt_file = Path(args.prompt_file).resolve()
-                encoder_prompt, told = for_model(prompt)
+                encoder_prompt, told = for_model(prompt, words_only=task == 't2va' and getattr(args, 'continue_from', None) is None)
                 if told:
                     report['prompt_rules'] = told
                 if report.get('first_frame_reference', {}).get('used'):

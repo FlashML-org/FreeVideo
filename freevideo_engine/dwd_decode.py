@@ -18,11 +18,25 @@ from .decode import DECODE_LABELS
 HEAD_LABEL = 'Drawing the video'
 
 
+def fill_first(frames, large):
+    """dwd_head.filled, and what it did is said. The video is whole without it, so nothing that goes wrong here ends the request: `filled`
+    changes the frames as its last step."""
+    from .dwd_head import filled
+    try:
+        count = filled(frames, large)
+    except Exception as error:
+        print(json.dumps(dict(event='first_frame_not_filled', error=type(error).__name__)), flush=True)
+        return
+    if count:
+        print(json.dumps(dict(event='first_frame_filled', count=count)), flush=True)
+
+
 @torch.no_grad()
 def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, artifacts_dir=None, phase_callback=None,
-                   model_cache=None, output_size=None, device='cuda', **_decoder_options):
+                   model_cache=None, output_size=None, device='cuda', large=(), **_decoder_options):
     """features, grid: Features.take() of the fastest mode's Engine. Decoder placement options do not apply.
 
+    large: Features.large, the patches of the first picture that may be drawn as an even square (dwd_head.filled).
     device: where the pixel head and the audio decoder run ('cuda', or 'mps' on a Mac).
     """
     from .video_threads import encode_video
@@ -40,6 +54,7 @@ def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, ar
     def progress(done, total, elapsed):
         print(json.dumps(dict(event='decode_progress', done=done, total=total, elapsed_seconds=elapsed)), flush=True)
     frames, head = dwd_head.render(features, grid, adapter, torch.device(device), model_cache=model_cache, progress=progress)
+    fill_first(frames, large)
     del features
     gc.collect()
     dwd_head.empty_cache(device)

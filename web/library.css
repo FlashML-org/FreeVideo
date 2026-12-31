@@ -348,7 +348,7 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
   .fv-library .fv-library-all{display:inline-flex;align-self:flex-start;align-items:center;gap:var(--fv-sp-8,8px);height:var(--fv-ctl,32px);min-height:var(--fv-ctl,32px);padding:0 var(--fv-sp-12,12px) 0 var(--fv-sp-8,8px);
     border:0;border-radius:var(--fv-r-sm);background:var(--fv-ctl-bg);color:var(--fv-fg2);font-size:var(--fv-fs-2,13px)}
   .fv-library-tool-label{display:none}
-  .fv-library .fv-library-sort-button,.fv-library .fv-library-filter-button{width:var(--fv-ctl,32px);padding:0;justify-content:center}
+  .fv-library .fv-library-sort-button,.fv-library .fv-library-select-button,.fv-library .fv-library-filter-button{width:var(--fv-ctl,32px);padding:0;justify-content:center}
   .fv-library .fv-library-filter-button .fv-library-badge{position:absolute;top:-2px;right:-2px}
 }
 @media(prefers-reduced-transparency:reduce) and (max-width:1180px){.fv-library-detail{background:rgb(var(--fv-solid2))!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
@@ -673,4 +673,4 @@ dialog.fv-library .fv-library-picture>img[data-loaded=true]{opacity:1}
   .fv-library .fv-library-tool{height:var(--fv-touch);min-height:var(--fv-touch)}
   .fv-library .fv-library-dense-button{width:var(--fv-touch)}}
 @media(pointer:coarse) and (min-width:681px) and (max-width:1180px){.fv-library .fv-library-place{width:var(--fv-touch)}}
-@media(pointer:coarse) and (max-width:1180px){.fv-library :is(.fv-library-sort-button,.fv-library-filter-button){width:var(--fv-touch)}}
+@media(pointer:coarse) and (max-width:1180px){.fv-library :is(.fv-library-sort-button,.fv-library-select-button,.fv-library-filter-button){width:var(--fv-touch)}}

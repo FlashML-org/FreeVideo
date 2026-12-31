@@ -15,6 +15,24 @@ BUFFERS = 3                 # one going up, one read, one being read
 ROOM = 4 * 2**30            # stays free beside the buffers
 
 
+def layouts(source):
+    """Where each tensor of a layer goes in one buffer a number type: (None, name, dtype, offset, count, shape) for every layer."""
+    import torch
+    from .streamed_weights import _TORCH_DTYPES
+    found = []
+    for prefix in source.prefixes:
+        rows, counts = [], {}
+        for key, (_, _, stored, shape) in source.byte_ranges.items():
+            if key.startswith(prefix):
+                dtype, count = getattr(torch, _TORCH_DTYPES[stored]), 1
+                for extent in shape:
+                    count *= extent
+                rows.append((None, key[len(prefix):], dtype, counts.get(dtype, 0), count, tuple(shape)))
+                counts[dtype] = counts.get(dtype, 0) + count
+        found.append(rows)
+    return found
+
+
 class _Buffer:
     def __init__(self, planes, staging=None):
         self.planes, self.done, self.staging = planes, None, staging
@@ -25,22 +43,12 @@ class BlocksAhead:
         """`source`: a SafetensorLayers with one entry a block, taken in its order. `event()`: marks the copies queued so far
         and has `synchronize()`. `layers`: the blocks themselves, in the same order. `stays`: a NextLoad."""
         import torch
-        from .streamed_weights import _TORCH_DTYPES
-        self.source, self.event, self.layouts, self.used, self.stays = source, event, [], {}, stays
+        self.source, self.event, self.used, self.stays = source, event, {}, stays
         self.own = [getattr(layer, '_freevideo_own', None) for layer in layers]
-        sizes = {}
-        for prefix in source.prefixes:
-            rows, counts = [], {}
-            for key, (_, _, stored, shape) in source.byte_ranges.items():
-                if key.startswith(prefix):
-                    dtype, count = getattr(torch, _TORCH_DTYPES[stored]), 1
-                    for extent in shape:
-                        count *= extent
-                    rows.append((None, key[len(prefix):], dtype, counts.get(dtype, 0), count, tuple(shape)))
-                    counts[dtype] = counts.get(dtype, 0) + count
-            self.layouts.append(rows)
-            for dtype, count in counts.items():
-                sizes[dtype] = max(sizes.get(dtype, 0), count)
+        self.layouts, sizes = layouts(source), {}
+        for rows in self.layouts:
+            for _, _, dtype, offset, count, _ in rows:
+                sizes[dtype] = max(sizes.get(dtype, 0), offset + count)
         from .residual import locked_plane
         from .shared_reading import Staging
         plane = partial(locked_plane, device='cuda') if pin else torch.empty

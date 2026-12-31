@@ -139,11 +139,21 @@ def summary_report(report):
     if rows := speedups(summary.get('speedups')):
         result['speedups'] = rows
     for row in (summary.get('stages') or [])[:16]:
-        if row.get('stage') in ('text_encoding','model_load','sampling','latent_save','decode_save','other_or_unmeasured','installation'):
+        if row.get('stage') in ('text_encoding','engine_start','model_load','sampling','latent_save','decode_save','other_or_unmeasured','installation'):
             result['stages'].append(dict(stage=row['stage'], **_measurements(row, ('seconds',))))
             for flag in ('reused_from_attempt', 'reused_from_preview'):
                 if type(row.get(flag)) is bool:
                     result['stages'][-1][flag] = row[flag]
+    begun = _measurements(summary.get('engine_start'), ('process_seconds', 'program_seconds', 'compiled_files', 'counted_files'))
+    begun.update(_measurements(report.get('bridge'), ('engine_process_seconds',)))
+    if begun:
+        result['engine_start'] = begun
+    from .wait_log import clean as waited_for
+    if waited := waited_for((report.get('bridge') or {}).get('waited') if isinstance(report.get('bridge') or {}, dict) else None):
+        result['waited'] = waited
+    from .install_past import clean as installed_from
+    if past := installed_from(summary.get('installation')):
+        result['installation'] = past
     result['step_seconds'] = [x for x in (summary.get('step_seconds') or [])[:128] if _number(x) is not None]
     result['memory'] = _measurements(summary.get('observed_memory'), (
         'sampling_allocated_bytes','sampling_reserved_bytes','final_stage_allocated_bytes','final_stage_reserved_bytes',

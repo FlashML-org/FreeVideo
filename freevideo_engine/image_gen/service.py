@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import LINE_LIMIT, image_download, image_model, image_pack, keep, progress_model, reference_fit
+from . import LINE_LIMIT, expand, image_download, image_model, image_pack, keep, progress_model, reference_fit
 from .. import model_repair, server_mode, slept
 from ..log_tail import last_error, tail as log_tail
 from ..disk_space import file_reason, ran_out
@@ -53,10 +53,9 @@ CANCEL_STEP_WAIT = 20.
 # A worker loading its model hears no stop. The picture ends at once and the load goes on for the next one, unless the
 # worker says nothing for this long.
 LOAD_SILENT = 180.
-MAX_IMAGES = 4
+MAX_IMAGES = 5      # of six things in six pictures one was missing from the picture made, of eight only one was there
 # Reference pictures H3 Image takes, each one labelled "Picture N" in upload order.
 H3_MAX_IMAGES = 16
-H3_MAX_AREA = image_model.H3_AREAS['high'] ** 2
 H3_GROUP = 'h3-image:' + image_pack.default_tier()
 # Settings offers Delete for a model whose own files free at least this much: the row shows sizes to a tenth of a GiB,
 # so anything smaller would read as 0.0 there while the confirmation names a size.
@@ -1196,6 +1195,13 @@ class Service:
             record['reference_refs'] = list(refs)
         return record
 
+    def keep_words(self, record):
+        """A picture made larger outwards without words of its own goes on under the words of the one it was made from."""
+        if not record or record['origin'] != 'expand' or 'prompt' in record or not record.get('source'):
+            return
+        source = self.records().get(record['source'].rsplit('/', 1)[-1], {})
+        record.update({key: source[key] for key in ('prompt', 'prompt_hash') if isinstance(source.get(key), str)})
+
     @staticmethod
     def rows_of(path, strict):
         """What a history file holds. With ``strict``, for a file that is written back: one that is there and cannot be
@@ -2153,9 +2159,29 @@ class Service:
             logging.warning('[FreeVideo] The face detector weights are missing or changed; faces are not looked for.')
             raise ValueError('model_unreadable') from None
 
+    def expanded(self, value):
+        """A request to paint more around a picture (expand.py), as the request for the picture the model paints: the words, the
+        size and the one picture. What to show around it may be left out."""
+        images = value.get('images')
+        if (not isinstance(images, list) or len(images) != 1 or value.get('model') not in (None, image_model.QWEN)
+                or any(value.get(name) is not None for name in ('mask', 'cast_view', 'layout'))
+                or not isinstance(value.get('prompt', ''), str)):
+            raise ValueError('invalid_request')
+        path = self.media_path(images[0])
+        self.readable(path)
+        try:
+            size = shown_size(path)
+        except OSError:
+            raise ValueError('invalid_media') from None
+        frame = expand.frame_for(value['expand'], size)
+        width, height = expand.canvas((frame['width'], frame['height']), expand.MOST_PAINTED)
+        return dict(value, prompt=expand.words(value.get('prompt')), width=width, height=height, model=image_model.QWEN, expand=frame)
+
     def request(self, value):
         if not isinstance(value, dict):
             raise ValueError('invalid_request')
+        if value.get('expand') is not None:
+            value = self.expanded(value)
         prompt = value.get('prompt')
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError('invalid_prompt')
@@ -2179,12 +2205,11 @@ class Service:
         asked = [value.get(name) for name in ('width', 'height')]
         dimensions, smaller = list(asked), False
         if model == image_model.H3:
-            # 4 MP up to 16 MP; a smaller shape is asked for again at 4 MP in the same proportion.
+            # A shape under 4 MP is asked for again at 4 MP in the same proportion.
             if any(type(size) is not int or size < 256 for size in dimensions):
                 raise ValueError('invalid_dimensions')
             dimensions = list(image_model.at_least_four_megapixels(model, *dimensions))
-            # A few percent over 16 MP is made as asked; past that, or past the longest side, it is made smaller.
-            smaller = dimensions[0] * dimensions[1] > H3_MAX_AREA * 1.05 or max(dimensions) > image_model.MOST_SIDE
+            smaller = dimensions[0] * dimensions[1] > image_model.MOST_PIXELS[model] or max(dimensions) > image_model.MOST_SIDE
             if any(value.get(name) is not None for name in ('mask', 'cast_view', 'loras')):
                 raise ValueError('invalid_request')
         else:
@@ -2193,10 +2218,10 @@ class Service:
             if model == image_model.MOSS and (value.get('images')
                     or any(value.get(name) is not None for name in ('mask', 'cast_view'))):
                 raise ValueError('invalid_request')
-            smaller = dimensions[0] * dimensions[1] > image_model.MOST_PIXELS[model or image_model.QWEN]
+            smaller = dimensions[0] * dimensions[1] > image_model.most_pixels(model, bool(value.get('images')), dimensions[0] / dimensions[1])
         if smaller:
             # Larger than this model can make: the same shape at its largest, and the job says both sizes.
-            dimensions = list(image_model.within_most(model, *dimensions))
+            dimensions = list(image_model.within_most(model, *dimensions, bool(value.get('images'))))
         seed = value.get('seed')
         if seed is not None and (type(seed) is not int or not -2**63 <= seed < 2**64):
             raise ValueError('invalid_seed')
@@ -2253,7 +2278,9 @@ class Service:
         result = dict(prompt=prompt, width=dimensions[0], height=dimensions[1],
                       steps=image_model.STEPS[model or image_model.QWEN], seed=seed, images=paths, **(dict(mask=mask_path) if mask_path else {}),
                       **(dict(cast_view='back') if cast_view == 'back' else {}),
-                      path=self.output_path(named=True),
+                      # The picture that was made larger stays as it is in the file too: no JPEG.
+                      path=self.output_path(named=True, **(dict(suffix='.png') if value.get('expand') else {})),
+                      **(dict(expand=value['expand']) if value.get('expand') else {}),
                       **(dict(loras=loras) if loras else {}), **(dict(model=model) if model else {}))
         if smaller:
             result['fitted'] = dict(width=dimensions[0], height=dimensions[1], reason='model',
@@ -2284,8 +2311,10 @@ class Service:
                 if request in self.request_jobs:
                     return dict(job=self.request_jobs[request])
         context = Context(action, value)
-        context.work_record = (self.work_record(value, PURPOSE_ORIGIN.get(value.get('purpose'), 'generate'))
+        context.work_record = (self.work_record(value, 'expand' if value.get('expand') is not None
+                                                else PURPOSE_ORIGIN.get(value.get('purpose'), 'generate'))
                                if isinstance(value, dict) else None)
+        self.keep_words(context.work_record)
         context.note_start()
         with self.mutex:
             if self.closed:
@@ -2901,10 +2930,12 @@ class Service:
         unified = self.unified_total(machine) is not None
         floor = None if unified else FLOOR_MARGIN
         reference_pixels = 0
-        for path in value['images']:
+        for path in value['images'] if not value.get('expand') else ():
             with open_picture(path) as image:
                 scale = (1024**2 / (image.width * image.height)) ** .5
                 reference_pixels += round(image.width * scale) * round(image.height * scale)
+        if value.get('expand'):     # the whole frame is shown to the model, at the size it paints
+            reference_pixels = value['width'] * value['height']
         decode_margin = windows_decode_margin()
         plan = plan_image(gpu_budget_bytes=budget, width=value['width'], height=value['height'],
                           reference_pixels=reference_pixels, floor_margin_bytes=floor, untiled_decode_margin_bytes=decode_margin)
@@ -4011,7 +4042,10 @@ class Service:
     @staticmethod
     def result_size(value):
         """The size of the picture the worker writes: the requested one, except for a region edit, which is made at the
-        requested (or memory-fitted) size and blended over the picture it edits, so it keeps that picture's size."""
+        requested (or memory-fitted) size and blended over the picture it edits, so it keeps that picture's size, and a
+        picture made larger, which has the frame's size whatever size it was painted at."""
+        if value.get('expand'):
+            return value['expand']['width'], value['expand']['height']
         if value.get('mask') and value.get('images'):
             from PIL import Image
             try:

@@ -21,7 +21,7 @@ FreeVideo Adaptive Execution Planner（自适应执行规划器）根据设备�
 | Transformer 驻留 | 常驻块数 = min(⌊(显存预算 − 激活工作集) / 432.5 MB⌋, 44)，再降到 max(8, 内存预算无法保留的块数)。非常驻块保存在内存中，锁页上限 22 GB，每一步复制到显卡。 |
 | 磁盘流式读取 | 非常驻块与主机工作内存之和超过内存预算时启用：保留有界的锁页子集，其余块每一步从磁盘重新读取。 |
 | 传输调度 | 显存预算不低于 14 GiB 时使用两个传输槽（预取），Windows Blackwell 与 Ampere 的门槛更低；否则使用一个传输槽。 |
-| 注意力 | 按 SageAttention 2、PyTorch flash attention、cuDNN、FlashAttention 2、FlashAttention 4 的顺序选择第一个通过探测的后端。头分组：在 16、8、4 头中选择该请求 token 数下实测激活占用不超过显存预算的最宽分组。 |
+| 注意力 | 按 SageAttention 2、PyTorch flash attention、cuDNN 的顺序选择第一个通过探测的后端。头分组：在 16、8、4 头中选择该请求 token 数下实测激活占用不超过显存预算的最宽分组。 |
 | 激活暂存 | 显存预算低于 10 GiB 且设备上的激活路径放不下时，把残差流和注意力输出暂存在主机缓冲区。 |
 | GEMM | GeForce Ada、Blackwell 与所有 Ampere 显卡使用 int8：激活按缓存的 ConvRot 旋转后逐行 int8 量化。其他显卡使用 FP8：Blackwell（SM120）逐张量缩放，Ada（SM89）与 Hopper（SM90）逐通道缩放。 |
 | 分块 | 前馈分块 2048，投影分块 1024，窗口批次 4（Ampere 为 1）。 |

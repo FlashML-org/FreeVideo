@@ -4,7 +4,7 @@ export const SWAP_LORA = 'alissonerdx-v1.1.safetensors';
 export const SWAP_PREFIX = 'body_swap:';
 export const MIN_SOURCE_SECONDS = 22 / 24; // the engine needs 22 frames
 export const SWAP_KEY = 'freevideo_replace_person';
-export const MAX_PEOPLE = 2; // person images in one request, matched to the people in the video from left to right
+export const MAX_PEOPLE = 3; // person images in one request, matched to the people in the video from left to right
 
 export const swapState = media => {
     const state = media?.properties?.[SWAP_KEY];
@@ -49,15 +49,15 @@ export function effectiveRows(media, serialized) {
 
 // With several person images the request says who replaces whom: the pictures are in the order of the people in the
 // frame from left to right. A prompt that already names its pictures is left as the user wrote it. The wording is the
-// one that kept the order of two people right in every test run; it names the side of the frame for each picture.
+// one that kept the order of two people, and of three, right in every test run; it names the place in the frame for each picture.
 const NAMES_PICTURE = /\bPicture\s*\d/i;
-const SIDES = ['left', 'right'];
+const PLACES = {2: ['on the left side', 'on the right side'], 3: ['on the left side', 'in the middle', 'on the right side']};
 export function peopleSentence(count) {
-    return SIDES.slice(0, Math.min(count, SIDES.length)).map((side, index) => `Picture ${index + 1} replaces the person on the ${side} side of the frame.`).join(' ');
+    return (PLACES[Math.min(count, MAX_PEOPLE)] || []).map((place, index) => `Picture ${index + 1} replaces the person ${place} of the frame.`).join(' ');
 }
 export const withPrefix = (text, count = 1) => {
     const body = String(text ?? '').trim();
-    const sentence = count > 1 && !NAMES_PICTURE.test(body) ? peopleSentence(Math.min(count, MAX_PEOPLE)) : '';
+    const sentence = count > 1 && !NAMES_PICTURE.test(body) ? peopleSentence(count) : '';
     const rest = [sentence, body].filter(Boolean).join(' ');
     return rest ? `${SWAP_PREFIX} ${rest}` : SWAP_PREFIX;
 };

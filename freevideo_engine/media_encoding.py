@@ -143,6 +143,8 @@ def encode_visual(vae, pixels, *, device='cuda', posterior='sample', progress=No
     """
     import numpy as np
     import torch
+    from .lean_imports import load_library
+    load_library('src.inference.render')
     from diffusers.models.autoencoders.vae import DiagonalGaussianDistribution
     from src.inference.render import PIXEL_MEAN, PIXEL_STD
     mean = torch.tensor(PIXEL_MEAN, device=device).view(1, -1, 1, 1, 1)
@@ -810,6 +812,8 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
         print(json.dumps({'event': 'reference_latent_cache', 'hits': len(hits), 'misses': len(keys) - len(hits)}), flush=True)
     if any(row.get('pixels') for index, row in enumerate(normalized) if index not in hits):
         print(json.dumps({'event': 'media_encode_phase', 'phase': 'Encoding image/video references'}), flush=True)
+        from .lean_imports import load_library
+        load_library('diffusers.modular_pipelines.minimax_h3.encoders')
         from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
         from .vae_weights import load_video_encoder
         from src.inference.render import PIXEL_MEAN, PIXEL_STD

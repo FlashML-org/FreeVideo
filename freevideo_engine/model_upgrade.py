@@ -138,6 +138,8 @@ def setup_download(root, machine, selection):
         from .model_folder import without_held
         with suppress(OSError):
             rows = without_held(rows, selection)
+        from . import one_base, whole_from_base
+        rows = whole_from_base.fetched(root, selection, rows) + one_base.along(root, selection, rows)
     present = 0
     for row in rows:
         try:

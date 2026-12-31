@@ -24,7 +24,7 @@ from .paths import data_root
 SCHEMA = 1
 COMPUTE_FILES = ('activation_staging.py', 'residual.py', 'adaln.py', 'adaln_assets.py', 'attention.py', 'blocks.py',
                  'keyframes.py', 'guide_layout.py', 'media_request.py', 'media_conditioning.py', 'media_encoding.py', 'reference_sampler.py', 'lora_cache.py',
-                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'decode_ahead.py', 'resident_models.py', 'decode_stream.py', 'frames_beside.py', 'streamed_weights.py', 'around_cache.py', 'block_upload.py', 'shared_reading.py', 'weight_delta.py', 'weight_own.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
+                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'decode_ahead.py', 'resident_models.py', 'decode_stream.py', 'frames_beside.py', 'streamed_weights.py', 'around_cache.py', 'mapped_reads.py', 'block_upload.py', 'shared_reading.py', 'weight_delta.py', 'weight_own.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
                  'encoder_lowmem.py',
                  'kernel_capabilities.py', 'gpu_budget.py', 'worker.py', 'resident_worker.py', 'failure_cleanup.py',
                  'geometry.py', 'head_chunk.py', 'full_attention.py', 'dit_joined.py', 'dit_kernels.py', 'offload.py', 'packing.py', 'runtime.py',
@@ -141,8 +141,7 @@ ENCODING_FILES = ('encode_worker.py', 'encoder_session.py', 'encoder_lowmem.py',
                   'encoder_checkpoint.py', 'encoder_workspace.py', 'encoder_memory.py', 'conditioning.py',
                   'media_request.py', 'media_encoding.py', 'text_encoder/config.py', 'text_encoder/formats.py',
                   'text_encoder/inputs.py', 'text_encoder/layers.py', 'text_encoder/loader.py',
-                  'text_encoder/model.py', 'text_encoder/tokenizer.py', 'text_encoder/tokenizer_data/vocab.json',
-                  'text_encoder/tokenizer_data/merges.txt')
+                  'text_encoder/model.py', 'text_encoder/tokenizer.py', 'text_encoder/tokenizer_data/merges.json')
 TEXT_PACKAGES = ('torch', 'transformers', 'tokenizers', 'safetensors', 'numpy')
 
 
@@ -693,8 +692,7 @@ def candidate_plan(row, base, maximum=2, *, live_gpu_free=None, live_ram_availab
     # Nominate the measured high-value knobs independently; a shared result
     # predicts a candidate, never certifies another GPU or numerical equality.
     if (engine.get('linear_compute') == 'native-fp8' and engine.get('attention_cpu_outputs')
-            and engine.get('grouped_attention_outputs') and 0 < engine['head_chunk'] < 8
-            and engine['attention'].split('/')[-1] not in ('fa2', 'fa4')):
+            and engine.get('grouped_attention_outputs') and 0 < engine['head_chunk'] < 8):
         offer({'head_chunk': 8}, 'Test wider head groups before growing weight residency; keep the current window grouping',
               {'device': 'Linux Blackwell, 12 GiB whole-GPU / 28 GiB RAM cgroup',
                'geometry': {'width': 1344, 'height': 768, 'frames': 243},
@@ -728,7 +726,7 @@ def candidate_plan(row, base, maximum=2, *, live_gpu_free=None, live_ram_availab
     if engine.get('fp8_ff_recompute') and engine['linear_compute'] == 'native-fp8':
         offer({'fp8_ff_recompute': False}, 'Avoid recomputing FF activations before increasing weight storage',
               '1.046x in Ada probes; reserved bytes unchanged there; complete combined change also succeeded')
-    if engine['attention'].split('/')[-1] not in ('fa2', 'fa4') and engine['window_batch'] < 8:
+    if engine['window_batch'] < 8:
         offer({'window_batch': 8}, 'Try the fastest measured looped window batch; never enable packed varlen implicitly',
               'Isolated looped attention 1.20x, about 4% sampling; full local equivalence remains to be measured',
               risk='numerical-validation-required')

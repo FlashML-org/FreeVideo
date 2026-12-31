@@ -82,7 +82,8 @@ def task_request(spec, *, work_of=None, text_of=None):
         return dict(v=1, kind='refine', params=params), notes
     prompt = spec.get('prompt')
     if isinstance(prompt, dict):
-        prompt = text_of(prompt.get('from_job')) if text_of else None
+        written, then = text_of(prompt.get('from_job')) if text_of else None, prompt.get('then')
+        prompt = written + '\n' + then if isinstance(written, str) and isinstance(then, str) and then.strip() else written
     if not isinstance(prompt, str):
         raise Unresolved('the prompt')
     params = dict(prompt=prompt, width=spec['width'], height=spec['height'], seconds=spec['seconds'], seed=spec['seed'])
@@ -141,6 +142,14 @@ def aspect_of(width, height):
     return '%d:%d' % (width // common, height // common)
 
 
+def _previewed(quality, factor):
+    """The level a preview is of: a preview of an earlier version was sampled for 2x whatever its level, so as Light."""
+    from . import tiers
+    if quality in tiers.TIERS and tiers.TIERS[quality]['two_pass'] and tiers.TIERS[quality]['upscale'] != factor:
+        return next((name for name, row in tiers.TIERS.items() if row['two_pass'] and row['upscale'] == factor), quality)
+    return quality
+
+
 def card_settings(document):
     """A canvas shot card's settings for "reuse settings" (app/API.md, Cards: the request's own names), from a recipe's
     request and the values its run resolved; None for a second pass, which has no settings of its own. References are
@@ -156,7 +165,8 @@ def card_settings(document):
     sampling = params.get('sampling') or {}
     two_pass = sampling.get('two_pass', resolved.get('two_pass'))
     if params.get('quality'):
-        settings['quality'] = params['quality']
+        settings['quality'] = params['quality'] if not params.get('preview') or not resolved.get('two_pass') else \
+            _previewed(params['quality'], resolved.get('upscale_factor') or 2)
         if two_pass is None:
             try:
                 from .agent.spec import QUALITY

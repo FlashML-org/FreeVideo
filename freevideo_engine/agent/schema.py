@@ -298,12 +298,13 @@ def generation_media(*, local=False, enhance=False):
                                         if not enhance else 'A first or last frame request does not take a voice reference.'), allOf=rules)
 
 
-# The prompt an enhance job writes; fallback: the words to use when that job fails (a rewrite made in its turn).
-PROMPT_JOB = obj({'from_job': JOB, 'fallback': string(None)}, ('from_job',))
+# The prompt an enhance job writes; fallback: the words to use when that job fails (a rewrite made in its turn); then: words
+# put after what the job wrote as they stand (the fallback has them already).
+PROMPT_JOB = obj({'from_job': JOB, 'fallback': string(None), 'then': string(None)}, ('from_job',))
 
 
 @cached
-def generate(*, local=False):
+def generate(*, local=False, page=False):
     return obj(dict(kind={'const': 'generate', 'type': 'string', 'default': 'generate'},
         # The fields' meanings are in docs/AGENTS.md: the tool list every MCP request carries has no room for them.
         prompt={'oneOf': [string(None), PROMPT_JOB, {'const': ''}]},
@@ -316,6 +317,9 @@ def generate(*, local=False):
         seed=dict(number(0, 2**53 - 1, integer=True), type=['integer', 'null'], default=None),
         quality=enum((*QUALITY, FAST), default='light'),
         level=string(64, description="A saved level's id (GET /freevideo/levels)."),
+        # What a page says of a level a person chose there (levels.not_used): refuse it rather than make another, and the one that is
+        # set aside for this video. No tool or command has them.
+        **(dict(level_must={'type': 'boolean'}, level_set_aside=obj(dict(level=string(64), why=string(32)), ('level',))) if page else {}),
         allow_empty_prompt={'type': 'boolean', 'default': False},
         add_trigger_words={'type': 'boolean', 'default': True},
         sampling=obj(dict(two_pass={'type': 'boolean'}, base_steps=number(1, integer=True),
@@ -327,7 +331,7 @@ def generate(*, local=False):
                              strength=number(-100, 100, default=1)), ('name',))]}, high=None, default=[]),
         preview={'type': 'boolean', 'default': False},
         release_gpu_after={'type': 'boolean', 'default': False},
-        refine_from=nullable({'oneOf': [JOB, SAVED]}), force_regenerate={'type': 'boolean', 'default': False},
+        refine_from=nullable({'oneOf': [JOB, SAVED, obj({'file': FILE}, ('file',))]}), force_regenerate={'type': 'boolean', 'default': False},
         upscale_to=enum(UPSCALE_SIZES),
         continue_from={'oneOf': [obj({'from_job': JOB}, ('from_job',)), obj({'library': SAVED}, ('library',)),
                                  obj({'output': OUTPUT_VIDEO}, ('output',))]},
@@ -339,13 +343,16 @@ def generate(*, local=False):
             'chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts.'),
         takes=number(1, MAX_BATCH, integer=True, default=1),
         freevideo_enhance={'type': 'object'}, **common()),
-        allOf=[{'if': {'required': ['refine_from'], 'properties': {'refine_from': {'type': 'string'}}},
+        allOf=[{'if': {'required': ['refine_from'], 'properties': {'refine_from': {'type': ['string', 'object']}}},
                 'then': {'properties': {k: False for k in ('prompt', 'width', 'height', 'aspect', 'megapixels',
                     'seconds', 'seed', 'quality', 'level', 'sampling', 'media', 'loras', 'preview', 'continue_from',
                     'first_frame_reference', 'part_prompts', 'allow_empty_prompt', 'add_trigger_words', 'single',
                     'block_seconds')}},
                 'else': {'required': ['prompt']}},
                {'if': {'required': ['upscale_to']}, 'then': {'required': ['refine_from']}},
+               # A video the person brought in has no request of its own to go on with: it is made larger picture by picture.
+               {'if': {'required': ['refine_from'], 'properties': {'refine_from': {'type': 'object'}}},
+                'then': {'required': ['upscale_to'], 'properties': {'upscale_to': {'enum': ['fast', '4k']}}}},
                # An empty prompt only with allow_empty_prompt: true; otherwise it is refused at /prompt.
                {'if': {'not': {'required': ['allow_empty_prompt'], 'properties': {'allow_empty_prompt': {'const': True}}}},
                 'then': {'properties': {'prompt': {'oneOf': [string(None), PROMPT_JOB]}}}},
@@ -413,7 +420,7 @@ def image(*, local=False):
     return obj(dict(kind={'const': 'image', 'type': 'string'},
         prompt=dict(type='string', minLength=1),
         width=number(256, ANY_SIDE, integer=True, description='More pixels than the model makes (Qwen-Image 2.1 '
-            'about 4.3 MP, H3 Image about 16 MP) or a side over 65472: made smaller in the same shape; the result names both sizes.'), height=number(256, ANY_SIDE, integer=True),
+            'about 16 MP up to 4704 wide and 4096 tall, 4.3 MP in longer shapes and with pictures; H3 Image about 24 MP) or a side over 65472: made smaller in the same shape; the result names both sizes.'), height=number(256, ANY_SIDE, integer=True),
         aspect=enum(IMAGE_ASPECTS, description='Instead of width and height; 1:1 when all three are omitted.'),
         model=enum(('minimax-h3-image', 'qwen-image-2.1-turbo', 'moss-image-sft'), description='Omit for the installed one, or the one chosen on '
             'the picture page when several are installed. moss-image-sft (MOSS-Image) makes a picture from the prompt alone.'),
@@ -423,11 +430,11 @@ def image(*, local=False):
         loras=image_loras(),
         images=array({'oneOf': [FILE, obj(dict(file=FILE), ('file',))]}, high=16, description='Input files to change '
             'or combine, such as result.file of an earlier picture job; the prompt calls them image 1, image 2. '
-            'Qwen-Image takes at most 4, H3 Image 16; without a model, more than 4 goes to H3 Image.'),
+            'Qwen-Image takes at most 5, H3 Image 16; without a model, more than 5 goes to H3 Image.'),
         people=array(obj(dict(image=FILE, cast=CAST, name=string(None), x=number(0, 1), height=number(.05, 1),
                               feet=number(0, 1), facing=enum(('left', 'right')),
                               framing=enum(('full', 'half'), default='full')),
-                         oneOf=[{'required': ['image']}, {'required': ['cast']}]), 1, 3,
+                         oneOf=[{'required': ['image']}, {'required': ['cast']}]), 1, 4,
             description="First frame with people near the places you say; faces may not match the pictures exactly. "
             "x, height and feet run 0 to 1: x the centre across the width (0.5), height the figure's share of the frame "
             "height (0.62; head to waist for half), feet its lower edge from the top (the larger of 0.9 and height). "
@@ -435,8 +442,14 @@ def image(*, local=False):
         scene_image=FILE,
         mask=dict(FILE, description='The part of images[0] to make again, the rest kept: an input PNG of the '
             'same size, white where it changes, black elsewhere. Needs images; Qwen-Image only.'),
+        expand=obj({side: number(0, ANY_SIDE, integer=True) for side in ('left', 'top', 'right', 'bottom')},
+                   ('left', 'top', 'right', 'bottom'), description='Paint more around images[0], kept pixel for pixel: pixels '
+                   'added at each side, not all 0. prompt says what to show there, or is left out. One picture, no size; Qwen-Image only.'),
         **common()),
-        ('kind',), allOf=[{'if': {'not': {'required': ['scene_image']}}, 'then': {'required': ['prompt']}},
+        ('kind',), allOf=[{'if': {'not': {'anyOf': [{'required': ['scene_image']}, {'required': ['expand']}]}}, 'then': {'required': ['prompt']}},
+               {'if': {'required': ['expand']}, 'then': {'required': ['images'], 'properties': {
+                   'images': {'minItems': 1, 'maxItems': 1}, 'model': {'const': 'qwen-image-2.1-turbo'}},
+                   'not': {'anyOf': [{'required': [name]} for name in ('mask', 'people', 'scene_image', 'width', 'height', 'aspect')]}}},
                # Only Qwen-Image takes a mask (image_gen/service.py); with one, the first picture is the one changed.
                {'if': {'required': ['mask']}, 'then': {'required': ['images'], 'properties': {
                    'images': {'minItems': 1}, 'model': {'const': 'qwen-image-2.1-turbo'}},
@@ -448,7 +461,7 @@ def image(*, local=False):
                {'if': {'required': ['people']}, 'then': {'properties': {
                    key: number(256, ANY_SIDE, integer=True, multipleOf=32) for key in ('width', 'height')}}},
                {'if': {'required': ['model'], 'properties': {'model': {'const': 'qwen-image-2.1-turbo'}}}, 'then': {'properties': {
-                   'images': {'maxItems': 4}}}},
+                   'images': {'maxItems': 5}}}},
                {'if': {'required': ['width']}, 'then': {'required': ['height']}},
                {'if': {'required': ['height']}, 'then': {'required': ['width']}},
                {'if': {'required': ['aspect']},
@@ -468,8 +481,10 @@ def image_result():
 @cached
 def enhance(*, local=False):
     return obj(dict(kind={'const': 'enhance', 'type': 'string'}, text=string(12000),
-        seconds=number(1, MAX_SECONDS, default=10), media=nullable(generation_media(local=local, enhance=True)), **common()),
-        ('kind', 'text'), **{'x-job-kind': 'enhance'})
+        seconds=number(1, MAX_SECONDS, default=10), media=nullable(generation_media(local=local, enhance=True)),
+        skills=array(obj(dict(name=string(80), text=dict(type='string', maxLength=65536)), ('name', 'text')), high=5,
+                     description='Writing styles in order, for the wording only; about 8 KB is read, the result says how much.'),
+        **common()), ('kind', 'text'), **{'x-job-kind': 'enhance'})
 
 
 @cached
@@ -646,9 +661,9 @@ KINDS = dict(generate=generate, assemble=assemble, vlm=vlm, enhance=enhance, ima
 
 
 @cached
-def job_schema(*, local=False, refs=False, batch=False):
+def job_schema(*, local=False, refs=False, batch=False, page=False):
     # Music scores a joined cut, so it is not a storyboard row.
-    value = {'oneOf': [f(local=local) for kind, f in KINDS.items() if not (batch and kind in ('music', 'stems', 'finish_sound', 'voice_lines', 'voice', 'voice_say'))], 'x-discriminator': 'kind',
+    value = {'oneOf': [f(local=local, **(dict(page=True) if page and kind == 'generate' else {})) for kind, f in KINDS.items() if not (batch and kind in ('music', 'stems', 'finish_sound', 'voice_lines', 'voice', 'voice_say'))], 'x-discriminator': 'kind',
              'description': 'x-discriminator selects field diagnostics by kind; all accepted branches use standard oneOf.'}
     return batch_references(value) if refs else value
 
@@ -664,8 +679,8 @@ def batch_references(value):
 
 
 @cached
-def batch_schema(*, local=False):
-    return obj(dict(jobs=array(job_schema(local=local, refs=True, batch=True), 1, MAX_BATCH), ref=REF), ('jobs',), description='x-batch additionally checks earlier-row references and at most %d jobs after takes expansion.' % MAX_BATCH, **{'x-batch': True})
+def batch_schema(*, local=False, page=False):
+    return obj(dict(jobs=array(job_schema(local=local, refs=True, batch=True, page=page), 1, MAX_BATCH), ref=REF), ('jobs',), description='x-batch additionally checks earlier-row references and at most %d jobs after takes expansion.' % MAX_BATCH, **{'x-batch': True})
 
 
 def import_upload():
@@ -1747,8 +1762,8 @@ def validate(schema, value, *, refs=False):
     return value
 
 
-def validate_job(value, *, local=False, refs=False):
-    return validate(job_schema.shared(local=local, refs=refs), value)
+def validate_job(value, *, local=False, refs=False, page=False):
+    return validate(job_schema.shared(local=local, refs=refs, page=page), value)
 
 
 def request_contract(method, path, *, local=False):
@@ -2099,8 +2114,9 @@ def mcp_tool_schema(name):
     """The schema an MCP client shows its model. Each client sends every tool schema
     with every request, so a repeated shape is written out once and later named; the
     edit recipe is spelled out on the edit tool only, the screenplay on the planning tool
-    only (a film is planned before it is started), and a length its pattern already
-    fixes is not repeated. Calls still validate against tool_schema(name) here and on
+    only (a film is planned before it is started), a length its pattern already
+    fixes is not repeated, and a picture job in a batch leaves out the rules between its
+    fields, as the picture tool does: the field descriptions say them. Calls still validate against tool_schema(name) here and on
     the server."""
     value = drop_implied_lengths(tool_schema(name))
     if name == 'freevideo_session_events':
@@ -2108,6 +2124,8 @@ def mcp_tool_schema(name):
         value = dict(value, properties={k: v for k, v in value['properties'].items() if k != 'wait'})
     if name == 'freevideo_drama_start':
         value = dict(value, properties=dict(value['properties'], screenplay=dict(type='object', description=PLANNED)))
+    if name == 'freevideo_submit_batch':
+        value = without_picture_rules(value)
     if name != RECIPE_TOOL:
         def brief(node):
             if node.get('x-editor-recipe'):
@@ -2144,6 +2162,14 @@ def mcp_tool_schema(name):
             _replace(node, keyword, index, child)
         return node
     return rebuild(value, [])
+
+
+def without_picture_rules(value):
+    jobs = value['properties']['jobs']
+    kinds = [{k: v for k, v in kind.items() if k != 'allOf'} if kind.get('x-job-kind') == 'image' else kind
+             for kind in jobs['items']['oneOf']]
+    jobs = dict(jobs, items=dict(jobs['items'], oneOf=kinds))
+    return dict(value, properties=dict(value['properties'], jobs=jobs))
 
 
 def _replace(node, keyword, index, child):

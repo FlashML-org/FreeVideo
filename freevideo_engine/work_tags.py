@@ -1,7 +1,8 @@
 """The tags a person gives their works: one record, the same for every browser and device.
 
 `library-tags.json` in the installation holds {schema, record, rev, tags: [{id, name, color}], items: {work: [tag ids]},
-former, off, gone}. A work is named as the page names it: `video:<library id>` or `image:<picture file>`. The file is not in
+former, off, gone}. A work is named as the page names it: `video:<library id>` or `image:<picture file>`; a card of the
+library of characters, scenes and props (agent/cast.py) is `cast:<card id>`. The file is not in
 the user-data folder: earlier versions of FreeVideo remove every JSON file there that is not one of the page's values.
 
 A page says what was done, never the whole list, and changes are made one request at a time, so two devices at once
@@ -29,7 +30,7 @@ FILE = 'library-tags.json'
 OLD_KEY = 'freevideo.library.tags'   # web/library_meta.js TAGS_KEY
 COLORS = ('blue', 'green', 'amber', 'red', 'violet', 'grey')   # web/library_meta.js TAG_COLORS
 _TAG_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
-_WORK = re.compile(r'(?:video|image):[^\x00-\x1f\x7f\ud800-\udfff]{1,512}')
+_WORK = re.compile(r'(?:video|image):[^\x00-\x1f\x7f\ud800-\udfff]{1,512}|cast:c[0-9a-f]{12}')   # a card: agent/cast.py CARD
 _LOCK = threading.Lock()
 GONE_KEPT = 500
 

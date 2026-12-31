@@ -236,7 +236,7 @@ def dependency_status(root):
 def environment(root, env):
     result = dict(env)
     for name in ('CUDA_VISIBLE_DEVICES', 'CUDA_CACHE_PATH', 'TRITON_CACHE_DIR',
-                 'TORCHINDUCTOR_CACHE_DIR', 'FREEVIDEO_FA4_OVERLAY'):
+                 'TORCHINDUCTOR_CACHE_DIR'):
         result.pop(name, None)
     result.update(FREEVIDEO_DEVICE_BACKEND='mps', PYTORCH_ENABLE_MPS_FALLBACK='0',
                   PYTORCH_MPS_FAST_MATH='0', UV_NO_CONFIG='1')

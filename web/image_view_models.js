@@ -75,7 +75,7 @@ function useOf(model, state) {
         : t('about {size} GB', '约 {size} GB', { size: gbOf(state) }) : '';
     return {
         ready: model.id === IMAGE_MODELS[0].id ? t('Large, detailed images, up to 16 references', '大尺寸、细节多，最多 16 张参考图')
-            : model.id === 'moss-image-sft' ? t('Images from a text prompt', '根据文字提示出图') : t('Fast images, up to 4 references', '出图快，最多 4 张参考图'),
+            : model.id === 'moss-image-sft' ? t('Images from a text prompt', '根据文字提示出图') : t('Fast images, up to 5 references', '出图快，最多 5 张参考图'),
         missing: state.row?.blocked_by ? t('Not installed: another model is downloading; this one installs after it, or when you press Generate', '未安装：另一个模型正在下载，完成后才会安装这个，也可点生成')
             : t('Not installed: Generate installs it first, {size}', '未安装：点生成会先安装，{size}', { size }),
         downloading: state.paused ? pausedText(state) : state.verifying ? (state.unknown ? t('Verifying the files; usable when done', '正在校验文件，完成后可以使用') : t('Verifying the files {percent}%; usable when done', '正在校验文件 {percent}%，完成后可以使用', { percent: Math.floor(state.fraction * 100) })) : t('Downloading {percent}%; usable when done', '正在下载 {percent}%，完成后可以使用', { percent: Math.floor((state.fraction || 0) * 100) }),

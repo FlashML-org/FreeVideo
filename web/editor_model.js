@@ -5,17 +5,17 @@ import {markerFields} from './editor_transport_model.js';
 import {audioClipFields, audioTrackFields, normalizeAudioEdits, splitAudioFields} from './editor_audio_model.js';
 import {percent as speedPercent, speedRange, parseSpeedData, validateSpeedPair, sourceFrame, speedEdited, trimSpeed, splitSpeed, connectSpeedOperations} from './editor_speed_model.js';
 import {CHAIN_RULES} from './chain_rules.js';
+import {UNTITLED_EDIT_NAMES} from './editor_untitled.js';
 export const VERSION = 1;
 export const FPS = 24;
 // The continuing-part limits are chain_plan's (web/chain_rules.js): a part that continues another is at least
-// followSeconds long; a video with a continuing part shorter than fullSeconds has at most shortMaxParts parts unless
-// every part sees the first frame, any other at most maxParts. A new continuation starts at continueSeconds, or at
+// followSeconds long, and a video has at most maxParts parts, more than the longest one needs. A new continuation starts at continueSeconds, or at
 // shortContinueSeconds where a full part is too much for the device.
 export const RULES = Object.freeze({maxSeconds: 15, singleSeconds: 30, minSeconds: 2, tailSeconds: 5, lastSeconds: CHAIN_RULES.min_tail_seconds,
     followSeconds: CHAIN_RULES.min_part_seconds, fullSeconds: CHAIN_RULES.full_part_seconds,
     continueSeconds: CHAIN_RULES.continue_seconds, shortContinueSeconds: CHAIN_RULES.short_continue_seconds,
     step: 17, first: 5, overlap: 22,
-    maxTracks: 7, maxClips: 500, maxParts: CHAIN_RULES.max_parts, shortMaxParts: CHAIN_RULES.short_max_parts});
+    maxTracks: 7, maxClips: 500, maxParts: CHAIN_RULES.max_parts, steadyParts: CHAIN_RULES.steady_parts, videoSeconds: 7200});
 // Slice and bound user text by Unicode code points, never UTF-16 halves.
 export const truncateText = (text, limit) => Array.from(text).slice(0, limit).join('');
 // A copy is always told apart from its original; a project name has no length limit.
@@ -808,6 +808,9 @@ export function setVolume(record, id, volume) {
     return finish(next);
 }
 export const rename = (record, name, auto = false) => { const next = {...copy(record), name, ...(name !== record.name ? {keep_empty: true} : {})}; delete next.auto_name; return finish(auto ? {...next, auto_name: true} : next); };
+// An edit nobody has named is called by the words of its first part; a name the person gave stays.
+export const nameByWords = (record, words) => record.name && !record.auto_name && !UNTITLED_EDIT_NAMES.includes(record.name) ? record
+    : rename(record, truncateText(words.trim(), 40), true);
 export const setPictureSize = (record, width, height, size_mode = 'fixed') => finish({...copy(record), width, height, size_mode,
     ...(width !== record.width || height !== record.height || size_mode !== record.size_mode ? {keep_empty: true} : {})});
 export const setPicture = pictureEditor({copy, trackBy, check, pictureFit, finish});
@@ -820,8 +823,6 @@ export const MIN_PART_FRAMES = partFrames(RULES.followSeconds);
 export const FULL_PART_FRAMES = partFrames(RULES.fullSeconds);
 // The last part of a video, one no other part continues, may be as short as lastSeconds.
 export const MIN_TAIL_FRAMES = partFrames(RULES.lastSeconds);
-// The most parts one video may have (chain_plan.parts_limit).
-export const partsLimit = (short, firstFrame = false) => short && !firstFrame ? Math.min(RULES.maxParts, RULES.shortMaxParts) : RULES.maxParts;
 // The shortest a part that continues another may be; a device that cannot make a part that long keeps the general minimum.
 const followLeast = maxFollowSeconds => maxFollowSeconds >= RULES.followSeconds ? RULES.followSeconds : RULES.minSeconds;
 // A length to continue by, in whole seconds, raised to one that parts of followSeconds..maxFollowSeconds can add up to;
@@ -916,14 +917,11 @@ export function continuesBefore(record, id) {
 }
 // The lengths one range is generated in, as planRange lays them out on empty tracks.
 export const partLengths = (frames, {maxSeconds = RULES.maxSeconds, maxFollowSeconds = maxSeconds, continues = false, tail = true} = {}) => segmentLengths(frames, maxSeconds, maxFollowSeconds, continues, tail);
-// One video is generated in at most partsLimit parts: the longest range that still fits. A device whose continuing
-// parts are all short has the short-part limit.
-export function maxRangeFrames(record, {continues = false, maxSeconds = RULES.maxSeconds, maxFollowSeconds = maxSeconds, firstFrame = record.settings?.first_frame_reference === true}) {
-    const before = continues;
+// The longest range one press generates: the longest video, in the parts the track still has room for.
+export function maxRangeFrames(record, {continues = false, maxSeconds = RULES.maxSeconds, maxFollowSeconds = maxSeconds}) {
     const follow = Math.floor(Math.min(RULES.maxSeconds, maxFollowSeconds)) * FPS;
-    const parts = partsLimit(follow < RULES.fullSeconds * FPS, firstFrame);
-    // The part being continued is the first of them.
-    return before ? (parts - 1) * follow : Math.floor(Math.min(RULES.maxSeconds, maxSeconds)) * FPS + (parts - 1) * follow;
+    const parts = Math.max(1, RULES.maxClips - trackBy(record, 'v1').clips.length);
+    return Math.min(RULES.videoSeconds * FPS, (continues ? follow : Math.floor(Math.min(RULES.maxSeconds, maxSeconds)) * FPS) + (parts - 1) * follow);
 }
 // Manual boundaries use device limits, not the automatic fifteen-second preference.
 export function rangeParts(record, {start, frames, parts, continues, tail, maxSeconds = RULES.maxSeconds, maxFollowSeconds = maxSeconds}) {
@@ -996,8 +994,7 @@ export function planPlannedEnd(record, id, frame, limits = {}) {
     const earlier = [];
     for (let before = video && partBefore(record, video); draft(before); before = partBefore(record, before)) earlier.unshift(before);
     const before = partBefore(record, earlier[0] || video);
-    const lineage = before ? madeLineage(record, before) : {parts: 0, short: false};
-    const firstFrame = limits.firstFrame ?? record.settings?.first_frame_reference === true;
+    const lineage = before ? madeLineage(record, before) : 0;
     const candidates = new Map();
     const candidate = frame => {
         const {start, stop} = fitPlanned(geometry, 'end', frame);
@@ -1023,14 +1020,14 @@ export function planPlannedEnd(record, id, frame, limits = {}) {
             next = clips.find(clip => clip.start === at);
         }
         let problem = null;
-        try { if (video) problem = plannedPartsProblem(generationPlan(context, run), () => lineage, firstFrame); }
+        try { if (video) problem = plannedPartsProblem(generationPlan(context, run), () => lineage); }
         catch (error) {
             if (!(error instanceof EditError) || error.code !== 'range') throw error;
             // A frame-split tail may not fit the generation grid. Skip this candidate, including in hint bounds.
             problem = {code: error.code};
         }
         const result = {frame, seconds: (stop - start) / FPS, problem,
-            allowed: !['range', 'chain_too_long', 'chain_short_parts'].includes(problem?.code)};
+            allowed: !['range', 'chain_too_long'].includes(problem?.code)};
         candidates.set(stop, result); return result;
     };
     const initial = candidate(capped), wanted = initial.seconds;
@@ -1043,11 +1040,13 @@ export function planPlannedEnd(record, id, frame, limits = {}) {
     for (let seconds = wanted + 1; !chosen && seconds <= most / FPS; seconds++) {
         const next = candidate(first.start + seconds * FPS); if (next.allowed) chosen = next;
     }
-    // Bounds describe the entire feasible set, including any holes, rather than just the chosen adjustment.
-    for (let seconds = least; seconds <= most / FPS; seconds++) candidate(first.start + seconds * FPS);
-    const feasible = [...candidates.values()].filter(value => value.allowed).map(value => value.seconds);
+    // Bounds describe the entire feasible set rather than just the chosen adjustment. They are looked for from both
+    // ends: a video can be thousands of seconds long.
+    let shortest = null, longest = null;
+    for (let seconds = least; !shortest && seconds <= most / FPS; seconds++) { const next = candidate(first.start + seconds * FPS); if (next.allowed) shortest = next.seconds; }
+    for (let seconds = Math.floor(most / FPS); shortest && !longest && seconds >= least; seconds--) { const next = candidate(first.start + seconds * FPS); if (next.allowed) longest = next.seconds; }
     const result = {record: chosen ? layoutPlanned(record, id, 'end', chosen.frame, limits) : record,
-        least: feasible.length ? Math.min(...feasible) : null, most: feasible.length ? Math.max(...feasible) : null,
+        least: chosen && shortest ? Math.min(shortest, chosen.seconds) : shortest, most: chosen && longest ? Math.max(longest, chosen.seconds) : longest,
         problem: chosen ? null : initial.problem};
     plannedEndCache.set(record, {id, position, key, result});
     return result;
@@ -1354,48 +1353,56 @@ export function generationRequest(record, ids, {text, paths = {}, queue = false}
     }
     return frozen({blocks, plan});
 }
-// Whether a part made before a request is a short continuing part: what the engine kept of it is its new frames.
-const madeShort = clip => (clip.source ? clip.length : clip.frames) + RULES.overlap < FULL_PART_FRAMES;
-// The parts the finished or queued part `clip` was continued through on the timeline, itself included, and whether
-// a continuing part among them is short.
+// How many parts the finished or queued part `clip` was continued through on the timeline, itself included.
 function madeLineage(record, clip) {
-    let parts = 1, short = false;
+    let parts = 1;
     for (let before = partBefore(record, clip), seen = new Set([clip.id]); before && !seen.has(before.id); before = partBefore(record, before)) {
-        short = short || madeShort(clip); parts += 1; seen.add(before.id); clip = before;
+        parts += 1; seen.add(before.id); clip = before;
     }
-    return {parts, short};
+    return parts;
 }
 // What the engine refuses in a generation request (chain_runner checks the same before anything runs): a continuing
-// part shorter than followSeconds, a video continued through more than maxParts parts, or one with a short
-// continuing part through more than partsLimit allows. Parts made before the request count as the timeline shows
-// them. Returns {code, parts, limit} for the first problem, or null.
-export function partsProblem(record, ids, {firstFrame = record.settings?.first_frame_reference === true, sourceLineage = {}} = {}) {
-    const rows = generationPlan(record, generationClips(record, ids));
-    return plannedPartsProblem(rows, clip => {
-        // A video chosen from the library counts the parts it was made in, when they are known.
-        const inherited = clip.source ? sourceLineage[`${clip.source.kind}:${clip.source.id}`] : null;
-        const known = inherited && inherited.known !== false && Number.isInteger(inherited.parts) && inherited.parts > 0;
-        return known ? {parts: inherited.parts, short: inherited.short === true} : madeLineage(record, clip);
-    }, firstFrame);
+// part shorter than followSeconds, or a video continued through more than maxParts parts. Parts made before the
+// request count as the timeline shows them. Returns {code, parts, limit} for the first problem, or null.
+export function partsProblem(record, ids, {sourceLineage = {}} = {}) {
+    return plannedPartsProblem(generationPlan(record, generationClips(record, ids)), clip => earlierParts(record, clip, sourceLineage));
 }
-function plannedPartsProblem(rows, previousLineage, firstFrame) {
+// A video chosen from the library counts the parts it was made in, when they are known.
+function earlierParts(record, clip, sourceLineage) {
+    const inherited = clip.source ? sourceLineage[`${clip.source.kind}:${clip.source.id}`] : null;
+    const known = inherited && inherited.known !== false && Number.isInteger(inherited.parts) && inherited.parts > 0;
+    return known ? inherited.parts : madeLineage(record, clip);
+}
+// How many parts the longest video of this choice (a range, or parts not made yet) will have, those before it counted; 0 when it cannot be told.
+// `added`: only the parts this choice adds to it.
+export function videoParts(record, selection, {sourceLineage = {}, added = false, ...limits} = {}) {
+    const earlier = clip => added ? 0 : earlierParts(record, clip, sourceLineage);
+    try {
+        if (selection?.kind === 'clip') return Math.max(0, ...plannedParts(generationPlan(record, generationClips(record, selection.ids)), earlier));
+        if (selection?.kind !== 'range') return 0;
+        const head = trackBy(record, 'v1').clips.find(clip => clip.start === selection.start), before = head && partBefore(record, head);
+        return rangeParts(record, {...selection, ...limits}).length + (before ? earlier(before) : 0);
+    } catch { return 0; }
+}
+function plannedPartsProblem(rows, previousLineage) {
     const followed = new Set(rows.map(row => row.before?.id));
     if (rows.some(row => row.before && row.request_frames < (followed.has(row.clip.id) ? MIN_PART_FRAMES : MIN_TAIL_FRAMES))) return {code: 'chain_part_too_short', parts: null, limit: RULES.followSeconds};
+    const parts = Math.max(...plannedParts(rows, previousLineage));
+    return parts > RULES.maxParts ? {code: 'chain_too_long', parts, limit: RULES.maxParts} : null;
+}
+// For each row, how many parts its video has up to it.
+function plannedParts(rows, previousLineage) {
     const lineage = new Map();
     for (const row of rows) {
-        const previous = !row.before ? {parts: 0, short: false} : lineage.get(row.before.id) ?? previousLineage(row.before);
-        lineage.set(row.clip.id, {parts: previous.parts + 1, short: previous.short || !!row.before && row.request_frames < FULL_PART_FRAMES});
+        lineage.set(row.clip.id, (!row.before ? 0 : lineage.get(row.before.id) ?? previousLineage(row.before)) + 1);
     }
-    const values = [...lineage.values()], parts = Math.max(...values.map(value => value.parts));
-    if (parts > RULES.maxParts) return {code: 'chain_too_long', parts, limit: RULES.maxParts};
-    const limit = partsLimit(true, firstFrame), short = Math.max(0, ...values.filter(value => value.short).map(value => value.parts));
-    return short > limit ? {code: 'chain_short_parts', parts: short, limit} : null;
+    return [...lineage.values()];
 }
 // Sets the continuation draft `id` (a planned part that continues the one before it) to `seconds` whole seconds,
 // keeping its start; the drafts that continue it move with its end. Refused with 'range' for a length a continuing
 // part cannot have on this device or where there is no room, and with the engine's code (partsProblem) where the
 // new length would make the video one the engine refuses.
-export function setContinuationSeconds(record, id, seconds, {maxSeconds = RULES.maxSeconds, maxFollowSeconds = maxSeconds, firstFrame} = {}) {
+export function setContinuationSeconds(record, id, seconds, {maxSeconds = RULES.maxSeconds, maxFollowSeconds = maxSeconds} = {}) {
     const members = pair(record, id); check(members.length, 'missing'); busy(members);
     check(members.every(clip => clip.pending && !clip.source), 'unsupported');
     const video = members.find(clip => trackOf(record, clip.id).id === 'v1');
@@ -1421,9 +1428,9 @@ export function setContinuationSeconds(record, id, seconds, {maxSeconds = RULES.
     // The drafts it continues are generated with it, so the whole video is checked.
     const earlier = [];
     for (let before = partBefore(record, video); before && before.pending === 'draft' && !before.source && !earlier.includes(before); before = partBefore(record, before)) earlier.unshift(before);
-    const ids = [...earlier, ...run].map(clip => clip.id), options = firstFrame === undefined ? {} : {firstFrame};
-    const problem = partsProblem(next, ids, options);
-    if (problem && problem.code !== partsProblem(record, ids, options)?.code) throw Object.assign(new EditError(problem.code), {parts: problem.parts, limit: problem.limit});
+    const ids = [...earlier, ...run].map(clip => clip.id);
+    const problem = partsProblem(next, ids);
+    if (problem && problem.code !== partsProblem(record, ids)?.code) throw Object.assign(new EditError(problem.code), {parts: problem.parts, limit: problem.limit});
     return next;
 }
 function update(record, ids, change) {
@@ -1463,7 +1470,7 @@ export function fill(record, id, {source, frames, width, height, skip_frames = 0
     const active = activate(record, id);
     source = sourceData(source); check(whole(frames, 1) && whole(skip_frames) && whole(skip_audio_samples, 0, Number.MAX_SAFE_INTEGER), 'range');
     check(pair(active, id).every(clip => clip.job === job), 'job');
-    check(pair(active, id).every(clip => skip_frames + clip.frames <= frames), 'range');
+    check(pair(active, id).every(clip => speedRange({...clip, in: skip_frames, length: frames})), 'range');
     const sized = copy(active);
     if (pair(active, id).some(clip => trackBy(active, 'v1').clips.includes(clip))) followFirstSize(sized, width, height);
     const next = update(sized, [id], clip => {

@@ -78,7 +78,7 @@ UNREACHABLE_ROUNDS = 2
 REPLACE_RESERVE = 256 * 2**20
 # What a source says when the connection itself is gone (network.download's classes); an HTTP answer, a wrong size or
 # a damaged file is not tried again.
-CONNECTION_LOST = frozenset(('dns', 'connect', 'timeout', 'reset', 'no-progress', 'proxy'))
+CONNECTION_LOST = frozenset(('dns', 'connect', 'timeout', 'reset', 'no-progress', 'proxy', 'incomplete'))
 
 
 def connection_lost(error):
@@ -112,10 +112,12 @@ def unreachable_names(errors):
     return listed
 
 
-def models(plan):
+def models(plan, *, beside=False):
+    """`beside`: the installation in use goes on making videos meanwhile (prefetch). What is made here then leaves the disk to a video; a
+    setup proper never waits for one, because that one may wait for the setup."""
     retained = []
     try:
-        _models(plan, retained)
+        _models(plan, retained, beside)
     except BaseException as error:
         # All download/verifier threads have stopped before names are restored.
         for root, path, kept, approved, prior in reversed(retained):
@@ -126,7 +128,7 @@ def models(plan):
         raise
 
 
-def _models(plan, retained):
+def _models(plan, retained, beside=False):
     # Use the same canonical spelling as compact_sources/ownership, including
     # Windows 8.3 temporary-directory aliases. Keep managed_model's link and
     # ownership checks intact; a different spelling must not lose the receipt.
@@ -144,8 +146,14 @@ def _models(plan, retained):
     # One that is damaged is no reason to stop: the whole file comes instead, and is the one that is read.
     files = without_held(files, prepared, lambda path, size, sha256: verified(
         path, dict(bytes=size, sha256=sha256), stamps, mode=mode, progress=byte_progress('verify_progress', path)))
+    from . import one_base
     if len(files) != len(all_files):
         save(ledger, stamps, durable=True)      # verify_cache does not read them again
+    files += one_base.along(root, prepared, files, planned=plan.get('beside_files') or [])
+    from . import setup_under_way, whole_from_base
+    made_here = whole_from_base.instead(root, prepared, files, only=plan.get('from_base') or [], but=(plan.get('local_models') or {}).get('matches', {}))
+    waiting = {row['file'] for row, *_ in made_here}
+    files = [row for row in files if row['file'] not in waiting] + [small for _, small, _ in made_here]
     from .storage import release_owned
     release = lambda path: release_owned(root, model_dir, path)    # an FP32 shard goes only where this installation owns it
     from .local_models import key as local_key, import_file
@@ -205,7 +213,7 @@ def _models(plan, retained):
 
     from .model_status import ModelProgress, NAMES, family
     model_progress = ModelProgress([(entry[0], 'found') for entry in local_files] +
-                                   [(entry[0], 'download') for entry in missing], emit)
+                                   [(entry[0], 'download') for entry in missing] + [(row, 'found') for row, *_ in made_here], emit)
     model_progress.update()
 
     def complete(row, path, stamp, operation, origin=None):
@@ -217,7 +225,7 @@ def _models(plan, retained):
                 record_download(root, path, row, origin=origin)
             save(ledger, stamps, durable=True)
             ready[0] += 1
-            emit('model_ready', index=ready[0], total=len(files), file=str(path),
+            emit('model_ready', index=ready[0], total=len(files) + len(made_here), file=str(path),
                  verification=stamp.get('method'), operation=operation)
         model_progress.update(row, phase='ready', done=row['bytes'], local=operation != 'download')
 
@@ -557,6 +565,25 @@ def _models(plan, retained):
                 future.cancel()
             pool.shutdown(wait=True, cancel_futures=True)
         try_again()
+
+    def make_here():
+        """The whole files made from the ones a model beside brought (whole_from_base); one that cannot be made is downloaded after all."""
+        def target(row):
+            return model_target(row, model_dir, encoder_dir, prepared['directory'])
+        def made(row, index):
+            complete(row, target(row), dict(file_identity(target(row), row), method='full_content_hash_made_here'), 'make', 'download')
+            emit('model_making', index=index, total=len(made_here), file=target(row).name)
+        emit('model_making', index=0, total=len(made_here), file='')
+        def waits(index, waiting):
+            emit('model_making', index=index, total=len(made_here), file='', waits=waiting)
+        left = whole_from_base.make([(row, target(row), target(small), base) for row, small, base in made_here], check=check, made=made,
+                                    way=lambda: beside and setup_under_way.video_made(root), waits=waits)
+        if left:
+            for row in left:
+                emit('model_not_made', file=str(target(row)))
+                model_progress.files[(row['repo'], row['file'])]['origin'] = 'download'
+            missing[:] = [(row, target(row), Path(prepared['directory']), None) for row in left]
+            download_missing()
     # One bounded disk verifier plus a bounded native multi-connection
     # downloader. Same-file SDK concurrency and its live RAM guard remain
     # unchanged; file_workers only overlaps separate files.
@@ -568,6 +595,8 @@ def _models(plan, retained):
             download_missing()
             if verification is not None:
                 verification.result()
+            if made_here:
+                make_here()
         except BaseException as error:
             stopped.set()
             model_progress.update(phase='paused')
@@ -583,6 +612,7 @@ def _models(plan, retained):
     # Every file is in place and checked: a decoder FP32 shard whose FP16 file came by download (the local conversion did
     # not check) is of no more use.
     vae_files.remove_superseded(all_files, model_dir, release)
+    whole_from_base.tidy(prepared, all_files)
     # JSON is valid YAML and safely represents spaces and punctuation in paths.
     save(root / 'encoder-paths.yaml', {'freevideo': {'base_path': str(encoder_dir), 'text_encoders': 'text_encoders/'}},
          durable=True)
@@ -687,15 +717,18 @@ def prefetch(plan, out):
     otherwise machine.json and prepared-cache.json are not touched.
     The setup run that switches afterwards finds every file present and verified.
     """
+    from .base_model import none_installed
     from .prepared_model import files as prepared_files
     root = Path(plan['root']).expanduser().resolve()
     prepared = plan.get('prepared_model')
     if not prepared or plan.get('reuse_cache'):
         raise ValueError('Prefetch needs a prepared model this installation does not use yet')
     machine = json.loads((root / 'machine.json').read_text(encoding='utf-8'))
-    if not machine.get('ready') or not machine.get('cache'):
+    # One that has only models installed beside, and none of its own yet, makes videos too.
+    none = none_installed(machine)
+    if not machine.get('ready') or not (machine.get('cache') or none):
         raise ValueError('Prefetch runs beside a working installation; complete setup first')
-    if Path(machine['cache']).resolve() == Path(prepared['cache']).resolve():
+    if not none and Path(machine['cache']).resolve() == Path(prepared['cache']).resolve():
         raise ValueError('This prepared model is already in use')
     with runtime_lock(root / 'setup.lock', inherit=False):
         encoder_repair = any(Path(row['path']).resolve().is_relative_to(Path(plan['encoder_dir']).resolve())
@@ -708,7 +741,7 @@ def prefetch(plan, out):
         if encoder_repair:
             readiness(False)
         try:
-            models(plan)
+            models(plan, beside=not encoder_repair)
         except BaseException as error:
             # models() restored every retained file unless it says otherwise.
             if encoder_repair and not any(note.startswith('Could not restore')

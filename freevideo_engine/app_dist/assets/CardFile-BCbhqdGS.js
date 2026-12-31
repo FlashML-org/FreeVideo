@@ -1,1 +1,0 @@
-import{Cu as e,Xm as t,ph as n,qp as r}from"./opening-g61LN2NV.js";import{Jt as i,Yt as a}from"./cardparts-DmOzpnPL.js";var o=t();function s({card:t,lost:s}){let{busy:c,choose:l}=a(n(),t.id,s);return(0,o.jsx)(i,{name:s.name||e(t.type),line:r(`File not found`,`找不到原文件`),act:t.locked?void 0:l,label:c?r(`Uploading`,`正在上传`):r(`Choose again`,`重新选择`)})}export{s as default};

@@ -108,8 +108,15 @@ def import_title(value):
     from .model_status import NAMES
     if value['kind'] == 'runtime':
         return '正在导入运行组件'
-    name = pack_name(value['files'][0]['path']) if value['files'] else ''
-    return '正在导入' + next((chinese for _, chinese in NAMES.values() if name.startswith(chinese)), '离线包')
+    return '正在导入' + NAMES.get(package_model(value['files']), ('', '离线包'))[1]
+
+
+def package_model(rows):
+    """Which of model_status.NAMES a package of these files holds, or None. Every package also carries licence texts and small settings:
+    its largest file says what it is."""
+    from .model_status import NAMES
+    name = pack_name(max(rows, key=lambda row: row.get('bytes') or 0)['path']) if rows else ''
+    return next((key for key, (_, chinese) in NAMES.items() if name.startswith(chinese)), None)
 
 
 def pack_title(path, zh=False):
@@ -638,11 +645,19 @@ def reusable_files(value, destination, present):
 
 def model_package_count(runtime, models):
     """Count usable packages, including those whose extraction was cleaned."""
+    return imported_models(runtime, models)['count']
+
+
+def imported_models(runtime, models):
+    """{count, usable, incomplete}: how many of the packages can be used, and which of model_status.NAMES those hold, each once and in
+    that order. `incomplete`: a package that is there but not whole. One that is gone was installed, or removed, and one whose files went
+    into an installation came in whole, whatever became of them there: nothing is said."""
+    from .model_status import NAMES
     model, verified = installed_models(runtime) if runtime else (None, {})
     groups = {pack_name(row['path']) for row in model['files']} if model else set()
     groups -= {pack_name(row['path']) for row in model['files']
                if row['path'] not in verified} if model else set()
-    count = 0
+    count, usable, incomplete = 0, {package_model([row for row in model['files'] if pack_name(row['path']) == name]) for name in groups} if model else set(), set()
     installed = {}
     for root in models:
         try:
@@ -651,7 +666,7 @@ def model_package_count(runtime, models):
             inventory(rows)
             known = stamps(root)
             references = known.get('installed_files', {})
-            complete = True
+            complete, whole = True, True
             for row in rows:
                 if row['path'] in references:
                     ref = references[row['path']]
@@ -660,16 +675,24 @@ def model_package_count(runtime, models):
                     prior, found = installed[ref]
                     complete = same_model_file(prior, row) and row['path'] in found
                 else:
-                    current = stamp(inside(root, row['path']))
-                    complete = current[0] == row['bytes'] and known.get(row['path']) == [*current, row['sha256']]
+                    try:
+                        current = stamp(inside(root, row['path']))
+                    except FileNotFoundError:
+                        current = None
+                    # Another time alone (a folder copied to another disk) is no file that did not come in: it is read again when installed.
+                    whole = current is not None and current[0] == row['bytes']
+                    complete = whole and known.get(row['path']) == [*current, row['sha256']]
                 if not complete:
                     break
             if complete and rows:
                 count += 1
+                usable.add(package_model(rows))
                 groups -= {pack_name(row['path']) for row in rows if row['path'] != 'models/model-pack.json'}
+            elif not whole:
+                incomplete.add(package_model(rows))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    return count + len(groups)
+    return dict(count=count + len(groups), usable=[key for key in NAMES if key in usable], incomplete=[key for key in NAMES if key in incomplete - usable])
 
 
 def model_packages_at(destination):

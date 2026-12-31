@@ -407,6 +407,15 @@ class ReportDownloads:
                 logging.getLogger(__name__).warning('[FreeVideo] Could not update the report index after a deletion.')
 
     @staticmethod
+    def numbers(root):
+        """{number: path below `root`} of the runs that can be read, in the order they began."""
+        try:
+            rows = json.loads(shared_file.read_text(Path(root) / '.agent' / 'report-ids.json'))
+        except (OSError, ValueError):
+            return {}
+        return {token: relative for relative, token in ReportDownloads._tokens(rows).items() if ReportDownloads._inside(relative)}
+
+    @staticmethod
     def tokens(output_directory):
         """Report token of each saved video, keyed by its path below <output>/FreeVideo; the newest run wins."""
         index = Path(output_directory) / 'FreeVideo' / '.agent' / 'report-ids.json'
@@ -607,6 +616,9 @@ def register():
         if value is None:
             raise web.HTTPNotFound(text='')
         return web.json_response(value, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+    from . import run_log
+    run_log.register(server, REPORTS)
 
     @server.routes.get('/freevideo/frame-preview/{report_id}')
     async def frame_preview(request):

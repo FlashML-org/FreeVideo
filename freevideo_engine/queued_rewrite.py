@@ -171,7 +171,11 @@ class QueuedRewrites:
                     else:
                         from .prompt_vlm import assets
                         assets.settle(service.installation()[0])
-                    self.job = service.start('rewrite', dict(found[1]['body']))['job']
+                    from .prompt_vlm.skills import usable
+                    body = dict(found[1]['body'])
+                    if 'skills' in body:
+                        body['skills'] = usable(body['skills'])     # a style that cannot be read costs the video no rewrite
+                    self.job = service.start('rewrite', body)['job']
                 except (ValueError, OSError) as error:
                     self._fall_back(row, str(error) if isinstance(error, ValueError) else 'rewrite_failed')
                     continue
@@ -222,8 +226,8 @@ class QueuedRewrites:
             inputs = row.prompt[node]['inputs']
             inputs.pop(ENHANCE_KEY, None)
             inputs['text'] = with_definitions(str(status['text']), text, inputs.get('text'))
-            self._versions(row, node, request, rewritten=text, report=status.get('rewrite_report_id'))
-            self._mark(row, 'rewritten', rewritten=text)
+            self._versions(row, node, request, rewritten=text, report=status.get('rewrite_report_id'), skills=status.get('skills'))
+            self._mark(row, 'rewritten', rewritten=text, **({'skills': status['skills']} if status.get('skills') else {}))
             self.job, self.index = None, self.index + 1
         front.updated()
 
@@ -240,7 +244,7 @@ class QueuedRewrites:
         front.updated()
 
     @staticmethod
-    def _versions(row, node, request, *, rewritten, report):
+    def _versions(row, node, request, *, rewritten, report, skills=None):
         """The node's saved prompt versions, which the result and the history read: both texts, the one used selected."""
         original = request.get('original') if isinstance(request.get('original'), str) else row.prompt[node]['inputs'].get('text', '')
         for extra in (row.extra, row.public_extra):
@@ -249,8 +253,9 @@ class QueuedRewrites:
                 if isinstance(item, dict) and str(item.get('id')) == str(node):
                     properties = item.setdefault('properties', {})
                     versions = dict(properties.get('freevideo_prompt_versions') or {}, enabled=True, original=original)
+                    versions.pop('skills', None)      # those of an earlier rewrite
                     if rewritten is not None:
-                        versions.update(rewritten=rewritten, selected='rewritten')
+                        versions.update(rewritten=rewritten, selected='rewritten', **({'skills': skills} if skills else {}))
                     else:
                         versions['selected'] = 'original'
                     properties['freevideo_prompt_versions'] = versions

@@ -7,15 +7,18 @@ from pathlib import Path
 import re
 import sys
 
+from .tiers import RETIRED_ATTENTION
 from .hardware import installed_backends
 from .installed_packages import read_once
 from .paths import INSTALL_UNREADABLE, data_root, model_code_listed, model_code_readable
 from .triton_compat import temp_root
 
-PACKAGES = ('torch', 'triton', 'triton-windows', 'diffusers', 'sageattention', 'flash-attn', 'flash-attn-4')
+PACKAGES = ('torch', 'triton', 'triton-windows', 'diffusers', 'sageattention')
+# Receipts written before two backends were taken out still name their packages; a recorded failure of another kernel still counts.
+RETIRED_PACKAGES = ('flash-attn', 'flash-attn-4')
 COMPUTE_FILES = ('attention.py', 'backends/__init__.py', 'backends/base.py', 'backends/cuda.py',
                  'backends/cuda_attention.py', 'probe.py', 'fp8_gemm.py', 'fp8_ops.py', 'int8_ops.py', 'weight_only.py',
-                 'kernel_capabilities.py', 'doctor.py', 'fa4_guard.py', 'triton_compat.py', 'runtime.py',
+                 'kernel_capabilities.py', 'doctor.py', 'triton_compat.py', 'runtime.py',
                  'head_chunk.py', 'blocks.py', 'packing.py', 'dependencies.json')
 
 
@@ -36,13 +39,11 @@ def package_versions():
 
 def identity(hardware, versions=None):
     package = Path(__file__).parent
-    overlay = data_root() / 'vendor/fa4-b26-valid-tile/flash_attn/cute/flash_fwd.py'
     return dict(schema_version=1,
                 hardware={k: v for k, v in hardware.to_dict().items() if k in (
                     'gpu_name', 'capability', 'vram_total', 'system', 'torch_version',
                     'cuda_version', 'gpu_uuid', 'driver_version')},
                 python=str(Path(sys.executable).resolve()),
-                fa4_overlay_sha256=hashlib.sha256(overlay.read_bytes()).hexdigest() if overlay.is_file() else None,
                 packages=versions if versions is not None else package_versions(),
                 source_sha256={name: hashlib.sha256((package / name).read_bytes()).hexdigest()
                                for name in COMPUTE_FILES})
@@ -179,9 +180,8 @@ def _comparable(saved, expected, discovered):
     """The same architecture and packages: only the card, the driver or FreeVideo's own files may differ."""
     identity = saved['identity']
     return (all(identity['hardware'][key] == expected['hardware'][key] for key in ('system', 'capability', 'torch_version', 'cuda_version'))
-            and identity['packages'] == expected['packages']
-            and identity.get('fa4_overlay_sha256') == expected['fa4_overlay_sha256']
-            and set(saved['installed_attention_packages']) == set(discovered))
+            and {k: v for k, v in identity['packages'].items() if k not in RETIRED_PACKAGES} == expected['packages']
+            and set(saved['installed_attention_packages']) - set(RETIRED_ATTENTION) == set(discovered))
 
 
 def _saved_receipt():

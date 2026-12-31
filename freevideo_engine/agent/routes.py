@@ -299,7 +299,7 @@ def capabilities(port, jobs):
     from ..comfy_bridge import installation
     from .guide import GUIDE
     try:
-        root, machine = installation()
+        root, machine = installation(standing=True)         # while a setup works on it, requests are taken and wait
         ready, problem = True, None
     except (OSError, ValueError) as error:
         root, machine, ready, problem = None, {}, False, errors.ERRORS['not_ready'][2]
@@ -389,7 +389,7 @@ def plan(port, value, jobs=None):
             raise continuation_unavailable()
     canvas = geometry(spec['width'], spec['height'], seconds=spec['seconds'])
     # What the job will sample, decided as the generation decides it: a preview keeps the requested canvas and its
-    # half-size first pass; a small size is rendered larger; the factor is the one the job's graph carries.
+    # level's first pass; a small size is rendered larger; the factor is the one the job's graph carries.
     sampled, _ = sampling_canvas(canvas, staged=spec['preview'])
     passes = sampling_plan(sampled, spec['two_pass'], spec['task'], base_steps=spec['base_steps'],
                            refine_steps=spec['refine_steps'], staged=spec['preview'], scale=specs.upscale_factor(spec),
@@ -1328,6 +1328,8 @@ def register():
             value['waiting_for'] = len(view['waiting_for'])
         if view.get('error'):
             value['error'] = view['error']
+        if view.get('acceleration_not_used'):
+            value['acceleration_not_used'] = view['acceleration_not_used']
         report_id = (view.get('error') or {}).get('report_id') or (view.get('result') or {}).get('report_id')
         if isinstance(report_id, str) and re.fullmatch(r'[a-f0-9]{32}', report_id):
             value['report_id'] = report_id
@@ -1417,8 +1419,10 @@ def register():
         """The prompt a job is made from, in full: its own, or the text of the enhancement it takes it from (once there)."""
         prompt = row['spec'].get('prompt')
         if isinstance(prompt, dict) and isinstance(prompt.get('from_job'), str):
-            other = known.get(prompt['from_job']) or {}
+            other, then = known.get(prompt['from_job']) or {}, prompt.get('then')
             prompt = (other.get('result') or {}).get('text') if other.get('kind') == 'enhance' else None
+            if isinstance(prompt, str) and prompt.strip() and isinstance(then, str) and then.strip():
+                prompt += '\n' + then
         return prompt.strip() if isinstance(prompt, str) and prompt.strip() else None
 
     def chat_card(row, known):

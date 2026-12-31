@@ -17,6 +17,7 @@ from .attention import WindowAttention
 from .backends import get_backend
 from . import base_model
 from .paths import base_path, checkpoint_path
+from .pin_ahead import closed_when_a_load_fails
 from .processes import pin_attention_priority
 from .torch_compat import empty_host_cache
 
@@ -113,6 +114,7 @@ class Engine:
     interval_heads = None   # those of an acceleration LoRA that has output heads for parts of the sampling time
 
     @torch.no_grad()
+    @closed_when_a_load_fails
     def __init__(self, cache, *, base=None, checkpoint=None,
                  attention='dense', prefetch=True, adaln_cache=False,
                  inference_kernels=False, query_chunk=0, ff_chunk=0, head_chunk=0,
@@ -426,6 +428,18 @@ class Engine:
         from .block_upload import ahead
         reads_ahead = ahead([weight_file(f'blocks/{index:02d}.safetensors') for index in range(resident_blocks)],
                             [f'transformer_blocks.{index}.' for index in range(resident_blocks)], model.transformer_blocks)
+        pins_ahead = None
+        if stream_weights and pin_host_gb and streamed_source is None and fast is None and not online_lora and adaln_cache:
+            # Locked on their own thread from here on; the end of this load takes them over.
+            from . import pin_ahead
+            streamed = range(resident_blocks, len(model.transformer_blocks))
+            refiners = range(len(model.token_refiner.refiner_blocks) if offload_refiner and not cache_refined_text else 0)
+            count = len(refiners) + len(streamed)
+            pins_ahead = self.pins_ahead = pin_ahead.ahead(
+                [weight_file('root.safetensors')] * bool(refiners) + [weight_file(f'blocks/{index:02d}.safetensors') for index in streamed],
+                [f'token_refiner.refiner_blocks.{index}.' for index in refiners] + [f'transformer_blocks.{index}.' for index in streamed],
+                self._pin_order(count, attention_cpu_outputs and cache_refined_text), lock_bytes,
+                capacity=self._pin_capacity, first=change.read if change is not None else None)
         with readers, reads_ahead or contextlib.nullcontext():
             for prepared, index in enumerate(block_order, 1):
                 if should_stop is not None and should_stop():
@@ -523,8 +537,8 @@ class Engine:
             raise RuntimeError('Some transformer parameters are still on meta')
         model.eval().requires_grad_(False)
         from src.models.hybrid_transform import set_inference_mode, set_softmax_backend
-        # Engine supplies every window call, including the official cuDNN/FA4
-        # pair. Avoid upstream auto importing an unselected optional FA4 package.
+        # Engine supplies every window call. Avoid upstream auto importing an
+        # unselected optional attention package.
         set_softmax_backend(model, 'flex')
         from .local_build import activate, install_vdn
         if activate():
@@ -600,16 +614,18 @@ class Engine:
                 pin_start = time.perf_counter()
                 pin_layers = self.offload_layers
                 if stream_weights and attention_cpu_outputs and cache_refined_text and not windows():
-                    from .streamed_weights import interleaved_layer_order
-                    pin_layers = [self.offload_layers[index] for index in interleaved_layer_order(len(self.offload_layers))]
+                    pin_layers = [self.offload_layers[index] for index in self._pin_order(len(self.offload_layers), True)]
                     pin_order = 'interleaved'
                 self.pinned_model_bytes = self.device_backend.pin_layer_weights(pin_layers, max_bytes=lock_bytes if pin_host_gb else None,
                                                            headroom_bytes=host_headroom,
                                                            nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
                                                            commit_reserve_bytes=self.gpu_commit_reserve(),
                                                            progress=pin_report, limits=pin_limits,
-                                                           source=self._pin_source(online_lora))
+                                                           source=self._pin_source(online_lora), ahead=pins_ahead)
                 pin_seconds = time.perf_counter() - pin_start
+                if pins_ahead is not None:
+                    pins_ahead.close()
+                    del self.pins_ahead
             self.pinned_host_allocated_bytes = self.device_backend.host_memory_stats()['allocated_bytes.current']
             print(json.dumps({'event': 'host_weights_pinned', 'seconds': pin_seconds,
                               'logical_bytes': self.pinned_model_bytes,
@@ -648,6 +664,8 @@ class Engine:
                                'host_view_reserve_bytes': self.host_view_reserve_bytes,
                                'weight_cache_pin_order': pin_order,
                                'host_pinning_during_load': incremental_pinning,
+                               'pin_ahead_seconds': pins_ahead.seconds if pins_ahead is not None else None,
+                               'pin_ahead_stopped': pins_ahead.reason if pins_ahead is not None else None,
                                'host_pin_limit': pin_limits[0] if pin_limits else None,
                                'host_views_adopted_during_load': prepared_pins['views'],
                                'streamed_blocks_unread_during_load': prepared_pins['unread'],
@@ -657,12 +675,8 @@ class Engine:
                                'scope': 'Host wall time within model load; AdaLN includes table reads or computation and writes.'}
         if table_cache is not None and table_cache.placeholders:
             self.table_placeholders.add(table_cache.root.name)
-        fa4_module = sys.modules.get('flash_attn.cute.flash_fwd')
-        fa4_path = Path(fa4_module.__file__).resolve() if fa4_module is not None else None
         self.config = {'device_backend': self.device_backend.capabilities.name, 'task': task, 'attention': attention, 'prefetch': prefetch, 'adaln_cache': adaln_cache,
                        **table_settings(table_cache, adaln_cache),
-                       'fa4_dependency': ({'file': str(fa4_path), 'sha256': hashlib.sha256(fa4_path.read_bytes()).hexdigest()}
-                                          if fa4_path is not None else None),
                        'precision': precision, 'fp8_linears': len(manifest.get('linears', {})),
                        'linear_compute': linear_compute,
                        'online_lora': online_lora.get('summary'),
@@ -706,7 +720,8 @@ class Engine:
         if sparse_asked is not None:
             self.config['sparse_attention'] = sparse_asked
         if fast_tier is not None:
-            self.config.update(fast_tier=fast_tier, adaln_mode='fast-tier-adapter', fast_replaced_matrices=fast_replaced)
+            self.config.update(fast_tier=fast_tier, adaln_mode='fast-tier-adapter', fast_replaced_matrices=fast_replaced,
+                               **(dict(fast_matrices_on_disk=len(fast.streamed)) if fast.streamed else {}))
         if self.adaln_task != self.task:
             self.config['adaln_task'] = self.adaln_task
 
@@ -1564,6 +1579,20 @@ class Engine:
         self.parked = None
         self.device_backend.synchronize()
         return moved
+
+    @staticmethod
+    def _pin_order(count, interleaved):
+        from .streamed_weights import interleaved_layer_order
+        return list(interleaved_layer_order(count) if interleaved else range(count))
+
+    def _pin_capacity(self):
+        """Bytes that may be locked now, for one layer after another: of the computer, and of the container this runs in."""
+        from .hardware import cgroup_memory
+        from .offload import live_pin_capacity
+        free = live_pin_capacity(headroom_bytes=self.weight_cache_headroom_bytes, nonlocal_reserve_bytes=self.nonlocal_reserve_bytes,
+                                 commit_reserve_bytes=self.gpu_commit_reserve())
+        limited = cgroup_memory().get('reclaimable_available_bytes')
+        return free if limited is None else min(free, limited - 2 * 2**30)       # pin_layer_weights leaves the same
 
     def _pin_source(self, online_lora):
         """What pin_layer_weights reads the files with, or None where the layers hold more than their files do."""

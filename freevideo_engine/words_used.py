@@ -67,7 +67,7 @@ def _asked(saved):
 
 def versions(output_directory, identity):
     """{own, sent}, or {own, parts: [text…]} of a video put together from parts; {} when both are the same words, or one
-    of them is not kept any more."""
+    of them is not kept any more. `less` with them: only the words of "less speech" were put around the person's own."""
     from .comfy_chain import description, part_videos
     root = Path(output_directory).resolve() / 'FreeVideo'
     folder = library._video(output_directory, identity).parent
@@ -100,4 +100,9 @@ def versions(output_directory, identity):
     own = _asked(library._saved_json(made / 'workflow.json', root))
     if own is None:
         own = library._kept_words(output_directory, made, sent, bool(library._DEFINITIONS.match(sent)))
-    return {} if own is None or same(own, sent) else dict(own=own.strip(), sent=sent)
+    if own is None:
+        return {}
+    from .less_speech import same_words
+    if same_words(own, sent):       # said as what it is: only that was put around them
+        return dict(own=own.strip(), sent=sent, less=True)
+    return {} if same(own, sent) else dict(own=own.strip(), sent=sent)

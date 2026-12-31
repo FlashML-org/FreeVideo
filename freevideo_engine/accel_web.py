@@ -33,7 +33,7 @@ PAGE = re.compile(r'[A-Za-z0-9_-]{1,64}\Z')
 # What changes what a level has: the level the page is on, or the one named first. Making a new one covers nothing.
 ON_PAGE = {'put', 'take', 'tune', 'adjust', 'undo', 'redo', 'use', 'saveThere', 'stop', 'takeBack', 'wearCode', 'takeFromCode', 'addLink', 'dropAdded'}
 NAMED = {'rename', 'restoreLevel', 'again', 'remove'}
-WRITES = ON_PAGE | NAMED | {'save', 'saveCode', 'restore', 'restoreAll'}
+WRITES = ON_PAGE | NAMED | {'save', 'saveCode', 'restore', 'restoreAll', 'others'}
 PLACES = {'lookPlaces', 'choosePlace', 'saveThere', 'closePlaces'}
 
 
@@ -145,6 +145,8 @@ class Tab(launcher_accel.Worker):
         on, had = self.sheets.get(n, (None, {}))
         if name == 'restoreAll':        # it changes all of the five
             return all(self._still('restoreLevel', [level], n) for level in levels.BUILT_IN)
+        if name == 'others':            # and this one as well, by the one that is looked at
+            return self._still('restoreAll', arguments, n) and self._still('put', arguments, n)
         if name in ON_PAGE:
             level = self.page.level
             if level != on and self.turned <= n:        # the level that was shown is gone

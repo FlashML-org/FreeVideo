@@ -108,7 +108,7 @@ def place(request, bank, factory, *, free_bytes, host_fits):
         return dict(state='skipped', reason='no_card_room', need_bytes=need, free_bytes=int(free_bytes))
     pinned = int(float(request['engine_options'].get('pin_host_gb') or 0) * 1e9)
     # As settle keeps a model after a video: its host weights beside the next encoder's start.
-    if not host_fits(8 * GiB + pinned):
+    if not host_fits(bank.next_request_host_bytes() + pinned):
         return dict(state='skipped', reason='no_host_room', pinned_bytes=pinned)
     if entry is not None:
         bank.drop('engine', 'Replaced by the video model of the last video settings')

@@ -544,12 +544,12 @@ def register(host_factory=None):
         if not hosts.own():
             raise
         root = installation_root()
-    from . import chain_lock
+    from . import chain_lock, setup_under_way
     from .tasks import page_chain
 
     def make():
         global RUNNER
-        made = ChainRunner(Path(root) / 'chains', host, estimate=None, hold=lambda: page_chain.paused(server),
+        made = ChainRunner(Path(root) / 'chains', host, estimate=None, hold=lambda: setup_under_way.held() or page_chain.paused(server),
                            max_parts=getattr(host, 'max_parts', None) if fake else None,
                            min_part_frames=getattr(host, 'min_part_frames', None) if fake else None)
         if fake or hasattr(host, 'executor'):
@@ -603,8 +603,7 @@ def register(host_factory=None):
             value = await body(request)
             result = chain_plan.plan(
                 value.get('seconds'), value.get('single', False), value.get('max_frames'),
-                value.get('single_limit_seconds'), value.get('block_seconds'), max_parts=runner.max_parts,
-                first_frame=value.get('first_frame_reference') is True)
+                value.get('single_limit_seconds'), value.get('block_seconds'), max_parts=runner.max_parts)
             if not result['single'] and not continuation_supported():
                 # A device that cannot continue a video has one block to give: never a plan in parts.
                 raise chain_plan.PlanError('device_limit', 'This device cannot generate this length at this size')

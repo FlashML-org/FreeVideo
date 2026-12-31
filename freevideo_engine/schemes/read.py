@@ -20,8 +20,7 @@ pieces/<slot>-<name>.json:
     idle [{steps_below}]: when it does nothing; it stays and says so (no_effect).
     needs_machine {vendor, arch, installed}, installed_not_offered (true: setup does not offer it),
     followed_by (the piece that takes its place in the list once that one is offered),
-    needs_kernel, kernel_not_shipped (true: no installation brings that kernel by
-    itself, so the piece is offered only where it was found), fits {model}, state ('planned'), fixed (cannot be taken off,
+    needs_kernel, fits {model}, state ('planned'), fixed (cannot be taken off,
     and why), download (the kind of its own row in the download queue, for one that does not come with the model's files),
     package {model, name} (the same for one that beside_models.json lists: its files, sizes and hashes stand there alone; until
     they are published the piece is as good as planned), faster, overlaps, value, references (false: accel_known says what it means).
@@ -51,11 +50,13 @@ PICTURES = ('same', 'last-bits', 'changes')
 SAVES = ('steps', 'blocks', 'speed', 'transfer')
 MACHINE = ('vendor', 'arch', 'installed')
 CODES = range(1, 128)
+# Codes of pieces that were taken out. A share code must never come to mean another piece, so none is given out again.
+RETIRED_CODES = (12, 13)
 TYPES = ('int', 'number', 'bool', 'choice')
 SPEC = ({'schema', 'id', 'kind', 'license', 'run', 'groups', 'stages', 'slots', 'compute', 'original'}, set())
 SLOT = ({'id', 'name', 'required', 'many', 'fallback', 'by', 'params'}, set())
 PIECE = ({'id', 'version', 'slots', 'layer', 'bind', 'picture', 'saves', 'show'},
-         {'value', 'where', 'params', 'rules', 'needs', 'excludes', 'suits', 'idle', 'needs_machine', 'needs_kernel', 'kernel_not_shipped', 'installed_not_offered', 'followed_by', 'fits', 'state',
+         {'value', 'where', 'params', 'rules', 'needs', 'excludes', 'suits', 'idle', 'needs_machine', 'needs_kernel', 'installed_not_offered', 'followed_by', 'fits', 'state',
           'faster', 'overlaps', 'download', 'package', 'source', 'target', 'checked', 'code', 'references'})
 ROW = ({'when', 'stack', 'params', 'evidence', 'since'}, set())
 PARAM = ({'type', 'default', 'ready'}, {'min', 'max', 'step', 'choices', 'ui_min', 'ui_max'})
@@ -137,6 +138,8 @@ def check_piece(piece, where, problems):
             problems.append('%s: an added piece has no code' % piece['id'])
     elif type(piece.get('code')) is not int or piece['code'] not in CODES:
         problems.append('%s: the code is 1 to 127' % piece['id'])
+    elif piece['code'] in RETIRED_CODES:
+        problems.append('%s: the code %d belonged to a piece that was taken out' % (piece['id'], piece['code']))
     problems.extend('%s: unknown saves %r' % (piece['id'], s) for s in piece['saves'] if s not in SAVES)
     problems.extend('%s: unknown machine field %s' % (piece['id'], k) for k in piece.get('needs_machine', {}) if k not in MACHINE)
     check_params(piece.get('params', {}), piece['id'], problems)

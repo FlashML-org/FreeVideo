@@ -267,7 +267,8 @@ def make_room(runner, value):
         if slim is None:
             return False
         try:
-            slim()
+            if slim() is False:
+                return False
         except Exception as error:
             print('image worker make room failed: %s' % type(error).__name__, file=sys.stderr, flush=True)
             return False
@@ -544,7 +545,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                         region['edit_mask'].load()
                         region['edit_mask'] = region_edit.fit_mask(region['edit_mask'], references[0].size)
                     loras = value.get('loras') or None
-                    back_check = None
+                    back_check = first_seed = None
                     def preview(*, step, total, width, height, jpeg):
                         data = base64.b64encode(jpeg).decode('ascii')
                         if len(data) <= PREVIEW_LIMIT:
@@ -553,10 +554,13 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     def note(facts):
                         send(phase='plan', plan=facts)
 
-                    def make(seed):
+                    def make(seed, shown=None, words=None):
+                        width, height = (value['width'], value['height']) if shown is None else shown.size
                         return runner.generate(
-                            value['prompt'], width=value['width'], height=value['height'],
-                            seed=seed, reference_images=references, **region,
+                            words or value['prompt'], width=width, height=height,
+                            seed=seed, reference_images=references if shown is None else [shown], **region,
+                            # The frame around a picture is read as large as it is painted, so the picture stays in its place.
+                            **(dict(reference_resolution=(width * height) ** .5) if shown is not None else {}),
                             **(dict(loras=loras) if loras else {}),
                             progress=progress, cancel=inbox.cancel.is_set,
                             **(dict(setup=value['h3']) if model in ('minimax-h3-image', 'moss-image-sft') and value.get('h3') else {}),
@@ -564,11 +568,11 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                             **(dict(preview=preview, stage=context.timing.enter, note=note) if model == 'minimax-h3-image'
                                else dict(stage=context.timing.enter) if model == 'moss-image-sft' else {}))
 
-                    def generate(seed):
+                    def generate(seed, shown=None, words=None):
                         nonlocal runner
                         from .. import local_build
                         try:
-                            return make(seed)
+                            return make(seed, shown, words)
                         except Exception as error:
                             if local_build.refused() or not built_kernel_failed(error):
                                 raise
@@ -582,7 +586,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                         release_memory()
                         runner = factories.get(model, factory)(pack_dir, device, progress=progress,
                                                                **(dict(lean=True) if lean else {}))
-                        return make(seed)
+                        return make(seed, shown, words)
 
                     if value.get('cast_view') == 'back' and len(references) == 1 and not region:
                         from .back_view import generate_back, load_detector
@@ -591,6 +595,10 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                             back_detector_loaded = True
                         image, back_check = generate_back(generate, value.get('seed'), back_detector,
                                                          cancel=inbox.cancel.is_set)
+                    elif value.get('expand'):
+                        from . import expand_paint
+                        image, first_seed = expand_paint.paint(generate, value.get('seed'), references[0], value['expand'],
+                                                (value['width'], value['height']), cancel=inbox.cancel.is_set)
                     else:
                         image = generate(value.get('seed'))
                     if inbox.cancel.is_set():
@@ -602,6 +610,10 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
                     if back_check is not None and type(back_check.get('selected_seed')) is int:
                         # Of several tries the one kept, which need not be the last one made.
                         seed = back_check['selected_seed']
+                        plan = dict(plan or {}, seed=seed)
+                    if first_seed is not None:
+                        # Painted in several tries and stages, all of which follow from the first seed.
+                        seed = first_seed
                         plan = dict(plan or {}, seed=seed)
                     with new_picture(value['path']) as target:
                         if Path(value['path']).suffix.lower() == '.jpg':

@@ -142,6 +142,18 @@ class AdmissionLedger:
             self._since[task_id] = self._clock()
             return True
 
+    def reserve_first(self, task_id, envelope, owner=None) -> bool:
+        """Reserve the peak of a task that try_reserve just found short of memory, with nothing else reserved: it starts all the
+        same, on what is free, and whatever asks after it is measured against its full peak. False where something is reserved
+        or the memory could not be read: then nobody can say what fits beside it."""
+        with self._lock:
+            if self._reservations or task_id not in self._short:
+                return False
+            del self._short[task_id]
+            self._reservations[task_id] = envelope, owner
+            self._since[task_id] = self._clock()
+            return True
+
     def _may_try(self, envelope, short):
         """Beside others only, and one at a time: with nothing beside it a run is planned for the whole computer anyway."""
         if not self._reservations or self._tried is not None or short > envelope.flexible_bytes:

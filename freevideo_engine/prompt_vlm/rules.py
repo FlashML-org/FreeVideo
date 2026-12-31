@@ -10,7 +10,7 @@ import re
 
 from ..chain_plan import MAX_SECONDS
 from ..music_request import NOTE, asks_for_no_music, no_music, writes_own_music
-from . import names
+from . import names, skills
 from .. import reference_words
 from .. import timed_prompt
 from ..timed_prompt import language  # the tag timed lines get, so both paths agree
@@ -27,15 +27,17 @@ VARIATIONS = 2 ** 31                 # a rewrite asked for again: this number pi
 
 def request(value):
     """The checked request. Without `variation` the same words give the same rewrite; with one it is worded differently,
-    the same way for the same number (the person asked again, the words unchanged)."""
+    the same way for the same number (the person asked again, the words unchanged). `skills`: the writing styles (skills.py)."""
     if not isinstance(value, dict):
         raise ValueError('invalid_request')
+    chosen = skills.checked(value['skills']) if value.get('skills') else []
+    result = dict(checked(value), **({'skills': chosen} if chosen else {}))
     variation = value.get('variation')
     if variation is None:
-        return checked(value)
+        return result
     if type(variation) is not int or not 0 <= variation < VARIATIONS:
         raise ValueError('invalid_request')
-    return dict(checked(value), variation=variation)
+    return dict(result, variation=variation)
 
 
 def checked(value):
@@ -181,7 +183,7 @@ Use only supplied media labels; do not invent audio or video references.
         rule += ('The scene also uses ' + ', '.join(unseen) + ', which you cannot see. '
                  'Keep each of those labels exactly as written, where the scene uses it.\n')
     fields = REF_FIELDS if value['mode'] == 'ref2va' else BASE_FIELDS
-    return (rule + f'Cover {value["seconds"]:.3f} seconds. All sections are required, in this order: '
+    return (rule + skills.framed(value.get('skills')) + f'Cover {value["seconds"]:.3f} seconds. All sections are required, in this order: '
             + ', '.join(fields) + f'. Begin with "{fields[0]}:".')
 
 
@@ -236,7 +238,7 @@ CHECKS = {
     'timestamp_not_before_duration': 'timing', 'timing_lost': 'timing', 'subject_lost': 'text',
     'picture_index_out_of_range': 'media', 'unsupported_audio_video_reference': 'media',
     'missing_picture_reference': 'media',
-    'missing_text': 'text', 'split_text_changed': 'text', 'reverse_line_missing': 'text',
+    'missing_text': 'text', 'style_words': 'text', 'split_text_changed': 'text', 'reverse_line_missing': 'text',
     'split_lines_order': 'dialogue', 'split_unknown_line': 'dialogue',
 }
 
@@ -793,6 +795,49 @@ def missing_lines(text, scene):
     return [line for line in dict.fromkeys(lines) if plain(line) not in (heard if line in sung else have)]
 
 
+# A scene that says what was before, or what is said at once: "No," he answers after she asked "Coming?" is not told in the order it is
+# spoken in. In the languages a scene is written in most; a word too many only means that the order is not looked at.
+UNORDERED = re.compile(
+    r'\b(?:before|after|earlier|previously|when|once|because|since|while|as|meanwhile|together|had (?:just )?(?:said|asked)|remember\w*|recall\w*|flashbacks?|at (?:once|the same time)|'
+    r'nachdem|bevor|vorher|zuvor|als|wenn|weil|während|gleichzeitig|después|antes|cuando|porque|mientras|après|avant|quand|lorsque|parce|pendant|dopo|prima|quando|perché|mentre|'
+    r'depois|enquanto|zanim|przedtem|wcześniej|kiedy|gdy|ponieważ|podczas|sonra|önce|çünkü|iken|setelah|sebelum|ketika|karena|sambil|после|перед|раньше|когда|потому|пока|одновременно)\b'
+    r'|之前|以前|之后|之後|以后|以後|刚才|刚刚|刚|剛|回忆|回憶|想起|倒叙|倒敘|插叙|插敘|因为|因為|当|當|同时|同時|一起|齐声|齊聲|前に|さっき|後で|とき|時に|から|전에|후에|아까|때|동시에', re.I)
+
+
+def moved_lines(text, scene):
+    """Whether the rewrite's description has the user's spoken lines in another order: an answer before its question. False too when the
+    scene's own words (not what is said in it) may tell them in another order than they are spoken in; a line that is not there is
+    missing_lines' part."""
+    if UNORDERED.search(QUOTED.sub(' ', scene)):
+        return False
+    have, sung, at = plain(description(text)), sung_lines(scene), 0
+    for line in spoken_lines(scene):
+        if line in sung or plain(line) not in have:
+            continue
+        at = have.find(plain(line), at)
+        if at < 0:
+            return True
+        at += len(plain(line))
+    return False
+
+
+def quotes(text):
+    """The quoted words of a text."""
+    return [next(group for group in found.groups() if group is not None).strip() for found in QUOTED.finditer(text)]
+
+
+def lost_words(text, scene):
+    """Whether the rewrite's description lacks something the user put in quotes: a spoken line, or writing to be seen."""
+    have = plain(description(text))
+    return bool(missing_lines(text, scene)) or any(plain(words) not in have for words in quotes(scene) if words not in sung_lines(scene))
+
+
+def added_words(text, scene):
+    """Whether the rewrite's description has a spoken line, or quoted writing, that the user's words do not have."""
+    text, have = description(text), plain(scene)
+    return any(plain(words) not in have for words in TAGGED.findall(text) + quotes(re.sub(r'<d>.*?</d>', ' ', text, flags=re.S)))
+
+
 def lost_marks(text, scene):
     """The scene's fixed times (At MM:SS.mmm) that the rewrite dropped or moved out of order."""
     have = iter(TIMED_MARK.findall(text))
@@ -1110,7 +1155,7 @@ IMAGE_OUTPUT_TOKENS = 1024
 # edit variant when there are reference pictures), Qwen-Image's prompt polish for Qwen (its edit variant with
 # references). The pictures go in as <Picture N> in upload order, as the generation reads them.
 # model: reference pictures it takes. MOSS-Image takes none and is rewritten with Qwen-Image's text rewriting (image_style).
-IMAGE_MODELS = {'minimax-h3-image': 16, 'qwen-image-2.1-turbo': 4, 'moss-image-sft': 0}
+IMAGE_MODELS = {'minimax-h3-image': 16, 'qwen-image-2.1-turbo': 5, 'moss-image-sft': 0}
 # The published instructions alone are 3.4k-7.7k tokens; 16 pictures at image_tokens(16) add 4.8k more.
 IMAGE_INPUT_TOKENS = 14000
 PROSE_PICTURE = re.compile(r'(?<![<\w])[Pp]icture (\d{1,2})(?![>\w])')
@@ -1149,7 +1194,13 @@ def image_style(value):
 
 
 def image_instruction(value):
-    """The system message: H3's own; Qwen's rewriting goes in the user message, as its authors send it."""
+    """The system message, and the writing styles after it: what the user message asks for comes later and stands."""
+    chosen = skills.framed(value.get('skills'))
+    return image_system(value) + ('\n\n' + chosen.rstrip() if chosen else '')
+
+
+def image_system(value):
+    """H3's own; Qwen's rewriting goes in the user message, as its authors send it."""
     style = image_style(value)
     if style == 'h3':
         from .h3_image_prompt import SYSTEM
@@ -1283,7 +1334,7 @@ def validate_answers(answers, value):
 # description, the sound sections and the words themselves are put back by code, so they cannot drift.
 # As many parts as a long video can have (chain_plan.MAX_PARTS; a test keeps them equal). The worker process does
 # not import chain_plan, which reads web/chain_rules.js.
-SPLIT_MAX_PARTS = 8
+SPLIT_MAX_PARTS = 1440
 # Asking for no pause, or for everything in progress to keep going, makes the model keep talking past the
 # seam with invented words; the plain sentence keeps the picture going without that.
 CONTINUE = 'Continuing from the previous moment.'
@@ -1415,6 +1466,7 @@ NOT_ITS_TIME = re.compile(
 HIDDEN = '\ue000'       # stands for the colon of such a time while the others are looked for
 SHOT_HEAD = re.compile(r"\s*(?:\[Shot (\d+)\]|\bShot (\d+)\s*[:：.]?\s*(?=[\[(（【\d]))\s*")
 _ANY = re.compile(_T)
+SHOT_TIME = re.compile(r'\s*(?:\[[^\[\]\n]{1,16}\]\s*)?(?:[\[(（【]\s*)?(?=\d{1,3}:\d)')
 # What the page writes in front of a prompt that names characters: every part needs it (web/cast_mention.js expandCast).
 # They are one line. Those of an older video end with their last sentence: a description could hold line breaks.
 DEFINED = re.compile(r'(?:[^\n]{0,400}?\s)?(?:subject_definitions|setting|prop): '
@@ -1595,7 +1647,7 @@ def moments(sentence, timed=False):
 def told_times(at, cut, words, lines, end):
     """[[time, whether it cuts, words, when it is over or None]] of what is written after one time, by the times said inside
     its sentences (He waves at 00:50. From 0:05 to 0:20 he runs.)."""
-    found, rest, listed = [[at, cut, [], None]], None, False
+    found, rest, listed, headed = [[at, cut, [], None]], None, False, False
     for sentence in [piece for number, whole in enumerate(sentences(words, lines))
                      for piece in ([whole] if LASTS.search(whole) else moments(whole, at is not None and not number))]:
         lasts = LASTS.search(sentence)
@@ -1618,10 +1670,13 @@ def told_times(at, cut, words, lines, end):
         if match:
             found.append([begin, cuts, [without_times(tidy(left))], over])
             rest, listed = over, False
+            # [Shot 2] (0:05-0:12) A close-up. He sits down: a stretch in front of a shot is that of the whole shot, not
+            # of its first sentence. (From 0:05 to 0:12 he runs. He sits down: the second one comes after it.)
+            headed = over is not None and bool(SHOT_TIME.match(sentence)) and match.start() <= SHOT_TIME.match(sentence).end()
             continue
-        if not listed and (rest is not None or cuts):
+        if not listed and (rest is not None and not headed or cuts):
             found.append([rest if rest is not None else found[-1][0], cuts, [], None])      # told once that is over
-            rest = None
+            rest, headed = None, False
         found[-1][2].append(without_times(sentence))
     result, owed = [], False
     for time, cuts, told, over in found:
@@ -2118,8 +2173,14 @@ def timed_split(value, carry_on=None, alone=False, said_too=True):
         """What starts in the last half second of a part (at 15 s, in a part of 15.083 s) starts with the next one: nothing of it would be seen before."""
         return next((start for start in starts[1:-1] if at and 0 < start - at <= 500 and (over is None or over - start > 500)), at)
     events = [(begins(at, over), cut, words, over) for at, cut, words, over in told]
-    # What lasts into later parts and has no spoken line is told in each: such a part would show something else.
-    events += [(start, False, words, over) for at, _, words, over in events if over is not None and not re.search(r'\[L\d+\]', words) and not (by_length and spoken_quotes(words))
+    # One thing that lasts into later parts (From 0:05 to 0:20 he swims.) is told in each: such a part would show something else.
+    # Several in a row (She stands up. She opens the door.) are shared out below, each told once, as spoken lines are.
+    def one_thing(words):
+        told = sentences(words, lines)
+        while len(told) > 1 and SEEN_FROM.search(told[0]):
+            told = told[1:]
+        return len(told) == 1
+    events += [(start, False, words, over) for at, _, words, over in events if over is not None and one_thing(words) and not re.search(r'\[L\d+\]', words) and not (by_length and spoken_quotes(words))
                for start in starts[1:-1] if at < start and over - start >= 1000 * ROOM_SECONDS]
     late = [words for at, _, words, _ in events if at is not None and at >= end]
     events = sorted((event for event in events if event[0] is None or event[0] < end), key=lambda event: event[0] or 0)
@@ -2176,6 +2237,12 @@ def timed_split(value, carry_on=None, alone=False, said_too=True):
             told = ' '.join(piece for piece, where in zip(pieces, places) if where == part)
             opens_it = part == places[0]
             parts[part].append((at if opens_it else None, cut and opens_it, told))
+        silent = [piece for piece in pieces if '[L' not in piece and not QUOTED.search(piece)]
+        if over is not None and silent and '[L' not in words and not one_thing(words) and not (by_length and spoken_quotes(words)):
+            # All of it is told before it is over: the last thing seen goes on, not the scene the video opened with.
+            for part in range(places[-1] + 1, len(seconds)):
+                if min(over, end) - starts[part] >= 1000 * ROOM_SECONDS:
+                    parts[part].append((starts[part], False, silent[-1]))
     parts[-1] += [(None, False, words) for words in late]
     if body is not written and misread(parts, lines):
         return timed_split(value, carry_on, alone, False)
@@ -2198,6 +2265,9 @@ def timed_split(value, carry_on=None, alone=False, said_too=True):
         scenes = [(at, opening_words(words), over) for at, cut, words, over in events
                   if at and not cut and (NEW_SCENE.search(words) or over and PLACES.search(words))]
         openings = sorted(openings + scenes, key=lambda each: each[0] or 0)
+    # (0:05-0:20) A close-up of her face. She cries: how she is seen goes on into the next part, without a [Shot 2] too.
+    openings = sorted(openings + [(at, opening_words(words), over) for at, cut, words, over in events
+                                  if at and over is not None and not cut and SEEN_FROM.search(opening_words(words))], key=lambda each: each[0] or 0)
     texts = []
     for index, part in enumerate(parts):
         # The shot that is on when the part begins; one that opens with speech alone leaves the shot before it to be named.
@@ -2251,7 +2321,7 @@ def sound_of(sound, start=None, stop=None, before=0, end=10 ** 9):
                 elif time < stop and (over > start if over is not None else time >= start):
                     moment = max(time - start, 0) + (before if time >= start or before else 0)
                     kept.append('At %s, %s' % (timed_prompt.clock(moment), told) if moment else told)
-        return '%s: %s' % (name, ' '.join(kept).replace(HIDDEN, ':') or 'Quiet ambient sound of the scene.') if colon else line
+        return '%s: %s' % (name, ' '.join(kept).replace(HIDDEN, ':') or ('N/A' if name == 'non_diegetic_music' else 'Quiet ambient sound of the scene.')) if colon else line
     return '\n'.join(section(line) if re.search(r'\d:\d', line) else line for line in sound.split('\n'))
 
 
@@ -2954,6 +3024,9 @@ NEW_SCENE = re.compile(
     r"fog(?:gy)?|indoors|outdoors|(?:years?|months?|weeks?|days?|hours?)\s+later|(?:next|following)\s+(?:day|morning|night|scene)|elsewhere|meanwhile)\b|"
     r"[清凌]晨|黎明|早[晨上]|[上中下]午|正午|傍晚|黄昏|黃昏|日[出落]|夕阳|夕陽|夜[里裡晚间間色深]|深夜|午夜|晚上|入夜|天[亮黑]|[下大小暴]雨|雨[天夜中后後]|[下大]雪|雪[天地]|"
     r"起[风風雾霧]|[雾霧]中|第二天|次日|[翌隔]天|多年[后後]|[年月周天][后後以]|[室屋][内內外里裡]|另一[边邊处處]|与此同时|與此同時", re.I)
+# How near or far something is seen: the words that open a shot.
+SEEN_FROM = re.compile(r"\bclose-?\s?ups?\b|\b(?:wide|medium|full|long|tracking|aerial|overhead|establishing|static|low[\s-]angle|high[\s-]angle|two|over-the-shoulder)[\s-]+(?:shot|view)s?\b|"
+                       r"[特大][写寫]|[全中近远遠]景|[俯仰航]拍", re.I)
 # A time line that is only what somebody says, as timed_prompt writes it: nothing is seen there to be told again.
 SPEECH_LINE = re.compile(r'[^\n.。!！?？]{1,16}\(S\d+\) begins saying:')
 SAME_ONE = re.compile(r"(?:(?:and|but|then|now|next|later|suddenly|slowly|finally)\b[\s,]*)*(?:the|this|that|these|those|both|his|her|their|its)\s", re.I)
@@ -3096,6 +3169,67 @@ def order_split(value):
             words = 'integrated_multimodal_description: [Shot 1] ' + words + '\n\n' + sound
         parts.append(defined + words)
     return parts
+
+
+# The six sections of a prompt written for references. Only the description has the shots; the others are about the whole video.
+SECTION = re.compile(r'(?m)^[ \t]*(subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)[ \t]*[:：][ \t]*', re.I)
+OF_ALL_SHOTS = re.compile(r'[ \t]*[(（](?:appears|appearing|seen|heard|used|active)\s+(?:only\s+)?in[ \t]+\[Shot[^)）]*[)）]'
+                          r'|[ \t]*[(（][^()（）\n]{0,8}(?:出现|出現|出场|出場|登场|登場|用)(?:在|于|於)[ \t]*[\[［](?:Shot|镜头|鏡頭)[^)）]*[)）]', re.I)
+PLAIN_CLOCK = re.compile(r'(?<![\w:.])(\d{1,3})\.(\d{3})(?![\w:]|\.\d)')
+
+
+def by_sections(value):
+    """(the request with only what is told shot by shot, a function that puts the other sections around each part's text) for a
+    prompt with a detailed_description; (value, None) for any other. What is said about the people, the pictures and the voices
+    stands in every part as it was written: the numbers of the shots, which each part counts anew, are left out of it, and of
+    the summary only how it opens is told again, since all of it would be played in each part."""
+    text = value['text'].strip() if isinstance(value['text'], str) else ''
+    names = re.match(r'[^\n]{1,400}?\s(?=subject_definitions: )', text)      # the words of a LoRA
+    front, text = (names.group(0), text[names.end():]) if names else ('', text)
+    found = list(SECTION.finditer(text))
+    told = {}
+    for match, after in zip(found, [*(each.start() for each in found[1:]), len(text)]):
+        told.setdefault(match.group(1).lower(), []).append(text[match.end():after].strip())
+    if len(told.get('detailed_description', ())) != 1 or 'integrated_multimodal_description:' in text:
+        return value, None
+    front += text[:found[0].start()]
+    scene = told['detailed_description'][0]
+    # 13.020 is a time where the shots are timed so: "In the coda (13.020-20.000) no voice is heard."
+    end = round(1000 * sum(value['seconds']))
+    known = {timed_ms(*match.groups()) for match in _ANY.finditer(scene)}
+    def clock(match):
+        at = 1000 * int(match.group(1)) + int(match.group(2))
+        return timed_prompt.clock(at) if at in known and at <= end else match.group(0)
+    told = {name: '\n'.join(filter(None, words)) if name == 'detailed_description' or not known
+            else PLAIN_CLOCK.sub(clock, '\n'.join(filter(None, words))) for name, words in told.items()}
+    sound = ''.join('\n\n%s: %s' % (name, told[name]) for name in ('overall_soundscape', 'non_diegetic_music') if name in told)
+    speech, nobody = bool(split_source(scene)[2]), quiet(SPEAKER.sub('', scene))    # in the language it is described in
+
+    def whole(name, words):
+        if name == 'summary':
+            kind = re.match(r'\s*\[[^\]\n]{1,80}\]\s*', words)
+            kind, words = (kind.group(0).strip(), words[kind.end():]) if kind else ('', words)
+            opening = next(iter(sentences(' '.join(words.split()))), '') if words.strip() else ''
+            # One with a time or a line in it is something that happens, once.
+            return ' '.join(filter(None, (kind, '' if spoken_lines(opening) or timeless(opening, (), end) != opening else opening)))
+        return timeless_lines(OF_ALL_SHOTS.sub('', words), end)
+    around = {name: whole(name, told[name]) for name in ('subject_definitions', 'summary', 'retention_analysis') if name in told}
+
+    def part(words):
+        words = words.strip()
+        words = words[len('integrated_multimodal_description:'):].strip() if words.startswith('integrated_multimodal_description:') else words
+        cut = SOUND_SECTIONS.search(words)
+        words, heard = (words[:cut.start()], words[cut.start():]) if cut else (words, '')
+        if speech and not split_source(words)[2] and nobody not in words:
+            words += ' ' + nobody       # a voice is described above, and nobody uses it here
+        # The sections in the order they were written; the description and the sound follow.
+        return front + ''.join('%s: %s\n\n' % (name, around[name]) for name in told if around.get(name)) + 'detailed_description: ' + words + heard
+    return dict(value, text='integrated_multimodal_description: ' + scene + sound), lambda parts: [part(words) for words in parts]
+
+
+def timeless_lines(text, end):
+    """Each line without the times of the whole video, for what every part says."""
+    return '\n'.join(timeless(line, (), end) if re.search(r'\d:\d', line) else line for line in text.split('\n'))
 
 
 SOUND_SECTIONS = re.compile(r'\n\n(?:overall_soundscape|non_diegetic_music):')

@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from .. import generation, job_record
+from .. import generation, job_record, wait_log
 from ..agent import spec as specs
 
 
@@ -191,7 +191,7 @@ class EngineExecutor:
         record = dict(id=run_id, runner=runner, node=node or 'engine-%d' % next(self.serial), inputs=dict(inputs), state='pending',
                       shown=shown,
                       cancel=threading.Event(), progress=None, said=None, summary=None, video=None, report=None,
-                      error=None, queued_at=self.clock(),
+                      error=None, queued_at=self.clock(), waits=wait_log.WaitLog(time.monotonic()),
                       client=((extra or {}).get('extra_pnginfo') or {}).get('freevideo_agent', {}).get('client'))
         if isinstance(extra, dict) and extra.get('client_id'):
             record['client'] = extra['client_id']
@@ -204,6 +204,8 @@ class EngineExecutor:
             record['job'] = dict(id=run_id, origin='agent' if agent else 'page')
         with self.lock:
             self.records[run_id] = record
+            if self.current is not None:
+                self._waits_for(run_id, 'cards_busy')
             at = self.place(record, list(self.waiting)) if self.place is not None else None
             self.waiting.insert(len(self.waiting) if at is None else at, run_id)
             self._ensure_thread()
@@ -355,6 +357,8 @@ class EngineExecutor:
                 if self.held(head or line[0]) or head is None:
                     # Asked again shortly (QueuedRewrites.holding, a resume).
                     with self.lock:
+                        for key in line:
+                            self._waits_for(key, 'paused' if key in aside else 'rewrite')
                         self.wake.wait(timeout=HOLD_SECONDS)
                     continue
                 upto = line.index(head) + 1
@@ -365,6 +369,9 @@ class EngineExecutor:
                     record = self.records[head]
                     self.current = record['id']
                     record.update(state='running', started_at=self.clock())
+                    record['waited'] = self._waited(record, 1)
+                    for key in self.waiting:
+                        self._waits_for(key, 'paused' if key in aside else 'cards_busy')
                 self._tell(record, 'started')
                 try:
                     self._execute(record)
@@ -379,6 +386,25 @@ class EngineExecutor:
                 if self.waiting:
                     self._ensure_thread()
             raise
+
+    def _waits_for(self, run_id, reason, **figures):
+        """Kept for the run's report (under the lock). It is told beside the queue's work and never stops it."""
+        try:
+            record = self.records.get(run_id)
+            if record is not None and 'waits' in record:
+                record['waits'].note(reason, time.monotonic(), **figures)
+        except Exception:
+            logging.warning('[FreeVideo] What a video waits for could not be noted', exc_info=True)
+
+    def _waited(self, record, cards):
+        try:
+            if 'waits' not in record:
+                return None
+            record['waits'].close(time.monotonic())
+            return record['waits'].read(cards)
+        except Exception:
+            logging.warning('[FreeVideo] What a video waited for could not be read', exc_info=True)
+            return None
 
     def held(self, run_id):
         """Whether queued rewrites hold back this run (the head of the line): a batch runs or waits for its turn, or
@@ -404,7 +430,8 @@ class EngineExecutor:
         host = EngineHost(self, record)
         try:
             from .. import page_state
-            with job_record.naming(record.get('job')), page_state.during(record.get('page')):
+            with job_record.naming(record.get('job')), page_state.during(record.get('page')), \
+                    wait_log.during(record.get('waited')):
                 done = self._run(dict(record['inputs'], chain=self._chain(record)), host)
         except BaseException as error:   # noqa: BLE001 - every run ends with a reason
             cancelled = record['cancel'].is_set() or isinstance(error, KeyboardInterrupt) or \
@@ -486,7 +513,7 @@ def _inputs(**values):
                   continue_from='', frames=0, first_frame_reference=False, voice_reference=False, hide_tail=False,
                   step_cache='none', upscale_factor='2', allow_empty_prompt=False, upscale_from='', upscale_to='',
                   fast_mode='none', shown_estimate=None, not_rewritten=False, requested_level=None, region_edit='',
-                  attention='', chosen_set='', model='', model_lora='', model_sparse=None)
+                  attention='', chosen_set='', model='', model_lora='', model_sparse=None, not_used=None)
     inputs.update(values)
     return inputs
 

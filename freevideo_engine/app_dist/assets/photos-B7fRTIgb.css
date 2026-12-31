@@ -1,0 +1,1 @@
+[data-fv-photos=busy]>svg{box-sizing:border-box;border:2px solid;animation:fv-photos-turn var(--fv-t-progress) linear infinite;border-inline-end-color:#0000;border-radius:50%}[data-fv-photos=busy]>svg>*{display:none}@keyframes fv-photos-turn{to{transform:rotate(1turn)}}@media (prefers-reduced-motion:reduce){[data-fv-photos=busy]>svg{animation:none}}

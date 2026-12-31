@@ -250,8 +250,8 @@ def _picture(graph, link, strange):
 def _quality(two_pass, base, refine, cache, factor):
     """The level whose own plan this is, else None (the steps are sent as they are).
 
-    A preview's graph carries no upscale factor (it has no second pass), so levels that differ only in it read as the
-    first of them: the preview itself is the same."""
+    The preview of an earlier version names no upscale factor, so levels that differ only in it read as the first of
+    them, and that is how such a preview was sampled."""
     for name in QUALITY:
         planned = sampling({'quality': name}, ours=True)
         if (planned['two_pass'], planned['base_steps'], planned['refine_steps'], planned.get('step_cache'),

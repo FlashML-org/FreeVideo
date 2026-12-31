@@ -11,6 +11,7 @@ until it fits, so a square becomes 3072 x 3072 and 4:3 becomes 3544 x 2656.
 """
 from contextlib import contextmanager
 from fractions import Fraction
+import functools
 import hashlib
 import json
 import math
@@ -150,13 +151,36 @@ def work_request(output_directory, relative, kind='4k'):
     return video, state
 
 
-def packet_times(container, stream):
+# How a request names a video of the input folder (one the person brought in), as ComfyUI marks a file of that folder.
+UPLOADED = ' [input]'
+
+
+def uploaded(input_directory, name, kind='4k'):
+    """A video the person brought in, that this size makes larger: (video, what a work's saved state says of it: its size
+    as it is shown, its length and rate). It has no description and no seed."""
+    relative = name[:-len(UPLOADED)] if isinstance(name, str) and name.endswith(UPLOADED) else ''
+    if not relative.strip() or on_network(relative):
+        raise NotUpscalable('outside')
+    root = Path(input_directory).resolve()
+    video = (root / relative).resolve()
+    if not video.is_relative_to(root):
+        raise NotUpscalable('outside')
+    if not video.is_file():
+        raise NotUpscalable('missing')
+    found = inspect(video, kind, shown=True)
+    fps = found['fps'] or 24.
+    return video, dict(geometry=dict(width=found['width'], height=found['height'], frames=found['frames'], fps=round(fps, 3),
+                                     seconds=round(found['frames'] / fps, 3)))
+
+
+def packet_times(container, stream, *, shown=False):
     """The presentation time, in seconds, of each picture packet of the stream: an exact Fraction, or None for a
-    packet that carries none."""
+    packet that carries none. `shown`: without those the file itself says are not to be shown (cut off in a phone's
+    editor, they are still in the file)."""
     base = Fraction(stream.time_base)
     times = []
     for packet in container.demux(stream):
-        if packet.size:
+        if packet.size and not (shown and packet.is_discard):
             stamp = packet.pts if packet.pts is not None else packet.dts
             times.append(None if stamp is None else stamp * base)
     return times
@@ -182,18 +206,51 @@ def rate_of(times, rate=24):
     return fps, even
 
 
-def inspect(path, kind='4k'):
+def _picture(container, shown):
+    """The picture stream; in a file of the person's own (`shown`) the first that is not its cover."""
+    if shown:
+        from .agent.media import _video_stream
+        stream = _video_stream(container)
+        if stream is None:
+            raise NotUpscalable('streams')
+        return stream
+    if len(container.streams.video) != 1:
+        raise NotUpscalable('streams')
+    return container.streams.video[0]
+
+
+def _sound(container):
+    """The first sound that can be read, or None."""
+    return next((stream for stream in container.streams.audio if stream.codec_context is not None), None)
+
+
+def counted(path):
+    """(pictures, frames per second or None) of a file of the person's own, from the file itself, not from what it says."""
+    import av
+    with av.open(str(path)) as container:
+        times = packet_times(container, _picture(container, True), shown=True)
+    return len(times), rate_of(times)[0]
+
+
+def inspect(path, kind='4k', *, shown=False):
     """One picture stream (and any sound, copied as is): its size, frame count and the rate its pictures keep.
-    Any rate is upscaled: every picture keeps its own time (write)."""
+    Any rate is upscaled: every picture keeps its own time (write). `shown`: a file of the person's own, not one FreeVideo
+    wrote. Its size is the one a player shows (upright, square pixels), and write makes its pictures and sound so too."""
     import av
     try:
         with av.open(str(path)) as container:
-            if len(container.streams.video) != 1:
-                raise NotUpscalable('streams')
-            stream = container.streams.video[0]
+            stream = _picture(container, shown)
             width, height = stream.codec_context.width, stream.codec_context.height
-            times = packet_times(container, stream)
-            sound = bool(container.streams.audio)
+            times = packet_times(container, stream, shown=shown)
+            sound = _sound(container) is not None if shown else bool(container.streams.audio)
+        if shown:
+            from .editor_frames import shown_size
+            with av.open(str(path)) as container:
+                stream = _picture(container, shown)
+                first = next(_readable(container, stream), None)
+                if first is None:
+                    raise NotUpscalable('missing')
+                width, height = shown_size(first, stream.sample_aspect_ratio)
     except (av.error.FFmpegError, OSError) as error:
         raise NotUpscalable('missing') from error
     if not times:
@@ -201,13 +258,16 @@ def inspect(path, kind='4k'):
     if target_size(kind, width, height) is None:
         raise NotUpscalable('size_4k')
     fps, even = rate_of(times)
+    if shown:
+        return dict(width=width, height=height, frames=len(times), sound=sound, fps=fps, even24=even, exact24=False, shown=True)
     return dict(width=width, height=height, frames=len(times), sound=sound, fps=fps, even24=even,
                 exact24=even and abs(fps / 24 - 1) < 1e-4 if fps else even)
 
 
-def needed_bytes(frames):
-    # 4K at CRF 18 measured about 0.1 MB a frame; four times that, and room for the file system.
-    return frames * 400_000 + 256 * 2**20
+def needed_bytes(frames, width=3840, height=2160):
+    # 4K at CRF 18 measured about 0.1 MB a frame; four times that, and room for the file system. A smaller picture takes less,
+    # though not in proportion.
+    return round(frames * 400_000 * min(1, max(.25, width * height / (3840 * 2160)))) + 256 * 2**20
 
 
 def _digest(path, check=lambda: None):
@@ -389,18 +449,52 @@ def _time(decoded, count, video):
     return Fraction(decoded.pts) * Fraction(decoded.time_base)
 
 
+def _readable(container, stream):
+    """Each picture (or piece of sound) that can be read. A recording cut short or copied badly holds a damaged packet here and
+    there: a player goes on past it, and so does this."""
+    import av
+    for packet in container.demux(stream):
+        try:
+            yield from packet.decode()
+        except av.error.FFmpegError:        # a damaged picture is invalid data, a damaged sound often an error without a name
+            continue
+
+
+def _encoded_sound(container, stream, output):
+    """The sound of a file whose own codec does not go into an MP4 (or not as it is), as AAC packets, each at its own time."""
+    import av
+    mono = stream.codec_context.channels == 1
+    encoder, layout = output.add_stream('aac', rate=48000), 'mono' if mono else 'stereo'
+    encoder.layout, encoder.bit_rate = layout, 96_000 if mono else 192_000
+
+    def packets():
+        resampler = av.AudioResampler(format='fltp', layout=layout, rate=48000)
+        for decoded in _readable(container, stream):
+            for part in resampler.resample(decoded):
+                yield from encoder.encode(part)
+        for part in resampler.resample(None):
+            yield from encoder.encode(part)
+        yield from encoder.encode(None)
+    return encoder, packets()
+
+
 @video_colour.many_frames()
 def write(source, target, video, frame, emit, check, kind='4k'):
     """Read the source frame by frame, write frame(rgb) at the 4K size with libx264, copy its sound packets
     unchanged and interleaved. Memory: one source and one output frame. A source that keeps 24 fps evenly is
     written on the 1/24 s grid, as it always was; any other keeps each picture's own time (and the sound its own
-    place), so the picture and the sound stay together whatever the rate."""
+    place), so the picture and the sound stay together whatever the rate. A file of the person's own (`shown`) is made
+    as a player shows it, in the colours every video here is saved in, from its own start on."""
     import av
     import numpy as np
+    from .editor_frames import shown_pixels
     width, height = target_size(kind, video['width'], video['height'])
     with av.open(str(source)) as reader, av.open(str(source)) as sound_reader:
-        stream = reader.streams.video[0]
-        sound = sound_reader.streams.audio[0] if sound_reader.streams.audio else None
+        shown = bool(video.get('shown'))
+        stream = _picture(reader, shown)
+        sound = _sound(sound_reader) if shown else sound_reader.streams.audio[0] if sound_reader.streams.audio else None
+        # Recorded into a stream or cut without being encoded again, a file may start late: what is made starts at 0.
+        start = max(Fraction(0), Fraction(reader.start_time or 0, 1000000)) if shown else Fraction(0)
         with av.open(str(target), 'w', format='mp4',
                      options={'movflags': 'use_metadata_tags+faststart', 'movie_timescale': '48000'}) as output:
             exact = video.get('exact24', True)
@@ -412,8 +506,11 @@ def write(source, target, video, frame, emit, check, kind='4k'):
             picture_stream.width, picture_stream.height, picture_stream.pix_fmt = width, height, 'yuv420p'
             picture_stream.options = {'crf': '18', 'preset': 'fast'}
             video_threads.pin(picture_stream)      # after the options: it adds to them
-            audio = output.add_stream_from_template(sound) if sound is not None else None
-            packets = sound_reader.demux(sound) if sound is not None else iter(())
+            if shown and sound is not None and not (sound.codec_context.name == 'aac' and sound.codec_context.extradata):
+                audio, packets = _encoded_sound(sound_reader, sound, output)
+            else:
+                audio = output.add_stream_from_template(sound) if sound is not None else None
+                packets = sound_reader.demux(sound) if sound is not None else iter(())
             pending = None
 
             def sound_until(seconds):
@@ -426,6 +523,9 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                         if pending.dts is None:
                             pending = None
                             continue
+                        if start:
+                            late = round(start / pending.time_base)
+                            pending.dts, pending.pts = pending.dts - late, None if pending.pts is None else pending.pts - late
                     if seconds is not None and float(pending.dts * pending.time_base) > seconds:
                         return
                     pending.stream = audio
@@ -433,11 +533,11 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                     pending = None
 
             count = 0
-            for decoded in video_colour.frames(reader, stream):
+            for decoded in map(functools.partial(video_colour.told, reader), _readable(reader, stream)) if shown else video_colour.frames(reader, stream):
                 check()
-                if count >= video['frames']:
+                if count >= video['frames'] and not shown:
                     raise ValueError('The source video changed while it was being upscaled')
-                pixels = frame(video_colour.rgb(decoded).to_ndarray(), width, height)
+                pixels = frame(shown_pixels(decoded, stream.sample_aspect_ratio) if shown else video_colour.rgb(decoded).to_ndarray(), width, height)
                 if pixels.shape != (height, width, 3):
                     raise ValueError('The upscale model returned a picture of the wrong size')
                 picture = av.VideoFrame.from_ndarray(np.ascontiguousarray(pixels), format='rgb24')
@@ -445,18 +545,19 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                     picture.pts, picture.time_base = count, Fraction(1, 24)
                     sound_until(count / 24)
                 else:
-                    when = _time(decoded, count, video)
+                    when = _time(decoded, count, video) - start
                     picture.pts, picture.time_base = round(when * TIME_BASE.denominator), TIME_BASE
                     sound_until(float(when))
                 for packet in picture_stream.encode(picture):
                     output.mux(packet)
                 count += 1
-                emit(done=count, total=video['frames'], unit='frames', downloading=False)
+                emit(done=count, total=max(count, video['frames']), unit='frames', downloading=False)
             for packet in picture_stream.encode(None):
                 check()
                 output.mux(packet)
             sound_until(None)
-    if count != video['frames']:
+    # A person's file may hold a picture more or less than it says, or a damaged one; what a player shows of it is all there.
+    if not count or count != video['frames'] and not shown:
         raise ValueError('The source video changed while it was being upscaled')
     return count
 
@@ -488,13 +589,14 @@ def _convert(request, emit, check):
     source, root, work, target = Path(request['source']), Path(request['root']), Path(request['work']), Path(request['target'])
     device = request.get('device', 'cuda')
     kind = request.get('kind', '4k')
-    video = inspect(source, kind)
+    video = inspect(source, kind, shown=request.get('shown') is True)
     width, height = target_size(kind, video['width'], video['height'])
     label = 'Upscaling to 4K' if kind == '4k' else 'Upscaling to %d × %d' % (width, height)
-    if free_bytes(target.parent) < needed_bytes(video['frames']):
+    needed = needed_bytes(video['frames'], width, height)
+    if free_bytes(target.parent) < needed:
         raise UpscaleError('upscale_disk', 'Not enough disk space to save the upscaled video (about %d MB is needed). Free some '
                            'space on the drive that holds the output folder, then try again'
-                           % (needed_bytes(video['frames']) // 10**6))
+                           % (needed // 10**6))
     weights = ensure_weights(root, emit, check)
     import torch
     if device == 'cuda':
@@ -523,11 +625,11 @@ def _convert(request, emit, check):
 
 
 def upscale(source, target, *, root, device='cuda', python=None, environ=None, progress=None, interrupted=None,
-            release_models=None, kind='4k'):
+            release_models=None, kind='4k', shown=False):
     """Upscale in a supervised child, writing target; returns the child's summary.
 
     progress receives {stage, label, done, total, unit}: bytes while the model downloads, then frames. Cancelling
-    stops the whole child tree; a partly written target is removed.
+    stops the whole child tree; a partly written target is removed. `shown`: a file of the person's own (inspect).
     """
     root, target = Path(root).resolve(), Path(target)
 
@@ -538,7 +640,7 @@ def upscale(source, target, *, root, device='cuda', python=None, environ=None, p
     with tempfile.TemporaryDirectory(prefix='.frame-upscale-', dir=target.parent) as directory:
         work = Path(directory)
         request = dict(source=str(Path(source).resolve()), root=str(root), work=str(work), target=str(target), device=device,
-                       kind=kind)
+                       kind=kind, shown=shown)
         (work / 'request.json').write_text(json.dumps(request), encoding='utf-8')
         command = processes.module_command('freevideo_engine.frame_upscale', '--request', work / 'request.json')
         if python is not None:

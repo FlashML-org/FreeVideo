@@ -111,6 +111,9 @@ def read(engine, run=None):
     # Listening without a network address, or the launcher's last attempt failed.
     reason = ('no_address' if enabled and not link else '' if enabled or installation is None
               else failure(engine))
+    if flag and not enabled and not reason and installation.get('lan_host'):
+        from .comfy_launcher_runtime import address_here
+        reason = '' if address_here(installation['lan_host']) else 'failed'     # it waits for that address
     return dict(available=installation is not None, enabled=enabled, starting=flag and not enabled and not reason,
                 link=link, password_set=password_set, devices=len(auth.devices(time.time())),
                 min_length=lan_password.MIN_LENGTH, reason=reason, assistant=lan_assistant.state(engine), **lan_addresses.view(engine))
@@ -168,8 +171,8 @@ def apply(engine, body, run=None):
             # A new attempt (or turning it off) replaces the last failure.
             forget_failure(engine)
             if installation is not None:
+                # The one address opened in the launcher stays the one: a switch turned off and on never opens more.
                 installation = dict(installation, lan_access=body['enabled'])
-                installation.pop('lan_host', None)      # switched by hand: every address, as the switch says
             saved.update(lan_switched_at_ns=time.time_ns(), lan_switched_on=body['enabled'])
             # access.lan_enabled() checks the current top-level permission copies.
             saved['lan_access'] = body['enabled']

@@ -27,14 +27,25 @@ def room_for(encoder, workspace, size, torch, reader, budget_bytes, reserve_byte
 
 
 def encode_with_recovery(encoder, tokens, torch, phase, *, workspace, reader, guard, budget_bytes=None,
-                         pin_bytes=None, check=None, max_attempts=4, on_placed=None, reserve_bytes=0, room_cap_bytes=None):
-    """Returns ``(conditioning, attempts)``; ``attempts`` holds one record per failed try."""
+                         pin_bytes=None, check=None, max_attempts=4, on_placed=None, reserve_bytes=0, room_cap_bytes=None,
+                         make_way=None):
+    """Returns ``(conditioning, attempts)``; ``attempts`` holds one record per failed try.
+
+    With ``make_way`` the encoder leaves the card to the video model: no more of its weights go there than there are, the pass
+    streams the others. It is called once, where the whole sequence has no room beside the video model after all, before the
+    mode is chosen, or after a try that ran out of memory: it lets the video model go and returns the new
+    ``room_cap_bytes``, and what fits is placed as without it."""
     from .adaptive import classify_failure
     from .encoder_memory import snapshot
     size = tokens.input_size()
     attempts, mode, failed = [], None, False
     for index in range(max_attempts):
+        if index and make_way is not None:
+            room_cap_bytes, make_way = make_way(), None
         capacity, whole, blocks = room_for(encoder, workspace, size, torch, reader, budget_bytes, reserve_bytes, room_cap_bytes)
+        if mode is None and make_way is not None and whole > capacity:
+            room_cap_bytes, make_way = make_way(), None
+            capacity, whole, blocks = room_for(encoder, workspace, size, torch, reader, budget_bytes, reserve_bytes, room_cap_bytes)
         if mode is None:
             mode = 'whole' if whole <= capacity else 'blocks'
         need = whole if mode == 'whole' else blocks
@@ -44,7 +55,11 @@ def encode_with_recovery(encoder, tokens, torch, phase, *, workspace, reader, gu
                        mode=mode, need_bytes=need, attempt=index + 1)
         if mode == 'blocks':
             phase('encoder_low_memory', **details)
-        placed = encoder.place('cuda', budget_bytes=max(0, capacity - need), pin_bytes=pin_bytes, check=check)
+        budget = max(0, capacity - need)
+        if make_way is not None:
+            budget = min(budget, encoder.device_bytes())
+            details['beside_video_model'] = True
+        placed = encoder.place('cuda', budget_bytes=budget, pin_bytes=pin_bytes, check=check)
         details['placed_bytes'] = placed['placed']
         if placed.get('drive'):
             details['around_file_cache'] = placed['drive']

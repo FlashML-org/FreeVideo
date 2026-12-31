@@ -21,6 +21,7 @@ MIN_STEPS steps, gives None: the page then says nothing rather than guess.
 """
 from __future__ import annotations
 
+from math import isfinite
 from statistics import median
 
 MIN_STEPS = 3
@@ -39,6 +40,20 @@ OVER_BUDGET_SHARE = 1 / 3
 
 def _number(value):
     return value if type(value) in (int, float) and value >= 0 else None
+
+
+def weight_wait(offload):
+    """Seconds one pass waited for its weights to be read or staged, from its offload record; None when a reading is not a time.
+
+    With host read-ahead the inference thread waits only when a staged layer is late (host_prefetch_wait_seconds), and
+    with two device slots staging runs on the prefetch thread; without either, the inference thread reads each streamed
+    layer itself, so all its staging time is on the critical path. Either way the GPU then waits on the upload
+    (prefetch_wait_seconds)."""
+    waits = [offload.get(key) or 0. for key in ('host_prefetch_wait_seconds', 'prefetch_wait_seconds')]
+    stage = offload.get('host_stage_seconds') or 0.
+    if any(type(value) not in (int, float) or not isfinite(value) or value < 0 for value in (*waits, stage)):
+        return None
+    return sum(waits) + (0. if offload.get('host_prefetch') or offload.get('prefetch') else stage)
 
 
 def _steps(rows):

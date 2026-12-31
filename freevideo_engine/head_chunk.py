@@ -10,6 +10,7 @@ import types
 import torch
 import torch.nn.functional as F
 from .lora_online import shared_down
+from .residual import locked_empty
 
 
 # Sequence lengths whose first attention call has run. That call compiles, and
@@ -190,8 +191,8 @@ def install_head_chunks(transformer, policy, chunk, cpu_outputs=False, projectio
             key = (soft_shape, linear_shape, x.dtype)
             if getattr(policy, 'host_output_key', None) != key:
                 release_readouts(policy)
-                policy.host_outputs = (torch.empty(soft_shape, dtype=x.dtype, pin_memory=True),
-                                       torch.empty(linear_shape, dtype=x.dtype, pin_memory=True))
+                policy.host_outputs = (locked_empty(soft_shape, x.dtype),
+                                       locked_empty(linear_shape, x.dtype))
                 policy.host_output_key = key
                 policy.host_copies = LockedCopies()
             soft, linear = policy.host_outputs

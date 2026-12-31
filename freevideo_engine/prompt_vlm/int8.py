@@ -40,9 +40,10 @@ class Int8Linear(nn.Module):
 
     def offload(self):
         """Keep the int8 rows in (pinned, when possible) host memory; a Streamer lends them to the GPU."""
+        from ..residual import locked_copy
         host = self.weight_int8.cpu()
         try:
-            host = host.pin_memory()
+            host = locked_copy(host)
         except RuntimeError:
             pass  # Pageable memory copies slower but works.
         self.host = host

@@ -72,7 +72,7 @@ class Feed:
         # Where ComfyUI's own queue is read (tasks/comfy_waiting.py): the job store's port unless given.
         self.comfy = comfy if comfy is not None else getattr(tasks.jobs, 'port', None)
         self._comfy_seen = None
-        self._memory_seen = {}
+        self._memory_seen = {}, None      # as memory_changed reads it
         self.path = Path(path) if path is not None else None
         self.clock = clock
         self.lock = threading.Lock()
@@ -133,7 +133,7 @@ class Feed:
         """Hear that a video began or stopped waiting for memory, or that the figure moved: no job is saved then."""
         try:
             scheduler = self.jobs.scheduler()
-            now = scheduler.memory_waits() if scheduler is not None else {}
+            now = (scheduler.memory_waits(), scheduler.waits_alone()) if scheduler is not None else ({}, None)
         except Exception:  # noqa: BLE001 - read again next time
             return False
         before, self._memory_seen = self._memory_seen, now
@@ -268,6 +268,11 @@ class Feed:
                 # The view a video made in parts was asked for in; null when its request did not say.
                 entry['view'] = spec.get('view')
                 entry['chain'] = row.get('chain_id')
+        if waiting and row['kind'] == 'generate':
+            from .. import setup_under_way
+            setup = setup_under_way.asked()
+            if setup is not None:
+                entry['model_wait'] = setup
         held_by = row.get('waiting_for') or self.jobs.behind_sound(row) if row['status'] == 'waiting' else None
         if held_by and held_by[0] in SOUND_TASKS:
             entry['waits_for'] = held_by[0]
@@ -285,6 +290,12 @@ class Feed:
                 short = None
             if short:
                 entry['memory_wait'] = short
+            try:
+                alone = self.jobs.waits_alone(row)
+            except Exception:  # noqa: BLE001 - it waits, whatever for
+                alone = None
+            if alone:
+                entry['waits_alone'] = alone
         estimate_range, wait_range = self.tasks.ranges.get(row['id'], (None, None))
         if estimate_range and waiting:
             entry['estimate_range'] = [round(estimate_range[0], 1), round(estimate_range[1], 1)]
@@ -323,6 +334,8 @@ class Feed:
         except Exception:  # noqa: BLE001 - the store's own tasks are listed whatever ComfyUI answers
             _LOG.debug('Could not read the queue', exc_info=True)
             return []
+        from .. import setup_under_way
+        setup = setup_under_way.asked()
         entries = []
         for place, item in enumerate(found):
             entry = dict(id=comfy_waiting.task_id(item['prompt_id']), kind='video', state='waiting', origin='comfy',
@@ -332,6 +345,8 @@ class Feed:
             if owner == 'page':
                 entry.update(label=item['view'], project=None, canvas=None, card=None, prompt_id=item['prompt_id'],
                              rewrite=item.get('rewrite'))
+            if setup is not None:
+                entry['model_wait'] = setup
             entries.append(entry)
         return entries
 

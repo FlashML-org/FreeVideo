@@ -3,8 +3,8 @@
 Clean-room implementation, written from these upstream sources only:
 
 - Hugging Face ``tokenizers`` (Apache-2.0): the byte-level BPE engine, built here from the Qwen2 vocabulary and merges.
-- Qwen3-VL-32B-Instruct, (c) The Qwen Team, Apache-2.0: ``vocab.json`` and ``merges.txt`` (shipped unchanged in
-  ``tokenizer_data/``), the Qwen2 pre-tokenizer pattern and the 26 added tokens ``<|endoftext|>`` .. ``</think>``
+- Qwen3-VL-32B-Instruct, (c) The Qwen Team, Apache-2.0: ``merges.txt`` (its text unchanged in ``tokenizer_data/merges.json``; its
+  ``vocab.json`` follows from it, see ``vocabulary``), the Qwen2 pre-tokenizer pattern and the 26 added tokens ``<|endoftext|>`` .. ``</think>``
   (ids 151643..151668).
 - Hugging Face ``transformers`` (Apache-2.0), ``Qwen2VLImageProcessor`` / ``Qwen3VLVideoProcessor``: the smart-resize
   rule that turns a picture or a clip into a patch grid, hence into a number of vision tokens.
@@ -33,11 +33,12 @@ The presentation of a request (no chat template, no BOS/EOS, no system prompt):
 A vision block is ``<|vision_start|>`` + n * pad + ``<|vision_end|>``; the pad is ``<|image_pad|>`` for a picture and
 ``<|video_pad|>`` for a clip frame pair, and n = (grid_h * grid_w) / merge_size**2 of the block.
 """
-import json
 import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .. import packed_text
 
 DATA_DIR = Path(__file__).with_name('tokenizer_data')
 
@@ -181,20 +182,30 @@ class Tokens:
         return dict(sequences=1, max_sequence_tokens=len(self.ids), total_tokens=len(self.ids))
 
 
+def vocabulary(merges):
+    """{token: id} of the model's ``vocab.json``: the 256 bytes, then what each merge makes, in the order of the merges.
+
+    Not shipped as a file of its own (2.7 MB that say nothing more); tests/test_vocabulary.py holds the file's fingerprint."""
+    shown = [*range(ord('!'), ord('~') + 1), *range(0xa1, 0xad), *range(0xae, 0x100)]      # bytes written as themselves
+    names = [chr(one) for one in shown] + [chr(256 + n) for n in range(256 - len(shown))]     # then the others, in order
+    names += [left + right for left, right in merges]
+    return {name: number for number, name in enumerate(names)}
+
+
 class H3Tokenizer:
-    """Qwen2 byte-level BPE with the MiniMax H3 special tokens, built from ``vocab.json`` and ``merges.txt``."""
+    """Qwen2 byte-level BPE with the MiniMax H3 special tokens, built from the model's merges."""
 
     def __init__(self, directory=None):
         from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers
         directory = Path(directory) if directory else DATA_DIR
-        vocab = json.loads((directory / 'vocab.json').read_text(encoding='utf-8'))
         merges = []
-        for number, line in enumerate((directory / 'merges.txt').read_text(encoding='utf-8').splitlines()):
+        for number, line in enumerate(packed_text.read(directory / 'merges.json').splitlines()):
             if number == 0 and line.startswith('#version'):
                 continue
             if line:
                 left, right = line.split(' ')
                 merges.append((left, right))
+        vocab = vocabulary(merges)
         tokenizer = Tokenizer(models.BPE(vocab=vocab, merges=merges, dropout=None, unk_token=None,
                                          continuing_subword_prefix='', end_of_word_suffix='', fuse_unk=False,
                                          byte_fallback=False))

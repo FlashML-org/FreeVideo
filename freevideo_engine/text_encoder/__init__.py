@@ -15,6 +15,35 @@ def _bytes(tensor):
     return tensor.reshape(-1).view(torch.uint8)
 
 
+class Reader:
+    """The weights one pass streams, read from the drive ahead of it (encoder_upload)."""
+
+    def __init__(self, encoder, units, going, upload, target):
+        self.encoder, self.units, self.going, self.upload, self.target = encoder, units, going, upload, target
+        self.next = 0
+
+    def arrive(self, unit, params):
+        """Copies of `params` on the card, or None: copy them from host memory. The caller's stream makes the copies."""
+        import torch
+        if self.next >= len(self.units) or self.units[self.next] is not unit:
+            return None
+        index, self.next = self.next, self.next + 1
+        if [id(p) for p in params] != [id(p) for p in self.going[index]]:
+            return None
+        sources = self.encoder._sources
+        made = [torch.empty_like(sources[id(p)][1], device=self.target) for p in params]
+        if not self.upload.take(index, {key: _bytes(tensor) for key, tensor in enumerate(made)}):
+            return None
+        if not self.encoder._arrived(self.upload, index, params, made):
+            self.upload.failed = 'other bytes'          # this unit and the rest from host memory
+            return None
+        return made
+
+    def close(self):
+        self.upload.close()
+        return dict(read_bytes=self.upload.read_bytes, cached_bytes=self.upload.cached_bytes, failed=self.upload.failed)
+
+
 class Encoder:
     module = None      # torch.nn.Module (was clip.cond_stage_model)
     tokenizer = None   # was clip.tokenizer
@@ -22,6 +51,8 @@ class Encoder:
     _device = None     # where place() last put weights: 'cpu' or a cuda device string
     _sources = None    # {id(param): (param, tensor it had at load)}; the host copy place('cpu') re-points to
     _units = None
+    streamed = None    # what the last pass read from the drive beside its work (Reader.close), None where it read nothing so
+    file_kept = False   # weights since the last place() came through the file cache, as memory can hold the whole file
 
     # -- structure ------------------------------------------------------
     def _unit_list(self):
@@ -97,7 +128,7 @@ class Encoder:
             drive = None
         else:
             target = torch.device(device)
-            self._device = str(target)
+            self._device, self.file_kept = str(target), False
             if budget_bytes is not None:
                 # Shrink first: later units (the embedding, then the last layers) go back to their host source,
                 # re-pointed with no copy, until the placed weights fit the budget.
@@ -121,6 +152,7 @@ class Encoder:
             drive = self._put(going, target, check)
         pinned = 0
         if pin_bytes and kind != 'cpu':
+            from ..residual import locked_copy
             for unit in units:
                 for p in self._params(unit):
                     src = self._sources[id(p)][1]
@@ -128,7 +160,7 @@ class Encoder:
                         if check is not None:
                             check()
                         try:
-                            p.data = self._sources[id(p)][1] = src.pin_memory()
+                            p.data = self._sources[id(p)][1] = locked_copy(src)
                         except RuntimeError:
                             break
                         pinned += int(src.nbytes)
@@ -177,7 +209,25 @@ class Encoder:
                          if self.path else [])
         if not units or any(position is None for unit in units for _, position, _ in unit):
             return None
-        return upload(self.path, units)
+
+        def kept():
+            self.file_kept = True
+        return upload(self.path, units, kept)
+
+    def reader(self, inputs):
+        """A Reader for the weights a pass over these inputs finds in host memory, or None (encoder_upload.upload says when)."""
+        target = self.compute_device()
+        if target.type != 'cuda':
+            return None
+        self._unit_list()
+        units, going = [], []
+        for unit in self.module.pass_units(inputs):
+            params = [p for p in unit.parameters() if p.data.device.type != target.type]
+            if params:
+                units.append(unit)
+                going.append(params)
+        ahead = self._ahead(going, target)
+        return None if ahead is None else Reader(self, units, going, ahead, target)
 
     def _arrived(self, ahead, index, params, made):
         """A few bytes of every read are the file's own, asked of the card."""
@@ -226,8 +276,13 @@ def encode(encoder, tokens, *, mode='whole', chunk=None):
         chunk = None
     from .inputs import to_inputs
     inputs = to_inputs(tokens, encoder.module.config)
-    with torch.inference_mode():
-        hidden = encoder.module(inputs, encoder.compute_device(), chunk=chunk)
+    encoder.streamed, source = None, encoder.reader(inputs)
+    try:
+        with torch.inference_mode():
+            hidden = encoder.module(inputs, encoder.compute_device(), chunk=chunk, source=source)
+    finally:
+        if source is not None:
+            encoder.streamed = source.close()
     extra = {} if inputs.tags is None else {'minimax_token_tags': inputs.tags}
     return [(hidden, extra)]
 

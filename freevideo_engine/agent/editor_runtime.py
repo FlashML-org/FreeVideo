@@ -17,7 +17,7 @@ WEB = Path(__file__).resolve().parents[2] / 'web'
 # import does. editor_model and editor_text_model import each other: the
 # module still loading is reached only through a namespace import.
 MODULES = ('chain_rules', 'model_limits', 'editor_picture_fields', 'editor_transport_model', 'editor_audio_model', 'editor_speed_model',
-           'editor_text_model', 'editor_model', 'editor_room', 'editor_actions', 'editor_generation', 'sampling_effort',
+           'editor_text_model', 'editor_untitled', 'editor_model', 'editor_room', 'editor_actions', 'editor_generation', 'sampling_effort',
            'chain_support', 'random_id', 'editor_store')
 TIME_LIMIT = 5.0
 SLICE = 1.0         # seconds after which a batch hands over what it has done and is called again: its length has no limit of its own
@@ -202,7 +202,7 @@ globalThis.__generation = text => {
         const planned = selected.length && selected.every(clip => !clip.source && clip.pending && !['queued', 'running'].includes(clip.pending));
         let next = planned ? model.startAttempt(record, selected.map(clip => clip.id), words, {by: 'agent'})
             : model.planRange(record, {...range, target: 'both', text: words, by: 'agent', maxSeconds, maxFollowSeconds});
-        if (!record.tracks[0].clips.length && words.trim()) next = model.rename(next, model.truncateText(words.trim(), 40), true);
+        if (!record.tracks[0].clips.length && words.trim()) next = model.nameByWords(next, words);
         const ids = next.tracks[0].clips.filter(clip => clip.start >= range.start && clip.start < range.start + range.frames
             && clip.pending && !['queued', 'running'].includes(clip.pending)).map(clip => clip.id);
         const prepared = model.prepare(next, ids), starts = new Set(ids.map(id => model.find(prepared, id).start));

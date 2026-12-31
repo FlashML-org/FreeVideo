@@ -360,7 +360,7 @@ class PortableController(Controller):
     def check_access_proxy(self):
         if self.comfy_controller is None:
             return super().check_access_proxy()
-        if self.comfy_controller.access_proxy is None:
+        if self.comfy_controller.access_proxy is None and not self.comfy_controller.waits_for_address():
             return
         status = self.comfy_controller.state.get('status')
         self.comfy_controller.check_access_proxy()

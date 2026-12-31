@@ -212,7 +212,7 @@ def any_machine(data):
     before that is known, and none is shown that then goes away."""
     machine = dict(vendor=[], arch=[], installed=[], kernels=[])
     for piece in data['pieces'].values():
-        for name, allowed in dict(piece.get('needs_machine', {}), kernels=[piece['needs_kernel']] if 'needs_kernel' in piece and not piece.get('kernel_not_shipped') else []).items():
+        for name, allowed in dict(piece.get('needs_machine', {}), kernels=[piece['needs_kernel']] if 'needs_kernel' in piece else []).items():
             machine[name] += [value for value in allowed if value not in machine[name]]
     return machine
 
@@ -463,6 +463,7 @@ class Page:
         was = self.levels.values(self.bench.stack)
         done = work()
         if done:
+            self.turned = None
             if not whole:
                 self._land(was)
             self._settle()
@@ -535,12 +536,322 @@ class Page:
             raise ValueError(name)
         if name == 'undo' and self._just_removed():
             return self.restore()       # the last thing done was deleting a set
+        if name == 'undo' and self._taken_back():
+            return self._put_back_others()
         if name in ('tune', 'adjust') and self.bench is not None:
             name, arguments = self._with_second(name, arguments)
-        done = self.bench is not None and self._change(lambda: getattr(self.bench, name)(*arguments), whole=name in ('undo', 'redo'))
+        walks = name in ('undo', 'redo')
+        was = None if walks or self.bench is None else dict(level=self.level, was=self.bench.stack, written=self.levels.written(levels.whole(self.kept), self.level))
+        done = self.bench is not None and self._change(lambda: getattr(self.bench, name)(*arguments), whole=walks)
+        if done and was and self.bench.stack is not was['was']:
+            self.turned = dict(was, stack=self.bench.stack)
         if done and not self.kept.get('hinted'):
             self.hinted()               # whoever changed something needs no hint
         return done
+
+    # ---- the same for the other levels ---------------------------------------------------------------------------
+    # The last change of a level: {level, was, written, stack}; once others() was done, also what came of it (`said`) and how it is
+    # taken back (`were`, `gave`, `later`, `before`).
+    turned = None
+
+    def _slots(self, slot):
+        """The places of the group a place is in: one list serves them all, and its first place names it."""
+        return next((group['slots'] for group in self.bench.groups() if slot in group['slots']), [slot])
+
+    def _kind(self, was, now):
+        """(what a change was, what it asks of another level): another acceleration, other steps, a step cache, or other pieces."""
+        old, new = self.levels.values(was), self.levels.values(now)
+        before, after = self.levels._row(old['piece']), self.levels._row(new['piece'])
+        if old['piece'] != new['piece'] and (before is None or before is not after):
+            return 'sampler', dict(acceleration=after['id']) if after else None
+        fields = {field: new[field] for field in ('first', 'second', 'size') if old[field] != new[field]}
+        if fields:
+            return 'steps', dict(first=new['first']) if 'first' in fields else fields
+        ours, theirs = self.levels._others(was), self.levels._others(now)
+        places = {slot: theirs.get(slot, []) for slot in dict.fromkeys([*ours, *theirs]) if slot != levels.CACHE and ours.get(slot, []) != theirs.get(slot, [])}
+        if places:
+            return self._slots(next(iter(places)))[0], places
+        return (levels.CACHE, dict(cache=new['cache'])) if old['cache'] != new['cache'] else (None, None)
+
+    def _way(self, stack):
+        """(the acceleration, whether there is a second pass): counts of steps are only alike between levels that share both."""
+        found = self.levels.values(stack)
+        return (self.levels._row(found['piece']) or {}).get('id'), bool(found['second'])
+
+    def _alike_for(self, level, kind, asks, way):
+        """(the stack of `level` with the same change, what a count took away); None: it has it, or is made in a way the change says
+        nothing to. LevelError: it cannot have it."""
+        stack = self._stack_of(level)
+        have = self.levels.values(stack)
+        if kind not in ('sampler', 'steps', levels.CACHE):
+            made = self.levels.dressed(stack, have, asks)
+            if any(self.levels._others(made).get(slot, []) != pieces for slot, pieces in asks.items()):
+                raise levels.LevelError(409, 'not_together')
+            return None if self.bench.alike(made, stack) else (made, self._took(level))
+        maker = self.levels._row(have['piece'])
+        if kind == 'sampler':
+            if maker is not None and maker['id'] == asks['acceleration']:
+                return None
+        elif self._way(stack) != way:
+            return None
+        ours = self.levels.values(self.bench.ready_made(level))
+        if kind == 'sampler' and (self.levels._row(ours['piece']) or {}).get('id') == asks['acceleration']:
+            after = ours            # back to the one it is made with: all as we made it
+        else:
+            after = self.levels.moved(dict(have, before=self._took(level)), asks)
+        if any(after[field] != asks[field] for field in ('first', 'second', 'size') if field in asks):
+            raise levels.LevelError(409, 'not_together')
+        if self.bench.why_not(after['piece']):
+            raise levels.LevelError(409, 'not_here')
+        made = self.levels.stack(stack, after)
+        return None if self.bench.alike(made, stack) else (made, after.get('before'))
+
+    def _became(self, level, was, now):
+        """[how a level is made otherwise than before with another acceleration]: at most one, the first that holds."""
+        old, new = self.levels.values(was), self.levels.values(now)
+        what = 'second_on' if new['second'] and not old['second'] else 'second_off' if old['second'] and not new['second'] else 'size' if old['size'] != new['size'] else None
+        return [dict(level=level, what=what, n=new['size'], m=old['size'])] if what else []
+
+    def _for_others(self, level, kind, asks, way):
+        """({level: its new stack, as _alike_for}, [levels that cannot have it]) of the five beside `level`. Where both are as we made
+        them they are meant to differ: `level` may just have been put back."""
+        can, cannot = {}, []
+        for other in levels.BUILT_IN:
+            if other != level and self._stack_of(other) and not (self._ours(kind, level) and self._ours(kind, other)):
+                try:
+                    if (made := self._alike_for(other, kind, asks, way)) is not None:
+                        can[other] = made
+                except levels.LevelError:
+                    cannot.append(other)
+        return can, cannot
+
+    def _settled(self, level):
+        """The bench of a level that has what is chosen there; None: that waits, was not written down, or the level is gone."""
+        bench, now = self.benches.get(level), self._stack_of(level)
+        return bench if bench is not None and now and not self._waited(level) and bench.alike(now, bench.stack) else None
+
+    def _alone(self):
+        """What the page says of the level that was changed last, while others of the five have something else; None: nothing. It
+        stays while another level is looked at, which is how one finds out."""
+        turned = self.turned
+        if turned is None or self.bench is None or (bench := self._settled(turned['level'])) is None or turned['stack'] is not bench.stack:
+            return None
+        if 'said' in turned:
+            found = dict(turned['said'], **self._on_their_way(turned['later']))
+            return dict(found, same=[] if found['waits'] else self._same_now(turned['before']))
+        if turned.get('looked') is not self.kept:       # worked out once for each state of the file
+            turned['looked'], turned['found'] = self.kept, self._look_others(turned)
+        return turned['found']
+
+    def _same_now(self, before):
+        """The levels of the five that are made wholly alike since a change, and were not `before` ({level: its stack then})."""
+        there = [level for level in levels.BUILT_IN if self._stack_of(level)]
+        for level in there:
+            alike = [other for other in there if self.bench.alike(self._stack_of(level), self._stack_of(other))]
+            was = [before.get(other) or self._stack_of(other) for other in alike]
+            if len(alike) > 1 and any(not self.bench.alike(was[0], stack) for stack in was):
+                return alike
+        return []
+
+    def _on_their_way(self, later):
+        """What became of the levels that waited for a download."""
+        rows, waits, broke, lacks = self._rows() if self.rows is None else self.rows, [], [], {}
+        for level, stack in later.items():
+            waited = self._waited(level)
+            if waited and self._as_given(level, waited['stack']) and not any(row['state'] == 'failed' and row['id'] in waited['rows'] for row in rows.values()):
+                waits.append(level)
+                lacks.update(self._missing(stack))
+            elif waited or not self._stack_of(level) or not self.bench.alike(self._stack_of(level), stack):
+                broke.append(level)
+        return dict(waits=waits, waits_bytes=sum(lacks.values()) or None, broke=broke)
+
+    def _look_others(self, turned):
+        kind, asks = self._kind(turned['was'], turned['stack'])
+        if not asks:
+            return None
+        can, cannot = self._for_others(turned['level'], kind, asks, self._way(turned['stack']))
+        if not can and not cannot and kind not in ('steps', levels.CACHE):
+            return None             # all of them have it
+        return self._said(turned['level'], kind, turned['stack'], others=list(can), became=self._became(turned['level'], turned['was'], turned['stack']) if kind == 'sampler' else [],
+                          same=self._same_now({turned['level']: turned['was']}))
+
+    def _said(self, level, kind, stack, **more):
+        slots = [levels.SAMPLER] if kind == 'sampler' else [] if kind == 'steps' else self._slots(kind)
+        piece = next((entry['id'] for entry in stack if entry['slot'] in slots), None)
+        return dict(dict(level=level, kind=kind, name=self.data['pieces'].get(piece, {}).get('show', {}).get('name'), became=[], others=[], done=False, changed=[],
+                         kept_out=[], waits=[], waits_bytes=None, broke=[], same=[]), **more)
+
+    def _asked_of(self, kind, stack):
+        """(kind, asks) of all that `stack` has in one list of the page, for the levels that have something else there."""
+        have = self.levels.values(stack)
+        if kind == levels.CACHE:
+            return kind, dict(cache=have['cache'])
+        if kind != levels.SAMPLER:
+            return kind, {slot: self.levels._others(stack).get(slot, []) for slot in self._slots(kind)}
+        maker, _ = self._way(stack)
+        if maker is None:
+            return kind, None
+        if any(self._way(self._stack_of(level))[0] != maker for level in levels.BUILT_IN if self._stack_of(level)):
+            return 'sampler', dict(acceleration=maker)
+        return 'steps', dict(first=have['first'], **(dict(second=have['second']) if have['second'] else {}))
+
+    def _in_list(self, kind, stack):
+        """What a stack has in one list of the page, to be compared."""
+        have = self.levels.values(stack)
+        return (self._way(stack), have['first'], have['second']) if kind == levels.SAMPLER else have['cache'] if kind == levels.CACHE \
+            else [self.levels._others(stack).get(slot, []) for slot in self._slots(kind)]
+
+    def _ours(self, kind, level):
+        """Whether one of the five has the acceleration we made it with, or in another list what goes with the one it has."""
+        if kind != 'sampler':
+            return self._as_made(levels.SAMPLER if kind == 'steps' else kind, level)
+        return level in levels.BUILT_IN and self._way(self._stack_of(level))[0] == self._way(self.bench.ready_made(level))[0]
+
+    def _as_made(self, kind, level):
+        """Whether one of the five has in this list what we made it with, or for another acceleration what goes with that one."""
+        if level not in levels.BUILT_IN:
+            return False
+        stack, ours = self._stack_of(level), self.bench.ready_made(level)
+        if kind == levels.SAMPLER and (maker := self._way(stack)[0]) and maker != self._way(ours)[0]:
+            try:
+                after = self.levels.moved(self.levels.values(ours), dict(acceleration=maker))
+            except levels.LevelError:
+                return False
+            return self._in_list(kind, stack) == ((maker, bool(after['second'])), after['first'], after['second'])
+        return self._in_list(kind, stack) == self._in_list(kind, ours)
+
+    _differs = None
+
+    def differs(self):
+        """The lists (by their first place) in which another of the five has something else than the level on the page and can have
+        the same. Not where both are as we made them: they are meant to differ."""
+        bench = self._settled(self.level)
+        if bench is None or not self.known:
+            return []
+        if self._differs is None or self._differs[0] is not self.kept or self._differs[1] is not bench.stack:
+            stack, found = self._stack_of(self.level), []
+            for kind in [group['slots'][0] for group in bench.groups()]:
+                others = [level for level in levels.BUILT_IN if level != self.level and self._stack_of(level)
+                          and self._in_list(kind, self._stack_of(level)) != self._in_list(kind, stack)]
+                asked, asks = self._asked_of(kind, stack) if others else (kind, None)
+                if asks and {*self._for_others(self.level, asked, asks, self._way(stack))[0]} & {*others}:
+                    found.append(kind)
+            self._differs = self.kept, bench.stack, found
+        return self._differs[2]
+
+    def others(self, kind=None):
+        """The last change for the others of the five as well, or all that the level on the page has in the list `kind`: each in its own
+        way (level_choices.move). What is here is given to them in one writing, all or none; what has to be downloaded is waited for
+        as if it had been chosen there. One undo() takes all of it back, with the change it began with."""
+        if self.bench is None or not self.known:
+            return False
+        if kind is None:
+            found, turned = self._alone(), self.turned
+            if found is None or found['done']:
+                return False
+            kind, asks = self._kind(turned['was'], turned['stack'])
+        else:
+            if kind not in self.differs():
+                return False
+            turned = dict(level=self.level, was=None, written=None, stack=self.bench.stack)
+            kind, asks = self._asked_of(kind, turned['stack'])
+            found = self._said(self.level, kind, turned['stack'])
+        kept, shown = levels.whole(self.kept), self.level
+        can, cannot = self._for_others(turned['level'], kind, asks, self._way(turned['stack']))
+        if not can:
+            return False
+        were = {turned['level']: turned['written']} if turned['was'] is not None else {}
+        were.update((level, self.levels.written(kept, level)) for level in can)
+        before = dict({level: self._stack_of(level) for level in can}, **({turned['level']: turned['was']} if turned['was'] is not None else {}))
+        later = {level: made for level, made in can.items() if self._missing(made[0]) or self._needed(made[0])}
+        now = {level: made for level, made in can.items() if level not in later}
+        waited = [row for level in now if (row := self._waited(level))]
+        try:
+            if now and not self._keep(self.levels.give, now)[1]:
+                return False
+        except levels.LevelError as error:
+            logging.warning('[FreeVideo] A change could not be given to the other quality levels (%s).', error.code)
+            self._tell('not_done')
+            return False
+        for row in waited:
+            self._give_up(row)
+        for level in can:
+            self.benches.pop(level, None)       # opened anew when they are looked at
+        waits = {}
+        try:
+            for level, (stack, took) in later.items():
+                try:
+                    self.level, self.bench = level, self._open(level)
+                    self.bench.wear(stack, origin=(took, ''))
+                    done = self.use()
+                except Exception as error:      # the levels before it have theirs by now: that is said, and can be taken back
+                    logging.warning('[FreeVideo] The download for another quality level could not be asked for (%s).', type(error).__name__)
+                    done = False
+                    self.kept = self._read()
+                    if (left := self._waited(level)) and self.bench.alike(left['stack'], stack):
+                        self._keep(self.sets.want, level, None)
+                if done:
+                    waits[level] = stack
+                else:                           # no room, or the queue takes nothing: it stays as it was
+                    self.benches.pop(level, None)
+                    cannot.append(level)
+        finally:
+            self.level, self.bench = shown, self._open(shown)
+        kept, given = levels.whole(self.kept), [level for level in were if level in now or level in waits or level == turned['level']]
+        turned.update(later=waits, before={level: before[level] for level in given}, were={level: were[level] for level in given},
+                      gave={level: self.levels.written(kept, level) for level in given if level not in waits})
+        became = found['became'] + [row for level, (stack, _) in can.items() if kind == 'sampler' and level in given for row in self._became(level, before[level], stack)]
+        turned['said'] = dict(found, done=True, others=[], became=became, changed=[level for level in levels.BUILT_IN if level in now],
+                              kept_out=[dict(level=level, name=found['name']) for level in levels.BUILT_IN if level in cannot])
+        self.turned, self.removed = turned, None
+        return True
+
+    def _as_given(self, level, stack):
+        """Whether this is what others() chose for a level that has to wait for it."""
+        later = (self.turned or {}).get('later', {})
+        return level in later and self.bench.alike(stack, later[level])
+
+    def _taken_back(self):
+        """Whether the next undo takes back what others() did, whichever level is looked at."""
+        return self.turned is not None and 'said' in self.turned and not self._just_removed()
+
+    def _put_back_others(self):
+        """All of others() at once, but for a level that was changed again since."""
+        turned, kept = self.turned, levels.whole(self.sets.read())
+        were = {level: was for level, was in turned['were'].items()
+                if (self._as_given(level, waited['stack']) if (waited := kept['waiting'].get(level))      # another page may have chosen since
+                    else self.levels.written(kept, level) == turned['gave'][level] if level in turned['gave']
+                    else self._stack_of(level) and self._as_given(level, self._stack_of(level)))}
+        waited = [row for level in were if (row := self._waited(level))]
+        if not self._keep(self.levels.put_back, were)[1]:
+            return False
+        self.turned = None
+        for row in waited:
+            self._give_up(row)
+        for level in were:
+            bench, stack = self.benches.get(level), self._stack_of(level)
+            if level == turned['level'] and bench is not None and bench.past and bench.alike(bench.past[-1][0], stack or []):
+                bench.undo()                    # it can be done again there
+                bench.using = [dict(entry) for entry in stack]
+            else:
+                self.benches.pop(level, None)
+        self.bench = self._open(self.level)
+        self.bench._say([])
+        return True
+
+    def _meant(self):
+        """The piece of each maker that the level is made with when that maker is chosen, and not a count of its steps."""
+        have, found = dict(self.levels.values(self.bench.stack), before=(self.bench.origin or (None,))[0]), set()
+        ours = self.levels.values(self.bench.ready_made(self.level)) if self.level in levels.BUILT_IN else None
+        for row in self.levels.rows:
+            if ours and self.levels._row(ours['piece']) is row:
+                found.add(ours['piece'])
+                continue
+            try:
+                found.add(self.levels.moved(have, dict(acceleration=row['id']))['piece'])
+            except levels.LevelError:
+                continue
+        return found
 
     def options(self, slot, planned=False, places=None):
         self.rows = self._rows()
@@ -552,7 +863,10 @@ class Page:
                 found = [row for row in found if row['here'] or row['id'].split('/')[-1] in self._caches()]
             if not self.known:          # which weights are installed is not known yet: those of another precision would be listed and then go
                 found = [row for row in found if row['here'] or 'installed' not in self.data['pieces'][row['id']].get('needs_machine', {})]
+            meant = self._meant() if slot == levels.SAMPLER and self.bench is not None else ()
             for row in found:           # its own time here, where such a video was made with it
+                if slot == levels.SAMPLER:
+                    row['meant'] = row['id'] in meant
                 stack, estimate = row.pop('stack'), dict(seconds=row['seconds'], left_out=row['left_out'])
                 row.update(sure=row['can'] and self._sure(estimate, stack), first_use=row['can'] and self._first_use(estimate, stack))
             return found
@@ -650,6 +964,7 @@ class Page:
         if not self._keep(self.levels.remove, level)[1]:
             return False
         self._give_up(waited)
+        self.turned = None
         self.bench.wear(ours, origin=(None, ''))
         self.bench.using = [dict(entry) for entry in ours]
         return True
@@ -663,6 +978,7 @@ class Page:
         changed, kept = self._keep(self.levels.restore_five)
         if not kept or not changed and not waiting:
             return False
+        self.turned = None
         for row in waiting.values():
             self._give_up(row)
         for level in levels.BUILT_IN:
@@ -1558,6 +1874,7 @@ class Page:
             view.update(ready=True, known=self.known, checking=self.said_checking, failure=self.failure if not self.known else None, sets=sets, ask=self.kept['ask'], loading=self._loading(), code=shown,
                         can_restore=self.removed is not None, problem=self.problem)
             first, maker = self._first(), self.levels._row(self.levels.values(self.bench.stack)['piece'])
+            view['alone'] = self._alone()
             view['level'], view['second'] = self.level, [one['steps'] for one in maker['first'] if len(one['second']) > 1] if maker else []
             view['seconds'] = first.get('second', [])
             # For a maker that makes no second pass: its line of sizes stands there all the same, grey.
@@ -1572,7 +1889,8 @@ class Page:
             view['lost'] = sorted(self.lost)
             view['makers'] = component_licenses.makers(row for row in self.offered if self._shows(row['id']))
             view['apply'] = self._apply(view)
-            view['can_undo'] = view['can_undo'] or self._just_removed()
+            view['can_undo'] = view['can_undo'] or self._just_removed() or self._taken_back()
+            view['differs'] = self.differs()
             view['goes'] = self._goes()
             view['hint'] = not self.kept.get('hinted')
             view['unread_levels'] = bool(self.kept.get('damaged') or self.kept.get('set_aside'))
@@ -1617,7 +1935,8 @@ class Page:
         """What the pyramid will say after the next undo, redo, restoring, and on each level: as `goes` of a row of the lists."""
         bench = self.bench
         ours = bench.ready_made(self.level) if self.level in levels.BUILT_IN else None
-        return dict(undo=bench.goes(bench.past[-1][0]) if bench.past and not self._just_removed() else [],
+        back = [] if self._just_removed() else self.turned['before'].get(self.level, bench.stack) if self._taken_back() else bench.past[-1][0] if bench.past else []
+        return dict(undo=bench.goes(back) if back else [],
                     redo=bench.goes(bench.later[-1][0]) if bench.later else [], restore=bench.goes(ours) if ours else [],
                     levels={identity: bench.goes(stack) for identity in [*levels.BUILT_IN, *(row['uid'] for row in self.kept['sets'])]
                             for stack in [self._looked_at(identity)] if stack})

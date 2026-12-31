@@ -8,7 +8,8 @@ decides is decided by 0.6's own code:
 
 - which waiting run goes to which free card: gpu_scheduler.Scheduler.dispatch, unchanged: in submission order; a run
   without an estimate waits until nothing runs and then runs alone; one the memory ledger (admission.AdmissionLedger)
-  cannot fit waits (others that fit may go first), and runs alone once nothing runs; a chain runs one part at a time;
+  cannot fit waits (others that fit may go first), and starts all the same once nothing runs, its estimate kept for
+  whatever asks after it; a chain runs one part at a time;
 - the estimate: pool_resources.PromptEnvelope, given the run's inputs as the one-node graph it reads; a run it cannot
   read gets none;
 - the card's lease: the worker's engine takes it (comfy_bridge._device_generation_lease);
@@ -66,7 +67,7 @@ NUMBERS = ('text', 'width', 'height', 'seconds', 'seed', 'two_pass', 'base_steps
            'preview', 'frames', 'step_cache', 'upscale_factor', 'refine_from', 'continue_from', 'first_frame_reference',
            'voice_reference', 'hide_tail', 'allow_empty_prompt', 'upscale_from')
 # Inputs PromptEnvelope does not estimate: a run that sets one gets no estimate (it runs alone, as in 0.6). The other
-# inputs the page service adds (shown_estimate, not_rewritten, requested_level, chain) do not change what a run holds.
+# inputs the page service adds (shown_estimate, not_rewritten, requested_level, not_used, chain) do not change what a run holds.
 UNESTIMATED_DEFAULTS = dict(first=None, last=None, references=None, loras=None, conditioning=None,
                             upscale_to='', fast_mode='none', region_edit='')
 
@@ -253,6 +254,7 @@ class PooledEngineExecutor(EngineExecutor):
         self.holding = holding or self._rewrites_holding
         self.running = []                 # run ids on a card, oldest first
         self._memory_wait = None          # what memory_waits() last told
+        self._alone_wait = None           # (run id, since when) of waits_alone()
         self.unavailable = set()          # cards whose worker exited (until the page service restarts)
         self.exits = {}                   # run id -> how its card's worker exits ended it
         self.missed = 0                   # cards the computer has that did not come up when the page service started
@@ -675,7 +677,12 @@ class PooledEngineExecutor(EngineExecutor):
         with self.lock:
             line = list(self.waiting)
         # A batch of queued rewrites, the prompt model without a card of its own or the picture service: nothing starts this pass.
-        if not line or self.holding() or self.auxiliary():
+        if not line:
+            return []
+        if (rewriting := self.holding()) or self.auxiliary():
+            with self.lock:
+                for key in self.waiting:
+                    self._waits_for(key, 'rewrite' if rewriting else 'other_work')
             return []
         aside = set(self.paused_out(line)) if self.paused_out is not None else set()
         assignments, moved = [], False
@@ -704,7 +711,8 @@ class PooledEngineExecutor(EngineExecutor):
                 # Each sending has its own id on the worker: one it was told to forget stays refused, the next is not.
                 attempt = record.get('attempt', 0) + 1
                 record.update(state='running', started_at=self.clock(), card=device.uuid, pool='submitting',
-                              seen=0, attempt=attempt, worker_run='%s.%d' % (task.id, attempt))
+                              seen=0, attempt=attempt, worker_run='%s.%d' % (task.id, attempt),
+                              waited=self._waited(record, len(self.cards)))
                 for key in self.running if len(self.running) > 1 else ():
                     self.records[key]['beside'] = True
                 self._hold(task.id, device.uuid)
@@ -718,6 +726,13 @@ class PooledEngineExecutor(EngineExecutor):
         for record, card in assignments:
             self._tell(record, 'started')
             threading.Thread(target=self._submit, args=(record, card), name='FreeVideo card run', daemon=True).start()
+        # For the reports only, so after every run of this pass is on its way to its card.
+        try:
+            with self.lock:
+                for key, (reason, figures) in self.scheduler.waits(skip=aside).items():
+                    self._waits_for(key, reason, **figures)
+        except Exception:
+            _LOG.warning('[FreeVideo] What the videos wait for could not be noted', exc_info=True)
         return assignments
 
     def _rewrites_holding(self):
@@ -773,7 +788,8 @@ class PooledEngineExecutor(EngineExecutor):
         with self.lock:
             record['_chain'], record['queued'] = chain, queued
         value = dict(run_id=record['worker_run'], node=record['node'], inputs=record['inputs'], chain=chain,
-                     client=record.get('client'), queued=queued, job=record.get('job'), asked=record.get('asked'))
+                     client=record.get('client'), queued=queued, job=record.get('job'), asked=record.get('asked'),
+                     waited=record.get('waited'))
         try:
             answer = card.request('/run', value)
             state = (answer or {}).get('state')
@@ -1034,11 +1050,8 @@ class PooledEngineExecutor(EngineExecutor):
     def memory_waits(self, now=None):
         """{run id: how much memory the first in line is short of} while a card is free and memory alone holds it: a
         figure to be read, so it comes after a moment and does not follow every small change."""
-        with self.lock:
-            first, out = self.waiting[0] if self.waiting else None, self.unavailable | set(self._aside())
-            busy = {self.records[key].get('card') for key in self.running}
-            free = any(uuid not in busy and uuid not in out for uuid in self.cards)
-        row = self.scheduler.short_of_memory(first) if first and busy and free and not self.holding() else None
+        first = self._first_beside_a_free_card()
+        row = self.scheduler.short_of_memory(first) if first else None
         now, shown = time.monotonic() if now is None else now, self._memory_wait
         if row is None:
             self._memory_wait = None
@@ -1050,6 +1063,30 @@ class PooledEngineExecutor(EngineExecutor):
                 now - shown['at'] >= MEMORY_FIGURE_SECONDS and abs(short - shown['short']) >= MEMORY_FIGURE_BYTES):
             shown = self._memory_wait = dict(shown, at=now, short=short)
         return {first: shown['short']} if now - shown['since'] >= MEMORY_WAIT_SECONDS else {}
+
+    def waits_alone(self, now=None):
+        """The id of the first run in line while a card is free and it waits only because what is being made has to run alone
+        (nobody knows what that one takes, or memory ran out beside another); None otherwise, and in the first moment."""
+        first = self._first_beside_a_free_card()
+        now = time.monotonic() if now is None else now
+        if not first or not self.scheduler.runs_alone():
+            self._alone_wait = None
+            return None
+        seen = self._alone_wait
+        if seen is None or seen[0] != first:
+            seen = self._alone_wait = first, now
+        return first if now - seen[1] >= MEMORY_WAIT_SECONDS else None
+
+    def _first_beside_a_free_card(self):
+        """The first run in line that no pause holds back, where something is being made and a card has nothing to do."""
+        with self.lock:
+            line, out = list(self.waiting), self.unavailable | set(self._aside())
+            busy = {self.records[key].get('card') for key in self.running}
+            free = any(uuid not in busy and uuid not in out for uuid in self.cards)
+        if not line or not busy or not free or self.holding():
+            return None
+        held = self.paused_out(line) if self.paused_out is not None else ()
+        return next((key for key in line if key not in held), None)
 
     def status(self):
         now = time.monotonic()

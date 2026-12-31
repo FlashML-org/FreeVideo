@@ -78,14 +78,10 @@ export const projectFullText = t => t('This edit is too large to save. Delete so
 // A limit of 0 means the edit has no room left even without the new text.
 export const textLongText = (t, limit) => limit === 0 ? projectFullText(t) : t('The prompt is too long. Shorten it to %d characters or fewer.', '提示词过长，请缩短到 %d 字以内。').replace('%d', limit);
 // The engine's limits on continuing parts, refused before a generation starts; the engine says the same.
-export const PARTS_LIMIT_CODES = ['chain_too_long', 'chain_part_too_short', 'chain_short_parts', 'chain_source_full'];
+export const PARTS_LIMIT_CODES = ['chain_too_long', 'chain_part_too_short'];
 export function partsLimitText(code, t = translatorFor(null, false), limit = null) {
-    const {followSeconds: least, fullSeconds: full, maxParts, shortMaxParts} = model.RULES;
-    if (code === 'chain_source_full') return t('This video already has the maximum of {count}\u00a0parts and cannot be extended.',
-        '这个视频已达 {count}\u00a0段上限，无法再接着生成。', { count: maxParts });
+    const {followSeconds: least, maxParts} = model.RULES;
     if (code === 'chain_part_too_short') return t('A part followed by another part must be at least {least} seconds. Make it longer.', '后面还接着其他段时，这一段至少 {least} 秒，请加长这一段。', { least });
-    if (code === 'chain_short_parts') { const most = limit ?? shortMaxParts; return t('With a part shorter than {full} seconds, one continuous shot can have up to {most} parts. Make every part at least {full} seconds long, or use fewer parts.',
-        '有短于 {full} 秒的段时，一个连续镜头最多 {most} 段。请把每段加长到至少 {full} 秒，或减少段数。', { full, most }); }
     return t('One continuous shot can have up to {limit} parts. Make it shorter.', '一个连续镜头最多 {limit} 段，请缩短。', { limit: limit ?? maxParts });
 }
 // Shared by error() and actions.reasonText: one sentence naming the failed step.
@@ -107,8 +103,6 @@ export function editorErrorText(value, t = translatorFor(null, false)) {
         return t('{stage}: not enough GPU memory.', '{stage}时显存不足。', { stage });
     const known = {
         chain_part_too_short: t('A part followed by another part must be at least {followSeconds} seconds.', '后面还接着其他段时，这一段至少 {followSeconds} 秒。', { followSeconds: model.RULES.followSeconds }),
-        chain_short_parts: t('With a part shorter than {fullSeconds} seconds, one continuous shot can have up to {shortMaxParts} parts.',
-            '有短于 {fullSeconds} 秒的段时，一个连续镜头最多 {shortMaxParts} 段。', { fullSeconds: model.RULES.fullSeconds, shortMaxParts: model.RULES.shortMaxParts }),
         chain_too_long: t('One continuous shot can have up to {maxParts} parts.', '一个连续镜头最多 {maxParts} 段。', { maxParts: model.RULES.maxParts }),
         too_long: t('This part is longer than the maximum length. Shorten it and try again.', '这一段超过了最长时长，请缩短后再试。'),
         missing_node: t('Generation is not ready. Restart FreeVideo.', '生成功能没有就绪，请重新启动 FreeVideo。'),
@@ -1540,7 +1534,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 });
             }
             const metadata = store.sources.get(sourceKey(value.source));
-            if (metadata?.path && value.source?.kind !== 'import') void store.lineage([{key: sourceKey(value.source), reference: {work: metadata.path}}]).then(() => hintFullSource()).catch(() => {});
+            if (metadata?.path && value.source?.kind !== 'import') void store.lineage([{key: sourceKey(value.source), reference: {work: metadata.path}}]).catch(() => {});
             try { state.apply(t('Insert clip', '放入素材'), record => model.insertSource(record, {
                 ...value, width: metadata?.width ?? value.width, height: metadata?.height ?? value.height, text: value.text ?? metadata?.text,
                 at: value.at ?? model.duration(record)}), {clearRange: state.selection !== initialSelection});
@@ -1758,7 +1752,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 state.apply(label, record => {
                     const selected = selectedIds.map(id => model.find(record, id)).filter(Boolean), alreadyPlanned = selected.length && selected.every(clip => !clip.source && clip.pending && !['queued', 'running'].includes(clip.pending));
                     let next = alreadyPlanned ? model.startAttempt(record, selected.map(clip => clip.id), texts ?? text) : model.planRange(record, {...range, target: 'both', text, maxSeconds: capability.maxSeconds, maxFollowSeconds: capability.maxFollowSeconds});
-                    if (!record.tracks[0].clips.length && text.trim()) next = model.rename(next, model.truncateText(text.trim(), 40), true);
+                    if (!record.tracks[0].clips.length && text.trim()) next = model.nameByWords(next, text);
                     ids = next.tracks[0].clips.filter(clip => clip.start >= range.start && clip.start < range.start + range.frames && clip.pending && !['queued', 'running'].includes(clip.pending)).map(clip => clip.id);
                     return model.prepare(next, ids);
                 }, {checkpoint: true});
@@ -1779,8 +1773,7 @@ export function openEditor({api, app, from = null, panel = {}, components: given
                 if (lineageWorks.length) await store.lineage(lineageWorks);
                 const problem = model.partsProblem(prepared, ids, {sourceLineage: store.knownLineage()});
                 if (problem) {
-                    const full = problem.code === 'chain_too_long' && beforeKeys.some(key => store.knownLineage()[key]?.parts >= model.RULES.maxParts);
-                    throw Object.assign(new Error(full ? 'chain_source_full' : problem.code), {code: full ? 'chain_source_full' : problem.code, limit: problem.limit});
+                    throw Object.assign(new Error(problem.code), {code: problem.code, limit: problem.limit});
                 }
                 // Times in a description are read on the ruler; a part that continues keeps its text as typed.
                 const timedSpan = block => ({offset: (model.find(prepared, block.id)?.start ?? 0) / model.FPS, seconds: block.frames / model.FPS});
@@ -2472,20 +2465,6 @@ export function openEditor({api, app, from = null, panel = {}, components: given
     updateTransport();
     const stopSources = store.subscribeSources(() => { player.refresh(); tracks?.refresh?.(); pictureTools.update(); updateTop(); updateSecondPass(); poster.update(); });
     let capabilitySize = `${state.record.width}x${state.record.height}`;
-    // The reason, said as soon as the selected continuation follows a video that already has the most parts, once per selection.
-    let hintedFor = '';
-    function hintFullSource() {
-        const ids = state.selection?.kind === 'clip' ? state.selection.ids : [];
-        const signature = ids.join(',');
-        if (!ids.length) { hintedFor = ''; return; }
-        if (signature === hintedFor) return;
-        try {
-            const known = store.knownLineage();
-            if (model.partsProblem(state.record, ids, {sourceLineage: known})?.code !== 'chain_too_long'
-                || !model.generationBefore(state.record, ids).some(key => known[key]?.parts >= model.RULES.maxParts)) return;
-        } catch { return; }
-        hintedFor = signature; genbar?.say(partsLimitText('chain_source_full', t));
-    }
     // Deleting asks nothing, so it is undone in one press from the notice it leaves (E17).
     const deleteLabels = new Set([t('Delete', '删除'), t('Ripple delete', '波纹删除'), t('Cut', '剪切')]);
     const unsubscribe = state.subscribe(event => {
@@ -2496,7 +2475,6 @@ export function openEditor({api, app, from = null, panel = {}, components: given
             notify(event.label === t('Cut', '剪切') ? t('Cut to the clipboard.', '已剪切到剪贴板。') : t('Deleted', '已删除'), null, null,
                 {label: t('Undo', '撤销'), key: `${modKey}Z`, use: t('Bring the clip back', '把删掉的内容恢复'), run: () => { if (state.step === step) travel(true); else notify(t('Other edits came after it; use Undo in the tool row.', '之后又有改动，请用工具行的撤销。')); }});
         }
-        if (event.type === 'selection') hintFullSource();
         if (event.type === 'record') {
             const size = `${state.record.width}x${state.record.height}`;
             if (!initializing && size !== capabilitySize) {
@@ -2918,28 +2896,9 @@ export function openEditor({api, app, from = null, panel = {}, components: given
         if (from?.work && from.extend) {
             const id = from.work.id || from.work.video?.replace(/^FreeVideo\//, '').replace(/\/video\.mp4$/, '');
             const epoch = projectEpoch;
-            const showFullSourceHint = () => {
-                const key = `work:${id}`;
-                void store.getSources([key]).then(() => {
-                    const metadata = store.sources.get(key);
-                    return metadata?.path ? store.lineage([{key, reference: {work: metadata.path}}]) : null;
-                }).then(values => {
-                    if (closing || disposed || epoch !== projectEpoch) return;
-                    if (!values) return;
-                    const history = values.get(key);
-                    if (!history || history.known !== true || history.parts < model.RULES.maxParts) return;
-                    const clips = state.record.tracks[0].clips, source = clips.find(clip => sourceKey(clip.source) === key);
-                    if (!source) return;
-                    const after = clips.filter(clip => clip.pending === 'draft' && clip.start >= source.start + source.frames
-                        && model.continuesBefore(state.record, clip.id));
-                    if (!after.length) return;
-                    const problem = model.partsProblem(state.record, after.map(clip => clip.id), {sourceLineage: store.knownLineage()});
-                    if (problem?.code === 'chain_too_long') genbar?.say(partsLimitText('chain_source_full', t));
-                }).catch(() => {});
-            };
             // Selects the work and, when nothing follows it yet, adds one minimum draft. Runs once; when the
             // generation probe failed this time it runs after a later probe succeeds.
-            const enter = select => enterClip(clip => clip.source?.kind === 'work' && clip.source.id === id, epoch, {select, settled: showFullSourceHint});
+            const enter = select => enterClip(clip => clip.source?.kind === 'work' && clip.source.id === id, epoch, {select});
             await store.generationReady();
             if (!enter() && !closing && !disposed) extendEntry = () => { if (enter(false) || closing || disposed) extendEntry = null; };
         }

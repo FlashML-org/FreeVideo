@@ -117,7 +117,7 @@ const INPUT_WORDS = [
     ['seconds', ['Duration (s)', '时长（秒）']],
     ['seed', ['Seed', '种子']],
     ['force_regenerate', ['Force regeneration', '重新生成'], ['Generate again even when an identical completed video is saved locally.', '跳过已保存结果的缓存。']],
-    ['preview', ['Preview first', '先出预览'], ['Part of the faster second pass: pause after the half-resolution first pass and save it as a preview. Run the second pass from the result when it looks right; it continues from the same latents.', '先出低分辨率预览，满意后在结果里点“继续二采”，成片与直接生成一致。']],
+    ['preview', ['Preview first', '先出预览'], ['Part of the faster second pass: pause after the lower-resolution first pass and save it as a preview. Run the second pass from the result when it looks right; it continues from the same latents.', '先出低分辨率预览，满意后在结果里点“继续二采”，成片与直接生成一致。']],
     ['refine_from', ['Second pass of preview', '继续二采'], ["Set by the Run second pass button: the preview video to continue. The second pass uses the preview's own prompt, seed, size and inputs.", '从这个预览继续生成全分辨率视频。']],
     ['continue_from', ['Extend from video', '接着生成']],
     ['frames', ['Total frames', '帧数']],

@@ -1,14 +1,15 @@
 """The H3 Image runner the image worker uses for a request that names `minimax-h3-image`.
 
-It has the same surface as ``ImageRunner`` (``generate``, ``stats``, ``at_boundary``, ``close``) so the worker's
-request loop, cancellation and error classes are shared. The sampling itself is ``h3_pipeline.generate``
-(prompt -> text encoding with the video text encoder -> DiT -> tiled VAE -> picture).
+What the worker asks of it stands in ``runner.PictureRunner``, as for every picture model, so the request loop,
+cancellation and error classes are shared. The sampling itself is ``h3_pipeline.generate`` (prompt ->
+text encoding with the video text encoder -> DiT -> tiled VAE -> picture).
 """
 import os
 import secrets
 from pathlib import Path
 
 from . import image_pack
+from .runner import PictureRunner
 
 TIER_GROUP = 'h3-image:int8'
 STUB_ENV = 'FREEVIDEO_H3_STUB'
@@ -51,7 +52,7 @@ def _stub(prompt, *, width, height, seed, progress, cancel, preview=None):
     return Image.new('RGB', (width, height), (shade, 90, 255 - shade))
 
 
-class H3Runner:
+class H3Runner(PictureRunner):
     # Its long wait is new, so it is given only where a reserve stays free on the card.
     long_wait_needs_room = True
 

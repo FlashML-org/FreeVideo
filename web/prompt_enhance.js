@@ -123,31 +123,31 @@ export function queueBusyWhy(t, state, remainingSeconds = null, line = false) {
     const g = state.running?.inputs, more = (state.pending?.length || 0) + others;
     const known = state.running && Number.isFinite(g?.width) && Number.isFinite(g?.height) && Number(g?.seconds) > 0;
     // The key's card has the key's name as its title; the status line has none, so it says what becomes possible.
-    if (!known) return line ? t('Rewriting is available when the current queue finishes.', '当前队列中的任务完成后可以改写。')
+    if (!known) return line ? t('Rewriting is available when the current queue finishes.', '当前队列中的任务完成后可以增强。')
         : t('Available when the current queue finishes.', '当前队列中的任务完成后可用。');
     const values = { size: sizeText(g.width, g.height), length: KEEP(t('{seconds} s', '{seconds} 秒', { seconds: g.seconds })), M: more };
     if (more > 0) return line
-        ? t('Rewriting is available when the queue finishes: the {size} · {length} video and {M} more.', '正在生成 {size} · {length}的视频，之后还有 {M} 个任务排队，全部完成后可以改写。', values)
+        ? t('Rewriting is available when the queue finishes: the {size} · {length} video and {M} more.', '正在生成 {size} · {length}的视频，之后还有 {M} 个任务排队，全部完成后可以增强。', values)
         : t('Available when the queue finishes: the {size} · {length} video and {M} more.', '正在生成 {size} · {length}的视频，之后还有 {M} 个任务排队，全部完成后可用。', values);
     if (!(Number.isFinite(remainingSeconds) && remainingSeconds >= 0)) return line
-        ? t('Rewriting is available when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，完成后可以改写。', values)
+        ? t('Rewriting is available when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，完成后可以增强。', values)
         : t('Available when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，完成后可用。', values);
     const minutes = remainingSeconds < 60 ? 1 : Math.ceil(remainingSeconds / 60);
     const timed = { ...values, time: KEEP(t('{minutes} min', '{minutes} 分钟', { minutes })) };
     if (remainingSeconds < 60) return line
-        ? t('Rewriting is available in less than a minute, when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，不到 {time}后可以改写。', timed)
+        ? t('Rewriting is available in less than a minute, when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，不到 {time}后可以增强。', timed)
         : t('Available in less than a minute, when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，不到 {time}后可用。', timed);
     return line
-        ? t('Rewriting is available in about {time}, when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，约 {time}后可以改写。', timed)
+        ? t('Rewriting is available in about {time}, when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，约 {time}后可以增强。', timed)
         : t('Available in about {time}, when the {size} · {length} video finishes.', '正在生成 {size} · {length}的视频，约 {time}后可用。', timed);
 }
 // The picture page's own generation.
 export function imageBusyWhy(t, size, line = false) {
     if (!(Number.isFinite(size?.width) && Number.isFinite(size?.height))) return line
-        ? t('Rewriting is available when the current queue finishes.', '当前队列中的任务完成后可以改写。')
+        ? t('Rewriting is available when the current queue finishes.', '当前队列中的任务完成后可以增强。')
         : t('Available when the current queue finishes.', '当前队列中的任务完成后可用。');
     const values = { size: sizeText(size.width, size.height) };
-    return line ? t('Rewriting is available when the {size} image finishes.', '正在生成 {size} 的图片，完成后可以改写。', values)
+    return line ? t('Rewriting is available when the {size} image finishes.', '正在生成 {size} 的图片，完成后可以增强。', values)
         : t('Available when the {size} image finishes.', '正在生成 {size} 的图片，完成后可用。', values);
 }
 
@@ -163,8 +163,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     label.append(toggle, el('span', t('Prompt enhancement', '提示词增强')));
     // Product words on screen: what it does, not what it is built on.
     label.dataset.fvTipName = t('Prompt enhancement', '提示词增强');
-    label.dataset.fvTipUse = t('Rewrite the prompt in more detail first, on this computer', '生成前在本机把提示词改写得更具体');
-    label.title = t('Rewrites the prompt in more detail before generating, on this computer, using your reference images.', '生成前在本机结合参考图，把提示词改写得更具体。');
+    label.dataset.fvTipUse = t('Rewrite the prompt in more detail first, on this computer', '生成前在本机把提示词写得更具体');
+    label.title = t('Rewrites the prompt in more detail before generating, on this computer, using your reference images.', '生成前在本机结合参考图，把提示词写得更具体。');
     const enhancementHint = label.title;
     // The compact form for a tool row: one key, lit while enhancement is on. A view that places it hides the switch;
     // the rest of the bar (versions, rewrite, cancel) can go beside it (`bar`), and shows only while enhancement is on.
@@ -176,18 +176,18 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     chip.onclick = () => { if (!toggle.disabled) toggle.click(); };
     const tabs = el('div', null, 'fv-enhance-tabs'); tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', t('Prompt version', '提示词版本'));
     const buttons = {};
-    for (const [name, text] of [['original', t('Original', '原文')], ['rewritten', t('Enhanced', '改写')]]) {
+    for (const [name, text] of [['original', t('Original', '原文')], ['rewritten', t('Enhanced', '增强后')]]) {
         const b = el('button', text); b.type = 'button'; buttons[name] = b; tabs.append(b);
         b.dataset.fvTipName = text;
-        b.dataset.fvTipUse = name === 'original' ? t('Show the prompt as written', '显示原始提示词') : t('Show the rewritten prompt', '显示改写后的提示词');
+        b.dataset.fvTipUse = name === 'original' ? t('Show the prompt as written', '显示原始提示词') : t('Show the rewritten prompt', '显示增强后的提示词');
         b.onclick = () => { if (running) cancelJob().catch(() => {}); versions.select(name); apply(); };
     }
-    const redo = el('button', t('Rewrite', '改写'), 'fv-quiet'); redo.type = 'button';
+    const redo = el('button', t('Rewrite', '立即增强'), 'fv-quiet'); redo.type = 'button';
     redo.classList.add('fv-enhance-redo');
-    redo.dataset.fvTipName = t('Rewrite', '改写'); redo.dataset.fvTipUse = t('Rewrite the prompt again', '重新改写一次提示词');
+    redo.dataset.fvTipName = t('Rewrite', '立即增强'); redo.dataset.fvTipUse = t('Rewrite the prompt again', '重新增强提示词');
     redo.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6M20 4v7h-7"/></svg>';
     const cancel = el('button', t('Cancel', '取消'), 'fv-quiet'); cancel.type = 'button';
-    cancel.dataset.fvTipName = t('Cancel', '取消'); cancel.dataset.fvTipUse = t('Stop rewriting; keep the prompt as written', '停止改写，保留原来的提示词');
+    cancel.dataset.fvTipName = t('Cancel', '取消'); cancel.dataset.fvTipUse = t('Stop rewriting; keep the prompt as written', '停止增强，保留原来的提示词');
     const status = el('div', null, 'fv-enhance-status'); status.setAttribute('role', 'status');
     const statusText = el('span', null, 'fv-enhance-status-text');
     // A short Russian or Ukrainian word stays with the word after it each time the line changes (only those languages).
@@ -325,15 +325,15 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     const addedOf = row => (Array.isArray(row?.diagnostics?.references_added) ? row.diagnostics.references_added : [])
         .filter(each => typeof each === 'string' && /^<(?:Picture|Video|Audio) \d{1,2}>$/.test(each)).slice(0, 16);
     const addedText = labels => labels.length === 1
-        ? t('The rewrite left out {label}; it was added at the end.', '改写漏掉了 {label}，已补在改写末尾。', { label: labels[0] })
-        : t('The rewrite left out {labels}; they were added at the end.', '改写漏掉了 {labels}，已补在改写末尾。',
+        ? t('The rewrite left out {label}; it was added at the end.', '增强时漏掉了 {label}，已补在末尾。', { label: labels[0] })
+        : t('The rewrite left out {labels}; they were added at the end.', '增强时漏掉了 {labels}，已补在末尾。',
             { labels: labels.slice(0, -1).join(t(', ', '、')) + t(' and ', '、') + labels.at(-1) });
     // The rewrite would have lost the prompt's fixed time points (#1530), or shown something else than it names, so the
     // engine kept the person's own text: a note, not a failure.
     const keptOf = row => row?.diagnostics?.timing_kept_original === true ? 'timing' : row?.diagnostics?.subject_kept_original === true ? 'subject' : null;
     const keptText = kind => kind === 'subject'
-        ? t('The rewrite did not match what your prompt describes, so your original text was kept.', '改写后的内容与原文不符，因此保留了原文。')
-        : t('Rewriting would have lost the time points in your prompt, so your original text was kept.', '改写会丢失原文中的时间点，因此保留了原文。');
+        ? t('The rewrite did not match what your prompt describes, so your original text was kept.', '增强后的内容与原文不符，因此保留了原文。')
+        : t('Rewriting would have lost the time points in your prompt, so your original text was kept.', '增强会丢失原文中的时间点，因此保留了原文。');
     // A request past the input limit: its token count, the limit and the number of pictures, whole numbers only.
     const contextOf = row => {
         const found = row?.context, whole = value => Number.isInteger(value) && value >= 0;
@@ -380,14 +380,14 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
     };
     const errorText = error => isNetworkTypeError(error) ? networkText(error) : ({
         busy: t('A task is running. Enhancement is available when it finishes.', '当前有任务正在运行，完成后才能增强提示词。'),
-        prompt_required: t('Type a prompt first; enhancement rewrites it before generating.', '请先输入提示词，生成前会自动改写。'),
+        prompt_required: t('Type a prompt first; enhancement rewrites it before generating.', '请先输入提示词，生成前会自动增强。'),
         setup_required: t('Complete FreeVideo installation first.', '请先完成 FreeVideo 安装。'),
         model_missing: t('Download the optional model to enable enhancement.', '下载可选模型后可启用。'),
         download_failed: t('Download paused. Retry to resume.', '下载已暂停，重试可继续。'),
         disk_space: t('Not enough disk space to download the prompt model. Free up some space, then try again.', '磁盘空间不足，未能下载提示词模型。请清理出空间后重试。'),
         ram_space: ramOf(error)
-            ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '改写模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
-                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : t('Rewrite again, or use the original.', '可重新改写，或使用原文。')].join(t(' ', ''))
+            ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '提示词增强模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
+                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新增强。') : t('Rewrite again, or use the original.', '可重新增强，或使用原文。')].join(t(' ', ''))
             : t('This model needs about {size} GB of available RAM to load. You can keep using the original.', '此模型加载需约 {size} GB 可用内存，可先使用原文生成。', { size: gib(error?.ramBytes || ramBytes) }),
         unsupported_media: t('Enhancement can read only images and videos added in Media. You can keep using the original.', '提示词增强只能读取素材中添加的图片和视频，可先使用原文生成。'),
         connected_media: t('Enhancement cannot read connected nodes. Add images or videos in Media, or use the original.', '提示词增强读不到连接节点的素材，请在素材中添加图片或视频，或使用原文。'),
@@ -399,69 +399,69 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             : t('The prompt has {number} characters; enhancement supports up to 12,000. Shorten it or use the original.', '提示词共 {number} 字符，提示词增强最多支持 12,000 字符，请精简或使用原文。', tooLong(error)))
             : t('Enter a prompt of up to 12,000 characters.', '请输入不超过 12,000 字符的提示词。'),
         invalid_output: error?.check
-            ? t('The rewrite was incomplete: {reason}. Use the original or edit the prompt.', '改写结果不完整：{reason}。请使用原文，或修改提示词。',
+            ? t('The rewrite was incomplete: {reason}. Use the original or edit the prompt.', '增强结果不完整：{reason}。请使用原文，或修改提示词。',
                 { reason: t(...CHECK_LABELS[error.check.category]) })
-            : t('The rewrite was incomplete. Use the original or edit the prompt.', '改写结果不完整。请使用原文，或修改提示词。'),
-        invalid_request: t('Rewriting does not support this model or aspect ratio. Change it or use the original.', '当前模型或画幅不支持改写，请更换或使用原文。'),
+            : t('The rewrite was incomplete. Use the original or edit the prompt.', '增强结果不完整。请使用原文，或修改提示词。'),
+        invalid_request: t('Rewriting does not support this model or aspect ratio. Change it or use the original.', '当前模型或画幅不支持增强，请更换或使用原文。'),
         context_length: error?.context?.image_count === 0
-            ? t('The prompt is about {percent}% over the rewriting limit. Shorten it or use the original.', '提示词超出改写上限约 {percent}%，请精简提示词或使用原文。', contextNumbers(error))
+            ? t('The prompt is about {percent}% over the rewriting limit. Shorten it or use the original.', '提示词超出增强上限约 {percent}%，请精简提示词或使用原文。', contextNumbers(error))
             : error?.context
             ? t('The prompt and references are about {percent}% over the rewriting limit. Shorten the prompt or use fewer references, or use the original.',
-                '提示词和参考图超出改写上限约 {percent}%，请精简提示词或减少参考图，或使用原文。', contextNumbers(error))
-            : t('The scene is too long for this model. Shorten it or use the original.', '内容超出改写模型容量，请精简或使用原文。'),
+                '提示词和参考图超出增强上限约 {percent}%，请精简提示词或减少参考图，或使用原文。', contextNumbers(error))
+            : t('The scene is too long for this model. Shorten it or use the original.', '内容超出提示词增强模型的容量，请精简或使用原文。'),
         out_of_memory: shortOf(error)
             ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed. Use the original.',
-                '显存不足，无法改写：还差约 {short}\u00a0GB。请使用原文。', shortOf(error))
+                '显存不足，无法增强：还差约 {short}\u00a0GB。请使用原文。', shortOf(error))
             : mostUse(error?.holders)
-            ? [t('Not enough graphics memory to rewrite.', '显存不足，无法改写。'), mostUse(error.holders), clean()
-                ? t('Click "Clean up" first, then rewrite again, or use the original.', '请先点“一键清理”，再重新改写，或使用原文。')
-                : t('Rewrite again, or use the original.', '可重新改写，或使用原文。')].join(t(' ', ''))
-            : clean() ? t('Not enough memory to rewrite. Click "Clean up" first, then rewrite again.', '改写时内存不足。请先点“一键清理”，再重新改写。')
-            : t('Not enough memory to rewrite. Use the original.', '改写时内存不足。请使用原文。'),
-        timeout: t('Rewriting took too long. Retry or use the original.', '改写超时，请重试或使用原文。'),
-        stale: t('The prompt or references changed. Rewrite again to use the current scene.', '原文或素材已更改，可按当前内容重新改写。'),
+            ? [t('Not enough graphics memory to rewrite.', '显存不足，无法增强。'), mostUse(error.holders), clean()
+                ? t('Click "Clean up" first, then rewrite again, or use the original.', '请先点“一键清理”，再重新增强，或使用原文。')
+                : t('Rewrite again, or use the original.', '可重新增强，或使用原文。')].join(t(' ', ''))
+            : clean() ? t('Not enough memory to rewrite. Click "Clean up" first, then rewrite again.', '增强时内存不足。请先点“一键清理”，再重新增强。')
+            : t('Not enough memory to rewrite. Use the original.', '增强时内存不足。请使用原文。'),
+        timeout: t('Rewriting took too long. Retry or use the original.', '提示词增强超时，请重试或使用原文。'),
+        stale: t('The prompt or references changed. Rewrite again to use the current scene.', '原文或素材已更改，可按当前内容重新增强。'),
         cancelled: t('Canceled. Your original prompt is retained.', '已取消，原文已保留。'),
-        worker_cleanup_failed: t('The rewrite did not end properly. Restart FreeVideo before generating.', '改写没有正常结束，请重启 FreeVideo 后再生成。'),
+        worker_cleanup_failed: t('The rewrite did not end properly. Restart FreeVideo before generating.', '提示词增强没有正常结束，请重启 FreeVideo 后再生成。'),
     }[error?.message] || (reasonOf(error)
-        ? t('Could not enhance the prompt: {reason}. Retry or switch enhancement off to use the original.', '暂时无法改写。原因：{reason}。请重试，或关闭提示词增强使用原文。', { reason: reasonOf(error) })
-        : t('Could not enhance the prompt. Retry or switch enhancement off to use the original.', '暂时无法改写，请重试，或关闭提示词增强使用原文。')));
+        ? t('Could not enhance the prompt: {reason}. Retry or switch enhancement off to use the original.', '暂时无法增强。原因：{reason}。请重试，或关闭增强直接用原文。', { reason: reasonOf(error) })
+        : t('Could not enhance the prompt. Retry or switch enhancement off to use the original.', '暂时无法增强，请重试，或关闭增强直接用原文。')));
     // After falling back the original is already in use, so only the reason and the next useful step are shown.
     const fallbackText = error => isNetworkTypeError(error) ? networkText(error) : ({
-        busy: t('A task is running, so the prompt cannot be rewritten.', '当前有任务正在运行，无法改写。'),
-        setup_required: t('Rewriting is available after FreeVideo installation is complete.', 'FreeVideo 安装完成后才能改写。'),
-        model_missing: t('Rewriting needs the optional model. Download it to enable rewriting.', '改写需要可选模型，下载后可用。'),
+        busy: t('A task is running, so the prompt cannot be rewritten.', '当前有任务正在运行，无法增强。'),
+        setup_required: t('Rewriting is available after FreeVideo installation is complete.', 'FreeVideo 安装完成后才能增强。'),
+        model_missing: t('Rewriting needs the optional model. Download it to enable rewriting.', '提示词增强需要可选模型，下载后可用。'),
         download_failed: t('The optional model download paused. Retry to resume.', '可选模型下载已暂停，重试可继续下载。'),
         disk_space: t('Not enough disk space to download the prompt model. Free up some space, then try again.', '磁盘空间不足，未能下载提示词模型。请清理出空间后重试。'),
         ram_space: ramOf(error)
-            ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '改写模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
-                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : ''].filter(Boolean).join(t(' ', ''))
-            : t('The rewrite model needs about {size} GB of available RAM to load.', '改写模型加载需约 {size} GB 可用内存。', { size: gib(error?.ramBytes || ramBytes) }),
+            ? [t('Loading the rewriting model needs about {need} GB of free RAM, and only about {free} GB is free.', '提示词增强模型加载需约 {need} GB 可用内存，现在只有约 {free} GB。', ramOf(error)), clean()
+                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新增强。') : ''].filter(Boolean).join(t(' ', ''))
+            : t('The rewrite model needs about {size} GB of available RAM to load.', '提示词增强模型加载需约 {size} GB 可用内存。', { size: gib(error?.ramBytes || ramBytes) }),
         invalid_prompt: error?.characters ? (error.expanded
-            ? t('The prompt and character prompts have {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词连同角色提示词共 {number} 字符，改写最多支持 12,000 字符，精简后可再改写。', tooLong(error))
-            : t('The prompt has {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词共 {number} 字符，改写最多支持 12,000 字符，精简后可再改写。', tooLong(error)))
-            : t('Rewriting supports prompts of up to 12,000 characters.', '改写只支持不超过 12,000 字符的提示词。'),
+            ? t('The prompt and character prompts have {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词连同角色提示词共 {number} 字符，增强最多支持 12,000 字符，精简后可再增强。', tooLong(error))
+            : t('The prompt has {number} characters; rewriting supports up to 12,000. Shorten it before rewriting again.', '提示词共 {number} 字符，增强最多支持 12,000 字符，精简后可再增强。', tooLong(error)))
+            : t('Rewriting supports prompts of up to 12,000 characters.', '提示词增强最多支持 12,000 字符。'),
         invalid_output: error?.check
-            ? t('The rewrite was incomplete: {reason}.', '改写结果不完整：{reason}。', { reason: t(...CHECK_LABELS[error.check.category]) })
-            : t('The rewrite was incomplete.', '改写结果不完整。'),
-        invalid_request: t('Rewriting does not support this model or aspect ratio.', '当前模型或画幅不支持改写。'),
+            ? t('The rewrite was incomplete: {reason}.', '增强结果不完整：{reason}。', { reason: t(...CHECK_LABELS[error.check.category]) })
+            : t('The rewrite was incomplete.', '增强结果不完整。'),
+        invalid_request: t('Rewriting does not support this model or aspect ratio.', '当前模型或画幅不支持增强。'),
         context_length: error?.context?.image_count === 0
-            ? t('The prompt is about {percent}% over the rewriting limit. Shorten it before rewriting again.', '提示词超出改写上限约 {percent}%，精简后可再改写。', contextNumbers(error))
+            ? t('The prompt is about {percent}% over the rewriting limit. Shorten it before rewriting again.', '提示词超出增强上限约 {percent}%，精简后可再增强。', contextNumbers(error))
             : error?.context
-            ? t('The prompt and references are about {percent}% over the rewriting limit. Shorten them before rewriting again.', '提示词和参考图超出改写上限约 {percent}%，精简后可再改写。', contextNumbers(error))
-            : t('The scene is too long for the rewrite model.', '内容超出改写模型容量。'),
+            ? t('The prompt and references are about {percent}% over the rewriting limit. Shorten them before rewriting again.', '提示词和参考图超出增强上限约 {percent}%，精简后可再增强。', contextNumbers(error))
+            : t('The scene is too long for the rewrite model.', '内容超出提示词增强模型的容量。'),
         out_of_memory: shortOf(error)
             ? t('Not enough graphics memory to rewrite: about {short}\u00a0GB more is needed.',
-                '显存不足，无法改写：还差约 {short}\u00a0GB。', shortOf(error))
+                '显存不足，无法增强：还差约 {short}\u00a0GB。', shortOf(error))
             : mostUse(error?.holders)
-            ? [t('Not enough graphics memory to rewrite.', '显存不足，无法改写。'), mostUse(error.holders), clean()
-                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新改写。') : ''].filter(Boolean).join(t(' ', ''))
-            : clean() ? t('Not enough memory to rewrite. Click "Clean up" first, then rewrite again.', '改写时内存不足。请先点“一键清理”，再重新改写。')
-            : t('Not enough memory to rewrite.', '改写时内存不足。'),
-        timeout: t('Rewriting took too long.', '改写超时。'),
+            ? [t('Not enough graphics memory to rewrite.', '显存不足，无法增强。'), mostUse(error.holders), clean()
+                ? t('Click "Clean up" first, then rewrite again.', '请先点“一键清理”，再重新增强。') : ''].filter(Boolean).join(t(' ', ''))
+            : clean() ? t('Not enough memory to rewrite. Click "Clean up" first, then rewrite again.', '增强时内存不足。请先点“一键清理”，再重新增强。')
+            : t('Not enough memory to rewrite.', '增强时内存不足。'),
+        timeout: t('Rewriting took too long.', '提示词增强超时。'),
         unsupported_media: errorText(error), too_many_images: errorText(error), stale: errorText(error),
         connected_media: errorText(error), audio_media: errorText(error), unreadable_video: errorText(error),
         worker_cleanup_failed: errorText(error),
-    }[error?.message] || (reasonOf(error) ? t('The rewrite failed: {reason}.', '改写失败，原因：{reason}。', { reason: reasonOf(error) }) : t('The rewrite failed.', '改写失败。')));
+    }[error?.message] || (reasonOf(error) ? t('The rewrite failed: {reason}.', '增强失败，原因：{reason}。', { reason: reasonOf(error) }) : t('The rewrite failed.', '增强失败。')));
     function save(changed = true) {
         node.properties ||= {};
         node.properties.freevideo_prompt_versions = {...versions.value};
@@ -479,7 +479,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         }
         // Nothing to rewrite in an empty box: no key and no line for it (the rewrite runs once there is text).
         redo.hidden = !versions.value.enabled || Boolean(running) || !versions.value.original.trim(); redo.disabled = input.disabled;
-        const rewriteLabel = versions.value.rewritten ? t('Rewrite again', '重新改写') : t('Rewrite', '改写');
+        const rewriteLabel = versions.value.rewritten ? t('Rewrite again', '重新增强') : t('Rewrite', '立即增强');
         redo.title = input.disabled ? '' : rewriteLabel;
         redo.setAttribute('aria-label', rewriteLabel);
         const why = blockedWhy();
@@ -587,8 +587,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                     clock?.pause();
                     // The rewrite starts by itself once enough graphics memory is free.
                     const short = Math.max(0.1, (row.gpu_short_bytes || 0) / 2 ** 30).toFixed(1), names = holderNames(row.gpu_holders);
-                    show(names ? t('Waiting for {short}\u00a0GB more graphics memory to rewrite. In use: {names}.', '显存不足，再空出 {short}\u00a0GB 后自动改写。正在占用：{names}。', { short, names })
-                        : t('Waiting for {short}\u00a0GB more graphics memory to rewrite.', '显存不足，再空出 {short}\u00a0GB 后自动改写。', { short }), 'progress');
+                    show(names ? t('Waiting for {short}\u00a0GB more graphics memory to rewrite. In use: {names}.', '显存不足，再空出 {short}\u00a0GB 后自动增强。正在占用：{names}。', { short, names })
+                        : t('Waiting for {short}\u00a0GB more graphics memory to rewrite.', '显存不足，再空出 {short}\u00a0GB 后自动增强。', { short }), 'progress');
                 } else if (action !== 'install') {
                     clock?.set(row.phase === 'rewriting' ? 'rewriting' : 'preparing', row.phase);
                 }
@@ -866,7 +866,7 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         else if (blockedWhy()) {
             // A setting: it turns on now, and the rewrite waits for the user once the queue is free.
             versions.value.useOriginal = false; save(); render();
-            show(t('Enhancement is on; the prompt can be rewritten when the current queue finishes.', '提示词增强已打开，当前队列完成后可以改写。'), 'note');
+            show(t('Enhancement is on; the prompt can be rewritten when the current queue finishes.', '提示词增强已打开，当前队列完成后可以增强。'), 'note');
         }
         else { void prestart.request(); versions.value.useOriginal = false; save(); render(); enhance().catch(() => {}); }
     };
@@ -921,12 +921,12 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
         return {body, original};
     },
     noteQueued() {
-        show(t('Added to the queue; the prompt is rewritten when this task\'s turn comes.', '已加入队列，轮到这个任务时会先改写提示词。'), 'note');
+        show(t('Added to the queue; the prompt is rewritten when this task\'s turn comes.', '已加入队列，轮到这个任务时会先增强提示词。'), 'note');
     },
     // The reason a queued rewrite could not be made, as the line after "Generated with the original prompt." says it.
     queuedFallback(code) {
         // The queue's own codes have no sentence of their own: the rewrite failed.
-        const reason = ['rewrite_failed', 'unavailable', 'cancelled', 'not_rewritten', ''].includes(code ?? '') ? t('The rewrite failed.', '改写失败。') : fallbackText({message: code});
+        const reason = ['rewrite_failed', 'unavailable', 'cancelled', 'not_rewritten', ''].includes(code ?? '') ? t('The rewrite failed.', '增强失败。') : fallbackText({message: code});
         return t('Generated with the original prompt. {reason}', '已用原文生成。{reason}', { reason });
     },
     async beforeGenerate() {

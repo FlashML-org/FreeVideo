@@ -78,7 +78,7 @@ export function imageSize(ratio, tier = 'standard', same = null, model = '') {
     const step = model === 'moss-image-sft' ? 16 : 32;
     const round = value => Math.max(model === 'moss-image-sft' ? 256 : 32, Math.round(value * scale / step) * step);
     const size = {width: round(w), height: round(h)};
-    return model === 'moss-image-sft' && size.width * size.height > RANGES[model].maxArea ? sizeFor(model, w / h, RANGES[model].maxArea) : size;
+    return model === 'moss-image-sft' && size.width * size.height > RANGES[model].presets.high ? sizeFor(model, w / h, RANGES[model].presets.high) : size;
 }
 
 // Stands in for the engine until it answers (tests and the first skeleton): a flat picture after a short wait.
@@ -778,9 +778,10 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     const subject = number => t('Subject {number}', '主体 {number}', { number });
     // Each model row says how many pictures it takes; the strip holds as many as the most generous one.
     // Until the engine answers, each model's usual reference count, so the strip has its final height from the first frame.
-    const USUAL_CAPS = {'minimax-h3-image': 16, 'qwen-image-2.1-turbo': 4, 'moss-image-sft': 0};
+    const USUAL_CAPS = {'minimax-h3-image': 16, 'qwen-image-2.1-turbo': 5, 'moss-image-sft': 0};
     function cap_(m) { if (!info?.models) return USUAL_CAPS[m.id] || 0; const n = Number(info.models.find(r => r.id === m.id)?.max_images); return Number.isInteger(n) && n > 0 ? n : 0; }
     const most = () => Math.max(0, ...IMAGE_MODELS.map(cap_));
+    const fullWords = () => t('{short} takes up to {limit} reference images; remove images to add more', '{short} 最多用 {limit} 张参考图，请先移除再添加', { short: model.short, limit: cap_(model) });
     const over = () => Math.max(0, references.length - cap_(model));
     function addFiles(files, card) {
         if (cap_(model) === 0) return;
@@ -846,7 +847,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
     function sketchTarget() { const s = size(), k = Math.min(1, 1536 / Math.max(s.width, s.height)); return {width: Math.max(256, Math.round(s.width * k / 32) * 32), height: Math.max(256, Math.round(s.height * k / 32) * 32)}; }
     async function drawSketch(record = null) {
         if (cap_(model) === 0) { say(t('{short} does not take reference images. Choose another model.', '{short} 不使用参考图，请换用其他模型。', { short: model.short })); return; }
-        if (!record && references.length >= most()) { say(t('The reference slots are full; remove one', '参考图已满，先移除一张')); return; }
+        if (!record && references.length >= most()) { say(fullWords()); return; }
         let outcome;
         try {
             const {openImageEditor} = await import('./image_editor.js');
@@ -916,7 +917,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             }
             return cell;
         });
-        const room = cap_(model) > 0 && references.length < most() && (references.length < cap_(model) || over() === 0);
+        const room = cap_(model) > 0 && references.length < cap_(model);
         // With pictures in the strip, one more small tile adds the next; with none, the tool row's button is the way in.
         if (room && references.length) {
             const add = el('button', 'fv-image-add fv-iv-ref fv-iv-ref-add'); add.type = 'button'; add.append(icon('plus'));
@@ -930,7 +931,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
         refCount.textContent = cap_(model) && references.length >= cap_(model) ? t('Full', '已满') : '';
         refAdd.setAttribute('aria-disabled', String(!room));
         tip(refAdd, t('Reference images', '参考图'), room ? t('Add from creations, the library or this computer; or drop or paste', '从作品、素材库或电脑添加；也可拖入或粘贴') : '');
-        if (!room) refAdd.dataset.fvTipWhy = cap_(model) === 0 ? t('{short} does not take reference images. Choose another model.', '{short} 不使用参考图，请换用其他模型。', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张'); else delete refAdd.dataset.fvTipWhy;
+        if (!room) refAdd.dataset.fvTipWhy = cap_(model) === 0 ? t('{short} does not take reference images. Choose another model.', '{short} 不使用参考图，请换用其他模型。', { short: model.short }) : fullWords(); else delete refAdd.dataset.fvTipWhy;
         refNote.textContent = info && cap_(model) === 0 && references.length ? t('{short} does not take reference images.', '{short} 不使用参考图。', { short: model.short }) : '';
         refNote.hidden = !refNote.textContent; holdNamesIn(refNote);
         refHeadAdd.hidden = true;
@@ -1293,7 +1294,7 @@ export function openImageView(node, {studio = null, client: given = null, poll =
             save.href = url; save.setAttribute('download', shownFile.slice(shownFile.lastIndexOf('/') + 1));
             const full = references.length >= most() || cap_(model) === 0;
             editThis.disabled = asReference.disabled = full;
-            const why = cap_(model) === 0 ? t('{short} takes no reference images. Choose another model.', '{short} 不用参考图，请换用其他模型。', { short: model.short }) : t('The reference slots are full; remove one', '参考图已满，先移除一张');
+            const why = cap_(model) === 0 ? t('{short} takes no reference images. Choose another model.', '{short} 不用参考图，请换用其他模型。', { short: model.short }) : fullWords();
             tip(editThis, t('Edit', '编辑'), t('Make a new version: it becomes Image 1', '以这张为图 1，描述要改的地方'));
             tip(asReference, t('Use as reference', '用作参考图'), t('Add it to the reference images', '加入参考图'));
             for (const b of [editThis, asReference]) { if (full) b.dataset.fvTipWhy = why; else delete b.dataset.fvTipWhy; }

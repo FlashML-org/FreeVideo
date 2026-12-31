@@ -89,15 +89,14 @@ KEYS = {
     # Set once this installation has said, or need not say, that the page now shows in the system's language
     # (app/src/settings/appearance/switched.ts): '1'.
     'freevideo.app.language-said': 1 * KB,
-    # Canvas search's switch (app/src/canvas/findSwitch.ts): '1' once ?canvas_find=1 turned it on, removed by ?canvas_find=0.
-    'freevideo.app.canvas_find': 1 * KB,
     # Canvas annotations' switch (app/src/notes/on.ts): '1' turns them on in this browser, '0' off.
     'freevideo.canvas.notes': 1 * KB,
     # Set once the canvas has said how a box is drawn over several cards (app/src/multiselect/later.tsx): '1'.
     'freevideo.canvas.box-hint': 1 * KB,
     # The saved workflows (app/src/flows/store.ts): a JSON list of {id, name, clip}, for every canvas. The words in one were kept there
-    # on request: deleting a creation leaves them.
-    'freevideo.canvas.workflows': 8 * MB,
+    # on request: deleting a creation leaves them. Room for about 23,000 of three cards with a long prompt each; at that size the
+    # page takes about 0.6 s to read the list and 0.3 s to write it (measured 2026-12-28; 8 MB, 2,900 of them: under 0.1 s).
+    'freevideo.canvas.workflows': 64 * MB,
     # The settings of single cards kept by earlier versions ("My nodes"), listed with the workflows: {id, name, type, settings}.
     'freevideo.canvas.nodes': 64 * KB,
     # What changes of pictures on the canvas ask for, not made yet (app/src/cardinput/askedKept.ts):
@@ -580,7 +579,7 @@ async def _read_json(request, most):
     body = b''.join(chunks)
     try:
         value = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise StoreError(400, 'bad_json') from None
     if not isinstance(value, dict):
         raise StoreError(400, 'bad_json')

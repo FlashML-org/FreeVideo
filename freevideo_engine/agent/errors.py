@@ -80,7 +80,7 @@ ERRORS = {
     'elsewhere': (503, True, 'Another FreeVideo is already running on this computer and handles generation.', 'Close the other FreeVideo, then try again.'),
     'chain_missing': (409, True, 'The saved chain receipt is unavailable.', 'Restore the chain receipt and retry resume, or submit a new job.'),
     'join_failed': (409, True, 'The generated blocks could not be joined; completed blocks are retained.', 'POST /freevideo/agent/v1/jobs/{id}/resume to retry joining the completed blocks.'),
-    'chain_too_long': (422, False, 'One continuous shot can have up to 8 parts. Make it shorter.', 'Submit a new job with a smaller seconds, or cut to a new shot with a new job without continue_from; continue_from counts the parts of the video it continues.'),
+    'chain_too_long': (422, False, 'One continuous shot can have up to 1440 parts. Make it shorter.', 'Submit a new job with a smaller seconds, or cut to a new shot with a new job without continue_from; continue_from counts the parts of the video it continues.'),
     'chain_short_parts': (422, False, 'With a part shorter than 10 seconds, one continuous shot can have up to 4 parts. Make every part at least 10 seconds long, or use fewer parts.', 'Submit a new job whose continuing parts are at least 10 seconds, with fewer parts, or with first_frame_reference true; continue_from counts the parts of the video it continues.'),
     'chain_rejected': (409, False, 'The continuous backend rejected this generation.', 'Read GET /freevideo/agent/v1/capabilities and submit a supported generation request.'),
     'invalid_wait': (422, False, 'wait must be a finite nonnegative number of seconds.', 'Use wait=0 or wait=25; larger valid values are clamped to 25 seconds.'),
@@ -150,6 +150,8 @@ ERRORS.update({
     'fast_not_ready': (409, False, 'The Fast level files are not downloaded on this machine.',
                        'Tell the user to choose Fast in the FreeVideo creation panel to download it, or submit '
                        'again with another quality such as "light"; do not retry with "fast" until it is downloaded.'),
+    'level_not_here': (409, False, 'The chosen acceleration cannot be used now.',
+                       'Read GET /freevideo/levels again and let the user choose; do not retry unchanged.'),
     'voice_model_missing': (409, False, 'The dubbing model is not ready on this machine.',
                             'Tell the user to install the dubbing model first; do not retry.'),
     'music_unavailable': (409, False, 'Music cannot be generated on a Mac yet.',
@@ -200,6 +202,7 @@ IMAGE_REASONS = {
                         '参考图超过所选模型支持的数量。请减少参考图后重试。'),
     'output_unwritable': ('FreeVideo could not save this image. Try again.',
                           'FreeVideo 未能保存这张图片，请重试。'),
+    'expand_unpainted': ('Nothing was painted around it. Try again.', '外面没有画出来，请重试。'),
     'busy': ('Another image task is running. Wait for it to finish, then try again.',
              '还有图片任务在进行，完成后再试。'),
     'cancelled': ('The image was canceled.', '已取消这张图片。'),
@@ -214,7 +217,7 @@ def image_failure(code, report_id=None):
     valid = isinstance(report_id, str) and re.fullmatch(r'[0-9a-f]{32}', report_id)
     return dict(reason=dict(en=en, zh=zh), report_id=report_id if valid and code not in LORA_ERRORS and code not in (
         'busy', 'cancelled', 'invalid_request', 'invalid_media', 'invalid_prompt', 'invalid_dimensions',
-        'invalid_seed', 'too_many_images', 'disk_full', 'output_unwritable') else None)
+        'invalid_seed', 'too_many_images', 'disk_full', 'output_unwritable', 'expand_unpainted') else None)
 
 
 # Recovery is a function of the committed task and phase, not just an error code.
@@ -223,10 +226,10 @@ IMAGE_ERRORS = {
     'small_memory': IMAGE_REASONS['small_memory'][0],
     'invalid_request': 'The picture request contains invalid fields.',
     'invalid_prompt': 'The picture prompt must contain text.',
-    'invalid_dimensions': 'Picture width and height must be integers of at least 256. More pixels than a model makes (Qwen-Image 2.1 about 4.3 megapixels, H3 Image about 16), or a side over 65472, are made smaller in the same shape, not refused.',
+    'invalid_dimensions': 'Picture width and height must be integers of at least 256. More pixels than a model makes (Qwen-Image 2.1 about 16 megapixels, 4.3 with pictures; H3 Image about 24), or a side over 65472, are made smaller in the same shape, not refused.',
     'invalid_seed': 'The picture seed must be an integer from -9223372036854775808 to 18446744073709551615.',
     'invalid_media': 'A reference picture must be a regular file inside the input directory without symlinks.',
-    'too_many_images': 'Too many reference pictures: Qwen-Image 2.1 takes at most 4 and H3 Image at most 16.',
+    'too_many_images': 'Too many reference pictures: Qwen-Image 2.1 takes at most 5 and H3 Image at most 16.',
     'busy': 'Another picture is being generated; this picture is waiting for it.',
     'busy_video': 'A video is being generated; this picture is waiting for it.',
     'pack_missing': 'The image model is not installed on this computer; tell the user to install it in FreeVideo first and do not retry.',
@@ -244,6 +247,7 @@ IMAGE_ERRORS = {
     'worker_stuck': IMAGE_REASONS['worker_stuck'][0],
     'disk_full': IMAGE_REASONS['disk_full'][0],
     'output_unwritable': 'The image could not be saved (FreeVideo already moves aside a file in the way of its picture folder); submit again once with a new ref, and if it fails again tell the user in one sentence that FreeVideo could not save the image, with no folder names or paths.',
+    'expand_unpainted': 'No try painted anything around the picture; submit it again with a new ref, or say in the prompt what is to be there.',
     'cancelled': 'The picture job was cancelled.',
 }
 IMAGE_REASONS.update({code: (LORA_MESSAGE_EN[code], LORA_MESSAGE_ZH[code]) for code in LORA_ERRORS})
@@ -342,7 +346,8 @@ def safe_details(value):
 
 
 # Picture-only codes: the people-facing sentence is the picture card's own (IMAGE_REASONS), word for word.
-IMAGE_ONLY = ('small_memory', 'busy_video', 'model_unreadable', 'device_unavailable', 'gpu_kernels_failed', 'worker_stuck')
+IMAGE_ONLY = ('small_memory', 'busy_video', 'model_unreadable', 'device_unavailable', 'gpu_kernels_failed', 'worker_stuck',
+              'expand_unpainted')
 # Program-facing codes: only an Agent or a command-line client meets them, never a person as a task's failure.
 PROTOCOL_ONLY = ('forbidden', 'redirect_forbidden', 'method_not_allowed', 'unauthorized', 'no_token', 'invalid_json',
                  'unsupported_media_type', 'idempotency_conflict', 'invalid_range', 'invalid_wait', 'invalid_resume',
@@ -576,6 +581,8 @@ FAILURE_REASONS = {
                      '更换人声时中途出错'),
     'fast_not_ready': ('The Fast level is not downloaded yet',
                        '极速档尚未下载'),
+    'level_not_here': ('The chosen acceleration cannot be used now',
+                       '选的加速现在不能用'),
     'voice_model_missing': ('The dubbing model is not installed yet',
                             '配音模型尚未安装'),
     'no_speech': ('No speech was found in the selection',
@@ -638,6 +645,8 @@ FAILURE_NEXT = {
                               '检查网络连接后再试'),
     'fast_not_ready': ('Choose Fast in the creation panel to download it, or use another level',
                        '请在创作面板选择“极速”下载，或改用其他档位'),
+    'level_not_here': ('Use the recommended acceleration, or choose another level',
+                       '请用推荐的加速生成，或改选其他档位'),
     'voice_model_missing': ('Install the dubbing model first',
                             '先安装配音模型'),
     'no_speech': ('Choose a section of sound with someone speaking',
