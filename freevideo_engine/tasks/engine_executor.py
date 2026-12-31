@@ -177,6 +177,11 @@ class EngineExecutor:
         graph = specs.comfy_prompt(spec, node, prompt=prompt, assets=assets)
         return graph, graph[node]['inputs']['text']
 
+    def one_run(self, graph, node):
+        """The inputs of a request that is one run, no chain (spec.one_run): what a part of a chain is read with."""
+        from .engine_chain import graph_inputs
+        return graph_inputs(graph, node, self.folders)
+
     async def submit(self, request, extra=None, *, node=None):
         """Queue one run of generation.run with these inputs; returns its run id. extra: the request's extra data
         (the Agent's job, its client); node: the job store's name for the run (its handle's node)."""
@@ -513,7 +518,8 @@ def _inputs(**values):
                   continue_from='', frames=0, first_frame_reference=False, voice_reference=False, hide_tail=False,
                   step_cache='none', upscale_factor='2', allow_empty_prompt=False, upscale_from='', upscale_to='',
                   fast_mode='none', shown_estimate=None, not_rewritten=False, requested_level=None, region_edit='',
-                  attention='', chosen_set='', model='', model_lora='', model_sparse=None, not_used=None)
+                  attention='', chosen_set='', model='', model_lora='', model_sparse=None, not_used=None,
+                  video_model='', video_options=None, fps=None)
     inputs.update(values)
     return inputs
 
@@ -531,11 +537,17 @@ def pool():
 
 def release_idle(reason, job=None):
     """Give the card (every card, or with job the ones that job ran on) and the memory back while nothing runs there."""
+    from ..video_part import PART
+    other = PART.release_idle() if job is None or not PART.active else False       # a video model of its own, on whichever card
     cards = pool()
     if cards is not None:
-        return cards.release_idle(reason, job)
-    from ..resident_process import OWNER
-    return OWNER.release_idle(reason)
+        answer = cards.release_idle(reason, job)
+    else:
+        from ..resident_process import OWNER
+        answer = OWNER.release_idle(reason)
+    if PART.active and job is None and not answer['released']:
+        return dict(answer, reason='busy')
+    return dict(answer, released=True, reason=reason) if other and answer['reason'] == 'nothing_held' else answer
 
 
 def shared():

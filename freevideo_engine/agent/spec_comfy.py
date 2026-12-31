@@ -280,7 +280,7 @@ def _strip_triggers(prompt, loras):
     return prompt
 
 
-def _video_switches(row, item):
+def _video_switches(row, item, own_model=False):
     """What of a reference video the model follows (depth only, lines only) and whether its sound is used, copied from
     a media row onto the request's reference. Off is not written."""
     from ..comfy_assets import EXTENSIONS
@@ -290,8 +290,8 @@ def _video_switches(row, item):
     if followed:
         item[followed] = True
         item.pop('early_steps', None)   # the switch itself means the first three steps
-    if row.get('sound') is False and row.get('voice_only') is not True:
-        item['sound'] = False
+    if row.get('voice_only') is not True and (row.get('sound') is False or own_model and row.get('sound') is True):
+        item['sound'] = row['sound']        # another model than H3 may use it only when that is said (video_models)
 
 
 def from_comfy(source, *, resolve=None):
@@ -312,6 +312,7 @@ def from_comfy(source, *, resolve=None):
     literal = {name: _value(graph, value, strange) for name, value in inputs.items()
                if name not in ('media', 'loras', 'first', 'last', 'conditioning')}
     repaired = repair_inputs(literal)
+    own_model = literal.get('video_model') not in (None, '', 'h3')
 
     def media_ref(file, role):
         ref = resolve(file) if resolve else {'file': file}
@@ -362,7 +363,7 @@ def from_comfy(source, *, resolve=None):
                     guides.append(dict(replace_person=dict(source=row['file'], keep_sound=row.get('keep_source_audio') is True)))
                 else:
                     item = dict(ref, **{k: row[k] for k in ('early_steps', 'voice_only', 'use', 'range', 'start') if k in row})
-                    _video_switches(row, item)
+                    _video_switches(row, item, own_model)
                     references.append(item)
     if middle:
         media['middle'] = middle
@@ -405,7 +406,10 @@ def from_comfy(source, *, resolve=None):
     level = contract.FAST if fast else _quality(two_pass, base, refine, cache, factor)
     if fast:
         request.pop('preview', None)   # one pass: it has no preview, and a request with both is refused
-    if level:
+    if own_model:
+        # Made with another model than H3: that one again, with its steps and its rate (video_request).
+        request.update(video_model=literal['video_model'], sampling=dict(base_steps=base), **({'fps': literal['fps']} if literal.get('fps') else {}))
+    elif level:
         request.update(said_as_made(level))
     else:
         # The step cache and the upscale factor of no level's plan go back beside the steps, under the names a request

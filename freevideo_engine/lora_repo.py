@@ -786,7 +786,7 @@ class LoraProvider(Provider):
     kind = 'lora'
 
     def __init__(self, folder, *, opener=None, resolver=None, checker=None, token=None, sites=None):
-        self.added = Added(folder)
+        self.added, self.folder = Added(folder), folder
         self.opener, self.resolver, self.checker = opener, resolver, checker
         self.token, self.sites = token or saved_token, sites or (lambda: site_order(folder))
         self.known = {}
@@ -796,6 +796,7 @@ class LoraProvider(Provider):
             self.known = self.added.certain()         # the downloader looks for its row here: refused is not gone
         except OSError:
             pass
+        from . import method_tables
         out = []
         for row_id, entry in self.known.items():
             total, have, ready = entry['source']['bytes'], 0, False
@@ -806,6 +807,8 @@ class LoraProvider(Provider):
                     have = min(total, part_of(entry).stat().st_size)
             except OSError:
                 pass
+            if not ready:                                 # what its first videos need comes with it
+                total += method_tables.lacking(self.folder, method_tables.of_file(entry['source']['sha256']))
             out.append(dict(id=row_id, kind='lora', bytes=total, have_bytes=total if ready else have, needs=[], ready=ready,
                             unsupported=None, reused=bool(entry.get('reused'))))
         return out
@@ -814,7 +817,11 @@ class LoraProvider(Provider):
         return []                                     # no request needs a LoRA that the user did not choose
 
     def run(self, row_id, progress, check):
+        from . import method_tables
         entry = self.added.certain()[row_id]
+        size, tables = entry['source']['bytes'], method_tables.of_file(entry['source']['sha256'])
+        after, whole = method_tables.lacking(self.folder, tables), progress
+        progress = lambda done, total, *rest, **more: whole(done, total + after, *rest, **more)
         try:
             given = present(entry, check)
             reused = given is not None                # the user's own copy, wherever it came from: never deleted from here
@@ -835,7 +842,8 @@ class LoraProvider(Provider):
             raise
         _discard(entry)                                # the staging folder; a part left of a file that turned out to be here
         self.added.change(lambda rows: rows[row_id].update(file=given, reused=reused) if row_id in rows else None)
-        progress(entry['source']['bytes'], entry['source']['bytes'])
+        progress(size, size)
+        method_tables.fetch(self.folder, tables, lambda done: progress(size + done, size), check)
 
     def cancelled(self, row_id):
         """As run() does when it is cancelled: the row leaves the list, so nobody could go on from the part or remove it."""

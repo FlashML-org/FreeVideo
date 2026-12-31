@@ -41,9 +41,9 @@ class NotKnown(RuntimeError):
     what it has."""
 
 
-def _sets(root):
+def _sets(root, family='h3'):
     from .accel_sets import Sets
-    return Sets(root)
+    return Sets(root, family)
 
 
 def added(root):
@@ -148,9 +148,9 @@ def machine(root, wait=None):
     return kept.facts
 
 
-def _read(root):
+def _read(root, family='h3'):
     try:
-        return _kept(root)
+        return _kept(root, family)
     except OSError as error:
         raise NotKnown('The chosen acceleration cannot be read now (%s)' % type(error).__name__) from error
 
@@ -176,9 +176,9 @@ def ready(root):
         time.sleep(.1)
 
 
-def _kept(root):
+def _kept(root, family='h3'):
     """What is kept, with a set that waited for its files taken into use once they are here."""
-    sets = _sets(root)
+    sets = _sets(root, family)
     kept = sets.read()
     if kept.get('wanted') and _here(root, kept['wanted']):
         try:
@@ -207,11 +207,11 @@ def _here(root, wanted):
         return False
 
 
-def _data(kept):
-    """The pieces there are, with those that were added with a link."""
+def _data(kept, family='h3'):
+    """The pieces there are for a video model, with those that were added with a link."""
     from .accel_link import base, readable
     from .schemes import read
-    data = read.load()
+    data = read.load() if family == read.OWN else read.load(family=family)
     if base(data) is None or not kept.get('added'):
         return data
     return dict(data, pieces=dict(data['pieces'], **readable(data, kept['added'])))
@@ -398,6 +398,13 @@ def own_steps(inputs, said):
         return False
 
 
+def only_with_its_model(root, inputs):
+    """Whether these steps are those of the set in use, which names a model, and no level's. A video that goes on from another has that
+    one's model and not the set's (settle), and the steps are no picture without it."""
+    use = model_in_use(root)
+    return bool(use) and own_steps({key: value for key, value in inputs.items() if key != 'continue_from'}, use['request'])
+
+
 def _its_steps(inputs, said):
     """Whether a request has the steps of this set, which names no model: they are for the installation's own."""
     try:
@@ -501,11 +508,14 @@ def stamp(prompt, node, root, parts=False):
     another. What was chosen and is not used is written down beside it (NOT_USED_KEY)."""
     from .generation import (ASIDE_KEY, ATTENTION_KEY, LORA_KEY, MODEL_KEY, MUST_KEY, NOT_USED_KEY, REQUESTED_LEVEL_KEY, SET_KEY, SPARSE_KEY,
                              not_used, requested_level)
+    from .chosen_video_model import OWN, of_request
     inputs = (prompt.get(node) or {}).get('inputs')
     if not isinstance(inputs, dict):
         return
     for key in (ATTENTION_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY):
         inputs.pop(key, None)               # only what is chosen here, never what a file or another program says
+    if of_request(inputs) != OWN:
+        return _of_model(inputs, root, prompt, node)
     seen, must, aside = inputs.pop(SET_KEY, None), inputs.pop(MUST_KEY, None) is True, inputs.pop(ASIDE_KEY, None)
     level = requested_level(prompt, node)
     if not shown() and level == LEVEL:
@@ -592,6 +602,33 @@ def stamp(prompt, node, root, parts=False):
             for key in (ATTENTION_KEY, SET_KEY, REQUESTED_LEVEL_KEY):
                 inputs.pop(key, None)
         inputs.update(RECOMMENDED)
+
+
+def _of_model(inputs, root, prompt, node):
+    """stamp() of a request for another video model than the usual one: the steps of its level (`base_steps`) and the way they are
+    made (`video_options`), where the request does not say them itself. Nothing of the usual model's acceleration goes with it."""
+    from .generation import ASIDE_KEY, MUST_KEY, NOT_USED_KEY, SET_KEY, requested_level
+    seen = inputs.pop(SET_KEY, None)
+    for key in (MUST_KEY, ASIDE_KEY, NOT_USED_KEY):
+        inputs.pop(key, None)
+    if inputs.get('base_steps') and inputs.get('video_options') is not None:
+        return
+    from . import levels
+    family, said = inputs['video_model'], None
+    try:
+        said = (levels.kept(root, seen) or {}).get('request') if isinstance(seen, str) and seen else None
+        said = (said['base_steps'], said.get('video_options') or {}) if said and said.get('video_model') == family else None
+        own = inputs.get('base_steps')          # steps of the request's own are made the way that is for so many
+        if said is None or own and own != said[0]:
+            said = levels.video_steps(root, requested_level(prompt, node) or 'light', family, own or None)
+    except Exception:                       # noqa: BLE001 - made with the steps its model is usually made with
+        logging.exception('[FreeVideo] The quality level of a video could not be read')
+    if said is None:
+        return
+    if not inputs.get('base_steps'):
+        inputs['base_steps'] = said[0]
+    if inputs.get('video_options') is None and inputs['base_steps'] == said[0]:
+        inputs['video_options'] = said[1]
 
 
 def own_in_use(root):

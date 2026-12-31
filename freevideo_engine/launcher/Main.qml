@@ -2246,6 +2246,11 @@ ApplicationWindow {
             function onMakersAsked(name) { licensesOf = accelPlace.item.makers; licensesAt = name; licensesOpen = true }
         }
     }
+    AccelWait {     // its own file could not be read
+        anchors.fill: accelPlace; visible: accelPlace.asked && backend.accelShown && accelPlace.status === Loader.Error
+        failure: "PageFile"
+        onAgain: { accelPlace.active = false; accelPlace.active = true }
+    }
 
     Item {
         // The models page: what is installed, what can be, and one page per model.

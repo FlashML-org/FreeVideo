@@ -70,9 +70,10 @@ def held():
     """Whether a model may be loaded: here, or on one of several cards."""
     from .resident_process import OWNER
     from .tasks.engine_executor import pool
+    from .video_part import PART
     process, pictures, cards = OWNER.process, _pictures(), pool()
     return (process is not None and process.poll() is None or pictures is not None and pictures.loaded()
-            or cards is not None and cards.held_bytes() is not None)
+            or cards is not None and cards.held_bytes() is not None or PART.alive())
 
 
 def release():

@@ -18,6 +18,7 @@ from them), keeps the best take of each and assembles the cut.
 import json
 import math
 import re
+import sys
 import time
 
 from . import spec as specs
@@ -84,10 +85,11 @@ def recording(shot):
     return next(((j, ref) for j, ref in enumerate(refs if isinstance(refs, list) else []) if as_is(ref)), None)
 
 
-def check(play, single_seconds=BLOCK_SECONDS, *, new=False):
+def check(play, single_seconds=math.inf, *, new=False):
     """Validate every independent field, mutating only missing shot ids.
 
-    single_seconds: the longest shot this machine generates at once, which bounds a shot that carries pictures.
+    single_seconds: the longest shot this machine generates at once, where a video cannot go on in further parts; it then
+    bounds a shot that carries pictures. Elsewhere such a shot is made in parts, each with the pictures.
     new: written now, not one that is kept and may have been accepted under earlier rules."""
     problems = []
 
@@ -211,14 +213,17 @@ def check(play, single_seconds=BLOCK_SECONDS, *, new=False):
         if 'seconds' in shot:
             validate(specs._number, shot['seconds'], path + '/seconds', SHORTEST, MAX_SECONDS)
         # A continuing shot starts from the previous one and may add reference pictures, never a first frame.
-        if shot.get('first') is not None and (shot.get('continue') or shot.get('references')):
-            problem(path, 'first is exclusive with continue and references')
-        # Continuing a shot, or one longer than one 15 s block, needs two-pass text generation.
+        if shot.get('first') is not None and shot.get('continue'):
+            problem(path, 'first is exclusive with continue')
+        elif shot.get('first') is not None and shot.get('references') and not frame_beside_references():
+            problem(path, 'on a Mac a shot has a first frame or references, not both')
+        # A shot longer than one 15 s block needs two-pass text generation, and one that continues another does where not every level will do.
         seconds = shot.get('seconds', play.get('seconds'))
         long = isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 15
-        if ((shot.get('continue') or long) and play.get('quality') in specs.QUALITY
+        from ..continuation import every_level
+        if ((shot.get('continue') and not every_level() or long) and play.get('quality') in specs.QUALITY
                 and not specs.QUALITY[play['quality']][0] and all(p['path'] != '/quality' for p in problems)):
-            problem('/quality', '"light" or "medium" (two-pass) when a shot continues another or is longer than 15 s')
+            problem('/quality', '"light" or "medium" (two-pass) when a shot %sis longer than 15 s' % ('' if every_level() else 'continues another or '))
         over = (isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > single_seconds)
         if over and not shot.get('continue') and recording(shot):
             problem(path + '/seconds', 'at most %d on this machine when a recording is used as it is; choose a shorter '
@@ -372,9 +377,9 @@ def cuts_within(cuts, before, seconds):
     return [dict(cut, at=round(cut['at'] * seconds / before, 3)) if cut.get('at') else dict(cut) for cut in cuts]
 
 
-def seconds_range(play, shot, single_seconds=BLOCK_SECONDS):
-    """(shortest, longest) whole seconds check() takes for this shot: one that carries pictures, or in a one-pass film,
-    is made in one generation."""
+def seconds_range(play, shot, single_seconds=math.inf):
+    """(shortest, longest) whole seconds check() takes for this shot: one in a one-pass film is made in one generation,
+    and so is one that carries pictures where a video cannot go on in further parts (single_seconds)."""
     longest = MAX_SECONDS
     if play.get('quality') in specs.QUALITY and not specs.QUALITY[play['quality']][0]:
         longest = 15
@@ -439,6 +444,16 @@ def cast(play, shot):
     order += [key for key, person in play.get('characters', {}).items() if key in (shot.get('cast') or [])
               or any(_mentions(text, person.get('name', key)) or _mentions(text, key) for text in texts)]
     return list(dict.fromkeys(order))
+
+
+# The cards of the people in a shot that opens with a first frame of its own go along as in any other shot. Off until films
+# show that the frame and the people both stay as they are: without them the shot knows the people by their descriptions.
+FIRST_WITH_CARDS = False
+
+
+def frame_beside_references():
+    """Whether this engine takes a first frame together with references (media_request.keyframes_as_guides)."""
+    return sys.platform != 'darwin'
 
 
 def _carded(play, shot):
@@ -663,7 +678,7 @@ def cast_references(play, shot, cards, *, continues=False):
     function serves plan previews and the moment a take is submitted.
     pictures_each is the most pictures one person carries in this shot.
     cast_reference: None (no character in the shot has a card), 'own' (the shot
-    names its own first frame, which carries only the written descriptions, or an empty list of references), 'missing' (a card was deleted),
+    names its own first frame and no references, which carries only the written descriptions, or an empty list of references), 'missing' (a card was deleted),
     'partial' (not everyone fit) or 'cards'. 'omitted' lists people left out
     entirely; 'voice_omitted' lists people whose pictures are carried but whose
     voice did not fit, or who speak in a continuing shot that does not send it.
@@ -685,8 +700,8 @@ def cast_references(play, shot, cards, *, continues=False):
         # An empty list is the shot's own choice of no pictures: no cards are added.
         result['cast_reference'] = 'own'
         return result
-    if shot.get('first') is not None and own is None:
-        # A first frame cannot travel with reference pictures; the people still get their written descriptions.
+    if shot.get('first') is not None and own is None and not (FIRST_WITH_CARDS and frame_beside_references()):
+        # The first frame alone; the people still get their written descriptions.
         subjects = []
         for key in keys:
             card = cards.get(characters[key]['card'])
@@ -711,6 +726,9 @@ def cast_references(play, shot, cards, *, continues=False):
         spoken[line['who']] = spoken.get(line['who'], 0) + 1
     recorded = [key for key in keys if spoken.get(key) and (cards.get(characters[key]['card']) or {}).get('voice') is not None]
     result['voice_shared'] = recorded if len(recorded) > 1 and not as_recorded else []
+    from ..continuation import references_supported
+    # A shot that goes on from a video hears several speakers as a new one does, where the machine takes more than one sound.
+    several = len(recorded) > 1 and references_supported()
     # People with more lines come first when not everyone fits; ties keep the order of appearance.
     chosen, pictures, voices = [], 0, 0  # tags count per kind: the recording is no <Picture N>
     for key in sorted(keys, key=lambda k: -spoken.get(k, 0)):
@@ -720,13 +738,13 @@ def cast_references(play, shot, cards, *, continues=False):
             result['missing'].append(key)
             continue
         images = person_pictures(card)
-        if (continues or as_recorded) and not images:
+        if (continues and not several or as_recorded) and not images:
             result['omitted'].append(key)  # nothing to show, and no voice of its own goes with it at this point
             continue
         # In a shot with lines, the recording of someone who only listens stays out: two recordings in one video mix up its voices.
         # When the action itself quotes speech, who speaks is not known.
         clip = not as_recorded and card.get('voice') is not None and (key in spoken or not spoken or quoted and not continues)
-        voice = not continues and clip and voices < MAX_VOICES
+        voice = (not continues or several) and clip and voices < MAX_VOICES
         if offset + pictures + len(images) + voices + voice > MAX_REFERENCES:
             result['omitted'].append(key)
             continue

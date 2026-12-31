@@ -245,7 +245,7 @@ def _packs(root, seen):
         except (OSError, ValueError):
             continue                            # a folder that cannot be read now
         if size[0]:
-            yield _row(identity, kind, _picture_name(identity) if kind == 'image' else FAST_NAME if kind == 'fast' else None, size, used=dict(images=True) if kind == 'image' else dict(levels=fast) if kind == 'fast' else {}, again=total,
+            yield _row(identity, kind, _picture_name(identity) if kind == 'image' else FAST_NAME if kind == 'fast' else provider.model['label'] if kind == 'part' else None, size, used=dict(images=True) if kind == 'image' else dict(levels=fast) if kind == 'fast' else {}, again=total,
                        why='reused' if (kept.get(identity) or {}).get('reused') else 'linked' if lent else None)
 
 
@@ -268,7 +268,7 @@ def _models_lent(root):
 
 
 def _kinds(root):
-    """[(id, kind, provider, its paths, how it is deleted: 'folder' as a whole, or 'files' by its own installer)]"""
+    """[(id, kind, provider, its paths, how it is deleted: 'folder' as a whole, 'files' by its own installer, or by its 'provider')]"""
     from . import fast_pack, model_providers as providers, subtitle_pack, swap_lora
     from .comfy_bridge import engine_model_root
     from .dubbing import pack
@@ -287,6 +287,12 @@ def _kinds(root):
         return [path for row in swap_lora.catalog()['files'] if (path := place / row['target']).is_file() and path.stat().st_size == row['bytes']]
     fast = fast_pack.catalog()
     made = []
+    try:
+        from .video_models import folder
+        # Everything of it on the disk, a download that was begun as well.
+        made += [(one.model['id'], 'part', one, lambda one=one: [one.folder, folder(root, one.model)], 'provider') for one in providers.video_part_providers(base, root)]
+    except Exception:                           # noqa: BLE001 - as below
+        pass
     for identity, kind, make, paths, how in (
             ('prompt-vlm', 'prompt', providers.prompt_provider, lambda: [assets.directory(root)], 'folder'),
             ('dubbing-voice', 'voice', providers.dubbing_provider, lambda: [pack.base(root)], 'folder'),
@@ -740,6 +746,8 @@ def _pack(root, identity):
         if isinstance(said, dict) and (said['in_use'] or said['skipped'] and not said['removed']):
             raise Refused('in_use' if said['in_use'] else 'changed')
         return
+    if how == 'provider':
+        return provider.remove(identity)        # takes the engine's lock itself
     with no_video(root):
         if how == 'files':
             published = {(row['bytes'], row['sha256']) for row in (*fast_pack.rows(), *swap_lora.catalog()['files'])}

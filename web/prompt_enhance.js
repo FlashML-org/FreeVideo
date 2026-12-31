@@ -1,6 +1,7 @@
 import {isNetworkTypeError, connectionLostText, detectBrowserExtension, browserExtensionAdvice} from './browser_extension.js';
 import {parse as parseTimed} from './timed_prompt.js';
 import {keepShortWordsIn} from './i18n.js';
+import {headed} from './prompt_sections.js';
 
 // Words that ask a person to say something particular. Talk and chat are left out: people chatting in a cafe is
 // background voices, where unclear speech is what was asked for.
@@ -40,6 +41,8 @@ export class PromptVersions {
             return;
         }
         this.value[this.value.selected] = text;
+        const form = this.value.selected === 'rewritten' ? 'model' : 'originalModel';
+        if (headed(this.value[form])) this.value[form] = '';
         if (this.value.selected === 'original') { this.value.context = ''; if (restart) this.value.originalModel = ''; }
     }
     // Text put in the box from elsewhere starts a new scene. `model` is the H3 text it shows in short, sent as written

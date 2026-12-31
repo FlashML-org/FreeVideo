@@ -60,7 +60,8 @@ def choices(data, *, usable=lambda identity: None, missing=lambda identity: 0, a
     is left out. `missing(id)`: the bytes still to download. `accelerations` False: only what the levels themselves are made
     with, which a level needs to be read and changed where no other acceleration can be chosen."""
     from .schemes.read import USER
-    levels = {row['when'].get('tier'): row['stack'] for row in data['rows'] if 'model/vdn' in row['stack'].get('model', ())}
+    first = data['rows'][0]['stack']['model']       # of several models of one family the levels are made with the first
+    levels = {row['when'].get('tier'): row['stack'] for row in data['rows'] if row['stack'].get('model') == first}
     usual, own_ways = levels['light'], {identity for stack in levels.values() for identity in stack.get(SLOT, ())}
     rows = {}
     for identity, piece in data['pieces'].items():
@@ -144,9 +145,11 @@ def answer(root):
     from .comfy_bridge import engine_model_root
     from .model_providers import default_providers
     from .model_store import Store
-    data, machine, unknown = read.load(), None, {}
+    from .chosen_video_model import current
+    family = current(root)
+    data, machine, unknown = read.load(family=family), None, {}
     try:
-        data = accel_use._data(accel_use._read(root))
+        data = accel_use._data(accel_use._read(root, family), family)
         machine = accel_use.machine(root)
     except accel_use.NotKnown:              # what computer this is: nothing is left out for that, and a page asks again
         machine, unknown = any_machine(data), dict(unknown=True)

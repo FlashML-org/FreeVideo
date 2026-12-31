@@ -67,6 +67,8 @@ class WorkerHost:
     """What generation.run needs (generation.py), on a card's worker: the GPU, cancelling and files are this
     process's; what the page hears is sent to the page service as this run's events (its EngineHost handles them)."""
 
+    keeps_part = False      # the page service, which starts pictures and music, could not end a model's process kept here (video_part)
+
     def __init__(self, run):
         self.run = run
 

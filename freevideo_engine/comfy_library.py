@@ -25,7 +25,7 @@ from .runtime_alias import is_junction, checked_real_path, AliasUnavailable
 from .long_paths import io_path, plain
 from .media_request import MAX_LISTED
 from .disk_space import file_reason
-from .page_state import FILE as PAGE_FILE, KEPT_BY
+from .page_state import FILE as PAGE_FILE, KEPT_BY, name_again
 from .stopped_run import LOGS as STOPPED_LOGS
 from .system import windows
 
@@ -1199,6 +1199,7 @@ def saved_media(output_directory, input_directory, identity):
     base = Path(input_directory).resolve()
     if not lists and isinstance(workflow, dict) and (not workflow or workflow.get('kept_by') == KEPT_BY):
         lists = _engine_media(state, _saved_json(path.with_name('media.json'), root), base)
+        lists = lists and [name_again(rows, workflow.get('media_names')) for rows in lists]
     if not lists:
         return None
 
@@ -1251,12 +1252,27 @@ def run_settings(folder, root):
     none, and a field that cannot be told is left out."""
     from . import tiers
     state = _saved_json(folder / 'comfy-request.json', root)
-    if not isinstance(state, dict) or state.get('status') != 'complete':
+    if not isinstance(state, dict):
+        return {}
+    own = state.get('video_model')
+    own = own if isinstance(own, dict) and isinstance(own.get('id'), str) else None
+    # A model of its own puts the video in place a moment before its record says it is finished; what it is made with is known from the start.
+    if state.get('status') not in (('complete', 'running') if own else ('complete',)):
         return {}
     result = {}
     seed = state.get('seed')
     if type(seed) is int and 0 <= seed < 2**64:
         result['seed'] = seed
+    for key in ('disk_read', 'disk_written'):
+        if type(state.get(key)) is int and state[key] >= 0:
+            result[key] = state[key]
+    if 'disk_read' in result and state.get('disk_cached') is True:
+        result['disk_cached'] = True
+    if own:        # made by a model of its own (video_part)
+        result['video_model'] = own['id'][:80]
+        if type(state.get('steps')) is int and state['steps'] >= 0:
+            result['steps'] = state['steps']
+        return result
     command = state.get('command')
     if not isinstance(command, list) or 'generate' not in command or not all(isinstance(part, str) for part in command):
         return result
@@ -3814,9 +3830,11 @@ def register():
             raise web.HTTPInternalServerError(text='Could not save the favorite') from None
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
-    from . import less_speech, work_tags
+    from . import less_speech, video_models, work_tags
+    from .comfy_bridge import installation_root
     work_tags.add_routes(server.routes)
     less_speech.add_routes(server.routes, folder_paths)
+    video_models.add_routes(server.routes, installation_root)
 
     @server.routes.get('/freevideo/library/working-files')
     async def working_files(request):

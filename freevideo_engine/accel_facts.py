@@ -52,7 +52,36 @@ def estimate_facts():
     for row in records:
         if row['made_with']['cache'] == machine.get('cache'):
             row['made_with']['cache'] = None        # a command names the installation's own model or does not
-    return dict(machine=machine, records=records, models=runs_of(machine))
+    return dict(machine=machine, records=records, models=runs_of(machine), others=runs_of_others(folders.get_output_directory()))
+
+
+def runs_of_others(output, most=300):
+    """{model: [{steps, seconds, work}]} of the videos other video models made here, the newest first: `work` is the pixels of a
+    frame by the seconds of the video. Only the newest folders are looked into, and none where no such model was installed."""
+    from pathlib import Path
+    from .comfy_bridge import installation_root
+    from .long_paths import io_path
+    found = {}
+    if not io_path(Path(installation_root()) / 'video-models').is_dir():
+        return found
+    paths = []
+    for path in io_path(Path(output) / 'FreeVideo').glob('*/*/comfy-request.json'):
+        try:
+            paths.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    for _, path in sorted(paths, reverse=True)[:most]:
+        try:
+            said = json.loads(path.read_text(encoding='utf-8'))
+            model, shape = said.get('video_model'), said.get('geometry')
+            if said.get('status') != 'complete' or not isinstance(model, dict):
+                continue
+            row = dict(steps=int(said['steps']), seconds=float(said['request_seconds']), work=shape['width'] * shape['height'] * shape['seconds'])
+            if row['seconds'] > 0 and row['work'] > 0:
+                found.setdefault(str(model['id']), []).append(row)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return found
 
 
 def main(out=None, wanted=()):

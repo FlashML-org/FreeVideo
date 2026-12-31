@@ -400,9 +400,9 @@ def apple_plan(torch, stats, weights, shapes, available):
     return None
 
 
-def retry_allowed(tokens, stats):
+def retry_allowed(tokens, stats, answer_tokens=OUTPUT_TOKENS):
     """A correction retry must fit the context limit and, on the GPU, the reserved cache."""
-    if tokens + OUTPUT_TOKENS > stats.get('kv_positions', tokens + OUTPUT_TOKENS):
+    if tokens + answer_tokens > stats.get('kv_positions', tokens + answer_tokens):
         stats['dialogue_retry_skipped'] = 'gpu_space'
         return False
     return tokens <= input_limit(stats)
@@ -954,7 +954,99 @@ def forget_retries(stats):
         stats.pop(name, None)
 
 
+def fitted(processor, messages, value, stats):
+    """(inputs, tokenize options) of a rewrite's messages within the input limit."""
+    from .rules import ContextLength
+    inputs = tokenize(processor, messages)
+    # Each picture takes up to 512 tokens; a request past the limit gives each fewer before it is refused.
+    shrunk = {}
+    for per_image in (256, 128, 64):
+        if inputs.input_ids.shape[-1] <= input_limit(stats) or not value['media']:
+            break
+        shrunk = dict(max_pixels=per_image * 32 * 32)
+        inputs = tokenize(processor, messages, **shrunk)
+    if value['media']:
+        stats['image_tokens_per_image'] = shrunk.get('max_pixels', 512 * 32 * 32) // (32 * 32)
+    if inputs.input_ids.shape[-1] > input_limit(stats):
+        raise ContextLength(inputs.input_ids.shape[-1] - stats.get('skill_tokens', 0), 6500, len(value['media']))
+    return inputs, shrunk
+
+
+MAGI2_TOKENS = 3000
+
+
+def rewrite_magi2(folder, value, stats):
+    """The rewrite for the MAGI-2 video model: one JSON answer (magi2.py), asked for once more when it is unusable."""
+    from . import magi2
+    from .rules import InvalidOutput, label
+    value = {name: item for name, item in value.items() if name != 'skills'}      # the writing styles are H3's
+    stats.update(stage='imports', pid=os.getpid(), image_count=len(value['media']),
+                 mode=value['mode'], answer_tokens=MAGI2_TOKENS, dtype='bfloat16', attention='sdpa', kv_cache='dynamic',
+                 backend='transformers', accelerations=[],
+                 persistent_model=False)
+    torch, checkpoint = begin(stats)
+    from transformers import AutoProcessor
+    checkpoint('preprocess')
+    preparing = time.monotonic()
+    processor = AutoProcessor.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
+    pictures = []
+    for row in magi2.seen(value['media']):
+        pictures.extend([{'type': 'text', 'text': f'{label(row)} ({row["role"]})'},
+                         {'type': 'image', 'image': open_image(row['path'])}])
+    def prepare(value):
+        messages = [{'role': 'system', 'content': magi2.instruction(value)},
+                    {'role': 'user', 'content': pictures + [{'type': 'text', 'text': value['text']}]}]
+        inputs, shrunk = fitted(processor, messages, value, stats)
+        stats.update(input_tokens=int(inputs.input_ids.shape[-1]), preprocess_seconds=time.monotonic() - preparing)
+        return messages, inputs, shrunk
+    model, device, (messages, inputs, shrunk) = placed(folder, torch, value, stats, checkpoint, prepare)
+    loaded = time.monotonic()
+    checkpoint('prefill', 'rewriting')
+    shown = [0.]
+    def on_token(timing):
+        stats.update(output_tokens=timing['output_tokens'], decode_seconds=timing['decode_seconds'],
+                     decode_tokens_per_second=timing['decode_tokens_per_second'])
+        stats['time_to_first_output_seconds'] = timing['first_output_seconds']
+        stats.setdefault('first_output_epoch', timing['first_output_epoch'])
+        if time.monotonic() - shown[0] > .5:
+            checkpoint('decode', 'rewriting')
+            shown[0] = time.monotonic()
+    def write(inputs, limit=MAGI2_TOKENS, **options):
+        ids, _ = generate(torch, model, inputs.to(device), limit, loaded, on_token, **options)
+        stats.update(rewrite_seconds=time.monotonic() - loaded, output_tokens=len(ids))
+        checkpoint('validate', 'rewriting')
+        return processor.decode(ids, skip_special_tokens=True)
+    def refused(error, retried):
+        error.details['retried'] = retried
+        stats.setdefault('output_rejections', []).append(error.details)
+    variation = value.get('variation')
+    answer = write(inputs, **({} if variation is None else dict(variation=variation)))
+    try:
+        data = magi2.parse(answer, value, full=True)
+    except InvalidOutput as error:
+        refused(error, False)
+        correction = (f'Your answer could not be used: {error.details["condition"]}. '
+                      'Return the whole JSON object again, corrected.')
+        retry = messages + [{'role': 'assistant', 'content': answer}, {'role': 'user', 'content': correction}]
+        retry_inputs = tokenize(processor, retry, **shrunk)
+        tokens = retry_inputs.input_ids.shape[-1]
+        # A shorter answer limit may still hold the whole object; under 1500 tokens it would not.
+        limit = max(1500, min(MAGI2_TOKENS, stats.get('kv_positions', 10 ** 9) - tokens))
+        if not retry_allowed(tokens, stats, limit):
+            raise
+        stats['format_retry'] = True
+        try:
+            data = magi2.parse(write(retry_inputs, limit), value)       # a scene may have no subject: a sunrise
+        except InvalidOutput as again:
+            refused(again, True)
+            raise
+    stats['stage'] = 'complete'
+    emit(phase='complete', text=magi2.render(data), shown=magi2.display(data), diagnostics=dict(stats))
+
+
 def rewrite(folder, value, stats):
+    if value.get('words') == 'magi2':
+        return rewrite_magi2(folder, value, stats)
     stats.update(stage='imports', pid=os.getpid(), image_count=len(value['media']),
                  mode=value['mode'], dtype='bfloat16', attention='sdpa', kv_cache='dynamic',
                  backend='transformers', accelerations=[],
@@ -973,18 +1065,7 @@ def rewrite(folder, value, stats):
         count_skills(processor, value, stats)
         messages = [{'role': 'system', 'content': instruction(value)},
                     {'role': 'user', 'content': pictures + [{'type': 'text', 'text': user_text(value)}]}]
-        inputs = tokenize(processor, messages)
-        # Each picture takes up to 512 tokens; a request past the limit gives each fewer before it is refused.
-        shrunk = {}
-        for per_image in (256, 128, 64):
-            if inputs.input_ids.shape[-1] <= input_limit(stats) or not value['media']:
-                break
-            shrunk = dict(max_pixels=per_image * 32 * 32)
-            inputs = tokenize(processor, messages, **shrunk)
-        if value['media']:
-            stats['image_tokens_per_image'] = shrunk.get('max_pixels', 512 * 32 * 32) // (32 * 32)
-        if inputs.input_ids.shape[-1] > input_limit(stats):
-            raise ContextLength(inputs.input_ids.shape[-1] - stats.get('skill_tokens', 0), 6500, len(value['media']))
+        inputs, shrunk = fitted(processor, messages, value, stats)
         stats.update(input_tokens=int(inputs.input_ids.shape[-1]), preprocess_seconds=time.monotonic() - preparing)
         return messages, inputs, shrunk
     model, device, (messages, inputs, shrunk) = placed(folder, torch, value, stats, checkpoint, prepare)

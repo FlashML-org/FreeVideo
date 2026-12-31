@@ -11,6 +11,7 @@ import re
 
 from . import API_VERSION, device_routes
 from .. import tiers
+from .reference_layout import MOST_SECONDS
 from ..chain_plan import MAX_PARTS, MAX_SECONDS, SHORTEST_BLOCK
 from ..geometry import LONGEST_SIDE
 
@@ -237,9 +238,8 @@ def media(image=False, *, local=False, clip=False, video=False, early=False, tim
                                   ('start_sample', 'end_sample'), description=
             'With use "original" only: the part of the audio to use, in samples of the audio file. Omitted: all of it.')
         properties['start'] = number(0, description=
-            'A reference video or audio: the second its used stretch begins at. A generation uses as much of a '
-            'reference as it makes, at most 15 s; if less is left after start, the stretch moves earlier '
-            'to end with the file. Omitted or 0: from the beginning. Not with use "original".')
+            'A reference video or audio: the second its used stretch begins at (default 0). As much is used as the video is long, '
+            'at most 15 s; if less is left, the stretch moves earlier to end with the file. Not with use "original".')
         # Video references: only depth or only outlines guide (first 3 steps); sound false mutes it; guide is followed
         # frame by frame (Replace person), keep_source_audio keeps its sound. cast: the card a picture shows.
         properties.update(depth={'type': 'boolean'}, lines={'type': 'boolean'}, sound={'type': 'boolean'},
@@ -289,13 +289,11 @@ def generation_media(*, local=False, enhance=False):
                                      'then': {'properties': {'first': {'type': 'null'}, 'last': {'type': 'null'}}}}]
     if not enhance:
         properties['middle'] = nullable(array(media(True, local=local, timed=True), high=None, description=
-            'Still pictures the video passes through between its first and last frame, each at a time in seconds and on a frame of its own. '
-            'Needs first and last; references may be given too.'))
-        present = {'required': ['middle'], 'properties': {'middle': {'type': 'array', 'minItems': 1}}}
-        rules.append({'if': present, 'then': {'required': ['first', 'last'], 'properties': {
-            'first': {'not': {'type': 'null'}}, 'last': {'not': {'type': 'null'}}}}})
+            'Still pictures the video passes through, each at its own time in seconds (with continue_from: from the first added frame). '
+            'A Mac needs first and last beside them.'))
     return obj(properties, description=('First, last and middle frames may be given with references; on a Mac use one of the two.'
-                                        if not enhance else 'A first or last frame request does not take a voice reference.'), allOf=rules)
+                                        if not enhance else 'A first or last frame request does not take a voice reference.'),
+               **({'allOf': rules} if rules else {}))
 
 
 # The prompt an enhance job writes; fallback: the words to use when that job fails (a rewrite made in its turn); then: words
@@ -316,10 +314,12 @@ def generate(*, local=False, page=False):
         block_seconds=number(SHORTEST_BLOCK, MAX_SECONDS),
         seed=dict(number(0, 2**53 - 1, integer=True), type=['integer', 'null'], default=None),
         quality=enum((*QUALITY, FAST), default='light'),
+        video_model={'type': 'string'},
         level=string(64, description="A saved level's id (GET /freevideo/levels)."),
         # What a page says of a level a person chose there (levels.not_used): refuse it rather than make another, and the one that is
         # set aside for this video. No tool or command has them.
-        **(dict(level_must={'type': 'boolean'}, level_set_aside=obj(dict(level=string(64), why=string(32)), ('level',))) if page else {}),
+        # A model's other frame rate (video_models) is chosen on a page or a card too.
+        **(dict(fps={'type': 'number'}, level_must={'type': 'boolean'}, level_set_aside=obj(dict(level=string(64), why=string(32)), ('level',))) if page else {}),
         allow_empty_prompt={'type': 'boolean', 'default': False},
         add_trigger_words={'type': 'boolean', 'default': True},
         sampling=obj(dict(two_pass={'type': 'boolean'}, base_steps=number(1, integer=True),
@@ -339,8 +339,7 @@ def generate(*, local=False, page=False):
             'Reduces drift over a continued video: every continuing part also sees the whole video\'s first frame, '
             'which holds framing and motion close to it.'},
         part_prompts=array(string(None), 1, MAX_PARTS, description='One description per part of a video made in several '
-            'parts, in order, each playing its share of the story. The count must equal the '
-            'chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts.'),
+            'parts, in order: as many as the chain_plan.blocks POST /plan gives for this length. Omitted: FreeVideo splits prompt into parts.'),
         takes=number(1, MAX_BATCH, integer=True, default=1),
         freevideo_enhance={'type': 'object'}, **common()),
         allOf=[{'if': {'required': ['refine_from'], 'properties': {'refine_from': {'type': ['string', 'object']}}},
@@ -930,6 +929,7 @@ SCREENPLAY = {'type': 'object', 'description': (
     'shots: [{id, seconds, action or prompt, camera, framing, sound, music (only if the user asks for music in this shot), takes, seed, '
     'cast: [character keys], lines: [{who: character key, line, how}], '
     'references: pictures, or one recorded line heard as it is, {file, use: "original", range: {start_sample, end_sample}}, which sets the seconds of the shot (not with continue); '
+    'first: the picture the shot opens with (not with continue; beside references except on a Mac); '
     'continue: true to carry on from the previous shot, scene: a key of blocking, blocking: this shot\'s own, continuity: this shot\'s own row}]; '
     'outline: {beats: [{what: what happens, why: its cause}]}, shown to the user before shooting; blocking: {scene: a sentence, who sits or stands where, faces whom, where the camera is}; '
     'continuity: {character key or "set": a sentence of clothes, props, place}; also title, style, aspect, quality; a whole-film score is imported onto a sound track, not written here.')}
@@ -1158,7 +1158,7 @@ IMAGE_TOOLS = dict(create='freevideo_image_create', get='freevideo_image_read', 
 
 
 WHITEBOX_OPERATIONS = {
-    'submit': ('POST', '/whitebox', 'Send the white-model scene code you wrote (build(THREE), see GET /guide). The user\'s open FreeVideo page renders it by itself to a short reference clip in the library; no user action is needed to start the rendering. The clip is not the requested video: it only fixes layout and motion, so the video itself is still to be generated from it (media.references with early_steps) once the scene is ready.'),
+    'submit': ('POST', '/whitebox', 'Send the white-model scene code you wrote (build(THREE), see GET /guide). The user\'s open FreeVideo page renders it by itself, without any user action, to a short reference clip in the library. The clip is not the requested video: it only fixes layout and motion. Once it is ready, generate the video from it (media.references with early_steps).'),
     'get': ('GET', '/whitebox/{id}', 'Read a white-model scene: waiting or rendering (the page is working on it, usually under a minute: read again), ready (work = library ID for media.references with early_steps; generate the requested video from it) or failed (error).'),
 }
 WHITEBOX_TOOLS = dict(submit='freevideo_whitebox_submit', get='freevideo_whitebox_read')
@@ -1167,7 +1167,8 @@ WHITEBOX_TOOLS = dict(submit='freevideo_whitebox_submit', get='freevideo_whitebo
 def whitebox_schema(name):
     if name == 'submit':
         return obj(dict(code=string(65536, description='An ES module with export function build(THREE) that returns {scene, camera, update(t)}.'),
-                        summary=string(500, description='One sentence on what the scene shows, for the confirm card.')), ('code',))
+                        seconds=number(1, MOST_SECONDS, default=5, description='update(t) runs from 0 to this.'),
+                        summary=string(500, description='What the scene shows, in one sentence.')), ('code',))
     return obj({'wait': WAIT})
 
 
@@ -1470,7 +1471,7 @@ CAST_REFERENCE = {'enum': [None, 'cards', 'partial', 'missing', 'inherited', 'ow
                   'description': 'How the shot carries cast cards: cards; partial (cast_omitted did not fit at all, or '
                                  'cast_voice_omitted came without their voice); missing '
                                  '(a card was deleted, cast_missing shoot from text); inherited (a film made before continuing '
-                                 'shots carried cards); own (the shot names its own first frame or references); null.'}
+                                 'shots carried cards); own (the shot names its own first frame without references, or an empty list of references); null.'}
 
 
 def production_response():
@@ -1559,6 +1560,10 @@ def issues(schema, value, path='', *, refs=False):
     """Collect all violations, including independent cross-field rules. No mutation."""
     if refs:
         schema = batch_references(schema)
+    if schema is not True and schema is not False and schema.get('x-job-kind') == 'generate':
+        from .. import video_request
+        if video_request.named(value):          # another video model has sides, rates and steps of its own
+            return issues(schema, video_request.as_ours(value), path) + video_request.problems(value, path, diagnostic)
     if schema is True:
         return []
     if schema is False:
@@ -1711,9 +1716,14 @@ def cross_issues(schema, value, path):
             if 'feet' in person and person['feet'] < person.get('height', .62):
                 bad('people/%d/feet' % i, 'at least the figure height, so the figure fits inside the frame', person['feet'])
     if kind == 'generate':
-        if value.get('continue_from') and isinstance(value.get('media'), dict) and any(
-                v is not None for k, v in value['media'].items() if k != 'references'):
-            bad('media', 'only references when continue_from is supplied', value['media'])
+        if value.get('fps') is not None:
+            from ..video_models import row as video_model
+            rates = [one['fps'] for one in video_model(None)['rates']]
+            if value['fps'] not in rates:
+                bad('fps', ' or '.join('%g' % one for one in rates), value['fps'])
+        # What a Mac does not take of these is said with the job (jobs.continuation_problems).
+        if value.get('continue_from') and isinstance(value.get('media'), dict) and value['media'].get('first') is not None:
+            bad('media', 'no first frame when continue_from is supplied: the video goes on from the last pictures of that one', value['media'])
         if value.get('refine_from') is None:
             custom = value.get('sampling', {})
             two, base, refine = QUALITY[value.get('quality', 'light')]
@@ -1818,9 +1828,11 @@ def preflight_submission(value):
         path = '/jobs/%d' % i if batch else ''
         count += row.get('takes', 1)
         if row.get('kind', 'generate') == 'generate' and not row.get('refine_from'):
+            from .. import video_request
             from .spec import canvas_size
             try:
-                canvas_size(row)
+                if not video_request.named(row):        # another model's grid: video_request.problems
+                    canvas_size(row)
             except SpecError as error:
                 problems.extend(prefix_diagnostic(e, path) for e in error.errors)
         walk(row, path)

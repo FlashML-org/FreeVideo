@@ -45,6 +45,7 @@ log = logging.getLogger(__name__)
 from .chain_plan import MAX_SECONDS
 from .geometry import SHORTEST_SECONDS
 from .i18n import fill
+from .video_request import new_card
 
 
 # Where new cards go: shot cards in rows to the right of the script card, cast cards in one row above them, each card
@@ -1210,8 +1211,8 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
         unknown = [n for n in row.get('cast') or [] if not matches.get(n)]
         if unknown:
             settings['shot']['names'] = unknown
-        ops.append(dict(op='add', card=dict(id=identity, type='shot', z=0, settings=settings,
-                                            rect=place(slot, card_size(dict(type='shot', settings=settings))))))
+        ops.append(dict(op='add', card=new_card(dict(id=identity, type='shot', z=0, settings=settings,
+                                                     rect=place(slot, card_size(dict(type='shot', settings=settings)))))))
         slot += 1
         for link_order, library in enumerate(dict.fromkeys(matches.get(n) for n in row.get('cast') or [] if matches.get(n))):
             ops.append(dict(op='link', link={'id': _new_id('l', taken), 'from': dict(card=cast_card[library], port='out'),
@@ -1356,23 +1357,31 @@ def shot_prompt(document, card_id, cast_views, words=None):
     request = shot_request(document, card_id, cast_views, words)
     if request is None:
         return None
+    play, shot = request
+    return _worded(play, shot) if shot['action'] or shot['lines'] else ''
+
+
+def _worded(play, shot):
     from .agent import drama
     from .canvas_words import SEEN_PART, with_shared
-    play, shot = request
-    if not shot['action'] and not shot['lines']:
-        return ''
     if not SEEN_PART.search(shot['action']):
         return drama.prompt(play, shot)
     whole = with_shared(shot['action'], [_besides(play, shot)])
-    return re.sub(r'(?m)^([ \t]*overall_soundscape[ \t]*:)', lambda found: found[1] + ' ' + shot['sound'].rstrip('.') + '.', whole, count=1) \
-        if shot.get('sound') else whole
+    sound = (shot.get('sound') or '').rstrip('. ')
+    return re.sub(r'(?m)^([ \t]*overall_soundscape[ \t]*:)(?:[ \t]*N/A\b\.?)?', lambda found: found[1] + ' ' + sound + '.', whole, count=1) if sound else whole
 
 
 def _besides(play, shot):
-    """What the table says of a shot besides its description, in the words of the prompt: its look, size, people, camera and lines."""
+    """What the table says besides its description, in the words of the prompt: its look, size, people, camera and lines."""
     from .agent import drama
     seen = drama.prompt(play, dict(shot, action='')).split('\n\noverall_soundscape:')[0]
     return seen.removeprefix('integrated_multimodal_description: ').removeprefix('[Shot 1]').strip()
+
+
+def shot_besides(document, card_id, cast_views):
+    """That of a table's shot card; '' for any other."""
+    request = shot_request(document, card_id, cast_views, '')
+    return _besides(*request) if request else ''
 
 
 def shot_undescribed(document, card_id, cast_views):
@@ -1381,7 +1390,28 @@ def shot_undescribed(document, card_id, cast_views):
     return drama.prompt(*shot_request(document, card_id, cast_views, ''))
 
 
-def shot_besides(document, card_id, cast_views):
-    """That of a table's shot card, which goes after a description that is still to be written; '' for any other card."""
+def shot_frame(document, card_id, cast_views, rows, names):
+    """What a job keeps of a table's shot card whose description is still to be written, for finished_shot; None where that is too
+    much to keep. `rows`: the reference rows whose people are said in front (cast_mention.script_cast), or None; `names`: the
+    people a description may call by "@", which a script does not."""
+    from .canvas_words import FRAME_BYTES, size
     request = shot_request(document, card_id, cast_views, '')
-    return _besides(*request) if request else ''
+    if request is None:
+        return None
+    play, shot = request
+    kept = dict(play={key: value for key, value in play.items() if key != 'shots'}, shot=shot, names=list(names),
+                **({'rows': [dict(row, cast={key: row['cast'][key] for key in ('id', 'name', 'setting', 'prop') if key in row['cast']})
+                             if row.get('cast') else row for row in rows]} if rows else {}))
+    if size(kept) > FRAME_BYTES:    # without what the people look like, which can be long: the pictures say it
+        plain = {who: {key: value for key, value in person.items() if key != 'look'} for who, person in play['characters'].items()}
+        kept['play'] = dict(kept['play'], characters=plain)
+    return kept if size(kept) <= FRAME_BYTES else None
+
+
+def finished_shot(text, kept, shared=''):
+    """The prompt of that shot once `text`, its description, is written; the `shared` words name the same people."""
+    from .agent import cast_mention
+    from .canvas_words import with_shared
+    shot = dict(kept['shot'], action=cast_mention.unmarked(text, kept['names']).strip())
+    prompt = with_shared(_worded(dict(kept['play'], shots=[shot]), shot), [shared])
+    return cast_mention.script_cast(prompt, kept['rows']) if kept.get('rows') else prompt

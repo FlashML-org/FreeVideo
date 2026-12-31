@@ -76,8 +76,19 @@ def supported():
 
 
 def previews_supported(backend=None):
-    """A continued part can stop at its first pass and be finished from it: NVIDIA only."""
+    """A continued part can stop at its first pass and be finished from it, or be made in one pass: NVIDIA only."""
     return (backend or _machine_backend()) == 'cuda'
+
+
+# Whether a video that goes on from another may be made at the levels of one pass (High, Max) everywhere it is asked for: the
+# pages, the canvas and the Agent. False holds such a video to two passes of 8 + 3 steps, as on a Mac.
+EVERY_LEVEL = True
+
+
+def every_level():
+    """Whether one video that continues another may be made in one pass here. Each part of a video made in parts, and one at the
+    fastest level, are not among them."""
+    return EVERY_LEVEL and previews_supported()
 
 
 def validate_frames(frames):
@@ -103,10 +114,52 @@ def used_frames(frames):
     return aligned_frames(max(part_frames(frames), SHORTEST_FRAMES))
 
 
+def references_supported(backend=None):
+    """A continued part takes the references a new video takes: NVIDIA only. The Mac engine takes pictures and one sound."""
+    return (backend or _machine_backend()) == 'cuda'
+
+
+def place_guides(media, frames, hidden=0):
+    """The media with each still on its frame of the sampled part, whose first frames are the previous video's: a request
+    counts from the first new frame. The last frame is the last one shown, before a hidden tail. A guide clip covers the
+    whole part, so it is told how many frames come before its first one (media_encoding.prepare)."""
+    from .media_request import LAST
+    rows = media.get('references') or []
+    if not any(row.get('guide') for row in rows):
+        return media
+    return dict(media, references=[
+        row if not row.get('guide') else dict(row, lead=OVERLAP_FRAMES) if row['kind'] == 'video' else
+        dict(row, guide_index=frames - 1 - hidden if row['guide_index'] == LAST else row['guide_index'] + OVERLAP_FRAMES)
+        for row in rows])
+
+
+def with_sound(media, row):
+    """The media with the sound a part speaks with: the last reference, before the frames and the clip at places of their own."""
+    rows = media.get('references') or []
+    return dict(media, version=1, references=[*(other for other in rows if not other.get('guide')), row,
+                                              *(other for other in rows if other.get('guide'))])
+
+
+def shows(media):
+    """Whether the model sees anything of the media of a continued part: its sampling tables follow that."""
+    media = media or {}
+    return any(media.get(key) for key in ('first', 'last', 'middle')) or senses(media.get('references'))[0]
+
+
+def senses(references):
+    """(seen, heard): whether these reference rows show the model anything, and whether one of them is a sound.
+
+    A reference video is seen; whether it has a sound too is known once it is encoded. One taken for its voice alone is only
+    heard, one the first step already leaves out is neither, and a sound used as is is the part's own, not a reference."""
+    rows = [row for row in references or [] if row.get('use') != 'original' and row.get('early_steps') != 0]
+    seen = [row['kind'] in ('image', 'video') and not row.get('voice_only') for row in rows]
+    return any(seen), not all(seen)
+
+
 def validate_route(*, task='t2va', two_pass=True, preview=False, refine_from=None,
                    media=None, backend=None, anchor=False, sound=False, original_audio=False):
-    """anchor: the part also takes pictures (an explicit anchor or the cast's pictures);
-    sound: the engine adds the film's opening sound as the one audio reference;
+    """anchor: the part also takes references the model sees (pictures, videos, or an explicit anchor);
+    sound: it takes a sound to listen to, its own or the film's opening sound;
     original_audio: the part's sound is one audio clip used as is, apart from the references."""
     media = media or {}
     references = media.get('references')
@@ -127,18 +180,36 @@ def validate_route(*, task='t2va', two_pass=True, preview=False, refine_from=Non
         valid_task = valid_reference and task in (('ref2va', 'ref2va_av') if anchor else ('t2va', 'ref2va', 'ref2va_audio'))
     if original_audio:
         valid_task = not sound and task in (('ref2va', 'ref2va_av') if anchor else ('t2va', 'ref2va', 'ref2va_audio', 'ref2va_av'))
+    framed = any(media.get(key) for key in ('first', 'last', 'middle'))
+    if references_supported(backend):
+        # What the rows are decides the sampling tables, so it must be what the part is planned with.
+        # A first, last or middle frame is a still on its own place of the part once the request is read (place_guides).
+        valid_reference = ((kinds is not None or framed) and all(kind in ('image', 'video', 'audio') for kind in kinds or [])
+                           and shows(dict(media, references=references)) == anchor)
+        heard = valid_reference and senses(references)[1]
+        valid_task = (valid_reference or not sound) and task in (
+            # A reference video's own sound is found when it is encoded.
+            ('ref2va', 'ref2va_av') if anchor else
+            ('t2va', 'ref2va', 'ref2va_audio', 'ref2va_av') if original_audio else
+            ('t2va', 'ref2va', 'ref2va_audio') if heard else ('t2va',))
     if not supported()[0] or backend not in (None, 'cuda', 'mps'):
         raise ValueError(UNSUPPORTED_DEVICE)
     if refine_from and not previews_supported(backend):
         raise ValueError(UNSUPPORTED_REFINE)
-    if not two_pass or (preview and not previews_supported(backend)):
+    # One pass goes on from the ending at the final size alone; a preview and its second pass are two by nature.
+    if ((preview or not two_pass) and not previews_supported(backend)) or (not two_pass and (preview or refine_from)):
         raise ValueError(UNSUPPORTED_PASSES)
-    # Keyframes reach a continued part as pictures (comfy_media.continued); here they are a request error.
-    if (not valid_task or any(media.get(key) for key in ('first', 'last', 'conditioning_info'))
-            or (references and not valid_reference)):
+    # On the Mac keyframes reach a continued part as pictures (comfy_media.continued); here they are a request error.
+    if (not valid_task or media.get('conditioning_info')
+            or not references_supported(backend) and any(media.get(key) for key in ('first', 'last'))
+            or ((references or framed and references_supported(backend)) and not valid_reference)):
         raise ValueError(UNSUPPORTED_MEDIA)
 
 
+def check_encoded(rows, anchor):
+    """A continued part's encoded references must be the kind it was planned with: the sampling tables follow it."""
+    if any(row['kind'] in ('image', 'video') for row in rows) != anchor:
+        raise ValueError('The encoded images, videos or reference audio are not the kind this part was planned with')
 
 def encoded_references(conditions, task, anchor):
     """Check a continued part's encoded references: its pictures, then the engine's sound. True when the sound is there."""
@@ -161,10 +232,20 @@ def continuation_pictures(media):
     return pictures
 
 
-def given_voice(media, wanted):
+def sounds_named(prompt):
+    """(whether the prompt says whose voice a reference sound is, whether it names one for anything else)."""
+    from .chain_store import VOICE_TAG
+    from .continued_voice import NAMED
+    return bool(VOICE_TAG.search(prompt or '')), bool(NAMED.search(VOICE_TAG.sub('', prompt or '')))
+
+
+def given_voice(media, wanted, prompt=None):
     """The media without the one reference sound a continued part brings to speak with, and that sound (else None).
 
-    It takes the place of the film's opening sound, which holds no voice when the first part speaks no line."""
+    It takes the place of the film's opening sound, which holds no voice when the first part speaks no line. A sound the
+    prompt names for something else is a reference like any other."""
+    if wanted and prompt is not None and sounds_named(prompt) == (False, True):
+        return media, None
     references = media.get('references') or []
     sounds = [row for row in references if row.get('kind') == 'audio' and row.get('use') != 'original']
     if not wanted or len(sounds) != 1:
@@ -174,16 +255,20 @@ def given_voice(media, wanted):
     return (dict(kept, references=rest) if rest else kept), sounds[0]
 
 
-def anchor_media(media, path):
-    """Add exactly one explicit global first-frame reference through the media encoder."""
-    if any(media.get(key) for key in ('first', 'last', 'references', 'conditioning_info')):
+def anchor_media(media, path, *, beside=False):
+    """Add exactly one explicit global first-frame reference through the media encoder.
+
+    beside: the part takes other references too. The picture follows the pictures among them, which keep their numbers."""
+    if any(media.get(key) for key in ('first', 'last', 'conditioning_info', *(() if beside else ('references',)))):
         raise ValueError('--continue-anchor cannot be combined with other media conditioning')
     from .media_request import digest
     source = Path(path).expanduser().resolve(strict=True)
     if not source.is_file() or not source.stat().st_size:
         raise ValueError('--continue-anchor requires a nonempty image file')
-    return dict(media, version=1, references=[dict(kind='image', path=str(source),
-                                                 sha256=digest(source), bytes=source.stat().st_size)])
+    rows = list(media.get('references') or [])
+    place = 1 + max((index for index, row in enumerate(rows) if row['kind'] == 'image' and not row.get('guide')), default=-1)
+    rows.insert(place, dict(kind='image', path=str(source), sha256=digest(source), bytes=source.stat().st_size))
+    return dict(media, version=1, references=rows)
 
 
 def first_frame_prompt(text):
@@ -440,7 +525,8 @@ def _prepare_snapshot(request, value, canvas, manifest=None, sampling_plan=None)
         raise ValueError(MISSING)
     if manifest is not None and metadata['identity'] != identity(manifest):
         raise ValueError(MISSING)
-    if sampling_plan is not None and metadata['first_canvas'] != {
+    # A single pass reads the ending at the final size only (load), whatever first pass the previous video had.
+    if sampling_plan is not None and sampling_plan.get('enabled', True) and metadata['first_canvas'] != {
             key: sampling_plan['first'][key] for key in ('width', 'height')}:
         raise ValueError(MISSING)
     chain = metadata['chain']
@@ -602,7 +688,7 @@ class Prefix:
     update. Audio is either kept clean or re-noised at each call, and restored
     on return. Only re-noising owns an independent RNG.
     """
-    def __init__(self, transformer, data, seed, device, *, video_offset=0, audio_offset=0):
+    def __init__(self, transformer, data, seed, device, *, video_offset=0, audio_offset=0, made=None):
         import torch
         from diffusers.modular_pipelines.minimax_h3.before_denoise import patchify_video_latents
         self.audio_context = validate_audio_context(data.get('audio_context', AUDIO_CONTEXT_DEFAULT))
@@ -612,6 +698,8 @@ class Prefix:
         if type(audio_offset) is not int or audio_offset < 0:
             raise ValueError('Invalid continuation reference row offset')
         self.audio_offset = audio_offset
+        # (video, audio) rows of the whole part, where references leave during a pass: what is left before them moves then.
+        self.made = made
         self.video_only = data.get('video_only', False)
         self.video = data['video'].to(device=device, dtype=torch.float32)
         self.audio = data['audio'].to(device=device, dtype=torch.float32)
@@ -631,11 +719,20 @@ class Prefix:
         import torch
         video, audio = kwargs['hidden_states'][0], kwargs['audio_hidden_states'][0]
         count, ticks = self.video_rows.shape[0], self.audio.shape[2]
+        if self.made is not None:
+            self.video_offset, self.audio_offset = video.shape[0] - self.made[0], audio.shape[0] - self.made[1]
         generated = audio.shape[0] - self.audio_offset
         if video.shape[0] <= self.video_offset + count or not self.video_only and generated // 2 < ticks:
             raise ValueError(MISSING)
         self.current_video = video
         self.restore_video()
+        cache = getattr(model, '_freevideo_step_cache', None)
+        if cache is not None:
+            # The rows this part makes: a step cache judges by them, not by the previous video's, which never move.
+            sound = (torch.arange(audio.shape[0], device=audio.device) if self.video_only else
+                     torch.cat([torch.arange(ticks, generated // 2, device=audio.device) + self.audio_offset
+                                + channel * (generated // 2) for channel in range(2)]))
+            cache.made = (torch.arange(self.video_offset + count, video.shape[0], device=video.device), sound)
         audio_rows = torch.cat([torch.arange(ticks, device=audio.device) + self.audio_offset + channel * (generated // 2)
                                 for channel in range(2)])
         row_times = kwargs['timestep'][kwargs['timestep_indices']].clone()
@@ -650,9 +747,10 @@ class Prefix:
             # scale_noise uses H3's clean-at-one convention, not a standard DDPM clock.
             audio[audio_rows] = self.scheduler.scale_noise(self.audio_rows, audio_t, self.noise)
         row_times[kwargs['video_indices'][self.video_offset:self.video_offset + count]] = CLEAN_T
-        if self.video_only:
+        if self.video_only or self.made is not None:
             # Original audio deliberately retains the unused audio clock for
-            # the modulation cache. Preserve that bank when pinning picture rows.
+            # the modulation cache, and references that left keep theirs.
+            # Preserve that bank when pinning picture rows.
             kwargs['timestep'] = torch.unique(torch.cat((kwargs['timestep'], row_times)), sorted=True)
             kwargs['timestep_indices'] = torch.searchsorted(kwargs['timestep'], row_times)
         else:
@@ -671,13 +769,13 @@ class Prefix:
 
 
 @contextmanager
-def sampling(transformer, data, seed, device, *, video_offset=0, audio_offset=0):
+def sampling(transformer, data, seed, device, *, video_offset=0, audio_offset=0, made=None):
     if data is None:
         yield None
         return
     # Keep the legacy constructor call identical for existing continuations.
     prefix = Prefix(transformer, data, seed, device, **({'video_offset': video_offset} if video_offset else {}),
-                    **({'audio_offset': audio_offset} if audio_offset else {}))
+                    **({'audio_offset': audio_offset} if audio_offset else {}), **({'made': made} if made else {}))
     handle = transformer.register_forward_pre_hook(prefix.before, with_kwargs=True, prepend=True)
     try:
         yield prefix

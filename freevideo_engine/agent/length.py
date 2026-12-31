@@ -5,7 +5,7 @@ import time
 
 from ..long_paths import io_path
 from ..monitoring import save
-from .reference_layout import layout
+from .reference_layout import layout, parted
 
 # A size asked for the first time is worked out in the background in about 0.1 s. The plan that asks first
 # waits for it, so it answers what the submit after it will do.
@@ -94,6 +94,26 @@ def single_frame_limit(spec, *, port=None, table=None):
         note = getattr(port, 'unknown', None)
         if note is not None and table.get('status') != 'ready' and limit_decides_parts(spec):
             note(time.monotonic() - started, table.get('status') == 'computing')
+        limit, parts = _row_limit(spec, table), parted(spec) if port is not None else None
+        if limit is not None and parts is not None and not _one_run(spec, limit):
+            wait = WAIT_SECONDS if deadline is None else max(WAIT_SECONDS, deadline - time.monotonic())
+            fuller = capability_table(port, spec, wait=wait, task=parts[0], references=parts[1])
+            return _row_limit(spec, fuller) or limit
+        return limit
+    return _row_limit(spec, table)
+
+
+def _one_run(spec, limit):
+    from ..chain_plan import PlanError, plan
+    from .spec import plan_options
+    try:
+        return plan(spec['seconds'], max_frames=limit, **plan_options(spec))['single']
+    except PlanError:       # the request's own checks name the length
+        return False
+
+
+def _row_limit(spec, table):
+    """The frame limit a capability table has for this size and level; None where it has none."""
     if table.get('status') != 'ready':
         return None
     tiers = table.get('tiers', {})

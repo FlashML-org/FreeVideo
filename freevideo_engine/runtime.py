@@ -950,6 +950,7 @@ class Engine:
                                     offset=progress_offset, total=progress_total)
         progress.start()
         continuation_offset = continuation_audio_offset = 0
+        continuation_made = None
         early_receipt = None
         keyframes_from = None   # a smaller first pass: whether its keyframes were encoded from the pictures
         condition_schedule = None
@@ -966,6 +967,7 @@ class Engine:
             from .media_conditioning import describe
             value = torch.load(conditioning, map_location='cpu', weights_only=True)
             info = describe(value, width, height, frames)
+            given = value.get('references')
             if info['task'] != self.task:
                 raise ValueError('Reference modalities changed the precomputed schedule')
             if 'early_reference' in info:
@@ -984,24 +986,23 @@ class Engine:
                     sampling_kwargs.update(condition_schedule=condition_schedule, condition_trace=early_receipt['steps'])
             conditions = value.get('references') or None
             if continuation is not None:
-                from .continuation import UNSUPPORTED_MEDIA, encoded_references
+                from .continuation import UNSUPPORTED_MEDIA, check_encoded
                 from .fixed_track import split
                 # A clip used as is fills the part's own sound; only the other rows are references.
                 references, fixed = split(conditions or [], frames, self.device_backend.device)
                 if (fixed is None) == bool(continuation.get('video_only')):
                     raise ValueError(UNSUPPORTED_MEDIA)
                 del fixed
-                if not continuation.get('video_only') or references:
-                    if encoded_references(references, self.task, bool(continuation.get('anchor'))):
-                        if continuation.get('video_only'):
-                            raise ValueError(UNSUPPORTED_MEDIA)
-                        validate_route(task=self.task, sound=True, anchor=bool(continuation.get('anchor')),
-                                       media=dict(references=[dict(kind=row['kind']) for row in references]))
+                # By what the pass was given: the second pass may have none of it left.
+                check_encoded(given or references, bool(continuation.get('anchor')))
                 # Ref2VA packs independent-size references before generated
                 # video rows in both passes. Their latents do not need the
                 # keyframe resize used by first/last-frame conditioning.
                 continuation_offset = info['reference_video_tokens']
                 continuation_audio_offset = info['reference_audio_tokens']
+                if 'early_reference' in info:
+                    # Some of them leave after their steps, and the second pass begins without them.
+                    continuation_made = (canvas['latent_frames'] * (width // 32) * (height // 32), 2 * round(frames / 24 * 40))
             prompt, tags = value['prompt_embeds'].to(self.device_backend.device, torch.bfloat16), value['text_token_tags']
         else:
             prompt, tags, conditions = load_prompt(str(conditioning), self.device_backend.device)
@@ -1268,7 +1269,8 @@ class Engine:
                     if video_mask is not None else sampling(
                     self.transformer, continuation, seed, self.device_backend.device,
                     **({'video_offset': continuation_offset} if continuation_offset else {}),
-                    **({'audio_offset': continuation_audio_offset} if continuation_audio_offset else {}))) as prefix, \
+                    **({'audio_offset': continuation_audio_offset} if continuation_audio_offset else {}),
+                    **({'made': continuation_made} if continuation_made else {}))) as prefix, \
                     (watch.layers(self.transformer.transformer_blocks) if watch is not None else nullcontext()), \
                     frame_preview.observing(latent_frames=canvas.get('latent_frames'), frame_h=height // 32,
                                             frame_w=width // 32, step_offset=progress_offset,
@@ -1301,7 +1303,7 @@ class Engine:
                         if video_mask is not None:
                             step_state.hold = prefix
                         else:
-                            step_state.prefix, step_state.reference_rows = prefix, continuation_offset
+                            step_state.prefix = prefix
                         step_state.attach(self.transformer, self.device_backend.device)
                     latents, audio = generate_latents(self.transformer, prompt, tags, frames,
                                                     self.steps, seed, self.device_backend.device, step_seconds=step_seconds,

@@ -77,32 +77,54 @@ class ComfyHost:
         except ImportError:
             return False  # no page service: nowhere to look
 
-    def continued(self, prompt, node, voice=False, whole=None):
-        """A continued part's media panel keeps only the pictures it uses (prompt is this submission's copy), the
+    def part_media(self, prompt, node, begin, seconds, *, final=True, hidden=0):
+        """What of the media is for the part that shows `seconds` of the video from `begin` on. `final`: the video ends with it.
+        `hidden`: the frames the joined video leaves out of the end of its last part."""
+        from .comfy_assets import part_assets
+        inputs = ComfyHost._media(prompt, node)
+        assets = inputs.get('assets') if inputs is not None else None
+        if isinstance(assets, str):
+            inputs['assets'] = part_assets(assets, begin, seconds, final=final, hidden=hidden)
+        if not final:
+            for own in filter(None, (prompt[node]['inputs'], inputs)):
+                own.pop('last', None)
+
+    def continued(self, prompt, node, voice=False, whole=None, foreign=False):
+        """A continued part's media panel keeps only the references it uses (prompt is this submission's copy), the
         recording of the one character who speaks in it (continued_voice.one_voice, `whole` too), and else with voice the
-        one reference sound (chain_runner.voice_part). The prompt names no recording that is not sent."""
+        one reference sound (chain_runner.voice_part); on NVIDIA all its sounds where one would not do
+        (continued_voice.all_sounds, `foreign` too). The prompt names no recording that is not sent."""
         from .comfy_assets import references_in_use
-        from .continued_voice import one_voice, unvoiced
-        inputs, own, given = ComfyHost._media(prompt, node), prompt[node]['inputs'], None
+        from .continuation import references_supported
+        from .continued_voice import all_sounds, one_voice, unvoiced
+        inputs, own, given, sent = ComfyHost._media(prompt, node), prompt[node]['inputs'], None, []
         text = own.get('text')
         if isinstance(text, str):
             # Only a part that is asked for a voice can take one (inputs below).
-            text, given = (one_voice(text, references_in_use((inputs or {}).get('assets')), whole)
-                           if own.get('voice_reference') is True else (unvoiced(text), None))
-            if given is not None and ComfyHost._gone(given):
-                text, given = unvoiced(text), None
+            rows = references_in_use((inputs or {}).get('assets'))
+            if own.get('voice_reference') is not True:
+                text = unvoiced(text)
+            elif references_supported():
+                socket = [dict(file='socket.wav', socket=True)] if (inputs or {}).get('reference_audio') is not None else []
+                text, sent = all_sounds(text, rows + socket, whole, foreign=foreign)
+            else:
+                text, given = one_voice(text, rows, whole)
+                sent = [given] if given is not None else []
+            if any(not row.get('socket') and ComfyHost._gone(row) for row in sent):
+                text, sent = unvoiced(text), []
         # With several people the one sound may be somebody's who does not speak here.
-        voice = (inputs is not None and given is None and voice and ComfyHost._one_voice(inputs)
+        voice = (inputs is not None and not sent and voice and ComfyHost._one_voice(inputs)
                  and len(set(re.findall(r'<Subject (\d+)> is ', whole or str(text)))) < 2)
         if isinstance(text, str) and not voice:
             own['text'] = text
         if inputs is None:
             return
-        for name in ('first', 'last', *(() if voice else ('reference_audio',))):
+        # A last frame is still here only in the part the video ends with (part_media).
+        for name in ('first', *(() if references_supported() else ('last',)), *(() if voice or any(row.get('socket') for row in sent) else ('reference_audio',))):
             inputs.pop(name, None)
         if isinstance(inputs.get('assets'), str):
             from .comfy_assets import continued_assets
-            inputs['assets'] = continued_assets(inputs['assets'], voice=voice, given=given)
+            inputs['assets'] = continued_assets(inputs['assets'], voice=voice, sounds=sent)
 
     def voice_waits(self, prompt, node):
         """A first part without a spoken line leaves the one reference sound to the parts that speak."""

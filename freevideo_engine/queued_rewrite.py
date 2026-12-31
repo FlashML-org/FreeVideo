@@ -222,11 +222,15 @@ class QueuedRewrites:
         front = self.front
         with front.lock:
             node, request = enhancement(row)
-            text = restore_cast(status['text'], request.get('subjects'))
+            # With 'shown', status['text'] is what the video model is sent, in its own format, and 'shown' what is read.
+            shown = status.get('shown')
+            shown = shown if isinstance(shown, str) and shown else None
+            text = restore_cast(shown or status['text'], request.get('subjects'))
             inputs = row.prompt[node]['inputs']
             inputs.pop(ENHANCE_KEY, None)
-            inputs['text'] = with_definitions(str(status['text']), text, inputs.get('text'))
-            self._versions(row, node, request, rewritten=text, report=status.get('rewrite_report_id'), skills=status.get('skills'))
+            inputs['text'] = status['text'] if shown else with_definitions(str(status['text']), text, inputs.get('text'))
+            self._versions(row, node, request, rewritten=text, report=status.get('rewrite_report_id'), skills=status.get('skills'),
+                           model=status['text'] if shown else None)
             self._mark(row, 'rewritten', rewritten=text, **({'skills': status['skills']} if status.get('skills') else {}))
             self.job, self.index = None, self.index + 1
         front.updated()
@@ -244,7 +248,7 @@ class QueuedRewrites:
         front.updated()
 
     @staticmethod
-    def _versions(row, node, request, *, rewritten, report, skills=None):
+    def _versions(row, node, request, *, rewritten, report, skills=None, model=None):
         """The node's saved prompt versions, which the result and the history read: both texts, the one used selected."""
         original = request.get('original') if isinstance(request.get('original'), str) else row.prompt[node]['inputs'].get('text', '')
         for extra in (row.extra, row.public_extra):
@@ -254,8 +258,11 @@ class QueuedRewrites:
                     properties = item.setdefault('properties', {})
                     versions = dict(properties.get('freevideo_prompt_versions') or {}, enabled=True, original=original)
                     versions.pop('skills', None)      # those of an earlier rewrite
+                    versions.pop('model', None)
                     if rewritten is not None:
                         versions.update(rewritten=rewritten, selected='rewritten', **({'skills': skills} if skills else {}))
+                        if model is not None:
+                            versions['model'] = model
                     else:
                         versions['selected'] = 'original'
                     properties['freevideo_prompt_versions'] = versions

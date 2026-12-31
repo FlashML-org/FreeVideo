@@ -1379,16 +1379,27 @@ class ChainRunner:
                 for name in getattr(self.host, 'continuation_inputs', ()):
                     prompt[node]['inputs'].pop(name, None)
                 prompt[node]['inputs'].update(self.inputs(block_inputs))
-                # A part that continues footage takes no keyframes of its own: it starts from the footage.
-                # The host's media inputs name what only a part that starts fresh keeps.
+                from .continuation import references_supported
+                parted = hasattr(self.host, 'part_media') and references_supported()
+                if parted:
+                    final = block['index'] == len(record['blocks']) - 1
+                    before = sum(row['new_frames'] for row in record['blocks'] if row['index'] < block['index'])
+                    self.host.part_media(prompt, node, before / chain_plan.FPS, block['new_frames'] / chain_plan.FPS,
+                                         final=final, hidden=(record.get('plan') or {}).get('hide_frames', 0) if final else 0)
+                # A part that continues footage takes no first frame of its own: it starts from the footage.
+                # The host's media inputs name what only a part that starts fresh keeps, but for a last frame (part_media).
                 if any(source is not None for source in sources.values()):
                     for name in getattr(self.host, 'media_inputs', ()):
-                        prompt[node]['inputs'].pop(name, None)
+                        if not (parted and name == 'last'):
+                            prompt[node]['inputs'].pop(name, None)
                     if hasattr(self.host, 'continued'):
                         # The description a split part's words come from, as it was written.
                         whole = (record['snapshot']['prompt'][node]['inputs'].get('text')
                                  if split is not None and split['state'] in ('done', 'failed') else None)
                         self.host.continued(prompt, node, **({'voice': True} if voice == 'speaks' else {}),
+                                            # The film it goes on from was made without the sounds given here.
+                                            **({'foreign': True} if record['blocks'][0].get('after') is not None
+                                               and references_supported() else {}),
                                             **({'whole': whole} if isinstance(whole, str) else {}))
                 if voice == 'waits' and hasattr(self.host, 'voice_waits'):
                     self.host.voice_waits(prompt, node)

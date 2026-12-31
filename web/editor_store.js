@@ -568,6 +568,7 @@ export function createEditorStore(api, {t = en => en, notify = () => {}, onGener
                         sizes: reply.sizes, generationSize: size,
                         // Nobody measured a video with the acceleration that was chosen when this was read (the bar hears of another).
                         untimed: reply.acceleration?.timed === false,
+                        mac: reply.machine?.system === 'Darwin',
                         estimate: frames => interpolate(value.points, frames / 24)};
                     onReady(ready); poller.dispose();
                 } catch { if (active) poller.dispose(); }

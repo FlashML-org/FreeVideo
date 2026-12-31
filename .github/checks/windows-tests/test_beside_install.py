@@ -662,9 +662,15 @@ class BesideInstallTest(Installed):
 
     def test_nothing_reads_the_record_of_the_video_model_past_its_one_place(self):
         # `video_model: False` alone also stands for an installation whose own weights are the second model.
-        package = Path(beside_install.__file__).parent
-        asks = [path.name for path in sorted(package.rglob('*.py')) if re.search(r"""get\(['"]video_model['"]\)|\[['"]video_model['"]\]""", path.read_text(encoding='utf-8'))]
-        self.assertEqual(asks, ['base_model.py'])
+        # A request, a video and their reports have a field of that name too: which model a video is made with. Those are read by
+        # these names (`literal`: a workflow's node, `settings`: a card on the canvas, `video`: the shot a prompt card writes for); whatever else is asked for it counts as the record.
+        videos = {'bridge', 'inputs', 'item', 'literal', 'model', 'report', 'request', 'result', 'said', 'settings', 'spec', 'state', 'summary', 'value', 'values', 'video', "row['spec']"}
+        package, asks = Path(beside_install.__file__).parent, []
+        for path in sorted(package.rglob('*.py')):
+            for name in re.findall(r"""(row\['spec'\]|[\w)\]]+)(?:\.get\(['"]video_model['"]\)|\[['"]video_model['"]\])""", path.read_text(encoding='utf-8')):
+                if name not in videos:
+                    asks.append((path.name, name))
+        self.assertEqual(asks, [('base_model.py', 'machine')])
 
     def test_only_a_first_installation_takes_the_usual_model_for_its_own(self):
         from freevideo_engine import model_manifest, prepared_model, variant_cleanup

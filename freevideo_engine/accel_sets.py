@@ -2,7 +2,8 @@
 
 One small file in the installation, `accel.json`, written whole under a lock and flushed to the disk. A file that is not
 readable JSON is set aside under another name before a new one is written, never overwritten; one that another program holds
-is an error for the caller to say. What a newer FreeVideo added to it is kept.
+is an error for the caller to say. What a newer FreeVideo added to it is kept. Another video model than the usual one has a
+file of its own beside it, `accel-<model>.json`: its levels are no levels of the usual one.
 """
 import functools
 import json
@@ -13,9 +14,11 @@ import secrets
 import time
 
 from .long_paths import io_path
+from .schemes.read import OWN
 
 FILE = 'accel.json'
 FACTS = 'accel-computer.json'        # the computer as it was last read: thrown away without loss
+NOT_OPENED = 'accel-not-opened.json'     # that the page could not be shown, for a report
 NOT_KEPT = 'accel-not-kept.json'     # that a change could not be written down, for a report
 SCHEMA = 1
 NAME = 40           # characters of a set's name
@@ -80,13 +83,55 @@ _not_kept = {}      # {file: the same as NOT_KEPT}: where nothing can be written
 def not_kept(folder):
     """{count, error, first, last, kept_since?} of the changes that could not be written down; {} when there was none. Times are
     seconds since 1970."""
-    path = Path(folder) / NOT_KEPT
+    return _noted(Path(folder) / NOT_KEPT, _not_kept)
+
+
+_not_opened = {}    # {file: the same as NOT_OPENED}
+
+
+def not_opened(folder):
+    """{error, at, last, shown_since?} of the page that could not be shown; {} when it always was. `at`: where in this program."""
+    return _noted(Path(folder) / NOT_OPENED, _not_opened)
+
+
+def not_shown(folder, error):
+    """Notes why the page could not be shown (None: it was, after that), for a report: the error's name and the lines of this
+    program it came through. The same one again is not written again."""
+    from .monitoring import save
+    path, before = Path(folder) / NOT_OPENED, not_opened(folder)
+    if error is None:
+        if not before or before.get('shown_since'):
+            return
+        value = dict(before, shown_since=True)
+    else:
+        why, now = trace(error), int(time.time())
+        if not before.get('shown_since') and (before.get('error'), before.get('at')) == (why['error'], why['at']):
+            return
+        value = dict(why, last=now)
+    _not_opened[str(path)] = value
+    try:
+        save(path, value, plain_paths=False)
+    except OSError:             # this process remembers it
+        pass
+
+
+def _noted(path, here):
     try:
         value = json.loads(io_path(path).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         value = None
-    rows = [row for row in (value, _not_kept.get(str(path))) if isinstance(row, dict) and type(row.get('last')) is int]
+    rows = [row for row in (value, here.get(str(path))) if isinstance(row, dict) and type(row.get('last')) is int]
     return dict(max(rows, key=lambda row: row['last'])) if rows else {}
+
+
+def trace(error):
+    """{error, at} of an exception, for a report: its name, and the last lines of this program it came through, the innermost
+    first. Not what it says, which can hold a folder of this computer."""
+    import traceback
+    from .failure_details import error_name
+    lines = [(row.filename.replace('\\', '/').rsplit('/', 1)[-1], row.lineno, row.name) for row in traceback.extract_tb(error.__traceback__)
+             if 'freevideo_engine' in row.filename.replace('\\', '/').split('/')]
+    return dict(error=error_name(error), at=' < '.join('%s:%s %s' % row for row in lines[:-5:-1]))
 
 
 def _stack(value):
@@ -95,8 +140,9 @@ def _stack(value):
 
 
 class Sets:
-    def __init__(self, folder):
-        self.path = Path(folder) / FILE
+    def __init__(self, folder, family=OWN):
+        self.family = family
+        self.path = Path(folder) / (FILE if family == OWN else 'accel-%s.json' % family)
 
     def _lock(self):
         from .locking import runtime_lock

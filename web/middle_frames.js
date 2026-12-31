@@ -13,7 +13,13 @@ export const frameOf = at => Math.round(at * FPS);
 export const secondsOf = row => row?.seconds === null || row?.seconds === undefined || row?.seconds === '' ? NaN : Number(row.seconds);
 // null when the length is not known (the panel is not connected to a video yet): nothing can be said about the range.
 export const SINGLE_SECONDS = 30; // from this length a video is made in parts, and the middle frames belong to the first part only
+// `seconds` may be {seconds, whole: true} here and below: a video made in parts, or one that goes on from another, whose frames each go to
+// the part that shows their time. It shows just the length asked for, however long.
 export function timeRange(seconds) {
+    if (seconds?.whole) {
+        const frames = Math.ceil(seconds.seconds * FPS - 1e-6);
+        return frames > 2 ? {min: 1 / FPS, max: (frames - 2) / FPS, last: (frames - 1) / FPS} : null;
+    }
     if (!(seconds > 0) || seconds >= SINGLE_SECONDS) return null;
     return {min: 1 / FPS, max: (alignedFrames(seconds) - 2) / FPS, last: (alignedFrames(seconds) - 1) / FPS};
 }
@@ -70,10 +76,11 @@ export function firstPartInfo(rows, t) {
         : middle ? labels.firstPartOnly(t) : '';
 }
 export const middleInfo = (rows, seconds, t) => seconds >= SINGLE_SECONDS && rows.some(row => row.role === 'middle') ? labels.firstPartOnly(t) : '';
-export function middleNotice(rows, {first, last, references, seconds}, t) {
+// Only the Mac engine needs a first and a last frame around them.
+export function middleNotice(rows, {first, last, references, seconds, mac = false}, t) {
     const middle = rows.filter(row => row.role === 'middle');
     if (!middle.length) return '';
-    if (!first || !last) return labels.needsBoth(t);
+    if (mac && (!first || !last)) return labels.needsBoth(t);
     const problem = timeProblems(middle.map(secondsOf), seconds)[0];
     return problem ? problemText(problem, seconds, t) : '';
 }

@@ -6,6 +6,7 @@ and can stop the physical worker, so caching does not bypass RAM guards, attempt
 history, cancellation, or the Windows process tree supervisor. No public port.
 """
 import atexit
+import contextlib
 from dataclasses import replace
 import json
 import logging
@@ -880,6 +881,11 @@ class SessionOwner:
         env.pop(ENV, None)
         env.pop('FREEVIDEO_RUNTIME_LOCK_FD', None)
         env.pop(processes.HANDLE_ENV, None)
+        if stop is not None and stop.is_set():      # asked while the files above were read: no process is made only to be ended
+            with contextlib.suppress(OSError):
+                self.endpoint.unlink()
+                directory.rmdir()
+            raise StartStopped('Resident worker start stopped for another request')
         with (directory/'session.log').open('wb') as log:
             self.process = processes.popen([str(python), '-B', '-m', 'freevideo_engine.resident_worker',
                 '--endpoint', str(self.endpoint)], env=env, cwd=source, stdin=subprocess.DEVNULL,
@@ -923,16 +929,19 @@ class SessionOwner:
                 except (OSError, ValueError):
                     ready = {}
                 if not stopped or ready.get('idle') is not True:
-                    processes.stop(self.process, grace=1.)
-                    self.process = None
+                    self._end(1.)
                     receipt['worker_released'] = True
         return receipt
 
     def close(self):
         self.stop_prewarm()
         if self.process is not None:
-            processes.stop(self.process, grace=2)
-            self.process = None
+            self._end(2)
+
+    def _end(self, grace):
+        """A worker that has not said it is ready has taken no request: nothing of it is waited for."""
+        processes.stop(self.process, grace=grace, at_work=self.endpoint.with_name('ready.json').exists() if self.endpoint else None)
+        self.process = None
 
 
 def held_summary(decisions):

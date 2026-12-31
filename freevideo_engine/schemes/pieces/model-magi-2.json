@@ -1,0 +1,27 @@
+{
+  "id": "model/magi-2",
+  "version": 1,
+  "slots": [
+    "model"
+  ],
+  "layer": "weights",
+  "bind": "process",
+  "picture": "same",
+  "saves": [],
+  "show": {
+    "name": "MAGI-2",
+    "line": {
+      "words": "scheme.model.reads"
+    }
+  },
+  "value": {
+    "spec": "magi-2"
+  },
+  "needs_machine": {
+    "vendor": [
+      "nvidia"
+    ]
+  },
+  "code": 50,
+  "download": "magi-2"
+}

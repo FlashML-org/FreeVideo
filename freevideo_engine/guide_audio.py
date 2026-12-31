@@ -47,11 +47,12 @@ def _guide_samples(path, rate, layout):
     return np.concatenate(blocks, axis=1) if blocks else np.zeros((channels, 0), np.float32)
 
 
-def replace_audio(video, guide, output, *, rate=48000, layout='stereo', start=0., canvas=None):
+def replace_audio(video, guide, output, *, rate=48000, layout='stereo', start=0., canvas=None, lead=0):
     """Write ``output``: ``video``'s picture untouched plus ``guide``'s audio fitted to its length.
 
     ``start`` is the second the guide's pictures were read from; the sound begins there too. A guide whose sound
-    begins after its picture, or before it, keeps that distance.
+    begins after its picture, or before it, keeps that distance. ``lead`` is the number of frames of ``canvas`` that a
+    continued part begins with and does not show.
     """
     video, guide, output = Path(video), Path(guide), Path(output)
     if not has_audio(guide):
@@ -64,7 +65,7 @@ def replace_audio(video, guide, output, *, rate=48000, layout='stereo', start=0.
     if start:
         from .media_encoding import REFERENCE_FRAMES, clip_start, reference_frames
         # The pictures' window follows the frames made; the saved video is shorter when its tail is hidden.
-        window = reference_frames(canvas) / 24. if canvas else min(seconds, REFERENCE_FRAMES / 24.)
+        window = (reference_frames(canvas) - lead) / 24. if canvas else min(seconds, REFERENCE_FRAMES / 24.)
         begin = clip_start(guide, 'video', start, window)
         skip = round(begin * rate)
     by = sound_late(guide)
@@ -113,7 +114,8 @@ def apply(video, media, canvas=None):
     video = Path(video)
     temporary = video.with_name(video.stem + '.remux.mp4')
     try:
-        replace_audio(video, guide['path'], temporary, start=guide.get('start', 0.), canvas=canvas)
+        replace_audio(video, guide['path'], temporary, start=guide.get('start', 0.), canvas=canvas,
+                      lead=guide.get('lead', 0))
         shared_file.replace(temporary, video)
     finally:
         temporary.unlink(missing_ok=True)

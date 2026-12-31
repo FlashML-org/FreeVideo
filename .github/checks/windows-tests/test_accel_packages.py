@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from freevideo_engine import accel_code, accel_file, accel_known, accel_link, accel_page, accel_sets, accel_use, beside_install, chosen_model, generation, level_choices, levels, lora_check, lora_repo, model_downloader, model_store
+from freevideo_engine import accel_code, accel_file, accel_known, accel_link, accel_page, accel_sets, accel_use, beside_install, chosen_model, generation, level_choices, levels, lora_check, lora_repo, method_tables, model_downloader, model_store, sampling_assets
 from freevideo_engine.accel_bench import Bench
 from freevideo_engine.fast_pack import PackError
 from freevideo_engine.model_providers import Beside
@@ -114,7 +114,8 @@ class Packages(Installation):
         piece['params']['refine_steps'].update(min=1, default=1)
         self.page = accel_page.Page(self.root, self.data, self.store)
         self.page.fact(dict(machine=CARD))
-        with mock.patch.object(read, 'load', lambda: self.data):
+        load = read.load
+        with mock.patch.object(read, 'load', lambda **of: load(**of) if of else self.data):
             self.choose(('sampler', PIKA))
             accel_files.in_use(self.page.sets, self.page.bench.using)       # as an earlier version kept it
             with mock.patch.object(accel_use, 'machine', lambda root, wait=None: CARD):
@@ -510,6 +511,97 @@ class AddedLoras(Installation):
         machine = json.loads((self.root / 'machine.json').read_text())
         self.assertEqual(chosen_model.choose(machine, 'h3', self.name)[1][2:], ['--model-lora', str(self.loras / 'dmad_minimax_h3_8step_full_critic.safetensors'),
                                                                                '--shifts', '12', '2', '--renoise', 'both', '--own-points'])
+
+    def with_tables(self):
+        """Tables as they are published: for 8 steps at DMAD's time shifts, by what a video is given, and for 4 steps; DMAD's row."""
+        def times(steps, both, more=()):
+            even = 1 / (steps - 1)
+            return [[0., *more], *([even / (even + shift) for shift in both] + [*more] for _ in range(steps - 1))]
+
+        def table(task, steps, more=(), **said):
+            name = '%s-%d' % (task, steps)
+            return dict(task=task, steps=steps, directory=name, identity=dict(weights='w', timesteps=times(steps, (12, 2), more)),
+                        files=[dict(index=0, file=name + '/00.safetensors', bytes=dict(t2va=1000, i2va=2000).get(task, 50000), sha256='d' * 64)], **said)
+        self.spec['models']['h3']['tables'] = dict(prefix='base/cache', sets=[
+            table('t2va', 8), table('i2va', 8, (.999,)), table('ref2va_audio', 8, (1.,)), table('t2va', 4), table('t2va', 8, package='another')])
+        machine = json.loads((self.root / 'machine.json').read_text())
+        (self.root / 'machine.json').write_text(json.dumps(dict(machine, model_root=str(self.root / 'models'))))
+        method_tables._published.cache_clear()
+        self.addCleanup(method_tables._published.cache_clear)
+        self.offered()
+        self.page.act('put', 'sampler', DMAD)
+        self.brought = []
+
+    def bring(self, root, cache, shared, tables, *, progress, interrupted):
+        for table in tables:
+            interrupted()
+            for row in table['files']:
+                path = shared / row['file']
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b'x' * row['bytes'])
+            self.brought.append((table['task'], table['steps'], table['download']['prefix']))
+            progress(dict(done=sum(row['bytes'] for _, each in enumerate(tables[:len(self.brought)]) for row in each['files']), total=3000))
+
+    def test_what_the_first_videos_need_comes_with_an_acceleration_and_is_in_its_size(self):
+        before = self.page._missing(self.page.bench.stack)
+        self.with_tables()
+        size, stack = len(self.bytes), self.page.bench.stack
+        self.assertEqual(self.page._missing(stack)[DMAD], size + 3000)          # before anything was asked for
+        self.assertNotIn(DMAD, before)
+        told, report = [], self.store.report
+        with mock.patch.object(sampling_assets, 'bring', self.bring), mock.patch.object(self.store, 'report', lambda row, *rest, **more: (
+                told.append((row, *rest[:2])), report(row, *rest, **more))[1]):
+            self.assertTrue(self.page.use())
+            row = self.rows()[self.name]
+            self.assertEqual((row['bytes'], row['have_bytes'], row['state']), (size + 3000, 0, 'queued'))
+            self.download()
+        self.assertEqual(self.brought, [('t2va', 8, 'base/cache'), ('i2va', 8, 'base/cache')])       # not those of other steps, of sound, or of another one's weights
+        mine = [(done, total) for name, done, total in told if name == self.name]
+        self.assertEqual((mine[-1], {total for _, total in mine}, mine), ((size + 3000,) * 2, {size + 3000}, sorted(mine)))
+        self.page.poll()
+        self.assertEqual(self.page.view()['apply']['state'], 'same')
+        row = self.rows()[self.name]
+        self.assertEqual((row['state'], row['bytes'], row['have_bytes']), ('ready', size, size))    # what deleting it gives back
+
+    def test_an_acceleration_whose_tables_cannot_be_fetched_is_used_all_the_same(self):
+        for error in (OSError(28, 'full'), sampling_assets._DownloadFailure(OSError('away')), model_store.Cancelled(), model_store.Paused()):
+            with self.subTest(error=type(error).__name__):
+                self.setUp()
+                self.with_tables()
+                with mock.patch.object(sampling_assets, 'bring', side_effect=error), self.assertLogs(level='WARNING') as logged:
+                    self.assertTrue(self.page.use())
+                    self.download()
+                self.assertNotIn(str(self.root), ''.join(logged.output))
+                self.page.poll()
+                self.assertEqual((self.rows()[self.name]['state'], self.page.view()['apply']['state']), ('ready', 'same'))
+
+    def test_one_that_is_here_is_not_asked_for_again_for_its_tables(self):
+        """Who had it before fetches nothing by itself, and is told of nothing: the video that needs one brings it, as it always did."""
+        self.offered()
+        self.page.act('put', 'sampler', DMAD)
+        self.page.use()
+        self.download()
+        self.page.poll()
+        with mock.patch.object(self, 'offered'):
+            self.with_tables()
+        self.assertEqual((self.page._missing(self.page.bench.stack), self.rows()[self.name]['bytes']), ({}, len(self.bytes)))
+        self.assertEqual(self.page.view()['apply']['state'], 'same')
+
+    def test_a_package_brings_its_tables_too(self):
+        self.with_tables()
+        for table in self.spec['models']['h3']['tables']['sets']:
+            table.setdefault('package', 'pika-8step')
+        self.spec['models']['h3']['packages']['pika-8step'] = dict(ABOUT['pika-8step'], folder='pika-8step', files=published()['models']['h3']['packages']['pika-8step']['files'])
+        method_tables._published.cache_clear()
+        self.provider.looked = None
+        size = sum(len(data) for data in FILES['pika-8step'].values())
+        self.assertEqual(self.rows()['beside-h3-pika-8step']['bytes'], size + 3000)
+        with mock.patch.object(sampling_assets, 'bring', self.bring):
+            self.store.act('beside-h3-base', 'install')
+            self.store.act('beside-h3-pika-8step', 'install')
+            self.download()
+        row = self.rows()['beside-h3-pika-8step']
+        self.assertEqual((row['state'], row['bytes'], len(self.brought)), ('ready', size, 2))
 
     def test_the_link_of_an_offered_one_puts_that_one_on(self):
         self.offered()

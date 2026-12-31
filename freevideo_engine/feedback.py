@@ -84,7 +84,7 @@ def _place(match):
 
 # The pinned model lists FreeVideo ships. Their file names are public, and a report must say which one failed;
 # some are long enough for TOKEN ("minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors").
-MODEL_MANIFESTS = ('dependencies.json', 'model_files.json', 'model_repos.json', 'prepared_models.json', 'fast_pack.json',
+MODEL_MANIFESTS = ('dependencies.json', 'model_files.json', 'model_repos.json', 'prepared_models.json', 'fast_pack.json', 'video_parts/magi-2.json',
                    'image_gen/image_models.json')
 
 

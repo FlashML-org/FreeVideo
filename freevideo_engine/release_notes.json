@@ -2,36 +2,36 @@
   "schema": 1,
   "product_version": "0.8.2",
   "en": {
-    "summary": "An upscale card and shared text on the canvas; images can be expanded beyond their edges; skills for prompt enhancement.",
+    "summary": "MAGI-2, a 482B-parameter video model, on as little as 8 GB of VRAM.",
     "changes": [
-      "Speed: after changing the acceleration of one level, you can apply it to all five at once; when the chosen one cannot be used on this computer, you are asked before a video is made.",
-      "Canvas: a new upscale card turns a finished video, or one of your own, into a larger one, and the original stays as it is; when a preview looks right, choose \"Run second pass\", and the full video becomes the card's new version, with the preview kept.",
-      "Extend and previews: a video is no longer limited to 8 parts; with \"Medium\" chosen, the preview and the full video made from it are both made at \"Medium\".",
+      "Speed: after changing the acceleration of one level, you can apply it to all five at once; when the chosen one cannot be used on this computer, you are asked before a video is made. The \"Speed\" page now says when it is still opening or could not be opened, and you can retry.",
+      "Reference images: they can be renamed, and the prompt, the media bar and the canvas show them by name.",
+      "Canvas: a new upscale card turns a finished video, or one of your own, into a larger one, and the original stays as it is; when a preview looks right, choose \"Run second pass\", and the full video becomes the card's new version, with the preview kept. A video can be generated before the image it uses exists; the image is generated first, then the video.",
       "Text on the canvas: right-click a text card and choose \"Break into shots…\" to get a new script card; with several shots selected, right-click and choose \"Add shared text\" to give them all the same text.",
-      "Prompt enhancement: under the new \"Skill\" key, choose a ready-made one or write what you want, and prompts are rewritten that way.",
-      "Workflows: save one as a file, or import a file someone gave you.",
-      "Batch: several prompts pasted together, each with its own length, can be split into separate videos.",
-      "Speech nobody wrote: when someone speaks although no lines were written, right-click the video to make another one; the original stays.",
+      "Extend and previews: a video is no longer limited to 8 parts; with \"Medium\" chosen, the preview and the full video made from it are both made at \"Medium\". On Windows and Linux, images, videos and sounds can be used as references when extending, and middle frames and a last frame can be set.",
+      "Short dramas and white models: shots with character cards or images can be longer; they are made in parts automatically. On Windows and Linux, a shot can use a first frame and reference images together. White models are up to 15 seconds, as long as the video they are for.",
+      "Prompts and lines: under the new \"Skill\" key of prompt enhancement, choose a ready-made one or write what you want, and prompts are rewritten that way. When someone speaks although no lines were written, right-click the video to make another one; the original stays.",
+      "Workflows and batch: save a workflow as a file, or import a file someone gave you; several prompts pasted together, each with its own length, can be split into separate videos.",
       "Images: \"Expand image\" paints more around an image while the original stays as it is, on the canvas too; larger images can be made when you enter the size yourself.",
-      "Media and Edit: characters, scenes and props can have tags to filter by; videos can be exported without subtitles.",
-      "Other: while a model downloads, videos can still be made with the models already there; \"Generate video\" waits in the queue during the installation and starts afterwards. Model files that are no longer needed are removed automatically.",
+      "Media and Edit: characters, scenes and props can have tags to filter by; videos can be exported without subtitles; the prompt box of \"Redraw area\" is taller and shows two lines.",
+      "Other: while a model downloads, videos can still be made with the models already there; \"Generate video\" waits in the queue during the installation and starts afterwards. Model files that are no longer needed are removed automatically. Video info shows about how much data was read and written to make the video (Windows and Linux).",
       "Scripts and updates: the description is no longer lost when generating from a shot card made from a script; the problem that made checking for updates fail on some Macs is fixed. If checking for updates keeps failing on your Mac, download the latest version from the releases page and install it this once; updates work normally afterwards."
     ]
   },
   "zh": {
-    "summary": "画布新增放大卡和共用文字；图片可以扩展画面；提示词增强可以选“写法”。",
+    "summary": "接入 4820 亿（482B）参数的 MAGI-2，最低只需 8GB 显存。",
     "changes": [
-      "加速：更换加速后，可以一次用到五个质量档位；所选的加速在这台电脑上用不了时，会先问再生成。",
-      "画布：新增放大卡，可以把做好的或自己的视频变成更大的一条，原视频不变；预览满意后点“继续二采”，完整视频会成为这张卡的新版本，预览仍保留。",
-      "接着生成和预览：接着生成不再限 8 段；质量选“标准”时，预览和之后的完整视频都按“标准”生成。",
+      "加速：更换加速后，可以一次用到五个质量档位；所选的加速在这台电脑上用不了时，会先问再生成；“加速”页打开较慢或没有打开时会写明，并可以重试。",
+      "参考图：可以重命名，在提示词、素材栏和画布上按名字认图。",
+      "画布：新增放大卡，可以把做好的或自己的视频变成更大的一条，原视频不变；预览满意后点“继续二采”，完整视频会成为这张卡的新版本，预览仍保留；图片还没生成时，也可以直接生成用到它的视频，会先生成图片，再生成视频。",
       "画布文字：右键一张文字卡，选“拆分镜…”，会得到一张新的剧本卡；选中几张视频卡后右键，选“添加共用文字”，一段文字可以给几张卡一起用。",
-      "提示词增强：旁边新增“写法”，可以选现成的，也可以写下自己的要求，增强时会照着写。",
-      "工作流：可以导出成文件，也可以导入别人给的文件。",
-      "批量：一次贴进多条带时长的提示词时，可以分成多条视频，各用各的时长。",
-      "没写台词却有人说话：右键这个视频，可以重新生成一条；原视频保留。",
+      "接着生成和预览：接着生成不再限 8 段；质量选“标准”时，预览和之后的完整视频都按“标准”生成；Windows 和 Linux 上，接着生成时可以用图片、视频和声音作参考，也可以设中间帧和尾帧。",
+      "短剧和白模：带角色卡或图片的镜头可以更长，会自动分段生成；Windows 和 Linux 上，一个镜头可以同时使用首帧和参考图；白模最长 15 秒，和要生成的视频一样长。",
+      "提示词和台词：提示词增强旁边新增“写法”，可以选现成的，也可以写下自己的要求，增强时会照着写；没写台词却有人说话时，右键这个视频，可以重新生成一条，原视频保留。",
+      "工作流和批量：工作流可以导出成文件，也可以导入别人给的文件；一次贴进多条带时长的提示词时，可以分成多条视频，各用各的时长。",
       "图像：“扩展画面”可以把图片往外多画一些，原图不变，画布上也有；自己填写尺寸时，可以生成更大的图片。",
-      "素材和剪辑：角色、场景和道具可以加标签，按标签筛选；导出视频时可以不带字幕。",
-      "其他：下载模型时，可以继续用已有的模型生成视频；安装期间点“生成视频”会排队，安装完成后自动开始；用不到的模型文件会自动清理。",
+      "素材和剪辑：角色、场景和道具可以加标签，按标签筛选；导出视频时可以不带字幕；局部重绘的输入框更高，能看到两行字。",
+      "其他：下载模型时，可以继续用已有的模型生成视频；安装期间点“生成视频”会排队，安装完成后自动开始；用不到的模型文件会自动清理；作品信息里写明生成这个视频大约读写了多少数据（Windows 和 Linux）。",
       "剧本和更新：从剧本分镜的卡片上生成时，画面描述不再丢失；部分 Mac 上检查更新失败的问题已修复。Mac 上一直查不到更新时，请这一次从发布页下载安装，之后可以正常更新。"
     ]
   },
@@ -426,43 +426,6 @@
           "素材：在画布和剪辑视图里，刚换的首帧、尾帧或参考图还在上传时点生成，会等上传完成再开始；“复用设置”会带回原来用的图片、视频和声音，读不出的会清空并写明；剪辑视图里从“首帧”“尾帧”选新图，会直接换掉旧图。",
           "启动：同一版本的 FreeVideo 已在运行时再次启动，会直接打开正在运行的那个；同时开着另一个 FreeVideo 时，任务列表和“AI 全自动”的连接卡片会写明，对方空闲时，可以在卡片上关闭它后继续；运行中点启动器左侧的“启动”，停止键和局域网链接不再消失；用命令行启动过之后，从启动器打开也能看到原来的作品。",
           "其他：从手机保存的视频不再带提示词，和其他下载一致；手机上的画布列表会列出文字、增强、拼接、声音、角色和 LoRA 卡片，剪辑视图的提示词按钮更容易点中；读到任务队列后才显示“就绪”；画布右键菜单里的下一级菜单不再中途关闭；尺寸选项不再盖住打开它的按钮；在 Linux 上关闭启动器后，模型会继续下载；用访达或文件资源管理器打开过文件夹的作品，也能正常删除。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.7.6",
-      "en": {
-        "summary": "One searchable Add menu on the canvas, a new Prompt enhance card, and Autopilot goes on with a film that is already joined.",
-        "changes": [
-          "Canvas, Add: every card is in one menu, grouped by text, image, video and sound, and found by typing its name. Add in the bar, a double-click on an empty spot, a right-click and a link pulled from a card all open it.",
-          "Canvas, Prompt enhance: a new card between a text card and shot or image cards that rewrites a short sentence into a detailed prompt. It can be edited by hand, and what you edited is not replaced automatically.",
-          "Canvas, Autopilot: after a shot is changed, the film joined again is a new version on the same card; when a shot has no video yet, it says which one and offers “Make and join”; when the AI assistant disconnects, it says so, and starts with your last message once connected; you can drop images, videos, sounds and text files onto the text box.",
-          "Canvas, videos: videos in view can keep playing; turn it on in Settings › Canvas (off by default). The last preview stays until the finished video appears.",
-          "Canvas, going on from an uploaded video: link it to a shot card, and the new shot starts from its last frame, in the same shape.",
-          "Image to video: colors and details stay closer to the first and last frame images you give, and the start and end join more smoothly.",
-          "Images: the same shape and size gives the same dimensions in the image view, on the canvas and through an AI assistant.",
-          "Characters: with “Generate with AI”, clothes fit the description better, and a LoRA can be chosen there too.",
-          "Opening from other devices: phones and computers on the same network can open FreeVideo again, also when it was started with freevideo server on Linux. Jobs in the queue can be cancelled and paused from other devices, and a computer that opens the access link gets the full interface. If the server address in the launcher was set to 0.0.0.0 or a LAN address, other devices used to open FreeVideo without a link; they now need the access link. On those devices, open the new link shown in the launcher.",
-          "Model downloads: an image model shows the same progress on the page and in the launcher, and can be stopped or continued from either; updating FreeVideo stops a model download first and continues it afterwards.",
-          "Prompt enhance: a rewrite keeps the main character and names more accurately, and enhancing the same words again gives a different version.",
-          "Also: decoding a video is no longer affected by the compile cache of other software, and continues another way if a problem occurs; the task list says about when everything will be done; what could not be read is tried again automatically, and says so with Retry if it still fails; Back from Creations returns to the canvas you came from; in the launcher, Cancel while starting no longer shows as a failure, also after switching models, and messages about LAN access follow the language of the interface."
-        ]
-      },
-      "zh": {
-        "summary": "画布的“添加”合成一个可以搜索的菜单，新增“提示词增强”卡；AI 全自动能接着修改已经拼好的短片。",
-        "changes": [
-          "画布 · 添加：所有卡片都在一个菜单里，按文字、图片、视频、声音等分组，也可以直接输入名称搜索。底栏的“添加”、双击空白处、右键和从卡片拖出连线，打开的都是它。",
-          "画布 · 提示词增强：新的卡片，放在文字卡和视频卡、图片卡之间，把简单的一句话改写成详细的提示词。可以手动修改，改过的内容不会被自动换掉。",
-          "画布 · AI 全自动：修改某一段后重新拼接，新的短片成为原来那张卡的新版本；有镜头还没生成视频时，会写明是第几段，并可以直接“生成并拼接”；AI 助手断开时会写明，重新连接后先处理刚才说的话；可以把图片、视频、声音或文本文件拖到输入框上一起发送。",
-          "画布 · 视频：可以让画面里的视频保持循环播放，在“设置 › 无限画布”中打开，默认关闭。生成结束到视频出现之间，会一直显示最后的预览。",
-          "画布 · 接着上传的视频往下拍：把上传的视频连到视频卡，新的一段从它的最后一帧开始，画幅也和它一致。",
-          "图片生成视频：画面的颜色和细节更贴近所给的首帧、尾帧图片，开头和结尾的衔接更平稳。",
-          "图片：同样的画幅和大小，在图像视图、画布和 AI 助手中做出的尺寸一致。",
-          "角色：用“AI 生成”新建角色时，服装更贴合描述；在这里也可以选择 LoRA。",
-          "从其他设备打开：手机和同一网络的电脑又可以打开 FreeVideo，Linux 上用 freevideo server 启动的也一样；队列可以在其他设备上取消和暂停，电脑打开访问链接会进入完整界面。以前在启动器的服务地址里填过 0.0.0.0 或局域网地址的，其他设备不用链接就能打开；现在需要访问链接，请在其他设备上打开启动器里显示的新链接。",
-          "模型下载：图像模型在页面和启动器中显示同一个进度，在哪一边都可以停止或继续；更新 FreeVideo 时会先停下模型下载，更新后自动继续。",
-          "提示词增强：改写时更准确地保持原来的主角和人名；对同一段文字再次增强，会给出不同的写法。",
-          "其他：视频解码不再受其他软件的编译缓存影响，解码遇到问题时会换一种方式接着完成；任务列表会写明全部完成的大致时间；内容没有读取成功时会自动再试，仍不成功会写明并提供“重试”；从画布打开作品库后，“返回”会回到画布；启动器在启动时按“取消”不再显示为失败，切换模型后取消启动也一样，局域网访问的提示会按界面语言显示。"
         ]
       }
     }

@@ -19,6 +19,7 @@ WORD = re.compile(r'[a-z][a-z0-9_]{0,39}\Z')            # a slot, or the reason 
 ROW = re.compile(r'[a-z0-9][A-Za-z0-9_.:-]{0,63}\Z')      # a row of the download queue
 ERROR = re.compile(r'[A-Z][A-Za-z]{0,59}( \d{1,10})?\Z')      # failure_details.error_name
 ADDED = re.compile(r'user/([0-9a-f]{12})\Z')
+AT = re.compile(r'[A-Za-z0-9_.:<> ]{1,400}\Z')         # accel_sets.trace: files, lines and functions of this program, <lambda> among them
 ROOM = ('need', 'free')
 UPSCALER = 'upscaler/lbh-3d'       # what makes the picture larger before the second pass where a stack names nothing else
 MOVING = ('failed', 'paused', 'queued', 'downloading', 'checking')
@@ -127,6 +128,23 @@ def _levels(data, kept, sets, machine, page):
     return out
 
 
+def _other_models(root, page):
+    """[{model, in_use, here, levels}] of every other video model that is in use, or whose levels were changed."""
+    from . import accel_sets, chosen_video_model, levels
+    from .accel_page import any_machine
+    machine, used, out = accel_sets.Sets(root).remembered().get('machine'), chosen_video_model.current(root), []
+    for family in chosen_video_model._families():
+        if family == chosen_video_model.OWN:
+            continue
+        sets, data = accel_sets.Sets(root, family), chosen_video_model.data_of(family)
+        kept = levels.whole(sets.read() if sets.path.exists() else dict(sets=[]))
+        changed = bool(kept['sets'] or kept['levels'] or kept['waiting'])
+        if changed or family == used:
+            out.append(dict(model=family, in_use=family == used, here=chosen_video_model.here(root, family),
+                            levels=_levels(data, kept, sets, machine or any_machine(data), page) if changed else []))
+    return out
+
+
 def _downloads(root):
     """The rows of the download queue that are under way, stopped or not finished, with why."""
     from .model_store import Store
@@ -154,8 +172,19 @@ def _not_kept(root):
     return dict(count=_count(said.get('count')) or 1, error=_word(said.get('error'), ERROR) or 'other', **when, **(dict(kept_since=True) if said.get('kept_since') is True else {})) if said else {}
 
 
+def _not_opened(root):
+    """{error, at, last, shown_since?} of the page that could not be shown, the time in UTC."""
+    from .accel_sets import not_opened
+    said = not_opened(root)
+    if not said:
+        return {}
+    at = said.get('at') if isinstance(said.get('at'), str) and AT.match(said['at']) else ''
+    return dict(error=_word(said.get('error'), ERROR) or 'other', at=at, last=time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime(said['last'])),
+                **(dict(shown_since=True) if said.get('shown_since') is True else {}))
+
+
 def chosen(root):
-    """{schema, page, levels, downloads, not_kept?, weights?, unread?} of an installation, or None where there is no such page (a Mac). `levels`: those that
+    """{schema, page, levels, downloads, not_opened?, not_kept?, weights?, unread?} of an installation, or None where there is no such page (a Mac). `levels`: those that
     are not as we made them; a level of one's own is called "own" and its number, never by its name."""
     import sys
     if sys.platform == 'darwin' or root is None:
@@ -184,9 +213,21 @@ def chosen(root):
     except Exception as error:      # noqa: BLE001 - the report goes without it, and says so
         unread.append('levels: ' + type(error).__name__)
     try:
+        other = _other_models(root, out['page'])
+        if other:
+            out['video_models'] = other
+    except Exception as error:      # noqa: BLE001
+        unread.append('video_models: ' + type(error).__name__)
+    try:
         out['downloads'] = _downloads(root)
     except Exception as error:      # noqa: BLE001
         unread.append('downloads: ' + type(error).__name__)
+    try:
+        shut = _not_opened(root)
+        if shut:
+            out['not_opened'] = shut
+    except Exception as error:      # noqa: BLE001
+        unread.append('not_opened: ' + type(error).__name__)
     try:
         lost = _not_kept(root)
         if lost:
@@ -210,7 +251,7 @@ def line(root, limit=600):
     """The same in one line, for a report that travels in an address; '' where there is no such page, or it is closed and there
     is nothing to say. The codes give way first."""
     said = chosen(root)
-    if said is None or not said['page'] and not (said['levels'] or said['downloads'] or said.get('not_kept') or said.get('unread')):
+    if said is None or not said['page'] and not (said['levels'] or said['downloads'] or said.get('not_opened') or said.get('not_kept') or said.get('unread')):
         return ''
 
     def words(codes):
@@ -221,9 +262,13 @@ def line(root, limit=600):
             flags = [word for name, word in (('not_here', 'cannot be made here'), ('failed_twice', 'failed twice'), ('waiting', 'waits for a download')) if row.get(name)]
             parts.append(' '.join([text, *([row['code']] if codes and row.get('code') else []), *own]) + (' - ' + ', '.join(flags) if flags else ''))
         out = [('page off; ' if not said['page'] else '') + ('; '.join(parts) or 'all levels as made')]
+        shut = said.get('not_opened')
+        if shut:
+            out.append('page not opened: %s%s, last %s%s' % (shut['error'], ' (%s)' % shut['at'] if shut['at'] else '', shut['last'], ', opened since' if shut.get('shown_since') else ''))
         lost = said.get('not_kept')
         if lost:
             out.append('changes not saved: %s (%s), last %s%s' % (lost['count'], lost['error'], lost['last'], ', saved since' if lost.get('kept_since') else ''))
+        out += ['video model %s%s%s' % (row['model'], '' if row['in_use'] else ', not in use', '' if row['here'] else ', not installed') for row in said.get('video_models', ())]
         for row in said['downloads']:
             out.append('%s %s%s%s%s' % (row['row'], row['state'], ' ' + row['reason'] if row.get('reason') else '', ' (%s)' % row['error'] if row.get('error') else '',
                                       ' %s of %s' % (_size(row.get('done', 0)), _size(row['total'])) if row.get('total') else ''))

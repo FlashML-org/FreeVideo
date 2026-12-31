@@ -346,6 +346,17 @@ class Service:
             raise ValueError('invalid_request')
         if self.busy():
             raise ValueError('busy')
+        if action == 'rewrite' and rules.sends_words_as_typed(value):
+            # No rewriting model is loaded or needed: the answer is the words themselves.
+            with self.mutex:
+                if self.busy():
+                    raise ValueError('busy')
+                self.key = secrets.token_urlsafe(24)
+                self.result_expires = 0.
+                self.state = dict(phase='complete', text=value['text'])
+                self.report = {}
+                self.request_epoch = received_epoch
+            return dict(job=self.key)
         root, machine = self.installation()
         if action == 'install':
             if value.get('accept_download') is not True:
@@ -444,6 +455,7 @@ class Service:
         with self.mutex:
             if self.result_expires and time.monotonic() > self.result_expires:
                 self.state.pop('text', None)
+                self.state.pop('shown', None)
                 self.state.pop('answers', None)
                 self.state.pop('parts', None)
                 self.state.update(phase='failed', error='expired')
@@ -453,6 +465,7 @@ class Service:
             if self.busy() and row.get('phase') in ('complete', 'failed', 'cancelled'):
                 row['phase'] = 'finishing'
                 row.pop('text', None)
+                row.pop('shown', None)
                 row.pop('answers', None)
                 row.pop('parts', None)
             return row

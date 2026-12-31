@@ -119,7 +119,7 @@ def _fields(play, problems):
             problems.append(dict(path=prefix + name, message='is not a field here; use ' + ', '.join(known)))
 
 
-def plan(request, *, fields=True, single_seconds=drama.BLOCK_SECONDS):
+def plan(request, *, fields=True, single_seconds=math.inf):
     """Return {'request': normalized copy, 'preview': {'shots': [...], 'total': N}}.
 
     fields=False rechecks a saved screenplay, which may predate the rules for unknown fields and short names."""
@@ -293,10 +293,13 @@ def _schedule(state, shot, count, by, note=None, *, automatic=False):
         job.pop('media', None)
         if job['project'] is None:
             job.pop('project')
+        media = {}
         if source.get('first') is not None and not shot['continues']:
-            job['media'] = {'first': deepcopy(source['first'])}
-        elif source.get('references'):
-            job['media'] = {'references': deepcopy(source['references'])}
+            media['first'] = deepcopy(source['first'])
+        if source.get('references'):
+            media['references'] = deepcopy(source['references'])
+        if media:
+            job['media'] = media
         jobs.append(dict(take=None, job=None, generation=None, seed=None, state='queued', automatic=automatic,
                          stale=False, continues_take=None, note=note, by=by, library_id=None, seconds=None,
                          cancel_requested=False, error=None, spec=job,
@@ -453,7 +456,7 @@ def _commit(state, draft, now):
         state.update(draft)
 
 
-def new(identity, request, *, now, single_seconds=drama.BLOCK_SECONDS):
+def new(identity, request, *, now, single_seconds=math.inf):
     """Create a JSON receipt. Shot indices start at 1; generations start at 0."""
     request = plan(request, single_seconds=single_seconds)['request']
     if not isinstance(identity, str) or not spec.SLUG.fullmatch(identity):
@@ -700,7 +703,7 @@ def choose(state, shot, take, *, by, reason=None, cascade=True, pieces=None, now
     _commit(state, draft, now)
 
 
-def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, now, single_seconds=drama.BLOCK_SECONDS):
+def reshoot(state, shot, *, by, note=None, changes=None, takes=1, reason=None, now, single_seconds=math.inf):
     """Reserve a fresh generation; keep all previous non-stale takes selectable."""
     _editable(state, by)
     draft = copied(state)
@@ -748,9 +751,9 @@ def _opening_problem(state, row, source):
     previous = _chosen(state['shots'][row['index'] - 2]) if row['index'] > 1 else None
     if previous is None or not previous.get('library_id'):
         return 'needs a chosen, saved take of the shot before', None
-    if source.get('references'):
-        return ('a shot that starts from the last frame of the shot before cannot also carry reference pictures; this '
-                'shot has references'), None
+    if source.get('references') and not drama.frame_beside_references():
+        return ('on a Mac a shot that starts from the last frame of the shot before cannot also carry reference '
+                'pictures; this shot has references'), None
     return None, previous
 
 

@@ -960,9 +960,10 @@ def _run(args):
         first_frame = dict(requested=True, used=False)
     from .media_request import read as read_media, task_for, cache_key, MAX_REFERENCES
     from .original_audio import cli_media, prepare_request
-    media = cli_media(args, read_media(getattr(args, 'media', None)))
-    from .continuation import given_voice
-    media, own_voice = given_voice(media, voice_reference is not None)
+    media = cli_media(args, read_media(getattr(args, 'media', None), **({'continues': True} if continue_from is not None else {})))
+    from .continuation import given_voice, sounds_named
+    part_prompt = args.prompt_file.read_text(encoding='utf-8') if voice_reference is not None and args.prompt_file else None
+    media, own_voice = given_voice(media, voice_reference is not None, part_prompt)
     upscale_work = None
     if getattr(args, 'upscale_from', None):
         # A finished video upscaled by one step: its own frames are the first pass
@@ -977,7 +978,8 @@ def _run(args):
     canvas = original_canvas or geometry(getattr(args, 'width', 1344), getattr(args, 'height', 768),
                       frames=frames, seconds=getattr(args, 'seconds', None), shortest=continue_from is not None)
     from .media_request import validate_middle
-    validate_middle(media, canvas['frames'])
+    from .continuation import OVERLAP_FRAMES, place_guides
+    validate_middle(media, canvas['frames'] - (OVERLAP_FRAMES if continue_from is not None else 0))
     visible_canvas = canvas
     canvas, hide_tail = hide_tail_geometry(canvas,
         args.prompt_file.read_text(encoding='utf-8') if getattr(args, 'hide_tail', False) and args.prompt_file else None,
@@ -1018,17 +1020,14 @@ def _run(args):
         validate_steps(requested_steps, refine_steps, two_pass)
         if requested_steps != 8:
             canvas['steps'] = requested_steps
+    # The references are sent with a continued part like with a part that starts fresh; the cast's pictures are among them.
+    pictures = ([row for row in media.get('references') or [] if row['kind'] == 'image' and not row.get('guide')]
+                if continue_from is not None else [])
     if continue_anchor is not None:
         from .continuation import anchor_media
-        media = anchor_media(media, continue_anchor)
-    # The cast's pictures, sent with a continued part like with a part that starts fresh.
-    # A clip used as is is the part's sound, not one of its pictures.
-    pictures = []
-    if continue_from is not None and continue_anchor is None and media.get('references'):
-        from .continuation import continuation_pictures
-        pictures = continuation_pictures(dict(media, references=[
-            row for row in media['references'] if row.get('use') != 'original']))
-    anchored = continue_anchor is not None or bool(pictures)
+        media = anchor_media(media, continue_anchor, beside=not pictures)
+    from .continuation import senses
+    anchored = continue_from is not None and senses(media.get('references'))[0]
     # Too small to sample cleanly: render larger, scale the picture down. Decided before anything
     # compares or stores the canvas, so every later check sees the size that is sampled.
     from .two_pass import sampling_canvas
@@ -1092,13 +1091,15 @@ def _run(args):
                 if continue_anchor is None:
                     continue_anchor = args.out.resolve().with_suffix('.first-frame.png')
                     continue_anchor.write_bytes(picture)
-                media = anchor_media(media, continue_anchor)
+                media = anchor_media(media, continue_anchor, beside=True)
                 validate_route(task=getattr(args, 'task', None) or 'ref2va', anchor=True, two_pass=two_pass,
                                preview=preview, refine_from=getattr(args, 'refine_from', None), media=media)
                 first_frame.update(used=True, width=picture_width, height=picture_height)
                 anchored = True
         if anchored:
-            continuation['anchor'] = media['references'][0]
+            seen = [row for row in media['references'] if senses([row])[0]]
+            continuation['anchor'] = (seen[0] if continue_anchor is None else
+                                      next(row for row in seen if row['path'] == str(Path(continue_anchor).expanduser().resolve())))
         if pictures:
             continuation['pictures'] = len(pictures)
         if voice_reference is not None:
@@ -1118,9 +1119,12 @@ def _run(args):
             elif args.conditioning:
                 # Preencoded conditioning cannot take another reference.
                 voice_reference['reason'] = 'conditioning'
+            elif (own_voice is None and any(row['kind'] == 'audio' or row.get('voice_only') for row in media.get('references') or [])
+                  and sounds_named(part_prompt) != (False, True)):
+                # The voices given are heard; the film's opening beside them would be one more.
+                voice_reference['reason'] = 'sounds'
             else:
-                voice_reference['reason'] = dialogue_reason(
-                    args.prompt_file.read_text(encoding='utf-8') if args.prompt_file else None)
+                voice_reference['reason'] = dialogue_reason(part_prompt)
     active_loras = [row for row in media.get('loras', []) if row['strength'] != 0]
     if fast_spec is not None:
         # First, so its branch order does not depend on which user LoRAs are on.
@@ -1164,8 +1168,10 @@ def _run(args):
             hardware, resident_credit, profile = automatic_profile(args, canvas, stage='before-encoding', evidence=planning)
             hide_tail, hide_tail_frames = dict(requested=True, used=False, reason='too_long'), 0
             if continuation is not None:
-                from .continuation import OVERLAP_FRAMES
                 continuation = dict(continuation, new_frames=canvas['frames'] - OVERLAP_FRAMES)
+    if continuation is not None:
+        # Only now is the length settled that a last frame ends.
+        media = place_guides(media, canvas['frames'], hide_tail_frames)
     from . import oom_guard
     oom_guard.STREAM = True
     print(json.dumps(dict(event='compute_device', backend='CUDA', name=getattr(hardware, 'gpu_name', None),
@@ -1221,14 +1227,12 @@ def _run(args):
     from .base_model import check_request
     check_request(manifest, getattr(args, 'fast_mode', None))
     if continuation is not None:
-        from .two_pass import plan as continuation_plan, first_pass_steps
-        validate_route(task=profile['engine'].get('task', 't2va'), anchor=anchored,
+        from .two_pass import plan as continuation_plan
+        validate_route(task=profile['engine'].get('task', 't2va'), anchor=anchored, media=media,
                        original_audio=original_audio is not None)
         planned = continuation_plan(canvas, two_pass, base_steps=base_steps, refine_steps=refine_steps,
                                     staged=bool(preview or refine_source or upscale_work), scale=upscale_factor(args),
                                     made_for=made_for, own_points=own_points)
-        if two_pass and not planned['enabled'] and base_steps != first_pass_steps(made_for):
-            raise ValueError(planned['reason'] + ' A continuation needs two-pass generation.')
         continuation_first = first_pass_size(planned) or planned['first']
         continuation = usable_continuation(continuation, canvas, None if active_loras else with_change(manifest, weight_delta), planned)
     if fast_spec is not None and manifest.get('precision') != 'int8':
@@ -1381,7 +1385,7 @@ def _run(args):
                 elif len(media.get('references') or []) >= MAX_REFERENCES:
                     voice_reference['reason'] = 'references_full'
                 else:
-                    from .continuation import chain_first_sound, unpack_first_sound
+                    from .continuation import chain_first_sound, unpack_first_sound, with_sound
                     row = own_voice
                     if row is not None:
                         voice_reference['given'] = True
@@ -1400,11 +1404,11 @@ def _run(args):
                         voice_reference['reason'] = 'unreadable'
                     else:
                         # After the cast's pictures: the sound is the last reference.
-                        media = dict(media, version=1, references=[*media.get('references', []), row])
+                        media = with_sound(media, row)
                         validate_route(task=getattr(args, 'task', None) or ('ref2va' if anchored else 't2va'), sound=True,
                                        anchor=anchored, two_pass=two_pass,
                                        preview=preview, refine_from=getattr(args, 'refine_from', None), media=media)
-                        continuation['sound'] = media['references'][-1]
+                        continuation['sound'] = row
                         args.task = profile['engine']['task'] = task_for(media)
                         voice_reference['used'] = True
             resource_identity = local_identity(hardware, args.cache, weight_delta and weight_delta['sha256'])
@@ -1653,9 +1657,8 @@ def _run(args):
                 check_upscale(upscale_work, canvas, sampling_plan)
                 report['upscaled_work'] = dict(output=upscale_work['output'])
             if continuation is not None:
-                validate_route(task=profile['engine'].get('task', 't2va'), anchor=anchored,
-                               original_audio=original_audio is not None,
-                               **(dict(sound=True, media=media) if voice_reference and voice_reference['used'] else {}))
+                validate_route(task=profile['engine'].get('task', 't2va'), anchor=anchored, media=media,
+                               original_audio=original_audio is not None)
                 continuation = usable_continuation(continuation, canvas,
                     with_change(read_manifest(args.cache), weight_delta), sampling_plan)
                 if 'tail' in continuation:

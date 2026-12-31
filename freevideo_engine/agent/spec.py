@@ -4,6 +4,7 @@ import logging
 import math
 import re
 import secrets
+from .. import video_request
 from . import schema as contract
 from .length import single_frame_limit
 
@@ -236,7 +237,7 @@ def own_level(value):
         return None, None
     identity = named or value.get('quality', contract.generate.shared()['properties']['quality']['default'])
     try:
-        found = levels.numbers(comfy_bridge.installation_root, identity)
+        found = levels.numbers(comfy_bridge.installation_root, identity, family=video_request.OWN)
     except levels.LevelError as error:
         return fail('/level', 'the id of a level of GET /freevideo/levels that this computer can use',
                     LEVEL_NOT_HERE if error.code == 'not_here' and value.get('level_must') else error.code)
@@ -261,7 +262,7 @@ def without_level(value, spec):
         return
     else:
         name = value.get('level') or value['quality']
-        said = levels.not_used(comfy_bridge.installation_root, name, 'this_video') if name in levels.changed(comfy_bridge.installation_root) else None
+        said = levels.not_used(comfy_bridge.installation_root, name, 'this_video') if name in levels.changed(comfy_bridge.installation_root, family=video_request.OWN) else None
         if said and value.get('level_must') and said['why'] != 'this_video':
             fail('/level', 'a level this computer can use now', LEVEL_NOT_HERE)
     if said:
@@ -321,7 +322,7 @@ def in_parts(spec):
     from ..comfy_continuation import part_steps
     made_for = second = None
     try:
-        said = levels.numbers(comfy_bridge.installation_root, spec['level'])['request']
+        said = levels.numbers(comfy_bridge.installation_root, spec['level'], family=video_request.OWN)['request']
         found = said.get('model') and accel_use._installed(comfy_bridge.installation(standing=True)[1], said['model'], said.get('model_lora') or '')
         made_for = chosen_model.made_for(found[1]) if found else None
         second = chosen_model.second_pass(found[0], said['model'], said.get('model_lora') or '') if found else None
@@ -439,8 +440,10 @@ def still_picture(item):
     return isinstance(source, str) and source.lower().endswith(tuple(EXTENSIONS['image']))
 
 
-def task(media):
-    if media.get('references'):
+def task(media, continues=False):
+    from ..continuation import references_supported
+    from ..media_request import lone_middle
+    if media.get('references') or references_supported() and (continues and any(media.get(key) for key in ('last', 'middle')) or lone_middle(media)):
         return 'ref2va'
     if 'first' in media and 'last' in media:
         return 'fl2va'
@@ -507,6 +510,11 @@ def fast_problems(spec):
              'fast_parts')
 
 
+def one_run(spec):
+    """Whether a video is one plain run and no chain: a second pass, a larger copy, and any video of a model that is not H3."""
+    return bool(spec.get('refine_from') or spec.get('video_model'))
+
+
 def saved_length(canvas, spec):
     """Saved length: one generation keeps its aligned canvas; multiple blocks are joined to the planned
     whole seconds. A continuation saves only what it adds."""
@@ -543,6 +551,16 @@ def normalize(value, *, port=None):
             if 'upscale_to' in value:
                 # A finished video made larger instead of a preview's second pass: its own request, larger.
                 result['upscale_to'] = value['upscale_to']
+        elif video_request.named(value):
+            result.update(video_request.numbers(original), prompt=value['prompt'], seed_random=value['seed'] is None,
+                          seed=secrets.randbelow(MAX_SEED + 1) if value['seed'] is None else value['seed'],
+                          media=generation_media(value.get('media')))
+            result['task'] = task(result['media'])
+            if value['allow_empty_prompt']:
+                result['allow_empty_prompt'] = True
+            if not value['add_trigger_words']:
+                result['add_trigger_words'] = False
+            result['loras'] = [dict(name=row, strength=1.) if isinstance(row, str) else {'strength': 1., **row} for row in value['loras']]
         else:
             from ..geometry import geometry
             width, height = canvas_size(original)
@@ -552,7 +570,7 @@ def normalize(value, *, port=None):
                           seed=secrets.randbelow(MAX_SEED + 1) if value['seed'] is None else value['seed'],
                           preview=value['preview'], media=generation_media(value.get('media')), **sampling(value))
             without_level(value, result)
-            result['task'] = task(result['media'])
+            result['task'] = task(result['media'], bool(value.get('continue_from')))
             if value.get('continue_from'):
                 result['continue_from'] = dict(value['continue_from'])
             if value['first_frame_reference']:
@@ -703,6 +721,8 @@ def comfy_prompt(spec, node, *, prompt, assets, refine_from=''):
                   seed=spec['seed'], two_pass=spec['two_pass'], base_steps=spec['base_steps'],
                   refine_steps=spec['refine_steps'], force_regenerate=spec['force_regenerate'],
                   preview=spec['preview'], refine_from=refine_from)
+    if spec.get('video_model'):
+        inputs.update(video_model=spec['video_model'], fps=spec['fps'], video_options=spec['video_options'])
     if spec.get('first_frame_reference'):
         # Every part of the video carries it; the part that continues nothing ignores it.
         inputs['first_frame_reference'] = True

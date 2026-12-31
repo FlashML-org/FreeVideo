@@ -587,6 +587,7 @@ class Runner:
         self.source, self.events = Path(plain(source)), events
         self.logs = Path(plain(logs or launcher_root() / 'runs'))
         self.process = self.thread = None
+        self.heard = False      # whether the process has said anything: it is up then, and what it began it puts back when it is asked to end
         self.cancelled = threading.Event()
         # Why this launcher stopped the run: 'stop' (the Stop button) or 'exit' (closing the launcher); None otherwise.
         self.stop_reason = None
@@ -611,7 +612,7 @@ class Runner:
         def stop():
             with self.lock:
                 if self.process is not None:
-                    processes.stop(self.process)
+                    processes.stop(self.process, at_work=self.heard or None)
         threading.Thread(target=stop, daemon=True).start()
 
     def _run(self, action, root, arguments):
@@ -698,6 +699,7 @@ class Runner:
                         ctypes.windll.kernel32.GetDllDirectoryW(len(buffer), buffer)
                         dll_directory = buffer.value
                         ctypes.windll.kernel32.SetDllDirectoryW(None)
+                    self.heard = False
                     try:
                         self.process = processes.popen(command, cwd=self.source, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
@@ -715,6 +717,7 @@ class Runner:
                         processes.stop(process)
                 for line in process.stdout:
                     lines += 1
+                    self.heard = True
                     line = launch_view.line_back(plain_text(line), view)
                     log.write(line)
                     output = (output + line)[-2 * 1024 * 1024:]
@@ -744,7 +747,7 @@ class Runner:
                 pass
             self.events.put(('log', error + '\n'))
             if self.process is not None:
-                processes.stop(self.process)
+                processes.stop(self.process, at_work=self.heard or None)
         finally:
             result = dict(action=action, status='cancelled' if self.cancelled.is_set() else 'complete' if code == 0 else 'failed',
                 returncode=code, error=error, wall_seconds=time.monotonic()-started, root=str(root), log=plain(run),

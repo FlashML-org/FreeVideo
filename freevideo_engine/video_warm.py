@@ -325,6 +325,10 @@ class VideoWarmer:
             return skipped('pack_missing')
         if not video_files(machine):
             return skipped('pack_missing')
+        from .video_models import BUILT_IN, chosen
+        from .video_part import PART
+        if PART.alive() or chosen(root) != BUILT_IN:
+            return skipped('other_model')           # the next video is another model's, or one of those keeps its own
         # The geometry this full warm-up would preload: a full under way for the same one goes on (the page's full
         # joins the engine's own load at start, which stays the engine's), another one is stopped and started again.
         from . import engine_preload

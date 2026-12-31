@@ -46,10 +46,10 @@ def _audio(value, path):
 
 
 def continued(exported, notes=None, voice=False):
-    """What a continued part keeps of exported inputs: its pictures, and the LoRAs.
+    """What a continued part keeps of exported inputs: its pictures, on NVIDIA its reference videos too, and the LoRAs.
 
-    It starts from the footage, so a first or last frame image becomes one more picture after the
-    reference pictures; pre-encoded conditioning, clips and sound are left out, except a sound used
+    It starts from the footage, so a first frame image becomes one more picture after the reference
+    pictures, and on the Mac the last one too; on NVIDIA a last and middle frames keep their place in the part; pre-encoded conditioning, other clips and sound are left out, except a sound used
     as is, which every part plays its own range of. Frame images only take the room the reference
     limit leaves: one that does not fit is left out. notes gets a line for each thing used or left
     out; voice says the opening voice was asked for, which also needs room. A part asked for a voice keeps
@@ -57,31 +57,55 @@ def continued(exported, notes=None, voice=False):
     media = (exported or {}).get('media') or {}
     kept = {key: value for key, value in media.items()
             if key not in ('first', 'last', 'middle', 'references', 'conditioning_info')}
-    pictures = [row for row in media.get('references', []) if row.get('kind') == 'image']
+    from .continuation import references_supported
     original = [row for row in media.get('references', []) if row.get('kind') == 'audio' and row.get('use') == 'original']
+    videos = references_supported()
+    sounds = [row for row in media.get('references', []) if row.get('kind') == 'audio' and row not in original]
+    # The voice of a part goes last; other sounds stay where they are. Beside a sound used as is none is heard.
+    one = voice and len(sounds) == 1
+    pictures = [row for row in media.get('references', []) if row.get('kind') == 'image'
+                or videos and (row.get('kind') == 'video' and not (original and row.get('voice_only'))
+                                                        or not original and not one and row in sounds)]
     keyframes = [name for name in ('first', 'last') if media.get(name)]
     room = max(0, MAX_REFERENCES - len(pictures) - len(original))
     keyframes, left = keyframes[:room], keyframes[room:]
-    candidates = [_plain(row) for row in pictures] + [{'kind': 'image', 'path': media[name]} for name in keyframes]
-    sounds = [row for row in media.get('references', []) if row.get('kind') == 'audio' and row not in original]
-    spoken = ([_plain(row) for row in sounds]
-              if voice and not original and len(sounds) == 1 and len(candidates) < MAX_REFERENCES else [])
+    placed = {}
+    if videos:
+        if 'last' in keyframes:
+            keyframes.remove('last')
+            placed['last'] = media['last']
+        middle = (media.get('middle') or [])[:max(0, room - len(keyframes) - len(placed))]
+        if middle:
+            placed['middle'] = middle
+        kept.update(placed)
+    taken = len(placed.get('middle', ())) + ('last' in placed)
+    # After the last picture, so the pictures and the videos both keep their numbers.
+    place = 1 + max((index for index, row in enumerate(pictures) if row['kind'] == 'image'), default=-1)
+    candidates = [_plain(row) for row in pictures]
+    candidates[place:place] = [{'kind': 'image', 'path': media[name]} for name in keyframes]
+    spoken = [_plain(row) for row in sounds] if one and not original and len(candidates) + taken < MAX_REFERENCES else []
     if candidates or original or spoken:
         kept['references'] = candidates + original + spoken
     lines = [continued_note(keyframes)]
     if left:
         lines.append('The limit is %d references, so the %s frame%s not used.' % (
             MAX_REFERENCES, ' and '.join(left), 's are' if len(left) > 1 else ' is'))
-    if voice and not original and len(candidates) >= MAX_REFERENCES:
+    if len(placed.get('middle', ())) < len(media.get('middle') or []) and videos:
+        lines.append('The limit is %d references, so not all middle frames are used.' % MAX_REFERENCES)
+    if voice and not original and len(candidates) + taken >= MAX_REFERENCES:
         lines.append('The limit is %d references, so Voice reference is not used.' % MAX_REFERENCES)
-    if media.get('middle'):
+    if media.get('middle') and not videos:
         lines.append('A continued part does not use middle frames.')
-    if any(row.get('kind') != 'image' and row not in original and not (spoken and row in sounds)
-           for row in media.get('references', [])) \
+    if videos and original and any(row in sounds or row.get('voice_only') for row in media.get('references', [])):
+        from .continued_voice import BESIDE
+        lines.append(BESIDE)
+    if not videos and any(row not in pictures and row not in original and not (spoken and row in sounds)
+                          for row in media.get('references', [])) \
             or media.get('conditioning_info') \
             or (exported or {}).get('conditioning'):
-        lines.append('A continued part uses picture references%s only. %s and pre-encoded inputs are skipped.' % (
-            (' and one voice', 'Other video, audio') if spoken else ('', 'Video, audio')))
+        lines.append('A continued part does not use pre-encoded inputs.' if videos else
+                     'A continued part uses picture references%s only. %s and pre-encoded inputs are skipped.' % (
+                         (' and one voice', 'Other video, audio') if spoken else ('', 'Video, audio')))
     for line in filter(None, lines):
         logging.info('[FreeVideo] %s', line)
         if notes is not None:
@@ -103,11 +127,15 @@ def continued_note(keyframes):
         'references' if len(keyframes) > 1 else 'a reference')
 
 
-def _middle(rows, canvas, *, has_first, has_last):
-    """The panel's middle frames at seconds, as the engine's request names them: at a frame number."""
-    if not (has_first and has_last):
+def _middle(rows, canvas, *, has_first, has_last, continuing=False):
+    """The panel's middle frames at seconds, as the engine's request names them: at a frame number. `continuing`: counted from
+    the first new frame of a part that goes on from a video. Only a Mac needs a first and a last frame beside them."""
+    from .continuation import OVERLAP_FRAMES, references_supported
+    free = references_supported()
+    continuing = continuing and free
+    if not (has_first and has_last) and not free:
         raise ValueError('Middle frames need both a first frame and a last frame')
-    fps, frames = canvas.get('fps', 24), canvas['frames']
+    fps, frames = canvas.get('fps', 24), canvas['frames'] - (OVERLAP_FRAMES if continuing else 0)
     result = [{'path': row['path'], 'frame': round(row['seconds'] * fps)} for row in rows]
     for row, source in zip(result, rows):
         if not 1 <= row['frame'] <= frames - 2:
@@ -142,7 +170,7 @@ def export(run, canvas, *, first=None, last=None, references=None, loras=None, c
         raise ValueError('Preencoded conditioning already includes media; do not connect a second set')
     if media.get('middle'):
         media['middle'] = _middle(media['middle'], canvas, has_first=first is not None or 'first' in media,
-                                  has_last=last is not None or 'last' in media)
+                                  has_last=last is not None or 'last' in media, continuing=continuing)
     # Keyframes next to references become still guides when the request is read (media_request.keyframes_as_guides).
     result = {}
     run = Path(run)

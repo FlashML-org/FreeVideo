@@ -22,8 +22,10 @@ Item {
     readonly property bool lost: host.isLost(row.id)            // its file is not there: where it is on, the pyramid says so
     readonly property bool lit: on && !lost
     readonly property bool gone: !off && row.own === true && !(worn && (worn.used || lost && host.apply.same))     // added by the person: it may leave the list
-    readonly property bool steps: row.steps !== undefined && row.steps !== null && can
-    readonly property string title: host.called(row.name) || ""
+    // The one way of sampling of another model is told by its steps, those the person set where it is on.
+    readonly property bool bare: host.unnamed === row.id && !!row.steps
+    readonly property bool steps: row.steps !== undefined && row.steps !== null && can && !bare
+    readonly property string title: bare ? t("{a} steps", "{a} 步", {a: (on && worn ? host.setting(worn, "steps") : 0) || row.steps}) : host.called(row.name) || ""
     readonly property real lacks: host.toFetch(row)
     readonly property bool busy: (lacks > 0 || row.bytes > 0) && host.coming(row.id)
     // What videos are made with now says so, also while another one is chosen.
@@ -131,7 +133,7 @@ Item {
     Keys.onDeletePressed: if (off) host.takeOff(worn.key)
     onLitChanged: if (lit) Qt.callLater(host.reveal, card)
     Component.onCompleted: if (lit) Qt.callLater(host.reveal, card)
-    function hold(row, area, mouse) { dragger.press(row.id, [row.name, row.steps ? t("{a} steps", "{a} 步", {a: row.steps}) : ""].filter(Boolean).join(" "), false, area, mouse) }
+    function hold(row, area, mouse) { dragger.press(row.id, bare ? title : [row.name, row.steps ? t("{a} steps", "{a} 步", {a: row.steps}) : ""].filter(Boolean).join(" "), false, area, mouse) }
     function act(row) { if (!canBe(row)) return; var worn = wornOf(row); if (isOn(row) && (host.spot || !worn.note)) host.pick(worn.key); else host.putOn(row.id) }       // chosen for both, one that has only one of them takes the other too
     Button {
         id: take

@@ -53,6 +53,7 @@ class Provider:
     progress(done, total) is called as bytes arrive and check() raises Paused / InterruptedError to stop; the files
     already written are kept. `remove` deletes its files."""
     kind = None
+    video_model = False         # whether `kind` is the id of a video model of its own (video_models), a kind for each
 
     def rows(self):
         raise NotImplementedError
@@ -110,7 +111,7 @@ class Store:
             self.add(provider)
 
     def add(self, provider):
-        if provider.kind not in KINDS:
+        if provider.kind not in KINDS and not provider.video_model:
             raise ValueError('Unknown model kind: ' + str(provider.kind))
         self.providers[provider.kind] = provider
 
@@ -190,7 +191,16 @@ class Store:
                     done=done, total=kept.get('total', total) if state != 'ready' else total,
                     speed=kept.get('speed', 0) if state == 'downloading' else 0, reason=kept.get('reason'),
                     needs=list(row.get('needs', ())), can=self.can(state, reused), reused=reused, made=row.get('made', 0),
+                    **self._short(state, kept),
                     **{key: row[key] for key in ('folder', 'away', 'fresh') if key in row})        # of a kind that can be saved elsewhere
+
+    @staticmethod
+    def _short(state, kept):
+        """Of a download the disk had no room for: the free space it asks for, and what there was."""
+        more = kept.get('more') or {}
+        if state != 'failed' or kept.get('reason') != 'disk_space' or not all(isinstance(more.get(key), int) for key in ('need', 'free')):
+            return {}
+        return dict(short=dict(need=more['need'], free=more['free']))
 
     @staticmethod
     def can(state, reused=False):

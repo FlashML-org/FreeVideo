@@ -226,6 +226,61 @@
       "evidence": null,
       "since": "0.7.8",
       "params": {}
+    },
+    {
+      "when": {
+        "model": "magi-2",
+        "tier": "light"
+      },
+      "stack": {
+        "model": [
+          "model/magi-2"
+        ],
+        "precision": [
+          "precision/magi-2-mix"
+        ],
+        "sampler": [
+          "sampler/magi-2"
+        ],
+        "attention_global": [
+          "attention/torch-flash"
+        ]
+      },
+      "evidence": null,
+      "since": "0.8.2",
+      "params": {
+        "sampler/magi-2": {
+          "steps": 8,
+          "lora": true
+        }
+      }
+    },
+    {
+      "when": {
+        "model": "magi-2",
+        "tier": "high"
+      },
+      "stack": {
+        "model": [
+          "model/magi-2"
+        ],
+        "precision": [
+          "precision/magi-2-mix"
+        ],
+        "sampler": [
+          "sampler/magi-2"
+        ],
+        "attention_global": [
+          "attention/torch-flash"
+        ]
+      },
+      "evidence": null,
+      "since": "0.8.2",
+      "params": {
+        "sampler/magi-2": {
+          "steps": 16
+        }
+      }
     }
   ]
 }

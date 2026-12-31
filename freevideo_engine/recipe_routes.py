@@ -20,7 +20,7 @@ import json
 import logging
 import re
 
-from . import accel_again, project_open as po, recipe
+from . import accel_again, project_open as po, recipe, video_request
 
 PREFIX = '/freevideo/recipes/v1'
 DAY, HEX = re.compile(r'\d{4}-\d{2}-\d{2}'), re.compile(r'[0-9a-f]{32}')
@@ -110,7 +110,7 @@ def register(server=None, *, output_root=None, input_root=None, home=None, lora_
         outputs, inputs, installation, loras = folders()
 
         def settings(document):
-            return accel_again.on_card(recipe.card_settings(document), accel_again.of_work(outputs, work))
+            return video_request.as_card(accel_again.on_card(recipe.card_settings(document), accel_again.of_work(outputs, work)), ((document or {}).get('request') or {}).get('params') or {})
 
         def load():
             if request.query.get('stored') == '1':

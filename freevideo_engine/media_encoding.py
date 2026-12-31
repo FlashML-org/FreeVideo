@@ -369,9 +369,15 @@ def prepare(media, canvas, directory):
             ref['voice_only'] = True
         numbers[kind] += 1
         longer, length, used = False, None, limit / 24.
-        begin = 0. if kind == 'image' else clip_start(path, kind, row.get('start'), limit / 24.)
-        if begin:
-            ref['start'] = begin
+        begin = 0. if kind == 'image' else clip_start(path, kind, row.get('start'), (limit - row.get('lead', 0)) / 24.)
+        # Where the pictures are read from. The clip a continued part follows frame for frame begins with the part's first new
+        # frame; under the previous video's frames before that lie the clip's own earlier pictures, or its first one held.
+        lead = row.get('lead', 0)
+        opening = begin - lead / 24.
+        if lead and opening < 0:
+            opening = round(opening * 24) / 24.
+        if opening:
+            ref['start'] = opening      # below 0 for a held picture
         target = directory / ('reference-%02d.npy' % index)
         if kind == 'image' and row.get('guide'):
             # Cropped to the canvas like a keyframe; like a guide clip, not described to the vision-language encoder.
@@ -404,9 +410,9 @@ def prepare(media, canvas, directory):
                 count = 0
                 previous = held = None
                 fps = float(stream.average_rate or 24)
-                for timestamp, frame in video_frames(path, begin):
-                    timestamp -= begin
-                    if begin and timestamp < -1e-6:
+                for timestamp, frame in video_frames(path, max(0., opening)):
+                    timestamp -= opening
+                    if opening > 0 and timestamp < -1e-6:
                         held = frame  # The picture showing when the chosen stretch begins.
                         continue
                     if count >= limit:
@@ -425,14 +431,15 @@ def prepare(media, canvas, directory):
                     previous = image
                 if not count:
                     raise ValueError('Reference video has no video stream')
-                if count < SHORTEST_CLIP_FRAMES:
-                    pixels[count:SHORTEST_CLIP_FRAMES] = previous  # Its last picture stays; its sound keeps its own length.
-                    count = SHORTEST_CLIP_FRAMES
+                shortest = lead + 17 if lead else SHORTEST_CLIP_FRAMES
+                if count < shortest:
+                    pixels[count:shortest] = previous   # Its last picture stays; its sound keeps its own length.
+                    count = shortest
                 del previous, held
                 count = count - (count - 5) % 17
                 pixels.flush()
                 ref.update(pixels=str(target), frames=count, normalized_fps=24, width=width, height=height, crop_mode='video_24fps')
-                used = count / 24.
+                used = (count - lead) / 24.
                 # The clip's own sound is a reference too, unless the request turned it off.
                 soundtrack, longer_audio, _ = (None, False, None) if row.get('sound') is False or row.get('guide') else \
                     _audio(path, directory / ('reference-%02d-audio.npy' % index), limit / 24., begin,

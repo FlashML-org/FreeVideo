@@ -16,6 +16,7 @@ from .slow_cause import weight_wait
 from .speedups import used
 from .diagnostics import Redactor, is_link, read_bounded
 from .diagnostic_resources import decode_ahead, kernel_receipt
+from .video_report import fill, made_by
 from .monitoring import save
 
 AGENT_VIDEO_STALL_SECONDS = 180
@@ -122,6 +123,30 @@ def virtual_memory_short(engine, planning=None):
     return dict(pinned=pinned, read_ahead=read_ahead, managed=True in managed)
 
 
+def earlier_attempts(report, engine):
+    """Seconds of this request's attempts before the last one that its engine's timers do not hold, or None.
+
+    What the last attempt went on from without doing it again is in its sampling time already: a whole sampling, a whole
+    first pass with its upscale, or the refinement steps of the attempt before. Single steps of a first pass are not."""
+    spent = number(report.get('earlier_attempts_seconds'))
+    if spent is None:
+        return None
+    rows = report.get('resource_attempts')
+    own = {row['id'] for row in rows if isinstance(row, dict) and row.get('id')} if isinstance(rows, list) else set()
+    if engine.get('sampling_reused') is True:
+        return max(0., spent - (number(engine.get('sample_seconds')) or 0.)) if engine.get('sampling_source_attempt') in own else spent
+    if engine.get('first_pass_source_attempt') not in own:
+        return spent
+    passes = [mapping(row) for row in engine.get('sampling_passes') or []] if isinstance(engine.get('sampling_passes'), list) else []
+    held = 0.
+    if passes and number(engine.get('reused_first_pass_seconds')) is None:
+        held += (number(passes[0].get('sample_seconds')) or 0.) + (number(mapping(engine.get('latent_upscale')).get('stage_seconds')) or 0.)
+    again = mapping(engine.get('refine_resume')).get('steps_reused')
+    if len(passes) > 1 and type(again) is int and again > 0 and isinstance(passes[1].get('step_seconds'), list):
+        held += sum(number(value) or 0. for value in passes[1]['step_seconds'][:again])
+    return max(0., spent - held)
+
+
 def summarize(report, engine, encoding, start=None):
     """start: what start_times.read said of this request's worker."""
     profile = mapping(report.get('profile'))
@@ -154,6 +179,10 @@ def summarize(report, engine, encoding, start=None):
         # Before the model's own timer; it was part of the rest until now.
         stages.insert(1, dict(stage='engine_start', label_zh='启动视频进程与载入程序', seconds=waited))
         measured += waited
+    earlier = earlier_attempts(report, engine)
+    if earlier is not None and (total is None or measured + earlier <= total + .01):
+        stages.insert(1, dict(stage='earlier_attempts', label_zh='前面没有做完的尝试（含重新开始前的等待）', seconds=earlier))
+        measured += earlier
     accounting = 'partial: missing stage timers' if any(r['seconds'] is None for r in stages) else 'complete stage timers'
     if total is not None and measured <= total + .01:
         stages.append(dict(stage='other_or_unmeasured', label_zh='其他／未单独计时', seconds=max(0., total-measured)))
@@ -645,6 +674,13 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         summary = summarize(request, engine, encoding, start)
         if start:
             summary['engine_start'] = start
+        if made_by(request, bridge):
+            try:
+                from .comfy_bridge import installation
+                machine = mapping(installation()[1].get('hardware'))
+            except Exception:
+                machine = {}            # a computer that cannot be read leaves the rest of the report
+            fill(summary, request, bridge, machine)
         try:
             from .comfy_bridge import installation_root
             from .desktop_runtime import launcher_root

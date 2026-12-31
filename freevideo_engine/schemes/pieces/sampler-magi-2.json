@@ -1,0 +1,38 @@
+{
+  "id": "sampler/magi-2",
+  "version": 1,
+  "slots": [
+    "sampler"
+  ],
+  "layer": "steps",
+  "bind": "none",
+  "picture": "changes",
+  "saves": [],
+  "show": {
+    "name": "Original",
+    "line": {
+      "words": "scheme.sampler.magi-2"
+    }
+  },
+  "fits": {
+    "model": [
+      "magi-2"
+    ]
+  },
+  "params": {
+    "steps": {
+      "type": "int",
+      "min": 1,
+      "max": 100,
+      "step": 1,
+      "default": 16,
+      "ready": true
+    },
+    "lora": {
+      "type": "bool",
+      "default": false,
+      "ready": true
+    }
+  },
+  "code": 52
+}

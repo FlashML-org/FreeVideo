@@ -73,6 +73,13 @@ def _sounds(rows):
 SENTENCE_END = re.compile(r'(?<!\b[A-Z])(?<!\b[A-Z][a-z])(?<!\bMrs)\.(?= )')
 
 
+def unmarked(text, names):
+    """The text with its people named without "@", as a script names them."""
+    for start, _, _ in reversed(mention_ranges(text, names)):
+        text = text[:start] + text[start + 1:]
+    return text
+
+
 def script_cast(text, rows):
     """A script's shot with whose each picture is said in front, as the films the assistant makes say it: it names nobody with "@".
     `rows` are the reference rows in the order sent: {file, use?, voice_only?, cast?: {id, name, setting?, prop?}}.

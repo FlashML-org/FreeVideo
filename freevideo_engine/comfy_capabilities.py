@@ -686,7 +686,10 @@ def register():
     async def with_set(result):
         """The set in use on the launcher's acceleration page goes with every answer: Create and the cards list it as a level."""
         from . import accel_use, comfy_bridge
-        return dict(result, **await asyncio.to_thread(accel_use.in_grid, comfy_bridge.installation_root))
+        from .continuation import every_level
+        return dict(result, **await asyncio.to_thread(accel_use.in_grid, comfy_bridge.installation_root),
+                    # Whether a video that goes on from another may be made at the levels of one pass.
+                    **({'extend_every_level': True} if every_level() else {}))
 
     @server.routes.get('/freevideo/capabilities')
     async def capabilities(request):

@@ -40,6 +40,27 @@ ALSO = (('test_card_room', 'card_room.py', ''), ('test_unreadable_local_files', 
         ('test_beside_download_cut', 'beside_places.py', ''), ('test_download_parts', 'download_parts.py', ''),
         ('test_engine_bytecode', 'engine_bytecode.py', ''), ('test_source_bytecode', 'source_bytecode.py', ''),
         ('test_model_shelf', 'model_shelf.py', 'def tidy_decoder('), ('test_stop_new_process', 'processes.py', 'NEW_SECONDS'))
+# Single cases that only mean something on a real Windows, in files whose other cases run everywhere. In a run on another system such a file
+# is green without them, so they are named here, each by itself; those of tests.test_windows that other jobs name are not repeated.
+CASES = ('test_environment_aside.Aside.test_on_windows_with_a_python_of_the_environment_running', 'test_keep_awake.NativeTests',
+         'test_pack_lease_wait.LeaseFileOpenTests.test_real_windows_file_open_without_sharing_is_busy',
+         *('test_private_store.SafeRemoveTests.test_' + name for name in (
+             'a_file_another_program_has_open_stays', 'case_variants_on_windows_name_the_same_files_and_nothing_else',
+             'a_junction_as_a_whole_folder_of_ours_is_never_followed', 'junction_is_never_followed')),
+         *('test_windows.WindowsNativeTests.test_' + name for name in (
+             'private_stdin_lets_numpy_load_while_a_thread_waits_for_the_next_request',
+             'frozen_job_gate_delivers_short_input_before_eof_and_can_exit_with_stdin_open',
+             'frozen_job_gate_preserves_stdin_eof_output_and_worker_exit_code',
+             'gui_launched_workers_and_their_helpers_never_show_console_windows',
+             'real_memory_and_atomic_reports_in_unicode_directory',
+             'missing_private_working_set_stops_instead_of_falling_back',
+             'runtime_lease_is_inherited_and_child_cannot_unlock_parent',
+             'wrong_inherited_lease_is_rejected',
+             'job_kills_grandchild_even_if_it_starts_new_process_group',
+             'frozen_launcher_starts_the_worker_itself_inside_its_job',
+             'controller_death_closes_job_and_stops_worker',
+             'timeout_leaves_failure_log_and_stops_children',
+             'diagnostics_works_after_failed_install_and_excludes_junctions')))
 # Folders that a test file has to have made as junctions, by their names: cases inside one test do not show in what unittest prints.
 JUNCTIONS = {'tests.test_model_shelf': {'h3-base', 'vae'}}
 
@@ -77,11 +98,11 @@ def main():
     sys.path.insert(0, str(source))
     modules = sorted('tests.' + path.stem for path in files.glob('test_*_windows.py'))
     bad = []
-    wanted = 6 + has(source, 'disk_space.py', 'def away(') + has(source, 'beside_places.py')      # with the cases of a drive that is taken away, and of models saved on another disk
+    wanted = 6 + has(source, 'disk_space.py', 'def away(') + has(source, 'beside_places.py') + has(source, 'model_guidance.py', 'def export_download_list(')      # with the cases of a drive that is taken away, of models saved on another disk, and of who may read a list of downloads
     if len(modules) != wanted:
         bad.append('%d test files were expected, here are %d' % (wanted, len(modules)))
     # One that is not there cannot be loaded, which is red.
-    modules += ['tests.' + name for name, file, words in ALSO if has(source, file, words)]
+    modules += ['tests.' + name for name, file, words in ALSO if has(source, file, words)] + ['tests.' + name for name in CASES]
     for name in modules:
         with junctions() as made:
             result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName(name))

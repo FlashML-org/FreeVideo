@@ -101,7 +101,8 @@ def media_kind_of(path):
     return kind
 
 
-def resolve_assets(serialized, input_directory):
+def resolve_assets(serialized, input_directory, sound_asked=False):
+    """`sound_asked`: a reference video whose own sound was asked for keeps that; a model that always uses it (H3) is not told."""
     serialized = optional_text(serialized, '[]')
     if not isinstance(serialized, str) or len(serialized) > 128 * 1024:
         raise ValueError('Invalid media selection')
@@ -116,6 +117,9 @@ def resolve_assets(serialized, input_directory):
     root = Path(input_directory).resolve()
     result = {}
     for row in rows:
+        # What a person called a reference (app/src/studio/media/refName.ts) is for the page alone: a workflow saved with one still runs.
+        if isinstance(row, dict) and isinstance(row.get('label'), str):
+            row = {name: value for name, value in row.items() if name != 'label'}
         if not isinstance(row, dict) or set(row) - {'file', 'role', 'enabled', 'cast', 'early_steps', 'sound', 'guide', 'voice_only', 'keep_source_audio', 'depth', 'lines',
                                                     'use', 'range', 'segment', 'seconds', 'start'}:
             raise ValueError('Invalid media item')
@@ -181,8 +185,8 @@ def resolve_assets(serialized, input_directory):
             if 'sound' in row:
                 from .media_request import validate_sound
                 validate_sound(dict(row, kind=kind))
-                if not row['sound']:
-                    reference['sound'] = False
+                if not row['sound'] or sound_asked:
+                    reference['sound'] = row['sound']
             if 'guide' in row:
                 from .media_request import validate_guide
                 validate_guide(dict(row, kind=kind))
@@ -219,31 +223,107 @@ def resolve_assets(serialized, input_directory):
     return result
 
 
-def continued_assets(serialized, voice=False, given=None):
-    """The panel rows a continued part uses: every enabled image reference in panel order.
+def continued_assets(serialized, voice=False, sounds=()):
+    """The panel rows a continued part uses: every enabled image reference in panel order, on NVIDIA the reference videos too
+    and the last and middle frames that fall in it (part_assets).
 
-    Its frames and sounds stay in the panel for parts that start fresh, but never reach a continued part's checks.
+    Its other frames and sounds stay in the panel for parts that start fresh, but never reach a continued part's checks.
     The exceptions are a sound used as is, of which every part plays its own range (original_audio_chain.block_prompt),
-    and with voice the reference sound; or `given`, the row of the recording the part speaks with."""
+    and with voice the reference sound; or `sounds`, the rows of those the part is given: one alone goes last."""
     try:
         rows = json.loads(serialized)
     except (TypeError, ValueError):
         return '[]'
+    from .continuation import references_supported
+    videos = references_supported()
     pictures, original = [], []
     for row in rows if isinstance(rows, list) else ():
+        if videos and isinstance(row, dict) and row.get('enabled', True) is True and row.get('role') in ('last', 'middle'):
+            pictures.append(row)
         if (isinstance(row, dict) and row.get('enabled', True) is True and row.get('role') == 'reference'
                 and isinstance(row.get('file'), str)):
             if row.get('use') == 'original':
                 original.append(dict(file=row['file'], role='reference', use='original'))
                 continue
             try:
-                image = media_kind(row['file']) == 'image'
+                kind = media_kind(row['file'])
             except ValueError:
-                image = False
-            if image:
-                pictures.append(row)
-    return json.dumps([_kept_row(row) for row in pictures] + original
-                      + ([given] if given else voices(serialized) if voice else []))
+                kind = None
+            if kind == 'image':
+                pictures.append(_kept_row(row))
+            elif kind == 'video' and videos and not row.get('voice_only') or len(sounds) > 1 and row in sounds:
+                pictures.append(row)   # with its own switches: which stretch, its sound, how many steps
+    return json.dumps(pictures + original + ([row for row in sounds if not row.get('socket')] if len(sounds) == 1
+                                             else voices(serialized) if voice else []))
+
+
+def _plays_along(row, begin, seconds):
+    """A reference clip the video follows moment by moment, for the part that shows `seconds` from `begin` on: that stretch
+    of it, or None when the clip has no more left for the whole part (a shorter one would be read from too early)."""
+    import av
+    from . import host
+    from .continuation import OVERLAP_FRAMES
+    from .media_encoding import clip_seconds
+    if not row.get('guide'):    # of a guide clip the engine reads those itself (continuation.place_guides)
+        # The part is made from the last pictures of the one before it on, which the clip shows as well.
+        begin, seconds = begin - OVERLAP_FRAMES / 24, seconds + OVERLAP_FRAMES / 24
+    start = (row.get('start') or 0) + begin
+    try:
+        with av.open(str(Path(host.folders().get_input_directory()) / row['file'])) as clip:
+            length = clip_seconds(clip, clip.streams.video[0])
+    except (ImportError, OSError, IndexError):
+        return None
+    return dict(row, start=round(start, 3)) if length is not None and length - start > seconds - .25 else None
+
+
+def part_assets(serialized, begin, seconds, *, final=True, hidden=0):
+    """The panel rows of the part of a video that shows `seconds` from `begin` on: a clip turned into depth or lines, or followed
+    frame for frame, plays on from part to part, a middle frame is in the part that shows its time and the last frame in the
+    `final` one; every other row is the same in all of them. `hidden`: the frames at the end of the final part that the joined
+    video leaves out."""
+    try:
+        rows = json.loads(serialized)
+    except (TypeError, ValueError):
+        return serialized
+
+    shown = seconds - hidden / 24
+
+    def of_part(row):
+        if not isinstance(row, dict):
+            return row
+        if row.get('role') == 'last':
+            if final and hidden and row.get('enabled', True) is True:
+                # The end of the video is before the end of the part: a still on the last frame that is shown.
+                return dict(row, role='middle', seconds=round(shown - 1 / 24, 3))
+            return row if final else None
+        if row.get('role') == 'middle' and type(row.get('seconds')) in (int, float):
+            at = row['seconds'] - begin
+            if not 0 <= at < seconds:
+                return None if at < 0 or not final else row     # past the end of the video: the request's own check says so
+            # Not on the very first or last frame of a part: the one is held by the video before it, the other by a last frame.
+            return dict(row, seconds=round(min(max(at, 1 / 24), shown - 2 / 24), 3)) if begin or not final else row
+        return _plays_along(row, begin, seconds) if begin and any(row.get(key) for key in ('depth', 'lines', 'guide')) else row
+    if not isinstance(rows, list):
+        return serialized
+    parts = [(row, of_part(row)) for row in rows]
+    if begin or not final:
+        parts = _frames_apart(parts, round(shown * 24) - 2)
+    kept = [row for _, row in parts if row is not None]
+    return serialized if kept == rows else json.dumps(kept)
+
+
+def _frames_apart(parts, last):
+    """Middle frames moved off the ends of a part may meet there: each keeps a frame of its own, in the order of their times,
+    from 1 to `last`. `parts`: (row of the whole video, row of this part or None)."""
+    frames = {index: round(row['seconds'] * 24) for index, (whole, row) in enumerate(parts) if isinstance(row, dict) and row is not whole
+              and whole.get('role') == 'middle' and row.get('enabled', True) is True and type(row.get('seconds')) in (int, float)}
+    order, placed = sorted(frames, key=lambda index: parts[index][0]['seconds']), dict(frames)
+    for before, index in zip(order, order[1:]):
+        placed[index] = max(placed[index], placed[before] + 1)
+    for index, limit in zip(reversed(order), range(last, 0, -1)):
+        placed[index] = min(placed[index], limit)
+    return [(whole, dict(row, seconds=round(placed[index] / 24, 3))) if index in frames and placed[index] != frames[index]
+            else (whole, row) for index, (whole, row) in enumerate(parts)]
 
 
 def references_in_use(serialized):
@@ -386,6 +466,8 @@ def output_summary(report, relative_video):
                 video=relative_video.as_posix(), report=relative_video.with_suffix(
                     '.debug.json' if report.get('diagnostic_file') == relative_video.with_suffix('.debug.json').name
                     else '.request.json').as_posix())
+    if isinstance(report.get('video_model'), dict) and isinstance(report['video_model'].get('id'), str):
+        result['video_model'] = report['video_model']['id'][:80]        # made by a model of its own (video_part)
     if report.get('keep_source_audio_failed'):
         result['keep_source_audio_failed'] = True
     if type(report.get('output_frames')) is int and report['output_frames'] > 0:

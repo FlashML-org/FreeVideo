@@ -1,0 +1,1 @@
+export{Ja as goTo,Ya as placeWord}from"./opening-Dvhzr0Ib.js";

@@ -2511,12 +2511,14 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             # The progress area names reference media only when the request has them.
             media = extra.get('media') or {}
             send_progress({'label': 'Retaining and checking input media', 'timing_phase': 'encoding',
-                           'references': any(media.get(key) for key in ('first', 'last', 'references'))})
+                           'references': any(media.get(key) for key in ('first', 'last', 'middle', 'references'))})
         # A continued part keeps the cast's pictures; the engine then leaves out the film's first frame.
-        pictured = continue_from is not None and any(
-            row.get('kind') == 'image' for row in (extra.get('media') or {}).get('references', []))
-        if pictured:
+        if continue_from is not None and any(
+                row.get('kind') == 'image' for row in (extra.get('media') or {}).get('references', [])):
             anchored = False
+        from .continuation import shows
+        # Whether the model sees any reference of a continued part: its sampling tables follow that.
+        seen = continue_from is not None and shows(extra.get('media'))
         from .media_request import task_for
         from .two_pass import plan, sampling_canvas
         from .generate import hide_tail_geometry
@@ -2544,7 +2546,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         # The engine samples this canvas; results, cache keys and labels keep the requested size.
         sampled, output_size = sampling_canvas(generated_canvas, staged=staged, media=extra.get('media'),
                                                conditioned=bool(extra.get('conditioning')))
-        planned = plan(sampled, two_pass, 'ref2va' if anchored or pictured else task_for(extra.get('media', {})),
+        planned = plan(sampled, two_pass, 'ref2va' if anchored or seen else task_for(extra.get('media', {})),
                        base_steps=base_steps, refine_steps=refine_steps, staged=staged,
                        scale=upscale_factor, schedule=schedule, made_for=made_for, own_points=own_points)
         # By the frames that are sampled: a sound used as is sets the length, and a hidden tail adds to it.
@@ -2553,8 +2555,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             command += ['--sparse-attention', sparse['path']]
         if continue_from is not None:
             from .continuation import ADALN_TASK, ANCHOR_ADALN_TASK, MISSING, validate_snapshot, summary
-            validate_route(task='ref2va' if anchored or pictured else task_for(extra.get('media', {})),
-                           anchor=anchored or pictured,
+            validate_route(task='ref2va' if seen else task_for(extra.get('media', {})), anchor=seen,
                            media=extra.get('media'), original_audio=original_audio is not None)
             if original_audio is not None and continuation is not None:
                 # An encoded ending has no stored origin; the engine checks the part against its own.
@@ -2645,7 +2646,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         preparation_started = time.monotonic()
         try:
             # Reference audio selects its own tables; match the encoder's choice.
-            asset_task = ((ANCHOR_ADALN_TASK if anchored or pictured else ADALN_TASK)
+            asset_task = ((ANCHOR_ADALN_TASK if anchored or seen else ADALN_TASK)
                           if continue_from is not None and original_audio is None
                           else engine_task(extra.get('media', {}), media_base))
             # A video that goes on reads the tables of references, and nobody gave it any.
@@ -2872,8 +2873,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 release_second_pass(output_directory, upscale[0], output)
             except Exception:
                 logging.warning('FreeVideo could not free what a finished preview no longer needs.', exc_info=True)
+        from .disk_traffic import of_request
         state.update(status='complete', request_seconds=report.get('request_seconds'),
-                     engine_report=str(output.with_suffix('.engine.json')))
+                     engine_report=str(output.with_suffix('.engine.json')), **of_request(report))
         if work is not None:
             # The detailed 1.5x step's own time, for the next estimate of the upscale menu (upscale_estimate).
             from .upscale_estimate import remember

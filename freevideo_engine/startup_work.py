@@ -49,7 +49,10 @@ def prefetch():
     through the same stop as the idle read."""
     from . import usage_habit
     from .encoder_prewarm import IDLE, startup_files
+    from .video_models import BUILT_IN, chosen
     root, machine = comfy_bridge.installation()
+    if chosen(root) != BUILT_IN:
+        return False
     habit = usage_habit.load()
     files = [item for item in startup_files(machine, usage_habit.dominant(habit['recent'] if habit else None))
              if item.is_file()]

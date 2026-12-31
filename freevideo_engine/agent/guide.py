@@ -3,6 +3,7 @@
 Summarised from MiniMax's h3-prompt-writing skill (linked below) and FreeVideo's
 own prompt rules; the enhancement job applies the same contract.
 """
+from ..continuation import every_level
 from ..default_prompt import DEFAULT_PROMPT
 from ..reference_words import REFERENCE_WINS
 from .client import installation_language
@@ -99,9 +100,9 @@ GUIDE = {
         'Optional, never the default. When the user asks for a specific camera path, placement or order of actions '
         'and two direct generations did not get it, make a rough camera draft first and say in one sentence that you are doing so. '
         'Not for an ordinary shot.',
-        'The draft is a video you render yourself from a simple 3D scene: 960x544, 24 fps, 124 frames. Only the '
+        'The draft is a video you render yourself from a simple 3D scene: 960x544, 24 fps, 124 frames for 5 s, up to 362 for 15 s. Only the '
         'camera path, the positions of things and the timing of the action need to be right.',
-        'Generate at 960x544 for 5 s with the draft as the only media.references video. Write the description as '
+        'Generate at 960x544, as long as the draft, with the draft as the only media.references video. Write the description as '
         'one plain paragraph without sections and end it with: "The reference video is a rough 3D stand-in of this '
         'scene: follow its camera path, object positions and motion timing, but render real materials, colours, '
         'lighting and surroundings as described above; do not copy its simplified, flat look." The result follows '
@@ -121,8 +122,11 @@ GUIDE = {
         'Under 30 s defaults to one generation when the device supports this size and quality; unknown limits use 15 s. '
         'Otherwise it uses as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s; how many depends on how long this computer can generate in one run, and the parts continue and join automatically. '
         'Multiple blocks or continue_from need two-pass text generation: quality "light" or "medium" '
-        'or sampling.two_pass=true and no preview. Their only media is media.references with pictures, '
-        'which every continuing part also sees (keeps the same people); first_frame_reference then gives way to them. '
+        'or sampling.two_pass=true and no preview. They take media.references like any video, '
+        'and every continuing part sees the pictures again (keeps the same people); first_frame_reference then gives way to them. '
+        'media.last ends the last part, and each media.middle picture goes to the part that shows its time. '
+        'With continue_from there is no media.first, and "at" counts from the first added picture. '
+        'On a Mac their only media is media.references with pictures. '
         'Multi-block output is cut to the planned duration. POST /plan shows the chain plan. '
         'For a video in several parts, part_prompts gives each part its own description in order (as many as '
         'chain_plan.blocks from POST /plan), so each part continues the story instead of replaying it; '
@@ -197,7 +201,7 @@ GUIDE = {
         'A white model is a rough 3D stand-in for the shot (boxes, camera, motion) rendered in the user\'s FreeVideo page. Used as a reference video that guides only the first steps, the final video keeps its layout and camera; what moves, and how, comes from the prompt.',
         'Use it only when the user asked for it: the user message carries whitebox=true, or the user says so. Never choose it yourself, and never suggest it as a default.',
         'When the user gives a video and says to turn it into a white model, or wants only its camera and positions, write no scene: generate with that video as a reference with depth: true (FreeVideo renders a colorless white model of it and uses that) and say in the prompt what moves and how, since it guides only the first steps. When its motion is to be followed, give the whole video as an ordinary reference. A video given for its look, its people or its sound is not a white model.',
-        'Write the scene with the prompt in whitebox_scene_prompt (replace {SHOT} with the user\'s one-sentence shot). POST /whitebox with the code and a one-sentence summary that says what moves and how (the page uses it as the prompt when the video is made from the card); it needs the page open and answers page_required otherwise: tell the user to open FreeVideo.',
+        'Write the scene with the prompt in whitebox_scene_prompt (replace {SHOT} with the user\'s one-sentence shot and {SECONDS} with the length of the video it is for, at most 15). POST /whitebox with the code, the same number as seconds and a one-sentence summary that says what moves and how (the page uses it as the prompt when the video is made from the card); it needs the page open and answers page_required otherwise: tell the user to open FreeVideo.',
         'Read GET /whitebox/{id} every few seconds. On failed, fix the code from error and send it again, at most 3 retries; if they all fail, tell the user and stop, with no silent fallback.',
         'On ready, ask the user to approve it first: write a confirm event with whitebox={work, seconds, summary}. After approval, generate with media.references=[{"library": work, "early_steps": K}] where K is about 3/8 of the first-pass steps rounded (8 steps -> 3, 20 steps -> 8; early_ratio in the ready answer), so the white model keeps the same share of the schedule on every quality level. The prompt describes the real look of the final video, not white boxes, and says what moves and how: without that the subject stays still. Use no other kind of reference with it unless the user gave one.',
         'When the user wants a change, write a new scene from the edited description and repeat; the earlier white model stays in the library.',
@@ -743,7 +747,7 @@ GUIDE['cast'] = [
     'Changes need the revision you read (body revision or If-Match); stale_revision returns the current card in '
     'error.card. Fields the user changed return changed_by_user: keep the user\'s version.',
     'Film with a card by setting characters.<key>.card. Cards are read when each take is submitted. Shots that '
-    'continue the previous one carry the same pictures and the recording of the one person who speaks in it, else keep the voices of the previous shot; '
+    'continue the previous one carry the same pictures and the recordings of the people who speak in it (on a Mac of one person who speaks alone), else keep the voices of the previous shot; '
     'POST /drama/plan shows each shot\'s cast; correct the screenplay when cast_voice_shared (several people with a recording '
     'speak in one generated video) or cast_voice_omitted (their recording is not sent) names someone who speaks. '
     'A shot\'s own references come first (<Picture 1>, ...) and the card pictures follow; references=[] sends none. '
@@ -754,3 +758,16 @@ GUIDE['cast'] = [
     'sets generate_error and keeps the pictures. If the user changed the pictures (meanwhile, or before an agent asked), '
     'they go to candidates.',
 ]
+
+
+_TWO_PASSES = ('Multiple blocks or continue_from need two-pass text generation: quality "light" or "medium" '
+               'or sampling.two_pass=true and no preview.')
+_EVERY_LEVEL = ('continue_from takes any quality but "fast", with no preview; a video in several blocks needs two-pass text '
+                'generation: quality "light" or "medium" or sampling.two_pass=true.')
+
+
+def guide():
+    """The guide as this computer has it: which levels a video that goes on from another takes is asked when it is read."""
+    if not every_level():
+        return GUIDE
+    return dict(GUIDE, timing=[line.replace(_TWO_PASSES, _EVERY_LEVEL) for line in GUIDE['timing']])

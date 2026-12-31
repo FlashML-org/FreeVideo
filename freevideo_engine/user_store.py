@@ -43,6 +43,8 @@ KEYS = {
     # Settings · Canvas (app/src/canvas/prefs.ts): the pointing device (automatic, mouse, trackpad), what a mouse's wheel does (zoom or pan) and the background
     # drawn behind the cards (dots, grid, none); one short word each.
     'freevideo.canvas.input': 1 * KB, 'freevideo.canvas.wheel': 1 * KB, 'freevideo.canvas.backdrop': 1 * KB,
+    # The quality level set for one video model while another without it is in use (app/src/videoModel/levels.ts putAway).
+    'freevideo.level-put-away': 1 * KB,
     # What a drag on the empty canvas does (select or pan), and whether the hint about it (canvas/dragNotice.ts) is dealt
     # with or how often it was said; dragNotice is the mark 0.7.2 to 0.7.6 kept.
     'freevideo.canvas.drag': 1 * KB, 'freevideo.canvas.dragNotice': 1 * KB,

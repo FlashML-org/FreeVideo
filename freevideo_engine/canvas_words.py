@@ -99,9 +99,10 @@ def fit(metadata):
             origin['words'] = words
 
 
-def frame(labels, people=None, shared=0):
+def frame(labels, people=None, shared=0, table=None):
     """What a job keeps to finish words that are not written yet, or None when they are sent as they come. `people` is
-    said's arguments after the text, as a dict; `shared` the letters at the end of a picture's own prompt that are shared words."""
+    said's arguments after the text, as a dict; `shared` the letters at the end of a picture's own prompt that are shared words;
+    `table` what the table of a script has of its shot, which the words are only the description of (canvas_script.shot_frame)."""
     kept = dict(shared=shared) if shared else {}
     if labels:
         kept['labels'] = labels
@@ -110,7 +111,18 @@ def frame(labels, people=None, shared=0):
             people = undescribed(people)
         if size(people) <= FRAME_BYTES:
             kept['people'] = people
+    if table:
+        kept['table'] = table
     return kept or None
+
+
+def written_for(spec, text):
+    """The prompt of a job whose words another job wrote (`text`), as it is shown and kept with the work."""
+    origin, then = (spec.get('metadata') or {}).get('canvas'), shared_with(spec)
+    kept = origin.get('words') if isinstance(origin, dict) else None
+    if isinstance(kept, dict) and kept.get('table'):
+        return finished(text, kept, then)
+    return text + '\n' + then if then.strip() else text
 
 
 def finished(text, kept, shared=''):
@@ -120,6 +132,12 @@ def finished(text, kept, shared=''):
         return with_shared(text, [shared])
     if isinstance(kept.get('labels'), dict):
         text = placed(text, kept['labels'])
+    if isinstance(kept.get('table'), dict):
+        from .canvas_script import finished_shot
+        try:
+            return finished_shot(text, kept['table'], shared)
+        except (KeyError, TypeError, AttributeError, ValueError):  # not this build's data: the words as written
+            pass
     text = with_shared(text, [shared])
     people = kept.get('people')
     if isinstance(people, dict) and '@' in text:

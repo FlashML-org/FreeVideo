@@ -24,10 +24,12 @@ _LOG = logging.getLogger(__name__)
 
 # What each kind of work stops before it starts, in order. 'video' is a video request before it is placed;
 # 'upscale' the 4K upscale, whose small model leaves pictures, prompt help, music and sound separation their models;
+# 'part' a video of a model that runs in a process of its own (video_part), which gets the whole card;
 # 'audio' is music, sound separation and dubbing; 'setup' is a model install that only needs engine.lock.
 STEPS = dict(
     video=('compile_final', 'video_warm', 'vlm_prestart', 'image_prestart', 'music', 'stems'),
     upscale=('compile_final', 'video_warm'),
+    part=('compile_final', 'video_warm', 'vlm_prestart', 'image_prestart', 'music', 'stems', 'prewarm', 'idle_encoder', 'image_worker', 'resident'),
     image=('compile_before_warm', 'video_busy', 'prewarm', 'video_warm', 'idle_encoder'),
     audio=('compile', 'image_worker', 'video_busy', 'prewarm', 'idle_encoder'),
     vlm=('compile', 'image_worker', 'video_busy', 'prewarm', 'video_warm', 'idle_encoder'),
@@ -61,6 +63,8 @@ class Steward:
         ``join``, ``cancelled`` and ``on_wait`` go to the warm-up's stop: a video whose geometry (``join``) is the video
         model preload under way waits for it instead of stopping it (video_warm.VideoWarmer.stop)."""
         server = self.page_server(server)
+        if kind != 'part':
+            self._video_part(server, video, busy)
         for step in STEPS[kind]:
             if step == 'video_busy':
                 from .resident_process import OWNER
@@ -89,6 +93,7 @@ class Steward:
         compile, warm-ups, idle encoder, the picture worker, the resident video worker with every model it holds) so
         that it runs again alone. Raises BlockingIOError while another video holds the card."""
         done = set(self.OWN.get(kind, ()))
+        self._video_part(server, None, 'busy')
         for step in STEPS['audio'] + ('video_warm', 'resident'):
             if step in done:
                 continue
@@ -140,8 +145,12 @@ class Steward:
         def compiling():
             from .background_compile import COMPILE
             return COMPILE.process, True
+
+        def part():
+            from .video_part import PART
+            return PART.process, not PART.active
         for name, look in dict(video=video, image=image, prompt=prompt, music=lambda: sound('music'),
-                               stems=lambda: sound('stems'), compile=compiling).items():
+                               stems=lambda: sound('stems'), compile=compiling, part=part).items():
             ask(name, look)
         return found
 
@@ -251,6 +260,14 @@ class Steward:
         raise ValueError('No residency rule for %s beside %s' % (staying, coming))
 
     # The steps --------------------------------------------------------------------------------------------
+    @staticmethod
+    def _video_part(server, video, busy):
+        # The process of another video model holds the card and much of the memory between its videos.
+        from .video_part import PART
+        if PART.active:
+            raise BlockingIOError(busy)
+        PART.release_idle()
+
     @staticmethod
     def _compile(server, video):
         from .background_compile import COMPILE

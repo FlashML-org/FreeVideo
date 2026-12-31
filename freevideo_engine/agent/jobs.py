@@ -172,6 +172,8 @@ def chain_error(code, message, next_action, *, details=None, retryable=False):
 
 def single_block(spec, seconds=None):
     from ..chain_plan import PlanError, plan
+    if specs.one_run(spec):
+        return True
     try:
         return plan(spec['seconds'] if seconds is None else seconds, max_frames=single_frame_limit(spec),
                     continued=bool(spec.get('continue_from')), **specs.plan_options(spec))['single']
@@ -186,16 +188,23 @@ def recording(item):
 
 
 def continuation_problems(spec, prefix='', *, editor=None):
-    """Continuing a video (a second block, or continue_from) runs only on two-pass text generation.
+    """Continuing a video (a second block, or continue_from) runs only on two-pass text generation; where every level will do
+    (continuation.every_level), one block that continues a saved video takes one pass too.
 
     The engine refuses the continuation block itself, after the first block has already been made.
     """
-    if spec['kind'] != 'generate' or spec.get('refine_from'):
+    if spec['kind'] != 'generate' or specs.one_run(spec):
         return []
     if not (any(block['after'] for block in editor['blocks']) if editor is not None
             else spec.get('continue_from') or not single_block(spec)):
         return []
-    if not spec['two_pass'] and spec.get('level') and not spec.get('fast_mode') and not spec['preview']:
+    from .. import accel_use, comfy_bridge
+    from ..continuation import every_level
+    free = bool(spec.get('continue_from')) and editor is None and every_level() and not spec.get('fast_mode') and (
+        spec['two_pass'] or not accel_use.only_with_its_model(comfy_bridge.installation_root(), spec))
+    if free and not spec.get('model_set') and single_block(spec):
+        pass                        # one pass of any steps will do for it
+    elif not spec['two_pass'] and spec.get('level') and not spec.get('fast_mode') and not spec['preview']:
         specs.in_parts(spec)        # in parts as at the page, with the acceleration that was chosen
     elif not spec['two_pass'] and spec.get('level') in schema.QUALITY:
         specs.as_ours(spec)         # a sound used as it is, or a block after this one: known only now
@@ -207,7 +216,7 @@ def continuation_problems(spec, prefix='', *, editor=None):
 
     def named(reason):
         return dict(known, reason=('continued_' if continued else 'parts_') + reason)
-    if not spec['two_pass']:
+    if not spec['two_pass'] and not (free and not spec.get('model_set') and single_block(spec)):
         # The quality name is a contract enum, never caller text.
         if spec.get('sampling_note'):
             # Two-pass was asked for with a first-pass count other than 8: it runs one pass.
@@ -222,14 +231,19 @@ def continuation_problems(spec, prefix='', *, editor=None):
     if spec['preview']:
         problems.append(dict(schema.diagnostic(prefix + '/preview', 'false' + why, True), **named('preview')))
     if editor is None and not spec.get('continue_from'):
-        # A new video in parts: its first part takes the media like any video, and the later ones keep the pictures and the
-        # voice they can use (ComfyHost.continued), as in Create. A last or a middle picture would land inside that first part.
-        frames = [key for key in ('last', 'middle') if spec['media'].get(key)]
+        # A new video in parts: its first part takes the media like any video, and the later ones keep the
+        # references they can use (ComfyHost.continued), as in Create. On a Mac a last or a middle picture would land inside
+        # that first part; NVIDIA gives them to the part that shows their time.
+        from ..continuation import references_supported
+        frames = [key for key in ('last', 'middle') if spec['media'].get(key) and not references_supported()]
         if frames:
             problems.append(dict(schema.diagnostic(prefix + '/media/' + frames[0], 'absent when generating multiple blocks', None),
                                  **named('frames')))
         return problems
-    others = [key for key, value in spec['media'].items() if key != 'references' and value]
+    from ..continuation import references_supported
+    # The first picture of a video that goes on from another is the last one of that; NVIDIA takes the others in their place.
+    others = [key for key, value in spec['media'].items() if value and key != 'references'
+              and (key == 'first' or not references_supported())]
     # A sound used as it is plays the continued part; it is not one of the pictures.
     pictures = [item for item in spec['media'].get('references') or [] if item.get('use') != 'original']
     # A shot that continues a video may bring the recording of the one who speaks in it (continued_voice.one_voice):
@@ -237,8 +251,11 @@ def continuation_problems(spec, prefix='', *, editor=None):
     voiced = re.search(r'<Audio \d+> is its voice', str(spec.get('prompt'))) is not None
     sounds = [item for item in pictures if spec.get('continue_from') and recording(item) and (voiced or item.get('cast'))]
     if others:
-        problems.append(dict(schema.diagnostic(prefix + '/media', 'only references' + why + ' (continue_from carries the previous video)',
-                                               None), **named('frames')))
+        problems.append(dict(schema.diagnostic(prefix + '/media', ('no first frame' if references_supported() else 'only references')
+                                               + why + ' (continue_from carries the previous video)',
+                                               None), **named('first' if continued and references_supported() else 'frames')))
+    elif spec.get('continue_from') and references_supported():
+        pass        # what any video takes
     elif len(sounds) > 1 or not all(specs.still_picture(item) or item in sounds for item in pictures):
         problems.append(dict(schema.diagnostic(prefix + '/media/references', 'only pictures%s' % (
             ', and one voice recording at most,' if spec.get('continue_from') else '') + why, len(pictures)), **named('references')))
@@ -262,7 +279,7 @@ def original_audio_problems(spec, input_root, prefix='', *, editor=None):
     """An audio file used as it is sets the video's length. Settings that depend on the length of the video
     are refused with it; the length itself is read from the file (the spec's seconds is replaced, so every later
     check, the plan and the saved length use it). A file that is not yet in the input folder is read when the job starts."""
-    if spec['kind'] != 'generate' or spec.get('refine_from'):
+    if spec['kind'] != 'generate' or specs.one_run(spec):
         return []
     rows = [row for row in spec['media'].get('references') or [] if row.get('use') == 'original']
     if not rows:
@@ -300,13 +317,32 @@ def original_audio_problems(spec, input_root, prefix='', *, editor=None):
     return []
 
 
+def shown_frames(spec):
+    """The frames each part of a request shows: of a video that goes on from another, the added ones."""
+    from ..chain_plan import PlanError, plan
+    from ..geometry import geometry
+    try:
+        blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=bool(spec.get('continue_from')),
+                      **specs.plan_options(spec))['blocks']
+        return [block['new_frames'] for block in blocks]
+    except PlanError:       # parts_problems names the length
+        return [geometry(spec['width'], spec['height'], seconds=spec['seconds'])['frames']]
+
+
 def middle_problems(spec, prefix=''):
     """A middle picture must sit between the first and last frame of the video, on a frame of its own."""
-    middle = spec['media'].get('middle') if spec['kind'] == 'generate' and not spec.get('refine_from') else None
+    middle = spec['media'].get('middle') if spec['kind'] == 'generate' and not specs.one_run(spec) else None
     if not middle:
         return []
     from ..geometry import geometry
-    frames = geometry(spec['width'], spec['height'], seconds=spec['seconds'])['frames']
+    from ..continuation import references_supported
+    from ..media_request import lone_middle
+    if lone_middle(spec['media']) and not spec.get('continue_from') and not references_supported():
+        return [schema.diagnostic(prefix + '/media/' + ('last' if spec['media'].get('first') else 'first'),
+                                  'a first and a last frame beside media.middle on a Mac', None)]
+    parted = references_supported() and (spec.get('continue_from') or not single_block(spec))
+    frames = (sum(shown_frames(spec)) if parted else
+              geometry(spec['width'], spec['height'], seconds=spec['seconds'])['frames'])
     problems, seen = [], {}
     for index, item in enumerate(middle):
         frame = round(item['at'] * 24)
@@ -323,7 +359,7 @@ def middle_problems(spec, prefix=''):
 
 def cut_problems(spec, seconds, prefix='', *, editor=None):
     """A shot cut at or after the end of the video never appears; refuse it before anything is generated."""
-    if spec['kind'] != 'generate' or spec.get('refine_from') or spec.get('continue_from') or seconds is None:
+    if spec['kind'] != 'generate' or specs.one_run(spec) or spec.get('continue_from') or seconds is None:
         return []
     if any(block['after'] for block in editor['blocks']) if editor is not None else not single_block(spec, seconds):
         return []  # Every block of a continued video reads the same text.
@@ -415,7 +451,7 @@ def parts_problems(spec, runner, prefix='', *, editor=None, work=None, planned=N
     `work` is the saved video continue_from names (output-relative), or None while it cannot be told.
     `planned` is how many parts the video an unfinished job it continues will make has, when that is known instead.
     """
-    if spec['kind'] != 'generate' or spec.get('refine_from'):
+    if spec['kind'] != 'generate' or specs.one_run(spec):
         return []
     from ..chain_plan import MIN_TAIL_SECONDS, PlanError, plan
     from ..chain_runner import ChainTooLong
@@ -973,7 +1009,7 @@ class Jobs:
         for row in records:
             # What is left of a held task is older than its file: a finished one would run again and be written over.
             if readable(row) and row['id'] not in self.unopened:
-                if row['kind'] == 'generate' and not row['spec'].get('refine_from'):
+                if row['kind'] == 'generate' and not specs.one_run(row['spec']):
                     # Before device-aware Agent planning, every accepted job used the unknown limit. The same at every start.
                     row['spec'].setdefault('single_max_frames', None)
                 as_filed(row)
@@ -1026,7 +1062,7 @@ class Jobs:
                 continue
             # A second pass is read from ComfyUI's history as before, unless the canvas ran it (it ends here like any
             # canvas run: ComfyUI's queue went with the restart).
-            if (row['kind'] != 'generate' or row['spec'].get('refine_from') and not row.get('adopted')
+            if (row['kind'] != 'generate' or specs.one_run(row['spec']) and not row.get('adopted')
                     or row['status'] in DONE and not row.get('resume_pending')
                     or row.get('cancelled_in_jobs')):
                 continue
@@ -1214,7 +1250,7 @@ class Jobs:
     def _refined_again(self, row):
         """A second pass keeps nothing to continue from: it is made from its start, in the place it had."""
         parent = row.get('parent') or {}
-        if (not row['spec'].get('refine_from') or row.get('adopted') or row['status'] != 'interrupted' or row.get('cancelled_by') == 'user'
+        if (not specs.one_run(row['spec']) or row.get('adopted') or row['status'] != 'interrupted' or row.get('cancelled_by') == 'user'
                 or parent.get('production') or parent.get('cast')):
             return False
         with self.lock:
@@ -1351,7 +1387,7 @@ class Jobs:
                                                                     and error.get('message')) else ''
                 error = errors.build(code, details=error.get('details'),
                     request=row.get('request_id'), action_required=code != 'cancelled',
-                    kind=row['kind'], stage='terminal', resumable=not row['spec'].get('refine_from'),
+                    kind=row['kind'], stage='terminal', resumable=not specs.one_run(row['spec']),
                     report_id=error.get('report_id'), memory=error.get('memory'), image_stage=error.get('stage'),
                     other_usage=error.get('other_usage'))
                 if row['kind'] == 'image':
@@ -1366,7 +1402,7 @@ class Jobs:
                 error['report_id'] = report_id
             if error.get('next'):
                 error['next'] = errors.recovery(error['code'], kind=row['kind'], stage='terminal',
-                    resumable=not row['spec'].get('refine_from')).replace('{id}', row['id'])
+                    resumable=not specs.one_run(row['spec'])).replace('{id}', row['id'])
                 owner = (row.get('parent') or {}).get('production')
                 if owner and '/resume' in error['next']:
                     error['next'] = ManagedByProduction(owner).view()['next']
@@ -1670,7 +1706,7 @@ class Jobs:
         inputs = value['jobs'] if batch else [value]
         source = self.warm_capabilities(inputs)
         # A video that waits is made with the acceleration chosen now, not with one chosen before its turn comes.
-        from .. import accel_use, comfy_bridge, levels
+        from .. import accel_use, comfy_bridge, levels, video_request
         videos = [raw for raw in inputs if raw.get('kind', 'generate') == 'generate']
         acceleration = accel_use.kept(comfy_bridge.installation_root) if videos else None
         if videos:
@@ -1691,13 +1727,19 @@ class Jobs:
                 # references are rejected before any receipt is written.
                 from .routes import substitute
                 item = substitute(item, names)
+                model_note = None
+                if editor is None:          # a project's own blocks are H3's
+                    item, model_note = video_request.with_chosen(item, comfy_bridge.installation_root())
                 try:
                     normalized = specs.normalize(item, port=_Warmed(self.port))
+                    if model_note:
+                        normalized['model_note'] = model_note
                     specs.files_here(item, normalized, _Warmed(self.port))
                     self.resolve_image_cast(normalized)
                 except specs.SpecError as error:
                     problems.extend(schema.prefix_diagnostic(e, prefix) for e in error.errors)
                     continue
+                self.name_pictures(normalized, rows)
                 known = set(self.jobs) | {r['id'] for r in rows}
                 for dependency in normalized['depends_on']:
                     if dependency not in known:
@@ -1732,7 +1774,7 @@ class Jobs:
                     if spec['kind'] == 'generate' and not getattr(self.executor, 'comfy_rows', False):
                         # Rows that name no executor are ComfyUI's (switch_local): others name theirs.
                         row['executor'] = self.executor.name
-                    if spec['kind'] == 'generate' and acceleration is not None:
+                    if spec['kind'] == 'generate' and acceleration is not None and not spec.get('video_model'):
                         row['acceleration'] = deepcopy(acceleration)
                         if acceleration == {} and not any(spec.get(key) for key in ('acceleration_not_used', 'level', 'refine_from', 'upscale_to')):
                             lost = accel_use.left_out(comfy_bridge.installation_root, spec)
@@ -1768,7 +1810,7 @@ class Jobs:
                 raise JobError(specs.LEVEL_NOT_HERE, 'The chosen acceleration cannot be used now')
             if problems:
                 raise specs.SpecError(problems)
-            chains = [r for r in rows if r['kind'] == 'generate' and not r['spec'].get('refine_from')]
+            chains = [r for r in rows if r['kind'] == 'generate' and not specs.one_run(r['spec'])]
             if chains:
                 self.require_runner()
                 for row in chains:
@@ -1879,7 +1921,7 @@ class Jobs:
             if row['kind'] == 'generate' and self.own_run(row):
                 return self.cancel_run(row)
             # A canvas run (adopt) has no chain: it is cancelled in ComfyUI below, like a second pass.
-            if row['kind'] == 'generate' and not row['spec'].get('refine_from') and not row.get('adopted'):
+            if row['kind'] == 'generate' and not specs.one_run(row['spec']) and not row.get('adopted'):
                 row['_cancel'] = True
                 row['cancel_requested'] = True
                 if row['status'] == 'waiting' or not row.get('chain_id'):
@@ -2107,7 +2149,7 @@ class Jobs:
         executor = self.executor_for(row)
         # ComfyUI keeps its own row shape ('comfy'), whether or not it is the default executor here.
         return not getattr(executor, 'comfy_rows', False) and not (getattr(executor, 'chains', False)
-                                                 and not row['spec'].get('refine_from'))
+                                                 and not specs.one_run(row['spec']))
 
     def executor_for(self, row):
         """The executor that runs this row: the one it names, else ComfyUI."""
@@ -2243,7 +2285,7 @@ class Jobs:
                     row.pop(key, None)
                 self.touch(row, status='queued', finished_at=None, error=None)
                 return (row, False) if replay_result else row
-            if (row['kind'] != 'generate' or row['spec'].get('refine_from')
+            if (row['kind'] != 'generate' or specs.one_run(row['spec'])
                     or row['status'] not in ('failed', 'interrupted', 'cancelled')):
                 raise chain_error('not_resumable', 'Only failed, interrupted or cancelled generation jobs can resume.',
                     'GET /freevideo/agent/v1/jobs/%s; wait for active jobs, or POST /jobs for a new generation.' % identity,
@@ -2300,7 +2342,7 @@ class Jobs:
             return None if stopped else 'resend'
         if row['kind'] == 'image':
             return 'retry'
-        if row['kind'] != 'generate' or row['spec'].get('refine_from'):
+        if row['kind'] != 'generate' or specs.one_run(row['spec']):
             return None if stopped else 'resend'
         try:
             blocks = self.chain(row['chain_id'])['blocks'] if row.get('chain_id') else ()
@@ -2440,11 +2482,13 @@ class Jobs:
             result.update(cancel_requested=row.get('cancel_requested', False), attempt=row.get('attempt', 1))
             note = spec.get('sampling_note')
             if (note is None and row['status'] not in DONE and spec.get('two_pass') and not spec.get('preview')
-                    and not spec.get('refine_from') and not spec.get('model_set')):
+                    and not specs.one_run(spec) and not spec.get('model_set')):
                 # A job stored before the one-pass rule and not yet run: the engine applies it when it runs.
                 # A finished one keeps what it did, which a stored request cannot tell.
                 from ..two_pass import one_pass_note
                 note = one_pass_note(spec.get('base_steps', 8))
+            if spec.get('model_note'):
+                note = spec['model_note'] + (' ' + note if note else '')
             if note:
                 result['notice'] = note
             if spec.get('acceleration_not_used'):
@@ -2481,7 +2525,7 @@ class Jobs:
         if row.get('error') is not None:
             result['error'] = row['error'] if row['error'].get('request_id') else errors.build(
                 row['error'].get('code'), details=row['error'].get('details'), request=row.get('request_id'),
-                kind=row['kind'], stage='terminal', resumable=not row['spec'].get('refine_from'))
+                kind=row['kind'], stage='terminal', resumable=not specs.one_run(row['spec']))
             if row['kind'] == 'image':
                 result['error'] = errors.build(result['error']['code'], kind='image', stage='terminal',
                     details=result['error'].get('details'), request=row.get('request_id'),
@@ -2495,7 +2539,7 @@ class Jobs:
                     result['error']['report_id'] = report_id
             if result['error'].get('next'):
                 result['error'] = dict(result['error'], next=errors.recovery(result['error']['code'], kind=row['kind'],
-                    stage='terminal', resumable=not row['spec'].get('refine_from')).replace('{id}', row['id']))
+                    stage='terminal', resumable=not specs.one_run(row['spec'])).replace('{id}', row['id']))
         notice = user_stop_notice(row)
         result.update(notice)
         restarted = restart.view(row)
@@ -2800,7 +2844,7 @@ class Jobs:
                         cards_taken = cards_taken or not self.card_for(row)
                         if cards_taken:
                             continue   # nor does one behind it get a card
-                    elif not row['spec'].get('refine_from') and (self.runner_busy() or self.activity.busy('video', exclude_owner=self)):
+                    elif not specs.one_run(row['spec']) and (self.runner_busy() or self.activity.busy('video', exclude_owner=self)):
                         continue
                 elif kind in GPU_KINDS:
                     chain_busy = self.runner_busy()
@@ -3019,6 +3063,36 @@ class Jobs:
             raise JobError('no_video', 'Job %s has no finished video' % identity, job=identity)
         return self.port.output_path(other['result']['video']['file'])
 
+    def name_pictures(self, spec, rows=()):
+        """A reference to an image job (one of `rows`, or an earlier one) without a frame is one picture, not a video: it says so
+        from the start, so that it is counted as one."""
+        made = {row['id']: row for row in rows}
+        for item in (spec.get('media') or {}).get('references') or []:
+            other = made.get(item.get('from_job')) or self.jobs.get(item.get('from_job'))
+            if other is not None and other['kind'] == 'image':
+                item.setdefault('frame', 'first')
+
+    def take_pictures(self, row):
+        """Put the pictures earlier image jobs made in the place of those jobs in a video's request, as the files they are:
+        from here on it reads as one made from uploaded pictures, also when it is made again after those jobs are gone."""
+        def taken(item):
+            other = self.jobs.get(item.get('from_job')) if isinstance(item, dict) else None
+            if other is None or other['kind'] != 'image':
+                return item
+            made = (other.get('result') or {}).get('file') if other['status'] == 'succeeded' else None
+            if not made or not self.port.input_path(made).is_file():
+                raise JobError('invalid_media', 'The picture job %s made is not there' % other['id'], job=other['id'])
+            return dict({k: v for k, v in item.items() if k not in ('from_job', 'frame')}, file=made)
+        media = row['spec'].get('media') or {}
+        found = {key: [taken(item) for item in value] if isinstance(value, list) else taken(value) for key, value in media.items()}
+        if found != media:
+            with self.lock:
+                spec = row['spec']
+                spec['media'] = found
+                # Nor does it wait for those jobs any more: tried again once they are cleared, it would wait for ever.
+                row['depends_on'] = spec['depends_on'] = specs.dependencies(spec)
+            self.touch(row)
+
     def source_video(self, item):
         if 'from_job' in item:
             return self.job_video(item['from_job'])
@@ -3058,7 +3132,7 @@ class Jobs:
                     return None
                 seen.add(identity)
                 spec = source['spec']
-                if spec['kind'] != 'generate' or spec.get('refine_from') or source.get('editor') or source.get('page_chain'):
+                if spec['kind'] != 'generate' or specs.one_run(spec) or source.get('editor') or source.get('page_chain'):
                     return None
                 continued = bool(spec.get('continue_from'))
                 blocks = plan(spec['seconds'], max_frames=single_frame_limit(spec), continued=continued, **specs.plan_options(spec))['blocks']
@@ -3131,6 +3205,7 @@ class Jobs:
             if row.get('resume_pending'):
                 self.start_chain(row, resume=True)
                 return
+            self.take_pictures(row)
             node, asked = 'fv' + row['id'][1:], None     # a second pass or an upscale is asked for without words
             if spec.get('refine_from'):
                 ref = spec['refine_from']
@@ -3166,6 +3241,8 @@ class Jobs:
                      **({'asked': asked} if isinstance(asked, str) and asked.strip() else {}),
                      # The caller's own bookkeeping goes with the work (the page keeps its full panel rows there).
                      **({'metadata': spec['metadata']} if spec.get('metadata') is not None else {}))}}
+            if spec.get('video_model'):
+                return executor.one_run(graph, node), extra, node
             if spec.get('refine_from'):
                 return graph, extra, node
             else:
@@ -3533,6 +3610,8 @@ class Jobs:
             result.update(width=summary['preview_geometry'].get('width'),
                           height=summary['preview_geometry'].get('height'),
                           refine_hint='Submit {"refine_from": "%s"} for the full-resolution second pass' % row['id'])
+        if isinstance(summary.get('video_model'), str):
+            result['video_model'] = summary['video_model']
         if isinstance(summary.get('upscale_route'), str):
             result['upscale_route'] = summary['upscale_route']
         if isinstance(summary.get('level_note'), str):
@@ -3864,6 +3943,8 @@ class Jobs:
             origin = (spec.get('metadata') or {}).get('canvas_enhance')
             if isinstance(origin, dict) and isinstance(origin.get('picture'), dict):
                 value = self.picture_rewrite(spec['text'], media, origin['picture'])
+            elif isinstance(origin, dict) and isinstance(origin.get('video'), dict):
+                value.update({key: origin['video'][key] for key in ('video_model', 'width', 'height') if key in origin['video']})
             if spec.get('skills'):
                 value['skills'] = spec['skills']
             if isinstance(origin, dict) and origin.get('again') is True:

@@ -122,6 +122,125 @@ function Expand-FreeVideoUv {
     return $Destination
 }
 
+function Get-FreeVideoCurl {
+    # The path of a curl.exe, or nothing where this Windows has none.
+    if ($env:FREEVIDEO_CURL -and (Test-Path -LiteralPath $env:FREEVIDEO_CURL -PathType Leaf)) { return $env:FREEVIDEO_CURL }
+    $command = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return $command.Source }
+    foreach ($directory in @('Sysnative', 'System32')) {
+        $candidate = Join-Path $env:SystemRoot ($directory + '\curl.exe')
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+}
+
+function Invoke-FreeVideoWebDownload {
+    # What curl does for the download tool, with what every Windows brings: HTTPS only, also after a redirect, no more than
+    # MaximumBytes, for no longer than Seconds, and no slower than LeastPerSecond over SlowSeconds: then the next source is asked.
+    # Returns curl's exit codes. What arrived is checked by its SHA-256 by the caller.
+    param([string]$Url, [string]$Destination, [long]$Offset = 0, [long]$FirstBytes = 0, [long]$MaximumBytes, [int]$Seconds,
+          [string]$LogPath, [string]$Label, [switch]$Direct, [int]$SlowSeconds = 20, [long]$LeastPerSecond = 32768)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $savedProtocol = [Net.ServicePointManager]::SecurityProtocol
+    $response = $null
+    $file = $null
+    $code = 7
+    $said = ''
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = $savedProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $address = [Uri]$Url
+        for ($hop = 0; $hop -le 5; $hop++) {
+            if ($address.Scheme -ne 'https') { $code = 1; throw 'only HTTPS addresses are used' }
+            $request = [Net.HttpWebRequest]::Create($address)
+            $request.AllowAutoRedirect = $false
+            $request.UserAgent = 'FreeVideo'
+            $request.Timeout = [Math]::Min(10, $Seconds) * 1000
+            $request.ReadWriteTimeout = [Math]::Min(20, $Seconds) * 1000
+            $proxy = @($env:HTTPS_PROXY, $env:ALL_PROXY, $env:HTTP_PROXY) | Where-Object { $_ } | Select-Object -First 1
+            if ($Direct) { $request.Proxy = $null }
+            elseif ($proxy) {
+                if ($proxy -notmatch '://') { $proxy = 'http://' + $proxy }
+                $web = [Net.WebProxy]::new([Uri]$proxy)
+                $user, $word = ([Uri]$proxy).UserInfo -split ':', 2
+                if ($user) { $web.Credentials = [Net.NetworkCredential]::new([Uri]::UnescapeDataString($user), [Uri]::UnescapeDataString([string]$word)) }
+                $request.Proxy = $web
+            }
+            if ($Offset -gt 0) { $request.AddRange($Offset) }
+            elseif ($FirstBytes -gt 0) { $request.AddRange([long]0, $FirstBytes - 1) }
+            $code = 7
+            $response = $request.GetResponse()
+            $status = [int]$response.StatusCode
+            if ($status -lt 300) { break }
+            $next = $response.Headers['Location']
+            $response.Close()
+            $response = $null
+            if (-not $next) { $code = 22; throw "HTTP $status" }
+            $address = [Uri]::new($address, $next)
+        }
+        if (-not $response) { $code = 47; throw 'too many redirects' }
+        if ($Offset -gt 0 -and $status -ne 206) { $code = 33; throw 'the source does not go on from what is here' }
+        if ($response.ContentLength -gt $MaximumBytes) { $code = 63; throw 'the answer is larger than the file' }
+        $code = 56
+        $stream = $response.GetResponseStream()
+        $mode = [IO.FileMode]::Create
+        if ($Offset -gt 0) { $mode = [IO.FileMode]::Append }
+        $file = [IO.FileStream]::new($Destination, $mode, [IO.FileAccess]::Write)
+        $buffer = [byte[]]::new(65536)
+        $received = [long]0
+        $before = [long]0
+        $since = $watch.Elapsed.TotalSeconds
+        while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $received += $count
+            if ($received -gt $MaximumBytes) { $code = 63; throw 'the answer is larger than the file' }
+            $file.Write($buffer, 0, $count)
+            $now = $watch.Elapsed.TotalSeconds
+            if ($now -gt $Seconds) { $code = 28; throw 'out of time' }
+            if ($now - $since -gt $SlowSeconds) {
+                if (($received - $before) / ($now - $since) -lt $LeastPerSecond) { $code = 28; throw 'the source is too slow' }
+                $before = $received
+                $since = $now
+            }
+        }
+        if ($response.ContentLength -ge 0 -and $received -lt $response.ContentLength) { $code = 18; throw 'the connection ended early' }
+        $code = 0
+    } catch {
+        $failure = $_.Exception
+        $said = $failure.GetBaseException().Message
+        # An answer that refuses is not a connection that failed: only after the first is what is here set aside.
+        while ($failure) {
+            if ($failure -is [Net.WebException] -and $failure.Response) { $code = 22; $failure.Response.Close(); break }
+            $failure = $failure.InnerException
+        }
+    } finally {
+        if ($file) { $file.Dispose() }
+        if ($response) { $response.Close() }
+        [Net.ServicePointManager]::SecurityProtocol = $savedProtocol
+    }
+    # In the encoding the log has: an older one may be UTF-16.
+    $encoding = [Text.UTF8Encoding]::new($false)
+    if (Test-Path -LiteralPath $LogPath) {
+        $reader = [IO.StreamReader]::new($LogPath, $encoding, $true)
+        try { [void]$reader.Peek(); $encoding = $reader.CurrentEncoding } finally { $reader.Dispose() }
+    }
+    [IO.File]::AppendAllText($LogPath, ("[{0}] {1} (without curl)`r`n{2}`r`nExit code: {3}`r`n" -f [DateTime]::UtcNow.ToString('o'), $Label, $said, $code), $encoding)
+    return $code
+}
+
+function Invoke-FreeVideoFetch {
+    # One download with curl; without it, and from the first time Windows does not start it, by Invoke-FreeVideoWebDownload.
+    param([hashtable]$Curl, [string[]]$Arguments, [string]$Url, [string]$Destination, [long]$Offset = 0, [long]$FirstBytes = 0,
+          [long]$MaximumBytes, [int]$Seconds, [string]$LogPath, [string]$Label, [switch]$Direct)
+    if ($Curl.Path) {
+        try {
+            $code = Invoke-FreeVideoBootstrapCommand -Executable $Curl.Path -Arguments $Arguments -LogPath $LogPath -Label $Label -Direct:$Direct
+            if ($code -ge 0) { return $code }       # below: Windows ended it (a missing library, a policy), not curl itself
+        } catch { }
+        $Curl.Path = $null
+        Write-Host 'curl.exe does not start here: downloading with Windows itself'
+    }
+    return Invoke-FreeVideoWebDownload -Url $Url -Destination $Destination -Offset $Offset -FirstBytes $FirstBytes `
+        -MaximumBytes $MaximumBytes -Seconds $Seconds -LogPath $LogPath -Label $Label -Direct:$Direct
+}
+
 function Get-FreeVideoUv {
     param($Spec, $Catalog, [string]$BootstrapRoot, [string]$EngineRoot,
           [string]$LogPath, [string[]]$GithubSources, [string[]]$ProxyRoutes,
@@ -147,18 +266,8 @@ function Get-FreeVideoUv {
             }
         }
     }
-    $curlPath = $env:FREEVIDEO_CURL
-    if (-not $curlPath -or -not (Test-Path -LiteralPath $curlPath -PathType Leaf)) {
-        $curlCommand = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
-        $curlPath = if ($curlCommand) { $curlCommand.Source } else { $null }
-    }
-    if (-not $curlPath) {
-        foreach ($directory in @('Sysnative', 'System32')) {
-            $candidate = Join-Path $env:SystemRoot ($directory + '\curl.exe')
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $curlPath = $candidate; break }
-        }
-    }
-    if (-not $curlPath) { throw '[CURL_NOT_FOUND] No Windows curl.exe found in PATH or the system directory. Open FreeVideo.exe and retry installation to repair the tool automatically.' }
+    $curl = @{Path = Get-FreeVideoCurl}
+    if (-not $curl.Path) { Write-Host 'No curl.exe here: downloading with Windows itself' }
     $common = @('--disable', '--fail', '--location', '--silent', '--show-error',
                 '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '5')
     $candidates = @()
@@ -174,7 +283,8 @@ function Get-FreeVideoUv {
                 $watch = [Diagnostics.Stopwatch]::StartNew()
                 $probeArgs = $common + @('--range', '0-262143', '--max-filesize', '1048576',
                                         '--max-time', '5', '--output', $sample, $source.Value)
-                $code = Invoke-FreeVideoBootstrapCommand -Executable $curlPath -Arguments $probeArgs `
+                $code = Invoke-FreeVideoFetch -Curl $curl -Arguments $probeArgs -Url $source.Value -Destination $sample `
+                    -FirstBytes 262144 -MaximumBytes 1048576 -Seconds 5 `
                     -LogPath $LogPath -Label ("Probe uv: {0}, {1}" -f $source.Name, $route) -Direct:($route -eq 'direct')
                 $watch.Stop()
                 if ($code -eq 0 -and (Test-Path -LiteralPath $sample)) {
@@ -217,7 +327,8 @@ function Get-FreeVideoUv {
                 '--max-filesize', [string]($artifact.Bytes - $offset), '--output', $partial)
             if ($offset -gt 0) { $downloadArgs += @('--continue-at', [string]$offset) }
             $downloadArgs += $candidate.Url
-            $code = Invoke-FreeVideoBootstrapCommand -Executable $curlPath -Arguments $downloadArgs `
+            $code = Invoke-FreeVideoFetch -Curl $curl -Arguments $downloadArgs -Url $candidate.Url -Destination $partial `
+                -Offset $offset -MaximumBytes ($artifact.Bytes - $offset) -Seconds 180 `
                 -LogPath $LogPath -Label ("Download uv: {0}, {1}" -f $candidate.Source, $candidate.Route) -Direct:($candidate.Route -eq 'direct')
             if (Test-FreeVideoUvArchive $partial $artifact.Hash $artifact.Bytes) {
                 Move-Item -LiteralPath $partial -Destination $archive
@@ -231,7 +342,7 @@ function Get-FreeVideoUv {
                 }
                 if ($restart -eq 0) { continue }
             }
-            Write-Host ("Download source unavailable or too slow (curl {0}); trying another source" -f $code)
+            Write-Host ("Download source unavailable or too slow (code {0}); trying another source" -f $code)
             break
         }
     }

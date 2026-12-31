@@ -494,7 +494,10 @@ class Productions:
         return request
 
     def _single_seconds(self, request):
-        """The longest shot this machine generates at once for the film's size and quality; unknown keeps 15 s."""
+        """The longest shot this machine generates at once for the film's size and quality, where a video cannot go on in
+        further parts; unknown keeps 15 s. Everywhere else a longer shot is made in parts: no limit, and nothing to wait for."""
+        if self.jobs.continuation_ready():
+            return math.inf
         play = request.get('screenplay') if isinstance(request, dict) else None
         try:
             probe = dict(prompt='x', aspect=play.get('aspect', '9:16'), quality=play.get('quality', 'light'), seconds=15)
@@ -588,7 +591,7 @@ class Productions:
             resolved = self._carry(state['screenplay'], state['screenplay']['shots'][shot['index'] - 1],
                                    self._current(state['screenplay']), item, continues=shot['continues'])
             if resolved['references']:
-                item['media'] = dict(references=self._own(item) + deepcopy(resolved['references']))
+                item['media'] = dict(item.get('media') or {}, references=self._own(item) + deepcopy(resolved['references']))
             estimate, revision = generation_estimate(self.jobs.port, spec.normalize(item, port=self.jobs.port))
             return dict(estimate, revision=revision)
         except Exception:  # Timing is optional; a forecast failure must not reject a film or job.
@@ -1559,7 +1562,7 @@ class Productions:
         if resolved['cast_reference'] is None:
             return resolved
         if resolved['references']:
-            item['media'] = dict(references=self._own(item) + deepcopy(resolved['references']))
+            item['media'] = dict(item.get('media') or {}, references=self._own(item) + deepcopy(resolved['references']))
         if resolved['prefix']:
             item['prompt'] = drama.with_cast(item['prompt'], resolved)
         item['metadata'] = dict(item.get('metadata') or {}, cast=dict(resolved['cards']),

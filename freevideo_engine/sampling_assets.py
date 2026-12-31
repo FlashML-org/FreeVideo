@@ -416,11 +416,6 @@ def mirrored(remote, row):
 
 def prepare(root, machine, sampling, task, *, progress, interrupted=None, environ=None, references=None):
     """Fetch only this request's missing tables before starting its timer. `references`: what they are said to be for (`given`)."""
-    from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-    import shutil
-    import threading
-    from . import adaln_assets as assets, network, provision
-    from .monitoring import save, load_ledger
     from .refine_schedule import UPSCALE
     cache = Path(machine['cache'])
     if not (cache / 'manifest.json').is_file():
@@ -438,21 +433,49 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
             free = disk_space.free_bytes(cache)
             if free < needed:
                 raise ValueError(NO_ROOM % (needed / 2**20, free / 2**20, cache))
-    ledger = root / 'verified-models.json'
-    stamps = load_ledger(ledger)
+    try:
+        done = bring(root, cache, shared, selected, progress=progress, interrupted=interrupted, environ=environ)
+    except _DownloadFailure as failure:
+        # An acceleration with time shifts, noise levels or a modulation of its own has tables of its own: the levels whose
+        # usual tables are here are no way out of it.
+        own = any(sampling.get(key) for key in ('shifts', 'points', 'modulation'))
+        available = [] if own else available_levels(cache, shared, manifest, kind, catalog)
+        details = dict(base_steps=sampling['base_steps'], two_pass=bool(sampling.get('enabled')),
+                       refine_steps=sampling.get('refine_steps', 0), missing_bytes=failure.bytes,
+                       available=available,
+                       decimal_sizes=sys.platform == 'darwin',
+                       **({'step_cache': sampling['step_cache']} if sampling.get('step_cache') else {}),
+                       **({'scale': sampling['scale']} if sampling.get('scale', 2) != 2 else {}),
+                       # An upscale of a finished video is no quality level: its card says what it was for.
+                       **({'upscale': True} if sampling.get('refine_schedule') == UPSCALE else {}),
+                       # With no level to go on with, the card says what the files are for and not a level.
+                       **({'references': references} if references and not available else {}))
+        raise SamplingTableUnavailable(details, failure.cause) from failure.cause
+    retire_superseded(machine)
+    return done
+
+
+def bring(root, cache, shared, selected, *, progress, interrupted=None, environ=None):
+    """Fetch what is missing of these tables into `shared`. `cache`: weights that may have some of their own, or None."""
+    from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+    import threading
+    from . import adaln_assets as assets, network, provision
+    from .monitoring import save, load_ledger
     stop = threading.Event()
     def check():
         if stop.is_set():
             raise RuntimeError('Sampling cache download stopped')
         if interrupted:
             interrupted()
+    ledger = root / 'verified-models.json'
+    stamps = load_ledger(ledger)
     missing, recorded = [], len(stamps)
     for table in selected:
         for row in table['files']:
             check()
             # The engine verifies a cache's own receipt and content before use. One that cannot be read counts as none.
-            local, published = assets.asset_path(cache, row['file']), dict(bytes=row['bytes'], sha256=row['sha256'])
-            if local.is_file() and assets.receipt(local.with_suffix('.json')):
+            local, published = cache and assets.asset_path(cache, row['file']), dict(bytes=row['bytes'], sha256=row['sha256'])
+            if local and local.is_file() and assets.receipt(local.with_suffix('.json')):
                 continue
             path = assets.asset_path(shared, row['file'])
             if provision.verified(path, row, stamps):
@@ -468,7 +491,6 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
     if len(stamps) != recorded:
         save(ledger, stamps, durable=True)
     if not missing:
-        retire_superseded(machine)
         return dict(seconds=0., downloaded_bytes=0)
     started = time.monotonic()
     total = sum(row['bytes'] for _, row, _ in missing)
@@ -540,24 +562,7 @@ def prepare(root, machine, sampling, task, *, progress, interrupted=None, enviro
             for future in futures:
                 future.cancel()
             failure = failed.exception()
-    if isinstance(failure, _DownloadFailure):
-        # An acceleration with time shifts, noise levels or a modulation of its own has tables of its own: the levels whose
-        # usual tables are here are no way out of it.
-        own = any(sampling.get(key) for key in ('shifts', 'points', 'modulation'))
-        available = [] if own else available_levels(cache, shared, manifest, kind, catalog)
-        details = dict(base_steps=sampling['base_steps'], two_pass=bool(sampling.get('enabled')),
-                       refine_steps=sampling.get('refine_steps', 0), missing_bytes=total,
-                       available=available,
-                       decimal_sizes=sys.platform == 'darwin',
-                       **({'step_cache': sampling['step_cache']} if sampling.get('step_cache') else {}),
-                       **({'scale': sampling['scale']} if sampling.get('scale', 2) != 2 else {}),
-                       # An upscale of a finished video is no quality level: its card says what it was for.
-                       **({'upscale': True} if sampling.get('refine_schedule') == UPSCALE else {}),
-                       # With no level to go on with, the card says what the files are for and not a level.
-                       **({'references': references} if references and not available else {}))
-        raise SamplingTableUnavailable(details, failure.cause) from failure.cause
     if failure is not None:
+        failure.bytes = total
         raise failure
-    seconds = time.monotonic() - started
-    retire_superseded(machine)
-    return dict(seconds=seconds, downloaded_bytes=total)
+    return dict(seconds=time.monotonic() - started, downloaded_bytes=total)

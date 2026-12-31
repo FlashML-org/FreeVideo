@@ -115,7 +115,8 @@ def normalize_references(task, references=None):
             raise ValueError('Invalid reference metadata.')
         kind = row.get('kind')
         if kind == 'image' and row.get('guide') is True:
-            # A keyframe next to references: a still guide of the canvas size, counted on each size row.
+            # A keyframe next to references, or a middle one without both ends (media_request.keyframes_as_guides): a still
+            # guide of the canvas size, counted on each size row.
             if set(row) != {'kind', 'guide'}:
                 raise ValueError('A still guide takes the canvas size; give no width or height.')
             rows.append(GUIDE)
@@ -163,8 +164,6 @@ def normalize_references(task, references=None):
             if seconds > MAX_SECONDS:
                 raise AudioUseError('audio_original_long')
         rows.append((kind, width, height, seconds, audio) + (('original',) if use else ()))
-    if rows and all(row == GUIDE for row in rows):
-        raise ValueError('Still guides go with references; keyframes alone have their own task.')
     if sum(len(row) == 6 for row in rows) > 1:
         raise AudioUseError('audio_original_multiple')
     visual = any(r[0] != 'audio' for r in rows)
