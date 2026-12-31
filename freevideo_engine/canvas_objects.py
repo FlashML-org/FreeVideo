@@ -1316,7 +1316,8 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                     request, cast_revisions = card_request(document, from_card, links, names, cast_card=cast_card,
                                                            shot_prompt=shot_prompt, accepts=accepts, unsupported=unsupported,
                                                            pictures=pictures, left_out=left_out, refused=refused,
-                                                           starts=starts, one_run=one_run, prompts=prompts, shared=shared)
+                                                           starts=starts, one_run=one_run, prompts=prompts, shared=shared,
+                                                           agreed=identity in without_words)
             except ObjectError:
                 request, reason = None, 'missing_upstream'
             # A cast card is several references (its pictures and its voice), so the engine's number is counted on
@@ -1346,10 +1347,11 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                     reason = 'empty_prompt'
             # The words it is made from name media that was removed: said, not generated without it. Those words only: the
             # one linked card's that is sent (a picture's first with any, a shot's last), else its own; none for a larger
-            # copy, which sends no words, nor for a script's shot, whose words are the script's.
+            # copy, which sends no words, nor for a script's shot with no card linked in for them: they are the script's.
             own_words = from_card.get('settings') or {}
             own = None
-            wordless = (request or {}).get('refine_from') or (not picture and own_words.get('shot') and shot_prompt is not None)
+            wordless = (request or {}).get('refine_from') or (not picture and own_words.get('shot') and shot_prompt is not None
+                                                              and not any((source.get('text') or '').strip() for source in worded[-1:]))
             if reason in (None, 'empty_prompt') and not wordless:
                 linked = [words for words in (prompts.get(source['id']) or source.get('text') for source in worded) if (words or '').strip()]
                 own = linked[0 if picture else -1] if linked else own_words.get('prompt')
@@ -2271,7 +2273,7 @@ def as_the_level_says(request, passes):
 
 
 def card_request(document, card, links, names, *, cast_card=None, shot_prompt=None, accepts=None, unsupported=None,
-                 pictures=None, left_out=None, refused=None, one_run=None, prompts=None, starts=None, shared=()):
+                 pictures=None, left_out=None, refused=None, one_run=None, prompts=None, starts=None, shared=(), agreed=False):
     """One card's request and the cast cards' revisions it used. ObjectError when a source has nothing to give. Settings
     the engine does not take (`accepts`, from accepted_settings) are left out and named in `unsupported`. A picture card
     gives its file (`pictures` names a finished picture job's): Jobs reads a job as a video, and a picture job has none.
@@ -2296,6 +2298,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     shown = {}  # id() of a reference item that is a library card's: the card, as the mentions read it
     sent = {}  # link: the reference item that is the media the link brings
     then = ''  # the shared words, as they go after the prompt
+    besides = ''  # what the script's table says of the shot, put after words that are still to be written
 
     def marked(item, cast):
         """The item with whose it is, as the panel's rows carry it (a part that continues keeps pictures by this)."""
@@ -2468,8 +2471,28 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
 
     if (card.get('settings') or {}).get('shot') and shot_prompt is not None:
         from .prompt_english import noted
+        given = without_gaps(request.pop('prompt', None) or '').strip()     # of the text or enhance card linked in: the box shows those
+        if given:
+            waits = worded['id'] in (prompts or {})
+            read = enhance_pictures(worded, incoming_index(document), table) if worded['type'] == 'enhance' else []
+            labels = enhance_labels(read, picture_places(table, links, sent, media)) if read else {}
+            own = not waits or prompts[worded['id']] == (worded.get('text') or '').strip()
+            given = canvas_words.placed(given, labels) if labels and own else relabelled(given, links, sent, media['references'])
+            # The script names its people without "@", and so are they found below.
+            from .agent.cast_mention import mention_ranges
+            for start, _, _ in reversed(mention_ranges(given, strip_names(table, links, cast_card).values())):
+                given = given[:start] + given[start + 1:]
         with noted() as as_written:
-            request['prompt'] = shot_prompt(document, card['id'], cast_views)
+            # '': agreed to be made without words, with some still on the card that its box does not show.
+            unsaid = not settings.get('prompt') and ((table.get(card['id']) or {}).get('settings') or {}).get('prompt')
+            request['prompt'] = shot_prompt(document, card['id'], cast_views, **(dict(words=given) if given or unsaid else {}))
+            if request['prompt'] == '' and (agreed or any(shared or ())):
+                # Without a description, as agreed to or with words shared with it: what the table has is still sent.
+                from .canvas_script import shot_undescribed
+                request['prompt'] = shot_undescribed(document, card['id'], cast_views)
+        if waits:
+            from .canvas_script import shot_besides
+            besides = shot_besides(document, card['id'], cast_views)
         if as_written:
             # Parts of the prompt went in the script's language (their English failed, came too late or was never
             # asked): kept with the request, so the diagnostic report shows it.
@@ -2577,6 +2600,8 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         # only one spoken.
         if written is not None and not said:
             typed, written = (canvas_words.with_shared(own, [more]) for own, more in zip((typed, written), shared))
+    if besides:
+        request['then'] = canvas_words.with_shared('', [besides, request.get('then') or ''])
     if written and not said:
         if not continued:
             request['prompt'] = timed_prompt_of(dict(request, media=media), one_run or one_generation)

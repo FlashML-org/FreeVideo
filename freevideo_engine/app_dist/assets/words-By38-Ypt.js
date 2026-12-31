@@ -1,1 +1,0 @@
-export{g as readNotes}from"./cardparts-CJh6Z_Gp.js";

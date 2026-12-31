@@ -1340,6 +1340,10 @@ def main(session=None):
             and sys.argv[1:2] == ['--macos-process-host']):
         from .macos_process_host import main as supervise
         raise SystemExit(supervise(sys.argv[2:]))
+    if frozen and sys.platform == 'darwin' and sys.argv[1:2] == ['--check-certificates'] and len(sys.argv) == 3:
+        from .mac_certificates import check         # for the check of a finished app (distribution/installation-ci.yml)
+        Path(sys.argv[2]).write_text(json.dumps(check()), encoding='utf-8')
+        raise SystemExit(0)
     # A Mac app carries its own lightweight interpreter. Dispatch managed
     # children before Qt and run from the durable deployed source, so a fresh
     # Mac does not need a system Python or Homebrew merely to review setup.

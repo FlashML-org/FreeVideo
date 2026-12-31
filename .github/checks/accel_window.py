@@ -461,7 +461,7 @@ def often(version, work, address, times=20):
     from concurrent.futures import ThreadPoolExecutor
     houses, began, gone = [House(work / ('电脑 常 %d' % number), version, address) for number in range(4)], time.monotonic(), []
 
-    def opened(number):
+    def hand(number):
         for count in range(number, times, len(houses)):
             house = houses[number]
             try:
@@ -475,7 +475,7 @@ def often(version, work, address, times=20):
                     count + 1, times, 'none, it did not end' if code is None else '%d (0x%08X)' % (code, code & 0xffffffff), 'was said' if answered else 'was not said',
                     ' | '.join(last[-6000:].split('\n'))), flush=True)
     with ThreadPoolExecutor(len(houses)) as hands:
-        for one in [hands.submit(opened, number) for number in range(len(houses))]:
+        for one in [hands.submit(hand, number) for number in range(len(houses))]:
             one.result()
     say(not gone, 'words, en: opened %d times, and each window came to its end (%.0f s)' % (times, time.monotonic() - began), sorted(gone))
 

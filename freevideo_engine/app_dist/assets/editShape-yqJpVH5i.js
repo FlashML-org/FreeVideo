@@ -1,1 +1,0 @@
-import{At as e,Vt as t,kt as n}from"./shared-DCmXMu5S.js";function r(e,r){let i=n(e,r);return i?t({},i):{}}var i=(t,n)=>e(t,n);export{r as editSettings,i as readShape};

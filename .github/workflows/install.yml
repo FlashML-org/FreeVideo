@@ -5153,6 +5153,33 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rel"
           for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/v0.8.0/$name"; done
           python -B .github/checks/real_update.py "$RUNNER_TEMP/walk" "$RUNNER_TEMP/rel"
+  macos-issuers:
+    # The app asks for a new version on a Mac that never had a Python installed. Its log is read before the release: anything but VERDICT: PASS is red.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, macos]
+    runs-on: macos-15
+    timeout-minutes: 25
+    continue-on-error: true   # also when a download fails: the packages must still be made
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [asks]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macos-launcher
+          path: new
+      - name: It asks without the list of certificate issuers that the runner's Python brought
+        run: python -B .github/checks/mac_issuers.py "$RUNNER_TEMP/walk" new/FreeVideo-Mac-arm64.dmg
   windows-source-layout:
     # An installation made in a source folder takes the update. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
@@ -8015,6 +8042,25 @@ jobs:
           done
           build/macos/applications.noindex/FreeVideo.app/Contents/MacOS/FreeVideo --smoke-test "$RUNNER_TEMP/freevideo-smoke"
           python -c "import json, os; from pathlib import Path; value=json.loads((Path(os.environ['RUNNER_TEMP'])/'freevideo-smoke/smoke.json').read_text()); assert value['success'] and not value['model_modules_imported']"
+      # The Python that built the app leaves its certificates where the app looks for them. Most Macs have no such Python:
+      # with them out of the way, the app must reach GitHub and the mirror with the certificates of macOS.
+      - name: Reach the update servers without the certificates of an installed Python
+        continue-on-error: true
+        env:
+          FREEVIDEO_LAUNCHER_HOME: ${{ runner.temp }}/freevideo-launcher-state
+        run: |
+          app=build/macos/applications.noindex/FreeVideo.app/Contents/MacOS/FreeVideo
+          unset SSL_CERT_FILE SSL_CERT_DIR
+          "$app" --check-certificates "$RUNNER_TEMP/certificates-before.json"
+          file=$(python -c "import json, sys; print(json.load(open(sys.argv[1]))['default_file'])" "$RUNNER_TEMP/certificates-before.json")
+          test -n "$file"
+          if [ -e "$file" ] || [ -L "$file" ]; then
+            sudo mv "$file" "$file.away"
+            trap 'sudo mv "$file.away" "$file"' EXIT
+          fi
+          "$app" --check-certificates "$RUNNER_TEMP/certificates.json"
+          cat "$RUNNER_TEMP/certificates-before.json" "$RUNNER_TEMP/certificates.json"
+          python -c "import json, sys; v=json.load(open(sys.argv[1])); assert v['default_roots'] == 0 and v['roots'] > 50 and v['verified'] and v['reached'] == dict(github='yes', mirror='yes'), v" "$RUNNER_TEMP/certificates.json"
       # Artifacts keep paths below the files' common folder; stage both side by side.
       - name: Stage the Mac launcher for publishing
         run: |
