@@ -1,0 +1,111 @@
+name: block-reads
+
+# Do the checks of how weight files are read, shared and made on this computer still judge rightly? Only where these checks themselves change.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/block-reads.yml
+      - .github/checks/read_choice_walk.py
+      - .github/checks/read_ways.py
+      - .github/checks/made_here_walk.py
+      - .github/checks/windows-tests/test_whole_from_base.py
+
+permissions:
+  contents: read
+
+env:
+  # The packaging run whose package is opened here. It is kept there for some days: name a newer one when these checks change later.
+  PACKAGE_RUN: '52998098935'
+
+concurrency:
+  group: block-reads-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows-block-reads:
+    # The two ways of reading weight blocks give the same bytes on a real drive, and the faster one is found out.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [both]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Real reads, past the system's cache and through it
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          $torch = @((Get-Content constraints/unified.txt) -match '^torch==')[0] -replace '[+ ;].*', ''
+          python -m pip install --quiet $torch --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE) { throw 'PyTorch was not installed' }
+          python -m pip install --quiet @((Get-Content constraints/unified.txt) -match '^(safetensors|numpy)==')
+          if ($LASTEXITCODE) { throw 'safetensors was not installed' }
+          $env:FREEVIDEO_TEST_DRIVE = $env:RUNNER_TEMP
+          $env:FV_TEST_SQUEEZE_MEMORY = '1'      # one case takes the memory of this machine but for 3 GB, and gives it back
+          python -B .github/checks/unit_check.py $env:RUNNER_TEMP/bundle/engine-source test_block_reads.OnWindows
+          exit $LASTEXITCODE
+      - name: How fast each way is, with much and with little free memory (it only measures)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          python -B .github/checks/read_ways.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP
+          exit $LASTEXITCODE
+      - name: The engine's own reader chooses a way, measures the other again, and goes on when memory becomes scarce and free again
+        if: ${{ !cancelled() }}
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          $env:FREEVIDEO_BLOCK_READS = ''
+          python -B .github/checks/read_choice_walk.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP
+          exit $LASTEXITCODE
+      - name: The source's own cases of weight files that two models share, on a real Windows, where a file that is held cannot go
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $source = "$env:RUNNER_TEMP/bundle/engine-source"
+          New-Item -ItemType Directory -Force "$source/tests" | Out-Null
+          Copy-Item .github/checks/windows-tests/*.py "$source/tests"
+          python -B .github/checks/unit_check.py $source tests.test_one_base.OneBase
+          exit $LASTEXITCODE
+      - name: Own weights made here, while other programs hold the files and after a sudden end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $source = "$env:RUNNER_TEMP/bundle/engine-source"
+          New-Item -ItemType Directory -Force "$source/tests" | Out-Null
+          Copy-Item .github/checks/windows-tests/*.py "$source/tests"
+          python -B .github/checks/unit_check.py $source tests.test_whole_from_base.WholeFromBase
+          $cases = $LASTEXITCODE
+          python -B .github/checks/made_here_walk.py $source $env:RUNNER_TEMP/made
+          if ($cases -or $LASTEXITCODE) { exit 1 }
