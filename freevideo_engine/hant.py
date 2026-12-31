@@ -9,7 +9,7 @@ from pathlib import Path
 import json
 
 # A .json like the engine's other tables: launchers already installed take no other kind of data file in an update.
-WORDS = Path(__file__).with_name('hant_words.json')
+WORDS = Path(__file__).parent / 'word_tables' / 'hant_words.json'
 
 
 @lru_cache(maxsize=1)
