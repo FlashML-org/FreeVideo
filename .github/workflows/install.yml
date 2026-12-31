@@ -4793,7 +4793,7 @@ jobs:
       - name: Made and opened by the release before, then its Python is taken away
         shell: pwsh
         run: |
-          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.8.0.zip"
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.7.15.zip"
           if ($LASTEXITCODE) { throw 'the source was not downloaded' }
           Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
           $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
@@ -7364,7 +7364,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation, windows]
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 60
     continue-on-error: true   # also when a download fails: the packages must still be made
     permissions:
       contents: read

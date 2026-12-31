@@ -13,6 +13,7 @@ download  the fastest way of sampling needs a file: "Download and use" is presse
           goes on from the byte the first had come to, and the set is in use at the end.
 words     on every page, in two languages and widths, each line of words stands in the middle of its own height, with the letters this
           computer has: level with the icon beside it (only where FText.qml sees to it).
+often     that window is opened twenty times more, four at a time; one that leaves no answer is red, with its exit code and its last words.
 mac       no piece of it runs on a Mac: there is no way to the page, whatever is set, and the five quality levels are there as we made them.
 
 Everything is in folders with a space and Chinese characters in their names. What stands in: the installation has a record and the code of
@@ -181,7 +182,12 @@ if step == 'sets':
     if levels is None: click('accelGo')
     until(settled, 'it in use')
     said['used'] = in_use()
-    click('accelSaveNew' if levels else 'accelSave')
+    if levels:      # beside the names, or in the menu where the window is too narrow for both
+        until(lambda: item('accelSaveNew') or value('small') and item('accelMore'), 'the key that keeps it as a new level')
+        said['saved_from'] = 'the row' if item('accelSaveNew') else 'the menu'
+        if item('accelSaveNew'): click('accelSaveNew')
+        else: click('accelMore'); click('accelSaveRow')
+    else: click('accelSave')
     until(lambda: value('renaming'), 'its name to be typed')
     for letter in 'Night': QTest.keyClick(window, letter)
     QTest.keyClick(window, Qt.Key_Return)
@@ -358,8 +364,9 @@ class House(Desk):
         done = self.code(self.version, WINDOW, self.engine, self.pictures, step, language, CUDNN, FASTEST)
         rows = done.stdout.strip().splitlines()
         if done.returncode or not rows:
-            raise SystemExit('VERDICT: FAIL, the window (%s, %s) came to no end, exit code %d (0x%08X), its result %s: %s' % (
-                step, language, done.returncode, done.returncode & 0xffffffff, 'was said' if rows else 'was not said', done.stderr[-6000:]))
+            waited = next((row[len('nothing came: '):] for row in done.stderr.splitlines() if row.startswith('nothing came: ')), None)
+            raise SystemExit('VERDICT: FAIL, the window (%s, %s) %s, exit code %d (0x%08X), its result %s: %s' % (
+                step, language, 'stood there and this did not come: ' + waited.partition(' {')[0] if waited else 'came to no end', done.returncode, done.returncode & 0xffffffff, 'was said' if rows else 'was not said', ' | '.join(done.stderr[-6000:].split('\n'))))      # in one line: what is said last is why
         said = json.loads(rows[-1])
         print(step, language, json.dumps(said, ensure_ascii=False), flush=True)
         if WINDOWS and said['platform'] != 'windows' or not said['shown']:
@@ -394,6 +401,30 @@ class House(Desk):
 
 
 SIZES = ('1', 'zh'), ('1.25', 'en'), ('1.5', 'de')
+
+
+def often(version, work, address, times=20):
+    """The same window again and again, four at a time: once, in an earlier round, it was gone without a word. Each has to leave its answer."""
+    from concurrent.futures import ThreadPoolExecutor
+    houses, began, gone = [House(work / ('电脑 常 %d' % number), version, address) for number in range(4)], time.monotonic(), []
+
+    def opened(number):
+        for count in range(number, times, len(houses)):
+            house = houses[number]
+            try:
+                done = house.code(version, WINDOW, house.engine, house.pictures, 'words', 'en', CUDNN, FASTEST)
+                code, answered, last = done.returncode, bool(done.stdout.strip()), done.stderr
+            except subprocess.TimeoutExpired as error:
+                code, answered, last = None, False, str(error)
+            if code or code is None or not answered:
+                gone.append(count + 1)
+                print('     window %d of %d: exit code %s, its result %s: %s' % (
+                    count + 1, times, 'none, it did not end' if code is None else '%d (0x%08X)' % (code, code & 0xffffffff), 'was said' if answered else 'was not said',
+                    ' | '.join(last[-6000:].split('\n'))), flush=True)
+    with ThreadPoolExecutor(len(houses)) as hands:
+        for one in [hands.submit(opened, number) for number in range(len(houses))]:
+            one.result()
+    say(not gone, 'words, en: opened %d times, and each window came to its end (%.0f s)' % (times, time.monotonic() - began), sorted(gone))
 
 
 def sets(version, work, address):
@@ -510,6 +541,8 @@ def main():
                     found = house.window('words', language)
                     say(len(found['lines']) == 6 and min(found['lines'].values()) > 0 and min(found['lines'][page] for page in ('launcher', 'navModels', 'navAccel', 'settingsButton')) > 7, 'words, %s: every page has lines to measure' % language, found['lines'])
                     say(not found['uneven'], 'words, %s: each line stands in the middle of its height (%s)' % (language, ', '.join(found['letters'])), found['uneven'])
+            if OPEN[0]:
+                often(version, work, host.address)
             sets(version, work, host.address)
             download(version, work, host)
     except CannotTell as error:

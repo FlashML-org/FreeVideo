@@ -87,6 +87,14 @@ def reveal(one):
         up = up.parentItem()
     pump()
 
+def lies_on(one, at):
+    # What is seen or takes the mouse. An empty area does neither, as the place of a page that is not shown; what is in it may.
+    if not one.isVisible() or not one.opacity(): return False
+    if one.contains(one.mapFromScene(at)):
+        if one.flags() & (QQuickItem.ItemHasContents | QQuickItem.ItemAcceptsDrops) or one.acceptedMouseButtons() != Qt.NoButton: return True
+    elif one.clip(): return False
+    return any(lies_on(inside, at) for inside in one.childItems())
+
 def in_sight(one):
     # Whole on the window: nothing cuts it off, and nothing that is drawn after it lies on it.
     points, below, up = corners(one), one.parentItem(), one.parentItem().parentItem()
@@ -97,7 +105,7 @@ def in_sight(one):
         rows = up.childItems()
         for other in rows:
             later = (other.z(), rows.index(other)) > (below.z(), rows.index(below))
-            if later and other.isVisible() and other.opacity() and any(holds(other, at) for at in points): return False
+            if later and any(lies_on(other, at) for at in points): return False
         below, up = up, up.parentItem()
     return True
 
