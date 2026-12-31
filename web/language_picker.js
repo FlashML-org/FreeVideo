@@ -7,10 +7,10 @@ import { agentPost } from './agent_session.js';
 import { LANGUAGE } from './i18n.js';
 
 // The order of the list: the languages FreeVideo's users read most first, then any other by name.
-const ORDER = ['zh-Hans', 'zh-Hant', 'en', 'es', 'pt-BR', 'ru', 'uk', 'ja', 'ko', 'fr', 'de', 'tr', 'id', 'vi', 'it', 'ar', 'fa'];
+const ORDER = ['zh-Hans', 'zh-Hant', 'en', 'es', 'pt-BR', 'ru', 'uk', 'pl', 'ja', 'ko', 'fr', 'de', 'tr', 'id', 'vi', 'it', 'ar', 'fa'];
 // English names, so a search for "spanish" finds Español.
 const ENGLISH = {'zh-Hans': 'Chinese Simplified', 'zh-Hant': 'Chinese Traditional', en: 'English', es: 'Spanish', 'pt-BR': 'Portuguese Brazil',
-    ru: 'Russian', uk: 'Ukrainian', ja: 'Japanese', ko: 'Korean', fr: 'French', de: 'German', tr: 'Turkish', id: 'Indonesian',
+    ru: 'Russian', uk: 'Ukrainian', pl: 'Polish', ja: 'Japanese', ko: 'Korean', fr: 'French', de: 'German', tr: 'Turkish', id: 'Indonesian',
     vi: 'Vietnamese', it: 'Italian', ar: 'Arabic', fa: 'Persian'};
 const AUTO = 'auto';
 // A list longer than this gets a search box at its top.

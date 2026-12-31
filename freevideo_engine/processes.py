@@ -170,6 +170,9 @@ APART = 0x00000200 | 0x08000000 | OUT_OF_JOB        # CREATE_NEW_PROCESS_GROUP |
 
 
 def popen(command, *, pass_fds=(), supervise=False, **kwargs):
+    for name in ('creationflags', 'startupinfo'):
+        if name in kwargs:      # set here on Windows, windowless; said on every system, so that a caller is not wrong on Windows alone
+            raise TypeError('processes.popen sets %s itself' % name)
     # A child of an offline runtime that needs its short root, or of a process
     # already running from it, starts from that root (see launch_view).
     view = launch_view.current(kwargs.get('env')) or launch_view.current()
@@ -236,6 +239,44 @@ def started_at(pid, shared=False):
     except (OSError, ValueError, IndexError, AttributeError, subprocess.SubprocessError):
         return None
     return None
+
+
+def still_runs(pid, created):
+    """Whether the process that `started_at(pid, shared=True)` read as `created` goes on. One that has ended may be listed for as
+    long as its parent has not asked how, or another program has it open."""
+    if type(pid) is not int or pid <= 0 or created is None or started_at(pid, shared=True) != created:
+        return False
+    if windows():
+        from .win32 import process_exited
+        return process_exited(pid) is not True
+    try:
+        stat = Path('/proc/%d/stat' % pid).read_text(encoding='ascii', errors='replace')
+        return stat[stat.rindex(')') + 2] not in 'ZX'
+    except (OSError, ValueError, IndexError):
+        return not sys.platform.startswith('linux')
+
+
+def end_left(pid, created, grace=2.):
+    """End a process that is no child of this one: `pid`, and `created` as `started_at(pid, shared=True)` read when it was
+    started, so that another one that was given the number since is left alone. True once it is gone, or was."""
+    if type(pid) is not int or pid <= 0 or created is None or pid == os.getpid():
+        return False
+    if windows():
+        from .win32 import end_process
+        return end_process(pid, created)
+    for number, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 3.)):
+        if not still_runs(pid, created):
+            return True
+        try:
+            os.kill(pid, number)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        until = time.monotonic() + wait
+        while time.monotonic() < until and still_runs(pid, created):
+            time.sleep(.05)
+    return not still_runs(pid, created)
 
 
 def stop(process, grace=10):

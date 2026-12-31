@@ -208,8 +208,8 @@ export const TUTORIAL_CHAPTERS = [
             alt: {zh: '道具窗口：名称和图片已用红框标出。', en: 'The prop window, with the name and the image outlined in red.'},
         },
         steps: {
-            zh: ['展开创作面板的“素材”，在“场景”或“道具”一行点“+”新建。', '填写“名称”，添加图片：可“上传图片”，也可“AI 生成”。场景最多 3 张图片，道具 1 张。', '点“保存”。', '之后在提示词中输入 @ 选择它，并写明它在画面中的位置或用法。'],
-            en: ['Expand "Media" in the creation panel and choose + on the "Scenes" or "Props" row.', 'Enter a "Name" and add images: choose "Upload images" or "Generate with AI". A scene takes up to 3 images, a prop 1.', 'Choose "Save".', 'Later, type @ in the prompt to pick it, and say where it is in the shot or how it is used.'],
+            zh: ['展开创作面板的“素材”，在“场景”或“道具”一行点“+”新建。', '填写“名称”，添加图片：可“上传图片”，也可“AI 生成”。一张卡可以放很多图片，生成时只用“生成时使用”里的；要用另一张，在那张图上选“使用”。', '点“保存”。', '之后在提示词中输入 @ 选择它，并写明它在画面中的位置或用法。'],
+            en: ['Expand "Media" in the creation panel and choose + on the "Scenes" or "Props" row.', 'Enter a "Name" and add images: choose "Upload images" or "Generate with AI". A card can hold many images; the ones under "Used when generating" are used. To use another one, choose "Use this" on it.', 'Choose "Save".', 'Later, type @ in the prompt to pick it, and say where it is in the shot or how it is used.'],
         },
         limits: {
             zh: ['Mac 上场景、道具与首帧、尾帧请选其一使用。', '物品的细节可能每次略有不同。'],

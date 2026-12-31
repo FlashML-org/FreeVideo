@@ -7,6 +7,7 @@ import QtQuick.Layouts
 // and says its codes in words. A piece or a model is never named here.
 Item {
     id: page
+    objectName: "accelPane"; visible: false     // until the window opens it (Main.qml)
     readonly property var view: accel.view
     readonly property bool ready: view.ready === true
     readonly property bool known: ready && view.known === true     // this computer has been looked at, now or an earlier time
@@ -405,7 +406,7 @@ Item {
     readonly property var tone: theme.lite ? ({
         bright: "#1d1d1f", quiet: "#636368", faint: "#636368", off: "#6b6b70", soft: "#48484d", plain: "#1d1d1f", name: "#55555a", ground: "#f2f2f1",
         key: "#e6e5e1", keyIn: "#fbfbfa", keyOver: "#dcdbd6", over: "#e6e5e1", goOff: "#dcdbd6", goOver: "#2a78ea", goInk: "#ffffff", line: "#c3c2bc", well: "#fbfbfa", wellUp: "#ecebe8",
-        wellOn: "#dfe9f8", worn: "#1d1d1f", wornInk: "#ffffff", entryOver: "#ecebe8", sheet: "#fdfdfc", sheetEdge: "#dddcd7", tabs: "#ecebe8",
+        wellOn: "#dfe9f8", worn: "#0d6dcc", wornInk: "#ffffff", entryOver: "#ecebe8", sheet: "#fdfdfc", sheetEdge: "#dddcd7", tabs: "#ecebe8",
         tabOn: "#ffffff", field: "#f5f4f2", fieldEdge: "#dddcd7", mark: "#e6e5e1", markOver: "#dad9d4", waits: "#e6e5e1", load: "#d5e2f6",
         loaded: "#9dbff0", choice: "#ecebe8", choiceOver: "#dfded9", veil: "#661d1d1f", good: "#17734f", used: "#17734f", list: "#f3f2ef", listOver: "#e9e8e4",
         listLine: "#dddcd7", toast: "#ffffff", pieceOn: "#e3edfa", pieceOver: "#e3e2dd", take: "#ffffff", takeOver: "#c43a4a", edge: "#a3a3a8",
@@ -413,7 +414,7 @@ Item {
     }) : ({
         bright: "#ffffff", quiet: "#a3aebc", faint: "#7b8796", off: "#828994", soft: "#c4d4e6", plain: "#dbe3ec", name: "#c5ced9", ground: "#18212c",
         key: "#1a232f", keyIn: "#1a232f", keyOver: "#243040", over: "#1c2531", goOff: "#2a394c", goOver: "#8cc6ff", goInk: "#0b1622", line: "#3a4a5e", well: "#243142", wellUp: "#243142",
-        wellOn: "#33445a", worn: "#ffffff", wornInk: "#10161f", entryOver: "#2a3645", sheet: "#1d2632", sheetEdge: "#2a3748", tabs: "#0f1620",
+        wellOn: "#33445a", worn: "#0d6dcc", wornInk: "#ffffff", entryOver: "#2a3645", sheet: "#1d2632", sheetEdge: "#2a3748", tabs: "#0f1620",
         tabOn: "#2a394c", field: "#111923", fieldEdge: "#263344", mark: "#243142", markOver: "#2f4057", waits: "#1d2632", load: "#24344a",
         loaded: "#3a6ea5", choice: "#263140", choiceOver: "#2f3c4e", veil: "#b8070a0f", good: "#72dcaa", used: "#76d9b3", list: "#19212c", listOver: "#212c3a",
         listLine: "#273240", toast: "#263241", pieceOn: "#203850", pieceOver: "#2c3849", take: "#0f1a27", takeOver: "#ff6b7a", edge: "#7b8796",
@@ -670,7 +671,7 @@ Item {
             objectName: "accelTyped"
             anchors.fill: parent; anchors.leftMargin: one.side + one.edge; anchors.rightMargin: 10 + one.mark; verticalAlignment: TextInput.AlignVCenter; clip: true
             visible: one.typing; maximumLength: 40; selectByMouse: true; font.family: backend.fontFamily; font.pixelSize: one.size; font.weight: Font.DemiBold
-            color: one.on ? page.tone.wornInk : page.tone.bright; selectionColor: theme.accent
+            color: one.on ? page.tone.wornInk : page.tone.bright; selectionColor: one.on ? theme.bg : theme.accent; selectedTextColor: one.on ? theme.text : page.tone.wornInk
             function begin() {
                 var typedBefore = early.text, done = early.done; early.done = false
                 text = typedBefore || one.modelData.name; forceActiveFocus()
@@ -693,6 +694,7 @@ Item {
         id: run
         property int from: 0
         property int count: 0
+        property int gap: 4
         contentWidth: strip.implicitWidth + 6; implicitWidth: contentWidth; height: 42; clip: true
         boundsBehavior: Flickable.StopAtBounds; interactive: contentWidth > width
         function show(item) { if (!item || width <= 0) return; var from = item.x + strip.x - 28, to = from + item.width + 56; contentX = Math.max(0, Math.min(contentWidth - width, from < contentX ? from : to > contentX + width ? to - width : contentX)) }
@@ -702,7 +704,7 @@ Item {
         Fade { parent: run; anchors.right: parent.right; visible: run.contentX < run.contentWidth - run.width - 1; from: Qt.alpha(page.ground, 0); to: page.ground }
         Row {
             id: strip
-            x: 3; y: 3; spacing: 4
+            x: 3; y: 3; spacing: run.gap
             Repeater { model: run.count; LevelKey { required property int index; at: run.from + index; shelf: run } }
         }
     }
@@ -710,34 +712,39 @@ Item {
     // The sets, and undo and more.
     RowLayout {
         id: head
-        anchors.left: parent.left; anchors.leftMargin: page.small ? 20 : 36; anchors.right: wardrobe.left; anchors.rightMargin: folded ? 8 : 20
-        anchors.top: parent.top; anchors.topMargin: 24; spacing: folded ? 0 : 4; height: 36
+        anchors.left: parent.left; anchors.leftMargin: page.small ? 20 : 36; anchors.right: wardrobe.left; anchors.rightMargin: folded || packed ? 8 : 20
+        anchors.top: parent.top; anchors.topMargin: 24; spacing: folded || packed ? 0 : 4; height: 36
         // The names stand closer first, "Restore default" is its mark, and then the person's own levels have a row of their own.
         FontMetrics { id: nameFont; font.family: backend.fontFamily; font.pixelSize: 15; font.weight: Font.DemiBold }
         function wide(rows) { return rows.reduce(function(sum, row) { var one = nameFont.advanceWidth(page.nameOfSet(row)); return sum + 4 + (row.own ? Math.min(180, one) + 3 : one) }, 6) }
         readonly property var ours: page.sets.filter(function(row) { return !row.own })
         readonly property real room: width - (page.small ? 2 * 36 + 3 * spacing : 4 * 36 + 5 * spacing)      // beside the keys, "Restore default" as its mark
-        // Where not even three of the names stand there whole, one key has the present one and opens the list of all.
+        // In a small window the five names stand there whole, or one key has the present one and opens the list of all: none is
+        // ever cut. Before the row is folded the names stand closest, and saving a new one goes into the menu beside them.
         FontMetrics { id: lowFont; font.family: backend.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
-        readonly property bool folded: page.narrow && ours.length > 0 && ours.slice(0, 3).reduce(function(sum, row) { return sum + lowFont.advanceWidth(page.nameOfSet(row)) + 20 }, 2) > page.side - 81
+        readonly property real least: page.small && page.side > 0 ? ours.reduce(function(sum, row) { return sum + Math.ceil(lowFont.advanceWidth(page.nameOfSet(row))) }, 6) : 0       // from the width of the page alone, as the row's own depends on the answer
+        readonly property bool close: least > 6 && least + 20 * ours.length - 4 > page.side - 81
+        readonly property bool folded: close && least + 14 * ours.length - 2 > page.side - 21
+        readonly property bool packed: close && !folded
         readonly property real foldRoom: page.side + 12 - 2 * 36
         readonly property int foldSize: ours.reduce(function(most, row) { return Math.max(most, nameFont.advanceWidth(page.nameOfSet(row))) }, 0) + 28 + 18 <= foldRoom ? 15 : 13
         readonly property int foldSide: foldSize === 15 ? 14 : 11
-        readonly property bool two: !folded && ours.length < page.sets.length && wide(page.sets) + 13 + 16 * page.sets.length > room
+        readonly property bool two: !folded && ours.length < page.sets.length && (packed || wide(page.sets) + 13 + 16 * page.sets.length > room)
         readonly property int shown: two ? ours.length : page.sets.length
         readonly property real names: wide(two ? ours : page.sets) + (shown > ours.length ? 13 : 0)
         readonly property bool worded: !page.small && names + 24 * shown + reset.implicitWidth - 36 <= room
-        readonly property int size: page.small && names + 16 * shown > room ? 13 : 15          // the smallest window, long names
-        readonly property int side: names + 32 * shown + (page.small ? 0 : reset.implicitWidth - 36) <= room ? 16 : names + 24 * shown > room ? 8 : 12
+        readonly property int size: packed || page.small && names + 16 * shown > room ? 13 : 15          // the smallest window, long names
+        readonly property int side: packed ? 6 : names + 32 * shown + (page.small ? 0 : reset.implicitWidth - 36) <= room ? 16 : names + 24 * shown > room ? 8 : 12
         LevelKey {
             id: present
             objectName: "accelLevel"; folded: true; visible: head.folded; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: wanted; Layout.maximumWidth: wanted
+            Layout.topMargin: 3; Layout.bottomMargin: 3          // as high as the row of names, so nothing moves up or down where one becomes the other
             readonly property real wanted: typing ? head.foldRoom : Math.min(Math.ceil(implicitWidth), head.foldRoom)
             at: { var id = page.renaming || page.levelId; for (var i = 0; i < page.sets.length; i++) if (page.sets[i].id === id) return i; return 0 }
         }
-        Shelf { id: shelf; objectName: "accelShelf"; visible: !head.folded; Layout.fillWidth: true; Layout.preferredWidth: contentWidth; Layout.maximumWidth: contentWidth; Layout.preferredHeight: 42; Layout.leftMargin: -3; count: head.folded ? 0 : head.shown }
+        Shelf { id: shelf; objectName: "accelShelf"; visible: !head.folded; Layout.fillWidth: true; Layout.preferredWidth: contentWidth; Layout.maximumWidth: contentWidth; Layout.preferredHeight: 42; Layout.leftMargin: -3; count: head.folded ? 0 : head.shown; gap: head.packed ? 2 : 4 }
         // Beside the names, and in sight however many there are.
-        RoundKey { objectName: "accelSaveNew"; visible: page.levelId !== ""; path: "M12 5v14M5 12h14"; mark: 16; tip: t("Save as a new level", "另存为一档"); onClicked: page.saveNew() }
+        RoundKey { objectName: "accelSaveNew"; visible: page.levelId !== "" && !head.packed; path: "M12 5v14M5 12h14"; mark: 16; tip: t("Save as a new level", "另存为一档"); onClicked: page.saveNew() }
         Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
         Button {
             id: reset
@@ -788,10 +795,11 @@ Item {
         property real edge: -9999                // it stays on the page: a long line does not reach over the panes at the left
         onAboutToShow: edge = 12 - more.mapToItem(page, 0, 0).x
         // The lines are as wide as the menu, so its width is worked out from what each of them needs.
-        width: 12 + Math.max(180, share.implicitWidth, paste.implicitWidth, undoRow.visible ? undoRow.implicitWidth : 0, restoreRow.visible ? restoreRow.implicitWidth : 0, name.visible ? Math.max(name.implicitWidth, bare.implicitWidth) : 0, whose.visible ? whose.implicitWidth : 0)
+        width: 12 + Math.max(180, share.implicitWidth, paste.implicitWidth, saveRow.visible ? saveRow.implicitWidth : 0, undoRow.visible ? undoRow.implicitWidth : 0, restoreRow.visible ? restoreRow.implicitWidth : 0, name.visible ? Math.max(name.implicitWidth, bare.implicitWidth) : 0, whose.visible ? whose.implicitWidth : 0)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         background: Sheet { }
         contentItem: Column {
+            Row1 { id: saveRow; objectName: "accelSaveRow"; visible: head.packed && page.levelId !== ""; path: "M12 5v14M5 12h14"; text: t("Save as a new level", "另存为一档"); onClicked: { menu.close(); page.saveNew() } }
             Row1 { id: undoRow; objectName: "accelUndoRow"; visible: page.small; enabled: page.ready && page.view.can_undo; opacity: enabled ? 1 : .4; path: "M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"; text: t("Undo", "撤销"); onClicked: { menu.close(); page.undo() } }
             Row1 { id: restoreRow; objectName: "accelRestoreRow"; visible: page.small && !!page.level && page.level.changed === true; path: page.restoreMark; text: t("Restore default", "恢复默认"); onClicked: { menu.close(); page.restoreLevel() } }
             Row1 { id: share; objectName: "accelShare"; path: "M12 15V4m-4 4 4-4 4 4M5 13v6h14v-6"; text: t("Share this level", "分享这一档"); onClicked: { menu.close(); accel.makeCode(page.own ? page.own.id : "", true) } }
@@ -879,6 +887,8 @@ Item {
         visible: page.ready && (lost || !page.narrow && page.view.hint === true && page.view.state !== "cannot_run")
         anchors.left: parent.left; anchors.leftMargin: page.small ? 20 : 36; anchors.bottom: foot.top; anchors.bottomMargin: 14
         width: Math.min(told.implicitWidth, wardrobe.x - x - 12); height: Math.max(36, told.implicitHeight); radius: Math.min(18, height / 2); color: page.tone.key
+        // The notice stands in the same place: one of the two at a time. It keeps its room, so nothing moves.
+        opacity: toast.visible ? 0 : 1; enabled: !toast.visible
         Row {
             id: told
             leftPadding: page.small ? 12 : 14; rightPadding: page.small ? 0 : 4; spacing: page.small ? 6 : 10
@@ -1347,6 +1357,7 @@ Item {
             return left ? words + " · " + t("about {n} min left", "剩余约 {n} 分钟", {n: left}) : words
         }
         if (apply.instead) return insteadWords
+        if (apply.state === "download" && apply.shared > 0) return apply.shared >= apply.bytes ? t("Files every video needs, downloaded only once", "生成视频必需的文件，只需下载一次") : t("Includes {size} of files every video needs, downloaded only once", "其中 {size} 是生成视频必需的文件，只需下载一次", {size: win.gb(apply.shared)})
         if (apply.state === "lost") return ""
         if (making && (apply.state !== "same" || waiting)) return unstopped(t("The video being made and those queued are not affected.", "正在生成和已排队的视频不受影响。"))
         if (reading) return slow ? checkWords : ""
@@ -1368,7 +1379,7 @@ Item {
     onMakingChanged: if (!making) waiting = false
     readonly property bool troubled: ready && !!loading && (loading.state === "failed" || loading.reason === "disk_space" || loading.reason === "offline") || apply.short > 0 || apply.state === "away"
     function diskName(name) { return /^[A-Z]:$/.test(name) ? t("Drive {letter}", "{letter} 盘", {letter: name[0]}) : name }      // a drive of Windows without a name of its own
-    readonly property string fetchWords: !fetched(apply.bytes) ? t("Use this acceleration", "使用这个加速") : apply.same ? t("Download again · {size}", "重新下载 · {size}", {size: win.gb(apply.bytes)}) : t("Download and use · {size}", "下载并使用 · {size}", {size: win.gb(apply.bytes)})
+    readonly property string fetchWords: !fetched(apply.bytes) ? t("Use this acceleration", "使用这个加速") : apply.same && !(apply.shared > 0) ? t("Download again · {size}", "重新下载 · {size}", {size: win.gb(apply.bytes)}) : t("Download and use · {size}", "下载并使用 · {size}", {size: win.gb(apply.bytes)})
     readonly property string keyWords: !installed ? t("Install", "安装") : !ready ? "" : ({same: waiting ? t("Changes after this video", "当前视频完成后更换") : t("In use", "使用中"), ready: t("Use this acceleration", "使用这个加速"), lost: t("Add again", "重新添加"),
         download: fetchWords, paused: t("Continue download", "继续下载"), failed: t("Continue download", "继续下载"),
         downloading: loading && loading.reason === "offline" ? t("{n}% downloaded", "已下载 {n}%", {n: percent}) : t("Downloading {n}%", "下载中 {n}%", {n: percent}), cannot: t("Not available", "无法使用"), away: t("Not available", "无法使用"), changing: t("Changing…", "正在更换…")})[apply.state] || ""
@@ -1569,7 +1580,7 @@ Item {
         id: pasting
         objectName: "accelPasting"
         property string wrong: ""       // why the code was not taken: it stays until the code is changed, and the field stays where it is
-        parent: Overlay.overlay; x: Math.round((parent.width - width) / 2); y: Math.round((parent.height - height + (wrong ? wrongWords.height + 8 : 0)) / 2)
+        parent: Overlay.overlay; x: Math.round(((parent ? parent.width : 0) - width) / 2); y: Math.round(((parent ? parent.height : 0) - height + (wrong ? wrongWords.height + 8 : 0)) / 2)
         modal: true; focus: true; width: Math.min(420, page.width - 32); padding: 24
         background: Sheet { radius: 20 }
         Overlay.modal: Rectangle { color: page.tone.veil }
@@ -1689,7 +1700,7 @@ Item {
     Popup {
         id: saving
         objectName: "accelPlaces"
-        parent: Overlay.overlay; x: Math.round((parent.width - width) / 2); y: Math.round((parent.height - height) / 2)
+        parent: Overlay.overlay; x: Math.round(((parent ? parent.width : 0) - width) / 2); y: Math.round(((parent ? parent.height : 0) - height) / 2)
         modal: true; focus: true; padding: 24
         width: Math.min(Math.max(460, savingKeys.implicitWidth + 48), page.width - 32, (parent ? parent.width : 500) - 32)      // wide enough for its keys in every language
         background: Sheet { radius: 20 }
@@ -1788,7 +1799,10 @@ Item {
         parent: pasting.opened ? Overlay.overlay : page
         // It keeps to the pyramid's side: it never covers the kinds.
         readonly property real room: !pasting.opened && page.ready ? wardrobe.x : page.width
-        x: Math.round((parent ? pasting.opened ? parent.width : room : 0) / 2 - width / 2); y: folded ? 72 - Math.max(0, height - 80) : 72; z: 40; opacity: 0; visible: opacity > 0
+        x: Math.round((parent ? pasting.opened ? parent.width : room : 0) / 2 - width / 2); z: 40;
+        // At the foot, above the estimated time and what is noted over it, which is what a change moves: that stays in sight. Over the paste sheet, at its top.
+        y: pasting.opened ? 72 : foot.y - height - 8;       // the foot is as high as its line of words above the time, where there is one
+        opacity: 0; visible: opacity > 0
         width: Math.min(saying.implicitWidth + 36, room - 24); height: saying.implicitHeight + 18; radius: 20; color: page.tone.toast
         function hush() { clock.stop(); fading.enabled = false; opacity = 0; fading.enabled = true }      // what it was about is taken back: gone in the same frame
         Behavior on opacity { id: fading; NumberAnimation { duration: 200 } }

@@ -244,8 +244,9 @@ def register():
 
     @server.routes.get('/freevideo/launcher/models')
     async def installed_models(request):
-        return web.json_response(dict(video=video_model_there(info['engine_root']), launcher=launcher_watching(server)),
-                                 headers={'Cache-Control': 'no-store'})
+        from . import video_needs
+        said = await asyncio.to_thread(video_needs.asked, info['engine_root'], dict(request.query))
+        return web.json_response(dict(said, launcher=launcher_watching(server)), headers={'Cache-Control': 'no-store'})
 
     @server.routes.post('/freevideo/launcher/add-video')
     async def add_video(request):

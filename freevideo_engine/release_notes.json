@@ -1,29 +1,66 @@
 {
   "schema": 1,
-  "product_version": "0.8.0",
+  "product_version": "0.8.1",
   "en": {
-    "summary": "Choose the acceleration method and set up the quality levels yourself. No model has to be downloaded again after the update.",
+    "summary": "The canvas now works on a phone; a character in a prompt can be changed for another one; the interface is also in Italian and Polish.",
     "changes": [
-      "Speed (Windows and Linux): the launcher has a new \"Speed\" page. Choose between 8 acceleration methods, among them VDN, Pika, lightx2v, DMAD and FastVideo, and change the steps, attention and cache of each quality level. Settings on the web page has the same section, and the two stay in step.",
-      "Your own levels (Windows and Linux): save a combination as a level of your own and choose it in Create, on the canvas and in Edit. A creation's details say which acceleration and how many steps it was made with, and \"Reuse settings\" brings them back.",
-      "Downloads only when needed: after the update everything works as before, with no model to download again. When you choose another acceleration, only the files it needs are downloaded, and it is put to use by itself.",
-      "Disk: the \"Models\" page and Settings › Storage list how much each model takes and which levels use it, and let you delete what is no longer needed. Older model files that newer ones replace are deleted automatically, and leftover download files can be cleaned up there. When space is short for an acceleration, you are told how much is missing before the download starts.",
-      "Downloads: after a lost connection, a download goes on by itself from where it stopped.",
-      "Memory: when only an estimate says that system memory is short, the video is tried instead of refused. If memory really runs out, it stops and says so."
+      "Canvas: it now works on a phone; scan the code to open it.",
+      "Changing a character: choose the character's name in a prompt and pick another one; on the canvas, all videos that use it can be changed at once.",
+      "Canvas: select several cards to run only those, or to review only those.",
+      "Characters, scenes and props: a card can hold many images; you can see which ones a video uses, and choose others.",
+      "Autopilot: one message can carry more images and files; the instructions for connecting Codex are more complete.",
+      "Downloading a video: choose \"Download with prompt and settings\"; dropped on the canvas, it becomes a shot card with those settings.",
+      "Mac: when memory is short, generation is really tried instead of stopping early on an estimate; a retry uses a way that needs less memory.",
+      "Speed (Windows): the method chosen on the \"Speed\" page is now used to make the videos, and your own levels can be chosen; before, videos could still be made with the recommended method.",
+      "Generating: with Fast chosen, long videos made in parts now work, each part at Light; videos made at a level changed to pi-H3 no longer look broken; a loop can be continued from the task list after the page is closed or reloaded; when a person has a reference image, enhanced prompts no longer describe how that person looks.",
+      "Images: compare up to 9 side by side on a page; the image view has \"Grid\" again.",
+      "Downloads and installation: videos can be generated with only the Pika model downloaded; large files are downloaded over several connections; a quality level with missing files asks before downloading; after an offline installation, missing files can be added from the page.",
+      "Other: the interface is also in Italian and Polish; a LoRA can be added by pasting the address of its model page; prompts and media not used yet are saved with an edit; the remove button on media is hidden until needed; downloaded files are no longer named after the prompt; the mouse wheel zooms the canvas at any page or display scale."
     ]
   },
   "zh": {
-    "summary": "可以自己选加速方法、调整质量档位；更新后不需要重新下载模型。",
+    "summary": "画布在手机上也能用；提示词里的角色可以直接换成另一个；新增意大利语和波兰语。",
     "changes": [
-      "加速（Windows 和 Linux）：启动器左侧新增“加速”，可以换用不同的加速方法（VDN、Pika、lightx2v、DMAD、FastVideo 等 8 种），也可以更改每个质量档位的步数、注意力和缓存。网页的“设置”里有同样的一页，两边同步。",
-      "自己的档位（Windows 和 Linux）：调好的组合可以另存为一档，在创作面板、画布和剪辑视图里都能选。作品信息会写明用了哪种加速、多少步，“复用设置”会一起带回来。",
-      "按需下载：更新后可以照常使用，不需要重新下载模型。换用另一种加速时，只下载它需要的文件，下载完自动换上。",
-      "磁盘：“模型”页和“设置 › 存储”列出每个模型占多少、哪些档位在用，不用的可以直接删除；被新文件取代的旧模型文件会自动删除，下载留下的临时文件可以在这里清理。换用加速时如果空间不够，下载前就会说明还差多少。",
-      "下载：网络断开后，恢复时会从断开的地方自动接着下。",
-      "内存：只是估算内存不够时，会先试着生成，不再直接拒绝；真的不够时停下并说明。"
+      "画布：在手机上也能用，扫码直接打开。",
+      "更换角色：点提示词里的角色名，可以换成另一个角色；在画布上，可以一次换掉所有用到它的视频。",
+      "画布：选中几张卡，可以只运行这几张，也可以只评审这几张。",
+      "角色、场景和道具：一张卡可以放很多图片，能看到生成时用了哪几张，也可以换。",
+      "AI 全自动：一句话可以带更多图片和文件；连接 Codex 的说明更完整。",
+      "下载视频：可以选“下载（带提示词和设置）”；拖进画布，会得到带着这些设置的视频卡。",
+      "Mac：内存紧张时会真的尝试生成，不再按估算提前停下；重试会用更省内存的方式。",
+      "加速（Windows）：在“加速”页选的方法现在会用来生成视频，自己存的档位也可以选用；之前可能仍按推荐的方法生成。",
+      "生成：选“极速”也可以生成分段的长视频，各段用“轻量”；档位换用 pi-H3 后，画面不再异常；循环在页面关闭或刷新后，可以在任务列表里点“继续”；人物有参考图时，增强后的提示词不再重复描述外貌。",
+      "图像：对比时一页最多并排 9 张；图像视图加回“网格”。",
+      "下载和安装：只下载了 Pika 的模型时，也可以直接生成视频；大文件下载用多个连接；质量档位缺文件时，会先问再下载；离线安装后，可以在页面里补齐缺少的文件。",
+      "其他：新增意大利语和波兰语；可以粘贴模型页面的地址来添加 LoRA；剪辑里还没用上的提示词和素材会一起保存；素材图片上的移除按钮平时不显示；下载的文件不再用提示词命名；调整过缩放比例后，滚轮仍能缩放画布。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.8.0",
+      "en": {
+        "summary": "Choose the acceleration method and set up the quality levels yourself. No model has to be downloaded again after the update.",
+        "changes": [
+          "Speed (Windows and Linux): the launcher has a new \"Speed\" page. Choose between 8 acceleration methods, among them VDN, Pika, lightx2v, DMAD and FastVideo, and change the steps, attention and cache of each quality level. Settings on the web page has the same section, and the two stay in step.",
+          "Your own levels (Windows and Linux): save a combination as a level of your own and choose it in Create, on the canvas and in Edit. A creation's details say which acceleration and how many steps it was made with, and \"Reuse settings\" brings them back.",
+          "Downloads only when needed: after the update everything works as before, with no model to download again. When you choose another acceleration, only the files it needs are downloaded, and it is put to use by itself.",
+          "Disk: the \"Models\" page and Settings › Storage list how much each model takes and which levels use it, and let you delete what is no longer needed. Older model files that newer ones replace are deleted automatically, and leftover download files can be cleaned up there. When space is short for an acceleration, you are told how much is missing before the download starts.",
+          "Downloads: after a lost connection, a download goes on by itself from where it stopped.",
+          "Memory: when only an estimate says that system memory is short, the video is tried instead of refused. If memory really runs out, it stops and says so."
+        ]
+      },
+      "zh": {
+        "summary": "可以自己选加速方法、调整质量档位；更新后不需要重新下载模型。",
+        "changes": [
+          "加速（Windows 和 Linux）：启动器左侧新增“加速”，可以换用不同的加速方法（VDN、Pika、lightx2v、DMAD、FastVideo 等 8 种），也可以更改每个质量档位的步数、注意力和缓存。网页的“设置”里有同样的一页，两边同步。",
+          "自己的档位（Windows 和 Linux）：调好的组合可以另存为一档，在创作面板、画布和剪辑视图里都能选。作品信息会写明用了哪种加速、多少步，“复用设置”会一起带回来。",
+          "按需下载：更新后可以照常使用，不需要重新下载模型。换用另一种加速时，只下载它需要的文件，下载完自动换上。",
+          "磁盘：“模型”页和“设置 › 存储”列出每个模型占多少、哪些档位在用，不用的可以直接删除；被新文件取代的旧模型文件会自动删除，下载留下的临时文件可以在这里清理。换用加速时如果空间不够，下载前就会说明还差多少。",
+          "下载：网络断开后，恢复时会从断开的地方自动接着下。",
+          "内存：只是估算内存不够时，会先试着生成，不再直接拒绝；真的不够时停下并说明。"
+        ]
+      }
+    },
     {
       "product_version": "0.7.15",
       "en": {
@@ -424,39 +461,6 @@
           "生成时电脑不自动休眠，用电池时也一样；屏幕仍会照常关闭。可以在“设置 › 生成”里关闭。",
           "安装和启动：第一次打开时如果运行组件还在安装，页面会写明，先点“生成”也会在装好后自动开始；改进了在外接硬盘、其他账户的文件夹和部分 Windows 电脑上的安装和启动。离线安装时，只导入运行环境包也可以装好打开，视频模型之后再下载或导入。",
           "其他：剪辑、AI 全自动和提示词框的底色跟随作品的光线；生成前的提示改为一行；作品库和设置还在载入时，也可以直接返回；画布上拼接未完成时会写明，并保留上一次的结果；另一个 FreeVideo 正在运行时，AI 全自动会写明，关闭它再重试就可以继续。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.7.4",
-      "en": {
-        "summary": "Join videos on the canvas and save your own settings as nodes. This version also fixes some installation and startup problems.",
-        "changes": [
-          "Canvas, join videos: select shot cards, right-click and choose “Join selected videos” to join them in order into one new video; or choose “Join videos” on an empty spot and link shot cards to the new card. Drag to change the order. Up to 64 videos; the first one sets the picture size, and videos of other shapes get black bars.",
-          "Canvas, My nodes: right-click an image or shot card and choose “Save as node…” to keep its settings, apart from the prompt, media and LoRAs; later, right-click an empty spot and choose it under “My nodes” to make a card with the same settings.",
-          "Canvas, empty cards and menu: an empty image or shot card has “Upload” and takes a file of its kind dragged onto it; right-clicking an empty spot adds a text, image, shot or audio card right there.",
-          "Long videos: when the first part has no spoken line, the reference voice is now used in the later parts that speak.",
-          "Progress: the first time a size is made, the time is estimated from this computer's own runs at other sizes; model loading and the Fast level's decoding are also estimated more accurately.",
-          "Image library: pictures made from this version on keep their prompt after a page reload or a restart.",
-          "Installation and startup: fixed problems with the first installation on Mac, updating an offline installation from 0.6, and installing one component on Windows. On a Mac where installation did not finish, trying again with this version continues it.",
-          "Canvas, deleted characters: when a canvas that used a deleted character is reopened, its other cards show their pictures and state as usual.",
-          "Two fixes already included in 0.7.3 but not listed in its notes: a picture changed with “Edit image” on the canvas is saved as the card's new version; a conversation with the AI assistant stays on the page when the assistant uses FreeVideo's tools.",
-          "Also: the performance card can be folded and no longer flickers; unread tasks and notifications have a dot on the corner of their picture; Settings › Storage is laid out more evenly; icons line up with the words beside them; when a generation starts, the video being shown fades out fully; parts of the page opened while FreeVideo is restarting wait for it, with no need to reload."
-        ]
-      },
-      "zh": {
-        "summary": "画布可以拼接视频，也可以把常用设置存为自己的节点；同时修复了部分安装和启动问题。",
-        "changes": [
-          "画布 · 拼接视频：选中几张视频卡，右键选“拼接所选视频”，按顺序接成一段新视频；也可以在空白处右键选“拼接视频”，再把视频卡连到新卡上。顺序可以拖动调整，最多 64 段；画面大小按第 1 段，比例不同的加黑边。",
-          "画布 · 我的节点：右键图片卡或视频卡，选“存为节点…”，存下除提示词、素材和 LoRA 以外的设置；之后在空白处右键，从“我的节点”里选它，新建一张设置相同的卡。",
-          "画布 · 空卡片和菜单：空的图片卡和视频卡上新增“上传”，也可以把同类文件拖到卡上；在空白处右键，可以就地新建文字、图片、视频或音频卡。",
-          "长视频：第一段没有台词时，参考声音会用在后面有台词的段落。",
-          "进度：第一次生成某个尺寸时，按这台电脑生成其他尺寸的实际用时来估计；加载模型和极速档解码的用时也估得更准。",
-          "图片作品库：从这个版本起生成的图片，刷新页面或重新启动后仍会显示提示词。",
-          "安装和启动：修复了 Mac 首次安装、离线安装从 0.6 升级，以及 Windows 安装个别组件时遇到的问题。Mac 上没有装完的，用这个版本重试会继续安装。",
-          "画布 · 已删除的角色：重新打开用过这个角色的画布时，其他卡片照常显示画面和状态。",
-          "另有两处修复已包含在 0.7.3 中，当时没有写明：在画布上用“编辑图片”改过的图片，会保存为卡片的新版本；AI 助手使用 FreeVideo 的工具时，对话会保留在页面上。",
-          "其他：性能卡可以收起，不再闪动；未读的任务和通知在图片一角显示圆点；“设置 › 存储”排列更整齐；图标与旁边的文字对齐；开始生成时，正在显示的视频会完整淡出；FreeVideo 重新启动期间打开的内容会等它恢复，不用再刷新页面。"
         ]
       }
     }

@@ -214,7 +214,7 @@ class Engine:
                  weight_decoder='cpu', budget_ceiling_bytes=None, attention_chunk=None, task='t2va', canvas=None,
                  head_chunk=4, window_batch=1, attention_impl='torch', fast_kernels=False,
                  resident_bytes=0, attention_batch_bytes=1 << 29, plan_compute=False, memory_retry=False,
-                 step_cache=None, adaln_task=None, fast_tier=None, stream_fast_matrices=False):
+                 step_cache=None, adaln_task=None, fast_tier=None, stream_fast_matrices=False, lean_buffers=False):
         if step_cache not in (None, 'easycache-av'):
             raise ValueError('MPS supports the easycache-av step cache only')
         self.step_cache = step_cache
@@ -228,11 +228,13 @@ class Engine:
             raise ValueError('Native window attention must use torch or mlx')
         if type(resident_bytes) is not int or resident_bytes < 0:
             raise ValueError('MPS retained layer bytes must be a nonnegative integer')
-        if type(plan_compute) is not bool or type(memory_retry) is not bool:
+        if any(type(value) is not bool for value in (plan_compute, memory_retry, lean_buffers)):
             raise ValueError('MPS compute planning must be explicitly enabled or disabled')
         # A stage retried after running out of unified memory plans its smallest,
         # grouped-projection partitions whatever the fresh allowance suggests.
         self.plan_compute, self.memory_retry, self.compute = plan_compute, memory_retry, None
+        # Decided by the stage before this process started; the pass keeps it.
+        self.lean_buffers = lean_buffers
         self._ff_originals = []
         self._block_originals = []
         self.block_policy = None
@@ -463,7 +465,7 @@ class Engine:
             self.close()
             raise
 
-    def _bind_attention(self, *, head_chunk, row_chunk, ff_chunk, bounded=False):
+    def _bind_attention(self, *, head_chunk, row_chunk, ff_chunk, bounded=False, row_readout=False):
         """Bind one phase's attention and owned-buffer policy as a unit.
 
         Planning enables the bounded candidate only where the smallest original
@@ -477,7 +479,8 @@ class Engine:
             from .backends import mps_blocks, mps_grouped_qkv
             mps_blocks.validate(self.model, row_chunk=row_chunk, ff_chunk=ff_chunk)
             hybrid = mps_grouped_qkv.install(self.model, self.attention,
-                head_chunk=head_chunk, row_chunk=row_chunk, qk_prepare=self.qk_prepare)
+                head_chunk=head_chunk, row_chunk=row_chunk, qk_prepare=self.qk_prepare,
+                **(dict(row_readout=True) if row_readout else {}))
             blocks = mps_blocks.install(self.model, row_chunk=row_chunk, ff_chunk=ff_chunk)
         else:
             from .backends.mps_attention import install_hybrid
@@ -575,9 +578,11 @@ class Engine:
         from .backends.mps_linear import install as install_linear
         rows = sequence_tokens(canvas, prompt_rows)
         fast_mode = 'fast2' if vars(self).get('fast') is not None else None
+        lean = getattr(self, 'lean_buffers', False)
         computed = plan(fast_budget(self.policy['effective_allocator_limit_bytes'], fast_mode), rows['total'],
                         frames=canvas['latent_frames'], layers=len(self.model.transformer_blocks),
-                        allow_bounded=True, force_bounded=getattr(self, 'memory_retry', False))
+                        allow_bounded=True, force_bounded=getattr(self, 'memory_retry', False) or lean,
+                        **(dict(lean=True) if lean else {}))
         computed.update(tokens=rows['total'], packed_rows=rows, frames=canvas['latent_frames'],
                         admission='enforced allocator cap, after conditioning; before sampling')
         for module, original in self._ff_originals:
@@ -586,7 +591,8 @@ class Engine:
         self.linear_policy = install_linear(self.model, head_chunk=computed['head_chunk'],
                                             gate_chunk=computed['attention_chunk'])
         self._bind_attention(head_chunk=computed['head_chunk'], row_chunk=computed['attention_chunk'],
-                             ff_chunk=computed['ff_chunk'], bounded=computed.get('bounded_buffers', False))
+                             ff_chunk=computed['ff_chunk'], bounded=computed.get('bounded_buffers', False),
+                             **(dict(row_readout=True) if computed.get('readout_by_rows') else {}))
         self.attention.window_batch = computed['window_batch']
         if hasattr(self.attention, 'batch_bytes'):
             self.attention.batch_bytes = computed['attention_batch_bytes']
@@ -749,7 +755,8 @@ class Engine:
                     # Fast kernels also stream without a per-layer sync or cache
                     # release, reading the next streamed layer during this one.
                     retention.update(synchronize_layers=False, release_cache_every_layer=False,
-                                     prefetch=True, prefetch_bytes=PREFETCH_BYTES)
+                                     prefetch=(getattr(self, 'compute', None) or {}).get('prefetch') is not False,
+                                     prefetch_bytes=PREFETCH_BYTES)
                 text_residency = self._refine_prompt(prompt, early.get('schedule') or ())
                 sampling_specs = [row for row in self.specs
                                   if not row[2].startswith('token_refiner.refiner_blocks.')]

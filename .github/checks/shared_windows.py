@@ -177,8 +177,9 @@ def end_all(child):
     child.wait()
 
 
-def cut_short(here):
-    """The first installation of the acceleration is ended in the middle of the change; the next one goes on."""
+def begun(here, part, alone=False):
+    """An installation in a process of its own is ended once that part of the change has come: with its curl, or `alone`, as the task manager
+    ends one program, which leaves curl writing. The size of what is there then."""
     listed = WORK / 'catalogue.json'
     listed.write_text(json.dumps(here.spec), encoding='utf-8')
     log = (WORK / 'child.log').open('wb')
@@ -187,20 +188,45 @@ def cut_short(here):
     until, size = time.monotonic() + 900, 0
     try:
         while child.poll() is None and time.monotonic() < until:
-            here_now = io_path(here.change.parent)
-            size = max((path.stat().st_size for path in here_now.glob(here.change.name + '*partial') if path.is_file()), default=0) if here_now.is_dir() else 0
-            if size > here.row['bytes'] * .15:
+            size = arrived(here)
+            if size > here.row['bytes'] * part:
                 break
             time.sleep(.02)
         ended = child.poll() is not None
+        if alone and not ended:
+            child.kill()
+            child.wait()
     finally:
-        end_all(child)
+        if not alone or child.poll() is None:
+            end_all(child)
         log.close()
     if ended or not size:
         raise CannotTell('it was not ended in the middle: ' + (WORK / 'child.log').read_text(encoding='utf-8', errors='replace')[-600:])
-    print('    ended with %.2f of %.2f GB of the change' % (size / 1e9, here.row['bytes'] / 1e9), flush=True)
-    say(not here.look()['ready'], 'ended in the middle: it is not taken for installed')
-    say(here.usual_reads(), 'ended in the middle: the usual model is read')
+    return size
+
+
+def arrived(here):
+    folder = io_path(here.change.parent)
+    return max((path.stat().st_size for path in folder.glob(here.change.name + '*partial') if path.is_file()), default=0) if folder.is_dir() else 0
+
+
+def cut_short(here):
+    """The first installation of the acceleration is ended in the middle of the change; the next one goes on. Then, with the change taken
+    away, once more, and only the installer is ended: its curl goes on writing beside the one that comes next."""
+    gone_on(here, 'ended in the middle')
+    if 'def end_writer(' in (SOURCE / 'freevideo_engine/network.py').read_text(encoding='utf-8'):
+        io_path(here.change).unlink()
+        here.first.clear()
+        gone_on(here, 'only the installer ended', alone=True)
+    else:
+        print('NOT TRIED: only the installer ended. This source has no end_writer.', flush=True)
+
+
+def gone_on(here, words, alone=False):
+    size = begun(here, .15, alone)
+    print('    ended with %.2f of %.2f GB of the change%s' % (size / 1e9, here.row['bytes'] / 1e9, '; a little later there are %.2f' % (arrived(here) / 1e9) if alone else ''), flush=True)
+    say(not here.look()['ready'], words + ': it is not taken for installed')
+    say(here.usual_reads(), words + ': the usual model is read')
     until = time.monotonic() + 30        # the system may take a moment to let go of what an ended process held
     while True:
         try:
@@ -210,9 +236,10 @@ def cut_short(here):
             if error.reason not in ('busy', 'in_use') or time.monotonic() > until:
                 raise
             time.sleep(1)
-    began = here.first.get(here.change.name, 0)
-    say(began >= size * .9, 'it goes on where it was ended', 'the change began again at %d of %d' % (began, size))
-    say(here.look()['ready'], 'it is installed')
+    came = here.first.get(here.change.name, 0)
+    say(came >= size * .9, words + ': it goes on where it was', 'the change began again at %d of %d' % (came, size))
+    left = [path.name for path in io_path(here.change.parent).iterdir() if 'reject' in path.name or '.partial' in path.name and not path.name.endswith('.source.json')]
+    say(here.look()['ready'] and not left, words + ': it is installed, and nothing is left beside it', str(left))
 
 
 def accelerated(here):

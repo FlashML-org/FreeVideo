@@ -18,12 +18,13 @@ MAY_SKIP = ('The system accepts long paths, so the released importer works here.
 NOT_HERE = tuple('tests.test_beside_places.Disks.' + name for name in (
     'test_a_disk_this_person_cannot_write_to', 'test_a_deleted_folder_and_a_disk_that_is_gone_are_told_apart',
     'test_a_network_drive_that_does_not_answer_is_said_to_be_away')) + tuple('tests.test_windows_ssl.EveryProcess.' + name for name in (
-    'test_a_process_that_imports_aiohttp_starts_with_an_unreadable_certificate', 'test_other_systems_do_not_load_it'))
+    'test_a_process_that_imports_aiohttp_starts_with_an_unreadable_certificate', 'test_other_systems_do_not_load_it')) + (
+        'tests.test_download_parts.SeveralConnections.test_killed_and_gone_on_with',)
 # A test file, or one group of its cases, that is to run, and the file and the words in it by which a source has what it is about.
 ALSO = (('test_card_room', 'card_room.py', ''), ('test_unreadable_local_files', 'compatibility.py', 'def set_aside('),
         ('test_windows_ssl.WindowsStore', '__init__.py', 'windows_ssl'), ('test_windows_ssl.EveryProcess', '__init__.py', 'windows_ssl'),
         ('test_beside_places', 'beside_places.py', ''), ('test_accel_packages', 'beside_places.py', ''),
-        ('test_beside_download_cut', 'beside_places.py', ''))
+        ('test_beside_download_cut', 'beside_places.py', ''), ('test_download_parts', 'download_parts.py', ''))
 
 
 def has(source, name, words=''):

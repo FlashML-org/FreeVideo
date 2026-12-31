@@ -178,7 +178,7 @@ def make(root, folder):
             io_path(place).mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryFile(dir=io_path(place)):
                 pass
-            save(place / OWNER, dict(root=str(root), id=mark(place) or uuid.uuid4().hex))
+            save(place / OWNER, dict(root=str(root), id=mark(place) or uuid.uuid4().hex), durable=True)
             return place
     raise FileExistsError(str(base))
 
@@ -259,6 +259,13 @@ class Places:
 
     def own(self, folder):
         return Path(folder) == self.root / 'prepared'
+
+    def disk(self, folder=None):
+        """The same for all folders that draw on the same free space; of the installation without one."""
+        try:
+            return disk_space.disk_key(folder or self.root)
+        except OSError:
+            return str(folder)          # not there now: by itself
 
     def room(self, folder):
         """The bytes a download may still take there; the least any download leaves free is not counted."""

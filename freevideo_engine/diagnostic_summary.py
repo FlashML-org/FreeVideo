@@ -26,6 +26,8 @@ def _first_pass_of_another_request(report, engine):
     One kept from a failed attempt of this same request is part of this request's time."""
     if engine.get('first_pass_reused') is not True:
         return None
+    if engine.get('first_pass_source') == 'stopped_run':
+        return 'stopped_run'
     request = report.get('request')
     request = request if isinstance(request, dict) else {}
     preview = request.get('upscaled_preview')
@@ -320,6 +322,12 @@ def summary_report(report):
         planning_retained=len(result['resource_planning']))
     if type(engine.get('sampling_reused')) is bool:
         result['coverage']['sampling_reused'] = engine['sampling_reused']
+    resumed = diagnostic.mapping(engine.get('resumed_run') or request.get('resumed_run'))
+    if resumed:
+        # What a request sent again took from the run that stopped; `differs` names the setting that kept it from more.
+        result['resumed_run'] = {key: resumed[key] for key in ('reuse_sampling', 'reuse_first_pass', 'mismatch') if type(resumed.get(key)) is bool}
+        if isinstance(resumed.get('differs'), str) and re.fullmatch('[a-z0-9_]{1,40}', resumed['differs']):
+            result['resumed_run']['differs'] = resumed['differs']
     preview = diagnostic.mapping(report.get('preview_request'))
     if isinstance(preview.get('summary'), dict):
         # The preview an upscale continued from: an earlier request, analysed

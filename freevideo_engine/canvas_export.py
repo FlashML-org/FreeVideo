@@ -285,17 +285,45 @@ class _Pipe:
 
 
 @contextmanager
-def without_prompt(path):
-    """The file to send for `path`: itself, or a copy without the prompt and workflow, deleted afterwards."""
-    from .comfy_metadata import without_graph
+def without_prompt(path, settings=None):
+    """The file to send for `path`: itself, or a copy without the prompt and workflow, deleted afterwards. `settings`: the
+    text a copy asked for with its settings carries (film_settings.py); one it cannot be written into goes without."""
+    from .comfy_metadata import stripped_copy, without_graph
     copy = path.with_name('.download-' + os.urandom(16).hex() + path.suffix.lower())
     try:
-        yield without_graph(path, copy)
+        sent = None
+        if settings is not None:
+            try:
+                sent = stripped_copy(path, copy, settings=settings)
+            except Exception:  # noqa: BLE001 - the video itself goes all the same
+                logging.getLogger(__name__).warning('[FreeVideo] A video went into a canvas export without its settings.', exc_info=True)
+        yield sent or without_graph(path, copy)
     finally:
         copy.unlink(missing_ok=True)
 
 
-def write_zip(entries, info, send, *, stopped=lambda: False):
+def with_settings(entries, output_root):
+    """Notes on each saved video what a copy of it with its settings carries (entry['settings'], a text), and answers what
+    the confirmation says: {carry, no_prompt, no_settings}, as the library's own download does; {} when none can."""
+    from . import film_settings
+    from .comfy_library import download_settings
+    found = dict(carry=0, no_prompt=0, no_settings=0)
+    for entry in entries:
+        ref = entry['ref'] or ''
+        if entry['path'].suffix.lower() != '.mp4' or not ref.startswith('work:'):
+            continue
+        told = download_settings(output_root, ref[5:])
+        if told is None:
+            continue
+        found['carry'] += 1
+        found['no_settings'] += not told['settings']
+        found['no_prompt'] += told['settings'] and not told['prompt']
+        if told['settings']:
+            entry['settings'] = film_settings.text_of(film_settings.settings_of(output_root, ref[5:]))
+    return found if found['carry'] else {}
+
+
+def write_zip(entries, info, send, *, stopped=lambda: False, settings=False):
     """Write the export to `send(bytes)`: the files in order, then manifest.json. `stopped()` ends it early (the page
     went away). A file whose copy without the prompt cannot be made is left out and named in the manifest."""
     from .comfy_metadata import remove_leftovers
@@ -310,7 +338,7 @@ def write_zip(entries, info, send, *, stopped=lambda: False):
             member.compress_type = zipfile.ZIP_STORED
             started = False
             try:
-                with without_prompt(entry['path']) as path:
+                with without_prompt(entry['path'], entry.get('settings') if settings else None) as path:
                     started = True
                     with open(path, 'rb') as source, archive.open(member, 'w', force_zip64=True) as target:
                         while True:
@@ -348,7 +376,7 @@ def zip_name(name, title, now=None):
     return stem if stem.lower().endswith('.zip') else stem + '.zip'
 
 
-def stream(entries, info, loop, queue):
+def stream(entries, info, loop, queue, *, settings=False):
     """Write the zip on a worker thread, its chunks put on the loop's `queue` (an asyncio.Queue with a maxsize: the
     thread waits while the page has not taken the last ones, so the zip is never held whole); None ends it, an
     Exception says it failed. Returns an Event that stops the thread (the page went away)."""
@@ -367,7 +395,7 @@ def stream(entries, info, loop, queue):
 
     def work():
         try:
-            write_zip(entries, info, put, stopped=stopped.is_set)
+            write_zip(entries, info, put, stopped=stopped.is_set, settings=settings)
             put(None)
         except Exception as error:  # noqa: BLE001 - told to the route, which ends the download
             put(error)

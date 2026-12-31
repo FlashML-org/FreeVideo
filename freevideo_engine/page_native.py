@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from . import host, request_paths
+from . import disk_space, host, request_paths
 
 KINDS = ('output', 'input')
 # ComfyUI's annotated file name ("a.png [input]"): the folder named in it wins over `type`, as in ComfyUI and as the
@@ -44,8 +44,6 @@ MODEL_FOLDERS = frozenset(('checkpoints', 'configs', 'loras', 'vae', 'vae_approx
                            'gligen', 'upscale_models', 'latent_upscale_models', 'hypernetworks', 'photomaker', 'classifiers',
                            'model_patches', 'audio_encoders'))
 MODEL_FILES = ('.ckpt', '.pt', '.pt2', '.bin', '.pth', '.safetensors', '.pkl', '.sft')
-# ComfyUI's own default (--max-upload-size 100).
-UPLOAD_MOST = 100 * 1024 * 1024
 UPLOAD_KINDS = ('input',)
 NO_STORE = {'Cache-Control': 'no-store'}
 # Windows' device names, with or without an extension (older Windows also reads 'NUL .png' as the device).
@@ -105,7 +103,7 @@ def model_files(name):
 
 async def save_upload(request):
     """ComfyUI's /upload/image (image, type, subfolder, overwrite): the picture into the input folder, never over another
-    file unless asked, at most UPLOAD_MOST bytes. {'name', 'subfolder', 'type'}, or raises web.HTTPException."""
+    file unless asked, of any size the disk has room for. {'name', 'subfolder', 'type'}, or raises web.HTTPException."""
     if request.content_type != 'multipart/form-data':
         raise web.HTTPBadRequest(text='expected a form', headers=NO_STORE)
     try:
@@ -122,12 +120,10 @@ async def save_upload(request):
                 break
             if part.name == 'image' and part.filename is not None and upload is None:
                 parked = root / ('.upload-%s.part' % secrets.token_hex(8))
-                size = 0
+                room = disk_space.Received(root)
                 with open(parked, 'xb') as file:
                     while chunk := await part.read_chunk(1 << 20):
-                        size += len(chunk)
-                        if size > UPLOAD_MOST:
-                            raise web.HTTPRequestEntityTooLarge(max_size=UPLOAD_MOST, actual_size=size, headers=NO_STORE)
+                        room.add(len(chunk))
                         file.write(chunk)
                 with open(parked, 'rb') as file:
                     listed = request_paths.playlist(file.read(16))
@@ -214,6 +210,11 @@ def register(routes):
 
     @routes.post('/upload/image')
     async def upload(request):
-        return web.json_response(await save_upload(request), headers=NO_STORE)
+        try:
+            return web.json_response(await save_upload(request), headers=NO_STORE)
+        except OSError as error:
+            if not disk_space.ran_out(error):
+                raise
+            return web.json_response(dict(error='disk_full'), status=507, headers=NO_STORE)
 
     return routes

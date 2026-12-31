@@ -435,8 +435,6 @@ def _admit(machine, width, height, frames, steps, two_pass, task='t2va', refine=
             resource = mac_policy(SimpleNamespace(), dict(total_bytes=machine['ram'],
                                                          available_bytes=machine['ram']))
             admission = request_admission(resource, sampling, working_set_bytes=machine['metal'], fast_mode=fast_mode)
-            if admission['state'] == 'refuse':
-                return None, -1, 'memory'
             from .macos_compute import fast_budget
             plans = [mac_plan(fast_budget(min(resource['allocator_bytes'], machine['metal'] or resource['allocator_bytes']), fast_mode),
                               geometry(**g)['video_tokens'] + 1024 + rows['video'] + rows['audio'],

@@ -372,6 +372,7 @@ class _FreeMemory:
         self.emit(label=self.label)
 
 
+@video_colour.many_frames()
 def _lines(source, stage, video, emit, check):
     """Two passes over the clip: edge strength per frame, then thresholds from the whole clip and the drawing.
     Clip-wide thresholds keep the lines from flickering between frames."""
@@ -445,6 +446,7 @@ def _lines(source, stage, video, emit, check):
         strength_path.unlink(missing_ok=True)
 
 
+@video_colour.many_frames()
 def _infer(source, stage, video, weights, device, emit, check):
     import av
     import numpy as np

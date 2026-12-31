@@ -1,6 +1,7 @@
 """Relocatable offline bundle initialization; the GUI never imports Torch."""
 import argparse
 from contextlib import contextmanager
+import functools
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -248,6 +249,107 @@ def moved_models(root, record):
     return dict(models={name: entry for name, entry in moved.items() if entry == models[name] or came(entry)})
 
 
+def unopened(engine):
+    """The package whose engine folder this is, while no start of it has finished; else None."""
+    root = Path(engine).parent
+    if Path(engine).name != 'engine' or not kept_records.offline(root):
+        return None
+    try:
+        saved = json.loads(io_path(Path(engine) / 'machine.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return root
+    return None if isinstance(saved, dict) and saved.get('ready') else root
+
+
+def lacking(root):
+    """The rows of a package's list whose files are not there or are cut short: (of its models, of its environment). By size alone,
+    as the first look of a start; what is inside a file is checked there."""
+    models, others = [], []
+    for row in manifest(root)['files']:
+        try:
+            there = io_path(inside(root, row['path'])).stat().st_size == row['bytes']
+        except OSError:
+            there = False
+        if not there:
+            (models if row['path'].startswith('models/') else others).append(row)
+    return models, others
+
+
+def runtime(root):
+    """(python, source) of a package, as its own list of files names them."""
+    value = manifest(root)
+    return inside(root, value['python']), inside(root, value['source'])
+
+
+@functools.lru_cache(maxsize=4)
+def _list_places(root, written):
+    """What `configuration` will say of these places. Of the list itself nothing else is read: it names every file of the package."""
+    value = json.loads((io_path(root) / 'portable.json').read_text(encoding='utf-8'))
+    return {said: plain(inside(root, value[name])) for said, name in
+            (('python', 'python'), ('source', 'source'), ('model_root', 'model_root'), ('encoder_model_root', 'encoder_root'))}
+
+
+def first_places(engine):
+    """The places that the record of this installation will name after its first start, while a package was never opened: what is
+    downloaded before that start goes there, where it is looked for afterwards. {} for any other installation. Nothing is written."""
+    try:
+        package = unopened(engine)
+        if package is None:
+            return {}
+        written = io_path(package / 'portable.json').stat()
+        return dict(_list_places(package, (written.st_mtime_ns, written.st_size)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def first_record(root):
+    """The installation's record for a package that was never opened, so that acceleration can be looked at and downloaded before the
+    first video. It is the one a start writes before it has checked anything: not ready, and the start writes it anew. Run by the
+    package's own Python. While a start is under way the record is the start's, and nothing is written here."""
+    root = resolved(root)
+    value = manifest(root)
+    from .bootstrap import installed_beside
+    from .hardware import detect
+    from .locking import runtime_lock
+    hardware = detect()
+    engine = root / 'engine'
+    io_path(engine).mkdir(parents=True, exist_ok=True)
+
+    def record():
+        return dict(configuration(root, value, hardware), **installed_beside(engine))
+    try:
+        # The second lock is the one the downloads name what has arrived under.
+        with runtime_lock(engine / 'engine.lock', inherit=False), runtime_lock(engine / 'beside-download.lock', inherit=False):
+            if unopened(engine):
+                save(engine / 'machine.json', record(), durable=True)
+            return json.loads(io_path(engine / 'machine.json').read_text(encoding='utf-8'))
+    except BlockingIOError:
+        return record()
+
+
+SMALL = 1024 * 1024         # no file of a model, nor a part of one that is worth keeping, is as small as this
+
+
+def bring_home(engine, models):
+    """A picture model that came before the first start into the folder of an ordinary installation is moved as a whole to where this
+    package looks for it: else it is downloaded again, and the first one only takes room. No model that is there is replaced: a
+    folder with nothing but locks and notes in it goes along inside. Each step is one rename, so a start that is cut off anywhere
+    leaves every file in one of the two folders, and the next start goes on."""
+    old, new = Path(engine) / 'models/image_gen', Path(models) / 'image_gen'
+    try:
+        from .model_downloader import running
+        if old.is_symlink() or new.is_symlink() or not io_path(old).is_dir() or running(engine):
+            return
+        if os.path.lexists(io_path(new)):
+            if not io_path(new).is_dir() or any(size > SMALL for size, _ in listing(new).values()):
+                return
+            os.rename(io_path(new), io_path(old / ('empty-%d' % time.time_ns())))
+        io_path(new.parent).mkdir(parents=True, exist_ok=True)
+        os.rename(io_path(old), io_path(new))
+    except (OSError, ValueError):
+        pass            # held by another program, a link in it, or on another drive: it stays as it is, and the next start tries again
+
+
 def initialize(root, progress=lambda **kw: None):
     root = resolved(root)
     value = manifest(root)
@@ -308,6 +410,7 @@ def initialize(root, progress=lambda **kw: None):
                  model_revision=machine['model_revision'], verified_at_epoch=time.time()), durable=True)
         from .beside_install import put_back
         put_back(root/'engine')
+        bring_home(root/'engine', machine['model_root'])
         kept_records.mend(root/'engine')
         progress(stage='gpu', detail=hardware.gpu_name, done=1, total=1)
     return machine

@@ -3955,6 +3955,6 @@ VLM_ERRORS = {
     'vlm_invalid_json': 'The VLM did not return valid JSON',
     'out_of_memory': 'The local VLM ran out of memory',
     'timeout': 'The local VLM took longer than 10 minutes',
-    'image_size': 'An image is larger than 50 megapixels',
+    'image_size': 'An image is larger than 268 megapixels',
     'unsupported_media': 'The local VLM reads images only',
 }

@@ -65,8 +65,11 @@ def read_status(path, *, max_age=FRESH_SECONDS):
     return None
 
 
+REQUESTS = ('update', 'cancel', 'download', 'restart', 'models')      # 'models': open the step that adds model files
+
+
 def request(path, action='update'):
-    if action not in ('update', 'cancel', 'download', 'restart'):
+    if action not in REQUESTS:
         raise ValueError('Unknown launcher request')
     save(io_path(checked_real_path(path)) / 'request.json', dict(action=action, at=time.time()))
 
@@ -97,7 +100,7 @@ def take_request(path):
         file.unlink()
     except OSError:
         pass
-    return value if isinstance(value, dict) and value.get('action') in ('update', 'cancel', 'download', 'restart') else None
+    return value if isinstance(value, dict) and value.get('action') in REQUESTS else None
 
 
 def take_settings(path):

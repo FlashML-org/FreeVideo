@@ -33,9 +33,13 @@ def _sampling(root, machine, request):
         return plan(canvas, two_pass, task, base_steps=base, refine_steps=refine), []
     two_pass = bool(request.get('two_pass', True))
     # Another model has weights of its own, and tables that go with them; without a name it is the usual one.
-    from .chosen_model import OWN, choose, for_usual, made_for as steps_of, own_points, shifts
-    machine, arguments = ((machine, []) if request.get('model') == OWN else
-                          choose(machine, request['model'], request.get('model_lora', '')) if request.get('model') else for_usual(machine))
+    from .chosen_model import NotInstalled, OWN, choose, for_usual, made_for as steps_of, own_points, shifts
+    try:
+        machine, arguments = ((machine, []) if request.get('model') == OWN else
+                              choose(machine, request['model'], request.get('model_lora', '')) if request.get('model') else for_usual(machine))
+    except NotInstalled:
+        # Its own files are said where the quality level is (levels); its tables are known once it is here. The rest is needed all the same.
+        return plan(canvas, two_pass, task, scale=request.get('upscale_factor', 2)), []
     made_for, moved = steps_of(arguments), shifts(arguments)      # its time shifts have tables of their own
     from .two_pass import level_steps
     made_for = level_steps(made_for, request.get('base_steps', 8), request.get('any_first') is True and not arguments)

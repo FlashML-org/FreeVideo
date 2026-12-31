@@ -136,7 +136,7 @@ def _models(plan, retained):
     model_dir, encoder_dir = (Path(plan[name]).expanduser().resolve() for name in ('model_dir', 'encoder_dir'))
     prepared = plan.get('prepared_model')
     from . import vae_files
-    files = installation_model_files(prepared, plan.get('reuse_cache'), plan.get('sampling_caches'), vae_files.ALL)
+    files = installation_model_files(prepared, plan.get('reuse_cache'), plan.get('sampling_caches'), vae_files.ALL, shared=plan.get('only') == 'shared')
     # An installation that has the decoder's FP32 shards converts them here to FP16 instead of downloading (vae_files).
     all_files = list(files)
     mode = plan.get('verification', 'auto')

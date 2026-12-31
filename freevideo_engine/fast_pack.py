@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 import threading
 import time
 
-from . import disk_space
+from . import disk_space, download_parts
 from .keep_awake import awake_for
 from .long_paths import io_path
 from .swap_lora import PackError
@@ -329,6 +329,7 @@ def install(root, progress=None, check=None, *, engine_root=None, spec=None):
                         _receive(root, spec, ledger, row)
                         prune_failed(root, spec, row, 0)
                         _partial(_target(root, row)).unlink(missing_ok=True)
+                        download_parts.forget(_partial(_target(root, row)))
                 todo = [row for row in todo if row['file'] not in brought]
             if not todo:
                 return 'present'

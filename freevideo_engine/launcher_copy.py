@@ -18,6 +18,7 @@ ACTION_COPY = {
                            '无法自动打开该文件夹，请在文件管理器中手动打开'),
     'installation_missing': ('There is no installation information yet. Complete installation first.',
                              '尚无安装信息，请先完成安装'),
+    'not_checked': ('This computer could not be checked. Try again.', '未能检查这台电脑，请重试。'),
     'start_stopped': ('Startup canceled.', '已取消启动。'),
     'install_stopped': ('Installation stopped', '安装已停止'),
     'install_goes_on': ('Setup could not be stopped and is still running.', '未能停止安装，安装会继续。'),
@@ -343,7 +344,12 @@ EN_PLAIN = {r'\d+ files / folders scanned': 'Finding files', r'shard \d+ / \d+':
 # replacement written with \\1, \\2) and its own text.
 # Stage names the engine reports in Chinese, with their English: written (English, Chinese) so the language files collect
 # them like every other pair.
-CHINESE_STAGES = (('Checking offline packages', '检查离线包'), ('Checking packages', '检查配套包'), ('Downloading models', '下载模型'))
+CHINESE_STAGES = (('Checking offline packages', '检查离线包'), ('Checking packages', '检查配套包'), ('Downloading models', '下载模型'),
+                  # What an offline package holds, while it is imported (offline_packages.import_title).
+                  ('Importing the video model', '正在导入视频模型'), ('Importing the prompt model', '正在导入提示词模型'),
+                  ('Importing the video & audio decoder', '正在导入视频与音频解码器'), ('Importing sampling caches', '正在导入采样缓存'),
+                  ('Importing image generation models', '正在导入图像生成模型'), ('Importing runtime components', '正在导入运行组件'),
+                  ('Importing the offline package', '正在导入离线包'))
 ZH_PREFIXES = (
     MODEL_REPAIR_PROGRESS,
         ('Switched current download to ', '已切换至 '), ('Connecting to ', '正在连接'),

@@ -373,6 +373,7 @@ def _downloads_running(root):
 
 def leftovers(engine_root, *, now=None):
     """[Item] FreeVideo can remove from engine_root now, largest first. Lists only; removes nothing."""
+    from .download_parts import NAMES
     from .failed_copies import _SUFFIX
     root = Path(engine_root).resolve()
     now = time.time() if now is None else now
@@ -401,6 +402,8 @@ def leftovers(engine_root, *, now=None):
                     if side_info is not None and stat.S_ISREG(side_info.st_mode):
                         found.append(Item(side.relative_to(root).as_posix(), side_info.st_size, 'partial',
                                           'the record of a download listed with it'))
+                elif re.search(r'\.partial' + NAMES.pattern, name) and now - info.st_mtime >= STALE_PARTIAL_DAYS * DAY:
+                    found.append(Item(rel, info.st_size, 'partial', 'a part of a download unchanged for %d days' % STALE_PARTIAL_DAYS))
     runs = root / 'setup-runs'
     if _plain_entry(runs, root) is not None:
         try:

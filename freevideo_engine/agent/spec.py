@@ -532,6 +532,9 @@ def normalize(value, *, port=None):
                 fail('/preview', 'false with a level of one pass')
             if port is not None:
                 result['single_max_frames'] = single_frame_limit(result, port=port)
+            if result.get('fast_mode') and any(row.get('use') == 'original' for row in (result.get('media') or {}).get('references') or []):
+                result['level'] = 'light'   # one run of two steps cannot follow a sound used as it is (generate.py): Light, as for parts
+                as_ours(result, port)
             if result.get('level') in (*QUALITY, contract.FAST) and not _can_make(result):
                 as_ours(result, port)
             result['frames'], result['output_seconds'] = saved_length(canvas, result)

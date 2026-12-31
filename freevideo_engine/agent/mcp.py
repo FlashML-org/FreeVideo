@@ -19,7 +19,7 @@ import textwrap
 import threading
 import time
 
-from .client import ApiError, Client, DONE
+from .client import ApiError, Client, DONE, installation_language
 from ..picture_open import open_picture
 
 JOB_WAIT = 45.  # freevideo_wait only; the other waits keep 25 s. Fewer empty turns, each of which carries the whole context again.
@@ -31,6 +31,10 @@ LONG_WAIT = 600.
 TOGETHER = 1.       # calls answered less than this before the wait began are of the same message (its next one takes longer)
 SETTLE = 1.5        # how long a wait looks out for the calls sent right after it
 TOLD = ('freevideo_session_post',)      # answers with nothing to act on: "say it, then wait" goes on waiting
+# How long the first answer waits for FreeVideo's own: a client gives a server a few seconds to start, Codex about one before
+# it goes on without its tools, and FreeVideo may be busy, closed, or hold the call without an answer. What it says about the
+# graphics cards comes with freevideo_status too.
+GREETING = .4
 # The name this server goes by until the program that started it has said its own.
 UNNAMED = 'freevideo-mcp'
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
@@ -55,7 +59,7 @@ SCRIPTS_ZH = ('要写第一个文件之前（脚本、请求用的 JSON、下载
 # tool yet (it had read this and no guide).
 INSTRUCTIONS = """FreeVideo generates videos (MiniMax H3) and pictures on this computer's GPU. A request for a picture alone is one freevideo_generate_image call: no video prompt guide, no plan, no video job.
 Never answer a request with questions or a list of options, however little it says: start making it. Choose what the user did not say yourself (subject, story, length, shape, style, sound), say in one short sentence what you chose, and go on until everything asked for is done. For a film of several shots, put its story in screenplay.outline, one line per beat: FreeVideo shows it to the user as shooting starts, and you wait for no answer. Never ask whether to start, go on or change something, and do not end by offering a choice. When something is missing that nobody but the user has (a photo of a real person), first generate every shot that does not need it, in this same turn, then end with one sentence naming that one missing thing. Everything else you say as chosen, never as a question, not even with a default. Only permanently deleting the user's works and publishing in their name need their consent first, and what the user turned on themselves: a preview or a question before shooting. Then wait for their answer.
-Start with freevideo_status and freevideo_capabilities. """ + ARGUMENTS + """ Picture editing, storyboards (submit_batch), editor operations and plan are not listed in full: freevideo_tool_help {name} gives the schema, freevideo_call runs them. If a parameter is unclear, read the schema or check with freevideo_plan; do not submit a test job. Write prompts as the guide says (freevideo_prompt_guide): English sections
+Start with freevideo_status and freevideo_capabilities. Asked only to connect to FreeVideo: call freevideo_wait with timeout 0 and no id, say in one short sentence with freevideo_session_post to the session it names that you are connected, then keep calling freevideo_wait without id: the user talks to you there. """ + ARGUMENTS + """ Picture editing, storyboards (submit_batch), editor operations and plan are not listed in full: freevideo_tool_help {name} gives the schema, freevideo_call runs them. If a parameter is unclear, read the schema or check with freevideo_plan; do not submit a test job. Write prompts as the guide says (freevideo_prompt_guide): English sections
 integrated_multimodal_description / overall_soundscape / non_diegetic_music, [Shot N] cuts, (S1) <d>[Language] ...</d>
 dialogue. Generation uses continuous chains and takes minutes: submit, then call freevideo_wait (up to 45 seconds; it returns as soon as the job ends)
 or freevideo_job. Interrupted/failed/cancelled generation can continue with freevideo_resume; completed blocks stay.
@@ -206,7 +210,7 @@ Use ref to replay writes safely. Ordinary job batches go through freevideo_call 
 
 
 def preload():
-    """Load what tool calls import before stdin is read.
+    """Load what tool calls import, before the line after the first answer is read (the first answer does not wait for it).
 
     Tool calls run on threads while this thread waits on stdin. On Windows a DLL loaded for the first
     time then (numpy's OpenBLAS, loaded through spec) can wait for the client's next line, so the first
@@ -225,6 +229,7 @@ class Server:
         self.lock = threading.Lock()
         self.cancelled = set()
         self.tools = None
+        self.loaded = False
         self.calls = []
         self.waits = {}         # call id -> the thread it waits on
         self.patient = False    # this client waits for a tool as long as it takes (PATIENT)
@@ -239,11 +244,6 @@ class Server:
 
     def serve(self, stream=None):
         stream = stream or sys.stdin
-        try:
-            self.client.hello(via='mcp')
-        except (ApiError, AttributeError):
-            pass  # Starting before FreeVideo is allowed; later authenticated requests mark it online.
-        preload()
         for line in stream:
             line = line.strip()
             if not line:
@@ -273,6 +273,7 @@ class Server:
         if identity is None:
             return  # other notifications (initialized, ...)
         if method == 'tools/call':
+            self.ready()
             if self.answers(params):
                 self.beside.add(identity)
             elif params.get('name') in TOLD:
@@ -282,6 +283,31 @@ class Server:
             call.start()
         else:
             self.respond(identity, method, params)
+            self.ready()
+
+    def ready(self):
+        """On the thread that reads stdin, between two lines (preload)."""
+        if not self.loaded:
+            self.loaded = True
+            if self.tools is None:
+                self.tools = listed_tools()
+            preload()
+
+    def greet(self):
+        """Tells FreeVideo who connected; what it says about the graphics cards, if it says so in time. Starting before
+        FreeVideo is allowed: later authenticated requests mark it online."""
+        heard = []
+
+        def hello():
+            try:
+                heard.append(self.client.hello(via='mcp'))
+            except (ApiError, AttributeError):
+                pass
+        call = threading.Thread(target=hello, daemon=True)
+        call.start()
+        call.join(GREETING)
+        told = heard[0].get('graphics_cards') if heard and isinstance(heard[0], dict) else None
+        return told.get('next') or '' if isinstance(told, dict) else ''
 
     @staticmethod
     def answers(params):
@@ -309,22 +335,19 @@ class Server:
     def dispatch(self, identity, method, params):
         from .. import __version__
         if method == 'initialize':
-            from .guide import installation_language
             language = 'Chinese' if installation_language(getattr(self.client, 'root', None)) == 'zh' else 'English'
             name = (params.get('clientInfo') or {}).get('name')
             self.patient = name in PATIENT
             if isinstance(name, str) and name.strip():
                 self.client.name = name[:80]
-                try:
-                    self.client.hello(via='mcp')
-                except (ApiError, AttributeError):
-                    pass
+            cards = self.greet()
             version = params.get('protocolVersion')
+            first, rest = INSTRUCTIONS.split('\n', 1)      # a client may cut the text: how many go at once stands near the top
             return dict(protocolVersion=version if version in PROTOCOLS else PROTOCOLS[0],
                         capabilities=dict(tools=dict(listChanged=False), prompts=dict(listChanged=False),
                                           resources=dict(listChanged=False)),
                         serverInfo=dict(name='freevideo', title='FreeVideo', version=__version__),
-                        instructions=INSTRUCTIONS + '\nThis installation\'s interface language is ' + language +
+                        instructions=first + '\n' + (cards + '\n' if cards else '') + rest + '\nThis installation\'s interface language is ' + language +
                         '; reply to the user in ' + language + ', and follow their language if they switch.')
         if method == 'ping':
             return {}
@@ -431,9 +454,11 @@ class Server:
             jobs = response['jobs']
             if wait is None:
                 wait = 0 if kind == 'generate' else 25
-            if wait and len(jobs) == 1:
-                return self.wait(identity, jobs[0]['id'], wait, token), []
-            return (jobs[0] if len(jobs) == 1 else dict(jobs=jobs)), []
+            told = response.get('graphics_cards')
+            if len(jobs) != 1:
+                return dict(jobs=jobs), []
+            job = self.wait(identity, jobs[0]['id'], wait, token) if wait else jobs[0]
+            return dict(job, **({'graphics_cards': told} if told else {})), []
         if name.startswith('freevideo_drama_'):
             from .schema import DRAMA_OPERATIONS
             operation = name.removeprefix('freevideo_drama_')
@@ -655,7 +680,8 @@ def client_config(root):
         machine = json.loads((root / 'machine.json').read_text(encoding='utf-8'))
         python = machine['python']
     except (OSError, ValueError, KeyError):
-        python = sys.executable
+        from ..portable import first_places             # an offline installation has no record before its first start
+        python = first_places(root).get('python') or sys.executable
     command = [python, '-B', '-I', '-m', 'freevideo_engine.agent.mcp', '--root', str(root)]
     env = {}
     shell_command = list(command)
@@ -667,7 +693,8 @@ def client_config(root):
     server = {'command': command[0], 'args': command[1:], **({'env': env} if env else {})}
     return dict(command=command, env=env, codex='codex mcp add freevideo%s -- %s' % (
                     assignment, ' '.join(shell_quote(p) for p in shell_command)), mcp_json={'mcpServers': {'freevideo': server}},
-                claude_code='claude mcp add freevideo%s -- %s' % (
+                # For every folder: without a scope Claude Code has the tools only in the folder the line was run in.
+                claude_code='claude mcp add --scope user freevideo%s -- %s' % (
                     assignment, ' '.join(shell_quote(p) for p in shell_command)))
 
 

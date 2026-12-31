@@ -271,6 +271,8 @@ class PromptEnvelope:
         from .chosen_model import usual
         if (assets or not usual_steps(inputs)) and usual(machine) != ('', ''):
             return None
+        if not machine.get('cache'):
+            return None             # made with a model beside, which was not measured here
         cache = Path(machine['cache'])
         prepared_manifest = json.loads((cache / 'manifest.json').read_text(encoding='utf-8'))
         if prepared_manifest.get('online_lora'):

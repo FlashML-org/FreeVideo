@@ -295,6 +295,7 @@ def reference_load(rows):
     return video, seconds
 
 
+@video_colour.many_frames()
 def prepare(media, canvas, directory):
     import numpy as np
     import torch

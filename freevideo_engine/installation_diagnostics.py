@@ -299,7 +299,9 @@ def write(root, since, report):
         from .monitoring import save
         root = Path(root)
         evidence = collect(root, since)
-        payload = dict(report, schema_version=1, kind='installation', installation=evidence)
+        from .download_notes import collect as downloads
+        came = downloads(root, since=since - 1)
+        payload = dict(report, schema_version=1, kind='installation', installation=evidence, **({'downloads': came} if came else {}))
         redactor = Redactor([(str(root), '<INSTALL>')])
         cleaned = json.loads(redactor.data(json.dumps(payload).encode('utf-8'), '.json'))
         cleaned['analysis'] = enrich(summary_report(cleaned), cleaned['installation'])

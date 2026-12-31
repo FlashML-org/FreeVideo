@@ -35,11 +35,66 @@ def text_only(first=None, last=None, references=None, loras=None, conditioning=N
             and not set(assets) - {'_connected', '_audio_use', 'version'})
 
 
+def _code(source):
+    return [(path.name, path.stat().st_size, path.stat().st_mtime_ns)
+            for path in sorted((Path(source) / 'freevideo_engine').glob('*.py'))]
+
+
+def _chosen(root, machine):
+    """What this installation makes a request with that names it not: the usual model, the acceleration in use, and what the
+    quality levels and the saved sets say. Sent again, a request takes these as they are then."""
+    from . import chosen_model
+    from .accel_sets import Sets
+    kept = Sets(root).read()
+    using = kept.get('using') or {}
+    return [chosen_model.usual(machine), chosen_model.usual(machine, own=True), using.get('at'), using.get('stack'),
+            kept.get('levels'), [(row['uid'], row['stack']) for row in kept['sets']]]
+
+
+def chosen_as_now(root, at):
+    """Whether the set a request was queued with (its `at`, '' for none) is the one a request sent now would take."""
+    from . import accel_use
+    from .accel_sets import Sets
+    try:
+        return not accel_use.shown() or (at or '') == ((Sets(root).read().get('using') or {}).get('at') or '')
+    except OSError:
+        return False
+
+
+def made_by(source, root, machine, resources):
+    """The part of a request's identity that is not the request's own: the engine and the settings of the installation."""
+    from .output_settings import command_option
+    value = json.dumps([_code(source), str(root), machine['python'], resources, command_option(root), _chosen(root, machine)],
+                       sort_keys=True, default=str)
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def goes_on(output_directory, run):
+    """Whether the request of this stopped run, sent again as it was, would go on from what is finished. Read when it is to
+    be said, not when the run stops: files are cleaned up, a day passes, FreeVideo is updated."""
+    from . import macos_resume
+    from .comfy_bridge import installation, source_root
+    from .resource_settings import read
+    try:
+        state = json.loads((Path(run) / RECORD).read_text(encoding='utf-8'))
+        key = state.get('request_identity')
+        if not key or not state.get('made_by'):
+            return False
+        root, machine = installation()
+        backend = machine.get('device_backend', 'cuda')
+        if state['made_by'] != made_by(source_root(), root, machine, read(root, backend=backend)):
+            return False
+        if backend != 'mps':
+            return find(output_directory, key) is not None
+        found = macos_resume.find(output_directory, key)
+        return found is not None and macos_resume.usable(found)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def identity(source, **request):
     """One request as made by one installed engine: any changed setting or engine file is another request."""
-    code = [(path.name, path.stat().st_size, path.stat().st_mtime_ns)
-            for path in sorted((Path(source) / 'freevideo_engine').glob('*.py'))]
-    value = json.dumps(dict(request, code=code), sort_keys=True, default=str)
+    value = json.dumps(dict(request, code=_code(source)), sort_keys=True, default=str)
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
@@ -61,13 +116,16 @@ def anything_kept(run):
         return False
 
 
-def _resumable(run):
+def ended(run):
+    """Whether nothing works on this run any more and it has no video."""
     record = run / RECORD
     state = json.loads(record.read_text(encoding='utf-8'))
-    output, artifacts = run / 'video.mp4', run / 'video.artifacts'
-    if output.exists() or state.get('status') == 'reused' or _owner_alive(state, record.stat().st_mtime):
-        return False
-    if artifacts.is_symlink():
+    return not ((run / 'video.mp4').exists() or state.get('status') == 'reused' or _owner_alive(state, record.stat().st_mtime))
+
+
+def _resumable(run):
+    artifacts = run / 'video.artifacts'
+    if not ended(run) or artifacts.is_symlink():
         return False
     kept = lambda *names: all((artifacts / name).is_file() and (artifacts / name).stat().st_size for name in names)
     if kept('first-pass-step.pt'):
@@ -83,29 +141,32 @@ def _resumable(run):
     return kept('refine-input.pt') and refine_checkpoint_complete(receipt)
 
 
-def find(output_directory, key, now=None):
-    """The folder to continue in, or None. Looks at runs of today and yesterday (UTC)."""
+def runs(output_directory, key, now=None):
+    """The folders of the runs of this request of today and yesterday (UTC), the last one first."""
     now = time.time() if now is None else now
-    try:
-        root = Path(output_directory).resolve() / 'FreeVideo'
-        matches = []
-        for age in (0, 86400):
-            day = root / time.strftime('%Y-%m-%d', time.gmtime(now - age))
-            if not day.is_dir() or day.is_symlink():
+    root = Path(output_directory).resolve() / 'FreeVideo'
+    matches = []
+    for age in (0, 86400):
+        day = root / time.strftime('%Y-%m-%d', time.gmtime(now - age))
+        if not day.is_dir() or day.is_symlink():
+            continue
+        for run in day.iterdir():
+            if not FOLDER.fullmatch(run.name) or run.is_symlink():
                 continue
-            for run in day.iterdir():
-                if not FOLDER.fullmatch(run.name) or run.is_symlink():
-                    continue
-                try:
-                    record = run / RECORD
-                    if json.loads(record.read_text(encoding='utf-8')).get('request_identity') == key:
-                        matches.append((record.stat().st_mtime, run))
-                except (OSError, ValueError, AttributeError):
-                    continue
-        if not matches:
-            return None
-        run = max(matches)[1]
-        return run if _resumable(run) else None
+            try:
+                record = run / RECORD
+                if json.loads(record.read_text(encoding='utf-8')).get('request_identity') == key:
+                    matches.append((record.stat().st_mtime, run))
+            except (OSError, ValueError, AttributeError):
+                continue
+    return [run for _, run in sorted(matches, reverse=True)]
+
+
+def find(output_directory, key, now=None):
+    """The folder to continue in, or None."""
+    try:
+        run = next(iter(runs(output_directory, key, now)), None)
+        return run if run is not None and _resumable(run) else None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 

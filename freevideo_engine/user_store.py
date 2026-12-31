@@ -53,9 +53,14 @@ KEYS = {
     'freevideo.canvas.loop': 1 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
     'freevideo.app.studio_draft': 256 * KB,
+    # Which words of a prompt still say how a character looked who was changed for another (app/src/generate/oldLooks.ts): places alone.
+    'freevideo.app.old_looks': 16 * KB,
     # The image view's (app/src/image/draft.ts): prompt, boxes, seed and reference pictures, one entry for each of the last
     # eight tabs. A picture edited there keeps its strokes, which can be long.
     'freevideo.imageView.draft': 8 * MB,
+    # The loops a page is making (app/src/queue/series/kept.ts): the whole request of each, so that one whose page was closed can
+    # be gone on with. As many as there are; no number of its own. The uploads they name are held by it.
+    'freevideo.loops': 16 * MB,
     # The text of a problem report not sent yet (app/src/report): kept until it is sent or cleared.
     # The report box sets no length: as the prompt tags, this takes any text a page could keep.
     # Where 16 MB comes from: a page keeps a draft in localStorage, and MDN (Web API > Storage API > "Storage quotas and
@@ -95,6 +100,9 @@ KEYS = {
     'freevideo.canvas.workflows': 8 * MB,
     # The settings of single cards kept by earlier versions ("My nodes"), listed with the workflows: {id, name, type, settings}.
     'freevideo.canvas.nodes': 64 * KB,
+    # What changes of pictures on the canvas ask for, not made yet (app/src/cardinput/askedKept.ts):
+    # {schema: 1, rows: [{id: canvas/card, way, asked}]}. The page writes at most 300,000 characters.
+    'freevideo.canvas.asked': MB,
     # The before-generating clean hint's switch (app/src/queue/cleanHint.ts): 'on' or 'off' ("don't show again").
     'freevideo.cleanup.hint': 1 * KB,
     'freevideo.feedback-draft': 64 * KB,

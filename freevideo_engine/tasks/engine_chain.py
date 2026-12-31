@@ -129,7 +129,7 @@ class EngineChainHost(ComfyHost):
     def begin(self, record):
         """A video in parts is queued: every part has the attention chosen now."""
         from .. import accel_use, comfy_bridge
-        accel_use.stamp(record['snapshot']['prompt'], record['node'], comfy_bridge.installation_root)
+        accel_use.stamp(record['snapshot']['prompt'], record['node'], comfy_bridge.installation_root, parts=True)
 
     def submit(self, prompt_id, prompt, extra_data):
         nodes = [key for key, row in prompt.items() if isinstance(row, dict) and row.get('class_type') == 'FreeVideoGenerate']

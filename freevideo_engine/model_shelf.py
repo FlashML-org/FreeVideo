@@ -199,7 +199,7 @@ def _videos(root, seen):
         size, again = seen.size(*beside), beside_install.again_bytes(root, spec, model)
         only = there[0] if len(there) == 1 and there[0]['can'] else None
         package = only['id'][len('beside-%s-' % model):] if only else None
-        stands = beside_install.standing(root, model, spec=spec)
+        stands = beside_install.standing(root, model, lora=beside_install.only_lora(root), spec=spec)
         last = only and beside_install.last_of(root, model, package, spec=spec)     # a download of its own that stopped is no other one
         # Or the only one is a LoRA, whose row _loras makes: one that can be deleted there.
         files = {} if stands is None or not size[0] else {path: identity for path in stands.loras if (identity := _listed(root, path))}
@@ -219,6 +219,8 @@ def _videos(root, seen):
             shared += size[0]
         rows += there
     levels = [label for label, stack in chosen if not any((pieces.get(entry.get('id')) or {}).get('package') for entry in stack)]
+    if not machine.get('cache'):
+        return rows                 # no model of its own
     total, gives = seen.size(machine['cache'])
     rows.insert(0, _row('usual', 'usual', MODEL, (total + shared, gives), why='usual', used=dict(levels=[label for label, _ in chosen])))
     if not is_own(machine):

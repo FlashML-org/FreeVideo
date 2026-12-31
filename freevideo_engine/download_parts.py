@@ -1,0 +1,194 @@
+"""A large file over several connections at once, for network.download_here.
+
+One curl fetches the file in parts of 16 or 32 MiB, four at a time (`--parallel`). The unfinished file itself stays what it is with one
+connection: `<name>.partial` holds the beginning of the file without a gap, and grows by each part whose turn has come; the parts
+that are ahead lie beside it as `<name>.partial.at<where it starts, in hex>`. So every earlier version, and one connection,
+can go on from it at any time. The parts ahead are gone when the download ends or is stopped, so that nobody else has to know of
+them; those of a process that was killed are gone on with by the next one.
+
+A source that does not give parts, or not several at once (HTTP 429, 403), and a curl that cannot do it, are asked in the
+usual way: `Parts.refused`.
+"""
+import os
+import re
+import shutil
+import threading
+
+from .long_paths import io_path, is_windows, plain
+
+FROM_BYTES = 100 * 10**6        # smaller files are over before several connections help
+PART_BYTES = 16 * 2**20
+# Every part asks the site for the file anew, and a site counts that for each address on the internet (one gives 3000 in five minutes).
+# With twice the size for larger files, all that FreeVideo can fetch asks half as often as that. Larger still, and a pause would lose
+# more: the parts that are ahead come again.
+LARGE_BYTES = 256 * 2**20
+CONNECTIONS, SIDE_BY_SIDE = 4, 2        # of one file; of each of several files that are fetched at once
+WINDOWS_PATH = 260
+_running, _mutex = set(), threading.Lock()       # the unfinished files this process fetches in parts now
+NAMES = re.compile(r'\.at([0-9a-f]+)$')
+GLOBAL = ('--silent', '--show-error', '--config', '-')
+# curl's codes for a request it or the source will not do in this way: an unknown option, an address it cannot take apart, a range that is
+# not honoured (more bytes than asked for), a range that is refused.
+NOT_THIS_WAY = (2, 3, 26, 33, 63)
+TOO_MANY = ('403', '416', '429', '501', '503')
+BUSY = ('403', '429', '503')         # of these, what a site says that counts connections: those just ended may count for a moment yet
+LET_GO_SECONDS = 2
+
+
+def pieces(partial):
+    """[(where it starts, bytes, path)] of the parts beside this unfinished file."""
+    found = []
+    try:
+        for path in io_path(partial.parent).iterdir():
+            at = NAMES.search(path.name)
+            if at and path.name[:at.start()] == partial.name:
+                try:
+                    found.append((int(at[1], 16), path.stat().st_size, path))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return sorted(found)
+
+
+def forget(partial):
+    """Delete the parts beside an unfinished file, with it or because it is fetched in the usual way from here on."""
+    for _, _, path in pieces(partial):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass            # open in another program: the next look at this folder takes it
+
+
+def join(partial, coming=None):
+    """Put on the end of the unfinished file every part whose turn has come; the bytes the file then has. `coming`: how long the
+    parts will be that curl still writes, which wait until they are. A part goes only after the file with its bytes is on the disk."""
+    have = partial.stat().st_size if partial.exists() else 0
+    for start, count, path in pieces(partial):
+        if start > have or coming and count != coming.get(start, count):
+            break
+        if start + count > have:
+            with path.open('rb') as source, partial.open('ab') as output:
+                source.seek(have - start)
+                shutil.copyfileobj(source, output, 4 * 2**20)
+                output.flush()
+                os.fsync(output.fileno())
+            have = partial.stat().st_size
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass            # curl has it open for a moment more (Windows); its bytes are in the file, so it says nothing any more
+    return have
+
+
+def missing(partial, size):
+    """[(first byte, how many)] of what is neither in the unfinished file nor in a part beside it, part by part."""
+    at, rows = partial.stat().st_size if partial.exists() else 0, []
+    most = PART_BYTES * (2 if size >= LARGE_BYTES else 1)
+    for start, count, _ in [*pieces(partial), (size, 0, None)]:
+        while at < start:
+            rows.append((at, min(most, start - at)))
+            at += rows[-1][1]
+        at = max(at, start + count)
+    return rows
+
+
+def folder(partial):
+    """Where curl is started, for the parts are named without their folder. Windows starts nothing in a folder written with the
+    prefix of long paths."""
+    return plain(partial.parent)
+
+
+def wanted(partial, size, network):
+    """How many connections this file is worth: 1 is the usual way."""
+    if not size or size < FROM_BYTES or not partial.name.isascii():
+        return 1
+    if is_windows() and len(folder(partial)) + len(partial.name) > WINDOWS_PATH - 20:
+        return 1            # Windows starts no program in a folder with a longer name, and curl opens no file there by its name alone
+    have = partial.stat().st_size if partial.exists() else 0
+    if size - have <= PART_BYTES and not pieces(partial):
+        return 1
+    with _mutex:
+        others = _running - {str(partial)}
+    return SIDE_BY_SIDE if others or network.get('side_by_side') else CONNECTIONS
+
+
+class Parts:
+    """The several connections of one try of one source."""
+    def __init__(self, partial, size, connections):
+        self.partial, self.connections = partial, connections
+        self.joined = join(partial)
+        self.rows = missing(partial, size)
+        self.due, self.whole_answers = dict(self.rows), False
+        self.began = self.held()
+        with _mutex:
+            _running.add(str(partial))
+
+    def command(self, usual):
+        """The command for all parts and what goes with each, made of the usual one: curl forgets its options from one address to
+        the next, so they are given with every part."""
+        rest = [word for word in usual[1:] if word not in GLOBAL]
+        for name in ('--output', '--write-out', '--max-filesize', '--continue-at', '--speed-limit', '--speed-time'):
+            if name in rest:
+                at = rest.index(name)
+                del rest[at:at + 2]
+        self.options, index = [], 0
+        while index < len(rest):
+            value = rest[index + 1] if index + 1 < len(rest) and not rest[index + 1].startswith('--') else None
+            self.options.append((rest[index][2:], value))
+            index += 1 if value is None else 2
+        return [usual[0], '--silent', '--show-error', '--parallel', '--parallel-max', str(self.connections), '--fail-early', '--config', '-']
+
+    def plain(self):
+        """Whether curl reads all of it as it is meant: on Windows it takes a file with its options for text of another kind."""
+        return all(value is None or value.isascii() for _, value in self.options)
+
+    def config(self, source, *, slowest, stall_seconds):
+        """`source`: network.curl_config of the address and its headers. `slowest`: bytes a second of all connections together."""
+        text = []
+        for start, count in self.rows:
+            text.append(source)
+            for name, value in [*self.options, ('http1.1', None), ('range', '%d-%d' % (start, start + count - 1)), ('output', self._name(start)),
+                                ('max-filesize', str(max(count, 2**20))), ('write-out', '%{http_code}\\n'),
+                                ('speed-limit', str(max(1, slowest // self.connections))), ('speed-time', str(max(1, int(stall_seconds))))]:
+                text.append((name if value is None else name + ' = "' + (value if name == 'write-out' else value.replace('\\', '\\\\').replace('"', '\\"')) + '"').encode() + b'\n')
+            text.append(b'next\n')
+        return b''.join(text[:-1])
+
+    def _name(self, start):
+        return self.partial.name + '.at%x' % start
+
+    def held(self):
+        """The bytes that are here, in the file and ahead of it. What is whole and next is put into the file on the way."""
+        self.joined = join(self.partial, self.due)
+        return self.joined + sum(max(0, start + count - max(start, self.joined)) for start, count, _ in pieces(self.partial))
+
+    def ended(self, status):
+        """The same once curl writes no more; `status`: what it said of each part it has finished."""
+        with _mutex:
+            _running.discard(str(self.partial))
+        self.whole_answers = '200' in status.split()        # not the part that was asked for: the whole file, or some page
+        for start, count, path in pieces(self.partial):
+            wanted = self.due.get(start)
+            if wanted is not None and (count > wanted or self.whole_answers and count < wanted):
+                path.unlink(missing_ok=True)
+        self.due = {}
+        return self.held()
+
+    def got_on(self):
+        """Whether this try brought enough for the next one to be made in the same way."""
+        return self.held() - self.began >= PART_BYTES
+
+    def refused(self, code, status):
+        """curl has ended: whether this source is to be asked in the usual way from now on."""
+        return self.whole_answers or code in NOT_THIS_WAY or self.said(status) in TOO_MANY
+
+    def lets_go(self, status):
+        """How long to leave the source alone before one connection asks it, in seconds."""
+        return LET_GO_SECONDS if self.said(status) in BUSY else 0
+
+    @staticmethod
+    def said(status):
+        """The HTTP status that counts of one line for each part: that of the part that failed, which is the first (`--fail-early`)."""
+        lines = [line.strip() for line in status.splitlines()]
+        return next((line for line in lines if line not in ('000', '200', '206')), lines[0] if lines else '')

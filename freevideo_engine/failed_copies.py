@@ -30,6 +30,12 @@ _TAG = r'(?P<tag>[0-9a-f]{6,})'
 _SUFFIX = re.compile(r'(?:\.partial)?\.(?:%s)-%s' % ('|'.join(REASONS), _TAG))
 
 
+def here_since(info):
+    """When a file was last written, or put where it is. A copy from a backup keeps the time it was written; the other time of
+    its stat (made here on Windows, changed here elsewhere) is that of the copying."""
+    return max(info.st_mtime, info.st_ctime)
+
+
 def _junction(path):
     """A Windows directory junction (os.walk and Path.is_dir follow it like a folder, and it is not a symlink)."""
     try:

@@ -205,6 +205,7 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 3070 | 8&nbsp;GB | 32&nbsp;GB | 608×896 | 15.1&nbsp;s | Light | 0.7.13 | 832&nbsp;s | 0.7.15 | 780&nbsp;s&nbsp;(−52&nbsp;s) |
 | 4050&nbsp;Laptop | 6&nbsp;GB | 16&nbsp;GB | 576×928 | 9.4&nbsp;s | Light | 0.7.10 | 590&nbsp;s | 0.7.12 | 555&nbsp;s&nbsp;(−35&nbsp;s) |
 | 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 1344×768 | 5.2&nbsp;s | Light | 0.7.10 | 455&nbsp;s | 0.7.12 | 420&nbsp;s&nbsp;(−35&nbsp;s) |
+| 3050 | 8&nbsp;GB | 32&nbsp;GB | 960×544 | 7.3&nbsp;s | Light | 0.7.15 | 608&nbsp;s | 0.7.15 | GPU&nbsp;shared²⁷ |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
@@ -235,3 +236,4 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 - ²⁴ GPU shared: other programs were using about 15% of the graphics card while the video was being computed, so the run took somewhat longer than it does with the card free.
 - ²⁵ GPU shared: other programs were using about 12% of the graphics card on average during the run. With the card free, the same request is estimated at about 420 s.
 - ²⁶ GPU shared: other programs were using 8–14% of the graphics card during steps 4 to 16. With the card free, the same request is estimated at about 1700 s.
+- ²⁷ GPU shared: other programs were using about 12–20% of the graphics card during most steps of the first pass. With the card free, the same request is estimated at about 555 s.

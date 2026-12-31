@@ -171,7 +171,7 @@ def files(root, rows=None):
 
 
 def install(root, progress, check):
-    from .. import model_reuse, network, provision
+    from .. import download_parts, model_reuse, network, provision
     from ..adaln_assets import _download_plan
     from ..monitoring import save
     if ready(root):
@@ -198,6 +198,7 @@ def install(root, progress, check):
             save(ledger_path, ledger)
             for name in brought:            # what an earlier download of it left is of no more use
                 network.forget_failed(folder / name)
+                download_parts.forget(folder / (name + '.partial'))
                 for suffix in ('.partial', '.partial.source.json'):
                     with contextlib.suppress(OSError):
                         (folder / (name + suffix)).unlink()

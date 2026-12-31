@@ -21,7 +21,7 @@ GENERATE_LEASE_WAIT_SECONDS = 60.
 def command_for(machine, command, arguments):
     defaults = {}
     if command in ('generate', 'bench', 'predict', 'calibrate'):
-        defaults.update(cache=machine['cache'])
+        defaults.update(cache=machine.get('cache'))         # none of the installation's own: the request names the model it is made with
     if command in ('generate', 'predict'):
         defaults.update(base=machine['base'], checkpoint=machine['checkpoint'])
     if command in ('generate', 'encode', 'calibrate'):

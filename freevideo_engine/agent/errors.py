@@ -62,7 +62,7 @@ ERRORS = {
     'invalid_output': (409, True, 'The backend output is invalid or unavailable.', 'Restore the saved output, then POST /freevideo/agent/v1/jobs/{id}/resume; for a vision-language job, submit a new request.'),
     'vlm_invalid_json': (409, True, 'The local model returned an answer that is not valid JSON.', 'Submit the question again with format=json and a new ref.'),
     'timeout': (504, True, 'The backend did not finish within its time limit.', 'Read the job before retrying; resume generation or resubmit the question with a new ref.'),
-    'image_size': (422, False, 'The image exceeds the local model limit of 50 megapixels.', 'Resize the image to at most 50 megapixels, upload it, and submit with a new ref.'),
+    'image_size': (422, False, 'The image exceeds the limit of 268 megapixels.', 'Resize the image to at most 268 megapixels, upload it, and submit with a new ref.'),
     'unsupported_media': (422, False, 'The local model accepts images, not this media type.', 'Use POST /freevideo/agent/v1/media/frame to extract an image before asking the model.'),
     'internal_error': (500, True, 'An internal error prevented this operation from completing.', 'Read the job list and report request_id if the error persists.'),
     'local_only': (403, False, 'This works only for programs on the computer that runs FreeVideo; this request came from another device. The token is not checked.', 'Run the client on that computer and use its own address (127.0.0.1), or reach that address from here through an SSH tunnel.'),
@@ -500,8 +500,8 @@ FAILURE_REASONS = {
                            '剧本中有不符合要求的内容'),
     'invalid_seed': ('The image seed is outside the supported range',
                      '图片的随机种子超出了支持的范围'),
-    'image_size': ('The image exceeds the 50-megapixel limit',
-                   '图片超过了 5000 万像素的上限'),
+    'image_size': ('The image exceeds the 268-megapixel limit',
+                   '图片超过了 2.68 亿像素的上限'),
     'unsupported_media': ('The model that reads pictures can read only images',
                           '读取画面的模型只能读取图片'),
     'unknown_shot': ('This shot cannot be found',
@@ -839,13 +839,17 @@ def _failure_line(error):
     return re.sub(r'^(?:[\w.]*Error|[\w.]*Exception):\s*', '', line)
 
 
+# How the last error begins when memory ran out: Torch's own words, and a Mac pass's (macos_generate._stopped_for_memory).
+MEMORY_LINES = ('CUDA out of memory', 'MPS backend out of memory', 'MPS generation reached')
+
+
 def failure_reason(error):
     if isinstance(error.get('error_zh'), str) and error['error_zh'].strip():
         return error['error_zh']
     line = _failure_line(error)
     if line in FAILURE_MESSAGES_ZH:
         return FAILURE_MESSAGES_ZH[line]
-    if line.startswith(('CUDA out of memory', 'MPS backend out of memory')):
+    if line.startswith(MEMORY_LINES):
         return FAILURE_REASONS_ZH['out_of_memory']
     return FAILURE_REASONS_ZH.get(error.get('code'), '未完成')
 
@@ -857,7 +861,7 @@ def failure_reason_en(error):
     line = _failure_line(error)
     if line in FAILURE_MESSAGES_ZH:
         return line
-    if line.startswith(('CUDA out of memory', 'MPS backend out of memory')):
+    if line.startswith(MEMORY_LINES):
         return FAILURE_REASONS_EN['out_of_memory']
     return FAILURE_REASONS_EN.get(error.get('code'), 'Did not finish')
 

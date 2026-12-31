@@ -372,6 +372,9 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8190)
     args = parser.parse_args(argv)
     start_steps.step('loaded')
+    if os.environ.get('FREEVIDEO_INSTALL_ENGINE'):
+        from .uninstall_run import ask_first
+        ask_first(os.environ['FREEVIDEO_INSTALL_ENGINE'])
     logging.basicConfig(level=logging.INFO, format='%(message)s')
     args.listen = ','.join(listen_hosts(args.listen))
     from . import loopback

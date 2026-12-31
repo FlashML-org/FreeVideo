@@ -1259,9 +1259,9 @@ def complete_observation(metrics, canvas, output, artifacts, telemetry):
         # Clean prefix rows and the shorter decode have different timing from
         # ordinary text generation. Do not seed that request's history with it.
         return None
-    if preview or metrics.get('first_pass_source') == 'preview':
-        # A preview stops after its first pass, and its upscale reuses that pass
-        # from an earlier request. Neither costs what a whole request costs.
+    if preview or metrics.get('first_pass_source') in ('preview', 'stopped_run'):
+        # A preview stops after its first pass; its upscale, and a stopped run made again,
+        # reuse that pass from an earlier request. Neither costs what a whole request costs.
         return None
     ram, gpu = telemetry.get('ram', {}), telemetry.get('gpu', {})
     counts = (ram.get('ram_observation_samples'), gpu.get('samples'))

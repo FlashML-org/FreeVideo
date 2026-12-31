@@ -28,6 +28,7 @@ import uuid
 
 from . import API_VERSION, enabled
 from . import assets, attachments, editing
+from . import cards as graphics_cards
 from . import private_file
 from . import spec as specs
 from .. import canvas_origin, editor_live
@@ -326,7 +327,8 @@ def capabilities(port, jobs):
                           fps=bool(machine) and machine.get('device_backend', 'cuda') == 'cuda', voice_later=voice_later(port)),
         whitebox=whitebox_support(jobs),
         device=dict(backend=machine.get('device_backend', 'cuda') if machine else None,
-                    vram_limit_gib=machine.get('vram_gib'), ram_limit_gib=machine.get('ram_gib')),
+                    vram_limit_gib=machine.get('vram_gib'), ram_limit_gib=machine.get('ram_gib'),
+                    graphics_cards=graphics_cards.told(port.server)),
         kinds={'generate': 'Video from a prompt and optional keyframes or references',
                'assemble': 'Join finished clips into one video (cut or crossfade)',
                'vlm': 'Ask the local vision-language model about images or sampled video frames',
@@ -1040,7 +1042,7 @@ def register():
         files = conversation_files(getattr(server, '_freevideo_canvas', None), store, sid, words)
         return dict(inbox=unread[-20:], about_inbox=moved + (STOPPED_BEFORE if stopped else '') + SAID_MEANWHILE + (
             SAID_ON_CANVAS % canvas if isinstance(canvas, str) else SAID_ON_EDIT % project if isinstance(project, str) else ''),
-                    **(dict(conversation_files=files) if files else {}))
+                    **files)
 
     async def session_after(request, response):
         store = work_sessions()
@@ -1260,7 +1262,8 @@ def register():
         finally:
             errors.REQUEST_ID.reset(identity)
 
-    # The interface language, shared with the launcher: read anywhere on this computer, changed only by the page.
+    # The interface language, shared with the launcher: read anywhere on this computer, changed only by the page. Another
+    # device signed in is told which languages there are (it shows its own system's), not the choice made here.
     @routes.get('/freevideo/language')
     @routes.post('/freevideo/language')
     async def language_setting(request):
@@ -1268,7 +1271,9 @@ def register():
         from ..comfy_bridge import installation_root
         identity = errors.REQUEST_ID.set('r-' + uuid.uuid4().hex)
         try:
-            access.check(request, local=True)
+            access.check(request, local=True, lan=request.method == 'GET')
+            if owner(request) is not None:
+                return reply(await asyncio.to_thread(language_page.for_device))
             root = installation_root()
             if request.method == 'POST':
                 if not valid_page_session(request):
@@ -1705,7 +1710,7 @@ def register():
     @routes.post('/freevideo/agent/chat/attach')
     @guarded
     async def chat_attach(request):
-        from . import media
+        from . import imports, media
         if work_sessions() is None or chat['client'] is None:
             return chat_not_connected()
         limit = contract.MAX_CHAT_ATTACHMENT_BYTES
@@ -1714,7 +1719,7 @@ def register():
         with tempfile.TemporaryDirectory(prefix='.chat-attach-', dir=port.input_root) as temporary:
             # The suffix selects the image decoder; Pillow recognizes the actual content format.
             target = Path(temporary) / 'image.png'
-            size, digest = 0, hashlib.sha256()
+            size, digest, room = 0, hashlib.sha256(), imports.Room(temporary)
             with target.open('xb') as output:
                 while True:
                     chunk = await request.content.read(min(256 * 1024, limit - size + 1))
@@ -1723,6 +1728,7 @@ def register():
                     size += len(chunk)
                     if size > limit:
                         raise JobError('too_large', 'Upload exceeds limit', limit_bytes=limit)
+                    room.add(len(chunk))
                     output.write(chunk)
                     digest.update(chunk)
             async with upload_decoders:
@@ -1735,7 +1741,7 @@ def register():
             name = digest.hexdigest() + suffix
             def publish():
                 allowed_to_speak(request)
-                return attachments.publish(port.input_root, target, name, request[query_key]['name'])
+                return attachments.publish(port.input_root, target, name, request[query_key]['name'], info)
             original = await asyncio.to_thread(publish)
             return reply(dict(name=name, original_name=original, width=info['width'], height=info['height'], bytes=size), 201)
 
@@ -2200,7 +2206,7 @@ def register():
         for row in jobs.rows():
             if access.is_agent(row.get('client')):
                 seen[row['client']] = max(seen.get(row['client'], 0), row['created_at'])
-        return reply(dict(address=local_address(request), api=PREFIX, token_file=str(token_path(root)), claude_code=config['claude_code'],
+        return reply(dict(address=local_address(request), api=PREFIX, token_file=str(token_path(root)), claude_code=config['claude_code'], codex=config['codex'],
                           mcp_json=config['mcp_json'], cli=cli,
                           token_from_environment=False,
                           agents=[dict(client=name, last_seen=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(stamp)))
@@ -2265,7 +2271,7 @@ def register():
             return bool(here and store.get(here)['last_seq'])
         value = connection_guide(root, request.scheme + '://' + request.host, request[query_key].get('lang'),
                                  dict(continuation=await asyncio.to_thread(jobs.continuation_ready), editing=available()),
-                                 resumed=await asyncio.to_thread(begun))
+                                 resumed=await asyncio.to_thread(begun), cards=await asyncio.to_thread(graphics_cards.reading, server))
         if request[query_key].get('format') == 'json':
             return reply(value)
         return web.Response(text=connection_text(value), content_type='text/plain', headers={'Cache-Control': 'no-store'})
@@ -2277,7 +2283,8 @@ def register():
         connection.update(connected=True, client=value['client'], via=value['via'], last_seen_at=time.time(), rest='hello')
         chat['told'].pop(request['agent_client'], None)   # a newly connected agent has heard from no conversation yet
         unfinished = await asyncio.to_thread(jobs.productions.list, status='active', limit=5)
-        return reply(dict({key: connection[key] for key in ('connected', 'client', 'via', 'last_seen_at')}, unfinished=unfinished))
+        return reply(dict({key: connection[key] for key in ('connected', 'client', 'via', 'last_seen_at')}, unfinished=unfinished,
+                          graphics_cards=await asyncio.to_thread(graphics_cards.told, server)))
 
     @routes.get(PREFIX + '/connect/status')
     @guarded
@@ -2348,7 +2355,10 @@ def register():
             return [jobs.view(row) for row in rows]
         views = await asyncio.to_thread(read)
         notes = list(dict.fromkeys(note for row in rows for note in specs.ignored_settings(row['spec'])))
-        return reply(dict(job=views[0], jobs=views, **({'warnings': notes} if notes else {})), 200 if replay else 201)
+        # One video handed in while other cards could make more: said here, before the assistant waits for it.
+        several = len(rows) == 1 and rows[0]['kind'] == 'generate' and access.is_agent(client) and await asyncio.to_thread(graphics_cards.told, server)
+        return reply(dict(job=views[0], jobs=views, **({'warnings': notes} if notes else {}),
+                          **({'graphics_cards': several} if several and several['making_videos'] > 1 else {})), 200 if replay else 201)
 
     @routes.get(PREFIX + '/jobs')
     @guarded
@@ -3072,8 +3082,7 @@ def register():
                             value['about_inbox'] = GIVEN_BEFORE
                         from . import canvas as canvas_tools
                         files = await asyncio.to_thread(canvas_tools.conversation_files, canvases, store, sid, value['inbox'])
-                        if files:
-                            value['conversation_files'] = files
+                        value.update(files)
                         if canvases is not None:
                             from ..canvas_ops import shared
                             here = await asyncio.to_thread(canvas_tools.at_hand, shared(canvases), value['inbox'], sid)

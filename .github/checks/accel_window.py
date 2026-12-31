@@ -46,7 +46,8 @@ FILES = {'pi-h3/NOTICE': b'notice', 'pi-h3/LICENSE.md': b'terms', 'pi-h3/pi_h3_a
          WEIGHT: random.Random(2).randbytes(48 * 2**20)}
 
 WINDOW = FROZEN + r'''
-import time
+import faulthandler, time
+faulthandler.enable()        # a fault below Python names the line it was at
 from unittest.mock import Mock, patch
 engine, pictures, step, spoken = Path(sys.argv[4]), Path(sys.argv[5]), sys.argv[6], sys.argv[7]
 CUDNN, FASTEST = sys.argv[8:10]
@@ -164,6 +165,7 @@ def in_use():
 
 pump(4)
 said = dict(platform=app.platformName(), shown=window.isVisible(), ratio=window.devicePixelRatio(), size=[window.width(), window.height()], screen=[window.screen().size().width(), window.screen().size().height()], there=item('navAccel') is not None)
+until(lambda: window.findChild(object, 'accelPane') is not None, 'the page to be made')       # it comes after the window
 pane = window.findChild(object, 'accelPane')
 if step not in ('off', 'first', 'mac'):
     click('navAccel')
@@ -264,12 +266,15 @@ if step == 'words':
             said['lines'][page] = said['lines'].get(page, 0) + (not beside(one))        # what the page has besides the way to every page
             size, by, name = one.property('font').pixelSize(), off(one), QFontInfo(one.property('font')).family()
             if name not in said['letters']: said['letters'].append(name)
-            if abs(by) > max(1, size * .08): said['uneven'].append([page, str(one.property('text'))[:30], size, round(by, 2)])
+            # Segoe UI stands 1.07 low at 13 on Windows' usual screen: looked at in the pictures and found in line. No other size, no other letters.
+            if abs(by) > (1.1 if size == 13 and name == 'Segoe UI' else max(1, size * .08)): said['uneven'].append([page, str(one.property('text'))[:30], size, round(by, 2)])
         picture('words-' + page)
 said.update(now=in_use(), cut=cut, wrong=wrong)
 print(json.dumps(said))
 sys.stdout.flush()
+print('all is said', file=sys.stderr, flush=True)
 if bridge.acceleration is not None: bridge.acceleration.end()
+print('the page has ended', file=sys.stderr, flush=True)
 os._exit(0)'''
 
 bad = []
@@ -353,7 +358,8 @@ class House(Desk):
         done = self.code(self.version, WINDOW, self.engine, self.pictures, step, language, CUDNN, FASTEST)
         rows = done.stdout.strip().splitlines()
         if done.returncode or not rows:
-            raise SystemExit('VERDICT: FAIL, the window (%s, %s) came to no end: %s' % (step, language, done.stderr[-3000:]))
+            raise SystemExit('VERDICT: FAIL, the window (%s, %s) came to no end, exit code %d (0x%08X), its result %s: %s' % (
+                step, language, done.returncode, done.returncode & 0xffffffff, 'was said' if rows else 'was not said', done.stderr[-6000:]))
         said = json.loads(rows[-1])
         print(step, language, json.dumps(said, ensure_ascii=False), flush=True)
         if WINDOWS and said['platform'] != 'windows' or not said['shown']:

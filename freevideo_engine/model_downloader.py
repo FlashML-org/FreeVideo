@@ -143,6 +143,9 @@ def serve(store, *, idle=IDLE_SECONDS, sleep=time.sleep, clock=time.monotonic):
     except BlockingIOError:
         return False
     try:
+        from .uninstall_run import unfinished
+        if unfinished(store.folder):
+            return True             # the queue waits until the person has said whether FreeVideo stays
         store.recover()
         model_batches.mend(store)
         quiet = clock()
@@ -232,9 +235,13 @@ def installed_python(folder):
     """(python, source, environment) a packaged launcher starts the downloader with: the installation's own, never the
     launcher itself. Its program cannot run a module (Windows, macOS), and its files are gone once it closes (an AppImage
     is unmounted), while the download goes on. What the package set for its own program stays behind."""
+    from . import portable
     try:
-        saved = json.loads(io_path(Path(folder) / 'machine.json').read_text(encoding='utf-8'))
-        python, source = Path(saved['python']), Path(saved['source'])
+        if package := portable.unopened(folder):
+            python, source = portable.runtime(package)      # its record comes with its first start, or with the first look at its acceleration
+        else:
+            saved = json.loads(io_path(Path(folder) / 'machine.json').read_text(encoding='utf-8'))
+            python, source = Path(saved['python']), Path(saved['source'])
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise NotStarted('The installation does not say which Python runs it') from error
     if not io_path(python).is_file() or not io_path(source / 'freevideo_engine' / 'model_downloader.py').is_file():

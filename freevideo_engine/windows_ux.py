@@ -26,26 +26,45 @@ def folder_opener():
     return None
 
 
-def open_folder(folder):
-    """Show a folder in the file manager on Linux; False when no opener exists or it cannot start."""
+def _did_open(started, wait):
+    """Whether the opener `started` opened something, as far as `wait` seconds tell: one that ends with an error in that time
+    did not. One still running has the folder open (some file managers stay in it). `wait` 0 asks nothing."""
+    if not wait:
+        return True
+    import subprocess
+    try:
+        return started.wait(wait) == 0
+    except subprocess.TimeoutExpired:
+        return True
+
+
+def open_folder(folder, wait=0):
+    """Show a folder in the file manager on Linux; False when no opener exists, it cannot start, or it fails within `wait` seconds."""
     import subprocess
     from .linux_bundle import child_environment
     command = folder_opener()
     if not command:
         return False
     try:
-        subprocess.Popen(command + [str(folder)], env=child_environment(), stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        started = subprocess.Popen(command + [str(folder)], env=child_environment(), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return False
-    return True
+    return _did_open(started, wait)
 
 
-def reveal_file(path):
-    """Show `path` selected in this computer's file manager (Windows), or its folder elsewhere; False when that cannot
-    be done. Here, with the standard library only: the packaged launcher has no numpy and shows files too."""
+def reveal_file(path, wait=0):
+    """Show `path` selected in this computer's file manager (Windows, Mac), or its folder elsewhere; False when that cannot
+    be done, `wait` as in open_folder (Explorer's exit code says nothing, so it is not asked). Here, with the standard library only: the packaged launcher has no numpy and shows files too."""
+    if sys.platform == 'darwin':
+        import subprocess
+        try:
+            started = subprocess.Popen(['/usr/bin/open', '-R', str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            return False
+        return _did_open(started, wait)
     if not windows():
-        return open_folder(os.path.dirname(path))
+        return open_folder(os.path.dirname(path), wait)
     import subprocess
     try:
         with external_python():

@@ -36,6 +36,8 @@ ENGINE_SAMPLING_OPTIONS = ('steps', 'step_cache', 'shifts', 'task', 'adaln_task'
 # What a video's size, length and references say about it (geometry.geometry, and the rows its references take).
 CANVAS_NAMES = ('width', 'height', 'requested_frames', 'requested_seconds', 'frames', 'seconds', 'latent_frames',
                 'video_tokens', 'reference_video_tokens', 'reference_audio_tokens', 'reference_text_tokens')
+# The one of them that only the prompt decides.
+PROMPT_LENGTH = 'reference_text_tokens'
 # Resident blocks that a kept engine may lack against the plan and still be reused.
 RESIDENT_BLOCK_SHORTFALL = 2
 # Models given back by the bank itself, kept for the worker's status (decisions are cleared with each request).
@@ -738,7 +740,7 @@ class ModelBank:
         later change replaces are installed only for chunks that were on at load.
 
         The step count and the step cache are set on a reused engine too (Engine.set_sampling); the
-        fastest mode is built for its own steps and keeps them in the key.
+        fastest mode is built for its own steps and keeps them in the key, with its size, length and references.
         """
         options = {k: v for k, v in request['engine_options'].items() if k != 'pin_host_gb'}
         for name in ENGINE_PASS_OPTIONS:
@@ -768,6 +770,10 @@ class ModelBank:
                 if geometry.get('early_reference') is None and {'width', 'height', 'frames'} <= set(geometry):
                     # Size, length and references are given to a kept engine too (Engine.set_canvas).
                     geometry = {k: v for k, v in geometry.items() if k not in CANVAS_NAMES}
+        elif isinstance(geometry, dict) and geometry.get('early_reference') is None:
+            # The fastest mode is loaded for its size, length and references, but reads nothing of the prompt's length:
+            # two prompts for the same pictures seldom have the same one (Engine.set_canvas gives it the new one).
+            geometry = {k: v for k, v in geometry.items() if k != PROMPT_LENGTH}
         parts = dict(cache=model_identity(Path(request['cache'])/'manifest.json'),
                      options=options, geometry=geometry,
                      inputs=request.get('input_cache_dir'))

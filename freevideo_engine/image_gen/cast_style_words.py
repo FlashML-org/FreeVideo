@@ -12,6 +12,7 @@ _STYLES = (
 _MADE = r'(?:[- ](?:animation|animated|movie|film|cartoon|render(?:ed|ing)?|painting|drawing|art|illustration))?'
 _ABROAD = (
     r'dibujos? animados?|caricatura|cartoon|anime|manga|c[óo]mics?|pixar|disney|ghibli|acuarela|[óo]leo|p[íi]xel\w*|3d|ilustraci[óo]n|animaci[óo]n|'
+    r'carton[ei] animat[oi]|fumett\w+|acquerell\w+|illustrazione|animazione|'
     r'desenho animado|aquarela|pintura a óleo|ilustraç[ãa]o|animaç[ãa]o|quadrinhos|dessin animé|bande dessinée|bd|aquarelle|peinture|illustration|animation|'
     r'kartun|animasi|cat air|lukisan|ilustrasi|komik|'
     r'аниме|аніме|манг\w+|мульт\w+|пикс\w+|піксар\w*|піксел\w+|дисне\w+|акварел\w+|комикс\w*|комікс\w*|3д|иллюстрац\w+|ілюстрац\w+|анимац\w+|анімац\w+|гибли|ґіблі')
@@ -20,17 +21,17 @@ _ZH_STYLES = (
     r'羊毛[毡氈]|皮克斯|迪士尼|吉卜力|[宫宮]崎[骏駿]|[赛賽]璐璐|3D|三[维維]|CG|手[绘繪]|[蜡蠟][笔筆]|[国國][风風]|[涂塗][鸦鴉]|Q版|浮世[绘繪]|低多[边邊]形)(?:[画畫]|[动動][画畫]|渲染|[电電]影)?')
 _STYLE = re.compile(
     r'(?<!\w)(?:(?:%(en)s)%(made)s[- ](?:styled?|look)|(?:in|as) the style of (?!.{0,40}(?:photo|documentar|national geographic|realis))\w+|'
-    r'(?:estilo|style|gaya|в стиле|у стилі|в стилі|стиль)\s+(?:de\s+|du\s+|una?\s+|d[’\'])?(?:%(abroad)s)|'
+    r'(?:estilo|stile|style|gaya|в стиле|у стилі|в стилі|стиль)\s+(?:de\s+|du\s+|una?\s+|d[’\'])?(?:%(abroad)s)|'
     r'(?:zeichentrick|cartoon|comic|anime|manga|aquarell|pixar|disney|ghibli|pixel(?:art)?|knet|3d)(?:[- ](?:film|animations?))?[- ]?(?:stil|look)|'
     r'(?:мультяшн|мультипликационн|акварельн|пиксельн|піксельн|мультиплікаційн)\w+ стил\w+|'
     r'(?:çizgi film|anime|manga|karikatür|suluboya|piksel|pixar|disney|ghibli|3d|yağlı ?boya|animasyon)\s+(?:tarz|stil)\w*)(?!\w)|'
     r'%(zh)s的?(?:[画畫]?[风風]格?|感|[质質]感|效果|[样樣]式)' % dict(en=_STYLES, made=_MADE, abroad=_ABROAD, zh=_ZH_STYLES), re.IGNORECASE)
 # A piece that is nothing but the name of a kind of picture: "a red fox, watercolour", "一只狐狸，水彩画".
 _ALONE = re.compile(r'(?:an? )?(?:3d|cgi)[- ](?:render(?:ed|ing)?|animation|model)|(?:an? )?(?:cartoon|anime|manga|watercolou?r|oil painting|ink wash|pixel art|claymation|chibi|low[- ]poly|'
-                    r'cel[- ]shaded|pencil sketch|sketch|aquarell|acuarela|aquarela|aquarelle|suluboya|cat air|акварель)%s|%s' % (_MADE, _ZH_STYLES), re.IGNORECASE)
+                    r'cel[- ]shaded|pencil sketch|sketch|aquarell|acuarela|acquerello|aquarela|aquarelle|suluboya|cat air|акварель)%s|%s' % (_MADE, _ZH_STYLES), re.IGNORECASE)
 # "A watercolour of a fox", "a bronze statue of a lion".
 _PICTURE_OF = re.compile(r'(?:an?|the)?\s*(?:[\w-]+\s+){0,2}?(?:cartoon|watercolou?r|painting|drawing|sketch|illustration|render(?:ing)?|statue|sculpture|figurine|carving|puppet|mascot) of(?!\w)', re.IGNORECASE)
-_NOT = re.compile(r'(?:不要|不是|不用|不带|不帶|[并並]非|非|别|別|(?<!\w)(?:no|not|non|without|sin|sem|sans|ohne|kein\w*|nicht|tanpa|bukan|не|без))\W*(?:\w+\s+)?$', re.IGNORECASE)
+_NOT = re.compile(r'(?:不要|不是|不用|不带|不帶|[并並]非|非|别|別|(?<!\w)(?:no|not|non|without|sin|senza|sem|sans|ohne|kein\w*|nicht|tanpa|bukan|не|без))\W*(?:\w+\s+)?$', re.IGNORECASE)
 
 # Right before the animal's word. Kinds of real animals named after a material (stone marten, glass frog, 布偶猫, 石斑鱼) are not among them.
 _BEFORE = re.compile(
@@ -42,9 +43,9 @@ _BEFORE = re.compile(
     r'玻璃(?![猫貓蛙鱼魚虾蝦])|水晶(?![虾蝦鱼魚]))(?:做的|[制製]的|[织織]的|[制製]|[风風]格的)?|玻璃(?:做|[制製])的|'
     r'(?<![玩抱拿看咬])(?:木雕|石雕|玉雕|冰雕|根雕|泥塑)的?|%s)小?' % _ZH_STYLES, re.IGNORECASE)
 _STUFF = (r'(?:wood|stone|clay|glass|paper|bronze|brass|porcelain|yarn|wool|metal|ice|felt|marble|crystal|madera|piedra|bronce|porcelana|papel|barro|madeira|pedra|bois|pierre|porcelaine|'
-          r'papier|holz|stein|porzellan|kayu|kertas)')
+          r'papier|legno|pietra|bronzo|porcellana|carta|argilla|vetro|cristallo|holz|stein|porzellan|kayu|kertas)')
 _AFTER = re.compile(
-    r'\w*\s+(?:(?:de|en|aus|di|dari|(?:carved|made|sculpted|folded)\s+(?:out\s+)?(?:of|from|in))\s+' + _STUFF + r'|drawn\s+(?:in|by|with)|dessinée?|dibujad[oa]|desenhad[oa]|'
+    r'\w*\s+(?:(?:de|en|aus|di|dari|(?:carved|made|sculpted|folded)\s+(?:out\s+)?(?:of|from|in))\s+' + _STUFF + r'|drawn\s+(?:in|by|with)|dessinée?|dibujad[oa]|disegnat[oa]|dipint[oa]|desenhad[oa]|'
     r'kayu|perunggu|porselen|kertas|(?:statue|sculpture|figurine|mascot|puppet))(?!\w)|(?:木雕|石雕|玉雕|冰雕|雕像|雕塑|吉祥物)', re.IGNORECASE)
 # German makes one word of it: Holzpferd (but not Steinbock, a real animal).
 _ONE_WORD = re.compile(r'(?<!\w)(?:holz(?!bock)|stein(?!(?:marder|adler|b[oö]ck|kauz|käuz|huhn|hühn|schaf))|bronze|porzellan|papier)-?(\w+)', re.IGNORECASE)

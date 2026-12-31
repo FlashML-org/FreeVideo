@@ -34,8 +34,10 @@ IMAGE_ASPECTS = {'1:1': (1024, 1024), '16:9': (1376, 768), '9:16': (768, 1376),
                  '4:3': (1184, 896), '3:4': (896, 1184)}
 MAX_JSON_UPLOAD_BYTES = 96 * 1024 ** 2
 MAX_BODY_BYTES = 1024 * 1024
-MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 ** 2
-MAX_CHAT_ATTACHMENTS = 4
+MAX_CHAT_ATTACHMENT_BYTES = 2 * 1024 ** 3        # one still picture; what it may be is bounded by its pixels
+# Pictures a kept message may hold, and as many as one takes: 0.7.15 reads this many. A version that meets a line of the
+# conversation it does not know drops it and every line after it, so more than this has to be read a version earlier.
+CHAT_ATTACHMENTS_READ = MAX_CHAT_ATTACHMENTS = 256
 # Jobs one submission may make, takes included: a whole batch of the creation panel.
 MAX_BATCH = 10000               # jobs of one request: only so that a slip of a program (takes=10**9) does not fill the memory
 LISTED = 10000                  # films, or cards of the cast library, in one answer: whoever has more than the first page asks for all of them
@@ -144,8 +146,8 @@ CANVAS_ID = string(64, pattern=r'^[A-Za-z0-9_-]{1,64}$')
 # Files put on the message: already uploaded the way the canvas uploads a dropped file, so named as a card names them.
 CHAT_FILE = string(262, pattern=r'^input:[A-Za-z0-9_][A-Za-z0-9._ /-]*$')
 CHAT_DOCUMENT = obj(dict(name=string(255), text=string(200000)), ('name', 'text'))
-CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID, files=array(CHAT_FILE, 0, 8),
-                        file_names=array(obj(dict(ref=CHAT_FILE, name=string(255), library=SAVED), ('ref', 'name')), 0, 16), documents=array(CHAT_DOCUMENT, 0, 4), project=PROJECT, clips=array(CLIP, 0, 256), playhead=EDITOR_FRAME,
+CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID, files=array(CHAT_FILE, 0, 4096),
+                        file_names=array(obj(dict(ref=CHAT_FILE, name=string(255), library=SAVED), ('ref', 'name')), 0, 8192), documents=array(CHAT_DOCUMENT, 0, 1024), project=PROJECT, clips=array(CLIP, 0, 256), playhead=EDITOR_FRAME,
                         range=obj(dict(start=EDITOR_FRAME, end=EDITOR_FRAME), ('start', 'end'))),
                    anyOf=[{'required': [name]} for name in ('canvas', 'project', 'files', 'documents')],
                    description='Where the user wrote it and what they put on it. From the canvas: the canvas, the cards '
@@ -976,7 +978,7 @@ def cast_schema(name, *, local=False):
     sound['oneOf'][1]['properties']['url'] = picture['oneOf'][1]['properties']['url']
     sound['oneOf'][1]['allOf'] = sound['oneOf'][1]['allOf'][:1]
     fields = dict(name=string(None), description=nullable(string(None)),
-                  images=array(obj(dict(media=picture, label=enum(LABELS)), ('media',)), 0, 6),
+                  images=array(obj(dict(media=picture, label=enum(LABELS)), ('media',)), 0, CARD_PICTURES_READ),
                   voice=nullable(obj(dict(media=sound, start=number(0, LONGEST_FILE, default=0), end=number(0, LONGEST_FILE)), ('media',))),
                   loras=image_loras())
     if name == 'create':
@@ -1000,7 +1002,7 @@ def cast_schema(name, *, local=False):
     return EMPTY
 
 
-CARD_PICTURES_READ = 256  # pictures a stored card may hold (cast.py MOST_READ)
+CARD_PICTURES_READ = 256  # pictures a card may hold: 0.7.15 reads this many (cast.py MOST_READ)
 
 
 def cast_view():
@@ -1312,7 +1314,7 @@ def session_event(*, stored=False, agent_only=False, line=False, posting=False):
         variants[0]['properties']['missing'] = string(80, description='On a last message about a canvas: what only the user can add, a few words')
     if not agent_only:
         variants[0]['properties']['mid'] = CHAT_ID
-        variants[0]['properties']['attachments'] = array(CHAT_ATTACHMENT, 1, MAX_CHAT_ATTACHMENTS)
+        variants[0]['properties']['attachments'] = array(CHAT_ATTACHMENT, 1, CHAT_ATTACHMENTS_READ)
         variants[0]['properties']['whitebox'] = {'type': 'boolean', 'description': 'The user chose a white-model preview for this request.'}
         if stored and not line:
             # Only on what readers get: never written by a writer nor into a line of the conversation file (0.6.18
@@ -1977,7 +1979,10 @@ def openapi():
             # One job answers the way a submission does: the same job is also under 'job'.
             'JobAnswer': dict(job_view, properties=dict(job_view['properties'], job={'$ref': '#/components/schemas/Job'})),
             'Submitted': obj(dict(job={'$ref': '#/components/schemas/Job'},
-                jobs={'type': 'array', 'items': {'$ref': '#/components/schemas/Job'}})),
+                jobs={'type': 'array', 'items': {'$ref': '#/components/schemas/Job'}},
+                warnings={'type': 'array', 'items': {}},
+                graphics_cards=obj(dict(making_videos=number(0, integer=True), next=string()), ('making_videos',),
+                                   description='To an assistant that handed in one video where several graphics cards make videos at the same time.'))),
             'Error': obj(dict(code=enum(ERRORS),
                 message=string(), details={'type': 'array'}, next=string(), retryable={'type': 'boolean'},
                 reason=obj(dict(en=string(), zh=string()), ('en', 'zh'),

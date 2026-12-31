@@ -1,5 +1,6 @@
 """What the acceleration page has to know of an installation, read by the installation's own Python: the launcher's has none of
-the engine's packages, so it cannot say which attention is installed. Read only; the graphics card is at most asked what it is.
+the engine's packages, so it cannot say which attention is installed. The graphics card is at most asked what it is, and nothing
+is written but the first record of an installation from offline packages that was never opened.
 
 Started by processes.module_command, it answers one JSON object a line: {machine}, then {estimate}; only those named, when any are.
 What could not be read is null, with the exception's type beside it and nothing else of it.
@@ -8,13 +9,21 @@ import json
 import sys
 
 
+def installed_record():
+    """The installation's record. An installation from offline packages that was never opened has none yet: it is made here, so
+    that nobody has to open FreeVideo first."""
+    from . import portable
+    from .comfy_bridge import installation, installation_root
+    package = portable.unopened(installation_root())
+    return installation()[1] if package is None else portable.first_record(package)
+
+
 def machine_facts():
     """The machine as schemes.resolve takes it."""
-    from .comfy_bridge import installation
     from .hardware import detect
     from .kernel_capabilities import available_backends
     from .long_paths import io_path
-    root, saved = installation()
+    saved = installed_record()
     mac = saved.get('device_backend') == 'mps'
     precision = str(saved.get('prepared_format') or '').split('_')[0] or None
     try:

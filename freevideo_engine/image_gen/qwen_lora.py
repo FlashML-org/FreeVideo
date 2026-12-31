@@ -79,9 +79,9 @@ def _entries(keys):
 
 def inspect_file(path):
     """Header-only check: ``dict(ok, reason)``; reason is 'other-model', 'shape', 'empty' or 'unreadable'."""
-    from safetensors import safe_open
+    from .lora_branches import _open
     try:
-        with safe_open(str(path), framework='pt', device='cpu') as handle:
+        with _open(path) as handle:
             keys = list(handle.keys())
             groups = _entries(keys)
             if not keys:

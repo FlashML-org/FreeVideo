@@ -5,9 +5,9 @@ The model has no negative prompt. It reads a score from the `non_diegetic_music`
 about music. `for_model` is the one place where the text for the model is made out of the prompt a person wrote. The
 saved prompt stays as written.
 
-In a paragraph the same words may be a line somebody says, one shot, a moment, or half of "no music, use a harp". So only
-what stands at the very end is read as a request: after it come other requests, wanted sounds of the scene, or nothing. A
-prompt that leaves a doubt stays as it is: a request that is missed costs less than music taken from somebody who wants
+In a paragraph the same words may be a line somebody says, one shot, a moment, or half of "no music, use a harp". So what is
+read as a request stands at the very end: after it come other requests, wanted sounds of the scene, or nothing. Or it is of
+the background music, ends its sentence, and nothing in the sentences after it takes it back, however far on (`_asked_between`). A prompt that leaves a doubt stays as it is: a request that is missed costs less than music taken from somebody who wants
 it. And nothing a person wrote is ever taken out; what is asked for is only said once more, in the section for it.
 """
 import re
@@ -199,13 +199,13 @@ _EN_TAIL = (r'(?:\s+(?:please|pls|at\s+all|whatsoever|anywhere|thanks|thank\s+yo
 _ZH_EACH = r'(?:' + _any(_ZH_THINGS) + r')(?:\s*(?:和|与|及|跟|或者?|以及|还有|/)\s*' + _any(_ZH_THINGS) + r')*'
 _ZH_NO = (r'(?:请勿|不要|不用|无需|不需要|不想要|不能有|不可以有|不得有|不许有|严禁|禁止|别|勿|没有|无|不带|不加|不配|不含|不添加|不使用|不生成|不包含|'
           r'去掉|去除|移除)\s*(?:(?P<put>播放|放)|任何形式的|任何的?|一切|所有|额外的?|多余的?|给我|自动|出现|添加|加入|加上|插入|使用|生成|包含|有|加|带|配|用|含|的)*\s*')
-_ZH_TAIL = r'(?:了|的|哦|啊|吧|哈|呀|喔|谢谢|即可|就行|就好)*'
+_ZH_TAIL = r'(?:出现|了|的|哦|啊|吧|哈|呀|喔|谢谢|即可|就行|就好)*'
 _LABEL = (r'(?:audio|sounds?|(?:background\s+)?music|notes?|requirements?|(?:negative\s+)?prompt|声音|音频|音效|(?:背景)?音乐|配乐|要求|备注|注意|说明|'
           r'(?:负面|反向)?提示词)\s*[:：]\s*')
 _REQUEST = re.compile(
     r'\s*(?P<label>' + _LABEL + r')?(?:'
     r'(?:(?:make\s+sure|there\s+(?:is|should\s+be|must\s+be)|please|and|but|with|also|absolutely|i|we)\s+)*' + _EN_NO + r'\s+' + _EN_EACH + _EN_TAIL +
-    r"|(?:there|(?:the\s+)?(?:video|clip))\s+should(?:n[o’']t|\s+not)\s+(?:be|have)\s+(?:any\s+)?" + _EN_EACH + _EN_TAIL +
+    r"|(?:there|(?:the\s+)?(?:video|clip))\s+should(?:(?:n[o’']t|\s+not)\s+(?:be|have)\s+(?:any\s+)?|\s+have\s+no\s+)" + _EN_EACH + _EN_TAIL +
     r'|(?:请|但是?|而且?|并且?|也|都|同时|另外|全程|全片|(?:整个)?(?:视频|影片)[里中]?(?!没有)|我|千万|一定|最好|绝对)*(?:' + _ZH_NO + _ZH_EACH + r'\s*)+' + _ZH_TAIL +
     r'|(?:background\s+music|music|bgm|soundtrack|背景音乐|音乐|配乐)\s*[:：]\s*(?:none|no|n/a|off|无|没有|(?:不要|不用|不需要)[添加有放]*)'
     r'|' + _ZH_TERM + r'(?:请|都|也)?(?:不要|不用|不需要|无需|去掉|去除)' + _ZH_TAIL +
@@ -356,6 +356,51 @@ def _asked(text):
     return set().union(*(kinds for _, _, kinds in rows)), rows
 
 
+_ENDS = re.compile(r'[!?\n。！？]|\.(?!\w)')
+_ANOTHER = re.compile(r'\b(?:add|put|use|make|give|replace|swap|choose|pick|until|unless|except)\b|[加配换用放]|除非|除了|直到', re.I)
+
+# Said anywhere later, it may be about the request: a joke, a slip, another mind. Read widely; what it costs is a request that is missed.
+_TAKEN_BACK = re.compile(
+    r"(?:^|[.!?\n])\s*(?:not|no|nope|nah|naw|yeah|hmm+|well)\b\s*(?:[.!?,]|$)|"
+    r"\b(?:kidding|jok(?:e|ed|ing)|jk|psych|gotcha|lol|lmao|rofl|haha\w*|hehe|on\s+reflection|(?:bring|put|turn)\s+(?:it|that|the\s+music)\s+back|"
+    r"thinking\s+about\s+it|come\s+to\s+think|scratch\s+(?:that|it|the)|strike\s+(?:that|it)|never\s*mind|second\s+thoughts?|tak(?:e|ing)\s+(?:that|it|this)\s+back|"
+    r"forget\s+(?:that|it|this|what|i|about|the)|ignore\s+(?:that|it|this|what|my|the)|disregard|chang(?:ed|ing)\s+my\s+mind|cancel\s+(?:that|it|this|the)|undo|"
+    r"correction|i\s+(?:was\s+wrong|lied|misspoke|meant|mean)|my\s+(?:mistake|bad)|mistyped|typo|actually|or\s+rather|rather|instead|wait|hold\s+on|oops|"
+    r"not\s+(?:really|true|serious)|just\s+the\s+opposite|the\s+opposite|sarcas\w+|reverse\s+that|"
+    r"(?:what\s+i|i)\s+(?:just\s+)?(?:said|wrote)|(?:the\s+)?(?:above|previous|earlier|last)\s+(?:sentence|line|request|instruction|rule|part|one))\b|"
+    r'[开開]玩笑|玩笑|说笑|逗你|[骗騙]你|[骗騙]人|才怪|当真|當真|反话|反話|[说說打写寫讲講搞弄][错錯]|口[误誤]|笔误|筆誤|手[误誤滑]|算了|[还還]是|收回|撤回|作[废廢]|取消|不算|'
+    r'没说|沒說|反悔|主意|改口|改[成为為]|想了想|想一想|再想想|忘[掉了记記]|忽略|无视|無視|[划劃]掉|[删刪]掉|更正|[纠糾]正|重[来來]|其[实實]|不[对對]|等等|等一下|且慢|'
+    r'[刚剛]才|[刚剛][刚剛]|(?:上面|前面|上一?|前一?)[这這那]?[句条條]|[这這那][句条條]|相反|反[过過][来來]|哈哈|嘻嘻', re.I)
+
+
+def _asked_between(text):
+    """The requests of the first sentence, with others after it, that ends with one for no background music; [] when there is a
+    doubt. Up to its end the text is read as if it ended there; then what comes after must not make it of one part, take it
+    back, or be who says it."""
+    seen, looked = _seen(text), 0
+    if _KANA.search(seen):
+        return []
+    for found in list(_SCORE.finditer(seen))[:12]:
+        mark = _ENDS.search(seen, found.end())
+        if found.start() < looked or not mark:
+            continue
+        looked = mark.end()
+        after = seen[looked:]
+        kinds, rows = _asked(text[:looked]) if after.strip() else (set(), [])
+        if 'music' not in kinds or not any(_SCORE.search(seen, start, end) for start, end, _ in rows):
+            continue
+        near = [each for each in _ENDS.split(after) if each.strip()][:2]
+        if not any(_WHOLE.search(seen, start, end) for start, end, _ in rows) and (
+                _SHOT.search(after) or _ONE_OF_THEM.search(after) or any(map(_MOMENT.search, near))):
+            continue
+        if _TAKEN_BACK.search(after):
+            continue
+        if near and (_ANOTHER.search(near[0]) or _SPOKEN.search(near[0]) and '\ufffc' not in near[0]):
+            continue
+        return rows
+    return []
+
+
 # The three rules ---------------------------------------------------------------------------------------------------
 
 
@@ -375,7 +420,8 @@ def no_music(text):
     seen, asked = _seen(scene), False
     for start, end in [(0, sounds.start()), (sounds.start(), len(scene))] if sounds else [(0, len(scene))]:
         kinds, rows = _asked(scene[start:end])
-        if 'music' in kinds:
+        rows = rows if 'music' in kinds else _asked_between(scene[start:end])
+        if rows:
             asked = True
             for a, b, _ in rows:
                 seen = seen[:start + a] + ' ' * (b - a) + seen[start + b:]

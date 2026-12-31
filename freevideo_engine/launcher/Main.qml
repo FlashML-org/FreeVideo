@@ -106,6 +106,10 @@ ApplicationWindow {
     property bool narrow: width < 640
     property bool shortWindow: height < 700
     property bool firstPickOffline: false
+    onFirstPickOfflineChanged: backend.pickOffline(firstPickOffline)
+    // Model packages alone: the environment comes from the internet, and there certainly is none (session.needs_connection).
+    readonly property bool noInternet: !!s.offline.no_internet && (s.page === "comfy" ? firstPickOffline : offlineSelected)
+    readonly property string noInternetText: t("Connect to the internet to install the environment.", "运行环境需要联网安装。请连接网络后继续。")
     readonly property bool reuseSelected: (s.form.model_dirs || []).length > 0
     // The model step of a first automatic install: download the models, or use existing model folders. Every other way
     // into the model step (an installation already there, the offline environment, model packages) keeps its page.
@@ -144,13 +148,13 @@ ApplicationWindow {
     readonly property string uiLanguage: s.ui_language || (s.zh ? "zh-Hans" : "en")
     // A language besides English and Chinese: its Settings row is named Language too, for whoever cannot read it.
     readonly property bool languageFromFile: ["en", "zh-Hans", "zh-Hant"].indexOf(uiLanguage) < 0
-    // The release notes are written in English and Chinese only: any other language says so over them.
+    // The release notes are written in English and Chinese: any other language says so over those it has no words for.
     readonly property bool notesInEnglish: !s.notes_zh && uiLanguage !== "en"
     readonly property var catalog: backend.catalog
     function fill(text, values) {
         return values ? String(text).replace(/\{(\w+)\}/g, (whole, name) => Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : whole) : text
     }
-    // A button's name quoted in a sentence ("Connect again", “重新连接”, 「重新連線」, «Подключить снова», „Erneut verbinden“)
+    // A button's name quoted in a sentence ("Connect again", “重新连接”, 「重新連線」, «Подключить снова», „Erneut verbinden“, „Połącz ponownie”)
     // is never split over two lines: on screen only, its spaces become no-break spaces, and word joiners go between
     // Chinese or Japanese characters (Korean, like the languages written with spaces, needs only the no-break spaces).
     // The language files and anything copied keep the plain text. Only the quotation marks are read, in any language; a
@@ -161,17 +165,18 @@ ApplicationWindow {
             const chars = Array.from(name.replace(/ /g, "\u00a0"))
             return chars.map((c, i) => i && (ideograph(c) || ideograph(chars[i - 1])) ? "\u2060" + c : c).join("")
         }
-        return String(text ?? "").replace(/"([^"\n]{1,32})"|“([^“”\n]{1,32})”|「([^「」\n]{1,32})」|『([^『』\n]{1,32})』|«([^«»\n]{1,32})»|„([^„“”\n]{1,32})“/g,
+        return String(text ?? "").replace(/"([^"\n]{1,32})"|“([^“”\n]{1,32})”|「([^「」\n]{1,32})」|『([^『』\n]{1,32})』|«([^«»\n]{1,32})»|„([^„“”\n]{1,32})[“”]/g,
             function (whole, a, b, c, d, e, f) {
                 const name = a ?? b ?? c ?? d ?? e ?? f
                 return whole.slice(0, whole.length - name.length - 1) + hold(name) + whole.slice(-1)
             })
     }
-    // Russian and Ukrainian: a one- or two-letter preposition, conjunction or negation stays on the line of the word after
+    // Russian, Ukrainian and Polish: a one- or two-letter preposition, conjunction or negation stays on the line of the word after
     // it (the page's SHORT_WORDS in web/i18n.js). Done where the text is shown; the language files keep plain spaces.
     readonly property var shortWords: ({
         ru: ["в", "во", "к", "ко", "с", "со", "о", "об", "от", "до", "по", "за", "на", "из", "у", "и", "а", "но", "да", "не", "ни"],
-        uk: ["в", "у", "з", "із", "зі", "о", "до", "на", "по", "за", "від", "і", "й", "а", "та", "чи", "не", "ні"]
+        uk: ["в", "у", "з", "із", "зі", "о", "до", "на", "по", "за", "від", "і", "й", "а", "та", "чи", "не", "ні"],
+        pl: ["a", "i", "o", "u", "w", "z", "we", "ze", "do", "na", "po", "od", "za"]
     })
     function holdShortWords(text, language) {
         const words = shortWords[String(language || uiLanguage).split("-")[0]]
@@ -295,7 +300,20 @@ ApplicationWindow {
         return Array.from(String(text)).map(ch => Object.prototype.hasOwnProperty.call(table, ch) ? table[ch] : ch).join("")
     }
     function releaseVersion(value) { return value && value.product_version ? "v" + value.product_version : value && value.version || "—" }
-    function releaseSummary(value) { return value && value.release_notes ? value.release_notes[s.notes_zh ? "zh" : "en"].summary : "" }
+    // The notes of a version in the interface language when the language file holds every sentence of them (web/i18n.js
+    // notesHeld), else null: they are never half in one language and half in English.
+    function notesHeld(value) {
+        const written = value && value.release_notes
+        if (!catalog || s.notes_zh || !written || written.en.changes.length !== written.zh.changes.length) return null
+        const lines = side => [side.summary].concat(Array.from(side.changes))
+        const zh = lines(written.zh), own = key => typeof catalog[key] === "string" ? catalog[key] : null
+        const words = lines(written.en).map((line, i) => own(line + "\u241f" + zh[i]) ?? own(line))
+        if (!words.every(Boolean)) return null
+        const shown = words.map(line => holdShortWords(holdNames(line)))
+        return {summary: shown[0], changes: shown.slice(1)}
+    }
+    function notesOf(value) { return notesHeld(value) || (value && value.release_notes ? value.release_notes[s.notes_zh ? "zh" : "en"] : null) }
+    function releaseSummary(value) { const notes = notesOf(value); return notes ? notes.summary : "" }
     readonly property var currentRelease: s.update.current_release || {version: s.update.current}
     readonly property var engineRelease: s.update.engine_release || {}
     readonly property string engineBuild: engineRelease.version || s.update.installed || ""
@@ -433,6 +451,8 @@ ApplicationWindow {
     // A card whose way out is the user's own step (open a newer launcher, move a file) marks itself manual:
     // retrying first cannot help, so it is not the primary action.
     readonly property bool manualFailure: !!s.retry_kind && s.failure.manual === true
+    // The card asks for the environment package: its own button is the one that leads on.
+    readonly property bool restoreAsked: s.failure.kind === "offline-files" && !s.repair_offered
     // The crowded model folder card's own button leads; the footer's retry stays, as a secondary button, for after the folder
     // was removed. A package's own folder offline has no button on the card: there the footer's retry leads.
     readonly property bool crowdedFolderCard: s.failure.kind === "model-folder-crowded" && (!s.failure.offline || !!s.failure.removable)
@@ -600,6 +620,7 @@ ApplicationWindow {
         if (phase === "downloading" && s.update.background) return t("Downloading v{version} in the background", "正在后台下载 v{version}", {version: s.update.candidate ? s.update.candidate.product_version || "" : ""})
         if (phase === "downloading" && s.update.stage === "verifying") return t("Checking the update", "正在校验更新")
         if (phase === "downloading" && s.update.stage === "preparing") return t("Preparing to install", "正在准备安装")
+        if (phase === "downloading" && s.update.stage === "again") return t("A file did not pass its check; downloading it again {percent}", "文件校验未通过，正在重新下载 {percent}", {percent: percent(s.update.progress)})
         if (phase === "downloading" && s.update.stage === "switching") return t("Switching download source {percent}", "正在切换下载源 {percent}", {percent: percent(s.update.progress)})
         if (phase === "downloading") return t("Downloading update {percent}", "正在下载更新 {percent}", {percent: percent(s.update.progress)})
         if (phase === "waiting" && s.update.waits_for === "download") return t("Stopping the model download, then updating", "正在停止模型下载，然后更新")
@@ -649,8 +670,8 @@ ApplicationWindow {
     Timer {
         id: bringSoon; interval: 60
         onTriggered: {
-            [runtimeImportNotice, offlineImportNotice].forEach(function(line) { bringIntoView(line, scroll) });
-            [modelsImportNotice, modelsImportFailure].forEach(function(line) { bringIntoView(line, modelsScroll) })
+            [runtimeImportNotice, offlineImportNotice, runtimeImportLine, offlineImportLine].forEach(function(line) { bringIntoView(line, scroll) });
+            [modelsImportNotice, modelsImportFailure, modelsImportLine].forEach(function(line) { bringIntoView(line, modelsScroll) })
         }
     }
     function bringIntoView(item, pane) {
@@ -869,7 +890,7 @@ ApplicationWindow {
                     }
                     FMeter { Layout.fillWidth: true; fraction: win.fraction(s.overall); active: true; subdued: true }
                     // Two lines at most, so a whole sentence (the check's) is read, not cut off; a longer step name still ends in "…".
-                    FText { objectName: "busyNote"; text: win.checkingNewModel ? t("FreeVideo starts automatically when the check is done.", "检查完成后自动启动 FreeVideo。") : s.overall.label || t("Preparing…", "正在准备…"); font.pixelSize: theme.micro; color: theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
+                    FText { objectName: "busyNote"; text: win.checkingNewModel ? t("FreeVideo starts automatically when the check is done.", "检查完成后自动启动 FreeVideo。") : s.overall.label || (s.stopping ? t("Stopping…", "正在停止…") : t("Preparing…", "正在准备…")); font.pixelSize: theme.micro; color: theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
                 }
             }
             FButton {
@@ -1034,12 +1055,15 @@ ApplicationWindow {
                     }
                 }
 
-                // Not for the task this page already shows, with its own progress and Pause: installing, or starting FreeVideo.
-                FText { objectName: "operationBusyReason"; visible: !s.can_manage && !s.action_notice && !(s.busy && !s.cleanup.busy && (s.page === "progress" || s.page === "launcher")); text: s.busy_reason; color: theme.muted; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
+                // Not for the task this page already shows, with its own progress and Pause: installing, or starting FreeVideo. Nor on the
+                // launch page for an update being fetched: its card says so, and FreeVideo can be launched meanwhile.
+                FText { objectName: "operationBusyReason"; visible: !s.can_manage && !s.action_notice && !(s.busy && !s.cleanup.busy && (s.page === "progress" || s.page === "launcher")) && !(s.page === "launcher" && s.only_updating); text: s.busy_reason; color: theme.muted; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
 
                 Rectangle {
                     id: failureCard
                     objectName: "failureCard"; visible: !!s.error && !low; Layout.fillWidth: true
+                    // As far from the next card as that page's cards are from each other.
+                    Layout.bottomMargin: s.page === "launcher" || s.page === "models" ? 16 - page.spacing : 0
                     implicitHeight: failureBody.implicitHeight + 36; radius: theme.radiusMd
                     // A stopped installation is no error: the neutral card, not the red one.
                     color: setupStopped || setupInterrupted ? theme.surface : theme.dangerSubtle; border.color: setupStopped || setupInterrupted ? theme.border : theme.dangerLine
@@ -1116,6 +1140,9 @@ ApplicationWindow {
                             FButton { objectName: "manageModelFolders"; visible: s.failure.kind === "model-folder-crowded" && !!s.failure.removable; primary: !!s.failure.offline; enabled: !s.busy; width: Math.min(implicitWidth, parent.width)
                                       text: t("Manage model folders", "管理模型文件夹"); onClicked: backend.manageModelFolder(s.failure.folder) }
                             FButton { objectName: "repairCardButton"; primary: true; visible: !!s.repair_offered; text: t("Repair", "修复"); onClicked: backend.action("repair", false) }
+                            // Its environment package is no longer where it was: Repair cannot find it by itself.
+                            FButton { objectName: "restoreRuntime"; primary: true; visible: restoreAsked; enabled: !s.busy; width: Math.min(implicitWidth, parent.width)
+                                      text: t("Choose environment ZIP…", "选择运行环境包…"); onClicked: backend.browseRestorePackage() }
                             FButton { objectName: "openInstallFolder"; visible: s.failure.kind === "missing-file"; primary: true
                                       text: t("Open install folder", "打开安装目录"); onClicked: backend.openInstallFolder() }
                             // A threat report, a policy or Smart App Control stops the same file again from that folder; a browser
@@ -1229,7 +1256,10 @@ ApplicationWindow {
                                   onClicked: { firstPickOffline = false; backend.edit("environment_method", "auto") } }
                         FChoice { objectName: "offlineInstall"; glass: true; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1; Layout.fillHeight: true
                                   text: t("Offline install", "离线包安装"); checked: firstPickOffline; enabled: !s.busy
-                                  detail: t("Installs from downloaded packages offline.", "导入已下载的离线包，安装时无需联网。")
+                                  detailColor: noInternet ? theme.warning : theme.muted
+                                  detail: noInternet ? noInternetText : s.offline.runtime_supported === false
+                                          ? t("Imports downloaded models; the rest installs online.", "导入已下载的模型包，运行环境联网安装。")
+                                          : t("Installs from downloaded packages offline.", "导入已下载的离线包，安装时无需联网。")
                                   onClicked: firstPickOffline = true }
                     }
                     FCard {
@@ -1316,7 +1346,7 @@ ApplicationWindow {
                         }
                         FText { id: runtimeImportNotice; objectName: "runtimeImportNotice"; visible: !!text; text: importNotice; onTextChanged: bringSoon.restart(); color: theme.muted; font.pixelSize: theme.micro + 1; Layout.fillWidth: true }
                         FMeter { visible: ["running", "preparing"].indexOf(s.offline.status) >= 0; Layout.fillWidth: true; fraction: win.fraction(s.offline); active: visible }
-                        FText { visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                        FText { id: runtimeImportLine; objectName: "runtimeImportLine"; onVisibleChanged: if (visible) bringSoon.restart(); visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                         FText { visible: s.offline.models > 0; text: t("Model packages also saved for the next step: {count}", "同时导入的模型包将在下一步使用：{count}", {count: s.offline.models}); color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
                     }
                 }
@@ -1480,7 +1510,7 @@ ApplicationWindow {
                                     model: s.offline.runtime_needed && s.offline.runtime_supported ? runtimeLinks : []
                                     delegate: FButton { required property var modelData; required property int index; objectName: "offlineRuntimeShare-" + index; text: t("Download environment from ModelScope ↗", "从魔搭下载运行环境 ↗"); Layout.maximumWidth: parent.width; onClicked: backend.link(modelData.url) }
                                 }
-                                FText { objectName: "offlinePackageGuide"; text: holdNames(s.offline.guide); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                                FText { objectName: "offlinePackageGuide"; text: noInternet ? noInternetText : holdNames(s.offline.guide); color: noInternet ? theme.warning : theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                                 FButton { objectName: "otherModelLinks"; text: downloads.copy.title + "  ›"; flat: true; enabled: !s.busy; implicitHeight: theme.heightSm; leftPadding: 0; font.pixelSize: theme.micro + 1; onClicked: { backend.setDownloadScope("video"); modelInfoOpen = true } }
                             }
                             ColumnLayout {
@@ -1491,21 +1521,21 @@ ApplicationWindow {
                                     color: packageDrop.containsDrag ? theme.accentSubtle : theme.bg
                                     border.color: packageDrop.containsDrag ? theme.accent : theme.sheen; border.width: packageDrop.containsDrag ? 2 : 1
                                     DropArea {
-                                        id: packageDrop; objectName: "packageDrop"; anchors.fill: parent; enabled: !s.busy
+                                        id: packageDrop; objectName: "packageDrop"; anchors.fill: parent; enabled: !s.busy && !noInternet
                                         onDropped: function(drop) { if (drop.hasUrls) { backend.importPackages(drop.urls); drop.acceptProposedAction() } }
                                     }
                                     ColumnLayout {
                                         id: dropContents; anchors.centerIn: parent; width: parent.width - 28; spacing: 10
                                         FIcon { kind: "download"; ink: packageDrop.containsDrag ? theme.accent : theme.muted; Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: 22; Layout.preferredHeight: 22 }
                                         FText { text: t("Drop model ZIPs here — no extraction needed", "将模型 ZIP 拖到这里，无需解压"); Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; font.pixelSize: theme.micro; color: theme.muted }
-                                        FButton { objectName: "importPackages"; text: t("Choose model packages…", "选择模型包…"); enabled: !s.busy; Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: parent.width; implicitHeight: theme.height; onClicked: backend.browsePackages() }
+                                        FButton { objectName: "importPackages"; text: t("Choose model packages…", "选择模型包…"); enabled: !s.busy && !noInternet; Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: parent.width; implicitHeight: theme.height; onClicked: backend.browsePackages() }
                                     }
                                 }
                             }
                         }
                         FText { id: offlineImportNotice; objectName: "offlineImportNotice"; visible: !!text; text: importNotice; onTextChanged: bringSoon.restart(); color: theme.muted; font.pixelSize: theme.micro + 1; Layout.fillWidth: true }
                         FMeter { visible: ["running", "preparing"].indexOf(s.offline.status) >= 0; Layout.fillWidth: true; fraction: win.fraction(s.offline); active: visible }
-                        FText { visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                        FText { id: offlineImportLine; objectName: "offlineImportLine"; onVisibleChanged: if (visible) bringSoon.restart(); visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                     }
                     FCard {
                         objectName: "aheadCard"
@@ -1765,6 +1795,8 @@ ApplicationWindow {
                             readonly property var shownTitles: [t("FreeVideo is ready", "FreeVideo 已就绪"), t("Startup interrupted", "启动未完成"), t("Starting FreeVideo", "正在启动 FreeVideo"),
                                 t("FreeVideo stopped", "FreeVideo 已停止"), t("Restart FreeVideo", "请重启 FreeVideo"), t("Ready to launch", "准备就绪"), t("Stopping FreeVideo", "正在停止 FreeVideo"), t("Restarting…", "正在重新启动…")]
                             readonly property real titleNeed: { var f = statusTitle.font; return Math.max.apply(null, titleTexts.concat(shownTitles).concat([t("Check needed", "需要重新检查")]).map(function(x) { return Math.ceil(titleMetrics.advanceWidth(x)) })) }
+                            // While it starts or stops the title says it all; a restart keeps the line's place, unseen, as the card stays as it is.
+                            readonly property bool startingOrStopping: !s.restarting && (!!s.stopping || s.busy && ["open", "failed", "restart-required"].indexOf(s.status) < 0)
                             readonly property bool stacked: titleNeed + 64 + columnSpacing > parent.width      // of the card, see imagePackRow
                             FontMetrics { id: titleMetrics; font: statusTitle.font }
                             columns: stacked ? 1 : 2; columnSpacing: 20; rowSpacing: 14; Layout.fillWidth: true
@@ -1788,7 +1820,7 @@ ApplicationWindow {
                                 // A failed start stays failed while another task (an import, a cleanup) runs: the controller's own tasks clear it first.
                                 FText { id: statusTitle; objectName: "statusTitle"; readonly property int titleIndex: s.restarting ? 7 : s.stopping ? 6 : s.status === "open" ? 0 : s.status === "failed" ? 1 : s.busy ? 2 : s.status === "restart-required" && s.engine_exit_text ? 3 : s.status === "restart-required" ? 4 : 5
                                     text: deviceCheck ? t("Check needed", "需要重新检查") : win.checkingNewModel && s.busy ? t("FreeVideo starts automatically when the check is done", "检查完成后自动启动 FreeVideo") : statusHead.shownTitles[titleIndex]; font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                FText { objectName: "statusDetail"; visible: deviceCheck || !(win.checkingNewModel && s.busy); opacity: s.restarting && !deviceCheck ? 0 : 1; Accessible.ignored: !!s.restarting      // restarting: no address, its line is kept so the card does not move
+                                FText { objectName: "statusDetail"; visible: deviceCheck || !(win.checkingNewModel && s.busy) && !statusHead.startingOrStopping; opacity: s.restarting && !deviceCheck ? 0 : 1; Accessible.ignored: !!s.restarting      // restarting: no address, its line is kept so the card does not move
                                     text: deviceCheck ? deviceChangeSentence() : s.restarting ? s.url || " " : win.checkingNewModel && s.busy ? "" : s.status === "open" ? s.url : s.status === "restart-required" && s.engine_exit_text ? holdNames(s.engine_exit_text) : s.status === "restart-required" ? t("Restart FreeVideo after the update, then choose \"Connect again\".", "更新后需重启 FreeVideo，再点“重新连接”。") : s.status === "failed" ? t("FreeVideo did not start. See the message above.", "FreeVideo 未能启动，原因见上方。") : t("Your models and environment are connected.", "已连接模型与运行环境。"); color: theme.muted; Layout.fillWidth: true
                                     // On a narrow window the address stays one line; the middle gives way so the host and the language tail stay readable.
                                     wrapMode: win.narrow && (s.status === "open" || !!s.restarting) ? Text.NoWrap : Text.Wrap; elide: win.narrow && (s.status === "open" || !!s.restarting) ? Text.ElideMiddle : Text.ElideNone }
@@ -1799,14 +1831,14 @@ ApplicationWindow {
                         FMeter { objectName: "statusMeter"; visible: s.busy; present: s.status !== "failed"; Layout.fillWidth: true; fraction: win.fraction(s.overall); active: present }
                         Flow {
                             // Wraps in a narrow window: the buttons do not fit one line at 400 px.
-                            visible: s.status === "open" || !!s.stopping || !!s.restarting; enabled: !s.stopping && !s.restarting; Layout.fillWidth: true; spacing: 8
+                            visible: s.status === "open" && !s.stopping || !!s.restarting; enabled: !s.restarting; Layout.fillWidth: true; spacing: 8
                             Layout.leftMargin: statusHead.stacked ? 0 : 64 + statusHead.columnSpacing
                             FButton { text: t("Copy address", "复制地址"); onClicked: backend.copy(s.url) }
                             // A frameless button that starts a row has its words at the row's left edge.
                             FButton { objectName: "showTerminalButton"; text: t("Show terminal", "查看终端"); flat: true; flushLeft: x === 0
                                       onClicked: terminalOpen = true }
-                            FButton { objectName: "restartEngine"; visible: !!s.can_stop_engine || !!s.stopping || !!s.restarting; text: t("Restart", "重新启动"); flat: true; flushLeft: x === 0; onClicked: askStop(true) }
-                            FButton { objectName: "stopEngine"; visible: !!s.can_stop_engine || !!s.stopping || !!s.restarting; text: t("Stop FreeVideo", "停止 FreeVideo"); flat: true; flushLeft: x === 0; onClicked: askStop() }
+                            FButton { objectName: "restartEngine"; visible: !!s.can_stop_engine || !!s.restarting; text: t("Restart", "重新启动"); flat: true; flushLeft: x === 0; onClicked: askStop(true) }
+                            FButton { objectName: "stopEngine"; visible: !!s.can_stop_engine || !!s.restarting; text: t("Stop FreeVideo", "停止 FreeVideo"); flat: true; flushLeft: x === 0; onClicked: askStop() }
                         }
                         Repeater {
                             model: (s.access_links || []).slice(0, 1)
@@ -2078,9 +2110,9 @@ ApplicationWindow {
                 FButton { visible: s.busy && !s.cleanup.busy && !s.stopping; text: t("Cancel", "取消"); onClicked: backend.action("stop", false) }
                 FButton { objectName: win.narrow ? "" : "launchInstalledButton"; visible: updateFirst && s.retry_kind !== "launch"; flat: true; text: t("Launch current version", "启动当前版本"); onClicked: backend.action("primary", accepted) }
                 FButton {
-                    objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard && !low; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
+                    objectName: win.narrow ? "" : "primaryButton"; visible: !noRetryCard && !low; primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !restoreAsked && !crowdedFolderCard && !deviceCheck; implicitWidth: Math.max(160, contentItem.implicitWidth+40); implicitHeight: theme.heightLg; waiting: !!s.setup_job_wait
                     text: s.setup_pending ? s.setup_wait_text : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
-                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem
+                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem && !noInternet
                     unavailable: consentMissing
                     onClicked: { if (consentMissing) { showConsent(); return } if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
                 }
@@ -2121,7 +2153,7 @@ ApplicationWindow {
                 FButton {
                     id: primaryButton; objectName: win.narrow ? "primaryButton" : ""; visible: !noRetryCard && !low
                     anchors.right: parent.right; y: narrowActions.twoRows ? parent.height - height - 10 : (parent.height - height) / 2
-                    primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !crowdedFolderCard && !deviceCheck
+                    primary: !s.repair_offered && !(s.retry_kind === "launch" && engineUpdate.visible) && !manualFailure && !restoreAsked && !crowdedFolderCard && !deviceCheck
                     leftPadding: 12; rightPadding: 12
                     singleLine: !s.setup_job_wait; waiting: !!s.setup_job_wait
                     implicitWidth: Math.max(120, contentItem.implicitWidth + leftPadding + rightPadding); implicitHeight: s.setup_job_wait ? Math.max(theme.heightLg, contentItem.implicitHeight + 18) : theme.heightLg
@@ -2129,7 +2161,7 @@ ApplicationWindow {
                         (backButton.visible ? backButton.width + 8 : 0) + (pauseButton.visible ? pauseButton.width + 8 : 0) +
                         (launchInstalled.visible ? launchInstalled.width + 8 : 0))))
                     text: s.setup_pending ? keepTogether(s.setup_wait_text) : s.stopping ? t("Stopping…", "正在停止…") : s.busy ? t("Working…", "正在处理…") : primaryText()
-                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem
+                    enabled: !s.busy && !s.setup_pending && !needsRuntime && !s.location_problem && !noInternet
                     unavailable: consentMissing
                     onClicked: { if (consentMissing) { showConsent(); return } if (s.page === "comfy" && s.first_start && firstPickOffline) { offlineFromFirstPage(); return } if (s.retry_kind) { backend.action("retry", accepted); return } if (needsRuntime) { backend.browseRuntimePackage(); return } if (needsPackages) { backend.browsePackages(); return } if (updateFirst) { backend.update(""); return } backend.action(s.page === "launcher" && s.status === "open" ? "browser" : "primary", accepted) }
                 }
@@ -2193,14 +2225,24 @@ ApplicationWindow {
         }
     }
 
-    AccelPage {
-        objectName: "accelPane"
-        visible: win.pane === "accel" && backend.accelShown
+    Loader {
+        // The largest page, and not the one the window opens with: it is made once the window is there, a little at a time, and
+        // at once when it is asked for. By its address: a type named here would be read before the window appears.
+        id: accelPlace; objectName: "accelPlace"
+        readonly property bool asked: win.pane === "accel"
+        source: "AccelPage.qml"; active: false; asynchronous: true
+        onAskedChanged: if (asked) { asynchronous = false; active = true }
+        Timer { interval: 700; running: win.visible && !accelPlace.active; onTriggered: accelPlace.active = true }
         anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
         anchors.topMargin: header.height
-        installed: !!s.selected; idle: installed && backend.accelShown && !s.busy
-        onInstallAsked: { pane = "page"; backend.action("setup", false) }
-        onMakersAsked: function(name) { licensesOf = makers; licensesAt = name; licensesOpen = true }
+        Binding { target: accelPlace.item; when: accelPlace.item !== null; property: "visible"; value: accelPlace.asked && backend.accelShown }
+        Binding { target: accelPlace.item; when: accelPlace.item !== null; property: "installed"; value: !!s.selected }
+        Binding { target: accelPlace.item; when: accelPlace.item !== null; property: "idle"; value: !!s.selected && backend.accelShown && !s.busy }
+        Connections {
+            target: accelPlace.item
+            function onInstallAsked() { pane = "page"; backend.action("setup", false) }
+            function onMakersAsked(name) { licensesOf = accelPlace.item.makers; licensesAt = name; licensesOpen = true }
+        }
     }
 
     Item {
@@ -2384,7 +2426,7 @@ ApplicationWindow {
                             FText { id: modelsImportFailure; objectName: "modelsImportFailure"; visible: s.offline.status === "error" && !!s.error; onTextChanged: bringSoon.restart(); color: theme.danger; font.pixelSize: theme.micro + 1; Layout.fillWidth: true
                                     text: visible ? [s.failure.kind === "unknown" ? t("The offline package was not imported", "离线包未能导入") : s.failure.title || "", win.failureText].filter(function(line) { return line.trim() }).join("\n") : "" }
                             FMeter { visible: ["running", "preparing"].indexOf(s.offline.status) >= 0; Layout.fillWidth: true; fraction: win.fraction(s.offline); active: visible }
-                            FText { visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                            FText { id: modelsImportLine; objectName: "modelsImportLine"; onVisibleChanged: if (visible) bringSoon.restart(); visible: !!s.offline.detail; text: s.offline.detail + (number(s.offline.total) ? " · " + bytes(s.offline.done) + " / " + bytes(s.offline.total) : ""); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                             FText { visible: s.offline.models > 0; text: "✓  " + t("Model packages: {count}", "已导入模型包：{count}", {count: s.offline.models}); color: theme.success; font.pixelSize: theme.micro; Layout.fillWidth: true }
                         }
                         FCard {
@@ -3451,8 +3493,8 @@ ApplicationWindow {
                 FButton { objectName: "updateDialogReport"; text: reportOpened(s.update.error, t("Update", "更新")) ? t("Opened", "已打开") : t("Report a problem", "提交问题"); widthText: t("Report a problem", "提交问题"); enabled: !reportOpened(s.update.error, t("Update", "更新")); flat: true; visible: s.update.status === "error" && !!s.update.error; onClicked: backend.reportProblem(plainText(s.update.error), plainText(t("Update", "更新"))) }
             }
             FMeter { Layout.fillWidth: true; visible: s.update.status === "downloading"; active: true; fraction: s.update.progress && s.update.progress.total ? s.update.progress.done/s.update.progress.total : -1 }
-            FText { objectName: "updateNotesLanguage"; visible: notesInEnglish && !!availableRelease; text: t("The release notes are in English.", "更新说明为英文。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
-            FReleaseNotes { t: win.t; objectName: "updateReleaseNotes"; visible: !!availableRelease; Layout.fillWidth: true; room: updateDialog.availableWidth; release: availableRelease; earlier: availableEarlier; zh: !!s.notes_zh; heading: releaseVersion(availableRelease) }
+            FText { objectName: "updateNotesLanguage"; visible: notesInEnglish && !!availableRelease && !notesHeld(availableRelease); text: t("The release notes are in English.", "更新说明为英文。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+            FReleaseNotes { t: win.t; words: win.notesOf; objectName: "updateReleaseNotes"; visible: !!availableRelease; Layout.fillWidth: true; room: updateDialog.availableWidth; release: availableRelease; earlier: availableEarlier; zh: !!s.notes_zh; heading: releaseVersion(availableRelease) }
             FButton { text: t("Version & release notes", "版本与更新说明"); flat: true; Layout.maximumWidth: updateContents.width; onClicked: releaseNotesOpen = true }
             }
             }
@@ -3581,11 +3623,11 @@ ApplicationWindow {
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 4
                         FText { text: t("Version & release notes", "版本与更新说明"); font.pixelSize: theme.section + 2; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                        FText { objectName: "releaseNotesLanguage"; visible: notesInEnglish; text: t("The release notes are in English.", "更新说明为英文。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                        FText { objectName: "releaseNotesLanguage"; visible: notesInEnglish && !(notesHeld(currentRelease) && (!s.update.candidate || notesHeld(s.update.candidate))); text: t("The release notes are in English.", "更新说明为英文。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
                     }
-                    FReleaseNotes { t: win.t; visible: !!s.update.candidate; Layout.fillWidth: true; room: releaseNotesPopup.availableWidth; release: s.update.candidate; earlier: s.update.candidate_earlier || []; zh: !!s.notes_zh; heading: releaseVersion(s.update.candidate) }
+                    FReleaseNotes { t: win.t; words: win.notesOf; visible: !!s.update.candidate; Layout.fillWidth: true; room: releaseNotesPopup.availableWidth; release: s.update.candidate; earlier: s.update.candidate_earlier || []; zh: !!s.notes_zh; heading: releaseVersion(s.update.candidate) }
                     FDivider { visible: !!s.update.candidate }
-                    FReleaseNotes { t: win.t; objectName: "currentReleaseNotes"; Layout.fillWidth: true; room: releaseNotesPopup.availableWidth; release: currentRelease; zh: !!s.notes_zh; heading: (separateVersions ? t("Launcher", "启动器") : t("Current version", "当前版本")) + " · " + releaseVersion(currentRelease) }
+                    FReleaseNotes { t: win.t; words: win.notesOf; objectName: "currentReleaseNotes"; Layout.fillWidth: true; room: releaseNotesPopup.availableWidth; release: currentRelease; zh: !!s.notes_zh; heading: (separateVersions ? t("Launcher", "启动器") : t("Current version", "当前版本")) + " · " + releaseVersion(currentRelease) }
                     FText { objectName: "engineReleaseInfo"; visible: !!engineRelease.product_version || !!engineBuild
                             text: !engineRelease.product_version ? t("Engine in use: build {build}", "正在使用的引擎：构建号 {build}", {build: engineBuild})
                                   : engineBuild ? t("Engine in use: {version} (build {build})", "正在使用的引擎：{version}（构建号 {build}）", {version: engineVersion, build: engineBuild})

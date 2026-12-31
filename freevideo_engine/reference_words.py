@@ -6,8 +6,8 @@ Only a clause that is plainly about looks is left out; one that is not understoo
 card keeps its whole description: pictures are made from it, and someone without a picture is told by it."""
 import re
 
-# False: everything is told, as before. The films that decide it are not made yet.
-REFERENCE_WINS = False
+# False: everything is told, looks as well.
+REFERENCE_WINS = True
 
 _CLAUSE = re.compile(r'[,，、;；。！？!?\n]|(?<!\bMr)(?<!\bMs)(?<!\bDr)(?<!\bSt)(?<!\bJr)(?<!\bSr)(?<!\bMrs)(?<!\bProf)(?<!\b[A-Z])\.(?=\s|$)|\s+(?=(?:who|but|and\s+(?:she|he|they|it|speaks|talks|walks|always|never))\b)', re.I)
 # "the man who killed his brother" says nothing of looks and means nothing without its head: it stays one clause.

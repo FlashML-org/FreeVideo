@@ -9,7 +9,7 @@ DEFAULTS = {
     # The level kept as the generate node keeps it (0.7 saves it; the node's own default).
     'fast_mode': 'none',
 }
-# The sample prompt the first-run guide filled the box with, in every language 0.6 showed (web/locales/*.json, key
+# The sample prompt the first-run guide filled the box with, in every language of the interface (web/locales/*.json, key
 # "A fox walks through a sunlit forest."; tests/test_old_draft.py fails when a file has one that is not here). The last
 # is what a Traditional Chinese page wrote up to 0.6.19 (the Simplified sample converted character by character).
 SAMPLES = frozenset({
@@ -19,6 +19,7 @@ SAMPLES = frozenset({
     'Uma raposa caminha por uma floresta iluminada pelo sol.', 'Лиса идет по залитому солнцем лесу.',
     'Bir tilki güneşli bir ormanda yürüyor.', 'Лисиця йде освітленим сонцем лісом.', '一只狐狸走过洒满阳光的森林。',
     '一隻狐狸走過灑滿陽光的森林。', '一只狐狸走過灑滿陽光的森林。',
+    'Una volpe cammina in una foresta soleggiata.', 'Lis idzie przez nasłoneczniony las.',
 })
 
 

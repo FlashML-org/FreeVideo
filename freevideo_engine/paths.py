@@ -33,7 +33,9 @@ def installed_model_root():
         try:
             return Path(json.loads((data_root() / 'machine.json').read_text(encoding='utf-8'))['model_root']).expanduser()
         except (OSError, ValueError, KeyError, TypeError):
-            pass
+            from .portable import first_places          # an offline installation has no record before its first start
+            if found := first_places(data_root()):
+                return Path(found['model_root'])
     return model_root()
 
 

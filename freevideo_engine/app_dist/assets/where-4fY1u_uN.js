@@ -1,1 +1,0 @@
-export{fa as goTo,pa as placeOf,ma as placeWord}from"./opening-CptjGI9z.js";

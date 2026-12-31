@@ -27,8 +27,10 @@ SPEC = dict(repo='owner/name', revision='a' * 40, modelscope=None, models=dict(s
 # What the acceleration page's download does, in a process of its own: only the address and the catalogue are ours.
 FETCH = '''
 import json, sys
-from freevideo_engine import beside_install, network
-root, address, spec = sys.argv[1:]
+from freevideo_engine import beside_install, download_parts, network
+root, address, spec, several = sys.argv[1:]
+if several:
+    download_parts.FROM_BYTES, download_parts.PART_BYTES = 8 * 2**20, 2**20
 network.SOURCES['models']['official'] = address
 network.told[0] = lambda away: print('WAITS', away, flush=True)
 said = [0]
@@ -57,17 +59,18 @@ class Host:
             def do_GET(self):
                 data = FILES[self.path.split('/resolve/' + SPEC['revision'] + '/')[1]]
                 span = self.headers.get('Range')
-                begin = int(span.removeprefix('bytes=').partition('-')[0]) if span else 0
+                first, _, last = span.removeprefix('bytes=').partition('-') if span else ('0', '', '')
+                begin, end = int(first), min(int(last or len(data)) + 1, len(data)) if span else len(data)
                 host.asked.append((self.path.partition(SPEC['revision'] + '/')[2], begin))
                 self.send_response(206 if span else 200)
                 if span:
-                    self.send_header('Content-Range', 'bytes %d-%d/%d' % (begin, len(data) - 1, len(data)))
-                self.send_header('Content-Length', str(len(data) - begin))
+                    self.send_header('Content-Range', 'bytes %d-%d/%d' % (begin, end - 1, len(data)))
+                self.send_header('Content-Length', str(end - begin))
                 self.end_headers()
                 host.sockets.add(self.connection)
                 try:
-                    for at in range(begin, len(data), 2**18):
-                        self.wfile.write(data[at:min(len(data), at + 2**18)])
+                    for at in range(begin, end, 2**18):
+                        self.wfile.write(data[at:min(end, at + 2**18)])
                         if host.slow and len(data) > 2**21:
                             time.sleep(.1)          # about 2.5 MB a second
                 except OSError:
@@ -95,6 +98,8 @@ class Host:
 
 
 class Cut(unittest.TestCase):
+    several = ''        # over one connection
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix='fv cut 模型 ', ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
@@ -113,7 +118,7 @@ class Cut(unittest.TestCase):
 
     @contextmanager
     def fetching(self):
-        process = subprocess.Popen([sys.executable, str(self.script), str(self.root), 'http://127.0.0.1:%d' % self.host.port, str(self.spec)],
+        process = subprocess.Popen([sys.executable, str(self.script), str(self.root), 'http://127.0.0.1:%d' % self.host.port, str(self.spec), self.several],
                                    cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8',
                                    start_new_session=True)
         try:
@@ -135,10 +140,10 @@ class Cut(unittest.TestCase):
     def partial(self):
         return next(iter(self.root.rglob('00.safetensors.partial')), None)
 
-    def until_half(self, process):
+    def until_half(self, process, count=6 * 2**20):
         """Until several megabytes of the large file are on the disk, and the small ones before it are whole."""
         end = time.monotonic() + 60
-        while not ((found := self.partial()) and found.stat().st_size > 6 * 2**20):
+        while not ((found := self.partial()) and found.stat().st_size > count):
             self.assertIsNone(process.poll(), 'it ended by itself: ' + (process.stdout.read() if process.poll() is not None else ''))
             self.assertLess(time.monotonic(), end, 'the download did not get going')
             time.sleep(.05)
@@ -156,7 +161,7 @@ class Cut(unittest.TestCase):
         cache = Path(entry['cache'])
         self.assertEqual((cache / 'blocks/00.safetensors').read_bytes(), FILES[BIG])
         self.assertEqual(Path(entry['loras']['eight']['change']).read_bytes(), FILES['eight/change.safetensors'])
-        self.assertEqual([path.name for path in self.root.rglob('*.partial')], [])
+        self.assertEqual([path.name for path in self.root.rglob('*.partial*')], [])
 
     def cut(self, alone=False):
         """Ended in the middle of the large file: with all that it started, or `alone`, as one row of the task manager. How many
@@ -179,13 +184,28 @@ class Cut(unittest.TestCase):
         before = self.cut()
         self.finishes()
         asked = self.host.asked[before:]
-        self.assertEqual([file for file, _ in asked], [BIG, 'eight/change.safetensors'], 'a file that was whole was fetched again')
-        self.assertGreater(asked[0][1], 6 * 2**20 - 1)
+        self.assertEqual(sorted({file for file, _ in asked}), [BIG, 'eight/change.safetensors'], 'a file that was whole was fetched again')
+        self.assertTrue(all(begin > 6 * 2**20 - 1 for file, begin in asked if file == BIG), asked)
         self.whole()
 
     def test_started_again_while_what_the_ended_one_started_still_writes(self):
         self.cut(alone=True)
-        self.whole()            # both wrote into one file: it is fetched anew rather than taken as it is
+        self.whole()
+        self.assertEqual(self.host.asked.count((BIG, 0)), 1, 'it began again')
+
+    def test_ended_alone_twice_and_started_again_each_time(self):
+        with self.fetching() as first:
+            self.until_half(first)
+            first.kill()
+            first.wait(30)
+            with self.fetching() as second:
+                have = self.partial().stat().st_size
+                self.until_half(second, have + 3 * 2**20)
+                second.kill()
+                second.wait(30)
+                self.finishes()
+        self.whole()
+        self.assertEqual(self.host.asked.count((BIG, 0)), 1, 'it began again')
 
     def test_the_connection_goes_away_and_comes_back_and_the_same_process_ends_well(self):
         with self.fetching() as process:
@@ -225,6 +245,15 @@ class Cut(unittest.TestCase):
             said, _ = process.communicate(timeout=120)
         self.assertTrue(said.rstrip().endswith('DONE'), said[-1500:])
         self.whole()
+
+
+class CutInParts(Cut):
+    """The same with the large file over several connections."""
+    several = 'yes'
+
+    def test_it_does_come_over_several_connections(self):
+        self.cut()
+        self.assertGreater(len([1 for file, _ in self.host.asked if file == BIG]), 5)
 
 
 if __name__ == '__main__':

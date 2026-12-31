@@ -7,6 +7,7 @@ Button {
     property string detail: ""
     // The line under the title is a chosen path: one line, its middle elided, in the text colour.
     property bool detailIsPath: false
+    property color detailColor: detailIsPath ? theme.text : theme.muted
     property bool glass: false
     // Whether this choice reads well at half of its FChoiceRow (side by side with the other): its title on one line, no
     // word of the line under it cut in the middle, and that line, when it wraps, not ending on too short a line: one or two
@@ -59,7 +60,7 @@ Button {
         ColumnLayout {
             Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; spacing: 4
             FText { id: titleText; objectName: "choiceTitle"; text: control.text; font.pixelSize: theme.strong; font.weight: Font.DemiBold; Layout.fillWidth: true }
-            FText { id: detailText; text: control.detail; font.pixelSize: theme.micro; color: control.detailIsPath ? theme.text : theme.muted; Layout.fillWidth: true
+            FText { id: detailText; text: control.detail; font.pixelSize: theme.micro; color: control.detailColor; Layout.fillWidth: true
                     elide: control.detailIsPath ? Text.ElideMiddle : Text.ElideNone; maximumLineCount: control.detailIsPath ? 1 : 1000 }
         }
     }

@@ -78,7 +78,7 @@ CHANGE_OPERATIONS = ('add', 'update', 'remove', 'restore', 'link', 'unlink', 'gr
 WAIT_MOST = 25
 SAY_MOST = 160
 AT_HAND, SELECTED_WHOLE = 40, 8       # cards that go along with a message written on the canvas
-FILES_AT_HAND = 8     # files that go along with a message written elsewhere: as many as one message holds
+FILES_AT_HAND = 128   # files of earlier messages told again with each later one; those of the message itself are all told
 HAND_WAIT = 8.0       # seconds a change waits for the user to let go of a card before it is refused
 
 GUIDE = [
@@ -535,18 +535,21 @@ def files_told(canvases, views, names):
 
 def conversation_files(canvases, store, session, messages):
     """The files the user put on their messages in this conversation, the newest first, to go with the newest of
-    `messages`: a later message means them without naming them. None for one written on a canvas, whose cards show them."""
+    `messages`: a later message means them without naming them. Nothing for one written on a canvas, whose cards show them.
+    Every file of `messages` is among them; of the earlier ones as many as FILES_AT_HAND, and how many are left out, or each
+    sentence would bring a long list again."""
     newest = next((row for row in reversed(messages) if row.get('type') == 'message'), None)
     if newest is None or isinstance((newest.get('context') or {}).get('canvas'), str):
-        return []
-    views, names = {}, store.files(session)
-    for ref in names:
-        view = file_view(canvases, ref)
-        if view.get('state') != 'missing':      # one deleted since is of no use
-            views[ref] = view
-        if len(views) == FILES_AT_HAND:
-            break
-    return files_told(canvases, views, names)
+        return {}
+    names, own = store.files(session), {ref for row in messages for ref in (row.get('context') or {}).get('files') or ()}
+    most = max(FILES_AT_HAND, len(own))
+    told = [ref for ref in names if ref in own] + [ref for ref in names if ref not in own]
+    now = canvases.resolve(set(names)) or {} if canvases is not None and names else {}
+    there = [ref for ref in told if now.get(ref, {}).get('state') != 'missing']      # one deleted since is of no use
+    if not there:
+        return {}
+    return dict(conversation_files=files_told(canvases, {ref: now.get(ref, {}) for ref in there[:most]}, names),
+                **(dict(conversation_files_left=len(there) - most) if len(there) > most else {}))
 
 
 def at_hand(ops, messages, session=None):

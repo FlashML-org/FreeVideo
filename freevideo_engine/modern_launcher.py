@@ -607,6 +607,10 @@ def create_ui(session, *, show=True, instance=None, forward=True):
         def cleanupDownloads(self, remove=False):
             self.invoke(session.cleanup_downloads, remove)
 
+        @Slot(bool)
+        def pickOffline(self, picked):
+            self.invoke(session.pick_offline, picked)
+
         @Slot()
         def upgradeModel(self):
             self.invoke(session.upgrade_model)
@@ -691,12 +695,19 @@ def create_ui(session, *, show=True, instance=None, forward=True):
 
         @Slot()
         def browseRuntimePackage(self):
+            self._browse_runtime(session.import_packages)
+
+        @Slot()
+        def browseRestorePackage(self):
+            self._browse_runtime(session.restore_offline)
+
+        def _browse_runtime(self, then):
             if session.controller.busy or session.importer.busy:
                 return
             paths, _ = QFileDialog.getOpenFileNames(None, session.t('Choose environment ZIP', '选择运行环境包'),
                                                     '', 'FreeVideo (*.zip)')
             if paths:
-                self.invoke(session.import_packages, paths)
+                self.invoke(then, paths)
 
         @Slot('QVariantList')
         def importPackages(self, urls):

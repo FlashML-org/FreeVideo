@@ -410,6 +410,9 @@ def validate(record):
             raise ValueError('Invalid empty edit retention')
         if record['keep_empty']:
             result['keep_empty'] = True
+    # The name is the beginning of a prompt, not one a person gave (editor_export: the file is not called by it).
+    if record.get('auto_name') is True:
+        result['auto_name'] = True
     if 'master_peak_db' in record:
         # The export's true-peak ceiling, set by the finishing step; without it the export only clips at full scale.
         peak = record['master_peak_db']
@@ -1388,9 +1391,11 @@ def sources(root, keys):
                 text = _work_text(root, relative)
                 if text:
                     media['text'] = text
-                title = _work_title(report)
+                title, auto = _work_title(report)
                 if title:
                     media['title'] = title
+                    if auto or _from_a_prompt(title, source['id'], root):
+                        media['auto_title'] = True
             if source['kind'] in ('work', 'generated') and _is_preview(root, relative):
                 media['preview'] = True
             if source['kind'] == 'import':
@@ -1433,16 +1438,23 @@ def _is_preview(root, relative):
         return False
 
 
+def _from_a_prompt(title, work, root):
+    """Whether an export from before its receipt told so is called by a prompt of the edit it was made from, where that is still saved."""
+    from .edit_names import from_prompt
+    from .editor_export import _prompts_behind
+    return from_prompt(title, _prompts_behind(work, root, 2))
+
+
 def _work_title(report):
-    """An exported edit's name, as its receipt keeps it (editor_export.name); '' for a generated video."""
+    """(an exported edit's name, as its receipt keeps it (editor_export.name), '' for a generated video; whether that is a prompt's beginning)"""
     try:
         with report.open('rb') as stream:
             data = stream.read(1 << 20)
         value = json.loads(data.decode('utf-8')).get('editor_export') or {}
         name = value.get('name') if isinstance(value, dict) else ''
     except (OSError, ValueError, AttributeError):
-        return ''
-    return name.strip() if isinstance(name, str) and _text(name, 8000) else ''
+        return '', False
+    return (name.strip(), value.get('auto_name') is True) if isinstance(name, str) and _text(name, 8000) else ('', False)
 
 
 def _work_text(root, relative):
@@ -1754,7 +1766,7 @@ def transcode(root, identity):
                             if previous is not None:
                                 emit_video(max(previous_time, frame_time))
                             else:
-                                _poster(display_frame(frame, vin.sample_aspect_ratio, size=(width, height)).to_image(), poster)
+                                _poster(video_colour.rgb(display_frame(frame, vin.sample_aspect_ratio, size=(width, height))).to_image(), poster)
                             # Keep one frame for dropping/duplicating to CFR.
                             previous, scaled = frame, None
                             previous_time = max(Fraction(0), frame_time)
@@ -1924,7 +1936,7 @@ def thumbnail(root, key):
         with av.logging.Capture(local=True), av.open(str(path)) as reader:
             stream = reader.streams.video[0]
             stream.thread_count = 1
-            _poster(next(video_colour.frames(reader, stream)).to_image(), cached)
+            _poster(video_colour.rgb(next(video_colour.frames(reader, stream))).to_image(), cached)
         trim_caches(root)
     return cached
 

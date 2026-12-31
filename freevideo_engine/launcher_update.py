@@ -1807,15 +1807,20 @@ class UpdateClient:
                             raise ValueError('Not running from an app bundle')
                         staged = mac_app_update.prepare(dmg, app, dmg.parent)
                         (dmg.parent / 'staged.txt').write_text(str(staged), encoding='utf-8')
+                    again = []
+
                     def progress(value):
                         # Every byte is in: what follows (sha256, the publisher check) is checking, not downloading.
-                        # A file refused after that (its publisher) is fetched again from the next source: the bar
-                        # shows the real bytes again and says the source changed.
+                        # A file refused after that is fetched again from its beginning: the bar shows the real bytes
+                        # again and says so till the end. 'switching' is another source, until that one delivers.
                         # network.download holds the count at size - 1 until the file is checked and in place:
                         # that is "every byte is in".
                         whole = bool(value.get('total')) and (value.get('done') or 0) >= value['total'] - 1
+                        if (not whole and self.state.get('stage') == 'verifying'        # and not the full package after a small one
+                                and (self.state.get('progress') or {}).get('total') == value.get('total')):
+                            again.append(True)
                         stage = ('switching' if value.get('switching') else 'verifying' if whole else
-                                 'switching' if self.state.get('stage') in ('verifying', 'switching') else None)
+                                 'again' if again else None)
                         self.state = dict(status='downloading', candidate=selected, progress=value,
                                           **({'stage': stage} if stage else {}))
                     # A version seen or downloaded earlier may have been taken back since.

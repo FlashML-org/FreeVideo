@@ -229,13 +229,20 @@ def begin(stats):
 def open_image(path, ratio=False):
     """The picture as the model sees it; with ratio, also its shape as W:H in lowest terms after EXIF
     orientation and before the reduction."""
-    from PIL import ImageOps
-    with open_picture(path) as source:
-        if source.width * source.height > 50_000_000:
-            raise ValueError('image_size')
-        image = ImageOps.exif_transpose(source).convert('RGB')
-        shape = '%d:%d' % (image.width // math.gcd(*image.size), image.height // math.gcd(*image.size))
-        image = picture_size.shrink(image, 768)
+    from PIL import Image, ImageOps
+    try:
+        source = open_picture(path)
+    except Image.DecompressionBombError:        # more than picture_open.MOST_PIXELS
+        raise ValueError('image_size') from None
+    with source:
+        width, height = source.size if source.getexif().get(0x0112, 1) not in (5, 6, 7, 8) else source.size[::-1]
+        shape = '%d:%d' % (width // math.gcd(width, height), height // math.gcd(width, height))
+        if width * height > 50_000_000:         # a photo this large is read smaller where its kind allows it: far less memory
+            source.draft('RGB', (1536, 1536))
+        ImageOps.exif_transpose(source, in_place=True)      # no second whole picture beside the first: 0.8 GB at 200 megapixels
+        image = picture_size.shrink(source if source.mode == 'RGB' else source.convert('RGB'), 768)
+        if image is source:
+            image = source.copy()       # the file's own is closed below
     return (image, shape) if ratio else image
 
 

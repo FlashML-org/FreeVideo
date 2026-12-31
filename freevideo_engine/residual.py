@@ -8,6 +8,8 @@ import threading
 import time
 import torch
 
+from . import dit_joined
+
 # Rows handled per step of the tiled sublayer boundaries below. A bounded
 # block holds the residual stream on the card only between the host copies, so
 # a whole-stream normalization output or restored copy next to the stream
@@ -213,6 +215,11 @@ class ResidualState:
         no second stream-sized buffer. Row-wise kernels give every row the same
         bytes whatever the tile boundaries (row_kernels).
         """
+        self.store_tiles(tensor, lambda rows, start, stop: rows.copy_(transform(rows, start, stop)))
+        return tensor
+
+    def store_tiles(self, tensor, then):
+        """Stage `tensor` on the host tile by tile; `then(rows, start, stop)` follows the copy of each tile on the same stream."""
         self._check(tensor)
         if self.tensor is not None:
             raise RuntimeError('Consume the device residual before staging it')
@@ -223,11 +230,10 @@ class ResidualState:
             stop = min(start + ROW_TILE, self.shape[-2])
             rows = tensor[..., start:stop, :]
             self._tile_to_host(start, stop, rows)
-            rows.copy_(transform(rows, start, stop))
+            then(rows, start, stop)
         self.stored = True
         self.copies['to_host'] += 1
         self.copy_wall_seconds += time.perf_counter()-tick
-        return tensor
 
     def restore_into(self, branch, combine):
         """Combine the staged stream with `branch` tile by tile, in place.
@@ -279,7 +285,11 @@ def residual_forward(pre, post):
         tiled = state.tiled()
         hidden = state.take()
         shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = self.adaln_proj(temb)
-        if tiled:
+        if dit_joined.attention_takes_tiles(self, hidden, (scale_a, shift_a)):
+            # Only the int8 rows the attention reads stay on the card beside it, half the plane they would be made from.
+            normalized = dit_joined.normalized_in_tiles(hidden, self.norm1, scale_a, shift_a, adaln_indices, state.store_tiles)
+            del hidden
+        elif tiled:
             # The normalized rows replace the stream rows once they are staged.
             normalized = state.store_through(hidden, lambda rows, start, stop: pre(
                 rows, self.norm1.weight, self.norm1.eps, scale_a, shift_a, adaln_indices[start:stop]))

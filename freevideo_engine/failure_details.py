@@ -868,6 +868,10 @@ PLACE_RULES = (
     (r'The path of the installation folder has a character such as', 'folder-name-invalid',
      ('Cannot install in this folder', '无法安装到这个文件夹'),
      ('The path has a character such as \u2160 or \u2460. Choose another folder.', '路径里有 \u2160、\u2460 这类字符，请另选一个文件夹。')),
+    (r'Missing or incomplete bundled file: models/', 'model-files-missing',
+     ('The installation files are incomplete', '安装文件不完整'),
+     ('Extract the whole package again, and check that security software has not removed any files.',
+      '请重新完整解压安装包，并检查安全软件是否删掉了文件。')),
     (r'Missing or incomplete bundled file: ', 'missing-file',
      ('The installation files are incomplete', '安装文件不完整'),
      ('Extract the whole package again, and check that security software has not removed any files.',
@@ -897,24 +901,45 @@ WITHOUT_REPAIR_NONE = ('Open Installation in the sidebar, keep the same folder a
 _KEPT = ('; the models and videos in the current folder are not deleted.', '；原文件夹里的模型和作品不会被删除。')
 _EXTRACT = ('Extract the downloaded package again into a new folder and start FreeVideo from there' + _KEPT[0],
             '请把下载的整合包重新解压到一个新文件夹，再从新文件夹启动 FreeVideo' + _KEPT[1])
-_IMPORT = ('On the Installation page in the sidebar, change Install location to a new folder, '
-           'then click Replace package… under Import environment package and choose the downloaded environment package; '
-           'if you are online, you can click Use automatic download there instead. '
-           'The models and videos in the current folder are not deleted.',
-           '请在左侧“安装”页把“安装位置”改为一个新文件夹，然后在“导入运行环境包”中点击“更换环境包…”'
-           '并选择下载的运行环境包；能联网时，也可以点那里的“改用自动下载”。原文件夹里的模型和作品不会被删除。')
+# An installation the launcher put together from offline packages lacks a file of its environment, or one was changed. Its own
+# environment package brings it back in place: where that ZIP is still here Repair takes it from there, else the card asks for it.
+OFFLINE_FILES_TITLE = ('The installation files are incomplete', '安装文件不完整')
+OFFLINE_FILES = dict(
+    repair=('Click "Repair" to restore the missing files from the environment package you imported. Your models and videos are kept.',
+            '请点“修复”，会用之前导入的运行环境包补齐缺少的文件。模型和作品都会保留。'),
+    choose=('Choose the environment package you downloaded to restore the missing files. Your models and videos are kept.',
+            '请选择下载过的运行环境包，缺少的文件会补进原来的位置。模型和作品都会保留。'),
+    other=('This is not the environment package this installation was made from. Choose the one you downloaded for it.',
+           '这不是这份安装使用的运行环境包，请选择原来下载的那一个。'))
+OFFLINE_FILE_KINDS = 'missing-file', 'dependencies', 'runtime-libraries', 'environment-python-orphaned'
+OFFLINE_FILE_CHANGED = r'Bundled file failed verification: (?!models/)'
+
+
+def offline_files(failure, text, archive, zh, other=False):
+    """The card of such a failure, or None for any other one. `archive`: the package is still on this computer. `other`: the one that
+    was chosen for it is not that package."""
+    if failure.get('kind') not in OFFLINE_FILE_KINDS and not re.search(OFFLINE_FILE_CHANGED, str(text or '')):
+        return None
+    return dict(title=OFFLINE_FILES_TITLE[zh], detail=OFFLINE_FILES['repair' if archive else 'other' if other else 'choose'][zh], action='', kind='offline-files')
+
+
 RESTORE_UNCONFIRMED = ('The previous version could not be confirmed as restored, so FreeVideo may not start.',
                        '未能确认原来的版本已经恢复，FreeVideo 可能无法启动。')
 _BUNDLED_TAIL = ('The portable package cannot be repaired in one step. ' + _EXTRACT[0], '整合包版不能一键修复。' + _EXTRACT[1])
-_OFFLINE_TAIL = ('An imported offline environment cannot be repaired in one step. ' + _IMPORT[0],
-                 '离线导入的运行环境不能一键修复。' + _IMPORT[1])
+_OFFLINE_TAIL = ('An imported offline environment cannot be repaired in one step. ' + OFFLINE_FILES['choose'][0],
+                 '离线导入的运行环境不能一键修复。' + OFFLINE_FILES['choose'][1])
 # A model file that differs from the tested one and that FreeVideo could not repair by itself: one sentence and one key,
 # without the file name, its path or the package it comes from.
 MODEL_INCOMPLETE = ('A model file is incomplete, and FreeVideo could not repair it automatically.',
                     '有一个模型文件不完整，FreeVideo 未能自动修复。')
 MODEL_MISMATCH_RETRY = _joined(MODEL_INCOMPLETE, ('Click "Retry launch"; if it still appears, use "Repair" in the launcher settings.',
                                                   '请点“重试启动”；如果仍然出现，请在启动器设置中使用“修复”。'))
+_EXTRACT_AGAIN = ('Extract the whole package again, and check that security software has not removed any files.',
+                  '请重新完整解压安装包，并检查安全软件是否删掉了文件。')
 WITHOUT_REPAIR = {
+    # An offline installation put together by the launcher has the missing ones added at its model step.
+    'model-files-missing': dict(busy=_EXTRACT_AGAIN, bundled=_EXTRACT_AGAIN, none=_EXTRACT_AGAIN,
+                                offline=('Missing files are added under "Models".', '缺少的文件在“模型”里补齐。')),
     'page-files-missing': dict.fromkeys(('busy', 'bundled', 'offline', 'none'), ('', '')),
     'model-mismatch': dict(
         busy=_joined(MODEL_INCOMPLETE, ('When the current task ends, use "Repair" in the launcher settings.',
@@ -933,16 +958,16 @@ WITHOUT_REPAIR = {
               '当前任务结束后，这里会出现“修复”按钮，点击后会补装缺失的组件。'),
         bundled=('The portable package is missing components it needs and cannot restore them in one step. ' + _EXTRACT[0],
                  '整合包缺少运行所需的组件，不能一键补齐。' + _EXTRACT[1]),
-        offline=('An imported offline environment is missing components it needs and cannot restore them in one step. ' + _IMPORT[0],
-                 '离线导入的运行环境缺少运行所需的组件，不能一键补齐。' + _IMPORT[1]),
+        offline=('An imported offline environment is missing components it needs and cannot restore them in one step. ' + OFFLINE_FILES['choose'][0],
+                 '离线导入的运行环境缺少运行所需的组件，不能一键补齐。' + OFFLINE_FILES['choose'][1]),
         none=WITHOUT_REPAIR_NONE),
     'runtime-libraries': dict(
         busy=('When the current task ends, a Repair button appears here; it reinstalls a complete copy of PyTorch and keeps your models and videos.',
               '当前任务结束后，这里会出现“修复”按钮，点击后会重新安装运行组件，模型和视频都会保留。'),
         bundled=('The portable package cannot be repaired in one step. ' + _EXTRACT[0],
                  '整合包版不能一键修复。' + _EXTRACT[1]),
-        offline=('An imported offline environment cannot be repaired in one step. ' + _IMPORT[0],
-                 '离线导入的运行环境不能一键修复。' + _IMPORT[1]),
+        offline=('An imported offline environment cannot be repaired in one step. ' + OFFLINE_FILES['choose'][0],
+                 '离线导入的运行环境不能一键修复。' + OFFLINE_FILES['choose'][1]),
         none=WITHOUT_REPAIR_NONE),
     # An engine update moved the editable install back after a failure (engine_binding).
     # Offline and portable installations never reach it; their lines only say where things stand.
@@ -1839,8 +1864,8 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
         (r'installation from offline packages; automatic installation does not change it|'
          r'Existing dependency is not a Git checkout of the pinned source', 'offline-installation',
          ('This folder holds an offline installation', '这个位置是离线包安装'),
-         ('Open it from the launcher. For an automatic installation, go back to the Installation page and choose another folder.',
-          '请在启动页直接打开这份安装。如需自动安装，请回到“安装”页，换一个安装位置。')),
+         ('Open it on the launch page; missing files are added under "Models".',
+          '请在启动页打开这份安装，缺少的文件在“模型”里补齐。')),
         # offline_packages.inspect_archive and check_runtime_platform.
         (r'The file is not a FreeVideo offline package', 'not-offline-package',
          ('This is not a FreeVideo offline package', '这不是 FreeVideo 离线包'),

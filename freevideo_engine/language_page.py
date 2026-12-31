@@ -31,6 +31,12 @@ def read(engine):
                 languages=[dict(tag=tag, **meta) for tag, meta in sorted(languages.items())])
 
 
+def for_device():
+    """read() for another device: the languages it may show, and nothing of this computer's choice. It follows its own."""
+    return dict(setting=AUTO, language='en', system='en', device=True,
+                languages=[dict(tag=tag, **meta) for tag, meta in sorted(interface_languages().items())])
+
+
 def apply(engine, body):
     """Save {language: 'auto' or a tag of a language ready to offer}; returns read()."""
     if not isinstance(body, dict):

@@ -1,0 +1,1 @@
+export{js as GOES_ON_WAIT_MS,Ms as goesOnAfter,Ns as goesOnLine,Ps as readGoesOn,Fs as useGoesOn}from"./creation-COEBQzPa.js";

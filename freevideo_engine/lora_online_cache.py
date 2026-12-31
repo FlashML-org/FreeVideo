@@ -117,6 +117,23 @@ def _written(output, label, values):
     return dict(group=f'lora/{label}', file=relative, bytes=destination.stat().st_size, sha256=digest(destination))
 
 
+def _drop_unreadable(parent):
+    """Take the notes that cannot be read out of the folders `prepare_fused` made: it stops at one, every time, and makes
+    again what has none. (Its own source names those folders, so it stays as it is.) A file whose own note is lost is made
+    again too, so it goes with the note."""
+    for note in [*parent.glob('vdn-fp8-lora-*/manifest.json'), *parent.glob('vdn-fp8-lora-*/**/*.lora.json')]:
+        try:
+            if isinstance(json.loads(note.read_bytes()), dict):
+                continue
+        except OSError:
+            continue        # not readable now is not the same as holding nothing
+        except ValueError:
+            pass
+        if note.name != 'manifest.json':
+            note.with_name(note.name[:-len('.lora.json')] + '.safetensors').unlink(missing_ok=True)
+        note.unlink(missing_ok=True)
+
+
 @torch.no_grad()
 def prepare(cache, adapters, output_root=None):
     cache = Path(cache).resolve()
@@ -140,6 +157,7 @@ def prepare(cache, adapters, output_root=None):
     if precision not in ('fp8', 'int8') or (not skip_modulation and not _supported(adapters, manifest.get('linears', {}), False)):
         # Full-difference, bias and modulation patches retain the existing
         # exact preparation path. Never silently omit an unsupported patch.
+        _drop_unreadable(Path(output_root or cache.parent))
         path, report = prepare_fused(cache, adapters, output_root)
         return path, dict(report, mode='fused', reason='Adapter includes non-linear or modulation patches')
     identity = dict(online_lora_folders.builders(cache),
@@ -148,9 +166,9 @@ def prepare(cache, adapters, output_root=None):
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     output = Path(output_root or cache.parent) / ('vdn-online-lora-' + key[:24])
     marker = output / 'manifest.json'
-    saved = json.loads(marker.read_text(encoding='utf-8')) if marker.is_file() else None
-    if saved is not None and saved.get('lora_identity') != identity:
-        raise ValueError('Adapter cache identity mismatch')
+    saved = online_lora_folders.manifest(output)
+    if saved is not None and saved['lora_identity'] != identity:
+        saved = None        # it cannot be read, or tells of other LoRAs: this folder is named by these, and is made again
     # Without a file of its own it is made again: its removal stopped where another program had one of them open.
     if saved is not None and _whole(output, saved):
         place = model_folder.entry(output, cache, identity['source_manifest_sha256'])
@@ -165,7 +183,7 @@ def prepare(cache, adapters, output_root=None):
                 refreshed = True
         if refreshed:
             # Noted anew once, rather than hashing the model at every use.
-            save(marker, saved)
+            save(marker, saved, durable=True)
         _tidy(cache, output)
         return output, dict(enabled=True, mode='online', cache_hit=True, **saved['online_lora']['summary'])
     targets = {name: dict(shape=spec['weight_shape']) for name, spec in manifest['linears'].items()}
@@ -232,7 +250,7 @@ def prepare(cache, adapters, output_root=None):
     save(marker, dict(manifest, source_id=key, groups=records, online_lora=online,
         lora_identity=identity, lora_file_stamps={r['file']: model_folder.stamp(output, cache, r['file'], known) for r in records},
         model_folder=model_folder.entry(output, cache, identity['source_manifest_sha256']),
-        total_bytes=manifest['total_bytes'] + sum(r['bytes'] for r in records if r['group'].startswith('lora/'))))
+        total_bytes=manifest['total_bytes'] + sum(r['bytes'] for r in records if r['group'].startswith('lora/'))), durable=True)
     _tidy(cache, output)
     return output, dict(enabled=True, mode='online', cache_hit=False,
                         prepare_seconds=time.perf_counter() - started, **summary)

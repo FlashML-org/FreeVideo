@@ -4,7 +4,9 @@
 
 The setup command is the real one, as the launcher starts it: its plan, downloads, uv, environment, PyTorch and every package,
 the dependency check and machine.json. Only what needs the card is replaced: what nvidia-smi says, the CUDA part of the import
-check and the probes of the kernels (and, on Linux, the build of SageAttention, which needs the compiler of CUDA). Then setup runs once more over it, as a repair does. The last line is the verdict.
+check and the probes of the kernels (and, on Linux, the build of SageAttention, which needs the compiler of CUDA). Then setup runs once more over it, as a repair does.
+In the case `space` the whole folder is then moved, as a person moves it to another place, and setup runs there: the packages, several GB, stay the
+files they were. The last line is the verdict.
 """
 import json
 import os
@@ -60,6 +62,28 @@ def child(source, engine):
     raise SystemExit(bootstrap.main(['--root', engine, '--only', 'engine', '--yes', '--accept-model-license', '--plain', '--no-launch']))
 
 
+def packages(engine):
+    """{name: which file it is} of the large files of the packages of the environment that has PyTorch."""
+    found = {}
+    for path in (path for place in (engine / 'envs').iterdir() if any(place.rglob('site-packages/torch')) for path in place.rglob('*')):
+        if 'site-packages' in path.parts and path.is_file() and not path.is_symlink():
+            info = path.stat()
+            if info.st_size > 5 << 20:
+                found[path.relative_to(engine).as_posix()] = info.st_ino, info.st_size, info.st_mtime_ns
+    return found
+
+
+def moved(old, new):
+    until = time.monotonic() + 60
+    while True:
+        try:
+            return old.rename(new)
+        except OSError:         # a process that has just ended can still have a file of it open
+            if time.monotonic() > until:
+                raise
+            time.sleep(1)
+
+
 def main():
     bundle, base, name = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), NAMES[sys.argv[3]]
     engine = base.joinpath(*name.split('/')) / 'FreeVideo' / 'FreeVideo-engine'
@@ -69,8 +93,17 @@ def main():
     source = materialize_source(bundle, engine / 'launcher' / 'source')
     env = dict(os.environ, FREEVIDEO_HOME=str(engine), PYTHONPATH=str(source), PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     env.pop('CUDA_VISIBLE_DEVICES', None)
-    wrong = []
-    for time_ in ('first', 'again'):
+    wrong, times = [], ['first', 'again']
+    if sys.argv[3] == 'space' and 'def only_interpreter_lost(' in (bundle / 'freevideo_engine/bootstrap.py').read_text(encoding='utf-8'):
+        times.append('moved')
+    elif sys.argv[3] == 'space':
+        print('NOT TRIED: the folder moved. This source has no only_interpreter_lost.', flush=True)
+    for time_ in times:
+        if time_ == 'moved':
+            before, place = packages(engine), base / 'Moved Videos'
+            moved(base / name, place)
+            engine, source = place / engine.relative_to(base / name), place / Path(source).relative_to(base / name)
+            env.update(FREEVIDEO_HOME=str(engine), PYTHONPATH=str(source))
         print('== %s installation in %s' % (time_, engine), flush=True)
         began = time.time()
         code = subprocess.run([sys.executable, '-B', __file__, '--child', str(source), str(engine)], env=env, cwd=str(base)).returncode
@@ -80,6 +113,12 @@ def main():
             for log in sorted(engine.glob('setup-runs/*/*.log'), key=lambda path: path.stat().st_mtime)[-2:]:
                 print('--- %s\n%s' % (log.name, log.read_text(encoding='utf-8', errors='replace')[-3000:]), flush=True)
             break
+    if not wrong and 'moved' in times:
+        now = packages(engine)
+        kept = [name for name, file in before.items() if now.get(name) == file]
+        print('packages: %d large files before, %d of them the same files after the move' % (len(before), len(kept)), flush=True)
+        if len(before) < 20 or len(kept) < len(before):
+            wrong.append('packages were fetched or unpacked again after the move: %s' % [name for name in before if name not in kept][:5])
     if not wrong:
         machine = json.loads((engine / 'machine.json').read_text(encoding='utf-8'))
         for text, good in (('machine.json is ready', machine.get('ready') is True), ('its Python is in this folder', Path(machine['python']).is_relative_to(engine))):

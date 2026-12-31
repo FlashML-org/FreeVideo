@@ -45,13 +45,14 @@ export function zipItems(rows) {
 // so long names (each Chinese character is 9 bytes in a form) split into more zips instead of failing unseen.
 export const ZIP_FORM_BYTES = 1 << 20;
 const formBytes = value => encodeURIComponent(JSON.stringify(value)).length;
-export function zipPayloads(rows, workflow = false) {
+// `settings`: each video carries the words and settings it was made with (film_settings.py).
+export function zipPayloads(rows, workflow = false, settings = false) {
     const items = zipItems(rows), payloads = [], room = ZIP_FORM_BYTES - 512;  // the field names, the flag and the proof
     let current = null, size = 0;
     for (const item of items) {
         const bytes = formBytes(item) + 3;  // and its comma
         if (!current || current.items.length >= ZIP_LIMIT || size + bytes > room) {
-            current = {items: [], workflow: Boolean(workflow)}; payloads.push(current); size = formBytes(current);
+            current = {items: [], workflow: Boolean(workflow), ...(settings && {settings: true})}; payloads.push(current); size = formBytes(current);
         }
         current.items.push(item); size += bytes;
     }
@@ -66,7 +67,8 @@ export async function checkZips(api, payloads) {
             const response = await api.fetchApi('/freevideo/library/download-zip', {method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({...payload, check: true})});
             const body = response.ok ? await response.json() : null;
-            answers.push({ready: Number(body?.ready) || 0, skipped: Number(body?.skipped) || 0});
+            answers.push({ready: Number(body?.ready) || 0, skipped: Number(body?.skipped) || 0,
+                ...(payload.settings && {no_prompt: Number(body?.no_prompt) || 0, no_settings: Number(body?.no_settings) || 0})});
         } catch { answers.push({ready: 0, skipped: 0, failed: true}); }
     }
     return answers;

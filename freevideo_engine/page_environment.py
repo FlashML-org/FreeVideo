@@ -94,8 +94,8 @@ def _home(executable):
     """The folder of the interpreter an environment's Python forwards to, as its pyvenv.cfg names it, or None."""
     folder = Path(executable).parent.parent
     try:
-        config = (io_path(folder) / 'pyvenv.cfg').read_text(encoding='utf-8', errors='replace')
-    except OSError:
+        config = (io_path(folder) / 'pyvenv.cfg').read_text(encoding='utf-8')
+    except (OSError, UnicodeError):     # in another encoding: a folder read wrong is never there
         return None
     home = next((value.strip() for key, _, value in (line.partition('=') for line in config.splitlines())
                  if key.strip().lower() == 'home'), '')

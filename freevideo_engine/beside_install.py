@@ -772,6 +772,18 @@ def put_back(root):
 GONE = re.compile(r'[a-z0-9][a-z0-9.-]*-[0-9a-f]{16}\.removing')        # a package's folder (place) that remove took away
 
 
+def begun_at(root, name, package, *, spec=None):
+    """When something was last written of what give_up() would delete of this package, or None when nothing of it is there."""
+    from .failed_copies import here_since
+    root, spec = Path(root), spec or catalog()
+    written = []
+    for each, about in spec['models'][name]['packages'].items():
+        if each == package or package == 'base' and about.get('upgrade'):
+            for folder, _, files in os.walk(io_path(whole_folder(root, spec, name, each)), followlinks=False):
+                written += [here_since(os.lstat(os.path.join(folder, file))) for file in files]
+    return max(written, default=None)
+
+
 def _left(root):
     return [path for folder in (root / 'prepared', *beside_places.others(root)) for path in io_path(folder).glob('*.removing')
             if GONE.fullmatch(path.name) and path.is_dir()]
@@ -908,21 +920,24 @@ class Standing:
         return not (self.bare or set(self.packages) - {package} or {resolved(path) for path in self.loras} - ({resolved(lora)} if lora else set()))
 
 
-def standing(root, name, *, without=None, spec=None):
+def standing(root, name, *, without=None, lora=None, spec=None):
     """Standing; None where the base stays whatever is deleted: another is on its way, asked for, not whole yet, or on a disk that is not
-    connected now, something else reads the base (`needed`), or it cannot be said. `without`: a package that is being deleted."""
+    connected now, something else reads the base (`needed`), or it cannot be said. `without`: a package that is being deleted; `lora`:
+    the file of a LoRA that is. A download of its own that stopped is no other one."""
     from . import model_shelf
     from .model_store import LIVE, Store
     root, spec = Path(root), spec or catalog()
     try:
-        rows = Store(root, []).read(strict=True)['rows']
-        if any(key != 'beside-%s-%s' % (name, without) and key.startswith(('beside-%s-' % name, 'lora-')) and (row or {}).get('state') in (*LIVE, 'paused', 'failed') for key, row in rows.items()):
+        rows, loras = Store(root, []).read(strict=True)['rows'], _loras_on(root)
+        # A LoRA that is being fetched again brings no base with it, as a package does.
+        own = {'beside-%s-%s' % (name, without)} | {key for path, key in (loras or {}).items() if lora and resolved(path) == resolved(lora)
+                                                    and (rows.get(key) or {}).get('state') not in LIVE}
+        if any(key not in own and key.startswith(('beside-%s-' % name, 'lora-')) and (row or {}).get('state') in (*LIVE, 'paused', 'failed') for key, row in rows.items()):
             return None
         if installed_away(root, name, spec=spec) or needed(root, name, spec=spec):
             return None
         packages = [each for each, about in spec['models'][name]['packages'].items()
                     if each != 'base' and not about.get('upgrade') and io_path(whole_folder(root, spec, name, each)).is_dir()]
-        loras = _loras_on(root)
         return None if loras is None else Standing(packages, loras, model_shelf.bare(root, name))
     except Exception as error:                  # noqa: BLE001 - whatever cannot be read, the base stays
         logging.warning('[FreeVideo] What is made with a model could not be read (%s).', type(error).__name__)
@@ -962,9 +977,18 @@ def _loras_on(root):
     return out
 
 
+def only_lora(root):
+    """The file of the one acceleration LoRA a person added; None where there are more or none, or it cannot be said."""
+    try:
+        found = list(_loras_on(root) or ())
+    except Exception:                           # noqa: BLE001 - `standing` says what went wrong
+        return None
+    return found[0] if len(found) == 1 else None
+
+
 def last_of(root, name, package=None, *, lora=None, spec=None):
     """Whether nothing but this package, or this LoRA's file, stands on this model's base, so that the base goes with it."""
-    found = standing(root, name, without=package, spec=spec)
+    found = standing(root, name, without=package, lora=lora, spec=spec)
     return found is not None and found.only(package, lora)
 
 
@@ -973,6 +997,7 @@ def needed(root, name, *, spec=None):
     from its files (model_folder.share), or another installation uses them. What cannot be read now counts as such, and so does a
     model that was put somewhere else."""
     from . import model_folder, other_installations
+    from .base_model import none_installed
     from .chosen_model import is_own
     root, spec = Path(root), spec or catalog()
     if any(beside_places.of_another(root, (root / 'prepared' / each).parent) for each in folders(root, name, spec=spec)):
@@ -984,7 +1009,7 @@ def needed(root, name, *, spec=None):
         models = machine.get('models') or {}
         if is_own(machine, name):
             return True
-        for cache in [machine['cache'], *(entry['cache'] for other, entry in models.items() if other != name and 'cache' in entry)]:
+        for cache in [*([] if none_installed(machine) else [machine['cache']]), *(entry['cache'] for other, entry in models.items() if other != name and 'cache' in entry)]:
             known = model_folder.noted(cache)
             if within(resolved(cache)) or known and any(within(resolved(each)) for each in (known['whole'], known['change']['path'])):
                 return True

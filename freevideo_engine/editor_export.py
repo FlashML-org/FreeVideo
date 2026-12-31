@@ -31,6 +31,7 @@ from . import editor_export_options, shared_file, video_colour
 from .keep_awake import awake_for
 from .audio_loudness import Limiter
 from .windows_ux import reveal_file
+from .edit_names import from_prompt
 from .editor_speed import validate_clip, changed as speed_changed, audio_changed, independent_join, VideoReader, AudioReader
 from .editor_audio import (clip_fields, track_fields, clip_audible, track_audible, crossfade_reads, apply_track_audio,
                            duck_ranges, duck_gain, duck_sources)
@@ -43,6 +44,7 @@ FADE_SAMPLES = SAMPLE_RATE // 200  # 5 ms
 _PROJECT_ID = re.compile(r'e-[0-9a-f]{32}')
 _EXPORT_ID = re.compile(r'x-[0-9a-f]{32}')
 _IMPORT_ID = re.compile(r'[A-Za-z0-9_-]{1,80}')
+_WORK_ID = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}')
 _RECORD_BYTES = 8 * 1024 * 1024
 
 
@@ -257,12 +259,12 @@ class _VideoReader:
                 # Anything but the default placement uses the shared routine: crop, flip,
                 # rotate, fit, scale, offset, and a blurred fill where the picture leaves room.
                 if not plan(self.clip, picture.width, picture.height, self.width, self.height)['legacy']:
-                    self.cached_pixels = place(picture.to_ndarray(format='rgb24'), self.clip, self.width, self.height)
+                    self.cached_pixels = place(video_colour.rgb(picture).to_ndarray(), self.clip, self.width, self.height)
                     self.cached_frame = frame
             if frame is not self.cached_frame:
                 ratio = max(self.width / picture.width, self.height / picture.height)
                 w, h = max(1, round(picture.width * ratio)), max(1, round(picture.height * ratio))
-                image = picture.reformat(width=w, height=h, format='rgb24').to_ndarray()
+                image = video_colour.rgb(picture, width=w, height=h).to_ndarray()
                 if (w, h) == (self.width, self.height):
                     self.cached_pixels = image
                 else:
@@ -754,6 +756,7 @@ def _clearly_too_full(base, settings):
     return free < size * settings.fps / FPS * 2 ** ((10 - crf) / 6) / 2
 
 
+@video_colour.many_frames()
 def _render_once(project, resolve, target, *, progress, cancelled, options, repair_seams):
     import av
     import numpy as np
@@ -1193,7 +1196,7 @@ def _save_report(target, project, seconds, *, options=None, file=None):
     report = dict(success=True, geometry=dict(width=project['width'], height=project['height'],
                   frames=frames, fps=FPS, seconds=frames / FPS), request_seconds=seconds,
                   video={}, editor_export=dict(project=project.get('id'), revision=project.get('revision'),
-                  name=str(project.get('name') or '')[:200], **({'file': file} if file else {})),
+                  name=str(project.get('name') or '')[:200], **({'auto_name': True} if project.get('auto_name') else {}), **({'file': file} if file else {})),
                   encoding=dict(video_codec='h264', pixel_format='yuv420p', crf=23, preset='medium',
                                 audio_codec='aac', sample_rate=SAMPLE_RATE, channels=2))
     editor_export_options.report_values(report, editor_export_options.effective(
@@ -1210,6 +1213,48 @@ def _save_report(target, project, seconds, *, options=None, file=None):
         shared_file.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def prompts_of(project, root, deep=3):
+    """The prompts behind an edit: its clips' texts and the prompt.txt of each finished work a clip comes from. One that is itself an exported
+    edit has none: the prompts behind that edit, where it is still saved."""
+    texts, works = [], set()
+    try:
+        for track in project['tracks']:
+            for clip in track['clips']:
+                # What a subtitle or a title says is no prompt.
+                if isinstance(clip.get('text'), str) and not is_text_track(track):
+                    texts.append(clip['text'])
+                source = clip.get('source')
+                if isinstance(source, dict) and source.get('kind') == 'work' and isinstance(source.get('id'), str):
+                    works.add(source['id'])
+    except (KeyError, TypeError, AttributeError):
+        pass  # An odd project only loses this check, never the export.
+    for work in sorted(works):
+        if not _WORK_ID.fullmatch(work):
+            continue
+        try:
+            path = _contained(Path(root) / 'FreeVideo', Path(root) / 'FreeVideo' / work / 'prompt.txt')
+            with path.open('rb') as stream:
+                # A letter cut in half at the limit is dropped.
+                texts.append(stream.read(64 * 1024).decode('utf-8-sig', 'ignore'))
+        except (OSError, ValueError, RuntimeError):
+            if deep:
+                texts += _prompts_behind(work, root, deep - 1)
+    return texts
+
+
+def _prompts_behind(work, root, deep):
+    try:
+        folder = Path(root) / 'FreeVideo'
+        made = _read_json(_contained(folder, folder / work / 'video.request.json'), 1 << 20).get('editor_export')
+        identity = made.get('project') if isinstance(made, dict) else None
+        if not isinstance(identity, str) or not _PROJECT_ID.fullmatch(identity):
+            return []
+        projects = folder / '.editor' / 'projects'
+        return prompts_of(_read_json(_contained(projects, projects / identity / 'project.json'), PROJECT_BYTES), root, deep)
+    except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
+        return []
 
 
 def named_link(target, name, root, when=None):
@@ -1371,7 +1416,13 @@ class ExportQueue:
                     _checked_target(target, self.root)
                     is_work = job['options'].only == 'video' and not job['options'].lossless
                     # A video that goes to the library also gets a link named after the edit (never a copy).
-                    named = named_link(target, job['project'].get('name'), self.root) if is_work else None
+                    named = None
+                    if is_work:
+                        # A name taken from a prompt stays out of the file name.
+                        name = job['project'].get('name')
+                        if job['project'].get('auto_name') or from_prompt(name, prompts_of(job['project'], self.root)):
+                            name = ''
+                        named = named_link(target, name, self.root)
                     _save_report(target, job['project'], time.monotonic() - started, options=job['options'], file=named)
                     job.update(state='done', fraction=1., work=work if is_work else None, file_name=named,
                                **editor_export_options.result_file(work, job['options']))

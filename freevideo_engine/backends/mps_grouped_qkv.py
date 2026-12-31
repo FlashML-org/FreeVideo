@@ -6,11 +6,21 @@ GEMM/text-state shapes can change rounding; native/full-output checks are requir
 Int8 projections take their channel slice of the same product (bit-identical).
 Planning binds this adapter only where the smallest original partition's full
 Q/K/V do not fit, and for a stage retried after running out of memory.
+
+With row_readout the linear branch keeps every head's state instead of its
+full-sequence readout, a buffer as large as the softmax output, and reads the
+states out a few frames at a time after the softmax output is projected. Each
+row's query is projected a second time for that. The equations are the same;
+the smaller GEMM and einsum shapes can change rounding like the groups above.
 """
 import types
 
+# Whole frames per readout, up to about this many rows: beside one head group's
+# planes of a full sequence their buffers are small.
+READOUT_ROWS = 1024
 
-def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
+
+def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None, row_readout=False):
     import torch
     import torch.nn.functional as F
     from src.models.hybrid_attention import HybridAttention
@@ -22,6 +32,8 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
     for value in (head_chunk, row_chunk):
         if type(value) is not int or value < 1:
             raise ValueError('Positive integer group sizes required')
+    if type(row_readout) is not bool:
+        raise ValueError('The row readout must be explicitly enabled or disabled')
     modules = tuple(module for module in model.modules() if isinstance(module, HybridAttention))
     if not modules:
         raise ValueError('Expected at least one pinned HybridAttention module')
@@ -33,7 +45,8 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
             raise ValueError('Projection width must match the original attention heads')
     policy = dict(implementation='mps-grouped-qkv-v1', branches=0,
                   head_chunk=head_chunk, row_chunk=row_chunk,
-                  largest_projected_elements=0, full_projection_elements=0)
+                  largest_projected_elements=0, full_projection_elements=0,
+                  **(dict(row_readouts=0) if row_readout else {}))
 
     def project(module, value, channels, count, dim):
         if not isinstance(module, torch.nn.Linear):
@@ -50,6 +63,29 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
         policy['largest_projected_elements'] = max(policy['largest_projected_elements'], output.numel())
         return output.unflatten(-1, (count, dim))
 
+    def add_readout(owner, out, xv, states, first, frames, tokens):
+        """out[first:] += the linear branch's gated, projected readout of `states`, whole frames at a time."""
+        branch, orig = owner.linear_attention, owner.orig
+        dim, heads = owner.head_dim, orig.heads
+        step = max(1, READOUT_ROWS // tokens)
+        frame_size = owner.layout.frame_size if branch.short_conv is not None else None
+        for begin in range(0, frames, step):
+            stop = min(begin + step, frames)
+            count = stop - begin
+            part_x = xv[begin * tokens:stop * tokens]
+            query = project(orig.to_q, part_x, slice(0, heads * dim), heads, dim)
+            query = branch._feature_one(query.contiguous(), 'q', count, frame_size, heads=slice(0, heads))
+            part = torch.einsum('fhvk,fshk->fshv', states[begin:stop], query.view(count, tokens, heads, dim))
+            del query
+            part = branch.norm(part.reshape(count * tokens, heads, dim)).to(xv.dtype)
+            target = first + begin * tokens
+            for row in range(0, len(part), row_chunk):
+                rows = slice(row, min(row + row_chunk, len(part)))
+                gated = part[rows].mul_(branch.output_gate(part_x[rows]))
+                out[target + rows.start:target + rows.stop] += owner.to_out_linear(gated.flatten(1))
+            del part, gated
+            policy['row_readouts'] += 1
+
     def forward(owner, x, rotary_emb):
         if torch.is_grad_enabled() or owner.training or owner.inference_mode or owner.hybrid_inference_mode:
             raise RuntimeError('Grouped MPS QKV requires eager no-grad inference')
@@ -60,7 +96,8 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
         policy['full_projection_elements'] = max(policy['full_projection_elements'], x.shape[0] * heads * dim)
         softmax = None
         linear_active = not full and owner.linear_attention_enabled
-        linear = beta = alpha = text_beta = xv = None
+        linear = beta = alpha = text_beta = xv = states = None
+        by_rows = False
         if linear_active:
             branch = owner.linear_attention
             start, end = layout.video_start, layout.video_end
@@ -68,7 +105,11 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
             tokens = layout.tokens_per_frame
             frames = layout.num_frames - 2 if skip else layout.num_frames
             inner = slice(tokens, (layout.num_frames - 1) * tokens) if skip else slice(None)
-            linear = x.new_zeros(layout.num_frames * tokens, heads, dim)
+            # A query convolved over the frames cannot be made a few frames at a time; the released checkpoints
+            # convolve only keys and values.
+            by_rows = row_readout and frames > 0 and (branch.short_conv is None or 'q' not in branch.short_conv.projs)
+            if not by_rows:
+                linear = x.new_zeros(layout.num_frames * tokens, heads, dim)
             xv = x[start:end][inner]
             inner_bounds = [(lo - 1, hi - 1) for lo, hi in bounds[1:-1]] if skip else bounds
             if frames > 0:
@@ -108,7 +149,8 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
                     initial = branch._text_state(None, tuple(value[ta:tb] for value in raw),
                         heads=group, text_beta=text_beta[:, group])
                 shape = (frames, tokens, count, dim)
-                query, key, value = (branch._feature_one(value[start:end][inner].contiguous(), name,
+                query, key, value = (None if by_rows and name == 'q' else
+                    branch._feature_one(value[start:end][inner].contiguous(), name,
                     frames, layout.frame_size if branch.short_conv is not None else None, heads=group)
                     for name, value in zip(('q', 'k', 'v'), raw))
                 A, B = frame_statistics(key.view(shape).permute(0, 2, 1, 3),
@@ -119,9 +161,15 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
                 state = gather_linear_state(prefix, suffix, alpha[:, group], inner_bounds,
                     bridge=branch.bridge, text_state=initial).to(x.dtype)
                 del prefix, suffix
-                part = torch.einsum('fhvk,fshk->fshv', state, query.view(shape))
-                linear[inner, group] = branch.norm(part.reshape(frames * tokens, count, dim))
-                del state, query, part, initial
+                if by_rows:
+                    if states is None:
+                        states = state.new_empty(frames, heads, *state.shape[2:])
+                    states[:, group] = state
+                    del state, query, initial
+                else:
+                    part = torch.einsum('fhvk,fshk->fshv', state, query.view(shape))
+                    linear[inner, group] = branch.norm(part.reshape(frames * tokens, count, dim))
+                    del state, query, part, initial
             del raw
         if owner.enable_softmax_gate:
             gate = owner.softmax_gate(x).to(softmax.dtype)
@@ -130,7 +178,10 @@ def install(model, attention, *, head_chunk=4, row_chunk=1024, qk_prepare=None):
         out = orig.to_out[1](project_rows(softmax.reshape(x.shape[0], -1), orig.to_out[0],
                                         chunk=row_chunk, dtype=x.dtype, reuse=True))
         del softmax
-        if linear_active:
+        if by_rows:
+            # The anchor frames the branch does not cover have a zero readout: nothing is added to them.
+            add_readout(owner, out, xv, states, start + (tokens if skip else 0), frames, tokens)
+        elif linear_active:
             if frames > 0:
                 for begin in range(0, len(xv), row_chunk):
                     stop = min(begin + row_chunk, len(xv))

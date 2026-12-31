@@ -13,7 +13,7 @@ import time
 from . import accel_code, accel_link, accel_sets, component_licenses, level_choices, levels
 from .accel_bench import SETS, Bench
 from .chosen_model import OWN
-from .model_providers import Beside
+from .model_providers import Beside, SharedFiles
 from .schemes import read, resolve
 
 SPARSE = 'attention_view'    # the place of the sparse attention a model of beside_models.json brings
@@ -144,6 +144,7 @@ class Seconds:
 def here(wanted, rows):
     """Whether all that a stack waited for (accel_sets.want) is on this computer, by the `rows` of the download queue."""
     state = {row['id']: row['state'] for row in rows}
+    state.setdefault(SharedFiles.row_id, 'ready')       # its row goes once the installation has a model of its own, which came with these files
     return all(state.get(identity) == 'ready' for identity in wanted['rows'])
 
 
@@ -157,6 +158,8 @@ def _where(error, what):
 def rows_of(data, rows):
     """{piece id: its row} of the pieces that are a download of their own, among the `rows` of the download queue."""
     by_id, found = {row['id']: row for row in rows}, {}
+    if SharedFiles.row_id in by_id:
+        found[SharedFiles.row_id] = by_id[SharedFiles.row_id]       # of no piece: a stack with a model that is installed beside needs it
     for identity, piece in data['pieces'].items():
         if 'download' in piece:
             row = next((row for row in rows if row['kind'] == piece['download']), None)
@@ -425,15 +428,20 @@ class Page:
             return {}
         return rows_of(self.data, rows)
 
+    def _wants(self, stack):
+        """The rows a stack names: those of its pieces, and what every video needs for one with a model that is installed beside."""
+        named = list(dict.fromkeys(entry['id'] for entry in stack))
+        return named + [SharedFiles.row_id] if any('package' in self.data['pieces'].get(identity, {}) for identity in named) else named
+
     def _needed(self, stack):
         """The rows of the queue a stack still needs."""
         rows = self._rows() if self.rows is None else self.rows
-        return [rows[identity] for identity in dict.fromkeys(entry['id'] for entry in stack) if identity in rows and rows[identity]['state'] != 'ready']
+        return [rows[identity] for identity in self._wants(stack) if identity in rows and rows[identity]['state'] != 'ready']
 
     def _missing(self, stack):
         rows = self._rows() if self.rows is None else self.rows
-        lacks = {entry['id']: max(0, rows[entry['id']]['bytes'] - rows[entry['id']]['have_bytes']) for entry in stack
-                 if entry['id'] in rows and rows[entry['id']]['state'] != 'ready'}
+        lacks = {identity: max(0, rows[identity]['bytes'] - rows[identity]['have_bytes']) for identity in self._wants(stack)
+                 if identity in rows and rows[identity]['state'] != 'ready'}
         # One that was added has no row until it is to be used.
         added = {entry['id']: self.data['pieces'][entry['id']].get('source') for entry in stack
                  if entry['id'] not in rows and entry['id'] in self.data['pieces'] and not accel_link.local(self.data['pieces'][entry['id']])}
@@ -1514,7 +1522,7 @@ class Page:
     def view(self):
         if self.bench is None:
             return dict(ready=False, failure=self.failure)
-        self.rows = self._rows()
+        self.rows = self.queued = self._rows()
         try:
             view = self.bench.view()
             sets = [dict(id=name, own=False, can=bool(stack), **(dict(why=None, lacks=None) if stack else self.bench._why_not(name)))
@@ -1580,6 +1588,7 @@ class Page:
             self.rows = None
 
     drawn = ()              # the layers as they were said last
+    queued = None           # the queue as it was read for them
 
     def _sized(self, layers):
         for param in (param for row in layers for param in row['params']):
@@ -1592,7 +1601,13 @@ class Page:
         if self.bench is None:
             return None
         before = {row['id']: row for row in self.drawn}
-        layers = self.bench.layers(load={identity: row['bytes'] for identity, row in before.items()})
+        # What was not on the pyramid may be one that is still to be downloaded: said as if it were here, its row would call it in use.
+        self.rows = self.queued or {}
+        try:
+            lacks = self._missing(self.bench.stack)
+        finally:
+            self.rows = None
+        layers = self.bench.layers(load=dict(lacks, **{identity: row['bytes'] for identity, row in before.items()}))
         for row in layers:
             row['idle'] = before.get(row['id'], {}).get('idle', False)
         self._sized(layers)
@@ -1652,7 +1667,8 @@ class Page:
             movable = self._movable()
             stays = all_of_it - sum(self._to_write(row, goes_on) for row in movable)
             elsewhere = bool(movable and (short or goes_on and view['loading']['reason'] == 'disk_space') and not (stays > 0 and self._lacks(stays)))
-        return dict(state=state, reason=view.pop('cannot'), bytes=wanted, waits=view.pop('waits'), instead=bool(lost and view['same'] and self.bench.usual), same=view.pop('same') and (lost or self.level not in levels.BUILT_IN or not self.bench.alike(self.bench.using, self.bench.ready_made(self.level))), short=short, elsewhere=elsewhere,
+        rest = next((row for row in self._needed(self.bench.stack) if row['id'] == SharedFiles.row_id), None) if state == 'download' else None
+        return dict(state=state, reason=view.pop('cannot'), bytes=wanted, shared=max(0, rest['bytes'] - rest['have_bytes']) if rest else 0, waits=view.pop('waits'), instead=bool(lost and view['same'] and self.bench.usual), same=view.pop('same') and (lost or self.level not in levels.BUILT_IN or not self.bench.alike(self.bench.using, self.bench.ready_made(self.level))), short=short, elsewhere=elsewhere,
                     away=self.said_away['path' if self.said_away['missing'] else 'name'] if state == 'away' else None,
                     missing=state == 'away' and self.said_away['missing'])
 
@@ -1661,13 +1677,17 @@ class Page:
         return next((row['away'] for row in self._needed(self.bench.stack) if row.get('away')), None)
 
     def _lacking(self, rows, goes_on, all_of_it):
-        """How many bytes the disks lack for these rows, one fetched after the other: those that are saved elsewhere by the room
-        there, the rest of `all_of_it` by the room beside the installation."""
+        """How many bytes the disks lack for these rows, one fetched after the other: those that are saved on another disk by the
+        room there, the rest of `all_of_it` by the room beside the installation, as is another folder of the same disk."""
         from . import beside_install, fast_pack
-        near, far = [0, 0], {}      # [bytes, what has to be free for the last of them to begin]
+        near, far, where = [0, 0], {}, {}       # [bytes, what has to be free for the last of them to begin]; a folder of each other disk
+        here = self.places.disk() if self.places is not None else None
         for row in rows:
             size, folder = self._to_write(row, goes_on), row.get('folder')
-            disk = near if self.places is None or not folder or self.places.own(folder) else far.setdefault(folder, [0, 0])
+            disk = near
+            if self.places is not None and folder and not self.places.own(folder) and (key := self.places.disk(folder)) != here:
+                disk = far.setdefault(key, [0, 0])
+                where.setdefault(key, folder)
             all_of_it -= size
             if row.get('kind') == Beside.kind:      # by what is on the disk: a full one did not take all that was received
                 size = self._to_write(row, False)
@@ -1675,7 +1695,7 @@ class Page:
             if row.get('kind') == Beside.kind and size > 1:         # the installer leaves room beside it, more than any download (beside_install.asked)
                 disk[1] = max(disk[1], disk[0] - size + beside_install.asked(size, disk is near) - fast_pack.RESERVE)
         near[0] += all_of_it        # what has no row yet
-        return sum(filter(None, [self._lacks(max(near)) if near[0] > 0 or not far else None, *(self._lacks(max(disk), folder) for folder, disk in far.items())])) or None
+        return sum(filter(None, [self._lacks(max(near)) if near[0] > 0 or not far else None, *(self._lacks(max(disk), where[key]) for key, disk in far.items())])) or None
 
     def _lacks(self, wanted, folder=None):
         """How many bytes the disk lacks for a download, before it starts; None: it has the room, or it is not known."""

@@ -286,6 +286,9 @@ def cache_key(prompt, media, canvas, first_pass=None):
                     if row.get('original_audio'):
                         row['original_audio'] = audio_identity(row['original_audio'])
                     if row.get('kind') == 'video' and not row.get('voice_only') and source.get('path'):
+                        # Its pictures were once read a little darker than they are (video_colour.rgb): what was encoded
+                        # of those is not used with these.
+                        row['read'] = 'rounded'
                         # Such a video was once encoded as it is saved, lying on its side: that encoding is not used again.
                         shown = shown_mark(source['path'])
                         if shown:

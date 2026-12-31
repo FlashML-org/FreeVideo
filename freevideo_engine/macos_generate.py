@@ -95,7 +95,8 @@ def policy(args, memory=None):
     allocator = min(working, amount('allocator_limit_gib', working))
     allocator_capacity = min(capacity - reserve, amount('allocator_limit_gib', capacity - reserve))
     return dict(device_backend='mps', memory_model='unified', observed=memory,
-        reserve_bytes=reserve, allocator_bytes=allocator, allocator_capacity_bytes=allocator_capacity,
+        reserve_bytes=reserve, reserve_is_set=getattr(args, 'ram_reserve_gib', None) is not None,
+        allocator_bytes=allocator, allocator_capacity_bytes=allocator_capacity,
         **({'ram_taken_bytes': taken} if taken else {}),
         # Text/vision encoding gets the same live allowance: a fixed 3 GiB trial
         # cap failed once reference images added vision tokens on large Macs.
@@ -143,46 +144,77 @@ def conditioning_cache(checkpoint):
     return InputCache(identity)
 
 
-def _smaller_requests(resource, canvas, args, task, *, staged, scale, **admission_options):
-    """The smaller requests that fit the memory free now, named as the planner on the other platforms names them. Each
-    one passes request_admission with its margin, so none is offered that the second pass may stop."""
-    from .macos_compute import request_admission
+def _memory_stop(error, metrics, resource):
+    """What is known of a sampling pass that memory stopped, from the stages' own record or from the guard around them."""
+    try:
+        observed = json.loads(Path(metrics).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(observed, dict):
+        return None
+    if isinstance(observed.get('memory_stop'), dict):
+        return observed['memory_stop']
+    phase, guard = observed.get('phase'), (getattr(error, 'telemetry', None) or {}).get('ram_guard') or {}
+    if phase not in ('first-pass', 'refinement') or not isinstance(error, MemoryError) or not guard.get('enforced_reasons'):
+        return None
+    numbers = {key: guard[name] for key, name in (('available_bytes', 'available_bytes'), ('floor_bytes', 'emergency_floor_bytes'))
+               if type(guard.get(name)) is int}
+    if len(numbers) == 2:
+        numbers['missing_bytes'] = max(0, numbers['floor_bytes'] - numbers['available_bytes'])
+    return dict(reason='request_floor', phase=phase, reserve_bytes=resource['reserve_bytes'], **numbers)
+
+
+def _smaller_after(stop, canvas, args, task, *, preview, scale, conditioning_rows):
+    """Smaller requests for a pass that memory stopped, by the estimate that pass itself was run with and by what it could
+    hold at that moment. A pass that needed more than its estimate counts that much more in the smaller ones too. Nothing is
+    named where a number is missing."""
+    from .macos_compute import LAYER_BYTES, generated_audio_tokens, lean_working_bytes
     from .policy import smaller_requests
     from .two_pass import plan
+    allowed, missing = stop.get('allowed_bytes'), stop.get('missing_bytes')
+    if type(allowed) is not int or type(missing) is not int or type(conditioning_rows) is not int:
+        return []
+
+    def need(width, height, frames):
+        """Of the larger pass: the second where there are two."""
+        sampling = plan(geometry(width, height, frames=frames), args.two_pass, task, base_steps=args.base_steps or 8,
+                        refine_steps=args.refine_steps, staged=preview, scale=scale, made_for=getattr(args, 'made_for_steps', None))
+        shape = geometry(**{key: sampling['second' if sampling['enabled'] and not preview else 'first'][key]
+                            for key in ('width', 'height', 'frames')})
+        rows = shape['video_tokens'] + conditioning_rows + generated_audio_tokens(frames)
+        return lean_working_bytes(rows, frames=shape['latent_frames']) + LAYER_BYTES
+
+    asked = need(canvas['width'], canvas['height'], canvas['frames'])
+    beyond = max(0, allowed + missing - asked)
 
     def fits(width, height, frames):
         try:
-            sampling = plan(geometry(width, height, frames=frames), args.two_pass, task, base_steps=args.base_steps or 8,
-                            refine_steps=args.refine_steps, staged=staged, scale=scale)
-            return request_admission(resource, sampling, **admission_options)['state'] == 'fits'
+            wanted = need(width, height, frames)
         except ValueError:
             return False
+        return wanted < asked and wanted + beyond <= allowed
 
     return smaller_requests(canvas['width'], canvas['height'], canvas['frames'], fits)
 
 
-def _check_admission(admission, sampling, smaller=None):
-    """Refuse a request larger than this Mac can ever allocate, before anything loads. `smaller()` names what fits now."""
-    if admission['state'] == 'refuse':
-        # The page shows the lower-resolution advice for this text (failure/advice.ts, error_panel.js).
-        text = ('Generation needs at least %.1f GiB of unified memory for %s at %d × %d; '
-                'this Mac can allocate at most %.1f GiB.' % (
-                    math.ceil(admission['needed_bytes'] / GiB * 10) / 10,
-                    'the second pass' if admission['phase'] == 'refinement' else 'this video',
-                    admission['width'], admission['height'],
-                    math.floor(admission['capacity_bytes'] / GiB * 10) / 10))
-        try:
-            rows = smaller() if smaller is not None else []
-        except Exception:  # A suggestion is advisory; the refusal stands.
-            rows = []
-        if not rows:
-            raise MemoryError(text)
+def _stopped_for_memory(stop, rows):
+    """The words of a pass that memory stopped; None where the first error says it already. The page's card reads the first
+    line's beginning and the sizes after it (failure/advice.ts)."""
+    if stop['reason'] == 'ended_by_system':
+        return None
+    missing = stop.get('missing_bytes')
+    text = 'MPS generation reached the unified-memory limit in the %s%s.' % (
+        'first pass' if stop.get('phase') == 'first-pass' else 'second pass',
+        '' if not missing else ': about %.1f GiB more was needed' % max(.1, math.ceil(missing / GiB * 10) / 10))
+    if rows:
         from .policy import describe_alternatives
-        # The planner's own words, which the page turns into a card that offers these sizes.
-        error = MemoryError('FreeVideo resource planning could not admit this request: RAM\n%s\n%s' % (
-            text, describe_alternatives(rows)))
-        error.details = dict(insufficient=['ram'], ram_requirement='host_staging', alternatives=rows)
-        raise error
+        text += '\n' + describe_alternatives(rows)
+    return text
+
+
+def _tell_tight(admission, sampling):
+    """Say before anything loads that the largest pass is estimated not to fit what is free now. It starts all the same:
+    memory frees while it runs, there is a leaner way to run it, and only an allocation that fails ends it."""
     if admission['state'] == 'tight':
         print(json.dumps(dict(event='unified_memory_tight', phase=admission['phase'],
                               needed_bytes=admission['needed_bytes'],
@@ -213,7 +245,15 @@ def run(args):
         raise FileExistsError('Choose a new output path; previous artifacts are retained')
     artifacts.mkdir(parents=True)
     started = time.monotonic()
+    # At once: whatever stops this run from here on, the next one finds in it what the stopped one had finished.
+    from . import macos_resume
+    stopped = getattr(args, 'stopped_run', None)
+    whole = not preview and refine_source is None       # those have a first pass of their own
+    taken = stopped is not None and whole and macos_resume.take(stopped, output)
     report = dict(success=False, device_backend='mps', phase='preflight', seed=args.seed)
+    if stopped is not None and whole and not taken:
+        report['resumed_run'] = dict(reuse_sampling=False, reuse_first_pass=False, mismatch=True, differs='files')
+        print(json.dumps(dict(event='stopped_run_mismatch', differs='files')), flush=True)
     def interrupted(signum, frame):
         raise KeyboardInterrupt('Request interrupted by signal ' + str(signum))
     previous = processes.termination_handler(interrupted)
@@ -312,17 +352,10 @@ def run(args):
                                                                   working_set_bytes=working_set,
                                                                   reference_tokens=reference_tokens, continuation=continuation,
                                                                   fast_mode=fast_spec and fast_spec['mode'])
-
-        def smaller(**rows):
-            # A clip, a continuation and a finished preview fix the size and the length of the video.
-            if original_audio is not None or continuation is not None or refine_source is not None:
-                return []
-            return _smaller_requests(resource, canvas, args, task, staged=bool(preview), scale=upscale_factor(args),
-                                     preview=preview, working_set_bytes=working_set,
-                                     fast_mode=fast_spec and fast_spec['mode'], **rows)
-        # References are counted once they are encoded: before that nothing can be said to fit with them.
-        _check_admission(admission, sampling, None if media.get('references') else
-                         lambda: smaller(reference_tokens=reference_tokens))
+        # With the sampling already done only the decode is left: how large a pass is says nothing any more.
+        sampled = taken and macos_resume.SAMPLED in macos_resume.passes(artifacts)
+        if not sampled:
+            _tell_tight(admission, sampling)
         if preview:
             report['preview'] = dict(geometry=dict(sampling['first'], fps=canvas['fps']))
         if refine_source:
@@ -365,13 +398,14 @@ def run(args):
             if continuation is not None:
                 report['continuation'] = continuation_summary(continuation, hide_tail_frames=hide_tail_frames)
                 if 'tail' in continuation:
+                    sampled = False         # its second pass is made again (macos_resume.go_on)
                     report['continuation']['context'] = 'encoded'
                     refreshed = request_admission(resource, sampling, working_set_bytes=working_set,
                         reference_tokens=reference_tokens, continuation=continuation,
                         fast_mode=fast_spec and fast_spec['mode'])
                     if refreshed['needed_bytes'] > admission['needed_bytes']:
                         admission = report['memory_admission'] = refreshed
-                        _check_admission(admission, sampling)
+                        _tell_tight(admission, sampling)
                 media = macos_continuation.voice(continuation, media, continuation_details, artifacts)
                 task = (task_for(media) if continuation_details.get('voice_reference', {}).get('used')
                         else args.task or task_for(media))
@@ -393,6 +427,7 @@ def run(args):
                 task = prior.get('profile', {}).get('engine', {}).get('task', task)
                 report['profile']['engine']['task'] = task
                 print(json.dumps(dict(event='conditioning_reused', source='preview')), flush=True)
+            conditioning_key = None
             if args.prompt_file and not first_pass_kept:
                 report['phase'] = 'encoding'
                 save(output.with_suffix('.request.json'), report)
@@ -416,7 +451,10 @@ def run(args):
                 from .keyframes import first_pass_size
                 first_pass = first_pass_size(sampling)
                 key = cache_key(prompt, media, canvas, first_pass)
-                metrics = cache.get(key, conditioning) if cache else None
+                conditioning_key = macos_resume.key_of(cache, key)
+                metrics = macos_resume.encoded(output, conditioning_key) if taken else None
+                if metrics is None:
+                    metrics = cache.get(key, conditioning) if cache else None
                 if metrics is None:
                     report['encoding_resources'] = execute(dict(phase='encoding', root=str(data_root()),
                         prompt_file=str(prompt_file), output=str(conditioning),
@@ -463,8 +501,8 @@ def run(args):
                 admission = report['memory_admission'] = request_admission(resource, sampling, preview=preview,
                     working_set_bytes=working_set, reference_tokens=reference_tokens, text_tokens=text_tokens,
                     continuation=continuation, fast_mode=fast_spec and fast_spec['mode'])
-                _check_admission(admission, sampling,
-                                 lambda: smaller(reference_tokens=reference_tokens, text_tokens=text_tokens))
+                if not sampled:
+                    _tell_tight(admission, sampling)
             report['phase'] = 'engine'
             save(output.with_suffix('.request.json'), report)
             print(json.dumps(dict(event='sampling_plan', **sampling, **({'preview': True} if preview else {}))), flush=True)
@@ -490,14 +528,36 @@ def run(args):
                 engine['output_size'] = [output_size['width'], output_size['height']]
             if preview:
                 engine['preview'] = True
+            if conditioning_key is not None:
+                engine['conditioning_key'] = conditioning_key
+            if taken:
+                engine['stopped_run'] = True
             if first_pass_kept:
                 engine['refine_from'] = {key: refine_source[key] for key in ('input', 'metrics', 'request', 'output')}
-            report['resources'] = execute(engine, 'engine')
+            try:
+                report['resources'] = execute(engine, 'engine')
+            except Exception as error:
+                stop = _memory_stop(error, output.with_suffix('.engine.json'), resource)
+                if stop is None:
+                    raise
+                # A clip, a continuation and a finished preview fix the size and the length of the video.
+                rows = [] if original_audio is not None or continuation is not None or refine_source is not None else (
+                    _smaller_after(stop, canvas, args, task, preview=bool(preview), scale=upscale_factor(args),
+                                   conditioning_rows=None if text_tokens is None else text_tokens + reference_tokens))
+                report['memory_stop'] = dict(stop, **(dict(alternatives=rows) if rows else {}))
+                said = _stopped_for_memory(stop, rows)
+                if said is None:
+                    raise
+                stopped = MemoryError(said)
+                stopped.telemetry = getattr(error, 'telemetry', {})
+                raise stopped from error
             metrics = json.loads(output.with_suffix('.engine.json').read_text())
             if (metrics.get('success') is not True or metrics.get('sampling_plan') != sampling
                     or len(metrics.get('step_seconds', [])) != (sampling['base_steps'] if preview else sampling['total_steps'])
                     or not output.is_file() or output.stat().st_size == 0):
                 raise RuntimeError('Native worker did not complete the requested video')
+            if metrics.get('resumed_run'):
+                report['resumed_run'] = metrics['resumed_run']
             if refine_source:
                 report['upscaled_preview'].update(metrics.get('upscaled_preview') or {})
             if continuation is not None:

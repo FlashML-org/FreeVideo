@@ -5,6 +5,7 @@ children. The existing installer owns content checks, consent, download recovery
 resource locks and readiness; this module does not run pip in ComfyUI.
 """
 from collections import deque
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -96,6 +97,22 @@ def inspection_failed(value):
     if isinstance(failed, str) and failed.isidentifier() and len(failed) <= 60:
         parts.append(failed)
     return 'Setup inspection failed (%s)' % ', '.join(parts)
+
+
+def launcher_here():
+    """Whether the launcher that opened this page is there to be asked for something."""
+    from .launcher_bridge import ENV, read_status
+    bridge = os.environ.get(ENV)
+    return bool(bridge) and read_status(bridge) is not None
+
+
+def open_launcher_models():
+    """Ask the launcher for the step that adds model files; it comes to the front there."""
+    from .launcher_bridge import ENV, request
+    if not launcher_here():
+        raise ValueError('The FreeVideo launcher is not open')
+    request(os.environ[ENV], 'models')
+    return dict(asked=True)
 
 
 class SetupRunner(Runner):
@@ -195,13 +212,15 @@ class Setup:
         from .sampling_assets import total_bytes
         from .launcher_settings import extra_model_directories
         # Ready without the video model: a first installation puts in the engine alone, and an installation can be for images only.
-        return dict(root=str(root), ready=ready, detail=detail, video_installed=machine is not None and not none_installed(machine),
+        from . import video_needs
+        lacks = 'own' if machine is None else '' if self.runner.busy or not none_installed(machine) else video_needs.least(root, machine)
+        return dict(root=str(root), ready=ready, detail=detail, video_installed=machine is not None and (not none_installed(machine) if self.runner.busy else not lacks), video_needs=lacks or '',
                     libraries=discover_libraries(self.folder_paths), extra_libraries=extra_model_directories(), token=self.token,
                     environment='Managed FreeVideo environment; ComfyUI packages are kept',
                     restart_required=False, downloads=self.downloads(download_root or root),
                     resources=self.resource_settings(), resources_damaged=self.resources_damaged(),
                     sampling_cache_bytes=total_bytes(), video_model=self.video_model(machine),
-                    first_download_bytes=None if self.runner.busy else self.first_download_bytes(root, machine))
+                    first_download_bytes=None if self.runner.busy else video_needs.left(root, lacks) if lacks == 'shared' else self.first_download_bytes(root, machine))
 
     _first_download = (None, 0., None)      # the folder, when it was counted, how much
 
@@ -403,6 +422,9 @@ class Setup:
         if self.runner.busy:
             raise ValueError('FreeVideo setup is already running')
         root = self.validate_root(value.get('root'))
+        from .bootstrap import offline_installation
+        if offline_installation(root):
+            return self.inspect_offline(root)
         extra = value.get('extra_libraries', [])
         skipped = value.get('skip_libraries', [])
         if (not isinstance(extra, list) or not isinstance(value.get('copy', False), bool) or not isinstance(skipped, list)
@@ -432,7 +454,7 @@ class Setup:
             arguments.append('--copy-existing-models')
         if value.get('download_list'):
             arguments.append('--download-list')
-        if value.get('only') in ('image', 'engine'):
+        if value.get('only') in ('image', 'engine', 'shared'):
             arguments += ['--only', value['only']]
             if value['only'] == 'image' and value.get('image_choice') in ('h3', 'qwen'):
                 arguments += ['--image-choice', value['image_choice']]
@@ -441,6 +463,24 @@ class Setup:
         self.state = dict(status='running', action='plan', libraries=libraries)
         self.events.reset()
         self.runner.start('plan', root, [*arguments, '--plan', '--json'])
+        return self.status()
+
+    def inspect_offline(self, root):
+        """An installation from offline packages is not installed over: its own list of files says what it lacks, and the launcher
+        adds that. A model fetched here would not be in the list and would be gone at the next start."""
+        from .bootstrap import OFFLINE_REFUSAL
+        from .portable import lacking, manifest
+        package = root.parent
+        models, others = lacking(package)
+        video = manifest(package).get('engine_only') is not True
+        self.plan = None
+        self.state = dict(status='complete', action='plan', plan_id=uuid.uuid4().hex)
+        if video and not models and not others:
+            self.state['ready'] = True
+        else:
+            self.state['plan'] = dict(errors=[OFFLINE_REFUSAL], offline=dict(
+                video=video, models=len(models), bytes=sum(row['bytes'] for row in models), environment=len(others), launcher=launcher_here()))
+        self.events.reset()
         return self.status()
 
     @plain_errors
@@ -620,7 +660,8 @@ def register():
         here = device_rights.may_change(request)
         try:
             root=setup.validate_root(request.query['root'], asked=True) if here and request.query.get('root') else None
-            value = dict(discovery=setup.discovery(root), task=setup.status())
+            # Some hundred files are looked at, and what the computer is may have to be asked for: other requests do not wait for it.
+            value = dict(discovery=await asyncio.to_thread(setup.discovery, root), task=setup.status())
             return web.json_response(value if here else device_rights.setup_view(value))
         except (OSError, ValueError) as error:
             return web.json_response({'error': str(error)}, status=400)
@@ -677,7 +718,9 @@ def register():
                 if setup.runner.busy:
                     raise ValueError('Wait for setup to finish')
                 setup.bind(value.get('root', ''))
-                result = setup.discovery()
+                result = await asyncio.to_thread(setup.discovery)
+            elif name == 'launcher-models':
+                result = open_launcher_models()
             elif name == 'cancel':
                 setup.runner.cancel()
                 result = setup.status()

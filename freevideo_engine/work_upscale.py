@@ -250,6 +250,7 @@ def _picks(path):
         return resample(packet_times(container, container.streams.video[0]))[1]
 
 
+@video_colour.many_frames()
 def _frames(path, width, height, count, picks=None):
     """All frames as RGB uint8, the last one repeated up to the aligned count. `picks` (resample) names the picture
     each of the first frames shows; None takes the pictures in order."""
@@ -267,7 +268,7 @@ def _frames(path, width, height, count, picks=None):
             if index > last:
                 break
             if index in wanted:
-                image = frame.to_ndarray(format='rgb24')
+                image = video_colour.rgb(frame).to_ndarray()
                 if image.shape != (height, width, 3):
                     raise ValueError('The video changed size; it cannot be upscaled')
                 for tick in wanted[index]:

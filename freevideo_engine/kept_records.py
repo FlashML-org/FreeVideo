@@ -32,7 +32,18 @@ def _read(path):
 
 def _offline(value):
     """Whether a portable.json is an offline package's: other programs have a file of that name too."""
-    return value.get('schema_version') == 1 and 'source' in value and 'variant' in value
+    # Of any version: a later one may write its record in another form, and nothing is installed over that either.
+    return 'schema_version' in value and 'source' in value and 'variant' in value
+
+
+def offline(folder):
+    """Whether this folder is an installation from offline packages. A damaged record still says so; one that is another
+    program's does not."""
+    try:
+        value = _read(io_path(Path(folder) / OFFLINE))
+    except OSError:
+        return True         # it is there and cannot be read just now: nothing may be installed over it
+    return value is not None and (value is False or _offline(value))
 
 
 def mend_file(path, copy, ours=lambda value: True):

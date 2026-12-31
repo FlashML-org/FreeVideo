@@ -10,7 +10,11 @@ engine's (schemes/resolve): nothing of either is written down here.
 
 Under /freevideo/levels, for this computer's page and the devices the user let in:
 - GET    ''               {rev, levels: [{id, own, name, values, default, before, changed, usable, why, stopped, request, more, at}],
-                          unsaved, most, unread?}; `unread`: the file is held just now, and these are the five as we made them
+                          unsaved, most, unread?, unknown?}; `unread`: the file is held just now, and these are the five as we made them;
+                          `unknown`: it is not known yet what computer this is, so all of them are taken to be usable: ask again,
+                          and do not keep it. `why`: 'removed', 'this_computer' or 'not_here' (Levels._lacks); `missing`:
+                          [{kind, id, name, bytes, can, state}], what cannot be used, or what a usable one has to download
+                          (POST /freevideo/accel/v1/again). `rev` is another whenever anything else in `levels` is
 - POST   ''               {name, from?, changes?}: a new one, made of another (or of the set in use that was never saved: 'using')
 - PATCH  /{id}            {changes: {field: value}} or {name}: only what is named changes, whoever changed something else meanwhile
 - DELETE /{id}            a saved one goes; one of the five is as we made it again
@@ -49,12 +53,13 @@ class LevelError(Exception):
 
 class Levels:
     """The levels of one installation as they are at this moment. `data`, `machine`, `rows`: the registered pieces, the computer and
-    what can be chosen on it; `page`: whether the acceleration page is open to the person at all."""
+    what can be chosen on it; `page`: whether the acceleration page is open to the person at all; `known`: whether the computer
+    was looked at. Before that `machine` is any_machine, and nothing is said to be missing. `files(request)`: what is not on the disk."""
 
-    def __init__(self, sets, data, machine, rows, page=True):
+    def __init__(self, sets, data, machine, rows, page=True, known=True, files=None):
         from .accel_bench import Bench
         self.sets, self.data, self.machine, self.rows, self.page = sets, data, machine, rows, page
-        self.bench = Bench(data, machine)
+        self.bench, self.known, self.files = Bench(data, machine), known, files
 
     # ---- a stack and its five fields ---------------------------------------------------------------------------
     def _row(self, piece):
@@ -201,11 +206,41 @@ class Levels:
             return dict({field: said[field] for field in FIELDS[1:]}, acceleration=(self._row(piece) or {}).get('id') or piece)
         at = named(identity, stack)
         _remember(at, request)
+        can, why, missing = bool(request) and row is not None and not lost, None, []
+        if not can:
+            why, missing = self._lacks(stack, values['piece'])
+        elif usual is None or shown(values) != shown(usual) or rest:
+            missing = self._missing(request)
         return dict(id=identity, own=usual is None, name=name, values=shown(values), default=shown(usual) if usual else None, before=values.get('before'),
-                    changed=[field for field in FIELDS if usual and shown(values)[field] != shown(usual)[field]] + rest, usable=bool(request) and row is not None and not lost,
-                    why=None if request and row is not None and not lost else 'not_here', request=request, more=list(dict.fromkeys(filter(None, more))) if self.page else [],
+                    changed=[field for field in FIELDS if usual and shown(values)[field] != shown(usual)[field]] + rest, usable=can,
+                    why=why, missing=missing, request=request, more=list(dict.fromkeys(filter(None, more))) if self.page else [],
                     # There only where a piece is not made for requests with references: such a request is made at the level all the same.
                     at=at, **({} if all(for_references(self.data['pieces'].get(entry['id'], {})) for entry in stack) else dict(references=False)))
+
+    def _lacks(self, stack, piece):
+        """(why a level cannot be used here, [what it is, as accel_again names what is missing]). 'removed': something the person
+        had added, and took away since; 'this_computer': this graphics card or this installation cannot run it; 'not_here': neither
+        can be said, or it is not offered any more."""
+        from .schemes import resolve
+        found = []
+        for identity in dict.fromkeys([piece, *(entry['id'] for entry in stack)]):
+            reason = identity and resolve.usable(self.data, identity, self.machine)
+            if reason:
+                known = self.data['pieces'].get(identity, {})
+                kind = (known.get('slots') or [identity.split('/')[0]])[0]
+                found.append((reason, dict(kind=SAMPLER if kind == 'user' else kind, id=identity, name=known.get('show', {}).get('name') or '', bytes=0, can=False, state='absent')))
+        # Another attention or step cache is taken by itself where one cannot be used: only alone it is what a level lacks.
+        found = [one for one in found if one[1]['kind'] in (SAMPLER, 'model')] or found
+        reasons = {'removed' if row['id'].startswith('user/') else 'not_here' if reason in ('planned', 'unknown') else 'this_computer' for reason, row in found}
+        return next((why for why in ('removed', 'this_computer') if why in reasons), 'not_here'), [row for _, row in found]
+
+    def _missing(self, request):
+        """What of its files is not on this computer, as accel_again names it; the level can be chosen all the same."""
+        try:
+            return self.files(request) if self.files and self.known else []
+        except Exception as error:      # noqa: BLE001 - it is said when a video is asked for
+            logging.warning('[FreeVideo] The files of a quality level could not be looked for (%s).', type(error).__name__)
+            return []
 
     def listing(self, kept=None):
         kept = _read(self.sets) if kept is None else kept
@@ -230,7 +265,10 @@ class Levels:
         using = kept['using']
         unsaved = bool(self.page and using) and not any(self.bench.alike(row['stack'], using['stack']) for row in kept['sets']) \
             and not any(self.bench.alike(self.bench.ready_made(name), using['stack']) for name in BUILT_IN if self.bench.ready_made(name))
-        return dict(rev='%x-%x' % (self.sets.stamp() or (0, 0)), levels=rows, unsaved=unsaved,
+        # What can be used here changes without the file, once the computer is known or a part was installed: another list has another rev.
+        # A download that goes on is no other list.
+        seen = hashlib.sha256(json.dumps([{name: row[name] for name in row if name != 'missing'} for row in rows], sort_keys=True, default=str).encode()).hexdigest()[:12]
+        return dict(rev='%x-%x-%s' % (*(self.sets.stamp() or (0, 0)), seen), levels=rows, unsaved=unsaved, **({} if self.known else dict(unknown=True)),
                     moved={at: one for at, one in kept['moved'].items() if any(row['id'] == one for row in rows)} if isinstance(kept.get('moved'), dict) else {})
 
     # ---- what a person does ------------------------------------------------------------------------------------
@@ -480,18 +518,21 @@ def here(root, held=False):
     """The levels of an installation, on the computer it is on; `held`: the five as we made them, without the file."""
     from . import accel_use
     from .accel_page import any_machine
+    from .schemes import resolve
     sets, page = (_Held if held else accel_sets.Sets)(root), accel_use.shown()
     data = accel_use._data(sets.read())
     if not page:
         from .schemes.read import eight_first
         data = eight_first(data)
-    machine = any_machine(data)
+    machine, known = any_machine(data), True
     if page:
         try:
             machine = accel_use.machine(root)
         except accel_use.NotKnown:
-            pass                    # looked at a moment later; until then nothing is called useless
-    levels = Levels(sets, data, machine, level_choices.answer(root)['rows'], page)
+            known = False           # looked at a moment later; until then nothing is called useless
+    # Asked once: what can be chosen and what can be used come from the same answer.
+    rows = level_choices.choices(data, usable=(lambda identity: resolve.usable(data, identity, machine)) if page else lambda identity: None, accelerations=page)
+    levels = Levels(sets, data, machine, rows, page, known, _files(root, data) if page else None)
     for identity, waited in (_read(sets)['waiting'] if page else {}).items():       # the launcher looks as well, while its page is open
         if accel_use._here(root, waited):
             try:
@@ -499,6 +540,20 @@ def here(root, held=False):
             except OSError as error:    # it cannot be written now: asked again the next time
                 logging.warning('[FreeVideo] What a quality level waited for could not be written (%s).', type(error).__name__)
     return levels
+
+
+def _files(root, data):
+    """files(request) for the levels of one answer: the download queue is read once for all of them, and only when one asks."""
+    from types import SimpleNamespace
+
+    from . import accel_again
+    read = []
+
+    def table():
+        if not read:
+            read.append(accel_again._queue(root)[0].table())
+        return read[0]
+    return lambda request: accel_again._missing(root, data, request, (), SimpleNamespace(table=table))
 
 
 _seen, _seen_lock = OrderedDict(), threading.Lock()     # at -> request: what the pages were shown and jobs were made with

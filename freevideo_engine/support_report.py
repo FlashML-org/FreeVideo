@@ -634,6 +634,15 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             speed = None
         if speed:
             payload['speed'] = speed
+        try:
+            from .comfy_bridge import installation_root
+            from .download_notes import collect
+            downloads = collect(installation_root())
+        except Exception:
+            downloads = []
+            notes.append('downloads: not read')
+        if downloads:
+            payload['downloads'] = downloads
         stalled = agent_video_stalls(bridge.get('agent_generation_jobs') or
                                      agent_poll.get('agent_generation_jobs'))
         if stalled:

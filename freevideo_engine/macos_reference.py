@@ -82,6 +82,16 @@ def _read(path):
         return json.load(stream)
 
 
+def _whole(path, row, identity):
+    try:
+        if row is None:
+            return False
+        assets.check_table(path, row, identity)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _receipt(row):
     return {key: row[key] for key in ('bytes', 'sha256')}
 
@@ -109,33 +119,23 @@ def ensure(cache, identity, count, *, catalog, networking=None, env=None):
         return False
     root = assets.asset_path(cache, table['directory'])
     root.mkdir(parents=True, exist_ok=True)
-    marker = assets.asset_path(root, 'identity.json')
-    if marker.exists():
-        if _read(marker) != identity:
-            raise ValueError('Mac reference cache identity changed; files retained')
-    else:
-        save(marker, identity)
+    assets.asset_path(root, 'identity.json')
+    assets.own_folder(root, identity)
     missing, recovered, reused = [], [], 0
     for row in sorted(table['files'], key=lambda row: row['index']):
         path = assets.asset_path(root, f"{row['index']:02d}.safetensors")
         sidecar = assets.asset_path(root, f"{row['index']:02d}.json")
         partial = assets.asset_path(root, path.name + '.partial')
         assets.asset_path(root, partial.name + '.source.json')
-        if sidecar.exists():
-            # Local per-step GEMMs may have a different producer. Validate by
-            # their original receipt instead of replacing valid cached output.
-            if path.exists():
-                assets.check_table(path, _read(sidecar), identity)
-                reused += 1
-                continue
-            if _receipt(_read(sidecar)) != _receipt(row):
-                raise ValueError('Missing locally computed reference table; receipt retained')
-        if path.exists():
+        # Local per-step GEMMs may have a different producer. Validate by
+        # their original receipt instead of replacing valid cached output.
+        if _whole(path, assets.receipt(sidecar), identity):
+            reused += 1
+        elif _whole(path, row, identity):
             # Recover an interrupted publication only after checking against
             # the bundled checksum, not a new self-generated checksum.
-            assets.check_table(path, row, identity)
             recovered.append((sidecar, row))
-        else:
+        else:           # not here, or not whole by either: fetched, and what is here is set aside
             missing.append((path, sidecar, row))
     # Rejected partial bytes are retained by the shared downloader. Reserve a
     # full replacement even when an existing prefix looks complete.
@@ -143,8 +143,7 @@ def ensure(cache, identity, count, *, catalog, networking=None, env=None):
     if missing and disk_space.free_bytes(root) < needed + 256 * 2**20:
         raise ValueError('Insufficient disk space for Mac reference constants; existing files retained')
     for sidecar, row in recovered:
-        if not sidecar.exists():
-            save(sidecar, _receipt(row))
+        save(sidecar, _receipt(row))
     if not missing:
         _retire_superseded(cache, catalog)
         return True
@@ -165,11 +164,10 @@ def ensure(cache, identity, count, *, catalog, networking=None, env=None):
                          size=row['bytes'], network=networking, keep_going=network.REQUEST_WAITS, env=env,
                          progress=progress,
                          headers_for=lambda source: headers if source == 'official' else [],
-                         category=network.model_family(remote), stall_seconds=30,
+                         category=network.model_family(remote), replace_wrong=True, stall_seconds=30,
                          slow_seconds=15, low_speed_limit=64 * 1024)
         assets.check_table(path, row, identity)
-        if not sidecar.exists():
-            save(sidecar, _receipt(row))
+        save(sidecar, _receipt(row))
     _retire_superseded(cache, catalog)
     return True
 

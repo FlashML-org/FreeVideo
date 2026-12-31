@@ -143,6 +143,7 @@ def ensure_weights(root, emit, check):
     return path
 
 
+@video_colour.many_frames()
 def write(source, target, *, fps, video_options, cuts, between, emit, check):
     """Read the 24 fps source, write `fps` frames per second to target, copy its sound packets unchanged.
 
@@ -197,7 +198,7 @@ def write(source, target, *, fps, video_options, cuts, between, emit, check):
                         # A short stream: hold its last frame.
                         window[number] = window[max(window)]
                         break
-                    window[next_number] = value.to_ndarray(format='rgb24')
+                    window[next_number] = video_colour.rgb(value).to_ndarray()
                     next_number += 1
                 for old in [key for key in window if key < number - 1]:
                     del window[old]

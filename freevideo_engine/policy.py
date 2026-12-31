@@ -1293,6 +1293,10 @@ def choose_placement(hardware: Hardware, *, canvas=None, stage='generation', **o
     limit = commit_gpu_limit(hardware, base.gpu_budget_bytes)
     if limit is None:
         return base
+    # The cap rises until the plan's compute shapes fit under it. Shapes widened into the card's free memory (step_budget) would raise it
+    # past what commit can back, so a machine short of commit keeps the shapes the tables give.
+    options['counted'] = False
+    base = _choose_with_step_cache(hardware, canvas=canvas, stage=stage, commit_cap=None, **options)
     shape = lambda plan: {key: plan.engine.get(key) for key in COMMIT_CAP_KEEPS}
     cap = limit
     while cap < base.gpu_budget_bytes:
@@ -1428,11 +1432,20 @@ def _choose_plan(hardware: Hardware, *, canvas=None, stage='generation', **optio
         # The plan's own commit cap is charged too, or its engine could never match.
         charged = _choose(hardware, canvas=plain, stage=stage, commit_cap=plan.commit_gpu_limit_bytes,
                           slot_from_cap=plan.commit_gpu_limit_bytes is not None and not plan.engine.get('prefetch'),
-                          **{**options, 'step_cache_bytes': extra})
+                          **{**options, 'step_cache_bytes': extra, 'preview_charged': True, 'counted': options.get('counted', True)
+                             and (hardware.system != 'Windows' or commit_gpu_limit(hardware, plan.gpu_budget_bytes) is None)})
     except ResourceBudgetError:
         return plan
     same = {k: v for k, v in plan.engine.items() if k != 'step_cache'}
     if charged.engine != same or charged.decoder != plan.decoder:
+        # A counted placement (step_budget) may come out another size with the preview's decoder in the budget. Where the tables alone had the
+        # preview it is kept: the placement that has room for it is taken, unless it is behind the tables' own.
+        if hardware.system == 'Windows' and options.get('precision') == 'int8' and options.get('counted', True):
+            tables = _choose_plan(hardware, canvas=canvas, stage=stage, **{**options, 'counted': False})
+            if (tables.preview_decoder_bytes and same == plan.engine and charged.decoder == plan.decoder
+                    and all(charged.engine[key] >= tables.engine[key] for key in ('head_chunk', 'resident_blocks', 'prefetch'))
+                    and all(charged.engine[key] <= tables.engine[key] for key in ('residual_offload', 'attention_cpu_outputs'))):
+                return replace(charged, preview_decoder_bytes=reserve)
         return plan
     return replace(plan, preview_decoder_bytes=reserve)
 
@@ -1440,6 +1453,24 @@ def _choose_plan(hardware: Hardware, *, canvas=None, stage='generation', **optio
 
 # Adding a weight change to a block on the card (weight_delta.add): 31 MB measured beside the block, for changes of 0.2 to 1.3 GB.
 WEIGHT_CHANGE_WORKSPACE = 32 * 2**20
+
+
+def _roomier(hardware, canvas, rows, budget, block_bytes, **now):
+    """step_budget.faster for this card, or None: also where the count has no answer or fails, and then the plan stays as it is."""
+    try:
+        from . import step_budget
+        if not step_budget.ON:
+            return None
+        return step_budget.faster(canvas, rows, budget, block_bytes, architecture='sm%d%d' % tuple(hardware.capability), **now)
+    except Exception as error:      # a faster placement is an addition: nothing wrong with it may stop a request that has a plan
+        _count_failed(type(error).__name__, str(error)[:200])
+        return None
+
+
+@functools.lru_cache(maxsize=16)        # one request asks many times: said once for each reason
+def _count_failed(kind, why):
+    import logging
+    logging.getLogger(__name__).warning('[FreeVideo] No count of this step (%s: %s); the measured tables plan it alone.', kind, why)
 
 
 def _choose(hardware: Hardware, **options):
@@ -1466,14 +1497,17 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
             demonstrated_ram_bytes=None, allow_capacity_trial=False, allow_host_trial=False, stage='generation',
             lora_max_block_bytes=0, lora_root_bytes=0, precision='fp8', step_cache_bytes=0,
             commit_cap=None, slot_from_cap=False, loaded_blocks=None, weight_change_bytes=0, new_slot_rules=True,
-            full_attention=False):
+            full_attention=False, counted=True, preview_charged=False):
     """precision is the prepared cache's: int8 caches run int8 projections.
 
     commit_cap is the sampling budget the Windows commit headroom allows, or None.
+    counted=False leaves out step_budget: the placement the memory tables alone give.
+    preview_charged: step_cache_bytes holds the sampling preview's decoder; without it step_budget leaves that much free.
     slot_from_cap judges the second transfer slot against that capped budget, as
     a plan without the slot's own allowance would.
     loaded_blocks is set for the first of two passes: the blocks the load already put on the card.
-    full_attention: the prepared model is the one without the hybrid attention (base_model.describe)."""
+    full_attention: the prepared model is the one without the hybrid attention (base_model.describe); step_budget counts its
+    steps as they are."""
     from .geometry import geometry
     if stage not in ('encoding', 'generation'):
         raise ValueError('Resource planning stage must be encoding or generation')
@@ -2263,6 +2297,18 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
         head, resident, prefetch = 4, 0, False
         cpu_outputs = residual_offload = True
     window_batch = 1 if ampere else 4
+    roomier = None
+    if (desktop and int8 and legs == ['sage2', 'sage2'] and stage == 'generation' and canvas is not None
+            and counted and not capacity_trial and not cpu_outputs and not whole_stack and fast_mode(canvas) == 'none' and not unified_memory(hardware)):
+        from .frame_preview_decoder import reserve_bytes
+        room = gpu_budget - (0 if preview_charged else reserve_bytes(canvas['width'], canvas['height']))
+        roomier = _roomier(hardware, canvas, effective_tokens, room, block_bytes, heads=head, staged=residual_offload,
+                           slot=prefetch, resident=resident, most=RESIDENT_VRAM_CEILING, window_batch=window_batch, whole=full_attention, lora=lora,
+                           loaded=loaded_blocks or 0, wanted=resident if small else max(RESIDENT_TARGET, 50 - max(0, int((ram_budget - 2.5 * GiB) // block_bytes))))
+    if roomier is not None:
+        roomier_before = head, residual_offload, resident
+        head, resident, windows_workspace = roomier
+        residual_offload = windows_activation_limited = no_weights = False
     fast_host = fast_host_bytes(canvas, stage)  # the fast mode's pinned matrices and its pixel head's features
     residual_host = residual_host_headroom(canvas) if residual_offload else 0
     host_activation = (2. if small or cpu_outputs else .5) * GiB + residual_host + fast_host
@@ -2271,7 +2317,8 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
     reference_fitted = None
     text_rows = canvas.get('reference_text_tokens') if canvas is not None else None
     # Sampling only: the other stage, 'encoding', runs before the references have a length and holds no attention.
-    if (text_rows and reference_rows >= REFERENCE_FIT_ROWS and stage == 'generation'
+    # reference_fit was measured on attention with windows; a placement counted without them has the references in its count.
+    if (not (roomier is not None and full_attention) and text_rows and reference_rows >= REFERENCE_FIT_ROWS and stage == 'generation'
             and tuple(hardware.capability) in REFERENCE_FIT_CAPABILITIES):
         rows = effective_tokens + text_rows + int(AUDIO_ROWS_PER_FRAME * canvas['frames'])
         room = gpu_budget - REFERENCE_MARGIN.get(hardware.system, REFERENCE_MARGIN_DEFAULT)
@@ -2486,7 +2533,12 @@ def _choose_once(hardware: Hardware, *, vram_gib=None, ram_gib=None, attention='
                      'Keep resolution, duration, steps, backend and reserves unchanged. '
                      'This is a capacity attempt, not measured proof that this GPU fits.' %
                      (gpu_budget / GiB, residual_floor / GiB))
-    if windows_activation_limited:
+    if roomier is not None:
+        notes.append('A step of this request needs %.2f GiB with %d-head groups and everything but the streamed blocks on the card, by the count '
+                     'of what a step holds and with its margins: from %d heads%s and %d resident blocks to %d heads and %d blocks.'
+                     % (windows_workspace / GiB, head, roomier_before[0], ', the residual in host memory' if roomier_before[1] else '',
+                        roomier_before[2], head, resident))
+    elif windows_activation_limited:
         notes.append('The Windows GPU-output activation estimate exceeds the live budget even with zero resident blocks. Start this token count with %s-head groups, %s attention outputs and one host residual buffer; estimated workspace %.2f GiB. Resolution, duration, steps, weights and attention backend are preserved. This is request-specific, not a persistent compatibility downgrade.' % ('two' if head == 2 else 'four', 'host' if cpu_outputs else 'GPU', windows_workspace / GiB))
     elif windows_workspace is not None:
         notes.append('Windows head-8 GPU-output workspace estimate: %.2f GiB for the selected FF storage path, caches and transfer buffers; remaining live budget permits %d resident blocks. Based on complete Windows measurements, not a capacity guarantee. Head/window/FF tile shapes and system reserves are unchanged.' %

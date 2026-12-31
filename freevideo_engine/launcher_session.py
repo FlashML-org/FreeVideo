@@ -3,6 +3,7 @@ from copy import deepcopy
 from functools import lru_cache
 import importlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -28,6 +29,7 @@ ENV_ONLY_PHASES = {'Install components in parallel': ('Install components', '安
                    'Install with space saver': ('Install components (space saver)', '安装组件（极限省空间）')}
 from .launcher_terminal import Tail
 from .model_status import FAMILIES, NAMES
+from .connection import Watch
 from .model_guidance import (package_instructions, video_instructions, runtime_packages_supported, download_view,
                              export_download_list, DownloadListError, DOWNLOAD_COPY,
                              image_download_view, export_image_download_list, IMAGE_COPY)
@@ -38,6 +40,7 @@ from .runtime_alias import checked_real_path
 
 # Background launcher release checks while the window stays open.
 CHECK_SECONDS = 30 * 60
+MODEL_FILE_MISSING = r'Missing or incomplete bundled file: models/|Bundled model file has incorrect size: '     # how a start of an offline installation ends (portable.verify)
 SETTLE_SECONDS = 60
 # A dismissed update stays closed until the launcher is opened again (the state is in memory only);
 # a newer release reminds at once.
@@ -321,6 +324,8 @@ class Session:
         self.cleaner = Cleaner()
         self.importer = Importer()
         self.imported_batch = None
+        self.restoring = False          # an import that brings an installation's own files back, and then opens it
+        self.other_package = False      # the package chosen for that was not the one the installation was made from
         self.import_retry = None
         self.first_use_run = False
         self.offline_review_page = None
@@ -364,6 +369,7 @@ class Session:
         self.lan_programs_failed = ''
         self.lan_programs_seen = ''     # the installation whose programs were last seen allowed
         self.notice = ''
+        self.offline_picked, self.connection = False, Watch()
         self.action_notice = ''
         self.pending_update = None
         self.pending_action = None
@@ -1159,6 +1165,37 @@ class Session:
         self.imported_batch = None
         self.error = ''
 
+    def offline_archive(self):
+        """The environment package this offline installation was put together from, while its ZIP is still where it was."""
+        if self.repair_unavailable() != 'offline' or self.offline_installation() is None:
+            return None
+        for record in reversed(self.form['imported_archives']):
+            if record.get('kind') == 'runtime' and record.get('root') == self.form['offline_runtime']:
+                try:
+                    said = io_path(record['path']).stat()
+                except OSError:
+                    continue
+                if (said.st_size, said.st_mtime_ns) == (record.get('bytes'), record.get('mtime_ns')):
+                    return record['path']
+        return None
+
+    def offline_consent(self):
+        """Written once the licences of this offline installation were accepted, at its first start."""
+        return io_path(self.controller.root) / 'engine/portable-consent.json'
+
+    def restore_offline(self, paths):
+        """Bring back in place what this offline installation lacks of its environment, then open it."""
+        installed = self.offline_installation()
+        if installed is None or self.busy_with_files() or self.importer.busy:
+            return
+        self.remember(self.selected, persist=False)
+        self.repair_request, self.error = None, ''
+        self.offline_review_page, self.page = 'launcher', 'progress'
+        self.import_retry = ('restore', list(paths))
+        self.imported_batch, self.restoring, self.other_package = None, True, False
+        self.started = time.monotonic()
+        self.importer.start(paths, installed.parent.parent.parent, restore=installed)
+
     def offline_installation(self):
         """The assembled offline installation selected now, or None.
 
@@ -1203,11 +1240,42 @@ class Session:
         engine = (self.selected or {}).get('engine')
         if not isinstance(engine, str) or not engine:
             return False
+        value = self.installed_machine_of(engine)
+        return value.get('ready') is True and none_installed(value)
+
+    @staticmethod
+    def installed_machine_of(engine):
+        """machine.json of an installation; empty where it cannot be read."""
         try:
             value = json.loads((Path(engine) / 'machine.json').read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError):
-            return False
-        return isinstance(value, dict) and value.get('ready') is True and none_installed(value)
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def video_lacks(self, now=False):
+        """What has to be downloaded before a video can be made ('', 'shared' or 'own', video_needs): with a model of the acceleration
+        page nothing, or only what every model reads. The window asks several times a second and never waits: it is told the last
+        answer while another is found behind it, and nothing (None) before the first or while it cannot be known. `now`: a key was pressed,
+        which needs the answer."""
+        if not self.video_missing():
+            return ''
+        from . import video_needs
+        engine, kept = self.selected['engine'], self._lacks
+
+        def ask():
+            lacks, last = video_needs.least(engine), self._lacks
+            self._lacks = engine, time.monotonic(), last[2] if lacks is None and last and last[0] == engine else lacks
+            return lacks
+        if now:
+            return ask()
+        if kept is None or kept[0] != engine:
+            kept = self._lacks = engine, None, None if self.installed_machine_of(engine).get('models') else 'own'     # nothing beside: known at once
+        if (kept[1] is None or time.monotonic() - kept[1] >= 3) and not (self._lacks_asked and self._lacks_asked.is_alive()):
+            self._lacks_asked = threading.Thread(target=ask, name='freevideo-video-needs', daemon=True)
+            self._lacks_asked.start()
+        return kept[2]
+
+    _lacks = _lacks_asked = None
 
     def adding_video(self):
         """The model step of an installation with MiniMax H3 Image alone, now with MiniMax H3 Video chosen:
@@ -1277,6 +1345,21 @@ class Session:
                 and self.form['model_method'] == 'auto' and not self.form['offline_models']
                 and getattr(self.controller, 'fixed_environment', False) is not True
                 and getattr(self.controller, 'first_use_supported', lambda: False)() is True)
+
+    def pick_offline(self, picked):
+        """Which of the two cards of the first page is chosen."""
+        self.offline_picked = bool(picked)
+        self._look_at_connection()
+
+    def needs_connection(self):
+        """Model packages are being brought to a computer whose environment is still to be installed, which here comes from
+        the internet alone (Linux, Mac): without a connection the packages would be imported for nothing."""
+        return bool(not runtime_packages_supported() and self.form['new_comfy'] and not self.selected
+                    and (self.first_start() and self.offline_picked or self.page == 'models' and self.form['model_method'] == 'manual')
+                    and getattr(self.controller, 'fixed_environment', False) is not True and not self.installed_machine())
+
+    def _look_at_connection(self):
+        self.connection.look(self.needs_connection())
 
     def offline_way(self):
         """Whether the card of a first installation that could not download leads to the offline packages: where there is
@@ -1364,6 +1447,31 @@ class Session:
         self.remember(controller.selection)
         self.page = 'launcher'
         self.persist()
+
+    def take_back_offline(self):
+        """The folder a check is about to look at holds an installation from offline packages, and the launcher took it for one of
+        its own (its settings were lost, or the folder was chosen by hand). A check would only refuse it: it is taken up as what it
+        is, at its launch page, or at the model step where it has no video model yet. Whether it was."""
+        from .kept_records import offline
+        if getattr(self.controller, 'fixed_environment', False) is True:
+            return False
+        try:
+            engine = Path(plain(self.engine_root()))
+        except ValueError:
+            return False
+        if engine.name != 'engine' or not offline(engine.parent):
+            return False
+        try:
+            self.activate_offline(engine.parent)
+        except (OSError, ValueError, KeyError, TypeError):
+            logging.exception('[FreeVideo] The record of this offline installation cannot be read')
+            return False            # the check says what the folder is
+        self.form['environment_method'] = 'manual'
+        self.persist()
+        self.inspect_compatibility()
+        self.open_offline_models()
+        self.attention += 1
+        return True
 
     def _own_server(self):
         """The process of the FreeVideo this launcher started, or None. An offline package's controller has it one below."""
@@ -1475,11 +1583,17 @@ class Session:
             # One click instead of Settings › repair switch › Installation › Check:
             # plan a repair of this installation. The review installs it, and
             # setup first stops this launcher's own idle ComfyUI.
+            archive = self.offline_archive()
+            if archive:
+                self.restore_offline([archive])
+                return
             if not self.can_repair():
                 return
             # Restore the selected target before freezing this session's repair;
             # the editable setup form may currently describe another installation.
             self.remember(self.selected, persist=False)
+            if self.take_back_offline():
+                return
             self.repair_request = self.installed_form(dict(self.form, repair=True))
             self.persist()
             self.controller.run('inspect', self.setup_values(self.repair_request))
@@ -1492,6 +1606,13 @@ class Session:
             # MiniMax H3 Video chosen. "Check & continue" plans it, and the review downloads only once accepted;
             # files already there are kept.
             if self.open_offline_models() or not self.can_repair():
+                return
+            lacks = self.video_lacks(now=True)
+            if lacks is None:
+                self.action_notice = 'not_checked'
+                return
+            if lacks == 'shared':
+                self.action('install-models')       # nothing to choose: it is made with a model that is here
                 return
             self.remember(self.selected, persist=False)
             if not none_installed(self.installed_machine()):
@@ -1514,12 +1635,18 @@ class Session:
             if not self.can_repair():
                 self.explain_busy()
                 return
+            lacks = self.video_lacks(now=True)
+            if lacks is None:
+                self.action_notice = 'not_checked'
+                return
             self.remember(self.selected, persist=False)
+            if self.take_back_offline():
+                return
             if none_installed(self.installed_machine()):
                 self.form['install_model'] = 'video'
             self.repair_request = None
             self.persist()
-            self.controller.run('inspect', self.setup_values(self.form))
+            self.controller.run('inspect', self.setup_values(dict(self.form, only='shared') if lacks == 'shared' else self.form))
             self.page = 'progress'
             self.model_groups = []
             self.started = time.monotonic()
@@ -1541,6 +1668,8 @@ class Session:
                 _, paths, destination = self.import_retry
                 self.importer.start(paths, destination)
                 self.imported_batch = None
+            elif kind == 'restore':
+                self.restore_offline(self.import_retry[1])
             elif kind == 'prepare':
                 self.prepare_offline()
                 self.imported_batch = None
@@ -1560,6 +1689,8 @@ class Session:
                 self.controller.run('first_use', self.first_use_values())
                 self.page = 'progress'
                 self.started = time.monotonic()
+            elif kind in ('check', 'install') and self.take_back_offline():
+                pass
             elif kind in ('check', 'install'):
                 # Recompute the plan and live disk space; never install a stale
                 # failed review or discard completed/resumable downloads.
@@ -1675,6 +1806,8 @@ class Session:
             if self.location_problem(now=True):
                 return      # the page says it under the folder
             installed_files.chosen(self.form['destination']) if self.form['new_comfy'] else installed_files.existing(self.form['comfy'])
+            if self.form['environment_method'] != 'manual' and self.take_back_offline():
+                return
             if self.environment_alone():
                 # As the automatic first install: the environment, and FreeVideo opens. Models come later, or with the
                 # model packages imported together with it, which keep the model step.
@@ -1710,7 +1843,7 @@ class Session:
         if self.page == 'launcher':
             self.repair_request = None
         if self.page == 'launcher' and getattr(self.controller, 'fixed_environment', False) is True:
-            consent = io_path(self.controller.root) / 'engine/portable-consent.json'
+            consent = self.offline_consent()
             if not consent.exists():
                 if not accepted:
                     raise ValueError(self.t('Accept the installation plan and licenses.', '请先同意安装计划及许可证。'))
@@ -1732,7 +1865,7 @@ class Session:
             self.controller.run('install', True)
         elif state in ('open', 'restart-required') and not (self.adding_video() or self.adding_image()):
             self.controller.run('connect')
-        else:
+        elif not self.take_back_offline():
             self.persist()
             self.controller.run('inspect', self.setup_values(self.repair_request or self.form))
             self.page = 'progress'
@@ -1795,15 +1928,21 @@ class Session:
         never checked or repaired), by its own model step."""
         return self.can_repair() or self.can_add_offline_video()
 
-    def can_add_offline_video(self):
+    def can_add_offline_video(self, short=False):
+        """`short`: it was found to lack model files, or its last start ended on one."""
         return bool(self.selected and getattr(self.controller, 'fixed_environment', False) is True and not self.bundled
-                    and self.offline_installation() is not None and self.video_missing() and not self.busy_with_files())
+                    and self.offline_installation() is not None and (short or self.models_short() or self.video_missing())
+                    and not self.busy_with_files())
 
-    def open_offline_models(self):
+    def models_short(self):
+        row = getattr(self.controller, 'state', None) or {}
+        return row.get('status') == 'failed' and re.search(MODEL_FILE_MISSING, str(row.get('error') or '')) is not None
+
+    def open_offline_models(self, short=False):
         """Open the model step of an installation from an environment package alone. "Check & continue" there assembles
         it again with the models (downloaded, or from packages and folders); every start reads that record, so a model
         added any other way would be gone after a restart. Whether the step was opened."""
-        if not self.can_add_offline_video():
+        if not self.can_add_offline_video(short):
             return False
         self.edit('environment_method', 'manual')
         if not self.form['offline_models'] and not self.form['model_dirs']:
@@ -1977,6 +2116,9 @@ class Session:
             machine = {}
         if not isinstance(machine, dict):
             machine = {}
+        if not machine.get('model_root'):
+            from .portable import first_places          # an offline installation has no record before its first start
+            machine = first_places(engine)
         root = Path(os.environ.get('FREEVIDEO_MODEL_ROOT') or machine.get('model_root') or engine / 'models')
         return root.expanduser(), engine
 
@@ -2330,6 +2472,10 @@ class Session:
                                       and self.updater.state.get('retry_at')):
             return False
         return self.update_intent not in (None, 'check') or self.update_working()
+
+    def only_updating(self):
+        """An update of the launcher is being fetched and nothing else is under way: FreeVideo can be launched meanwhile."""
+        return self.update_working() and not self.task_busy() and self.update_intent != 'engine' and not self.pending_update
 
     def models_reason(self):
         """Why the Models page can start no installation now; '' when nothing that runs is in the way."""
@@ -3337,6 +3483,8 @@ class Session:
         self.lost_python_tried = self.lost_python_install = True
         self.lost_python_result, self.lost_python_step = 'checking', ''
         self.remember(self.selected, persist=False)
+        if self.take_back_offline():
+            return
         self.repair_request = self.installed_form(dict(self.form, repair=True))
         self.persist()
         self.controller.run('inspect', self.setup_values(self.repair_request))
@@ -3567,6 +3715,8 @@ class Session:
                 self.bridge_pending = False
                 self.update(source='browser', hold=request['action'] == 'download',
                             force=request['action'] == 'restart')
+            elif request and request['action'] == 'models':
+                self.open_offline_models(short=True)        # refused while files are being worked on; the page's key can be pressed again
             elif request and request['action'] == 'cancel':
                 self.bridge_pending = False
                 if self.update_intent or self.pending_update:
@@ -4524,6 +4674,7 @@ class Session:
             pass
 
     def _tick_parts(self):
+        self._look_at_connection()
         self._retry_after_driver()
         self._read_card({})
         if isinstance(self.controller, Controller) and not self.controller.busy:
@@ -4556,7 +4707,7 @@ class Session:
         imported = self.importer.state
         if not self.importer.busy and imported is not self.imported_batch:
             self.imported_batch = imported
-            retry = self.import_retry
+            retry, restoring = self.import_retry, self.restoring
             for package in imported.get('packages', []):
                 if package.get('archive'):
                     # The user's own ZIP: offered for deletion once the installation holds its contents.
@@ -4565,7 +4716,12 @@ class Session:
                     self.form['imported_archives'] = [r for r in self.form['imported_archives']
                                                       if r.get('path') != record['path']] + [record]
                     self.archive_view = None
+                if restoring:
+                    continue            # it went back into the installation that is there: nothing is chosen anew
                 if package['kind'] == 'runtime':
+                    earlier = self.form['offline_runtime']
+                    if earlier and plain(earlier) != plain(package['root']) and io_path(Path(earlier) / 'models').is_dir():
+                        self.add_folder(plain(Path(earlier) / 'models'))    # another version: the models already here serve it
                     self.edit('offline_runtime', package['root'])
                     self.edit('environment_method', 'manual')
                 else:
@@ -4576,7 +4732,8 @@ class Session:
                     for folder in package_model_dirs(package['root']):
                         self.add_folder(folder)
             if imported.get('packages'):
-                self.edit('model_method', 'manual')
+                if not restoring:
+                    self.edit('model_method', 'manual')
                 self.persist()
             if imported.get('runtime_skipped') and not any(p['kind'] == 'runtime' for p in imported.get('packages', [])):
                 # The runtime installs automatically; imported model packages still feed it.
@@ -4594,6 +4751,13 @@ class Session:
                 self.activate_offline(imported['ready_root'])
             elif imported['status'] == 'complete' and self.offline_review_page is not None:
                 self.page, self.offline_review_page = self.offline_review_page, None
+            self.restoring = False
+            if restoring and imported['status'] == 'complete':
+                self.import_retry, self.other_package = None, imported.get('other_package') is True
+            if restoring and imported['status'] == 'complete' and imported.get('packages'):
+                self.controller.state = dict(self.controller.state, status='idle', error=None, errors=[])
+                if self.offline_consent().exists():
+                    self.action('launch')           # otherwise its first start is the person's, beside the licences
 
         self.start_image_model_after_install()
         if not self.controller.busy and self.first_use_run:
@@ -5219,7 +5383,7 @@ class Session:
         # The page that opens at once on a first start is open before its engine and models are there: nothing is ready yet.
         ready = bool((row.get('selection', {}).get('ready') or row.get('status') == 'open')
                      and not (self.controller.selection or {}).get('page_only')
-                     and not self.video_missing())   # an engine-only install has no usable model: never ready
+                     and not self.video_lacks())     # an engine-only install without any model is never ready
         models = []
         states = {'ready': ('Ready', '已就绪'), 'done': ('Done', '已完成'), 'waiting': ('Waiting for scan', '等待检查'),
                   'pending': ('Download needed', '需要下载'), 'replace': ('Needs replacing', '需要替换'),
@@ -5418,6 +5582,11 @@ class Session:
                                                         reuse_folders=self.form.get('model_dirs') or (),
                                                         crowded_folder=crowded.group(1).strip() if crowded else '',
                                                         lost_python=self.lost_python_state(), offline=retry in ('import', 'prepare')))
+        archive = None
+        if error and self.repair_unavailable() == 'offline' and self.offline_installation() is not None:
+            from .failure_details import offline_files
+            archive = self.offline_archive()
+            failure = self.both(lambda zh: offline_files(failure, raw_error, archive, zh, self.other_package)) or failure
         if failure.get('kind') == 'model-folder-crowded':
             # Translated with the placeholder; the path is shown whole, as found.
             failure['detail'] = failure['detail'].replace('{folder}', failure['folder'])
@@ -5517,7 +5686,8 @@ class Session:
         # without counting as "Later", and reminds again once the card is gone). Repair installs
         # the launcher's own engine as it sets up again, so with Repair on the card the engine
         # update is part of it rather than a second offer.
-        repair_offered = bool(error) and self.can_repair() and failure.get('kind') in REPAIR_KINDS
+        repair_offered = bool(error) and (self.can_repair() and failure.get('kind') in REPAIR_KINDS
+                                          or failure.get('kind') == 'offline-files' and bool(archive))
         update = dict(update, remind=update['remind'] and not error,
                       with_repair=repair_offered and bool(update.get('engine')))
         cleanup = dict(self.cleaner.state, busy=self.cleaner.busy)
@@ -5560,7 +5730,7 @@ class Session:
             model_choice=self.model_choice(), image_only=self.image_only_choice(),
             image_installed=none_installed(self.installed_machine()),
             image_models_installed=self.image_models_installed(),
-            video_missing=self.page == 'launcher' and self.video_missing(), can_add_video=self.can_add_video(),
+            video_missing=self.page == 'launcher' and bool(self.video_lacks()), can_add_video=self.can_add_video(),
             page=self.page, status=('review' if offline_review else self.importer.state['status'] if offline_progress
                                     else row.get('status', 'idle')), busy=busy, working=working,
             action_notice=(self.t('"{name}" is not connected. Connect it, or choose another folder.', '“{name}”没有连接。请接上这块硬盘，或选择其他文件夹。',
@@ -5570,7 +5740,7 @@ class Session:
             action_notice_key=self.action_notice or '',
             setup_pending=bool(self.pending_action) or self.setup_job_wait, setup_job_wait=self.setup_job_wait,
             setup_wait_text=self.t(*ACTION_COPY['setup_job' if self.setup_job_wait else 'setup_queued']),
-            can_manage=self.can_manage(), busy_reason=self.t(*ACTION_COPY[self.busy_key()]), models_reason=self.models_reason(),
+            can_manage=self.can_manage(), only_updating=self.only_updating(), busy_reason=self.t(*ACTION_COPY[self.busy_key()]), models_reason=self.models_reason(),
             first_use_installing=first_use, first_use_failed=bool(self.first_use_failure()),
             cleanup=cleanup,
             can_cleanup=self.can_manage() and not self.update_working(),
@@ -5578,7 +5748,7 @@ class Session:
                                check=dict(done=overall.get('done'), total=overall.get('total'))
                                if self.model_switch and overall.get('total') else None),
             offline=dict(progress_view(self.importer.state, language), runtime=bool(self.form['offline_runtime']),
-                runtime_supported=runtime_packages_supported(),
+                runtime_supported=runtime_packages_supported(), no_internet=self.connection.is_gone and self.needs_connection(),
                 models=self.offline_model_count(), runtime_needed=self.runtime_needed(),
                 guide=package_instructions(self.runtime_needed(), t=self.t)),
             video_model_guide=self.both(video_instructions),
@@ -5634,7 +5804,7 @@ class Session:
                       row.get('plan', {}).get('plan_id', ''),
             consent=self.t('I accept the installation plan and model / toolkit licenses.', '我同意安装计划及模型／工具包许可证。'),
             licenses=self.licenses(row), portable=False, needs_consent=bool(getattr(self.controller, 'fixed_environment', False) is True
-                and not (io_path(self.controller.root) / 'engine/portable-consent.json').exists()),
+                and not self.offline_consent().exists()),
             review=dict(engine=str(row.get('selection', {}).get('engine', self.form['engine'])),
                         replace_models=replace_models,
                         comfy=str(row.get('selection', {}).get('root', self.form['comfy'])))))

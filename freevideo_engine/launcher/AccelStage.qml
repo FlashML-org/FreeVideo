@@ -41,7 +41,7 @@ Item {
     readonly property real tall: half(0) * tilt + half(Math.min(Math.max(order.length, 1) - 1, most)) * tilt + order.length * thick + 10
     property real above: 0          // what is written over its top: it stands lower, or is smaller, where that would touch it
     property real below: 0          // and what is written under it
-    readonly property real zoom: Math.max(.2, Math.min((width - words) / (half(0) * 2 + 10), (height - Math.max(12, below) - Math.max(12, above)) / tall, 1.12))
+    readonly property real zoom: Math.max(.16, Math.min((width - words) / (half(0) * 2 + 10), (height - Math.max(12, below) - Math.max(12, above)) / tall, 1.12))
     readonly property real middle: half(0) * zoom + Math.max(0, (width - words - half(0) * 2 * zoom) / 2)
     readonly property real peak: Math.max(Math.min((height - tall * zoom) / 2, height - below - tall * zoom), above)
     readonly property real ground: peak + tall * zoom - (half(0) * tilt + thick / 2) * zoom

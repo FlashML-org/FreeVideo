@@ -202,7 +202,7 @@ globalThis.__generation = text => {
         const planned = selected.length && selected.every(clip => !clip.source && clip.pending && !['queued', 'running'].includes(clip.pending));
         let next = planned ? model.startAttempt(record, selected.map(clip => clip.id), words, {by: 'agent'})
             : model.planRange(record, {...range, target: 'both', text: words, by: 'agent', maxSeconds, maxFollowSeconds});
-        if (!record.tracks[0].clips.length && words.trim()) next = model.rename(next, model.truncateText(words.trim(), 40));
+        if (!record.tracks[0].clips.length && words.trim()) next = model.rename(next, model.truncateText(words.trim(), 40), true);
         const ids = next.tracks[0].clips.filter(clip => clip.start >= range.start && clip.start < range.start + range.frames
             && clip.pending && !['queued', 'running'].includes(clip.pending)).map(clip => clip.id);
         const prepared = model.prepare(next, ids), starts = new Set(ids.map(id => model.find(prepared, id).start));

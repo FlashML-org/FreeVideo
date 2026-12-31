@@ -137,7 +137,7 @@ def first_frame_poster(path, edge=None):
     with av.logging.Capture(local=True), av.open(str(path)) as reader:
         stream = reader.streams.video[0]
         stream.thread_count = 1
-        image = display_frame(next(video_colour.frames(reader, stream)), stream.sample_aspect_ratio).to_image()
+        image = video_colour.rgb(display_frame(next(video_colour.frames(reader, stream)), stream.sample_aspect_ratio)).to_image()
     image.thumbnail((edge, edge) if edge else POSTER_SIZE, Image.Resampling.LANCZOS)
     target = io.BytesIO()
     image.convert('RGB').save(target, format='JPEG', quality=80)
@@ -501,6 +501,9 @@ class Objects:
             value['preview_only'] = True
         if summary.get('saved_request') is False:
             value['saved_request'] = False
+        # A copy of it can carry the words it was made with (the card's menu: Download with prompt and settings).
+        if summary.get('prompt'):
+            value['prompted'] = True
         # Its diagnostic report (the card's menu: Download report), as the library's row has it.
         if isinstance(summary.get('report_id'), str):
             value['report_id'] = summary['report_id']
@@ -1916,6 +1919,25 @@ def edited_in_place(document, sources, words, size_of):
     return dict(document, cards=table, links={link['id']: link for link in links})
 
 
+LEVELS = ('light', 'medium', 'high', 'max')
+
+
+def at_levels(document, levels):
+    """The canvas as it is compiled when the shots of `levels` ({card: one of the levels every computer has}) are made with those this once,
+    because files of their own are not here. The canvas itself is not touched."""
+    if not levels:
+        return document
+    ways = {'level', 'level_values', 'sampling', *SAMPLING_SETTINGS}
+
+    def at(card):
+        settings = {key: value for key, value in (card.get('settings') or {}).items() if key not in ways and (key != 'pass' or value == 'preview')}
+        return dict(card, settings=dict(settings, quality=levels[card['id']]))
+    cards = document['cards']
+    if isinstance(cards, dict):
+        return dict(document, cards={key: at(card) if key in levels else card for key, card in cards.items()})
+    return dict(document, cards=[at(card) if card.get('id') in levels else card for card in cards])
+
+
 def said_instead(document, words):
     """The canvas as it is compiled when the cards of `words` ({card: text}) are made with those words, one line of a prompt
     that is run line by line, instead of their own and of the text linked into them. A line of an enhance card numbers that
@@ -2121,12 +2143,15 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
                     raise ObjectError('The library card is gone')     # never a video quietly made without them
                 if cast is not None:
                     cast_revisions[cast['id']] = cast.get('revision', 0)
-                    cast_views.append(dict(name=cast.get('name'), description=cast.get('description')))
+                    view = dict(name=cast.get('name'), description=cast.get('description'), kind=cast.get('kind') or 'character')
+                    cast_views.append(view)
                     # A shot that extends a video takes one voice at most (below); else the model's number of them, in link order.
                     from .agent import drama
                     own = source['id'] in spoken
                     heard = not own and not continued and voices < drama.MAX_VOICES
-                    media['references'].extend(marked(item, cast) for item in cast_media(cast, voice=heard))
+                    carried = cast_media(cast, voice=heard)
+                    media['references'].extend(marked(item, cast) for item in carried)
+                    view.update(heard=bool(heard and cast_voice(cast)), shown=len(carried) > bool(heard and cast_voice(cast)))
                     if cast_voice(cast) and not own:
                         if heard:
                             voices += 1
@@ -2715,16 +2740,18 @@ class Runner:
         except Exception:
             return False
 
-    def compiled(self, canvas, cards, scope, document, *, keep_problems=False, without_words=None, words=None, arriving=None):
+    def compiled(self, canvas, cards, scope, document, *, keep_problems=False, without_words=None, words=None, arriving=None, levels=None):
         if not isinstance(cards, list) or not cards or not all(isinstance(card, str) for card in cards):
             raise RunError('invalid_cards', 'cards is a list of card or segment ids')
         if without_words is not None and not (isinstance(without_words, list) and all(isinstance(card, str) for card in without_words)):
             raise RunError('invalid_cards', 'without_words is a list of card ids', path='/without_words')
         if words is not None and not (isinstance(words, dict) and all(isinstance(text, str) for text in words.values())):
             raise RunError('invalid_cards', 'words is {card id: text}', path='/words')
+        if levels is not None and not (isinstance(levels, dict) and all(level in LEVELS for level in levels.values())):
+            raise RunError('invalid_cards', 'levels is {card id: %s}' % ' | '.join(LEVELS), path='/levels')
         if arriving is not None and not (isinstance(arriving, list) and all(isinstance(card, str) for card in arriving)):
             raise RunError('invalid_cards', 'arriving is a list of card ids', path='/arriving')
-        document = said_instead(document, words)
+        document = said_instead(at_levels(document, levels), words)
         from . import accel_use
         from .audio_use_request import inside
         from .comfy_bridge import installation_root
@@ -2877,7 +2904,7 @@ class Runner:
         from .comfy_bridge import installation_root
         return (accel_use.told(installation_root)['chosen'] or {}).get('timed') is False
 
-    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None, words=None, arriving=None, shown=False):
+    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None, words=None, arriving=None, shown=False, levels=None):
         """`shown`: the times are for a person to read, so a video whose time nobody measured (untimed) has none, and nor has
         the total. Else, as for the assistant's budget, the planner's are given and the answer says `untimed`."""
         from .agent import spec as specs
@@ -2885,7 +2912,7 @@ class Runner:
         from .agent.schema import MAX_BATCH
         count = repeat_count(repeat)
         found = in_list(self.store.get(canvas))
-        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True, without_words=without_words, words=words, arriving=arriving)
+        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True, without_words=without_words, words=words, arriving=arriving, levels=levels)
         said = said_instead(found['document'], words)
         # Each card's row stays one row: its times are one run's, the totals count every run (app/API.md, plan).
         repeat_check(found['document'], requests, rows, count)
@@ -3066,7 +3093,7 @@ class Runner:
             return None
         return seconds if isinstance(seconds, (int, float)) else None
 
-    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None, edit=None, beside=(), shows=None, without_words=None, words=None):
+    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None, edit=None, beside=(), shows=None, without_words=None, words=None, levels=None):
         """`shows`: {card: ref}, what the page shows on the cards linked into these; a run that would be made with anything
         else is refused. So is a key already used once what its run is made from has changed since (material_of).
         With `edit`, pictures are changed as it says: each of `cards` in place, but those in `beside` from the photo they
@@ -3078,7 +3105,7 @@ class Runner:
             answer, made = self.answers.get((canvas, key)) or (None, None)
             if answer is None:
                 made = {}
-                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count, edit=edit, beside=beside, by=by, shows=shows, made=made, without_words=without_words, words=words)
+                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count, edit=edit, beside=beside, by=by, shows=shows, made=made, without_words=without_words, words=words, levels=levels)
                 self.answers[(canvas, key)] = answer, made
                 while len(self.answers) > ANSWERS_KEPT:  # the oldest go first; Jobs and the store still replay them
                     self.answers.pop(next(iter(self.answers)))
@@ -3102,7 +3129,7 @@ class Runner:
         except (OSError, ValueError):
             pass                    # no installation to be read: card_start says so
 
-    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=(), by=None, shows=None, made=None, without_words=None, words=None):
+    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=(), by=None, shows=None, made=None, without_words=None, words=None, levels=None):
         """`made`: receives, for each card run, what its run is made from (made_from)."""
         from .agent import spec as specs
         if self.jobs is None:
@@ -3135,7 +3162,7 @@ class Runner:
             seen = edited_in_place(document, sources, edit, lambda ref: self.picture_size(self.pictures(
                 dict(cards={'now': dict(id='now', type='image', ref=ref)})), ref))
         with waiting(ENGLISH_WAIT):
-            requests, rows, skipped = self.compiled(canvas, asked, scope, seen, without_words=without_words, words=words) if asked else ([], [], [])
+            requests, rows, skipped = self.compiled(canvas, asked, scope, seen, without_words=without_words, words=words, levels=levels) if asked else ([], [], [])
         canvas_sent.as_changed(self.part_words(canvas), requests, rows, lambda request: part_frames(request, getattr(self.jobs, 'port', None)))
         skipped = skipped + [dict(card=card, reason='being_made') for card in making]
         forced = self.forced_enhance(document, cards, scope) if edit is None else []
@@ -4001,7 +4028,7 @@ def register(server=None):
         try:
             return reply(await asyncio.to_thread(runner.plan, request.match_info['id'], cards, scope,
                                                  repeat=body.get('repeat'), without_words=body.get('without_words'), words=body.get('words'),
-                                                 arriving=body.get('arriving'), shown=True))
+                                                 arriving=body.get('arriving'), shown=True, levels=body.get('levels')))
         except RunError as error:
             return failed(error)
 
@@ -4039,10 +4066,11 @@ def register(server=None):
             refs = [ref for identity, version in chosen for ref in [canvas_export.version_ref(table[identity], version)] if ref]
             roots = {'output': objects.output_root, 'input': objects.input_root}
             entries, skipped = canvas_export.plan(document, body.get('items'), objects.views(refs), roots)
+            carried = canvas_export.with_settings(entries, objects.output_root)
             title = (document.get('title') or found.get('title') or '').strip() or None
-            return entries, skipped, canvas_export.manifest(canvas, title, entries, skipped, document), title
+            return entries, skipped, canvas_export.manifest(canvas, title, entries, skipped, document), title, carried
         try:
-            entries, skipped, info, title = await asyncio.to_thread(prepare)
+            entries, skipped, info, title, carried = await asyncio.to_thread(prepare)
         except canvas_export.ExportError as error:
             return reply(dict(error=error.code, message=str(error)), 400)
         now = time.monotonic()
@@ -4056,12 +4084,13 @@ def register(server=None):
             exports[token] = (canvas, entries, info, canvas_export.zip_name(name, title), now + EXPORT_KEEP_S)
         return reply(dict(token=token if entries else None,
                           files=[dict(card=e['card'], version=e['version'], file=e['file'], bytes=e['bytes']) for e in entries],
-                          skipped=skipped, bytes=sum(e['bytes'] for e in entries)))
+                          skipped=skipped, bytes=sum(e['bytes'] for e in entries), **carried))
 
     @routes.get(PREFIX + '/canvases/{id}/export/{token}')
     @guarded(False)
     async def export_send(request, body):
-        """The planned export as one .zip, written while it is sent; refused when it is gone or not this canvas's."""
+        """The planned export as one .zip, written while it is sent; refused when it is gone or not this canvas's.
+        ?settings=1: each saved video carries what it was made with (canvas_export.with_settings)."""
         import time
         from aiohttp import web
         from urllib.parse import quote
@@ -4074,7 +4103,7 @@ def register(server=None):
                                                'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name)})
         await response.prepare(request)
         queue = asyncio.Queue(maxsize=4)
-        stop = canvas_export.stream(entries, info, asyncio.get_running_loop(), queue)
+        stop = canvas_export.stream(entries, info, asyncio.get_running_loop(), queue, settings=request.query.get('settings') == '1')
         try:
             while True:
                 item = await queue.get()
@@ -4109,7 +4138,7 @@ def register(server=None):
         try:
             return reply(await asyncio.to_thread(runner.run, request.match_info['id'], cards, scope, key, base_revision=base,
                                                  by=canvases.author(request), repeat=body.get('repeat'), shows=shows,
-                                                 without_words=body.get('without_words'), words=body.get('words')))
+                                                 without_words=body.get('without_words'), words=body.get('words'), levels=body.get('levels')))
         except RunError as error:
             return failed(error)
 

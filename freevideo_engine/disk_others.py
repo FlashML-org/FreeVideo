@@ -126,7 +126,7 @@ def _sources(root):
     from . import adaln_assets, adaln_reclaim, beside_install
     machine, spec = json.loads(io_path(root / 'machine.json').read_text(encoding='utf-8')), beside_install.catalog()
     size, looked = 0, []
-    for cache in {Path(machine['cache']), *(beside_install.whole_folder(root, spec, name, 'base') / about['cache'] for name, about in spec['models'].items())}:
+    for cache in {*(Path(own) for own in (machine.get('cache'),) if own), *(beside_install.whole_folder(root, spec, name, 'base') / about['cache'] for name, about in spec['models'].items())}:
         try:
             manifest = adaln_reclaim._json(cache / 'manifest.json', 64 * 1024 * 1024)
             if manifest.get('format') not in adaln_assets.SLIM_FORMATS or adaln_reclaim.modulation_variants(cache):

@@ -110,6 +110,10 @@ SETUP_LOW_MEMORY_WINDOW = 60
 # What a normal setup uses at its peak: the 0.93 GiB measured on Windows that WINDOWS_SETUP_MIN_PROCESS_BUDGET above is
 # based on, rounded up. A computer with little free memory can have a planned budget below it, even 0.
 SETUP_NORMAL_USE = 1 * GiB
+# Where that is not enough, setup stops its own steps, which gives their memory back, and starts over by itself once
+# there has been room for this many samples in a row. It asks the person only after this long without it, or when the
+# memory ran out again and again right after setup had gone on.
+SETUP_MEMORY_WAIT_SECONDS, SETUP_MEMORY_BACK_SAMPLES, SETUP_MEMORY_ROUNDS = 600., 5, 5
 
 
 def setup_memory_waits(pressure):
@@ -166,6 +170,40 @@ def setup_memory_pressure(row, budget, system):
         result['preflight_memory'] = record
         result['memory_record'] = record
     return result
+
+
+def setup_memory_enough(pressure, at_start=None):
+    """The free memory setup goes on with: what a normal one uses above the stop line, or what there was when it began
+    where that was less, but never so little that the next moment ends it again."""
+    floor = pressure['emergency_floor_bytes']
+    wanted = floor + SETUP_NORMAL_USE
+    return wanted if at_start is None else max(2 * floor, min(wanted, at_start))
+
+
+def wait_for_memory(ui, pressure, at_start=None):
+    """Setup has stopped its steps because the computer ran out of memory. True once there is room again, False when
+    SETUP_MEMORY_WAIT_SECONDS went by without it."""
+    from .ram import ProcessMemory
+    enough, memory, system = setup_memory_enough(pressure, at_start), ProcessMemory(), pressure['system']
+    notice = lambda **more: ui.event('progress', key='download-patient-memory', label='', **more)
+    ui.write('Free memory is low. Setup stopped its own steps and goes on by itself when memory is available again.\n')
+    notice(detail='Waiting for free memory')
+    try:
+        until, room = time.monotonic() + SETUP_MEMORY_WAIT_SECONDS, 0
+        while room < SETUP_MEMORY_BACK_SAMPLES and time.monotonic() < until:
+            time.sleep(1)
+            try:
+                now = setup_memory_pressure(memory.sample(os.getpid()), pressure['planned_budget_bytes'], system)
+            except OSError:         # not read this time: that says nothing about the memory
+                continue
+            commit = now['commit_available_bytes']
+            room = room + 1 if now['available_bytes'] >= enough and (commit is None or commit >= enough) else 0
+    finally:
+        notice(detail='', state='complete')
+    if room >= SETUP_MEMORY_BACK_SAMPLES:
+        ui.write('Memory is available again. Setup continues.\n')
+        return True
+    return False
 
 
 def setup_memory_failure(pressure):
@@ -348,10 +386,18 @@ def environment_in_place(row, python_version):
         return False
     try:
         config = (Path(row['python']).parent.parent / 'pyvenv.cfg').read_text(encoding='utf-8')
-    except OSError:
+    except (OSError, UnicodeError):
         return False
     found = re.search(r'^version(?:_info)?\s*=\s*([\d.]+)\s*$', config, re.M)
     return bool(found) and found.group(1) == python_version
+
+
+def only_interpreter_lost(folder, executable, python_version):
+    """An environment of this version whose packages are all it was, and only the interpreter behind it is no longer where it
+    says: the installation's folder was moved. uv writes its first files again and leaves the packages, several GB."""
+    from .page_environment import interpreter_gone
+    return (environment_seeded(folder) and interpreter_gone(executable)
+            and environment_in_place(dict(exists=True, python=str(executable)), python_version))
 
 
 ENVIRONMENT_MARGIN_GIB = 5
@@ -619,15 +665,23 @@ def model_target(row, model_dir, encoder_dir, prepared_dir=None):
     return (model_dir if model_places.is_video(row) else encoder_dir) / row['file']
 
 
-def installation_model_files(prepared, reuse_cache, sampling_caches, model_dir=None):
+# The scopes of --only that leave the installation without a video model of its own.
+WITHOUT_OWN_MODEL = ('image', 'engine', 'shared')
+
+
+def installation_model_files(prepared, reuse_cache, sampling_caches, model_dir=None, shared=False):
     """The file selection shared by planning and provisioning. `model_dir`: the installation's base model folder,
-    so the decoder shards it already has (FP32 or FP16) are looked at (vae_files); without it, a new installation's."""
+    so the decoder shards it already has (FP32 or FP16) are looked at (vae_files); without it, a new installation's.
+    `shared`: only what a video needs whichever model makes it (the text encoder, the decoders, the upscaler): not the
+    installation's own weights, nor the sampling tables that belong to them."""
     from . import prepared_model
     from .sampling_assets import install_files, usable_with
     files = list(required_models(json.loads((PACKAGE / 'model_files.json').read_text(encoding='utf-8')),
-                                 reuse_cache or prepared))
+                                 shared or reuse_cache or prepared))
     from . import vae_files
     files = vae_files.select(files, model_dir)[0]
+    if shared:
+        return files
     files += prepared_model.files(prepared)
     if prepared and not prepared.get('variant') or (reuse_cache and usable_with(reuse_cache)):     # the tables belong to its weights
         files += install_files(bool(sampling_caches))
@@ -715,9 +769,14 @@ def require_int8_kernels(plan, kernel_report):
                            'installation keeps its current model. Details: ' + str(kernel_report))
 
 
+OFFLINE_REFUSAL = ('This folder holds an installation from offline packages; automatic installation does not change it. '
+                   'Open it with the FreeVideo launcher; missing files are added under "Models".')
+
+
 def offline_installation(root):
     """Whether an engine folder belongs to an installation from offline packages."""
-    return (root.parent / 'portable.json').is_file()
+    from .kept_records import offline
+    return offline(root.parent)
 
 
 PREPARE_KEY = 'install-prepare'
@@ -820,14 +879,25 @@ def updated_meanwhile(root, before):
     return now != before and older(source_release(SOURCE), now)
 
 
-def same_choices(value, accepted):
-    """Whether a plan made again after a wait keeps what was accepted before it and has nothing left to download."""
+def replaces_no_more(value, accepted):
+    """Whether every damaged file this plan replaces was in the accepted one: those replaced by now are in it no longer.
+    The names the old files are kept under stay the accepted ones, where those are still free."""
+    from .model_repair import reuse_names
+    rows, known = value.get('replace_models') or [], accepted.get('replace_models') or []
+    reuse_names(rows, known)
+    return all(row in known for row in rows)
+
+
+def same_choices(value, accepted, unfinished=False):
+    """Whether a plan made again after a wait keeps what was accepted before it and has nothing left to download; one
+    that goes on with an `unfinished` installation, whether it downloads nothing that was not accepted."""
     def device(plan):
         inventory = plan.get('inventory') or {}
         return inventory.get('selected_device') or (inventory.get('selected_gpu') or {}).get('uuid')
     return (all(value.get(key) == accepted.get(key) for key in ('storage', 'disk_mode', 'model_dir', 'encoder_dir', 'device_backend'))
             and device(value) == device(accepted)
-            and not any(value.get(key) for key in ('replace_models', 'model_download_bytes', 'package_download_bytes')))
+            and (replaces_no_more(value, accepted) and download_bytes(value) <= download_bytes(accepted) if unfinished else
+                 not any(value.get(key) for key in ('replace_models', 'model_download_bytes', 'package_download_bytes'))))
 
 
 def installation_busy(root, ui):
@@ -973,8 +1043,7 @@ def plan(args, *, local_progress=None, stage=None):
         # A missing or too old Git is replaced by FreeVideo's own.
         if offline_installation(root):
             # Its sources carry no Git history and its Python is the package's.
-            errors.append('This folder holds an installation from offline packages; automatic installation does not change it. '
-                          'Open it from the launcher, or choose another folder for an automatic installation.')
+            errors.append(OFFLINE_REFUSAL)
         curl_env = dict(os.environ, FREEVIDEO_HOME=str(root))
         if not args.hardware_json and (missing := no_download_tool(curl_env)):
             errors.append(missing)
@@ -1050,7 +1119,9 @@ def plan(args, *, local_progress=None, stage=None):
     # 'engine' is a first start: the packages and GPU kernel checks, no model file at all (the text encoder included); models come afterwards, one by one.
     only_engine = only == 'engine'
     only_image = only in ('image', 'engine')
-    if only_engine and saved.get('ready') and not none_installed(saved):
+    # 'shared': what every video needs beside a model, for one that is made with a model that was installed beside the installation's own.
+    only_shared = only == 'shared'
+    if (only_engine or only_shared) and saved.get('ready') and not none_installed(saved):
         # The machine record would lose the video model's cache and say it is not installed (its files stay).
         errors.append('The video model is installed in this folder; an engine-only setup would hide it. '
                       'Run the full setup instead.')
@@ -1065,7 +1136,7 @@ def plan(args, *, local_progress=None, stage=None):
         found = image_pack.status(model_dir, group=image_group)
         image_download = found['total_bytes'] - found['verified_bytes']
     from .model_folder import without_held
-    files = [] if only_image else without_held(installation_model_files(prepared, reuse_cache, sampling_caches, model_dir), prepared)
+    files = [] if only_image else without_held(installation_model_files(prepared, reuse_cache, sampling_caches, model_dir, shared=only_shared), prepared)
     local_reuse = None
     local_folder = getattr(args, 'reuse_models', None)
     local_manifest = getattr(args, 'reuse_models_manifest', None)
@@ -1228,7 +1299,7 @@ def plan(args, *, local_progress=None, stage=None):
     # With the environment in place only the space that must stay free is asked for on top of the files, as in the
     # space-saving installation Windows turns to by itself (install_disk).
     margin = (2 if environments_ready else ENVIRONMENT_MARGIN_GIB) if linux_target else 10
-    extra = (0 if reuse_cache or prepared else 52) + environment_gib + margin
+    extra = (0 if reuse_cache or prepared or only_shared else 52) + environment_gib + margin
     from .install_disk import budget as disk_budget
     reviewed = (json.loads(Path(args.approved_plan).read_text(encoding='utf-8'))
                 if getattr(args, 'approved_plan', None) else saved)
@@ -1322,7 +1393,8 @@ def plan(args, *, local_progress=None, stage=None):
                                 if snapshot.get('git_found') else '')),
             'wheel_cache': str(Path(getattr(args, 'wheel_cache', None) or saved.get('wheel_cache') or root / 'wheels').expanduser().resolve()),
             'rebuild_sage': getattr(args, 'rebuild_sage', False),
-            'only': only if only_image else 'all', 'image_group': image_group,
+            'only': only if only_image or only_shared else 'all',
+            'image_group': saved.get('image_group') if only_shared else image_group,      # the image model that is here stays in the record
             'model_download_bytes': (image_download if only_image else
                                      sum(r['bytes'] for r in files) - present - (local_reuse or {}).get('reused_bytes', 0)),
             'package_download_bytes': package_download_bytes,
@@ -1855,6 +1927,8 @@ class Installer:
         self.pythons = role_pythons(self.root, self.layout, self.system)
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = self.locks.enter_context(runtime_lock(self.root / 'setup.lock', inherit=False, wait_seconds=3))
+        from .uninstall_run import ask_first
+        ask_first(self.root)
         if 'engine_before' in value and updated_meanwhile(self.root, value['engine_before']):
             raise BlockingIOError('Another window updated this installation to a newer engine')
         lock_path = os.environ.get('FREEVIDEO_LOCK_PATH', str(self.root / 'engine.lock'))
@@ -2044,6 +2118,7 @@ class Installer:
                             unreadable = 0
                         self.state['monitor_status'] = row['monitor_status']
                         pressure = setup_memory_pressure(row, self.resources['ram_budget_bytes'], self.system)
+                        self.state.setdefault('memory_at_start_bytes', pressure['available_bytes'])
                         row['installation_guard'] = pressure
                         stream.write(json.dumps(dict(row, elapsed_seconds=time.monotonic()-self.started, epoch_seconds=time.time())) + '\n')
                         available = pressure['available_bytes']
@@ -2310,6 +2385,7 @@ class Installer:
                 foreign = (windows_arm64(self.system) and executable.exists()
                            and not environment_native_arm64(folder, self.versions['python']))
                 orphaned = orphaned or foreign
+                keeps = orphaned and not foreign and only_interpreter_lost(folder, executable, self.versions['python'])
                 if executable.exists() and environment_seeded(folder) and not orphaned:
                     return None
                 from .environment_aside import not_cleared, set_aside
@@ -2325,7 +2401,8 @@ class Installer:
                     # The file is there but the interpreter behind it is gone: the folder is a leftover too.
                     # After a failed attempt the file may be a half-written copy: the folder is a leftover as well.
                     # An empty folder that could not go itself is filled as it is.
-                    if emptied or executable.exists() and not orphaned and not attempt:
+                    # So is one that was only moved with its interpreter, once: if that fails it is made anew.
+                    if emptied or executable.exists() and (not orphaned or keeps) and not attempt:
                         command.append('--allow-existing')
                     elif folder.exists():
                         command.append('--clear')
@@ -2337,6 +2414,9 @@ class Installer:
                                 return self.packages(label + '-venv', [*command, folder], wait_busy=False)
                         return self.packages(label + '-venv', [*command, folder], wait_busy=False)
                     except RuntimeError as error:
+                        if keeps and not attempt and not self.cancel.is_set():
+                            attempt = 1
+                            continue
                         # Another program (usually security software scanning the
                         # Python file just unpacked) held it open while uv copied it.
                         busy = file_in_use(error) and not self.cancel.is_set()
@@ -3179,7 +3259,7 @@ class Installer:
             'encoder_model_root': self.plan['encoder_dir'], 'wheel_cache': self.plan['wheel_cache'],
             'base': str(Path(self.plan['model_dir']) / 'h3-base'),
             'checkpoint': str(Path(self.plan['model_dir']) / 'stage-dmd-step-250'),
-            **({'video_model': False, **({'engine_only': True} if self.plan.get('only') == 'engine' else {}), **({'image_group': self.plan['image_group']} if self.plan.get('image_group') else {})} if self.plan.get('only') in ('image', 'engine') else
+            **({'video_model': False, **({'engine_only': True} if self.plan.get('only') == 'engine' or self.plan.get('only') == 'shared' and not self.plan.get('image_group') else {}), **({'image_group': self.plan['image_group']} if self.plan.get('image_group') else {})} if self.plan.get('only') in WITHOUT_OWN_MODEL else
                {'cache': (cache := json.loads(prepared.read_text(encoding='utf-8'))['cache'])}),
             'encoder': self.spec['models']['encoder_file'].split('/')[-1],
             'model_paths': str(self.root / 'encoder-paths.yaml'),
@@ -3208,7 +3288,7 @@ class Installer:
         if receipt is None:
             self.command('kernels', [python, '-m', 'freevideo_engine', 'doctor', '--probe',
                                           *(['--require-paths'] if paths else []),
-                                          *(['--without-video-models'] if paths and self.plan.get('only') in ('image', 'engine') else []), '--out', kernel_report])
+                                          *(['--without-video-models'] if paths and self.plan.get('only') in WITHOUT_OWN_MODEL else []), '--out', kernel_report])
         else:
             save(kernel_report, receipt)
             self.ui.event('setup_cache', key='kernels', detail='Reused matching GPU kernel checks')
@@ -3216,7 +3296,7 @@ class Installer:
                 # The receipt may come from the precheck, which does not look at the model folders.  Check only the
                 # folders now (no probe, so the receipt stays as it is); a missing one fails this step as a fresh run would.
                 self.command('kernels', [python, '-m', 'freevideo_engine', 'doctor', '--require-paths',
-                                              *(['--without-video-models'] if self.plan.get('only') in ('image', 'engine') else []),
+                                              *(['--without-video-models'] if self.plan.get('only') in WITHOUT_OWN_MODEL else []),
                                               '--out', Path(kernel_report).with_name('kernel-paths.json')])
 
     def record_kernel_validation(self, results, kernel_report):
@@ -3286,7 +3366,7 @@ class Installer:
         python, encoder_python = self.pythons['engine'], self.pythons['encoder']
         prepared = self.run_dir / 'prepared.json'
         self.ui.phase('Optimize model storage', total - 3, total)
-        image_only = self.plan.get('only') in ('image', 'engine')
+        image_only = self.plan.get('only') in WITHOUT_OWN_MODEL
         if not image_only:
             self.command('prepare', [python, '-m', 'freevideo_engine.provision', '--plan', self.run_dir / 'plan.json',
                                     '--prepare', '--out', prepared])
@@ -3520,9 +3600,9 @@ def report_hint():
             '如需报告：请运行 %s，并将生成的 ZIP 附在 %s 的新问题中。' % (entry, ISSUE_FORM, entry, ISSUE_FORM))
 
 
-def run_main(argv, shown, waited=None):
+def run_main(argv, shown, waited=None, rounds=0):
     """`waited`: (ui, deadline, the engine before the wait, the accepted plan) when the installation starts over after
-    it waited for another one."""
+    it waited for another one. `rounds`: how often this one stopped for want of memory and goes on."""
     ui, wait_until, before, accepted_plan = waited or (None, None, None, None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(os.environ.get('FREEVIDEO_HOME', DEFAULT_ROOT)))
@@ -3533,9 +3613,10 @@ def run_main(argv, shown, waited=None):
     parser.add_argument('--sampling-caches', action=argparse.BooleanOptionalAction, default=None,
                         help='Install every quality level in advance (default for new installations; existing ones keep '
                              'their choice). The default 8 + 3 refinement tables are always installed.')
-    parser.add_argument('--only', choices=('all', 'image', 'engine'), default='all',
+    parser.add_argument('--only', choices=('all', 'image', 'engine', 'shared'), default='all',
                         help='image: install only an image model, without the video model; the video model can be added later. '
-                             'engine: install the engine only (packages, runtime, GPU kernel checks), no model files at all (the text encoder included); models are added afterwards')
+                             'engine: install the engine only (packages, runtime, GPU kernel checks), no model files at all (the text encoder included); models are added afterwards. '
+                             'shared: what every video needs beside a model (text encoder, decoders, upscaler), for a model that was installed beside')
     parser.add_argument('--image-choice', choices=('h3', 'qwen'),
                         help='with --only image or --image-model: MiniMax H3 Image or Qwen-Image 2.1 (--image-model '
                              'without it: Qwen-Image 2.1)')
@@ -3631,7 +3712,8 @@ def run_main(argv, shown, waited=None):
     try:
         # The other installation put everything in place: what is recorded differs from the accepted plan, but nothing
         # more is downloaded, so the acceptance stands.
-        accepted = (waited and args.yes and args.accept_model_license and same_choices(value, accepted_plan)
+        # One that goes on after it ran out of memory was accepted in this very run, here or on the command line.
+        accepted = (waited and (rounds or args.yes and args.accept_model_license) and same_choices(value, accepted_plan, bool(rounds))
                     ) or confirmed(args, value, ui=ui)
     except KeyboardInterrupt:
         prepare_end(ui, False)
@@ -3663,7 +3745,7 @@ def run_main(argv, shown, waited=None):
             return 130
         if free and not updated_meanwhile(value['root'], before):
             # The plan is made again: what the other installation downloaded or installed is found in place.
-            return run_main(argv, shown, (ui, wait_until, before, accepted_plan or value))
+            return run_main(argv, shown, (ui, wait_until, before, accepted_plan or value), rounds)
         return installation_busy(value['root'], ui)
     except (OSError, ValueError) as error:
         prepare_end(ui, False)
@@ -3677,6 +3759,7 @@ def run_main(argv, shown, waited=None):
     def interrupted(signum, frame):
         raise KeyboardInterrupt(processes.interruption_message(signum, console_event()))
     previous = processes.termination_handler(interrupted)
+    short = None        # what the memory was when it ran out, where setup goes on by itself
     try:
         ui.start(installer.run_dir)
         installer.start_monitor()
@@ -3690,7 +3773,10 @@ def run_main(argv, shown, waited=None):
         if console_event() is not None:
             installer.state['console_event'] = console_event()
         prepare_end(ui, False)
-        ui.phase('Setup interrupted' if isinstance(error, KeyboardInterrupt) else 'Setup failed', ui.done, ui.total)
+        if not isinstance(error, KeyboardInterrupt) and rounds < SETUP_MEMORY_ROUNDS:
+            short = installer.state.get('installation_guard')
+        if short is None:
+            ui.phase('Setup interrupted' if isinstance(error, KeyboardInterrupt) else 'Setup failed', ui.done, ui.total)
     finally:
         try:
             installer.monitor_stop.set()
@@ -3705,6 +3791,17 @@ def run_main(argv, shown, waited=None):
             processes.restore_handlers(previous)
             installer.locks.close()
             ui.close()
+    if short is not None and installer.state['status'] == 'failed':
+        now = installed_release(value['root'])
+        try:
+            again = wait_for_memory(ui, short, installer.state.get('memory_at_start_bytes'))
+        except KeyboardInterrupt:
+            print('\nSetup interrupted. Downloaded files are kept; run the same command again to go on.')
+            return 130
+        if again and not updated_meanwhile(value['root'], now):
+            # The plan is made again: what is downloaded and installed by now is found in place.
+            return run_main(argv, shown, (None, None, before, accepted_plan or value), rounds + 1)
+        ui.phase('Setup failed', ui.done, ui.total)
     if installer.state['status'] == 'complete':
         if args.verbose:
             print('Configuration: %s' % (installer.root / 'machine.json'))

@@ -88,6 +88,22 @@ def bounded_working_bytes(tokens, *, frames=72):
     return 2 * hidden + 2 * attention + grouped + banks + window + scratch + row_temporaries
 
 
+# What a pass holds on the GPU for each packed row beside its blocks' buffers and the streamed layer: rotary tables and latents.
+HELD_BYTES_PER_ROW = 2560
+
+
+def lean_working_bytes(tokens, *, frames=72):
+    """Working estimate of the leanest profile: the owned one with the linear branch read out by rows (mps_grouped_qkv).
+
+    That branch's full-sequence output, as large as the softmax output, is replaced by one BF16 [frames, heads, 128, 128]
+    state bank. It chooses how a pass runs and which smaller video is suggested; it never keeps a pass from starting.
+    """
+    working = bounded_working_bytes(tokens, frames=frames)
+    readout = tokens * HEADS * HEAD_DIM * 2
+    states = frames * HEADS * HEAD_DIM * HEAD_DIM * 2
+    return working - readout + states + tokens * HELD_BYTES_PER_ROW
+
+
 def sequence_tokens(canvas, prompt_rows):
     """Count all packed rows with the pinned audio clock and validated references."""
     from diffusers.modular_pipelines.minimax_h3.modular_pipeline import (
@@ -117,14 +133,21 @@ def fast_budget(budget_bytes, fast_mode):
 
 
 def plan(budget_bytes, tokens, *, frames=72, reserve_bytes=GiB, layers=50,
-         allow_retention=True, allow_bounded=False, force_bounded=False):
-    """Head group, row chunks and retained-layer bytes for one sampling stage."""
+         allow_retention=True, allow_bounded=False, force_bounded=False, lean=False):
+    """Head group, row chunks and retained-layer bytes for one sampling stage.
+
+    `lean` takes the least memory a pass can run with, whatever the budget: the owned buffers, the linear branch read
+    out by rows and no layer read ahead. It is slower, so only a pass that fits no other way asks for it."""
     if type(budget_bytes) is not int or budget_bytes <= 0 or type(tokens) is not int or tokens <= 0:
         raise ValueError('Compute planning needs a positive byte budget and token count')
     if type(allow_bounded) is not bool or type(force_bounded) is not bool:
         raise ValueError('Bounded planning must be explicitly enabled or disabled')
     if force_bounded and not allow_bounded:
         raise ValueError('Forced bounded planning must also allow bounded buffers')
+    if type(lean) is not bool:
+        raise ValueError('Lean planning must be explicitly enabled or disabled')
+    if lean and not force_bounded:
+        raise ValueError('Lean planning builds on bounded buffers')
     available = budget_bytes - reserve_bytes - LAYER_BYTES - PREFETCH_BYTES
     # Keep a tenth of the allowance unplanned for allocator fragmentation.
     group, chunk, window = CANDIDATES[-1] if force_bounded else next(
@@ -141,6 +164,11 @@ def plan(budget_bytes, tokens, *, frames=72, reserve_bytes=GiB, layers=50,
     bounded = allow_bounded and (group, chunk, window) == CANDIDATES[-1] and (force_bounded or working > available)
     if bounded:
         working = bounded_working_bytes(tokens, frames=frames)
+    if lean:
+        least = lean_working_bytes(tokens, frames=frames)
+        # With few rows in a frame the states are no smaller than the output they replace.
+        readout_by_rows = least < working
+        working, available = min(least, working), available + PREFETCH_BYTES
     # A retained layer saves one 0.12 s load per step on an M5, against 2.7 s
     # of compute: only spend memory the system will not miss. The first 4 GiB
     # beyond the working set stay free for other applications and the OS file
@@ -156,6 +184,8 @@ def plan(budget_bytes, tokens, *, frames=72, reserve_bytes=GiB, layers=50,
     if bounded:
         result.update(bounded_buffers=True,
             scope='Grouped projections and owned intermediate buffers; unified working estimate is not a physical capacity result.')
+    if lean:
+        result.update(lean_buffers=True, readout_by_rows=readout_by_rows, prefetch=False)
     return result
 
 
@@ -171,11 +201,13 @@ def request_admission(resource, sampling, *, preview=False, working_set_bytes=No
     available memory after the reserve and Metal's recommended working set,
     and takes grouped projections when its full Q/K/V do not fit. Clamp the
     preflight capacity and live allowance to that recommendation when known.
-    Compare the smallest such plan now, so a second pass that cannot fit is
-    known before a 20-minute first pass. 'refuse': more than this Mac can ever
-    allow (a lower resolution or shorter video is needed); 'tight': more than
-    other applications currently leave free; 'fits' otherwise. Approximate rows
-    (video + 1024) precede conditioning; live memory still decides later.
+    Compare the smallest such plan now, so a second pass that may not fit is
+    known before a 20-minute first pass. 'tight': more than is free now; 'fits'
+    otherwise. An estimate refuses nothing: such a request starts, its pass has
+    a leaner profile to run with, and only an allocation that really fails ends
+    it. `leanest_bytes` is what that profile is estimated to need and
+    `over_capacity` whether even that is more than this Mac allows; both are for
+    the report. Approximate rows (video + 1024) precede conditioning.
     Add the known reference video and audio rows to that estimate.
     With text_tokens, use the actual text rows and generated audio clock instead.
     """
@@ -202,6 +234,7 @@ def request_admission(resource, sampling, *, preview=False, working_set_bytes=No
     tokens, frames = (shape['video_tokens'] + conditioning_tokens + reference_tokens + continuation_tokens,
                       shape['latent_frames'])
     needed = bounded_working_bytes(tokens, frames=frames) + GiB + LAYER_BYTES + PREFETCH_BYTES
+    leanest = lean_working_bytes(tokens, frames=frames) + LAYER_BYTES
     decode = None
     if fast_mode == 'fast2':
         # The fastest mode keeps the adapter's whole BF16 matrices of blocks 46-49 in unified memory while it samples,
@@ -215,12 +248,14 @@ def request_admission(resource, sampling, *, preview=False, working_set_bytes=No
                   + 2 * canvas['frames'] * canvas['width'] * canvas['height'] * 3)
         if decode > needed:
             phase, needed = 'decode', decode
+        leanest = max(leanest, decode)      # the pixel head has one way to run
     capacity, allowance = resource['allocator_capacity_bytes'], resource['allocator_bytes']
     if working_set_bytes is not None:
         capacity, allowance = min(capacity, working_set_bytes), min(allowance, working_set_bytes)
-    state = 'refuse' if needed > capacity else 'tight' if needed > allowance else 'fits'
-    return dict(state=state, phase=phase, needed_bytes=int(needed), allowance_bytes=int(allowance),
-                capacity_bytes=int(capacity), tokens=tokens, width=canvas['width'], height=canvas['height'],
+    return dict(state='tight' if needed > min(capacity, allowance) else 'fits', phase=phase, needed_bytes=int(needed),
+                leanest_bytes=int(leanest), over_capacity=leanest > capacity,
+                allowance_bytes=int(allowance), capacity_bytes=int(capacity),
+                tokens=tokens, width=canvas['width'], height=canvas['height'],
                 frames=canvas['frames'], working_set_bytes=working_set_bytes, reference_tokens=reference_tokens,
                 text_tokens=text_tokens, continuation_tokens=continuation_tokens,
                 **(dict(fast_mode=fast_mode, decode_bytes=int(decode)) if decode is not None else {}),

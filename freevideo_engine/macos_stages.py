@@ -5,17 +5,17 @@ whole process tree and records one continuous engine log and memory observation.
 """
 import argparse
 import json
-import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 import traceback
 
-from . import processes, step_resume
+from . import macos_resume, processes, step_resume
 from .locking import LOCK_ENV, runtime_lock
-from .macos_compute import FLOOR_FAILURE
+from .macos_compute import FLOOR_FAILURE, GiB, WORKER_FLOOR_BYTES
 from .monitoring import save
 
 
@@ -50,17 +50,71 @@ METAL_FAILURE = '[METAL] Command buffer execution failed'
 EXACT_HEAPS = dict(PYTORCH_MPS_LOW_WATERMARK_RATIO='1e-6')
 
 
+# A pass runs in at most this many processes that fail: as planned, with the smallest partitions, with the leanest profile;
+# or, after two Metal failures in a row, with Torch attention.
+SAMPLING_PROCESSES = 3
+
+
 def memory_exhausted(stage, observed):
     """A sampling pass that stopped because MPS reached its allocator limit, Metal failed a command
     buffer or available RAM fell below the worker's own floor.
 
-    A fresh process with the smallest partitions and no retained layers retries once, keeping a
-    finished first pass. Its own floor check and the request-level tripwire (lower than the
-    worker's floor) still end a pass that cannot fit."""
+    A fresh process that needs less runs it again as long as there is less to need, keeping a finished
+    first pass: the smallest partitions with no retained layers, then the leanest profile. Its own floor
+    check and the request-level tripwire (lower than the worker's floor) still end a pass that cannot fit."""
     message = str(observed.get('error_message', ''))
     return (stage in ('first-pass', 'refinement') and observed.get('success') is False
             and ('MPS backend out of memory' in message or METAL_FAILURE in message
                  or FLOOR_FAILURE in message))
+
+
+def memory_stop(error, resource):
+    """What the memory of this process looked like when a sampling pass ran out of it, for the report and for the smaller
+    video that is suggested; None when it stopped for something else. A number that could not be read is left out.
+
+    `allowed_bytes`: what a pass may hold here at this moment. `missing_bytes`: how much more this one needed."""
+    text = str(error)
+    if 'MPS backend out of memory' in text:
+        reason = 'allocation'
+    elif FLOOR_FAILURE in text:
+        reason = 'worker_floor'
+    elif NO_ALLOWANCE in text:
+        reason = 'no_allowance'
+    else:
+        return None
+    result = dict(reason=reason, reserve_bytes=resource['reserve_bytes'])
+    try:
+        from .system import system_memory
+        result['available_bytes'] = available = int(system_memory()['available_bytes'])
+        if reason == 'allocation':
+            # "(MPS allocated: 5.50 GiB, other allocations: 90.12 MiB, max allowed: 6.10 GiB). Tried to allocate 1.10 GiB"
+            sizes = {name: float(number) * dict(b=1, K=2**10, M=2**20, G=2**30)[unit[0]] for name, number, unit in re.findall(
+                r'(MPS allocated|other allocations|max allowed|Tried to allocate):? ([\d.]+) (bytes|KiB|MiB|GiB|KB|MB|GB)', text)}
+            if len(sizes) == 4:
+                result.update(allowed_bytes=int(sizes['max allowed']), requested_bytes=int(sizes['Tried to allocate']),
+                              missing_bytes=max(0, int(sizes['MPS allocated'] + sizes['other allocations']
+                                                       + sizes['Tried to allocate'] - sizes['max allowed'])))
+        else:
+            import torch
+            held = int(torch.mps.driver_allocated_memory())
+            result.update(held_bytes=held, allowed_bytes=max(0, held + available - resource['reserve_bytes']),
+                          missing_bytes=max(0, (WORKER_FLOOR_BYTES if reason == 'worker_floor'
+                                                else resource['reserve_bytes']) - available))
+    except Exception:       # The pass has already failed; a number that cannot be read does not hide why.
+        pass
+    return result
+
+
+def sampling_stop(stage, failed, returncode, waited):
+    """What is known of a sampling process that memory stopped: its own numbers, or only that macOS ended it."""
+    if stage not in ('first-pass', 'refinement'):
+        return None
+    wait = {} if waited is None else dict(waited_seconds=waited)
+    if returncode in (-9, 137) and 'receipt_error' in failed:
+        return dict(reason='ended_by_system', phase=stage, **wait)
+    if not isinstance(failed.get('memory_stop'), dict):
+        return None
+    return dict(failed['memory_stop'], phase=failed.get('sampling_phase') or stage, compute=failed.get('compute'), **wait)
 
 
 # The finished sampling is on disk when decoding starts, so a decode that ran out of memory is made again by itself, each
@@ -225,9 +279,11 @@ def run(value):
                 stages = ['first-pass', 'decode']
             elif value.get('refine_from') and reuse_preview(value, artifacts, result):
                 stages = ['upscale', 'refinement', 'decode']
-            joined = False
-            retry = metal_retry = avoid_mlx = exact_heaps = False
-            decode_retries = []
+            elif value.get('stopped_run') is True:
+                stages = macos_resume.go_on(value, artifacts, result, stages)
+            joined = sampled = False
+            retry = metal_retry = avoid_mlx = exact_heaps = lean = False
+            decode_retries, waited = [], {}
             for stage in stages:
                 if joined and stage in ('upscale', 'refinement'):
                     continue
@@ -241,11 +297,16 @@ def run(value):
                 # Whether this pass itself has been run again after a failure. A second pass after a
                 # joined child that failed past its first pass is already that pass's retry.
                 pass_retried = stage == 'refinement' and bool(retained_joined)
+                tries = int(pass_retried)       # failed processes of this pass
                 while True:
-                    retry_options = {'memory_retry': True} if retry and stage in ('first-pass', 'refinement') else {}
+                    # `lean` can outlast the upscale: a joined child that needs it failed in its second pass, which comes after.
+                    sampling_pass = stage in ('first-pass', 'refinement')
+                    retry_options = {'memory_retry': True} if retry and sampling_pass else {}
+                    if lean and sampling_pass:
+                        retry_options['lean_buffers'] = True
                     if retry_options and avoid_mlx:
                         retry_options['avoid_mlx'] = True
-                    if retry_options and exact_heaps and value.get('fast_tier') is not None:
+                    if retry_options and (exact_heaps or lean) and value.get('fast_tier') is not None:
                         # 2 GiB of the fastest mode's matrices, which the plan cannot make smaller.
                         retry_options['stream_fast_matrices'] = True
                     if stage == 'decode' and decode_retries:
@@ -259,7 +320,7 @@ def run(value):
                             env=dict(os.environ, **{LOCK_ENV: str(descriptor)},
                                      # Only a sampling pass after such a retry: a decode that is made again has
                                      # its own options.
-                                     **(EXACT_HEAPS if exact_heaps and retry_options.get('memory_retry') else {})),
+                                     **(EXACT_HEAPS if sampling_pass and lean or exact_heaps and retry_options.get('memory_retry') else {})),
                             pass_fds=(descriptor,), check=True)
                     except subprocess.CalledProcessError as error:
                         failed = read_receipt(receipt)
@@ -285,10 +346,24 @@ def run(value):
                             result.setdefault('resume_rejections', []).append(failed.get('error_message'))
                             receipt.unlink(missing_ok=True)
                             continue
+                        stopped = sampling_stop(stage, failed, error.returncode, waited.get(stage))
+                        if stopped is not None:
+                            result['memory_stop'] = stopped         # taken back below where the pass is run again
                         if not memory_exhausted(stage, failed):
                             raise
-                        metal = METAL_FAILURE in str(failed.get('error_message', ''))
-                        if retry:
+                        metal, tries = METAL_FAILURE in str(failed.get('error_message', '')), tries + 1
+                        if tries >= SAMPLING_PROCESSES:
+                            raise
+                        if lean:
+                            # Nothing takes less memory, so a pass that ran out of it ends here. A Metal failure need not
+                            # be memory: that gets its one process using Torch attention.
+                            if not metal or avoid_mlx:
+                                raise
+                            avoid_mlx = True
+                        elif not metal and (retry or (failed.get('compute') or {}).get('bounded_buffers') is True):
+                            # The smallest partitions did not fit: once more with the leanest profile.
+                            lean = True
+                        elif retry:
                             # The smallest partitions are already in use. A Metal failure
                             # there gets one fresh process using Torch attention: a second
                             # one in a row in this pass, or the first one of a later pass
@@ -305,9 +380,10 @@ def run(value):
                         # with those new partitions.
                         retry = pass_retried = True
                         metal_retry = metal
+                        result.pop('memory_stop', None)
                         # A pass that already ran with those partitions would only repeat itself: what the
                         # retry can still give back is the memory the allocator holds beyond its buffers.
-                        exact_heaps = exact_heaps or not metal and (failed.get('compute') or {}).get('bounded_buffers') is True
+                        exact_heaps = exact_heaps or lean and not metal
                         rows = failed.get('sampling_passes')
                         if (stage == 'first-pass' and failed.get('joined_sampling') is True
                                 and failed.get('sampling_phase') in ('upscale', 'refinement')
@@ -323,11 +399,12 @@ def run(value):
                             attention='torch' if avoid_mlx else 'mlx',
                             error_type=failed.get('error_type'), error_message=failed.get('error_message'),
                             compute=failed.get('compute'), process_seconds=time.monotonic() - tick,
-                            **(dict(exact_heaps=True) if exact_heaps else {})))
+                            **(dict(memory_stop=stopped) if stopped is not None else {}),
+                            **(dict(exact_heaps=True) if exact_heaps else {}), **(dict(lean_buffers=True) if lean else {})))
                         print(json.dumps(dict(event='resource_retry', retry=dict(
                             failed_phase='refinement' if stage == 'refinement' or retained_joined else 'sampling',
                             kind='metal_command_buffer' if metal else 'unified_memory',
-                            attempt=3 if avoid_mlx else 2, max_attempts=3 if avoid_mlx else 2,
+                            attempt=tries + 1, max_attempts=tries + 1,
                             reuse_first_pass=stage == 'refinement' or bool(retained_joined)))), flush=True)
                         if stage == 'first-pass' and retained_joined:
                             break
@@ -338,8 +415,19 @@ def run(value):
                             result['stages'][stage] = dict(read_receipt(receipt),
                                                            process_seconds=time.monotonic() - tick)
                     if stage in ('first-pass', 'refinement'):
-                        # A later pass's failure is not a consecutive failed retry.
-                        metal_retry = False
+                        answered = result['stages'].get(stage) or {}
+                        if answered.get('leaner') is True and not lean:
+                            # The pass waited, and its smallest partitions still did not fit: it runs with the leanest
+                            # profile, in a process whose allocator starts with exact heaps. Nothing has failed yet, so
+                            # this is no retry.
+                            lean = True
+                            waited[stage] = answered.get('waited_seconds')
+                            result.setdefault('leaner_passes', []).append(dict(phase=stage,
+                                waited_seconds=waited[stage], compute=answered.get('compute')))
+                            receipt.unlink(missing_ok=True)
+                            continue
+                        # A later pass's failure is not a consecutive failed retry, and it may fit with more.
+                        metal_retry = lean = False
                     if stage == 'first-pass':
                         step_resume.discard(artifacts)
                     break
@@ -359,15 +447,19 @@ def run(value):
                     result['latent_upscale'] = observed['latent_upscale']
                     result['shared_sampling_residency'] = observed['shared_sampling_residency']
                     result['sampling_admission'] = observed['sampling_admission']
-                    joined = True
+                    joined = sampled = True
                 elif stage in ('first-pass', 'refinement'):
                     result['sampling_passes'].append(observed['sampling'])
                     if stage == 'first-pass' and sampling['enabled']:
                         receipt = dict(sampling_plan=sampling, sampling_passes=result['sampling_passes'])
                         if preview:
                             # An upscale of this preview checks it still matches.
-                            receipt.update(preview=True, first_pass_identity=first_pass_identity(value))
-                        save(artifacts / 'first-pass.json', receipt)
+                            save(artifacts / 'first-pass.json', dict(receipt, preview=True, first_pass_identity=first_pass_identity(value)))
+                        else:
+                            # So does the same request sent again after this one stopped.
+                            macos_resume.keep(artifacts, macos_resume.FIRST, value, receipt)
+                    else:
+                        sampled = True
                 elif stage == 'upscale':
                     result['latent_upscale'] = observed['upscale']
                 else:
@@ -377,6 +469,10 @@ def run(value):
                             result[key] = observed[key]
                     result['decode'] = observed['decode']
                     result['decode_save_seconds'] = observed['work_seconds']
+                if sampled and stage != 'decode':
+                    macos_resume.keep(artifacts, macos_resume.SAMPLED, value, dict(sampling_plan=sampling,
+                        sampling_passes=result['sampling_passes'],
+                        **({'latent_upscale': result['latent_upscale']} if 'latent_upscale' in result else {})))
                 # Keep completed work visible if a later stage fails or the
                 # controller is interrupted. Failed/incomplete work is retained
                 # separately in the stage receipt and process elapsed time.
@@ -408,14 +504,15 @@ def run(value):
         save(path, result)
 
 
-def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None, rows=None):
+def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None, rows=None, lean=False):
     """Partitions for this sampling stage from its live unified-memory allowance.
 
     The supervisor's policy fixes the reserve and allocator ceiling; the stage
     process sees its own live availability, which is larger after the encoder
     or a previous stage exited. Explicit `compute_plan: False` keeps the
     reference partitions. A retry after running out of memory takes the
-    smallest grouped-projection partitions. `rows` are the stage's packed rows
+    smallest grouped-projection partitions; `lean` takes the leanest profile
+    (macos_compute.plan). `rows` are the stage's packed rows
     (stage_rows), as request admission counts them; without them, the video rows
     and 1024 more stand for text, sound and references."""
     if resource.get('compute_plan') is False:
@@ -429,11 +526,12 @@ def stage_compute(resource, canvas, retry=False, avoid_mlx=False, fast_mode=None
     # pressure is no longer normal.
     taken = live.get('take_bytes') or 0 if resource.get('ram_taken_bytes') else 0
     available = live['available_bytes'] + taken + kept_bytes() - resource['reserve_bytes']
-    budget = fast_budget(int(max(0, min(resource['allocator_capacity_bytes'], available))), fast_mode)
+    budget = fast_budget(int(max(1, min(resource['allocator_capacity_bytes'], available))), fast_mode)
     shape = geometry(canvas['width'], canvas['height'], frames=canvas['frames'])
     tokens = rows['total'] if rows is not None else shape['video_tokens'] + 1024
     frames = shape['latent_frames']
-    result = plan(budget, tokens, frames=frames, allow_bounded=True, force_bounded=retry)
+    result = plan(budget, tokens, frames=frames, allow_bounded=True, force_bounded=retry or lean,
+                  **(dict(lean=True) if lean else {}))
     if avoid_mlx:
         result['attention_impl'] = 'torch'
     else:
@@ -466,9 +564,10 @@ def stage_rows(value, canvas):
     return sequence_tokens(shape, prompt.shape[0])
 
 
-# A pass whose smallest partitions need more than its whole allowance (the plan's own margin used up as
-# well) runs out of memory partway, and so does its retry. Memory that the previous stage's process gave
-# back can take a few seconds to show as available, so the pass waits that long before it ends instead.
+# Memory that the previous stage's process gave back can take a while to show as available, so a pass whose smallest
+# partitions are estimated to need more than its whole allowance (the plan's own margin used up as well) waits this long
+# for it. After that it runs with the leanest profile. The estimates choose how it runs and never end it: a pass ends only
+# when an allocation really fails or the computer is about to run out of memory.
 SHORTFALL_WAIT_SECONDS = 60
 SHORTFALL_POLL_SECONDS = 3
 MODEL_LOAD = 'Loading native MPS model'
@@ -481,13 +580,34 @@ def shortfall_bytes(compute):
     if not compute.get('bounded_buffers'):
         return 0
     from .macos_compute import LAYER_BYTES, PREFETCH_BYTES
-    return max(0, compute['estimated_working_bytes'] + LAYER_BYTES + PREFETCH_BYTES - compute['budget_bytes'])
+    ahead = 0 if compute.get('prefetch') is False else PREFETCH_BYTES
+    return max(0, compute['estimated_working_bytes'] + LAYER_BYTES + ahead - compute['budget_bytes'])
+
+
+# A pass that already runs with the leanest profile and is still estimated not to fit leaves other programs this much
+# instead of 2 GiB. The 1 GiB below which a pass stops itself is not touched.
+LEAN_RESERVE_BYTES = GiB * 3 // 2
+
+
+def lean_stage(resource, plan_stage):
+    """(the pass's resources, its leanest plan). The reserve is lowered for this one pass, where that plan does not fit
+    beside it either; one the user set, or one that is lower already, stays."""
+    compute, reserve = plan_stage(resource), resource['reserve_bytes']
+    if resource.get('reserve_is_set') is not False or reserve <= LEAN_RESERVE_BYTES or not shortfall_bytes(compute):
+        return resource, compute
+    total = (resource.get('observed') or {}).get('total_bytes')
+    capacity = resource['allocator_capacity_bytes']
+    # The capacity is the computer's memory less this reserve, unless the user set a limit of their own.
+    given = reserve - LEAN_RESERVE_BYTES if type(total) is int and capacity == total - reserve else 0
+    resource = dict(resource, reserve_bytes=LEAN_RESERVE_BYTES, allocator_capacity_bytes=capacity + given)
+    return resource, plan_stage(resource)
 
 
 def fitting_compute(plan_stage, phase):
-    """The pass's partitions once its smallest ones fit the live allowance; MemoryError when they never do."""
+    """(the pass's partitions once its smallest ones fit the live allowance, or as they are after the wait, seconds waited)."""
     compute = plan_stage()
-    deadline = time.monotonic() + SHORTFALL_WAIT_SECONDS
+    started = time.monotonic()
+    deadline = started + SHORTFALL_WAIT_SECONDS
     waiting = bool(shortfall_bytes(compute)) and phase == 'refinement'
     if waiting:
         # The page says the second pass waits for memory, then goes back to loading once it fits.
@@ -497,14 +617,7 @@ def fitting_compute(plan_stage, phase):
         compute = plan_stage()
     if waiting and not shortfall_bytes(compute):
         print(json.dumps(dict(event='model_load_phase', phase=MODEL_LOAD)), flush=True)
-    if shortfall_bytes(compute):
-        from .macos_compute import LAYER_BYTES, PREFETCH_BYTES, GiB
-        needed = compute['estimated_working_bytes'] + LAYER_BYTES + PREFETCH_BYTES
-        raise MemoryError('MPS generation reached the unified-memory limit before the %s started: '
-                          'it needs at least %.1f GiB and %.1f GiB is available' % (
-                              'second pass' if phase == 'refinement' else 'first pass',
-                              math.ceil(needed / GiB * 10) / 10, math.floor(compute['budget_bytes'] / GiB * 10) / 10))
-    return compute
+    return compute, round(time.monotonic() - started, 1)
 
 
 def worker(value):
@@ -551,7 +664,7 @@ def worker(value):
                 completed = artifacts / 'continuation-completed.json'
                 if completed.is_file():
                     continuation = json.loads(completed.read_text(encoding='utf-8'))
-                elif phase in ('first-pass', 'refinement'):
+                elif phase in ('first-pass', 'upscale', 'refinement'):      # the upscale comes first after a taken-over first pass
                     from .macos_vdn import activate
                     from .backends import get_backend
                     from .continuation_tail import complete
@@ -593,8 +706,21 @@ def worker(value):
             # continuation's context rows are not counted here yet: it keeps the earlier estimate.
             rows = (stage_rows(value, canvas) if value.get('text_tokens') is not None and continuation is None
                     and resource.get('compute_plan') is not False else None)
-            compute = fitting_compute(lambda: stage_compute(resource, canvas, retry=retry,
-                avoid_mlx=value.get('avoid_mlx') is True, fast_mode=value.get('fast_tier'), rows=rows), phase)
+            lean = value.get('lean_buffers') is True
+            # The matrices a retry of the fastest mode reads for each use are not held beside the pass.
+            fast_mode = None if value.get('stream_fast_matrices') is True else value.get('fast_tier')
+            def planned(resource, **options):
+                return stage_compute(resource, canvas, retry=retry, avoid_mlx=value.get('avoid_mlx') is True,
+                                     fast_mode=fast_mode, rows=rows, **options)
+            if lean:
+                resource, compute = lean_stage(resource, lambda resource: planned(resource, lean=True))
+                result['reserve_bytes'] = resource['reserve_bytes']
+            else:
+                compute, waited = fitting_compute(lambda: planned(resource), phase)
+                if shortfall_bytes(compute):
+                    # Not in this process: what gives the allocator's memory back is read once, when it starts.
+                    result.update(compute=compute, waited_seconds=waited, leaner=True)
+                    return
             result['compute'] = compute
             if retry:
                 result['memory_retry'] = True
@@ -612,6 +738,7 @@ def worker(value):
                         resident_bytes=compute.get('resident_bytes', 0),
                         attention_batch_bytes=compute.get('attention_batch_bytes', 1 << 29),
                         plan_compute=bool(compute), memory_retry=retry and bool(compute),
+                        **(dict(lean_buffers=True) if lean and compute else {}),
                         task=value.get('task', 't2va'), canvas=value['canvas'],
                         step_cache=None if refining else value.get('step_cache'),
                         **(dict(fast_tier=value['fast_tier']) if value.get('fast_tier') is not None else {}),
@@ -623,7 +750,7 @@ def worker(value):
                 tick = time.monotonic()
                 # A preview stops after the first pass; joining would also refine.
                 # A memory retry keeps each pass in its own process.
-                admission = (joined_admission(engine, value) if not refining and not retry
+                admission = (joined_admission(engine, value) if not refining and not retry and not lean
                              and value.get('preview') is not True else dict(selected=False))
                 # A first pass saves each step so that a retry can continue after the last one.
                 step_state = None
@@ -642,9 +769,10 @@ def worker(value):
                     def first_saved(video, audio, metrics):
                         save_started = time.monotonic()
                         capture_first(video)
+                        (artifacts / 'first-pass.json').unlink(missing_ok=True)     # as below
                         torch.save(dict(video=video, audio=audio, **(
                             dict(continuation_first=first_tail) if first_tail is not None else {})), artifacts / 'first-pass.pt')
-                        save(artifacts / 'first-pass.json', metrics)
+                        macos_resume.keep(artifacts, macos_resume.FIRST, value, metrics)
                         result['latent_save_seconds'] += time.monotonic() - save_started
                         result['sampling_passes'] = list(metrics['sampling_passes'])
                         result['completed_work_seconds'] = time.monotonic() - tick - result['latent_save_seconds']
@@ -774,11 +902,17 @@ def worker(value):
                         sampling, manifest, continuation, hide_tail_frames=hidden)
                 except Exception as error:
                     storage_failure(error, result)
+        if name != 'upscaled.pt':
+            # Never an earlier record beside a file half written.
+            (artifacts / name).with_suffix('.json').unlink(missing_ok=True)
         torch.save(saved, artifacts / name)
         result.update(latent_save_seconds=result.get('latent_save_seconds', 0.) + time.monotonic() - tick,
                       success=True)
     except BaseException as error:
         result.update(error_type=type(error).__name__, error_message=str(error), exception=traceback.format_exc())
+        stop = memory_stop(error, resource) if phase in ('first-pass', 'refinement') else None
+        if stop is not None:
+            result['memory_stop'] = stop
         raise
     finally:
         if phase in ('first-pass', 'refinement'):

@@ -71,10 +71,15 @@ def _line(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
 
 
+def _size(row):
+    """Bytes of a line that count against its limit: its pictures are bounded by their number and the length of a name."""
+    return len(_line({key: value for key, value in row.items() if key != 'attachments'}))
+
+
 def _opening(row):
     """What a line holds of a message too long for it: as much of its start as fits, marked as cut."""
     kept = MAX_LINE_TEXT - 1
-    while kept and len(_line(dict(row, text=row['text'][:kept] + '…'))) > MAX_EVENT_BYTES:
+    while kept and _size(dict(row, text=row['text'][:kept] + '…')) > MAX_EVENT_BYTES:
         kept = kept * 7 // 8
     return row['text'][:kept] + '…'
 
@@ -748,11 +753,11 @@ class Sessions:
                 name = result['title']
                 result['title'] = name[:MAX_LINE_TITLE - 1] + '…'
             try:
-                size = len(_line(result))
+                size = _size(result)
                 if long and (size > MAX_EVENT_BYTES or len(result['text']) > MAX_LINE_TEXT):
                     whole = result['text']
                     result['text'] = _opening(result)
-                    size = len(_line(result))
+                    size = _size(result)
             except (ValueError, TypeError, UnicodeEncodeError):
                 raise _invalid('/', 'finite UTF-8 JSON') from None
             if size > MAX_EVENT_BYTES:
