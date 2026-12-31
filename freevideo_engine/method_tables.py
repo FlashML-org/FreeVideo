@@ -49,13 +49,13 @@ def _shared(root):
 
 
 def lacking(root, tables):
-    """How many bytes of them are not here; 0 where that cannot be known, as before anything is installed."""
+    """How many bytes of them are not here; 0 where that cannot be known, as before anything is installed. The names are those
+    of our own list and only their sizes are looked at: a hundred files are a hundred looks (`bring` checks every path it writes)."""
     if not tables:
         return 0
-    from .adaln_assets import asset_path
     try:
         shared = _shared(root)
-        return sum(row['bytes'] for table in tables for row in table['files'] if not _here(asset_path(shared, row['file']), row)) if shared else 0
+        return sum(row['bytes'] for table in tables for row in table['files'] if not _here(Path(shared) / row['file'], row)) if shared else 0
     except (OSError, ValueError, KeyError, TypeError):
         return 0
 

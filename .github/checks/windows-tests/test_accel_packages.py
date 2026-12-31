@@ -563,6 +563,19 @@ class AddedLoras(Installation):
         row = self.rows()[self.name]
         self.assertEqual((row['state'], row['bytes'], row['have_bytes']), ('ready', size, size))    # what deleting it gives back
 
+    def test_the_disk_is_asked_once_for_the_tables_of_a_view(self):
+        """Every stack that is weighed asks for them; at a hundred files each that made the page wait for the disk for half a minute."""
+        self.with_tables()
+        asked, lacking = [], method_tables.lacking
+        with mock.patch.object(method_tables, 'lacking', lambda root, tables: (asked.append(len(tables)), lacking(root, tables))[1]):
+            self.page.rows = {}
+            for _ in range(20):
+                self.assertEqual(self.page._missing(self.page.bench.stack)[DMAD], len(self.bytes) + 3000)
+            self.assertEqual(asked, [2])
+            self.page.rows = {}                 # the next view reads the disk anew
+            self.page._missing(self.page.bench.stack)
+            self.assertEqual(asked, [2, 2])
+
     def test_an_acceleration_whose_tables_cannot_be_fetched_is_used_all_the_same(self):
         for error in (OSError(28, 'full'), sampling_assets._DownloadFailure(OSError('away')), model_store.Cancelled(), model_store.Paused()):
             with self.subTest(error=type(error).__name__):

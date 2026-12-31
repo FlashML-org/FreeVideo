@@ -607,10 +607,20 @@ class Page:
         return dict(lacks, **{identity: source['bytes'] + self._tables(source) for identity, source in added.items() if source})
 
     def _tables(self, source):
-        """What the first videos with such a file need beside it: fetched with it (method_tables)."""
+        """What the first videos with such a file need beside it: fetched with it (method_tables). It is asked for with every
+        stack that is weighed, hundreds of times for one view: the disk is asked once for each file, as long as `rows` stands."""
         from . import method_tables
         folder = getattr((getattr(self.queue, 'providers', None) or {}).get('lora'), 'folder', None)
-        return method_tables.lacking(folder, method_tables.of_file(source.get('sha256'))) if folder else 0
+        if not folder:
+            return 0
+        if self.rows is None or self.tabled[0] is not self.rows:
+            self.tabled = self.rows, {}
+        known, sha256 = self.tabled[1], source.get('sha256')
+        if sha256 not in known:
+            known[sha256] = method_tables.lacking(folder, method_tables.of_file(sha256))
+        return known[sha256]
+
+    tabled = None, {}       # (the rows it was asked with, {sha256 of a file: what its tables still lack})
 
     rows = None         # the queue as this view reads it, once for all of its figures
     lost = frozenset()  # the added pieces that were a file of this computer and whose file is not there now
