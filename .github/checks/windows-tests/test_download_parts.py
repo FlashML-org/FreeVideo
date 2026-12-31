@@ -337,9 +337,19 @@ class SeveralConnections(unittest.TestCase):
         deep.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, io_path(self.folder), ignore_errors=True)       # Windows deletes it by its long name only
         self.path = deep / 'model.safetensors'
-        with site(self.data) as (server, url), patch('freevideo_engine.python_fetch.fetch', side_effect=AssertionError('not with Python')):
+        real, started = network.curl_process, []
+
+        def curl(command, **kwargs):
+            started.append(str(kwargs.get('cwd')))
+            return real(command, **kwargs)
+        with site(self.data) as (server, url), patch.object(network, 'curl_process', curl), \
+                patch('freevideo_engine.python_fetch.fetch', side_effect=AssertionError('not with Python')):
             self.fetch(('modelscope', url + '/good'))
-        self.assertEqual((self.path.read_bytes() == self.data, self.tries()), (True, [('modelscope', 1 if os.name == 'nt' else 4)]))
+        # Windows: network._download fetches it in a place with a short name, where several connections work as anywhere.
+        self.assertEqual((self.path.read_bytes() == self.data, self.tries()), (True, [('modelscope', 4)]))
+        self.assertEqual(sorted(path.name for path in deep.iterdir() if not path.name.endswith('.source.json')), ['model.safetensors'])
+        if os.name == 'nt':
+            self.assertLess(max(map(len, started)), 240, started)
 
     def test_a_folder_windows_starts_nothing_in_is_fetched_over_one_connection(self):
         prefix = '\\\\?\\'
