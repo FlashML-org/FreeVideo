@@ -1,15 +1,22 @@
 name: launcher-end
 
-# Does the launcher end as it should when its window is closed? Only where the check itself changes.
+# Does the launcher end as it should when its window is closed, and do three checks of a packaging run still judge rightly? Only where
+# these checks themselves change.
 on:
   pull_request:
     paths:
       - .github/workflows/launcher-end.yml
       - .github/checks/launcher_end.py
       - .github/checks/accel_window.py
+      - .github/checks/own_tests.py
+      - .github/checks/accel_asked.py
 
 permissions:
   contents: read
+
+env:
+  # The packaging run whose package is opened here. It is kept there for some days: name a newer one when these checks change later.
+  PACKAGE_RUN: '52998098935'
 
 concurrency:
   group: launcher-end-${{ github.event.pull_request.number }}
@@ -68,3 +75,161 @@ jobs:
         run: |
           python -B .github/checks/launcher_end.py . "$env:RUNNER_TEMP/walk" $env:WAYS
           exit $LASTEXITCODE
+  windows-accel-window:
+    # The acceleration page in the launcher's own window, with the package of that run: clicked in, closed and opened again, and a download that is cut off.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+      - name: The window is clicked in, closed and opened again
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          Get-FileHash $exe -Algorithm SHA256 | Format-List
+          python -B .github/checks/back_check.py describe $exe $build $env:RUNNER_TEMP/rel/new
+          if ($LASTEXITCODE) { throw 'the package was not described' }
+          python -B .github/checks/accel_window.py "$env:RUNNER_TEMP/rel/new" "$env:RUNNER_TEMP/walk"
+          exit $LASTEXITCODE
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-accel-window
+          path: ${{ runner.temp }}/walk/pictures
+          if-no-files-found: ignore
+          retention-days: 7
+  windows-own-tests:
+    # The source's own test files that are skipped everywhere but on a real Windows, with its limit on long paths and without.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [limited, long]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: The files, and nothing skipped that should run
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' LongPathsEnabled ([int]($env:CASE -eq 'long')) -Type DWord
+          python -B .github/checks/own_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests
+          exit $LASTEXITCODE
+  windows-chosen-accel:
+    # A chosen acceleration in a real installation, and the page that asks this computer in the FreeVideo.exe of that run. No graphics card: its reading is replaced.
+    runs-on: windows-2025
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [now]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Installed, chosen, downloaded and asked for
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          if ($env:CASE -eq 'before') {
+            $exe = "$env:RUNNER_TEMP/before.exe"
+            curl.exe -fsSL --retry 5 --retry-all-errors --max-time 600 -o $exe "https://github.com/FlashML-org/FreeVideo/releases/download/v0.8.0/FreeVideo.exe"
+            if ($LASTEXITCODE) { throw 'the version before was not downloaded' }
+          }
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of this version was not read' }
+          New-Item -ItemType Directory $env:RUNNER_TEMP/whole | Out-Null
+          python -B .github/checks/whole_install.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/whole chinese
+          if ($LASTEXITCODE) { throw 'FreeVideo was not installed' }
+          Remove-Item Env:FREEVIDEO_PAGE_ENVIRONMENT       # its page runs in the environment a person's computer has for it
+          $more = @(if ($env:CASE -eq 'before') { 'before' })
+          python -B .github/checks/chosen_accel.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/whole $env:RUNNER_TEMP/chosen @more
+          exit $LASTEXITCODE
+      - name: The page opened in FreeVideo.exe itself, which asks the computer, and its window closed
+        if: ${{ matrix.case == 'now' && !cancelled() }}
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          python -B .github/checks/accel_asked.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/whole $env:RUNNER_TEMP/asked $exe
+          exit $LASTEXITCODE
+      - name: The pictures of the page
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-chosen-accel-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/asked/screens
+          if-no-files-found: ignore
+          retention-days: 7
