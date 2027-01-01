@@ -1,1 +1,0 @@
-export{Lc as afterDrop}from"./opening-DmWJWZeD.js";

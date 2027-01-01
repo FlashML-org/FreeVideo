@@ -1,0 +1,1 @@
+export{i as sayGone}from"./shared-CiRxfJ0R.js";

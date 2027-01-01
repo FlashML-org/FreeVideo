@@ -1,1 +1,0 @@
-export{i as sayGone}from"./shared-CfQ-2hwy.js";
