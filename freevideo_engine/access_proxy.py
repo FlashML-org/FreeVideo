@@ -274,19 +274,6 @@ def supplied(request):
     return request.cookies.get(COOKIE) or (header[7:].strip() if header[:7].lower() == 'bearer ' else '')
 
 
-FRAME_FILE = re.compile(r'/freevideo/plugin-frame/[A-Za-z0-9_-]{24}/[^?#]+(?:\?[^#]*)?')
-
-
-def frame_file(request):
-    """A file of a plugin's page part, asked for by the frame it runs in. The frame has no origin of its own, so a browser sends no
-    cookie with it: its address holds this start's token (plugin_frames.TOKEN), which only a page that came through here was
-    given, and the service answers no other. It goes on without this device's identity."""
-    if request.method not in ('GET', 'HEAD') or not FRAME_FILE.fullmatch(request.raw_path):
-        return False
-    path = request.raw_path.partition('?')[0]
-    return not re.search(r'%(?:2e|2f|5c|25|00)', path, re.I) and not {'.', '..'} & set(path.split('/')) and '\\' not in path
-
-
 def denied(request):
     if 'text/html' in request.headers.get('Accept', ''):
         return device_pages.link(request)
@@ -549,8 +536,6 @@ def create(upstream, token, engine=None):
                 request['lan_address'], request['sent_path'] = address, path
                 return await forward(request)
         auth.reload()
-        if frame_file(request):
-            return await forward(request)
         if auth.enabled:
             if request.path == LOGIN_PATH and request.method == 'POST':
                 return await login(request)

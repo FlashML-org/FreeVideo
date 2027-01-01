@@ -1,1 +1,0 @@
-export{_c as afterDrop}from"./opening-B9qlYNVu.js";

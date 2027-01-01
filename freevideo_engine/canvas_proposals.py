@@ -82,9 +82,7 @@ def _value(document, area, identity):
 
 
 def _matches(document, patches):
-    # A card's fit is layout, written again by the page that draws it whenever it differs (canvas_store.without_fit).
-    return all(canvas_store.without_fit(_value(document, patch['area'], patch['id'])) == canvas_store.without_fit(patch['value'])
-               if patch['area'] == 'cards' else _value(document, patch['area'], patch['id']) == patch['value'] for patch in patches)
+    return all(_value(document, patch['area'], patch['id']) == patch['value'] for patch in patches)
 
 
 def _digest(value):

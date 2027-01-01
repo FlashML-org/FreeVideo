@@ -1,1 +1,0 @@
-function e(e){let t=200/e.length;return e.map((e,n)=>{let r=Math.max(.5,Math.min(1,Math.max(0,Number(e)||0))*17);return`M${(n+.5)*t} ${20-r}v${r*2}`}).join(``)}function t(e){let t=Math.max(0,Math.round(e));return`${Math.floor(t/60)}:${String(t%60).padStart(2,`0`)}`}export{t as n,e as t};

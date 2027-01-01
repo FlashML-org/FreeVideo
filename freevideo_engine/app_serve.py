@@ -73,15 +73,6 @@ NAMED_TYPES = {'manifest.json': 'application/manifest+json'}
 # Other sites are told nothing of where a link was pressed. This service is: with 'no-referrer' a browser also names no origin
 # ("Origin: null") on a form the page posts, such as the ZIP of several creations, and this service refuses that as another site's.
 PAGE_HEADERS = {'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin'}
-
-
-def page_headers(request):
-    """PAGE_HEADERS for the page itself: while plugins' frames are on (plugin_frames), it may frame only those and what saves several works."""
-    from .plugin_frames import page_frame_source
-    extra = page_frame_source(request)
-    if not extra:
-        return PAGE_HEADERS
-    return dict(PAGE_HEADERS, **{'Content-Security-Policy': PAGE_HEADERS['Content-Security-Policy'] + extra})
 LOCALE = re.compile(r'^[A-Za-z0-9-]{1,32}$')
 TUTORIAL = re.compile(r'^[a-z0-9][a-z0-9_-]{0,127}\.(webp|mp4)$')
 FONT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.(woff2|otf)$')
@@ -597,7 +588,7 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
         headers = {'Cache-Control': policy, 'Content-Type': content_type(path), 'X-Content-Type-Options': 'nosniff'}
         if headers['Content-Type'].startswith('text/html'):
             # Whatever name reached an HTML file (a file system that ignores case), no other site may frame it.
-            headers.update(page_headers(request))
+            headers.update(PAGE_HEADERS)
         if path.suffix.lower() in COMPRESSED:
             headers['Vary'] = 'Accept-Encoding'
             if 'Range' not in request.headers and web_cache.accepts_gzip(request) and not comfy_compresses(request, headers):
@@ -639,7 +630,7 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
             except (OSError, ValueError):
                 return await damaged()   # changed since the check
             etag, body = await with_set(etag, body)
-            headers = {'Cache-Control': REVALIDATE, 'ETag': etag, 'X-Content-Type-Options': 'nosniff', **page_headers(request)}
+            headers = {'Cache-Control': REVALIDATE, 'ETag': etag, 'X-Content-Type-Options': 'nosniff', **PAGE_HEADERS}
             if web_cache.matches(request, etag):
                 return web.Response(status=304, headers=headers)
             return web.Response(body=body, headers=dict(headers, **{'Content-Type': 'text/html; charset=utf-8'}))

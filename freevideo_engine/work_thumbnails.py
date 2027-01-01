@@ -21,7 +21,7 @@ from pathlib import Path
 from .picture_open import open_picture
 
 # The history's own names (image_gen.service.HISTORY_NAME and LEGACY_NAME).
-PICTURE = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg|gif|webp)|[0-9a-f]{32}\.png')
+PICTURE = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{32}\.png')
 FOLDER = 'freevideo-image'
 CACHE = '.thumbnails'
 # The long edge of a small copy: about two grid columns' width on a dense display.

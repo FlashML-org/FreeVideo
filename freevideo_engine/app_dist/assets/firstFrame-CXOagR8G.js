@@ -1,0 +1,1 @@
+export{l as videoFromPicture}from"./creation-DHT8lAr8.js";

@@ -78,13 +78,6 @@ def installation_language(root=None):
         return 'en'
 
 
-def settle(client):
-    """This process works on the client's installation. What a plugin tool writes down here (the plugins folder, that a plugin was
-    made on this computer, how far making it is) then goes where the running FreeVideo reads it, also where it is installed in a
-    folder of the person's choice. For the entries that are a process of their own (cli, mcp), never inside FreeVideo."""
-    os.environ['FREEVIDEO_HOME'] = os.path.abspath(client.root)
-
-
 def endpoint_url(value):
     try:
         parsed = urllib.parse.urlsplit(value)

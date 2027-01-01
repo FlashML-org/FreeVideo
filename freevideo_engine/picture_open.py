@@ -10,20 +10,14 @@ _SCALED = (0xC0, 0xC1, 0xC2)                                         # the JPEG 
 
 def open_picture(source):
     """`PIL.Image.open` for the formats above: a path or a binary stream in, the same lazy picture out."""
-    image = open_stored(source)
-    return _eight_bits(image) if image.mode.startswith('I;16') else image
-
-
-def open_stored(source, formats=FORMATS):
-    """The same with a picture of 16-bit greys left as it is stored, for a caller that tells them apart. `formats`: fewer of them."""
     from PIL import Image
     if Image.MAX_IMAGE_PIXELS == 89478485:        # Pillow's own number; it refuses a picture of twice as many
         Image.MAX_IMAGE_PIXELS = MOST_PIXELS // 2
-    image = Image.open(source, formats=formats)
+    image = Image.open(source, formats=FORMATS)
     if image.format in ('JPEG', 'MPO') and not _scales(image.fp):
         # Every other kind decodes at its own size only: asking for a smaller one is not taken.
         image.draft = lambda mode, size: None
-    return image
+    return _eight_bits(image) if image.mode.startswith('I;16') else image
 
 
 def _eight_bits(image):

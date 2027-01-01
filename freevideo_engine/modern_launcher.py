@@ -77,15 +77,6 @@ def launcher_open(name):
     return found
 
 
-def _take_down(*things):
-    """Each of them is gone on return, in this order. After exec() has ended, processEvents() leaves what deleteLater()
-    marked: it would stay until Python ends, which takes things down in no order of ours."""
-    from PySide6.QtCore import QCoreApplication, QEvent
-    for thing in things:
-        thing.deleteLater()
-        QCoreApplication.sendPostedEvents(thing, QEvent.Type.DeferredDelete.value)
-
-
 def _ask_version(old, new, write):
     try:
         from PySide6.QtCore import QObject, QUrl, Slot
@@ -118,7 +109,7 @@ def _ask_version(old, new, write):
         if not engine.rootObjects():
             return None, False
         app.exec()
-        _take_down(engine)
+        engine.deleteLater()
         return Older.result or ('cancel', False)
     except Exception:  # noqa: BLE001 - the question never keeps the app from starting
         return None, False
@@ -239,13 +230,8 @@ def _give_foreground():
             pass
 
 
-def _message(link=None):
-    return b'open ' + link.encode('ascii', 'replace') + b'\n' if link else b'show'
-
-
-def _ask_to_show(name, link=None):
-    """What the launcher on this name says to being asked to show its window (and to open the link this start was given): b'busy'
-    for no answer, None when none is there."""
+def _ask_to_show(name):
+    """What the launcher on this name says to being asked to show its window: b'busy' for no answer, None when none is there."""
     try:
         from PySide6.QtNetwork import QLocalSocket
     except ImportError:
@@ -259,11 +245,11 @@ def _ask_to_show(name, link=None):
         gone = (kinds.ServerNotFoundError,) if sys.platform == 'win32' else (kinds.ServerNotFoundError, kinds.ConnectionRefusedError)
         return None if socket.error() in gone else b'busy'
     _give_foreground()
-    socket.write(_message(link))
+    socket.write(b'show')
     socket.waitForBytesWritten(500)
     reply = bytes(socket.readAll()) if socket.waitForReadyRead(2000) else b'busy'
     socket.abort()
-    return _ask_to_show(name) if link and reply == b'no' else reply  # one from before links were known
+    return reply
 
 
 def _take_beside(keep):
@@ -301,22 +287,19 @@ def _opened():
         _opening_place.pop().__exit__(None, None, None)
 
 
-def own_name(name, replacing=False, link=None):
+def own_name(name, replacing=False):
     """The name this start answers later ones on, or None when a window that is already open was shown instead.
 
     One that is only busy answers within moments. One whose window is stuck never does, and would keep every other start
     from opening, that of the version which repairs it included: this start opens beside it, under a name of its own that
-    later starts ask as well. No program is ended, a video may be made in it; what both could write has a lock.
-
-    link: a freevideo:// link this start was given; the window shown opens it."""
+    later starts ask as well. No program is ended, a video may be made in it; what both could write has a lock."""
     # The launcher an update replaces may be the one beside; then the stuck one is not waited for (it does not end).
-    shown = hand_to_running_instance(name, replacing=replacing and _take_beside(keep=False), **(dict(link=link) if link else {}))
-    given = (link,) if link else ()
+    shown = hand_to_running_instance(name, replacing=replacing and _take_beside(keep=False))
     if shown is True:
         return None
     stuck, started = bool(shown), time.monotonic()
     if not stuck:       # none is there, or a stuck one on Windows that takes no further connection: only this tells them apart
-        reply = _ask_to_show(name, *given)
+        reply = _ask_to_show(name)
         if reply == b'ok':
             return None
         stuck = reply == b'busy'
@@ -326,7 +309,7 @@ def own_name(name, replacing=False, link=None):
         # The place first, then the question: one that had it and answers has its window; one that has it and does not
         # answer yet is making it.
         free = (not stuck or waited >= SILENT_LAUNCHER) and (_take_beside(keep=stuck) or late)
-        if _ask_to_show(name + BESIDE, *given) == b'ok':
+        if _ask_to_show(name + BESIDE) == b'ok':
             return None
         if free and not stuck:
             # Two quick clicks both find no launcher, and it takes seconds until one answers. The place first here too, then
@@ -342,7 +325,7 @@ def own_name(name, replacing=False, link=None):
             break
         time.sleep(.5)
         if stuck:
-            reply = _ask_to_show(name, *given)
+            reply = _ask_to_show(name)
             if reply == b'ok':
                 return None
             stuck = reply == b'busy'
@@ -355,7 +338,7 @@ def own_name(name, replacing=False, link=None):
     return name + BESIDE
 
 
-def hand_to_running_instance(name, replacing=False, link=None):
+def hand_to_running_instance(name, replacing=False):
     """Ask a launcher already running for this installation to show its window; True once it is there, BUSY when one is
     there and does not answer.
 
@@ -363,9 +346,7 @@ def hand_to_running_instance(name, replacing=False, link=None):
     One that accepts the connection but is too busy to answer is still running (own_name asks it again for a while).
     The exception is the start an update hands over to (replacing): the launcher it replaces stops its engine
     while it closes, which can take longer than the answer is waited for, so this start waits for it to end, and
-    goes ahead when it has not ended after a minute and a half.
-    link: a freevideo:// link this start was given; the running launcher opens it. One from before links were known
-    answers b'no' to it, so this start then only asks it to show its window, as before."""
+    goes ahead when it has not ended after a minute and a half."""
     try:
         from PySide6.QtNetwork import QLocalSocket
     except ImportError:
@@ -375,12 +356,10 @@ def hand_to_running_instance(name, replacing=False, link=None):
     if not socket.waitForConnected(500):
         return False
     _give_foreground()
-    socket.write(_message(link))
+    socket.write(b'show')
     socket.waitForBytesWritten(500)
     reply = bytes(socket.readAll()) if socket.waitForReadyRead(5000) else b'busy'
     socket.disconnectFromServer()
-    if link and reply == b'no':
-        return hand_to_running_instance(name, replacing=replacing)
     if replacing and reply == b'busy':
         if wait_until_gone(name):
             # Still answering the connection after the wait: the launcher it replaces is stuck. This start goes ahead
@@ -390,62 +369,6 @@ def hand_to_running_instance(name, replacing=False, link=None):
                       'starting anyway.' % WAIT_FOR_REPLACED_LAUNCHER)
         return False
     return BUSY if reply == b'busy' else reply == b'ok'
-
-
-def _opened_link(message):
-    """The link of an b'open <link>\\n' message, when it is a FreeVideo link; else None."""
-    from .link_scheme import parse
-    if not (message.startswith(b'open ') and message.endswith(b'\n')):
-        return None
-    try:
-        link = message[5:-1].decode('ascii')
-    except UnicodeDecodeError:
-        return None
-    return link if parse(link) else None
-
-
-def watch_opened_links(app, session):
-    """macOS sends a clicked freevideo:// link to the app as an open-URL event (Qt: QFileOpenEvent), whether it was
-    running or is started for it. Kept on app, so it lives as long as the application."""
-    try:
-        from PySide6.QtCore import QEvent, QObject
-    except ImportError:
-        return None
-    from .link_scheme import parse
-
-    class Opened(QObject):
-        def eventFilter(self, watched, event):
-            if event.type() == QEvent.Type.FileOpen:
-                link = event.url().toString() if event.url().isValid() else ''
-                if parse(link):
-                    session.open_link(link)
-                    return True
-            return False
-    app._freevideo_links = Opened(app)
-    app.installEventFilter(app._freevideo_links)
-    return app._freevideo_links
-
-
-def open_brought_plugin(app, session):
-    """A new installation's first start opens the plugin the person downloaded FreeVideo for (link_scheme)."""
-    from . import link_scheme
-    if not link_scheme.enabled():
-        return None
-    try:
-        if not session.first_start():
-            return None
-    except Exception:
-        return None
-    import platform
-    from .desktop_runtime import launcher_root
-
-    def clipboard():
-        return app.clipboard().text()
-    code = link_scheme.first_start_code(launcher_root(), platform=sys.platform, executable=sys.executable,
-                                        read_clipboard=clipboard, mac_version=platform.mac_ver()[0])
-    if code:
-        session.open_link(link_scheme.link('code', code))
-    return code
 
 
 def serve_instance(app, session, bridge, name):
@@ -470,13 +393,8 @@ def serve_instance(app, session, bridge, name):
                 pending.extend(bytes(socket.readAll()))
                 if len(pending) < 4:
                     return
-                if pending.startswith(b'open') and not pending.endswith(b'\n') and len(pending) <= 300:
-                    return  # the rest of the link is on its way
-                link = _opened_link(bytes(pending))
-                if (bytes(pending) == b'show' or link) and not session.closing:
+                if bytes(pending) == b'show' and not session.closing:
                     bridge.show_window()
-                    if link:
-                        session.open_link(link)
                     socket.write(b'ok')
                 else:
                     socket.write(b'closing' if session.closing else b'no')
@@ -1124,14 +1042,6 @@ def create_ui(session, *, show=True, instance=None, forward=True):
                     page.end()
             session.close()
 
-        def take_down(self):
-            """The last thing before main() returns; no event is handled after it. The QML tree goes before what it reads
-            here (this object, the theme), the icon beside the clock before its menu. The application stays: PySide ends
-            it itself, once the threads that Python waits for have ended; they may still tell this object something."""
-            self.setParent(None)        # the engine would take it, and the icon, along
-            _take_down(engine, *filter(None, (self.tray, self.menu)))
-            self.tray = self.menu = None
-
         def show_window(self):
             """Bring the window back from the background (tray, Dock, or a second start of the launcher)."""
             if self.tray is not None:
@@ -1416,8 +1326,6 @@ def follow(app, run, parent, every=500):
 
 
 def main(session=None):
-    from .link_scheme import only_link_argv
-    sys.argv[:] = only_link_argv(sys.argv)
     from .installed_entry import protect
     # The process hosts below start other programs (ComfyUI, install steps) with the environment the launcher gave them;
     # PYTHONSAFEPATH would stop ComfyUI's main.py from importing from its own folder, so only the launcher itself is protected.
@@ -1491,8 +1399,6 @@ def main(session=None):
     if whole:
         from .portable_launcher import portable_session
         session = portable_session(portable_root)
-    from .link_scheme import clear_start_link, take_start_link
-    link = take_start_link(sys.argv[1:], smoke)  # a freevideo:// link this start was given (Windows, Linux)
     identity = None
     if not smoke and not silent and session is None:
         from .launcher_update import current_build, forward_approved, handed_over, opened_under_update
@@ -1502,7 +1408,6 @@ def main(session=None):
                          or opened_under_update(launcher_root(), ask_older_version)):
             launcher_opens.note(result='other_version')
             return
-    clear_start_link()
     if os.name == 'nt':
         # Console helpers inherit one hidden console instead of opening CMD windows.
         import ctypes
@@ -1520,7 +1425,7 @@ def main(session=None):
         taskbar_identity()
         QApplication.instance() or QApplication([sys.argv[0]])
         replacing = bool(identity and handed_over(identity, launcher_root()))
-        instance = own_name(instance_name(), replacing=replacing, **(dict(link=link) if link else {}))
+        instance = own_name(instance_name(), replacing=replacing)
         if instance is None:
             launcher_opens.note(result='already_open')
             if silent:
@@ -1548,12 +1453,6 @@ def main(session=None):
     if silent:
         run = unattended.Unattended(session)
         ended = follow(app, run, bridge)
-    elif not smoke:
-        watch_opened_links(app, session)
-        if link:
-            session.open_link(link)
-        else:
-            open_brought_plugin(app, session)
     if smoke:
         from PySide6.QtCore import QTimer
         destination = sys.argv[sys.argv.index('--smoke-test')+1]
@@ -1569,8 +1468,9 @@ def main(session=None):
             # The program may still finish a copy of itself for the desktop icon; a start meanwhile opens at once instead
             # of asking a window that is gone.
             bridge.instance.close()
+        # Destroy the QML tree before its Python context properties.
+        engine.deleteLater()
         app.processEvents()
-        bridge.take_down()
     if silent:
         raise SystemExit(ended[0] if ended else run.fail('the window was closed'))
 

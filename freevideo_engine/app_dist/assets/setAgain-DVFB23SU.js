@@ -1,1 +1,0 @@
-export{i as sayGone}from"./shared-BQYkPCMX.js";

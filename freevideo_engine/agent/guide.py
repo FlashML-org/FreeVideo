@@ -3,14 +3,12 @@
 Summarised from MiniMax's h3-prompt-writing skill (linked below) and FreeVideo's
 own prompt rules; the enhancement job applies the same contract.
 """
-import re
-
 from ..continuation import every_level
 from ..default_prompt import DEFAULT_PROMPT
 from ..reference_words import REFERENCE_WINS
 from .client import installation_language
 from .editing import HOW as EDIT_HOW
-from .schema import CAST_OPERATIONS, DRAMA_OPERATIONS, IMAGE_OPERATIONS, PROJECT_OPERATIONS, PUBLISH_BY_PERSON, SESSION_OPERATIONS, WHITEBOX_OPERATIONS
+from .schema import CAST_OPERATIONS, DRAMA_OPERATIONS, IMAGE_OPERATIONS, PROJECT_OPERATIONS, SESSION_OPERATIONS, WHITEBOX_OPERATIONS
 
 from .whitebox import SCENE_PROMPT
 
@@ -496,35 +494,6 @@ def page_language(lang=None):
     return _PAGE_LANGUAGE[0] if _PAGE_LANGUAGE else None
 
 
-# The word for a plugin in the languages of the page: what the make panel sends, and what the user says elsewhere.
-PLUGIN_WORDS = re.compile('plug-?in|插件|外掛|プラグイン|플러그인|complemento|extensi[oó]n|плаг[иі]н|eklenti', re.I)
-
-
-def plugin_rule(root, zh=False):
-    """What an assistant is told about making plugins while plugins are open. Assistants have a plugin feature of their own
-    and take "make a plugin" for that one; one connected with the copied text may have neither the skill nor the MCP tools."""
-    from ..plugin_port import guide
-    from .mcp import cli_command, client_config
-    make, port, command = guide('plugin-make'), guide('plugin-port'), cli_command(client_config(root), 'plugin')
-    if zh:
-        return ('插件。用户在这里说的“插件”，都指 FreeVideo 的插件，不是你自己程序的插件、模组、扩展或技能：'
-                '不要用你自己程序里做插件或技能的功能，也不要往 FreeVideo 插件文件夹以外的地方写插件（例如 ~/.claude）。'
-                '用户要做、改或移植插件时，先读完这份说明书，再照它做：' + make + '（给的是 GitHub 地址时，先调 plugins/port-check，再读 ' + port + '）。'
-                '用 freevideo_plugin_new、freevideo_plugin_check、freevideo_plugin_try 这些工具做；'
-                '当前会话没有这些 MCP 工具时，用命令行，步骤名相同：' + command + ' new --help。'
-                '发布由用户按页面上的键完成，页面不会为你显示登录卡或确认卡：不要调登录、发布、更新、下架这些工具。只回一句话，然后接着听用户说话。'
-                '用户要发布时说：“请按“发布”。在“做插件”面板里，插件做好后会出现这个键；在别处，它在插件的详情页上。”'
-                '要发布改动时说：“请按插件详情页上的“发布更新”；在“做插件”面板里，这个键叫“发布”。”'
-                '要下架时说：“这个版本还不能下架已发布的插件。”')
-    return ('Plugins. A "plugin" here always means a FreeVideo plugin, never a plugin, mod, extension or skill of your own '
-            'program: do not use your own program\'s feature or skill for making plugins, and write no plugin outside '
-            'FreeVideo\'s plugins folder (not in ~/.claude, for example). When the user wants a plugin made, changed or '
-            'ported, first read this whole file and then follow it: ' + make + ' (for a GitHub address, call '
-            'plugins/port-check first and then read ' + port + '). Make it with the tools freevideo_plugin_new, '
-            'freevideo_plugin_check and freevideo_plugin_try; when this session does not have these MCP tools, use the '
-            'command line, where the steps have the same names: ' + command + ' new --help. ' + PUBLISH_BY_PERSON)
-
-
 def connection_discovery(root, base, lang=None):
     from . import API_VERSION
     from .schema import PREFIX
@@ -581,7 +550,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False, cards=No
     from pathlib import Path
     from .cards import said
     from .mcp import ARGUMENTS, ARGUMENTS_ZH, SCRIPTS, SCRIPTS_ZH, client_config
-    from .schema import PREFIX, contracts, plugin_publishing_enabled
+    from .schema import PREFIX, contracts
     lang = lang or page_language() or installation_language(root)
     zh = lang == 'zh'
     config = client_config(root)
@@ -648,21 +617,21 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False, cards=No
                 'If you stop after "connected", nobody hears the user. The text below is long: read all of it, in parts, not only the beginning.'),
         # An agent connecting again while the user's conversation is under way has greeted there once already.
         first_reply=(('用中文回复用户；如果用户改用其他语言，就跟随用户。用户所在的对话已经开始了：连接后不要自我介绍，'
-                      '也不要说“已连接”，先调一次等待接口，回应里的 before 是这段对话的最后几句；什么都不说，等用户开口，按用户说的做。以前的要求，用户再提起才做。'
+                      '也不要说“已连接”，先调一次等待接口，回应里的 before 是这段对话的最后几句；什么都不说，等用户开口再接着做。'
                       '不要自行启动任务。' if zh else
                       'Reply to the user in English; if the user switches languages, follow their language. '
                       'The user is in a conversation that has already begun: after connecting do not introduce yourself '
                       'and do not say that you are connected. Call the wait once; "before" in its answer holds the last '
-                      'lines of that conversation. Say nothing until the user speaks, then do what they say; take up an earlier request only when they ask for it again. '
+                      'lines of that conversation. Say nothing until the user speaks, then carry on from there. '
                       'Do not start any task yourself.') if resumed else (
                         '用中文回复用户；如果用户改用其他语言，就跟随用户。连接后先用通俗的话告诉用户你能做“先介绍这几样”里的事，'
                         '只说这几样，并举两三个用户可以提出的要求。不要报版本号，不要念接口名。'
-                        '不要自行启动任务，等待用户提出要求。如果第一次等待的回应说这段对话已经在进行，就不再介绍，等用户开口；以前的要求，用户再提起才做。' if zh else
+                        '不要自行启动任务，等待用户提出要求。如果第一次等待的回应说这段对话已经在进行，就不再介绍，接着之前的做。' if zh else
                         'Reply to the user in English; if the user switches languages, follow their language. '
                         'After connecting, first reply in plain words: tell the user you can do the things under '
                         '"Introduce these", only those, and give two or three requests they can say. Do not quote version '
                         'numbers or endpoint names. Do not start any task yourself; wait for the user to ask. If the first wait says '
-                        'the conversation is already under way, do not introduce yourself again: wait for the user to speak, and take up an earlier request only when they ask for it again.')),
+                        'the conversation is already under way, do not introduce yourself again; carry on from it.')),
         introduce=introduction(zh, offers or {}),
         conversation='用户会在 FreeVideo 的“AI 全自动”页里直接和你说话，你的话也显示在那里。'
                      '连接后先调一次等待接口 GET ' + base + PREFIX + '/inbox?wait=0（MCP 用不带 id 的 freevideo_wait），'
@@ -707,7 +676,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False, cards=No
                      'window (a summary ends your turn, and then nobody hears the next thing the user says); call the wait '
                      'again right away, and keep waiting however many waits come back empty. Do not create another session for this conversation. '
                      'Stop only when the user clearly tells you to.',
-        rules=(RULES_ZH if zh else RULES) + ([plugin_rule(root, zh)] if plugin_publishing_enabled() else []),
+        rules=RULES_ZH if zh else RULES,
         fallback='你就装在这台电脑上，只是命令连不上网络：照最前面给 Codex 的那一段做，不要让用户换助手。'
                  '你不在这台电脑上运行（例如网页里的聊天），才如实告诉用户：'
                  '“连接不到您电脑上的 FreeVideo，请改用安装在这台电脑上的 AI 助手。”'
@@ -799,8 +768,6 @@ _EVERY_LEVEL = ('continue_from takes any quality but "fast", with no preview; a 
 
 def guide():
     """The guide as this computer has it: which levels a video that goes on from another takes is asked when it is read."""
-    from .errors import listed
-    now = dict(GUIDE, errors={code: GUIDE['errors'][code] for code in listed()})
     if not every_level():
-        return now
-    return dict(now, timing=[line.replace(_TWO_PASSES, _EVERY_LEVEL) for line in GUIDE['timing']])
+        return GUIDE
+    return dict(GUIDE, timing=[line.replace(_TWO_PASSES, _EVERY_LEVEL) for line in GUIDE['timing']])

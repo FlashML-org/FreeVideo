@@ -984,10 +984,6 @@ LAUNCHER_SESSION = secrets.token_hex(16)
 SHORTCUT_WAITS = 2      # seconds the window has for itself before the icon check reads the disk
 
 
-CORE_REPAIR_TRIES = 2
-CORE_REPAIR_LABEL = 'A plugin changed parts FreeVideo needs to run. Repairing them…'
-
-
 class Controller:
     # An offline package brings the Python its page runs in and changes nothing in it (portable.connect).
     own_page_environment = True
@@ -1333,75 +1329,9 @@ class Controller:
         if not self.restore(values):
             raise ValueError('The saved installation is unavailable or incomplete. Return to Installation settings to locate or repair it; saved paths and model folders are retained.')
         self.state = dict(self.state, status='running', action='launch')
-        self._repair_marked_core(values)
         self._connect()
 
-    def _clear_core_mark(self, engine):
-        from . import plugin_host
-        try:
-            io_path(plugin_host.root(home=engine) / plugin_host.CORE_REPAIR_MARK).unlink()
-        except OSError:
-            pass
-        self.state = dict(self.state, core_repair_needed=False)
-
-    def _repair_marked_core(self, values):
-        """A plugin was stopped because it changed the core libraries (plugin_host leaves a mark): this start runs the
-        repair the Repair button runs (without connecting), removes the mark and logs it; the caller connects, and a
-        connection that fails is reported as it always is, not as a repair that failed. True when the repair finished;
-        one that cannot finish leaves the mark for the next start and the start goes on as it was."""
-        from . import plugin_host
-        log = logging.getLogger(__name__)
-        mark = plugin_host.root(home=self.selection['engine']) / plugin_host.CORE_REPAIR_MARK   # where its engine writes it
-        try:
-            if not io_path(mark).is_file():
-                return False
-            lines = io_path(mark).read_text(encoding='utf-8').splitlines()
-        except (OSError, ValueError):
-            return False
-        # The first line names the plugin (one line, an id's characters, never what a plugin could shape a log line from);
-        # the second counts the automatic tries already made.
-        plugin = re.sub(r'[^A-Za-z0-9._/@-]', '?', (lines[0] if lines else '')[:80])
-        try:
-            tries = int(lines[1].removeprefix('tries=')) if len(lines) > 1 else 0
-        except ValueError:
-            tries = 2
-        if tries >= CORE_REPAIR_TRIES:
-            # Repairing again at every start would only make every start wait (offline, say): the person is told.
-            log.warning('[FreeVideo] The installation was not repaired after a plugin (%s) changed the core libraries; '
-                        'use Repair in the launcher', plugin)
-            self.state = dict(self.state, core_repair_needed=True)
-            return False
-        try:
-            io_path(mark).write_text('%s\ntries=%d\n' % (plugin, tries + 1), encoding='utf-8')
-        except OSError:
-            pass
-        self.core_repair_label = CORE_REPAIR_LABEL
-        log.info('[FreeVideo] A plugin (%s) changed the core libraries: repairing the installation at this start', plugin)
-        try:
-            self._inspect(dict(values, repair=True))
-            if self.state.get('errors'):
-                raise RuntimeError('; '.join(map(str, self.state['errors']))[:300])
-            self._set_up(True)
-        except Exception as error:   # noqa: BLE001 - the start goes on; the mark stays for the next one
-            self.core_repair_label = None
-            if self._closed or self.cancelled.is_set():
-                raise
-            log.warning('[FreeVideo] The repair after a plugin changed the core libraries did not finish (%s): %s',
-                        type(error).__name__, error)
-            if not self.restore(values):
-                raise
-            return False
-        self.core_repair_label = None
-        try:
-            io_path(mark).unlink()
-        except FileNotFoundError:
-            pass
-        self.state = dict(self.state, core_repair_needed=False)
-        log.info('[FreeVideo] The installation was repaired after a plugin (%s) changed the core libraries; mark removed', plugin)
-        return True
-
     def stage(self, name, *, done=0, total=1, label=''):
-        label = getattr(self, 'core_repair_label', None) or label     # why this start is slow (a plugin changed core parts)
         self.section = name
         offset = 0
         for key, count in self.sections:
@@ -1720,13 +1650,10 @@ class Controller:
                               restore=lambda root, system: uv_restore.restore(root, system, cancelled=stopped),
                               packages=stopped_for_it,
                               out=lambda label: self.stage('files', label=label), cancelled=self.cancelled.is_set)
-        repaired = selected.pop('repair_page', False)
-        if repaired and self.own_page_environment:
+        if selected.pop('repair_page', False) and self.own_page_environment:
             # Windows cannot replace packages an open page has loaded.
             self._stop_server_for_setup(selected['url'])
             page_environment.ensure(selected['engine'], repair=True, cancelled=stopped)
-        if repaired:
-            self._clear_core_mark(selected['engine'])     # the repair a plugin's change asked for is this one
         selected['python'] = kept_python(selected['root'], selected['engine'], selected.get('python'), machine)
         shield_engine(selected['engine'])
         installed_files.record(selected['root'], selected['source'], selected['engine'])

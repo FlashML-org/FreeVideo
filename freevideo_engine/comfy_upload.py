@@ -38,10 +38,9 @@ def _same(path, size, digest, hasher):
     return hasher.hexdigest() == digest
 
 
-async def receive(reader, input_directory, *, store_root=None, into=None, accept=None, check=None):
+async def receive(reader, input_directory, *, store_root=None, into=None):
     """One file into the input folder. `into`: the folder its page named for it, which the file gets as its own; sent
-    again after an answer that was lost, it is the file already there. A picture, video or sound, or with `accept` one
-    of these extensions. `check(path)` may raise on what it holds, before it is kept."""
+    again after an answer that was lost, it is the file already there."""
     if into is not None and not INTO.fullmatch(into):
         raise UploadError('Invalid upload folder', 'invalid')
     part = await reader.next()
@@ -51,13 +50,10 @@ async def receive(reader, input_directory, *, store_root=None, into=None, accept
     # Only the ending names anything on this disk, so a colon is no matter (a Mac writes a "/" in a file's name so).
     if not name or name in ('.', '..') or any(c in name for c in ('/', '\\', '\x00')):
         raise UploadError('Invalid media filename', 'invalid')
-    if accept is None:
-        try:
-            media_kind(name)
-        except ValueError as error:
-            raise UploadError(str(error), 'unsupported') from error
-    elif PurePosixPath(name).suffix.lower() not in accept:
-        raise UploadError('Choose a file of the kind asked for', 'unsupported')
+    try:
+        media_kind(name)
+    except ValueError as error:
+        raise UploadError(str(error), 'unsupported') from error
     from . import private_store
     base = Path(input_directory).resolve()
     # One copy per content: the folder is a keyed hash of the bytes and the file has a plain name, so neither
@@ -84,10 +80,6 @@ async def receive(reader, input_directory, *, store_root=None, into=None, accept
             raise UploadError('Media file is empty', 'empty')
         if await reader.next() is not None:
             raise UploadError('Upload one media file at a time', 'multiple')
-        if check is not None:
-            # Under its kind's own name: what opens it may go by the extension.
-            temporary = temporary.rename(staging / ('media' + suffix))
-            await asyncio.to_thread(check, temporary)
         folder = base / 'freevideo' / (into or digest.hexdigest()[:32])
         destination = folder / ('media' + suffix)
         from .file_ops import publish
@@ -127,7 +119,7 @@ async def receive(reader, input_directory, *, store_root=None, into=None, accept
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     result = {'file': destination.relative_to(base).as_posix(), 'bytes': size, 'name': name}
-    if accept is None and media_kind(name) == 'video':
+    if media_kind(name) == 'video':
         # Whether the clip has a sound track; the Replace person option is greyed out without one.
         try:
             from .guide_audio import has_audio

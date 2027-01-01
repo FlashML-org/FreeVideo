@@ -221,10 +221,10 @@ def replay_of(ops, canvas, document, key, by):
     return dict(base, joins=[ops.joins.start(canvas, card, key, by=by) for card in asked]) if asked else base
 
 
-def run_set(ops, canvas, revision, key, which, segment, *, by, sentence=None):
+def run_set(ops, canvas, revision, key, which, segment, *, by):
     """Run a group, or every card not made yet. A group is run as the page runs it (scope segment); the others are the
     cards with no version of their own (or only stopped ones) and the join cards whose film is not of their videos now,
-    run together. The same request again is its first answer. `sentence`: CanvasOps.run."""
+    run together. The same request again is its first answer."""
     document = ops.document(canvas)['document']
     again = replay_of(ops, canvas, document, key, by)
     if again is not None:
@@ -234,24 +234,23 @@ def run_set(ops, canvas, revision, key, which, segment, *, by, sentence=None):
             raise _invalid('/segment', 'the segment to run')
         if not any(s['id'] == segment for s in document['segments']):
             raise _invalid('/segment', 'a segment on this canvas')
-        return ops.run(canvas, revision, key, [segment], 'segment', by=by, sentence=sentence)
+        return ops.run(canvas, revision, key, [segment], 'segment', by=by)
     cards, more = unfinished(ops, canvas, document, segment)
     if not cards:
         raise _invalid('/which', 'a canvas with a card that has made nothing yet; every card has a version or cannot run')
-    return dict(ops.run(canvas, revision, key, cards, 'card', by=by, sentence=sentence), **({'not_run': more} if more else {}))
+    return dict(ops.run(canvas, revision, key, cards, 'card', by=by), **({'not_run': more} if more else {}))
 
 
 # Stop ---------------------------------------------------------------------------------------------------------
 def jobs_of(document, cards):
-    """{card: [job ids]} of what each card has under way: its version refs that name a job, the job writing a prompt
-    enhance card's words, and the runs it shows without a version."""
+    """{card: [job ids]} of the versions each card has under way: a card's version refs that name a job, and the
+    job writing a prompt enhance card's words."""
     from ..canvas_ops import rewrite_of
-    from ..canvas_store import running_jobs
     rows = {}
     for card in cards:
         refs = [version.get('ref') for version in (document['cards'][card].get('versions') or ())] + [document['cards'][card].get('ref')]
         refs.append(rewrite_of(document['cards'][card]) if document['cards'][card]['type'] == 'enhance' else None)
-        rows[card] = [ref[4:] for ref in refs if isinstance(ref, str) and ref.startswith('job:')] + running_jobs(document['cards'][card])
+        rows[card] = [ref[4:] for ref in refs if isinstance(ref, str) and ref.startswith('job:')]
     return rows
 
 
@@ -269,7 +268,7 @@ def stop_cards(ops, canvas, cards):
 
 
 # One request --------------------------------------------------------------------------------------------------
-async def call(ops, operation, canvas, value, key, by, *, said, turn, sentence=lambda: None):
+async def call(ops, operation, canvas, value, key, by, *, said, turn):
     """The route's work for `operation`, with its step told to the open pages like every other."""
     from ..canvas_store import CanvasError
     from .canvas import hands_off, problem
@@ -318,7 +317,7 @@ async def call(ops, operation, canvas, value, key, by, *, said, turn, sentence=l
         if operation == 'copy':
             answer = await follow(lambda at: copy_cards(ops, canvas, at, key, value['cards'], by=by, keep_inputs=value.get('keep_inputs', True)))
         else:
-            answer = await follow(lambda at: run_set(ops, canvas, at, key, value['which'], value.get('segment'), by=by, sentence=sentence()))
+            answer = await follow(lambda at: run_set(ops, canvas, at, key, value['which'], value.get('segment'), by=by))
     except BaseException as error:
         end('refused', code=code(error))
         raise

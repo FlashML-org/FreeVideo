@@ -6,9 +6,9 @@ target duration.
 """
 import importlib
 
-# name -> "module:Class". The built-in voice is registered by its official plugin's register() (official_plugins/
-# dubbing-cosyvoice3), the same call any dubbing plugin makes, so that registration runs on every start.
-REGISTRY = {}
+REGISTRY = {
+    'cosyvoice3': 'freevideo_engine.dubbing.backends:CosyVoice3Backend',
+}
 DEFAULT = 'cosyvoice3'
 MAX_REFERENCE_SECONDS = 29.0
 
@@ -66,56 +66,6 @@ class CosyVoice3Backend(Backend):
 
     def close(self):
         self.model = None
-
-
-def register(name, spec):
-    """Add a backend by name; the name of one already there is kept (a plugin does not replace a voice)."""
-    REGISTRY.setdefault(name, spec)
-
-
-def unregister(name, spec):
-    """Remove a backend its plugin added (only that one: the same name from elsewhere stays)."""
-    if REGISTRY.get(name) == spec:
-        del REGISTRY[name]
-
-
-OFFICIAL = 'dubbing-cosyvoice3'
-
-
-def voice_off():
-    """Whether there is no voice because the person turned the official one off (settings, plugins)."""
-    if REGISTRY:
-        return False
-    try:
-        from ..plugin_host import official_off
-        return official_off(OFFICIAL)
-    except Exception:   # noqa: BLE001
-        return False
-
-
-def _official():
-    """The official voice registers itself here, before any plugin is loaded, unless the person turned it off on the
-    plugins page (plugin_host.official_off; then plugin_host.apply_now adds it when it is turned on again)."""
-    try:
-        from ..plugin_host import official_off
-        if official_off(OFFICIAL):
-            return
-    except Exception:   # noqa: BLE001 - FreeVideo's own voice never waits on the plugins' state file
-        pass
-    import importlib.util
-    from pathlib import Path
-    entry = Path(__file__).resolve().parent.parent / 'official_plugins' / OFFICIAL / 'engine.py'
-    spec = importlib.util.spec_from_file_location('freevideo_official_dubbing_cosyvoice3', entry)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    class Registrar:
-        dubbing_backend = staticmethod(register)
-        node = staticmethod(lambda *_, **__: None)      # its card is the host's (plugin_host)
-    module.register(Registrar())
-
-
-_official()
 
 
 def names():

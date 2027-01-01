@@ -41,7 +41,6 @@ GROUPS = (
     ('agent.routes', False),
     ('program_routes', False),  # programs on other computers, through the sign-in proxy only (after agent.routes)
     ('recipe_routes', False),
-    ('plugin_routes', False),  # answers only while plugins are open (plugin_routes.enabled)
     # /prompt, /queue, /history and /interrupt, under the names ComfyUI gave them.
     ('engine_prompt', False),
     # The canvas and what builds on it, in this order: each later group adds to the canvas routes and does nothing
@@ -60,7 +59,7 @@ GROUPS = (
 )
 OPTIONAL = {'comfy_chain': 'Chain routes', 'image_gen.service': 'Image generation routes', 'dubbing.service': 'Dubbing routes',
             'agent.routes': 'Agent routes',
-            'program_routes': 'Routes for programs on other computers', 'recipe_routes': 'Recipe routes', 'plugin_routes': 'Plugin routes', 'engine_prompt': 'Prompt routes',
+            'program_routes': 'Routes for programs on other computers', 'recipe_routes': 'Recipe routes', 'engine_prompt': 'Prompt routes',
             'canvas_routes': 'Canvas routes', 'canvas_proposals_routes': 'Canvas assistant routes', 'canvas_objects': 'Canvas runs',
             'canvas_bridge': 'Canvas bridge routes', 'canvas_script_routes': 'Script routes', 'canvas_legacy': 'Old-user canvas routes', 'app_serve': 'App page routes', 'model_routes': 'Model table routes',
             'env_clean': 'Health check routes', 'keep_awake': 'Keeping the computer awake', 'idle_release': 'Letting idle models go',

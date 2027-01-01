@@ -42,7 +42,7 @@ ENGINE = {
               'accel-changing', 'idle-models.json', 'one-base.json', 'last-exit.json', 'last-video-model.json', 'lent-cards.json', 'loop-stalls.json', 'length-limit-assumed.json',
               'lora-fingerprints.json', 'check-receipt.json', 'portable-verified.json', 'prompt-vlm-report.json', 'prompt-vlm-check-counts.json', 'dubbing-report.json',
               'video-warm.json', 'video-warm-fast.log', 'video-warm-fast-request.json', 'video-warm-fast-result.json'),
-    SETTINGS: ('user-data', 'canvas', 'skills', 'plugins', 'accel.json', 'added-loras.json', 'lora-triggers.json', 'encoder-paths.yaml', 'download-settings.json', 'optimization.json',
+    SETTINGS: ('user-data', 'canvas', 'skills', 'accel.json', 'added-loras.json', 'lora-triggers.json', 'encoder-paths.yaml', 'download-settings.json', 'optimization.json',
                'resource-settings.json', 'output-settings.json', 'preview-settings.json', 'prompt-english.json', 'awake-settings.json', 'image-model.json', 'video-model.json', 'comfy-launcher.json', 'comfy-launcher.previous.json'),
     WORKS: ('chains', 'continuations', 'library-tags.json'),
     BOTH: ('private-store',),
@@ -59,10 +59,6 @@ MADE = re.compile(r'(?:vdn-online-lora-[0-9a-f]{24}|adaln-tables-v\d+-[0-9a-f]{2
 MADE_IN = re.compile(r'(?:.*/)?(?:subtitles/unpacked/[0-9a-f]{12}/.+|prompt-vlm/[0-9a-f]{40}/verified\.json|vdn/image-model\.json)', re.S)
 # Beside a model file: notes about it, and one that is not whole yet. What a repair put aside may be the person's: it stays.
 NOTES = re.compile(r'(?P<name>.+?)(?:\.(?:partial|part|fv-new|importing|repairing|restoring|removing|unpacked)(?:-[0-9a-f]+)?)?(?:\.source\.json|\.metadata|\.lock)?')
-# What plugins have in the folder of the models: put there by them alone, each in a folder of its own name.
-FETCHED = re.compile(r'plugin-models/[^/]+__[^/]+/.+|plugin-files/[0-9a-f]{64}/.+', re.S)
-# The packages that were fetched for a plugin, in its folder: the program's, and fetched again when it is there again.
-PACKAGES = re.compile(r'\.deps(?:-.*|\.lock)?|node_modules|__pycache__')
 NOTE = '模型包使用说明.txt'            # what a package of models says to its reader
 KNOWN_NOTES = 'download-verified.json', 'model-pack.json', 'receipt.json', '.placeholder'
 
@@ -73,7 +69,6 @@ PICTURES = r'(?:image-\d{8}-\d{6}-\d{2}|[0-9a-f]{32})\.[^/]+|image-(?:records|mo
 OUTPUT = tuple((folder, re.compile(names, re.S)) for folder, names in (
     ('FreeVideo', RUN + r'|\.[a-z][a-z-]*(?:\.json)?(?:/.+)?'),
     ('freevideo-image', PICTURES),
-    ('plugin-files', r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}/.+|\.(?:jobs\.json|running/.+)'),
     *((name, HEX + r'(?:\.[^/]+|/.+)') for name in ('freevideo-music', 'freevideo-sound', 'freevideo-stems', 'freevideo-stems-saved', 'freevideo-voice'))))
 # Beside the uploads in `input`: the pictures that were made (those in `output` are copies), and what was dubbed.
 INPUT = re.compile(r'freevideo-image/(?:%s)|freevideo-dubbing/[0-9a-f]{12}/.+' % PICTURES, re.S)
@@ -196,7 +191,7 @@ def _models(folder, known):
         size, text = path.lstat().st_size, below.as_posix()
         note = NOTES.fullmatch(path.name)['name']
         if (any(MADE.fullmatch(part) for part in below.parts[:-1]) or path.name in KNOWN_NOTES
-                or MADE_IN.fullmatch(text) or FETCHED.fullmatch(text) or any(size > 2**20 or ('/' + text).endswith('/' + end) for end in known.get((path.name, size), ()))
+                or MADE_IN.fullmatch(text) or any(size > 2**20 or ('/' + text).endswith('/' + end) for end in known.get((path.name, size), ()))
                 or note != path.name and note in names):
             ours.append(path)
         else:
@@ -220,10 +215,6 @@ def _engine(engine, files, known):
         if name == 'downloads' and not _link(path):
             for entry in _names(path):
                 yield from ((PROGRAM if DOWNLOADED.fullmatch(entry.name) else None, file) for file in _files(entry))
-            continue
-        if name == 'plugins' and not _link(path):
-            for file in _files(path):
-                yield PROGRAM if any(PACKAGES.fullmatch(part) for part in file.relative_to(path).parts[:2]) else SETTINGS, file
             continue
         base = BESIDE.fullmatch(name)
         kind = kinds.get(name) or base and kinds.get(base['name']) or (PROGRAM if LOCK.fullmatch(name) else None)

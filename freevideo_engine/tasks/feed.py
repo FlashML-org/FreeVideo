@@ -73,7 +73,6 @@ class Feed:
         self.comfy = comfy if comfy is not None else getattr(tasks.jobs, 'port', None)
         self._comfy_seen = None
         self._memory_seen = {}, None      # as memory_changed reads it
-        self._plugin_seen = None, [], []  # when last looked: the plugin run that had the card, the tasks installing packages, the silent ones
         self.path = Path(path) if path is not None else None
         self.clock = clock
         self.lock = threading.Lock()
@@ -108,7 +107,6 @@ class Feed:
             revision = self.wait(seen, COMFY_SECONDS)
             self.comfy_changed()
             self.memory_changed()
-            self.plugin_changed()
             if revision == seen or self._closed:
                 continue
             seen = revision
@@ -141,24 +139,6 @@ class Feed:
         before, self._memory_seen = self._memory_seen, now
         if before == now:
             return False
-        self._heard()
-        return True
-
-    def plugin_changed(self):
-        """Hear a plugin's run take the graphics card or let go of it: one a page started is no task of the store, and those
-        waiting for the card name it. So is a node's packages being installed, and how long one has said nothing: its row is not saved for that."""
-        from ..agent import plugin_jobs
-        try:
-            found = plugin_jobs.queue().holder()
-            rows = [row for row in self.jobs.rows() if row['status'] == 'running']
-            now = (found and (found['run'], found.get('quiet')), [row['id'] for row in rows if plugin_jobs.preparing(row)],
-                   [(row['id'], plugin_jobs.quiet(row)['quiet']) for row in rows if plugin_jobs.quiet(row)])
-        except Exception:  # noqa: BLE001 - unreadable for a moment: read again next time, the other tasks' changes go on
-            _LOG.debug('Could not read the plugins at work', exc_info=True)
-            return False
-        if now == self._plugin_seen:
-            return False
-        self._plugin_seen = now
         self._heard()
         return True
 
@@ -316,8 +296,6 @@ class Feed:
                 alone = None
             if alone:
                 entry['waits_alone'] = alone
-        if owner == 'page':
-            entry.update(self._plugin_words(row, entry))
         estimate_range, wait_range = self.tasks.ranges.get(row['id'], (None, None))
         if estimate_range and waiting:
             entry['estimate_range'] = [round(estimate_range[0], 1), round(estimate_range[1], 1)]
@@ -342,21 +320,6 @@ class Feed:
                          **({'step': progress['step']} if isinstance(progress.get('step'), dict) else {}),
                          **{key: progress[key] for key in TOLD if progress.get(key) is not None})
         return entry
-
-    def _plugin_words(self, row, entry):
-        """What the page says of plugins for this task: `waiting_on_plugin` {plugin, name, job}, the one that works on the
-        graphics card this task waits for (`job`: its own task, None for one a page started); `plugin` {plugin, name, preparing} for a
-        plugin node's own task, preparing while its packages are installed. `quiet`, in either: whole minutes
-        that plugin has not said how far it is, once they are plugin_node_queue.QUIET."""
-        from ..agent import plugin_jobs
-        own = dict(plugin=dict(plugin_jobs.named(plugin_jobs.plugin_id_of(row)), preparing=plugin_jobs.preparing(row), **plugin_jobs.quiet(row))) if row['kind'] == plugin_jobs.KIND else {}
-        if row['status'] != 'waiting' or entry['held'] or self.jobs.paused or not (self.tasks._line(row) == 'gpu' or plugin_jobs.on_card(row)):
-            return own
-        found = plugin_jobs.holding(row)
-        if found is None or any((self.jobs.jobs.get(other) or {}).get('status') in model.ACTIVE for other in row.get('depends_on') or ()):
-            return own
-        job = next((other['id'] for other in self.jobs.rows() if other.get('plugin_run') == found['run']), None)
-        return dict(own, waiting_on_plugin=dict(plugin_jobs.named(found['plugin']), job=job, **({'quiet': found['quiet']} if found.get('quiet') else {})))
 
     def _visible(self, row, owner):
         if owner in _PUBLIC:

@@ -26,7 +26,7 @@ from ..prompt_vlm.service import Worker
 OUTPUT = 'freevideo-dubbing'
 MAX_LINES = 500
 MAX_TEXT = 2000
-SPEEDS = .5, 2.          # of a text read aloud: every word is still there at both ends
+SPEEDS = .7, 1.4      # of a text read aloud
 MAX_SECONDS = 120.
 MIN_SECONDS = .3
 RUN_SECONDS = 300
@@ -36,7 +36,7 @@ KEPT_RUNS = 8
 LINE_KEYS = ('id', 'seconds', 'target', 'samples', 'onset', 'offset', 'onset_error', 'offset_error', 'error', 'speed',
              'passes', 'stretch', 'fitted', 'warning', 'overrun', 'gain_db', 'reference', 'code')
 CODES = {'invalid_request', 'unsupported_media', 'busy', 'model_missing', 'consent_required', 'unknown_job',
-         'reference_text_required', 'reference_short', 'no_audio', 'no_text', 'no_voice', 'voice_off'}
+         'reference_text_required', 'reference_short', 'no_audio', 'no_text', 'no_voice'}
 KNOWN = {'disk_space', 'download_failed', 'not_published', 'unsupported', 'timeout', 'worker_exit', 'worker_cleanup_failed',
          'out_of_memory', 'model_missing', 'invalid_request', 'reference_text_required', 'reference_short', 'no_voice'}
 
@@ -177,7 +177,7 @@ class Service:
         try:
             state = pack.status(root)
         except (OSError, ValueError):
-            return dict(ready=False, bytes=0, busy=self.busy(), backends=backends.names(), voice_off=backends.voice_off())
+            return dict(ready=False, bytes=0, busy=self.busy(), backends=backends.names())
         # The voice change reads the lines with the speech model of the subtitle pack, so one download brings both.
         speech = self.speech_state()
         # Files that are all there but lost their stamp (a copy, a chmod) are not a download.
@@ -196,8 +196,7 @@ class Service:
         if speech and not speech[0] and 'speech' not in good:
             state['ready'], state['bytes'] = False, state['bytes'] + speech[1]
         return dict(ready=state['ready'], model=pack.NAME, license=state['license'], bytes=state['bytes'],
-                    published=state['published'], supported=state['supported'], busy=self.busy(), backends=backends.names(),
-                    voice_off=backends.voice_off())
+                    published=state['published'], supported=state['supported'], busy=self.busy(), backends=backends.names())
 
     def recheck(self, stale, wait):
         """Names of the packs that count as ready: settled now (`wait`), or being settled in the background."""
@@ -266,9 +265,6 @@ class Service:
             if not isinstance(value, dict) or value.get('accept_download') is not True:
                 raise ValueError('consent_required')
         else:
-            # The person turned the official voice off (settings, plugins): said before anything starts, with its key.
-            if not backends.names():
-                raise ValueError('voice_off' if backends.voice_off() else 'invalid_request')
             if not pack.settle(root):
                 raise ValueError('model_missing')
             value = (reading if action == 'read' else request)(value)

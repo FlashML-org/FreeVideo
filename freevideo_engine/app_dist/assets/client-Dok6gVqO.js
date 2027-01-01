@@ -1,1 +1,0 @@
-import{R_ as e}from"./opening-B9qlYNVu.js";export default e();

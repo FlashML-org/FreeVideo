@@ -65,7 +65,7 @@ def read_status(path, *, max_age=FRESH_SECONDS):
     return None
 
 
-REQUESTS = ('update', 'cancel', 'download', 'restart', 'relaunch', 'models')      # 'models': open the step that adds model files
+REQUESTS = ('update', 'cancel', 'download', 'restart', 'models')      # 'models': open the step that adds model files
 
 
 def request(path, action='update'):
