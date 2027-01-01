@@ -1,0 +1,52 @@
+name: kept-start
+
+# What unpacking costs each time the published FreeVideo.exe is opened on Windows. Only where one of these files itself changes.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/kept-start.yml
+      - .github/checks/kept_start.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kept-start-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      VERSION: v0.8.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: The published program, opened as usual and with the files it unpacked before
+        shell: pwsh
+        run: |
+          $rel = "$env:RUNNER_TEMP/rel/$env:VERSION"
+          New-Item -ItemType Directory -Force $rel | Out-Null
+          foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+            curl.exe -fsSL --retry 3 -o "$rel/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$env:VERSION/$name"
+            if ($LASTEXITCODE) { throw "$name was not downloaded" }
+          }
+          python -B .github/checks/kept_start.py $env:RUNNER_TEMP/walk $rel
+          exit $LASTEXITCODE
