@@ -43,7 +43,20 @@ def lock(root, folder):
         folder.parent.chmod(0o555)
         return True
     return (icacls(root, '/inheritance:r', '/grant', '*S-1-1-0:(OI)(CI)M', '*S-1-5-18:(OI)(CI)F')
-            and icacls(folder, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F'))
+            # Whatever else is given there: neither the folder itself nor what is in the one above it may be deleted, and so it cannot be moved.
+            and icacls(folder.parent, '/deny', '*S-1-1-0:(DC)')
+            and icacls(folder, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F')
+            and icacls(folder, '/deny', '*S-1-1-0:(DE)'))
+
+
+class NotLocked(Exception):
+    """The folder can still be moved here, so nothing of what follows is seen."""
+
+
+def told(*folders):
+    for folder in folders:
+        done = subprocess.run(['icacls', str(folder)], capture_output=True, text=True, errors='replace')
+        print('   permissions of', folder.name + ':', ' | '.join(line.replace(str(folder), '').strip() for line in done.stdout.splitlines() if line.strip()), flush=True)
 
 
 def moved(folder):
@@ -66,8 +79,12 @@ def main():
     (folder / 'inside').mkdir(parents=True)
     (folder / 'inside' / 'kept.txt').write_text('kept', encoding='utf-8')
     say(moved(folder) == '', 'before, the folder can be moved')
-    say(lock(engine, folder), 'the folder is locked')
-    say(moved(folder) != '', 'then it cannot be moved', moved(folder))
+    locked, refusal = lock(engine, folder), moved(folder)
+    if WINDOWS:
+        told(engine, folder.parent, *([] if refusal else [folder]))
+    if not locked or not refusal:
+        raise NotLocked('the permissions were %s, and the folder can %s' % ('set' if locked else 'not set', 'not be moved' if refusal else 'still be moved'))
+    say(True, 'the folder is locked: it cannot be moved', refusal)
     try:
         install.prepare_diffusers(vdn, dependencies)
         said = ''
@@ -156,6 +173,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except NotLocked as error:
+        print('VERDICT: CANNOT TELL, "Fix and retry" was not seen here:', error, flush=True)
+        os._exit(2)
     except Exception:       # noqa: BLE001
         import traceback
         traceback.print_exc()

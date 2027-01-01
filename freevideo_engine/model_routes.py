@@ -44,9 +44,7 @@ def keep_running(store, base, rows, *, clock=time.monotonic):
     key = str(store.folder)
     live = [row for row in rows if row['state'] in model_store.LIVE]
     if not live:
-        with _WAKING:
-            _gone.pop(key, None)
-        return False
+        return False        # some models of an installation: their table says nothing of the others, whose wait goes on
     if model_downloader.running(store.folder):
         with _WAKING:
             _gone.pop(key, None)
@@ -81,6 +79,7 @@ def keep_running(store, base, rows, *, clock=time.monotonic):
 
 
 def _forget(key):
+    _gone.pop(key, None)
     _tries.pop(key, None)
     _said.pop(key, None)
 
@@ -109,7 +108,6 @@ def _give_up(store, rows, tries):
     if refused is None:
         with _WAKING:
             _forget(key)
-            _gone.pop(key, None)
 
 
 def _why(store, row_id, tries, refused):

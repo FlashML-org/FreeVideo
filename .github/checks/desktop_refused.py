@@ -161,7 +161,9 @@ class Desk(Walker):
         if done.returncode:
             raise CannotTell('the desktop was not found: ' + done.stderr[-800:])
         self.desktop, self.menu = map(Path, json.loads(done.stdout.splitlines()[-1]))
-        page = (version.bundle / 'engine-source/freevideo_engine/launcher/Main.qml').read_text(encoding='utf-8')
+        # Of every page of the window: a later version may keep its lines in another file than Main.qml.
+        pages = sorted((version.bundle / 'engine-source/freevideo_engine/launcher').glob('*.qml'))
+        page = '\n'.join(path.read_text(encoding='utf-8') for path in pages)
         self.say = {}
         for name, words in SAY.items():
             found = re.search(r't\("%s", "((?:[^"\\]|\\.)*)"\)' % re.escape(words), page)
