@@ -9,7 +9,8 @@ folder   those same files in a folder that stays, with the program of a folder b
 
 All three are opened by Explorer's own call, in a stand-in installation. The release is the published one and is not changed. Afterwards:
 how long it takes to look at every one of the files, and to read them all for their fingerprints; how a folder ends that lacks a library;
-and what FreeVideo's own code does before its window (opening_pieces.py). While it is open the first time, its files get second names. Nothing here says good or bad but
+what FreeVideo's own code does before its window and when it keeps the window waiting afterwards (opening_pieces.py); and whether the
+window answers once it can be seen. While it is open the first time, its files get second names. Nothing here says good or bad but
 this: each way opens FreeVideo each time, and the protection finds nothing in the folder and takes nothing from it."""
 import hashlib
 import json
@@ -68,6 +69,37 @@ def files(folder):
     return sorted(path for path in folder.rglob('*') if path.is_file())
 
 
+def answering(click, seconds=25):
+    """What the window does after it can be seen: each change of (in sight, answers, called not responding), with the second it came.
+
+    Windows hides a window that leaves its messages for five seconds and shows a picture of it in its place. Each question waits for
+    a fifth of a second at the most."""
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.SendMessageTimeoutW.argtypes = wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)
+    user.IsHungAppWindow.argtypes = user.IsWindowVisible.argtypes = (wintypes.HWND,)
+    clock, window = time.monotonic(), None
+    click()
+    while window is None and time.monotonic() - clock < LONGEST:
+        window = next(iter(first_click.windows_now()), None)
+        time.sleep(.01)
+    if window is None:
+        return dict(window=None)
+    shown, rows, longest, since = time.monotonic(), [], 0, None
+    while time.monotonic() - shown < seconds:
+        answer = ctypes.c_size_t()
+        asked = time.monotonic()
+        said = bool(user.SendMessageTimeoutW(window, 0, 0, 0, 0, 200, ctypes.byref(answer)))
+        now = dict(seen=bool(user.IsWindowVisible(window)), answers=said, hung=bool(user.IsHungAppWindow(window)))
+        since = None if said else since or asked
+        longest = max(longest, time.monotonic() - asked, time.monotonic() - since if since else 0)
+        if not rows or rows[-1][1] != now:
+            rows.append((round(time.monotonic() - shown, 2), now))
+        time.sleep(.05)
+    return dict(window=round(shown - clock, 2), longest_without_an_answer=round(longest, 2), rows=rows[:40])
+
+
 def second_names(there, to):
     """A second name for each file while FreeVideo has them open: which of them that works for."""
     done, failed = 0, []
@@ -115,7 +147,7 @@ def pieces(computer, kept, program, work):
         new[key] = str(work / 'nobody' / name)
         Path(new[key]).mkdir(parents=True, exist_ok=True)
     for title, env in (('installed', computer.env), ('nothing installed', new)):
-        for more in ((), (), ('profile',)):
+        for more in ((), (), ('profile',), ('still',)):
             print('PIECES', title, *more, flush=True)
             out = work / 'pieces.txt'
             try:
@@ -208,6 +240,10 @@ def main():
             for path in files(folder):
                 hashlib.sha256(path.read_bytes()).digest()
             print('protected: every file looked at in %.2f s, read for its fingerprint in %.2f s (%.0f MB)' % (looked, time.monotonic() - began - looked, sizes / 1e6), flush=True)
+        for turn in range(3):
+            print('ANSWERS protected', turn, json.dumps(first_click.aside(answering, usual)), flush=True)
+            computer.close()
+            time.sleep(3)
         first_click.aside(spoiled, computer, folder, work)
         first_click.aside(pieces, computer, kept, program, work)
     finally:
