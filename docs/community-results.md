@@ -206,6 +206,8 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 4050&nbsp;Laptop | 6&nbsp;GB | 16&nbsp;GB | 576×928 | 9.4&nbsp;s | Light | 0.7.10 | 590&nbsp;s | 0.7.12 | 555&nbsp;s&nbsp;(−35&nbsp;s) |
 | 5060&nbsp;Laptop | 8&nbsp;GB | 16&nbsp;GB | 1344×768 | 5.2&nbsp;s | Light | 0.7.10 | 455&nbsp;s | 0.7.12 | 420&nbsp;s&nbsp;(−35&nbsp;s) |
 | 3050 | 8&nbsp;GB | 32&nbsp;GB | 960×544 | 7.3&nbsp;s | Light | 0.7.15 | 608&nbsp;s | 0.7.15 | GPU&nbsp;shared²⁷ |
+| 4060 | 8&nbsp;GB | 32&nbsp;GB | 1344×768 | 15.8&nbsp;s | Medium | 0.8.0 | 1401&nbsp;s | 0.8.0 | Already&nbsp;optimal |
+| 3060 | 12&nbsp;GB | 32&nbsp;GB | 1920×1088 | 10.1&nbsp;s | Light | 0.7.15 | 2585&nbsp;s | 0.7.15 | Already&nbsp;optimal |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
