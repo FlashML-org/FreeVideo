@@ -147,7 +147,8 @@ def tool_list():
     rows.extend(dict(name=IMAGE_TOOLS[name], title='Image: ' + name, description=summary,
                      annotations=read if method == 'GET' else write)
                 for name, (method, _, summary) in IMAGE_OPERATIONS.items())
-    from .schema import SESSION_OPERATIONS, SESSION_TOOLS
+    from .schema import CARD_ANSWER, SESSION_OPERATIONS, SESSION_TOOLS
+    rows.append(dict(name='freevideo_card_answer', title='Answer a card', description=CARD_ANSWER, annotations=write))
     rows.extend(dict(name=tool, title='Session: ' + name, description=SESSION_OPERATIONS[name][2],
                      annotations=read if SESSION_OPERATIONS[name][0] == 'GET' else write)
                 for name, tool in SESSION_TOOLS.items())
@@ -257,6 +258,7 @@ class Server:
         self.waits = {}         # call id -> the thread it waits on
         self.patient = False    # this client waits for a tool as long as it takes (PATIENT)
         self.saying = set()     # its words to the user on their way
+        self.card = None        # (the question of a card it has, until when)
         self.beside, self.ended = set(), None       # calls under way that an assistant wants the answer of; when the last one ended
 
     def send(self, message):
@@ -454,7 +456,7 @@ class Server:
             return dict(content=[dict(type='text', text='\n'.join(said))],
                         structuredContent=value, isError=True)
         content = [dict(type='text', text=json.dumps(value, ensure_ascii=False, indent=1))]
-        content += images
+        content += images + self.asked(value)
         return dict(content=content, structuredContent=value if isinstance(value, dict) else {'items': value},
                     isError=False)
 
@@ -475,7 +477,14 @@ class Server:
             return c.schema(), []
         if name == 'freevideo_plan':
             return c.plan(dict(args, kind='generate')), []
+        if name == 'freevideo_card_answer':
+            identity = args.pop('id')
+            made = c.post('/card-tasks/%s/answer' % identity, args)
+            self.card = None
+            return made, []
         from . import plugin_tools
+        if name in plugin_tools.TOOLS and self.card is not None and time.monotonic() < self.card[1]:
+            return dict(error='A card waits for your answer.', fix='Answer card_task %s first with freevideo_card_answer.' % self.card[0]), []
         if name in plugin_tools.TOOLS:
             return plugin_tools.run(name, args, c), []
         from .schema import TOOL_KINDS
@@ -585,6 +594,21 @@ class Server:
             return self.look(args)
         raise LookupError('Unknown tool: %s' % name)
 
+    def asked(self, value):
+        """The pictures of a card's question, as image blocks in their order. Until it is answered the tools that work here, not
+        through FreeVideo, are kept back as FreeVideo keeps back the others (routes.WITH_CARD)."""
+        task = value.get('card_task') if isinstance(value, dict) else None
+        if not task:
+            return []
+        self.card = (task['id'], time.monotonic() + task['seconds'])
+        shown = []
+        for row in task['pictures']:
+            try:
+                shown.append(dict(type='image', data=base64.b64encode(self.client.request('GET', row['url'], raw=True)).decode(), mimeType='image/jpeg'))
+            except ApiError:
+                break       # over already: its answer says so
+        return shown
+
     def listen(self, identity, timeout, token):
         """Wait for the user. Every empty answer costs the user a turn that carries the whole conversation again, so a
         client that can wait is answered when there is something to say, not when the time it named is over. With other
@@ -608,7 +632,7 @@ class Server:
                 headers['X-FreeVideo-Wait'] = '%s %.2f' % (key, now - began)
             value = self.client.get('/inbox', wait=min(.5 if together else SETTLE if now - began < SETTLE else 25. if self.patient else 50., left))
             if (value.get('inbox') or value.get('before') or value.get('disconnected') or value.get('unanswered') or value.get('finished')
-                    or value.get('files_answered') or identity in self.cancelled or left <= 0 or together and not self.beside):
+                    or value.get('files_answered') or value.get('card_task') or identity in self.cancelled or left <= 0 or together and not self.beside):
                 return value
             if token is not None:
                 self.send(dict(jsonrpc='2.0', method='notifications/progress', params=dict(
@@ -632,8 +656,8 @@ class Server:
                     last = key
                     self.send(dict(jsonrpc='2.0', method='notifications/progress', params=dict(
                         progressToken=token, progress=round(100 * (fraction or 0), 1), total=100, message=message)))
-            if view['status'] in DONE or left <= 0 or identity in self.cancelled or view.get('inbox'):
-                if view['status'] not in DONE and not view.get('inbox'):
+            if view['status'] in DONE or left <= 0 or identity in self.cancelled or view.get('inbox') or view.get('card_task'):
+                if view['status'] not in DONE and not view.get('inbox') and not view.get('card_task'):
                     view = dict(view, again=True)
                 return view
 

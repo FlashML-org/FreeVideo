@@ -11,14 +11,16 @@ MAX_PIXELS = 4096 * 4096
 MAX_POINTS = 16
 
 
-def validate_points(points, size=None):
+def validate_points(points, size=None, box=False):
+    """`box`: the first two may be the corners of one, labelled 2 and 3."""
     if not isinstance(points, list) or not 1 <= len(points) <= MAX_POINTS:
         raise ValueError('invalid_points')
-    for point in points:
+    corners = box and len(points) > 1 and all(isinstance(point, (list, tuple)) and len(point) == 3 for point in points[:2]) and [points[0][2], points[1][2]] == [2, 3]
+    for number, point in enumerate(points):
         if (not isinstance(point, (list, tuple)) or len(point) != 3
                 or any(type(v) not in (int, float) or type(v) is float and not math.isfinite(v)
                        for v in point[:2])
-                or type(point[2]) is not int or point[2] not in (0, 1)
+                or type(point[2]) is not int or not (point[2] in (0, 1) or corners and number < 2)
                 or any(not 0 <= v < 2**31 for v in point[:2])
                 or size is not None and (point[0] >= size[0] or point[1] >= size[1])):
             raise ValueError('invalid_points')
@@ -147,7 +149,7 @@ def validate_prompts(prompts, num_frames, size):
             raise ValueError('invalid_prompts')
         merged.setdefault(frame, []).extend((*p, l) for p, l in zip(points, labels))
     for points in merged.values():
-        validate_points(points, size)
+        validate_points(points, size, box=True)
     return merged
 
 
@@ -193,7 +195,9 @@ class VideoTracker:
         up = torch.nn.functional.interpolate(logits.float(), size=hw, mode='bilinear', align_corners=False)
         return (up[0, 0] > 0).cpu().numpy()
 
-    def track(self, frames, prompts):
+    def track(self, frames, prompts, keep=None):
+        """[T, H, W] bool; with `keep`, `keep(frame, mask)` is called for each frame instead, in the order they are followed,
+        and nothing is gathered: a long video's masks need not all be in memory."""
         import numpy as np
         import torch
         frames = [np.ascontiguousarray(f) for f in frames]
@@ -202,7 +206,8 @@ class VideoTracker:
             raise ValueError('invalid_media')
         T, (H, W) = len(frames), frames[0].shape[:2]
         merged = validate_prompts(prompts, T, (W, H))
-        result = np.zeros((T, H, W), bool)
+        result = np.zeros((T, H, W), bool) if keep is None else None
+        keep = keep or result.__setitem__
         cond = {}
         with torch.inference_mode():
             # add_new_points_or_box for every prompt frame
@@ -214,7 +219,7 @@ class VideoTracker:
                                                             'non_cond_frame_outputs': {}},
                                               {'point_coords': coords, 'point_labels': labels})
                 cond[idx] = out
-                result[idx] = self._mask(logits, (H, W))
+                keep(idx, self._mask(logits, (H, W)))
             # propagate_in_video: forward, then backward, from the first prompt frame
             start = min(cond)
             for reverse, order in ((False, range(start + 1, T)), (True, range(start - 1, -1, -1))):
@@ -224,7 +229,7 @@ class VideoTracker:
                     if idx in cond:
                         continue
                     non_cond[idx], logits = self._run_frame(frames, idx, out_dict, reverse=reverse)
-                    result[idx] = self._mask(logits, (H, W))
+                    keep(idx, self._mask(logits, (H, W)))
                     # only num_maskmem recent frames keep their memory features
                     old = non_cond.get(idx + self.model.num_maskmem if reverse else idx - self.model.num_maskmem)
                     if old is not None:
@@ -232,26 +237,26 @@ class VideoTracker:
         return result
 
 
-def point_tracker(model_root=None):
+def point_tracker(model_root=None, device=None):
     """`tracker(pictures, prompts)` for region_video.frame_masks: follows the selected point(s) through a part.
 
-    The weights are the installed `segment` pack file. The model runs on the GPU when there is one and is
+    The weights are the installed `segment` pack file. The model runs on the GPU when there is one (or on `device`) and is
     released (with its cached memory) as soon as the part is followed, so the sampler finds the card free.
     """
-    def track(pictures, prompts):
+    def track(pictures, prompts, keep=None):
         import gc
         import torch
         from . import image_pack
         from ..paths import installed_model_root
         row = image_pack.rows(group='segment')[0]
         checkpoint = image_pack.target(row, model_root or installed_model_root())
-        device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        tracker = VideoTracker(checkpoint, device)
+        where = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+        tracker = VideoTracker(checkpoint, where)
         try:
-            return tracker.track(pictures, prompts)
+            return tracker.track(pictures, prompts, keep)
         finally:
             del tracker
             gc.collect()
-            if device == 'cuda':
+            if where == 'cuda':
                 torch.cuda.empty_cache()
     return track

@@ -27,6 +27,8 @@ def split_backend(backend, allowed=BACKENDS):
 
 
 class WindowAttention:
+    emphasis = None     # emphasis.Emphasis, only while a step gives some words another weight
+
     def __init__(self, backend, query_chunk=0, window_batch=1, window_varlen=False,
                  varlen_smooth_k=True, *, device_backend=None):
         if window_batch < 1:
@@ -103,6 +105,13 @@ class WindowAttention:
         return plan
 
     def __call__(self, q, k, v, layout, bounds, scale, anchor_frames='none'):
+        out = self._windows(q, k, v, layout, bounds, scale, anchor_frames)
+        if self.emphasis is not None:
+            from .emphasis import windowed
+            out = self.emphasis(out, v, windowed(lambda values: self._windows(q, k, values, layout, bounds, scale, anchor_frames)))
+        return out
+
+    def _windows(self, q, k, v, layout, bounds, scale, anchor_frames):
         plan = self.prepare(layout, bounds, q.device, anchor_frames)
         out = torch.empty_like(q)
         if len(plan.dense_q):

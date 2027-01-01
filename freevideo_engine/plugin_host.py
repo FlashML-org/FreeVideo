@@ -59,7 +59,7 @@ import traceback
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from . import plugin_guard, plugin_rules
+from . import plugin_edit, plugin_guard, plugin_rules, plugin_video_kit
 from .app_control import annotate, refused
 from .file_ops import in_use
 from .picture_open import MOST_PIXELS
@@ -203,8 +203,20 @@ def _manifest_value(folder):
     return value
 
 
-def read_manifest(folder):
-    """The manifest's fields, or raises ValueError with a machine reason."""
+def _from_freevideo(folder, the_id):
+    """Whether a plugin with FreeVideo's owner that is in the plugins folder, or kept there as the version before, is on record as
+    FreeVideo's: put in from the signed list, which takes that owner from FreeVideo alone, or from FreeVideo's own account on GitHub."""
+    if folder.parent not in (root(), root() / '.previous'):
+        return False
+    from . import plugin_github
+    entry = read_state().get(the_id)
+    came = [entry.get(key) for key in ('source', 'previous_source')] if isinstance(entry, dict) else []
+    return any(isinstance(one, dict) and (one.get('kind') == 'registry' or one.get('kind') == 'github' and plugin_github.freevideos(one.get('url'))) for one in came)
+
+
+def read_manifest(folder, ours=False):
+    """The manifest's fields, or raises ValueError with a machine reason. `ours`: it is being put in, and where it comes from
+    may use FreeVideo's owner (_from_freevideo says so of one that is in)."""
     folder = Path(folder)
     value = _manifest_value(folder)
     the_id = plugin_id(value.get('id'))
@@ -221,7 +233,8 @@ def read_manifest(folder):
         if BARE.fullmatch(value['id']):
             borrowed = plugin_registry.impersonation(rest + '/' + rest, value['name'])
         else:
-            borrowed = owner in plugin_registry.OFFICIAL_OWNERS or plugin_registry.impersonation(the_id, value['name'])
+            borrowed = plugin_registry.impersonation(the_id, value['name']) or owner in plugin_registry.OFFICIAL_OWNERS and not (
+                owner == 'freevideo' and (ours or _from_freevideo(folder, the_id)))
         if borrowed:
             raise ValueError('impersonation')
     web, engine = value.get('web') or {}, value.get('engine') or {}
@@ -726,6 +739,7 @@ VALUE_TYPES = ('text', 'number', 'choice', 'boolean', 'color', 'time')
 COLOR = re.compile(r'#[0-9a-f]{6}')     # the one way a colour is written: the page sends it so, and a node gets it so
 CLOCK = re.compile(r'(?:(\d{1,2}):(?=\d{1,2}:))?(?:(\d{1,4}):(?=\d))?(\d{1,5}(?:[.,]\d{1,6})?)', re.ASCII)     # 5, 5.5, 0:05.5, 1:02:03
 TIME_MOST = 100 * 3600     # seconds
+PICKS = plugin_edit.PICKS
 MEDIA_TYPES = ('image', 'video', 'audio', 'file', 'mask')   # a file is a path to something the person picked (a port's `accept` names its extensions)
 NODE_SECONDS = 60
 
@@ -766,13 +780,16 @@ def _label(value, fallback, limit=60):
 # What a person wants to do, by which nodes are found where many are installed. One that names no group, or one that a later
 # FreeVideo has, stands with the others: the plugin loads all the same.
 CATEGORIES = ('content', 'look', 'sound', 'text', 'export', 'guide')
+# What of FreeVideo's own a node may stand in for: it is offered on that key's place while its plugin is on, and FreeVideo's own is
+# back when it is turned off or removed. Only for a plugin the signed list allows it to (plugin_catalog.stands_in).
+REPLACES = ('redraw-area',)
 HINT = 80        # characters of the line that says what a node does, in each language
 
 
 # The keys a port may carry. Interface 1 ignores any other (left_out says which, for the maker's check); interface 2 refuses
 # it, so a misspelt "optional" is not lost.
 NEWER_KEYS = ('optional', 'many', 'of', 'as', 'main', 'when', 'group', 'unit', 'ring', 'placeholder', 'english', 'lines', 'longest',
-              'hints', 'ends', 'guide')      # read from interface 2 on
+              'hints', 'ends', 'guide', 'stay', 'find')      # read from interface 2 on
 PORT_KEYS = ('name', 'type', 'label', 'default', 'options', 'accept', 'min', 'max', 'step') + NEWER_KEYS
 MOST_OPTIONS = 1000        # of one choice
 MATERIAL = ('image', 'video', 'audio', 'mask')     # what is linked in; every other input is a setting on the card
@@ -796,7 +813,7 @@ def _interface_2(row, port, *, inputs):
         raise ValueError('port %s: unknown key %s' % (port['name'], ', '.join(map(str, unknown[:3]))))
     kind = port['type']
     if 'optional' in row:
-        if not isinstance(row['optional'], bool) or not inputs or kind not in MEDIA_TYPES:
+        if not isinstance(row['optional'], bool) or not inputs or kind not in MEDIA_TYPES + PICKS:
             raise ValueError('port %s: optional is true or false, on a media input (a value has its default)' % port['name'])
         if row['optional']:
             port['optional'] = True
@@ -818,22 +835,31 @@ def _interface_2(row, port, *, inputs):
         if inputs or kind not in ('image', 'video') or not isinstance(row['guide'], str) or not row['guide']:
             raise ValueError('port %s: guide is %s, on a picture or video output' % (port['name'], ', '.join(GUIDES)))
         port['guide'] = row['guide'] if row['guide'] in GUIDES else 'other'
-    if 'of' in row and not (inputs and kind == 'mask'):
-        raise ValueError('port %s: of is for a mask input' % port['name'])
-    if inputs and kind in MEDIA_TYPES and row.get('default') is not None:
+    if 'of' in row and not (inputs and kind in ('mask',) + PICKS):
+        raise ValueError('port %s: of is for a mask, range or move input' % port['name'])
+    if 'stay' in row:
+        if not inputs or kind != 'move' or not isinstance(row['stay'], bool):
+            raise ValueError('port %s: stay is true or false, on a move input: what is marked may be left where it is' % port['name'])
+        if row['stay']:
+            port['stay'] = True
+    if 'find' in row:
+        if not inputs or kind not in ('mask', 'move') or not isinstance(row['find'], str):
+            raise ValueError('port %s: find names the text input that says what to find, on a mask or a move of a video' % port['name'])
+        port['find'] = row['find']
+    if inputs and kind in MEDIA_TYPES + PICKS and row.get('default') is not None:
         # A file nobody chose would be read for the plugin; an empty input reaches it as None.
         raise ValueError('port %s: a media input has no default' % port['name'])
-    if kind == 'mask' and inputs:
+    if kind in ('mask',) + PICKS and inputs:
         port['of'] = row.get('of')
         if not isinstance(port['of'], str):
-            raise ValueError('port %s: of names the input picture the mask is painted on' % port['name'])
-    name, setting = port['name'], inputs and kind not in MATERIAL
+            raise ValueError('port %s: of names the input %s' % (port['name'], 'picture or video the mask is painted on' if kind == 'mask' else 'video it is chosen on'))
+    name, setting = port['name'], inputs and kind not in MATERIAL + PICKS
     if 'main' in row:
         if not isinstance(row['main'], bool) or (inputs and not setting) or kind == 'mask':
             raise ValueError('port %s: main is true or false, on a setting or on an output that is not a mask' % name)
         port['main'] = row['main']
     for key in ('when', 'group', 'unit', 'ring', 'placeholder', 'lines', 'longest', 'hints', 'ends'):
-        if key in row and not setting:
+        if key in row and not setting and (key, kind) != ('longest', 'range'):
             raise ValueError('port %s: %s is for a setting' % (name, key))
     if 'english' in row:
         if not isinstance(row['english'], bool) or not inputs or kind != 'text':
@@ -861,7 +887,11 @@ def _interface_2(row, port, *, inputs):
         if kind != 'text' or type(row['lines']) is not int or not LINES[0] <= row['lines'] <= LINES[1] or 'when' in row:
             raise ValueError('port %s: lines is %d to %d, on a text that is always shown' % ((name,) + LINES))
         port['lines'] = row['lines']
-    if 'longest' in row:
+    if 'longest' in row and kind == 'range':
+        if type(row['longest']) not in (int, float) or not 0 < row['longest'] < TIME_MOST:
+            raise ValueError('port %s: longest is a number of seconds above 0' % name)
+        port['longest'] = row['longest']
+    elif 'longest' in row:
         if kind != 'text' or type(row['longest']) is not int or not 1 <= row['longest'] <= LIMITS['words']:
             raise ValueError('port %s: longest is a number of characters up to %d, on a text' % (name, LIMITS['words']))
         port['longest'] = row['longest']
@@ -887,6 +917,22 @@ def _interface_2(row, port, *, inputs):
         port['when'] = {key: list(found) if isinstance(found, (list, tuple)) else [found] for key, found in row['when'].items()}
 
 
+def _agent(rows, interface):
+    """({name, label} or None, the other inputs): an input of the type "agent" holds nothing. It says that the person's own AI agent can be
+    linked to the node's card, and then answers what the run asks (plugin_finds, plugin_ask) in place of the model on this computer."""
+    rows = list(rows) if isinstance(rows, (list, tuple)) else rows
+    found = [row for row in rows if isinstance(row, dict) and row.get('type') == 'agent'] if isinstance(rows, list) else []
+    if not found:
+        return None, rows
+    row, others = found[0], [one for one in rows if not any(one is row for row in found)]
+    if interface < 2:
+        raise ValueError('port %s: agent needs "api": 2 in plugin.json' % str(row.get('name'))[:60])
+    if len(found) > 1 or not NODE_NAME.fullmatch(str(row.get('name', ''))) or set(row) - {'name', 'type', 'label', 'optional'} or row.get('optional', True) is not True \
+            or any(isinstance(one, dict) and one.get('name') == row['name'] for one in others):
+        raise ValueError('an agent input is {name, type, label}, one of a node and with a name of its own; it may always be left open')
+    return dict(name=row['name'], label=_label(row.get('label'), 'Agent')), others
+
+
 def _ports(value, *, inputs, api=1):
     """[{name, type, label, default?, options?, option_labels?, accept?, min?, max?, step?}] or raises ValueError. A label is a string or
     {language: string}; a choice's options are strings or {value, label}; a file port lists the extensions it takes."""
@@ -898,10 +944,10 @@ def _ports(value, *, inputs, api=1):
             raise ValueError('%s %r: name is lowercase letters, digits and _, a letter first, at most 48'
                              % ('input' if inputs else 'output', str(row.get('name') if isinstance(row, dict) else row)[:60]))
         kind = row.get('type')
-        if kind in ('mask', 'color', 'time') and api < 2:
+        if kind in ('mask', 'color', 'time') + PICKS and api < 2:
             raise ValueError('port %s: %s needs "api": 2 in plugin.json' % (row['name'], kind))
-        if kind not in VALUE_TYPES + MEDIA_TYPES:
-            raise ValueError('port %s: type is one of %s, not %r' % (row['name'], ', '.join(VALUE_TYPES + MEDIA_TYPES), str(kind)[:20]))
+        if kind not in VALUE_TYPES + MEDIA_TYPES + (PICKS if inputs else ()):
+            raise ValueError('port %s: type is one of %s, not %r' % (row['name'], ', '.join(VALUE_TYPES + MEDIA_TYPES + (PICKS if inputs else ())), str(kind)[:20]))
         try:
             port = dict(name=row['name'], type=kind, label=_label(row.get('label'), row['name']))
         except ValueError as error:
@@ -963,10 +1009,17 @@ def _ports(value, *, inputs, api=1):
     if api >= 2:
         if len(ports) > LIMITS['ports']:
             raise ValueError('a node has at most %d inputs and %d outputs' % (LIMITS['ports'], LIMITS['ports']))
-        pictures = {port['name'] for port in ports if port['type'] == 'image' and 'many' not in port}
+        shown = {port['name']: port['type'] for port in ports if port['type'] in ('image', 'video') and 'many' not in port}
         for port in ports:
-            if inputs and port['type'] == 'mask' and port['of'] not in pictures:
-                raise ValueError('port %s: of names the input picture the mask is painted on (one picture, not many)' % port['name'])
+            if inputs and port['type'] == 'mask' and port['of'] not in shown:
+                raise ValueError('port %s: of names the input picture or video the mask is painted on (one, not many)' % port['name'])
+            if inputs and port['type'] in PICKS and shown.get(port['of']) != 'video':
+                raise ValueError('port %s: of names the input video it is chosen on (one, not many)' % port['name'])
+            if inputs and port['type'] == 'mask' and shown[port['of']] == 'video':
+                port['over'] = 'video'
+            if 'find' in port and (shown.get(port['of']) != 'video' or port['type'] == 'move' and not port.get('stay')
+                                   or not any(other['name'] == port['find'] and other['type'] == 'text' for other in ports)):
+                raise ValueError('port %s: find names a text input, on a mask of a video or a move that says stay' % port['name'])
         (_settings if inputs else _main_output)(ports)
     return ports
 
@@ -1013,7 +1066,7 @@ def _settings(ports):
     if sum('lines' in port for port in ports) > 1:
         raise ValueError('one text of a node has lines')
     if not marked:
-        for port in [p for p in ports if p['type'] not in MATERIAL and 'when' not in p and 'main' not in p and p['name'] not in middle][:MAIN_SETTINGS]:
+        for port in [p for p in ports if p['type'] not in MATERIAL + PICKS and 'when' not in p and 'main' not in p and p['name'] not in middle][:MAIN_SETTINGS]:
             port['main'] = True
 
 
@@ -1082,22 +1135,35 @@ class PluginApi:
         self._left_out = {}      # {node: left_out(its ports)} of an interface 1 plugin, for its maker's check; no way in for a plugin
         self.dubbing = {}
 
-    def node(self, name, *, label, inputs, outputs, run, gpu=False, example=None, preview=None, checks=None, doing=None, category=None, hint=None):
+    def node(self, name, *, label, inputs, outputs, run, gpu=False, example=None, preview=None, checks=None, doing=None, kind=None, places=None, video_model=None, category=None, hint=None, ask=None, again=False, described=None, replaces=None, look=None):
         """A card type: run(values) gets {input name: value} and returns {output name: value}. `example` (interface 2): a
         picture in the plugin's folder the card shows before it has run. `preview(values, context)` (interface 2): the
         card's picture with the settings as they are, drawn while a slider moves (plugin_preview): it gets pictures as
         arrays and returns one. `checks` (interface 2): {file input: check(path, refuse)}, called as the person picks a
         file for it; one that cannot be used is refused there and then (raise refuse(…), as context.refuse), so what was
         chosen before stays. `doing` (interface 2): what it is at while it runs, in at most 24 characters ("Reading
-        aloud"): the card says it in its middle, with how far it is. `category`: one of CATEGORIES, where
-        lists put it; `hint`: one line, at most HINT characters, that says what it does. Neither ever stops a plugin: what is
-        written wrong is left out, and the check says so."""
+        aloud"): the card says it in its middle, with how far it is. `kind` (interface 2): "video-edit" or "image-edit", a node
+        that changes one video or picture and keeps its size and length: it is offered where such a thing is edited, in
+        `places` or in all there are for it (plugin_edit). `video_model` (interface 2): True, or a list of what else it asks
+        of the drawing (plugin_video_kit.ASKED): run has context.video, FreeVideo's own video model, and context.on_card in
+        place of the graphics card. Kept as that list, None without it. `category`: one of CATEGORIES, where lists
+        put it; `hint`: one line, at most HINT characters, that says what it does. Neither ever stops a plugin: what is written
+        wrong is left out, and the check says so. `replaces`: one of REPLACES, left out in the same way. `ask(given)` (interface 2): one
+        question to the prompt model on this computer before the node runs, which finds the answer as context.answer, or None; a list of
+        two is answered by a list as long (plugin_ask). `again` (interface 2): a person may have the same thing made another way; context.again counts how often they
+        asked, from 0, and an input named seed is moved on by as many.
+        `described` (with ask): the name in the answer under which the whole picture after the edit is described; the person can
+        read that, and write it themselves: the node is then run with the last answer and their words in it, and nothing is asked. context.described is what the person wrote, to
+        be used as it is, or None where the model wrote it (with two questions it is in the first answer).
+        `look(given, answer)` (interface 2, a video-edit node with `again`): what the person's own assistant, where the card has one
+        connected, is asked of the video that was made; one that is not good is made another way (plugin_look)."""
         if not NODE_NAME.fullmatch(str(name)):
             raise ValueError('node %r: name is lowercase letters, digits and _, a letter first, at most 48' % str(name)[:60])
         if not callable(run):
             raise ValueError('node %s: run is a function' % name)
         if example is not None and (self.interface < 2 or not isinstance(example, str) or not EXAMPLE.fullmatch(example) or '..' in example):
             raise ValueError('node %s: example is the place in the plugin folder of a .png, .jpg or .webp, in letters, digits, - and _ (interface 2)' % name)
+        agent, inputs = _agent(inputs, self.interface)
         ports = _ports(inputs, inputs=True, api=self.api)
         if preview is not None and (self.interface < 2 or not callable(preview) or not any(port['type'] in ('image', 'video') for port in ports)):
             raise ValueError('preview is a function, of a node with a picture or a video input (interface 2)')
@@ -1109,9 +1175,37 @@ class PluginApi:
             if self.interface < 2 or not words or not all(isinstance(text, str) and 0 < len(text.strip()) <= 24 for text in words):
                 raise ValueError('doing is a few words, at most 24 characters in each language (interface 2)')
             doing = _label(doing, '')
-        self.nodes[name] = dict(name=name, label=_label(label, name), doing=doing, inputs=ports, checks=dict(checks or {}),
-                                outputs=_ports(outputs, inputs=False, api=self.api), gpu=bool(gpu), run=run, example=example, preview=preview,
-                                category=category if isinstance(category, str) else None, hint=_line(hint))
+        if self.interface < 2 and (kind is not None or places is not None):
+            raise ValueError('kind and places need "api": 2 in plugin.json')
+        if video_model in (None, False):
+            video_model = None
+        elif self.interface < 2 or gpu or video_model is not True and (not isinstance(video_model, (list, tuple)) or not set(video_model) <= set(plugin_video_kit.ASKED)):
+            raise ValueError('node %s: video_model is True or a list of %s, without gpu (interface 2)' % (name, ', '.join(plugin_video_kit.ASKED)))
+        else:
+            video_model = [] if video_model is True else sorted(set(video_model))
+            from .plugin_video_engine import LONGEST
+            for port in ports:       # a stretch of time is as long as the model draws at once, where the author names no other length
+                if port['type'] == 'range':
+                    port.setdefault('longest', LONGEST / plugin_edit.FPS)
+        if ask is not None and (self.interface < 2 or not callable(ask)):
+            raise ValueError('node %s: ask is a function (interface 2)' % name)
+        if again not in (True, False) or again and self.interface < 2:
+            raise ValueError('node %s: again is True or False (interface 2)' % name)
+        if again and any(port['name'] == 'again' for port in ports):
+            raise ValueError('node %s: with again, no input is named so' % name)
+        if described is not None and not (callable(ask) and isinstance(described, str) and described.isidentifier() and len(described) <= 40):
+            raise ValueError('node %s: described is a name in the answer to ask (interface 2)' % name)
+        if look is not None and (self.interface < 2 or not callable(look) or not again or kind != 'video-edit'):
+            raise ValueError('node %s: look is a function of a video-edit node with again (interface 2)' % name)
+        made = _ports(outputs, inputs=False, api=self.api)
+        try:
+            places = plugin_edit.placed(kind, places, ports, made)
+        except ValueError as error:
+            raise ValueError('node %s: %s' % (name, error)) from None
+        self.nodes[name] = dict(name=name, label=_label(label, name), doing=doing, inputs=ports, checks=dict(checks or {}), kind=kind, places=places,
+                                outputs=made, gpu=bool(gpu), run=run, example=example, preview=preview, video_model=video_model,
+                                category=category if isinstance(category, str) else None, hint=_line(hint), ask=ask, again=again, described=described, agent=agent, look=look,
+                                replaces=replaces if isinstance(replaces, str) else None)
         if self.interface < 2 and (lost := left_out([*inputs, *outputs])):
             self._left_out[name] = lost
 
@@ -2599,25 +2693,36 @@ def file_check(node, port):
 def nodes():
     """Every loaded plugin's node types, for the page: [{type: '<plugin>.<name>', plugin, name, label, inputs, outputs,
     gpu, preview, runs_here}]; preview: whether it draws its picture while a setting changes (plugin_preview); runs_here is False where v1 cannot run it yet (media inputs, the graphics card);
-    unsupported: its model does not run on this computer, so it is not offered."""
+    unsupported: its model does not run on this computer, or the video model cannot do now what it asks for, so it is not offered."""
     # A menu keeps this order (walk 13), never by name: plugins by their manifest's file time (an update moves one to the
     # end), each one's nodes as it declared them.
     def since(plugin_id):
         found = _folder_of(plugin_id)
         return _installed_at(found[0]) if found else 0.
-    from . import plugin_models, plugin_stop
-    rows = []
+    from . import plugin_catalog, plugin_models, plugin_stop, plugin_video_desk
+    rows, able, allowed = [], (), None
     for plugin_id, loaded in sorted(_loaded.items(), key=lambda item: (since(item[0]), item[0])):
         listed = loaded.api.official or bool(loaded.api.models) and plugin_stop.installed_from(plugin_id) == 'registry'
         for name, node in loaded.api.nodes.items():
             models = plugin_models.about(loaded.api.models, name, listed=listed) or plugin_models.own_about(plugin_id, name)
-            here = not (models or {}).get('unsupported')
+            here, asks, inputs = not (models or {}).get('unsupported'), node.get('video_model'), node['inputs']
+            if asks is not None:
+                able = plugin_video_desk.abilities() if able == () else able        # once for all of them, and only where one asks
+                here = here and able is not None and able[0].issuperset(asks)
+                if here:        # a stretch is as long as can be drawn at once, where its author names no less
+                    inputs = [dict(port, longest=min(port.get('longest', able[1]), able[1])) if port['type'] == 'range' else port for port in inputs]
+            stands = node.get('replaces') if node.get('replaces') in REPLACES and node.get('kind') and here else None
+            if stands and not loaded.api.official:
+                allowed = plugin_catalog.stands_in() if allowed is None else allowed        # read once, and only where one asks
+                stands = stands if plugin_stop.installed_from(plugin_id) == 'registry' and stands in allowed.get(plugin_id, ()) else None
             media = any(port['type'] in MEDIA_TYPES for port in node['inputs'] + node['outputs'])
             rows.append(dict(type=plugin_id + '.' + name, plugin=plugin_id, name=name, label=node['label'],
-                             inputs=node['inputs'], outputs=node['outputs'], gpu=node['gpu'], preinstalled=plugin_id in PREINSTALLED,
-                             runs_here=not node['gpu'] and not media, preview=bool(node.get('preview')), models=models if here else None, **({} if here else dict(unsupported=True)),
+                             inputs=inputs, outputs=node['outputs'], gpu=node['gpu'], preinstalled=plugin_id in PREINSTALLED,
+                             runs_here=not node['gpu'] and node.get('video_model') is None and not media, preview=bool(node.get('preview')), models=models if here else None, **({} if here else dict(unsupported=True)),
                              example='/freevideo/plugins/%s/nodes/%s/example' % (plugin_id, name) if node_example(plugin_id, name) else None,
-                             **{key: node[key] for key in ('doing', 'hint') if node.get(key)}, **(dict(category=node['category']) if node.get('category') in CATEGORIES else {})))
+                             **{key: node[key] for key in ('doing', 'hint', 'described', 'agent') if node.get(key)}, **{said: True for said, key in (('asks', 'ask'), ('again', 'again')) if node.get(key)},
+                             **(dict(category=node['category']) if node.get('category') in CATEGORIES else {}),
+                             **(dict(kind=node['kind'], places=node['places']) if node.get('kind') else {}), **(dict(replaces=stands) if stands else {})))
     return rows
 
 
@@ -2720,7 +2825,7 @@ async def run_node(plugin_id, name, values):
     node = loaded.api.nodes.get(name) if loaded is not None else None
     if node is None:
         raise LookupError(name)
-    if node['gpu'] or any(port['type'] in MEDIA_TYPES for port in node['inputs'] + node['outputs']):
+    if node['gpu'] or node.get('video_model') is not None or any(port['type'] in MEDIA_TYPES for port in node['inputs'] + node['outputs']):
         raise ValueError('runs_in_queue')
     values = settled(node['inputs'], values if isinstance(values, dict) else {})
     given = {}

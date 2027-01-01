@@ -1,1 +1,0 @@
-export{Jp as currentNotice,Yp as dismissNotice,Xp as notify,Zp as onNotice}from"./opening-BORraeZF.js";

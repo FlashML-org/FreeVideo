@@ -11,6 +11,7 @@ from contextlib import contextmanager
 BT709, UNSAID, BT601 = 1, 2, 5  # AVColorSpace: the matrix
 LIMITED, FULL = 1, 2            # AVColorRange
 MARKS = (BT709, 1, 1, LIMITED)  # matrix, primaries, transfer, range
+RGB = (0, 1, 1, FULL)           # of a file that keeps red, green and blue as they are
 STRIP = 32                      # rows of colour converted at a time
 
 

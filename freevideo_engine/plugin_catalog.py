@@ -133,13 +133,12 @@ def keep(fetch, snapshot, signed=None):
 
 
 SUMMARY = 'summary.json.gz'
-_codes = {}   # {path: (the file's stamp, what codes() made of it)}
+_codes = {}   # {path: (the file's stamp, the rows _signed() made of it)}
 
 
-def codes():
-    """{id: share code} of every plugin in the signed list as last read here, installed or not; {} when there is none.
-    Believed only as far as its signature shows it again (plugin_registry.kept, then the summary's sha256): anything on
-    this computer can write the file, and a code must never open another plugin than the one the registry gave it to."""
+def _signed():
+    """{id: row} of the signed list as last read here; {} when there is none. Believed only as far as its signature shows it
+    again (plugin_registry.kept, then the summary's sha256): anything on this computer can write the file."""
     from . import plugin_registry
     path = plugin_host.root() / SIGNED
     try:
@@ -155,12 +154,22 @@ def codes():
             checked = plugin_registry.kept(dict(signed=value['signed']))
             if checked is not None:
                 data = base64.b64decode(value['summary'], validate=True)
-                rows = plugin_registry.summary(lambda _: data, checked['snapshot'])
-                found = {i: row['code'] for i, row in rows.items() if isinstance(row, dict) and isinstance(row.get('code'), str)}
+                found = {i: row for i, row in plugin_registry.summary(lambda _: data, checked['snapshot']).items() if isinstance(row, dict)}
         except (OSError, ValueError, KeyError, TypeError, EOFError, zlib.error, binascii.Error):
             found = {}
         known = _codes[str(path)] = (stamp, found)
-    return dict(known[1])
+    return known[1]
+
+
+def codes():
+    """{id: share code} of every plugin in the signed list, installed or not: a code must never open another plugin than the one
+    the registry gave it to."""
+    return {i: row['code'] for i, row in _signed().items() if isinstance(row.get('code'), str)}
+
+
+def stands_in():
+    """{id: what of FreeVideo's own its nodes may stand in for} as the registry signed it: no plugin can allow itself."""
+    return {i: tuple(one for one in row['stands_in'] if isinstance(one, str)) for i, row in _signed().items() if isinstance(row.get('stands_in'), list)}
 
 
 def _kept():

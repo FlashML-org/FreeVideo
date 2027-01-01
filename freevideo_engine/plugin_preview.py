@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import plugin_english, plugin_environment, plugin_host as host
+from . import plugin_edit, plugin_english, plugin_environment, plugin_host as host
 
 SIDE_MOST = 960
 BOX = re.compile(r'[A-Za-z0-9_-]{1,64}')
@@ -274,7 +274,7 @@ def _message(plugin_id, node, body):
     ports = {port['name']: port for port in node['inputs']}
     media, first = {}, next(name for name, port in ports.items() if port['type'] in ('image', 'video'))
     for name, port in ports.items():
-        if port['type'] not in ('image', 'video', 'mask'):
+        if port['type'] not in ('image', 'video', 'mask') or plugin_edit.painted(port):      # nothing is followed for a picture while a slider moves
             continue
         value, kind = inputs.get(name), dict(port, type='image' if port['type'] == 'mask' else port['type'])
         if port.get('many'):

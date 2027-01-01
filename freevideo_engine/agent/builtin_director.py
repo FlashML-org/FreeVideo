@@ -156,12 +156,15 @@ def _ask(ask, prompt, images, schema, max_tokens=1500, *, tell_cancelled=False):
 
 
 class _Ask:
+    def _told(self, prompt, schema):
+        return prompt + '\nReturn only a JSON object matching this schema:\n' + _dump(schema)
+
     def __call__(self, prompt, images, *, schema, max_tokens):
         try:
             if (not isinstance(prompt, str) or not prompt.strip() or not isinstance(images, list)
                     or len(images) > 16 or type(max_tokens) is not int or not 16 <= max_tokens <= 1500):
                 return None
-            instruction = prompt + '\nReturn only a JSON object matching this schema:\n' + _dump(schema)
+            instruction = self._told(prompt, schema)
             for attempt in range(2):
                 try:
                     return _checked(self._reply(instruction, images, max_tokens), schema)
@@ -188,6 +191,11 @@ class JobAsk(_Ask):
     def __init__(self, tools, *, timeout=3600, stop=None):
         self.tools, self.timeout, self.stop = tools, timeout, stop or (lambda: False)
 
+    def _told(self, prompt, schema):
+        # A schema that says no more than "an object" is given back by a small model as its answer. That it is to be JSON, the
+        # job says by itself (format).
+        return prompt if schema == {'type': 'object'} else super()._told(prompt, schema)
+
     def _wait(self, identity):
         left = self.timeout
         while left > 0 and not self.stop():
@@ -197,15 +205,40 @@ class JobAsk(_Ask):
             left -= 25
         raise TimeoutError  # given up: _reply cancels the job; no second try
 
+    def each(self, questions, *, schema, max_tokens):
+        """An answer or None for each (prompt, images), in their order: one job, so the model is loaded once and one time limit
+        holds for all. What is no JSON the model is asked for once more within it."""
+        given = [(self._told(prompt, schema), images) for prompt, images in questions]
+        found = self._answers(given, max_tokens) or []
+        kept = []
+        for index in range(len(given)):
+            try:
+                row = found[index] if index < len(found) else {}
+                kept.append(None if row.get('error') else _checked(row.get('json', row.get('text')), schema))
+            except _Invalid:
+                kept.append(None)
+        return kept
+
     def _reply(self, prompt, images, max_tokens):
-        refs = []
-        for image in images:
-            # A relative Comfy upload name is a reference, never an opened path.
-            if isinstance(image, dict) and 'path' in image:
-                raise ValueError('Local media paths are not accepted')
-            refs.append(spec.media_item(image, '/images', image=True))
-        request = dict(kind='vlm', questions=[dict(text=prompt, images=refs)],
-                       format='json', max_tokens=max_tokens)
+        answers = self._answers([(prompt, images)], max_tokens)
+        if answers is None:
+            return None
+        if len(answers) != 1 or answers[0].get('error'):
+            raise _Invalid('The job did not return one usable answer')
+        return answers[0].get('json', answers[0].get('text'))
+
+    def _answers(self, questions, max_tokens):
+        """What one job says to them, None where it did not end well."""
+        rows = []
+        for prompt, images in questions:
+            refs = []
+            for image in images:
+                # A relative Comfy upload name is a reference, never an opened path.
+                if isinstance(image, dict) and 'path' in image:
+                    raise ValueError('Local media paths are not accepted')
+                refs.append(spec.media_item(image, '/images', image=True))
+            rows.append(dict(text=prompt, images=refs))
+        request = dict(kind='vlm', questions=rows, format='json', max_tokens=max_tokens)
         spec.check(request)
         job = self.tools.submit(request)
         try:
@@ -220,10 +253,7 @@ class JobAsk(_Ask):
             raise QuestionCancelled
         if done.get('status') != 'succeeded':
             return None
-        answers = (done.get('result') or {}).get('answers', [])
-        if len(answers) != 1 or answers[0].get('error'):
-            raise _Invalid('The job did not return one usable answer')
-        return answers[0].get('json', answers[0].get('text'))
+        return (done.get('result') or {}).get('answers', [])
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

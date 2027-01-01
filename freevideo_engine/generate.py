@@ -1489,6 +1489,16 @@ def _run(args):
                             'diagnostic_output': str(destination)}
                 if getattr(args, 'allow_empty_prompt', False):
                     encoding['allow_empty_prompt'] = True
+                second = None
+                if region is not None and region.get('state') is not None:
+                    from .video_state import StateError, said, with_rows
+                    try:
+                        region = with_rows(region, prompt_text)
+                    except StateError as error:
+                        said(region, error)
+                        raise
+                    if region['state']['was'] is not None:
+                        second = encoding['second_prompt'] = for_model(region['state']['was'], words_only=True)[0]
                 if media:
                     from .paths import base_path
                     encoding.update(media=media, geometry=canvas, base=profile['engine'].get('base') or str(base_path()),
@@ -1507,10 +1517,10 @@ def _run(args):
                         staged=bool(preview or refine_source), scale=upscale_factor(args), made_for=made_for, own_points=own_points))
                     if first_pass:
                         encoding['first_pass'] = first_pass
-                conditioning_key = cache_key(encoding['prompt'], media, canvas, first_pass)
+                conditioning_key = cache_key(encoding['prompt'], media, canvas, first_pass, second)
                 encode_request = temporary / 'encode.json'
                 stopped = None
-                if resuming and not media:
+                if resuming and not media and second is None:
                     from .stopped_run import conditioning as stopped_conditioning
                     stopped = stopped_conditioning(destination, condition, encoding)
                 encode_request.write_text(json.dumps(encoding) + '\n', encoding='utf-8')
@@ -1520,7 +1530,7 @@ def _run(args):
                 elif cached and (cached.get('success') is not True or cached.get('conditioning_shape', [])[1:] != [5120]):
                     condition.rename(condition.with_name('conditioning.cache-rejected-' + str(time.time_ns()) + '.pt'))
                     cached = None
-                if not cached and state and task_for(media) == 't2va':
+                if not cached and state and task_for(media) == 't2va' and second is None:
                     cached = tuning.cached_conditioning(state, encoding['prompt'], condition)
                     if cached and encoder_size_mismatch(cached):
                         cached = None
@@ -1615,7 +1625,7 @@ def _run(args):
                             report['input_cache']['note'] = input_cache.note
                     except (OSError, ValueError) as error:
                         report['input_cache']['note'] = str(error)
-                if state and cacheable and task_for(media) == 't2va':
+                if state and cacheable and task_for(media) == 't2va' and second is None:
                     try:
                         tuning.remember_conditioning(state, encoding['prompt'], condition, report['encoding'])
                         tuning.save_state(state)
@@ -1847,6 +1857,10 @@ def _run(args):
                     selected['engine'] = dict(selected['engine'],
                         adaln_task=(selected['engine']['task'] if original_audio is not None
                                     else ANCHOR_ADALN_TASK if anchored else ADALN_TASK))
+                from .video_mask import shown_clean
+                if shown_clean(region):
+                    from .continuation import ADALN_TASK
+                    selected['engine'] = dict(selected['engine'], adaln_task=ADALN_TASK)     # it knows the clean pictures' clock
                 if fast_spec is not None:
                     selected['engine'] = dict(selected['engine'], fast_tier=fast_spec['mode'])
                 if getattr(args, 'shifts', None):

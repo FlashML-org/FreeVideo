@@ -1,1 +1,0 @@
-export{Ft as watchModel}from"./cardparts-Qx-w3mEY.js";

@@ -2573,7 +2573,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         if sparse_used:
             command += ['--sparse-attention', sparse['path']]
         if continue_from is not None:
-            from .continuation import ADALN_TASK, ANCHOR_ADALN_TASK, MISSING, validate_snapshot, summary
+            from .continuation import MISSING, validate_snapshot, summary
             validate_route(task='ref2va' if seen else task_for(extra.get('media', {})), anchor=seen,
                            media=extra.get('media'), original_audio=original_audio is not None)
             if original_audio is not None and continuation is not None:
@@ -2657,7 +2657,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                         state['resumed_from'] = stopped.name
                 state['request_identity'] = request_identity
                 save(run / 'comfy-request.json', state)
+        from .continuation import ADALN_TASK, ANCHOR_ADALN_TASK
         from .sampling_assets import engine_task, given, prepare as prepare_sampling_assets
+        from .video_mask import shown_clean
         def asset_progress(message):
             if progress:
                 progress(dict(message, report_id=report_id))
@@ -2667,7 +2669,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             # Reference audio selects its own tables; match the encoder's choice.
             asset_task = ((ANCHOR_ADALN_TASK if anchored or seen else ADALN_TASK)
                           if continue_from is not None and original_audio is None
-                          else engine_task(extra.get('media', {}), media_base))
+                          else ADALN_TASK if shown_clean(region_edit) else engine_task(extra.get('media', {}), media_base))
             # A video that goes on reads the tables of references, and nobody gave it any.
             asked_by = None if continue_from is not None else given(extra.get('media', {}))
             # Tables follow the step count; the cache is carried for exact level recognition.

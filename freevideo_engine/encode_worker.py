@@ -604,6 +604,20 @@ def _encode(args, request, resident, trace):
                 del stage_encoded
             torch.cuda.synchronize()
             loading['early_reference_extra_encode_seconds'] = time.perf_counter() - extra_started if stages[1:] else 0.
+        second = None
+        if request.get('second_prompt') is not None:
+            # The words for what a video shows now, beside those for what it is to become (video_state).
+            from .media_encoding import engine_audio_tags
+
+            def words(prompt, given):
+                return text_encoder.tokenize(clip, engine_audio_tags(prompt, given.get('minimax_ref_items')), ref_items=given.get('minimax_ref_items'))
+            tokens = words(request['second_prompt'], {})       # words alone: no reference goes with them
+            second_encoded, loading['second_prompt_attempts'] = encode_with_recovery(
+                clip, tokens, torch, phase, workspace=workspace, reader=reader, guard=guard, budget_bytes=budget_bytes,
+                pin_bytes=pin_bytes, on_placed=on_placed, reserve_bytes=retry_reserve, room_cap_bytes=room_cap,
+                make_way=make_way if beside else None)
+            second = to_cache(second_encoded, request['second_prompt'])
+            del second_encoded
         # Finish async forward work at the existing conditioning boundary, so
         # it is not attributed to packing/saving on the host.
         torch.cuda.synchronize()
@@ -627,6 +641,8 @@ def _encode(args, request, resident, trace):
     value['task'] = task
     if early_reference is not None:
         value['early_reference'] = early_reference
+    if second is not None:
+        value['second'] = second
     torch.cuda.synchronize()
     prompt_encode_seconds = time.perf_counter() - encode_started
     if request.get('release_gpu') and resident is not None:

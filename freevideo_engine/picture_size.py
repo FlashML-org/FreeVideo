@@ -46,6 +46,11 @@ def contain(image, size, resample=None):
     return resize(image, size, resample)
 
 
+def within(image, side, resample=None):
+    """The whole picture, no side longer than `side`, never larger than it was."""
+    return image if max(image.size) <= side else contain(image, (side, side), resample)
+
+
 def shrink(image, side):
     """`image.thumbnail((side, side))` of a decoded RGB picture, as a new one: no side longer than `side`, never larger than it was.
     One with transparency or a palette is converted first by the caller; as it is, it would come out otherwise than there."""

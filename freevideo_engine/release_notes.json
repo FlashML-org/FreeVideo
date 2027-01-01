@@ -1,33 +1,66 @@
 {
   "schema": 1,
-  "product_version": "0.9.1",
+  "product_version": "0.9.2",
   "en": {
-    "summary": "The quality level can be chosen for MAGI-2 on Windows; more reference images can be used when editing an image; older creations can be browsed and searched.",
+    "summary": "Plugins can be installed by pasting a GitHub address; the workflows that come with a plugin appear on the canvas; videos can be edited with a plugin.",
     "changes": [
-      "MAGI-2: on Windows, the quality level can be chosen in the creation panel and on the Speed page.",
-      "Finding creations: when choosing from creations, scroll down for older images and videos; when a search finds many results, \"More\" shows the rest.",
-      "Images: more reference images can go with the one being edited; how many depends on the model.",
-      "Canvas: from the right-click menu of a video you uploaded, you can also start a new video from its last frame, take a frame, or upscale it.",
-      "Downloads: a mirror address can be set under \"Advanced\" in Settings › Downloads.",
-      "Phone: upright videos are centered without black sides; the buttons in the comparison window are laid out more neatly.",
-      "Compare: in the comparison window, Space plays or pauses all, and M turns the sound on or off.",
-      "Diagnostic report: with MAGI-2, the report says how long each step took."
+      "Plugins: choose \"Install\" on the Plugins page and paste a plugin's GitHub address to install it; new versions are updated there too.",
+      "Plugin workflows: after a plugin is installed, the workflows that come with it appear under \"Workflows\" on the canvas, grouped by plugin.",
+      "Video editing: with the FreeDirector plugin installed, mark something in a video and describe the change in a sentence, such as making a teapot golden or adding another one like it; it works on the canvas, in Create, in Edit and in Creations.",
+      "Agent: add an Agent card on the canvas, connect your own Claude Code, and link it to an Edit video card; a sentence is then enough to change a video, without marking anything.",
+      "Canvas: once a shot card is done, Download, View, Duplicate and Delete stand under it.",
+      "ComfyUI workflows: drop a .json file on the canvas or the creation panel, and the prompt, size, length and LoRAs that can be read from it are filled in.",
+      "Updates: Settings shows what a new version changes before you update.",
+      "Phones: in Edit, parts are easier to select by touch, and the box for Auto edit is wider.",
+      "Menus: long menus scroll to the end, and Expand image has a row of its own.",
+      "Redraw area: fixed a problem where, for videos of some lengths, a finished redraw was reported as not finished."
     ]
   },
   "zh": {
-    "summary": "MAGI-2 在 Windows 上可以选择质量档位；编辑图片时可以加入更多参考图；可以查看和搜索更早的作品。",
+    "summary": "粘贴 GitHub 地址就能安装插件；插件自带的工作流会出现在画布上；视频可以用插件编辑。",
     "changes": [
-      "MAGI-2：Windows 上可以在创作面板和加速页选择质量档位。",
-      "查找作品：从作品中选择时，往下滚动可以看到更早的图片和视频；全局搜索结果较多时，点“更多”继续查看。",
-      "图像：编辑图片时，可以加入更多参考图，数量由所选模型决定。",
-      "画布：自己上传的视频，也可以在右键菜单里从末帧开始新视频、提取一帧或放大。",
-      "下载：设置“下载”的“高级”里可以填写镜像地址。",
-      "手机：竖版视频居中显示，没有黑边；对比窗口的按钮排列更整齐。",
-      "对比：在对比窗口里，按空格一起播放或暂停，按 M 打开或关闭声音。",
-      "诊断报告：使用 MAGI-2 时，报告会写明每一步用了多久。"
+      "插件：在插件页点“安装”，粘贴插件的 GitHub 地址就能安装；有新版时，在插件页更新。",
+      "插件工作流：安装插件后，它自带的工作流会出现在画布的“工作流”里，按插件名排列。",
+      "视频编辑：安装 FreeDirector 插件后，圈出要改的东西，写一句话就能修改视频，例如把茶壶改成金色，或再放一个一样的；画布、创作面板、剪辑视图和作品库都能用。",
+      "Agent：在画布上添加 Agent 卡，连接自己的 Claude Code，再连到视频编辑卡，写一句话就能修改视频，不用圈选。",
+      "画布：视频卡做好以后，下载、查看、创建副本、删除等按钮排在卡片下方。",
+      "ComfyUI 工作流：把 .json 文件拖到画布或创作面板，能读出的提示词、尺寸、时长和 LoRA 会填好。",
+      "更新：设置里可以先看到新版本改了什么，再决定是否更新。",
+      "手机：剪辑视图里点选片段更稳，自动剪辑的输入框更宽。",
+      "菜单：较长的菜单可以完整滚动查看，“扩展画面”单独成一行。",
+      "局部重绘：修复部分时长的视频重绘完成后，提示“没完成”的问题。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.9.1",
+      "en": {
+        "summary": "The quality level can be chosen for MAGI-2 on Windows; more reference images can be used when editing an image; older creations can be browsed and searched.",
+        "changes": [
+          "MAGI-2: on Windows, the quality level can be chosen in the creation panel and on the Speed page.",
+          "Finding creations: when choosing from creations, scroll down for older images and videos; when a search finds many results, \"More\" shows the rest.",
+          "Images: more reference images can go with the one being edited; how many depends on the model.",
+          "Canvas: from the right-click menu of a video you uploaded, you can also start a new video from its last frame, take a frame, or upscale it.",
+          "Downloads: a mirror address can be set under \"Advanced\" in Settings › Downloads.",
+          "Phone: upright videos are centered without black sides; the buttons in the comparison window are laid out more neatly.",
+          "Compare: in the comparison window, Space plays or pauses all, and M turns the sound on or off.",
+          "Diagnostic report: with MAGI-2, the report says how long each step took."
+        ]
+      },
+      "zh": {
+        "summary": "MAGI-2 在 Windows 上可以选择质量档位；编辑图片时可以加入更多参考图；可以查看和搜索更早的作品。",
+        "changes": [
+          "MAGI-2：Windows 上可以在创作面板和加速页选择质量档位。",
+          "查找作品：从作品中选择时，往下滚动可以看到更早的图片和视频；全局搜索结果较多时，点“更多”继续查看。",
+          "图像：编辑图片时，可以加入更多参考图，数量由所选模型决定。",
+          "画布：自己上传的视频，也可以在右键菜单里从末帧开始新视频、提取一帧或放大。",
+          "下载：设置“下载”的“高级”里可以填写镜像地址。",
+          "手机：竖版视频居中显示，没有黑边；对比窗口的按钮排列更整齐。",
+          "对比：在对比窗口里，按空格一起播放或暂停，按 M 打开或关闭声音。",
+          "诊断报告：使用 MAGI-2 时，报告会写明每一步用了多久。"
+        ]
+      }
+    },
     {
       "product_version": "0.9.0",
       "en": {
@@ -418,43 +451,6 @@
           "安装和更新：Windows 上第一次安装不再下载 Git；下载被挡住时会换一种方式接着下；磁盘出错、断开或没有写入权限时，会写明是哪一种；很深的 Windows 文件夹里也能下载模型。",
           "磁盘占用：做完的视频留下的记录更小；安装时用过的临时文件，检查通过后会自动清理。",
           "修复：启动器停止响应时，可以直接打开新的启动器；永久删除画布后，画布上写过的文字也会从画布记录中清除；清理文件和删除对话时，会保留作品仍在使用的图片。另外改进了本机访问的安全检查。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.7.8",
-      "en": {
-        "summary": "An easier first start, a better canvas and library, and a page that shows where the time went.",
-        "changes": [
-          "First start: every place shows the same download progress and time left; if the graphics card cannot make videos, the launcher says why before installing.",
-          "Disk space: some working files are cleared once a video is finished, and those from earlier videos once after the update. Your creations stay.",
-          "Canvas, cards: a copied card keeps its incoming links; a waiting card says how many tasks are before it and what is being made; a quality chosen anew is the one used. With many cards and links, dragging is smoother.",
-          "Canvas history and Autopilot: snapshots in the canvas history have small pictures; with no AI assistant connected, a white model preview in Autopilot can still make the video or open in Create.",
-          "Canvas, voice: characters that speak with your own recording sound closer to it; the recording and the lines need to be in the same language.",
-          "Create: drag reference images to reorder them, and the prompt follows; Generate pressed during an upload starts once it is done; single, batch, loop and preview only share one menu; the media section folds once it holds something.",
-          "Images and Library: the keys stand right under the image, with its name; an image's report stays available after a restart; search, Favorites and Recently deleted are tidier; Large on a phone shows a bigger creation; when a creation cannot be deleted, the reason is shown.",
-          "Generation speed: after a few videos of the same kind, a new page says whether one was faster or slower than usual, and at which step. Open it from a creation's information or the task panel.",
-          "LoRA: after a LoRA is added or removed, videos with other LoRAs start sooner, without reading the whole video model again.",
-          "Going back to an older version: if FreeVideo was open, it opens again by itself (0.7.1 and later); the desktop icon opens the version you chose; offline installations can go back to one used before, from 0.7.7 on.",
-          "Also: a character made from a photo of a person keeps the look of a photo in all four views; when a video cannot be made for lack of memory, the sizes and lengths that fit now are listed; prompt enhance keeps the lines you wrote more completely and people in the place you name; after the network drops, pages reconnect and catch up; videos saved from a canvas no longer carry the prompt; reports leave out more text that may come from a prompt.",
-          "Fixed: videos made in Create could not be deleted; on some computers the launcher opened as a white window and did not respond."
-        ]
-      },
-      "zh": {
-        "summary": "第一次使用更顺，画布和作品库更好用；可以看到每次生成的时间用在哪里。",
-        "changes": [
-          "第一次使用：下载视频模型时，各处显示同一个进度和剩余时间；显卡不能生成视频时，启动器会在安装之前写明原因。",
-          "磁盘空间：视频完成后，会自动清理一部分不再需要的中间文件；以前留下的，更新后也会清理一次。作品不受影响。",
-          "画布 · 卡片：复制卡片时会保留连入的线，方便用同一组参考接着做下一条；排队中的卡片会写明前面还有几个任务、正在做什么；改选质量后，按新选的档位生成。卡片和连线很多时，拖动更流畅。",
-          "画布历史和 AI 全自动：画布历史里的快照带小图；没有连接 AI 助手时，“AI 全自动”里的白模预览也能直接生成视频，或在创作面板打开。",
-          "画布 · 声音：用自己的录音让角色说话时，声音更接近录音；录音和台词需要是同一种语言。",
-          "创作：参考图可以拖动换次序，提示词里的编号跟着改；素材还在上传时点“生成”，传完会自动开始；单次、批量、循环和只生成预览，都在生成键旁的同一个菜单里；加了素材后，素材区可以收起。",
-          "图像和作品库：图片下方的键紧挨图片，并写出图片的名称；图片的生成报告会一直保留，重新启动后也能下载；作品库的搜索、收藏和“最近删除”重新整理过，手机上选“大图”可以放大看作品；作品删不掉时会写明原因。",
-          "生成速度：新增“生成速度”页，同类视频做过几次以后，会写明这次和平时相比是快是慢、慢在哪一步。从作品的信息或任务面板打开。",
-          "LoRA：增减 LoRA 后，用其他 LoRA 的视频不再重新读取整个视频模型，开始得更快。",
-          "退回旧版本：退回时 FreeVideo 如果开着，会自动重新打开（0.7.1 及以后的版本）；桌面图标会打开选定的版本；离线安装可以退回用过的版本（0.7.7 起）。",
-          "其他：上传真人照片做角色时，四视图保持照片的样子；因内存不够没能生成时，会列出现在能做的尺寸和时长；提示词增强更完整地保留写好的台词，人物会留在写明的地点；网络中断后会自动重新连接并补上进度；从画布下载和导出的视频不再带提示词；诊断报告会去掉更多可能含有提示词的内容。",
-          "修复：从创作面板做的视频删不掉；部分电脑上启动器打开后白屏、没有响应。"
         ]
       }
     }

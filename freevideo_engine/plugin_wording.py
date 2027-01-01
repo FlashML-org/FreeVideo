@@ -7,6 +7,8 @@ setting with no default) and points out what an author may have a reason for (a 
 """
 import re
 
+from .plugin_edit import PICKS
+
 # How long a name may be on a card: (Chinese characters, letters); one with both is measured by its share of each.
 NODE_MOST, PORT_MOST, HINT_MOST = (10, 24), (6, 18), (24, 60)
 MEDIA = ('image', 'video', 'audio', 'mask')
@@ -68,7 +70,7 @@ def read(nodes, name=None, units=None):
     certain = name_problems(name, latin=False) if name else []
     for problem in name_problems(name) if name else []:
         (rows if problem in certain else hints).append(('plugin.json', 'the plugin\'s name %s' % problem, 'a short plain name of what it does'))
-    from .plugin_host import CATEGORIES
+    from .plugin_host import CATEGORIES, REPLACES
     for key, node in nodes.items():
         where = 'node %s' % key
         found = name_problems(node['label'])
@@ -78,6 +80,8 @@ def read(nodes, name=None, units=None):
         if (units or node.get('category')) and node.get('category') not in CATEGORIES:
             hints.append((where, 'has no category, so it is listed under "Other"' if node.get('category') is None else 'its category "%s" is not known' % node['category'],
                           'category=\'look\' in api.node, one of %s: people find it there' % ', '.join(CATEGORIES)))
+        if node.get('replaces') and node['replaces'] not in REPLACES:
+            hints.append((where, 'its replaces "%s" is not known' % node['replaces'], 'one of %s, or leave it out' % ', '.join(REPLACES)))
         if units and not node.get('hint'):
             hints.append((where, 'has no line that says what it takes and gives', "hint={'en': 'Takes the colours of a photo you like', 'zh': '套用你喜欢的照片的色调'} in api.node"))
         elif node.get('hint') and any(_long(_said(node['hint'], language), HINT_MOST) for language in ('zh', 'en')):
@@ -94,7 +98,7 @@ def read(nodes, name=None, units=None):
         code = [port['name'] for port in settings if _said(port['label'], 'en')[:1].islower()]
         if code:
             hints.append((where, 'settings that read like code: ' + ', '.join(code[:8]), 'name a setting by what a person sees change, such as 强度 / Strength'))
-        empty = [port['name'] for port in settings if port['type'] not in ('text', 'file') and 'default' not in port]
+        empty = [port['name'] for port in settings if port['type'] not in ('text', 'file') + PICKS and 'default' not in port]
         if empty:
             rows.append((where, 'settings with no default: ' + ', '.join(empty[:8]), 'default=...: the plugin gives a good result with nothing changed'))
         bare = [port['name'] for port in settings if units and port['type'] == 'number' and not port.get('unit')]

@@ -806,6 +806,9 @@ def failed_at(error):
             at[key] = words
     if 'said' in at and isinstance(error.get('by'), str):
         at['by'] = error['by'][:200]
+    for key, most in (('agent', 80), ('agent_said', 300)):      # what the person's own agent is called, and why it could not do it: plain words
+        if isinstance(error.get(key), str) and error[key].strip():
+            at[key] = ' '.join(error[key].split())[:most]
     return at
 
 
@@ -1789,7 +1792,7 @@ def source_kind(card):
         return 'video'
     if card['type'] == 'enhance':  # the words it wrote, as a text card's
         return 'text'
-    if card['type'] in ('image', 'text', 'cast', 'lora', 'skill'):
+    if card['type'] in ('image', 'text', 'cast', 'lora', 'skill', 'agent'):
         return card['type']
     return ref_kind(current_ref(card) or '')
 

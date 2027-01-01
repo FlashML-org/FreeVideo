@@ -613,7 +613,7 @@ jobs:
           @'
           """Release check: which installed code folders this launcher takes as whole, and which as holding two versions.
 
-              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe> <0.7.6 FreeVideo.exe> <0.7.7 FreeVideo.exe> <0.7.8 FreeVideo.exe> <0.7.9 FreeVideo.exe> <0.7.10 FreeVideo.exe> <0.7.11 FreeVideo.exe> <0.7.12 FreeVideo.exe> <0.7.13 FreeVideo.exe> <0.7.14 FreeVideo.exe> <0.7.15 FreeVideo.exe> <0.8.0 FreeVideo.exe> <0.8.1 FreeVideo.exe> <0.8.2 FreeVideo.exe> <0.9.0 FreeVideo.exe>
+              python folders.py <work folder> <new FreeVideo.exe> <0.6.29 FreeVideo.exe> <0.7.3 FreeVideo.exe> <0.7.4 FreeVideo.exe> <0.7.5 FreeVideo.exe> <0.7.6 FreeVideo.exe> <0.7.7 FreeVideo.exe> <0.7.8 FreeVideo.exe> <0.7.9 FreeVideo.exe> <0.7.10 FreeVideo.exe> <0.7.11 FreeVideo.exe> <0.7.12 FreeVideo.exe> <0.7.13 FreeVideo.exe> <0.7.14 FreeVideo.exe> <0.7.15 FreeVideo.exe> <0.8.0 FreeVideo.exe> <0.8.1 FreeVideo.exe> <0.8.2 FreeVideo.exe> <0.9.0 FreeVideo.exe> <0.9.1 FreeVideo.exe>
 
           Each launcher's own code writes its folder, as at an installation. A whole folder taken for a damaged one would be
           installed again at every start; a mixed one taken for whole does not start.
@@ -663,7 +663,7 @@ jobs:
           def main():
               work = Path(sys.argv[1]).resolve() / 'Free Video \u4e2d\u6587 (1)'
               os.environ.update(FREEVIDEO_LAUNCHER_HOME=str(work / 'launcher-home'))
-              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8', '0.7.9', '0.7.10', '0.7.11', '0.7.12', '0.7.13', '0.7.14', '0.7.15', '0.8.0', '0.8.1', '0.8.2', '0.9.0'), sys.argv[2:21])]
+              new, *earlier = [unpack(Path(p).resolve(), work / name) for name, p in zip(('new', '0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8', '0.7.9', '0.7.10', '0.7.11', '0.7.12', '0.7.13', '0.7.14', '0.7.15', '0.8.0', '0.8.1', '0.8.2', '0.9.0', '0.9.1'), sys.argv[2:22])]
               sys.path.insert(0, str(new))
               from freevideo_engine import installed_files
               from freevideo_engine.desktop_runtime import compare_source, own_code_broken, source_damaged
@@ -675,7 +675,7 @@ jobs:
               deep = deploy(new, work / ('long ' * 24).strip() / 'engine')
               check('also below a long path (%d characters)' % len(str(deep)), not source_damaged(deep) and not source_damaged(deep, ours), deep)
               folders = {}
-              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8', '0.7.9', '0.7.10', '0.7.11', '0.7.12', '0.7.13', '0.7.14', '0.7.15', '0.8.0', '0.8.1', '0.8.2', '0.9.0'), earlier):
+              for name, bundle in zip(('0.6.29', '0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8', '0.7.9', '0.7.10', '0.7.11', '0.7.12', '0.7.13', '0.7.14', '0.7.15', '0.8.0', '0.8.1', '0.8.2', '0.9.0', '0.9.1'), earlier):
                   folders[name] = folder = deploy(bundle, work / ('engine ' + name))
                   check('the folder %s wrote is whole, and other code than ours' % name,
                         not source_damaged(folder) and not source_damaged(folder, ours) and compare_source(ours, folder) is False, folder)
@@ -711,7 +711,7 @@ jobs:
               check('an offline installation of 0.6.29 gets this code before it starts', first(folders['0.6.29']) is True)
               check('a mixed one too', first(halfway) is True)
               check('one that has it starts as it is, not again and again', not first(again) and not first(ours))
-              for name in ('0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8', '0.7.9', '0.7.10', '0.7.11', '0.7.12', '0.7.13', '0.7.14', '0.7.15', '0.8.0', '0.8.1', '0.8.2', '0.9.0'):
+              for name in ('0.7.3', '0.7.4', '0.7.5', '0.7.6', '0.7.7', '0.7.8', '0.7.9', '0.7.10', '0.7.11', '0.7.12', '0.7.13', '0.7.14', '0.7.15', '0.8.0', '0.8.1', '0.8.2', '0.9.0', '0.9.1'):
                   check('one of %s starts as it is' % name, not first(folders[name]) and installed_files.runs_alone(folders[name]))
               print('%d failed' % len(failed), flush=True)
               sys.exit(1 if failed else 0)
@@ -720,12 +720,12 @@ jobs:
           if __name__ == '__main__':
               main()
           '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'folders.py') -Encoding utf8
-          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7', 'v0.7.8', 'v0.7.9', 'v0.7.10', 'v0.7.11', 'v0.7.12', 'v0.7.13', 'v0.7.14', 'v0.7.15', 'v0.8.0', 'v0.8.1', 'v0.8.2', 'v0.9.0') {
+          foreach ($tag in 'v0.6.29', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7', 'v0.7.8', 'v0.7.9', 'v0.7.10', 'v0.7.11', 'v0.7.12', 'v0.7.13', 'v0.7.14', 'v0.7.15', 'v0.8.0', 'v0.8.1', 'v0.8.2', 'v0.9.0', 'v0.9.1') {
             gh release download $tag -R FlashML-org/FreeVideo -p FreeVideo.exe -D (Join-Path $env:RUNNER_TEMP $tag)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
-          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.6/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.7/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.8/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.9/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.10/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.11/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.12/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.13/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.14/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.15/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.8.0/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.8.1/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.8.2/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.9.0/FreeVideo.exe')
+          python -B (Join-Path $env:RUNNER_TEMP 'folders.py') (Join-Path $env:RUNNER_TEMP 'fv') $exe (Join-Path $env:RUNNER_TEMP 'v0.6.29/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.3/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.4/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.5/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.6/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.7/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.8/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.9/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.10/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.11/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.12/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.13/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.14/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.7.15/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.8.0/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.8.1/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.8.2/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.9.0/FreeVideo.exe') (Join-Path $env:RUNNER_TEMP 'v0.9.1/FreeVideo.exe')
           if ($LASTEXITCODE -ne 0) { Write-Host '::warning::The code-folder check failed on Windows; read it before promoting.' }
           exit $LASTEXITCODE
   windows-own-cache:
@@ -3034,7 +3034,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [v0.6.17, v0.6.18, v0.6.29, v0.7.3, v0.7.4, v0.7.5, v0.7.6, v0.7.7, v0.7.8, v0.7.9, v0.7.10, v0.7.11, v0.7.12, v0.7.13, v0.7.14, v0.7.15, v0.8.0, v0.8.1, v0.8.2, v0.9.0]
+        from: [v0.6.17, v0.6.18, v0.6.29, v0.7.3, v0.7.4, v0.7.5, v0.7.6, v0.7.7, v0.7.8, v0.7.9, v0.7.10, v0.7.11, v0.7.12, v0.7.13, v0.7.14, v0.7.15, v0.8.0, v0.8.1, v0.8.2, v0.9.0, v0.9.1]
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -3317,7 +3317,7 @@ jobs:
           exit $LASTEXITCODE
       - name: The small update, made here, in place of the whole launcher
         # Decides only whether the small update is offered (read its log before that); the stage goes on without it.
-        if: matrix.from == 'v0.9.0' && !cancelled()
+        if: matrix.from == 'v0.9.1' && !cancelled()
         shell: pwsh
         timeout-minutes: 8
         run: |
@@ -4008,7 +4008,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/rel/$2"
             for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$2/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$1/$name"; done
           }
-          fetch v0.9.0 v0.9.0
+          fetch v0.9.1 v0.9.1
           cat > "$RUNNER_TEMP/check/back_check.py" <<'EOF'
           """Going back to the previous version, with the packages themselves (Windows and Linux).
 
@@ -4394,7 +4394,7 @@ jobs:
               sys.exit(main())
           EOF
           python -B "$RUNNER_TEMP/check/back_check.py" describe new/FreeVideo-Mac-arm64.dmg new/launcher-build.json "$RUNNER_TEMP/rel/new"
-          python -B "$RUNNER_TEMP/check/older_app.py" "$RUNNER_TEMP/older" "$RUNNER_TEMP/rel/v0.9.0" "$RUNNER_TEMP/rel/new"
+          python -B "$RUNNER_TEMP/check/older_app.py" "$RUNNER_TEMP/older" "$RUNNER_TEMP/rel/v0.9.1" "$RUNNER_TEMP/rel/new"
   windows-silent-start:
     # A page service that is alive, writes nothing and never listens: held by another program, or standing still. Its log is read before the release: anything but VERDICT: PASS is red.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
@@ -4699,8 +4699,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'the source was not downloaded' }
           Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
           $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
-          fetch 'v0.8.2'
-          python -B .github/checks/update_without_curl.py $env:CASE $source "$rel/v0.8.2" "$rel/new" "$env:RUNNER_TEMP/walk"
+          fetch 'v0.9.0'
+          python -B .github/checks/update_without_curl.py $env:CASE $source "$rel/v0.9.0" "$rel/new" "$env:RUNNER_TEMP/walk"
           exit $LASTEXITCODE
       - name: curl is let start again, also after a fault, a time limit or a cancelled run
         if: always()
@@ -4934,8 +4934,8 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          fetch 'v0.9.0'
-          python -B .github/checks/first_click.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.9.0" "$rel/new"
+          fetch 'v0.9.1'
+          python -B .github/checks/first_click.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.9.1" "$rel/new"
           exit $LASTEXITCODE
       - name: The times, and what was there when no window came
         if: ${{ !cancelled() }}
@@ -5000,9 +5000,9 @@ jobs:
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
           $versions = switch ($env:CASE) {
-            { $_ -in 'small', 'gone' } { 'v0.8.2', 'v0.9.0' }
+            { $_ -in 'small', 'gone' } { 'v0.9.0', 'v0.9.1' }
             'old' { , 'v0.6.18' }
-            default { , 'v0.9.0' }
+            default { , 'v0.9.1' }
           }
           foreach ($v in $versions) { fetch $v }
           $folders = @($versions | ForEach-Object { "$rel/$_" }) + "$rel/new"
@@ -5048,7 +5048,7 @@ jobs:
           path: new
       - name: Back, opened twice, and forward again
         run: |
-          versions=(v0.9.0); if [ "$CASE" = fetched ]; then versions=(v0.8.2 v0.9.0); fi
+          versions=(v0.9.1); if [ "$CASE" = fetched ]; then versions=(v0.9.0 v0.9.1); fi
           folders=()
           for v in "${versions[@]}"; do
             mkdir -p "$RUNNER_TEMP/rel/$v"; folders+=("$RUNNER_TEMP/rel/$v")
@@ -5108,8 +5108,8 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          fetch 'v0.8.2'
-          python -B .github/checks/real_update.py $env:RUNNER_TEMP/walk "$rel/v0.8.2"
+          fetch 'v0.9.0'
+          python -B .github/checks/real_update.py $env:RUNNER_TEMP/walk "$rel/v0.9.0"
           exit $LASTEXITCODE
       - name: What ran at each moment, the pictures and the folder of the launcher
         if: ${{ !cancelled() }}
@@ -5151,7 +5151,7 @@ jobs:
       - name: It asks, downloads, changes and opens by itself
         run: |
           mkdir -p "$RUNNER_TEMP/rel"
-          for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/v0.8.2/$name"; done
+          for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$RUNNER_TEMP/rel/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/v0.9.0/$name"; done
           python -B .github/checks/real_update.py "$RUNNER_TEMP/walk" "$RUNNER_TEMP/rel"
   macos-issuers:
     # The app asks for a new version on a Mac that never had a Python installed. Its log is read before the release: anything but VERDICT: PASS is red.
@@ -5231,12 +5231,12 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.9.0.zip"
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/source.zip" "https://github.com/FlashML-org/FreeVideo/archive/refs/tags/v0.9.1.zip"
           if ($LASTEXITCODE) { throw 'the source was not downloaded' }
           Expand-Archive "$env:RUNNER_TEMP/source.zip" "$env:RUNNER_TEMP/source"
           $source = (Get-ChildItem "$env:RUNNER_TEMP/source" -Directory | Select-Object -First 1).FullName
-          fetch 'v0.9.0'
-          python -B .github/checks/source_layout_check.py $env:CASE $env:RUNNER_TEMP/walk $source "$rel/v0.9.0" "$rel/new"
+          fetch 'v0.9.1'
+          python -B .github/checks/source_layout_check.py $env:CASE $env:RUNNER_TEMP/walk $source "$rel/v0.9.1" "$rel/new"
           exit $LASTEXITCODE
   windows-after-stuck:
     # The earlier launcher does not answer; the new file opened by hand takes over. Its log is read before the release: anything but VERDICT: PASS is red.
@@ -5289,8 +5289,8 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          fetch 'v0.9.0'
-          python -B .github/checks/stuck_check.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.9.0" "$rel/new"
+          fetch 'v0.9.1'
+          python -B .github/checks/stuck_check.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.9.1" "$rel/new"
           exit $LASTEXITCODE
   windows-package-updates:
     # The packages of the engine follow the new version. Its log is read before the release: anything but VERDICT: PASS is red.
@@ -5631,6 +5631,24 @@ jobs:
             ${{ runner.temp }}/plugins/service.log
           if-no-files-found: ignore
           retention-days: 7
+      - name: A plugin from the address of a repository, installed, updated and uninstalled
+        if: ${{ !cancelled() && matrix.case == 'space' }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $env:FV_PAGE_PYTHON = (Get-Command python).Source
+          $engine = (Get-ChildItem $env:RUNNER_TEMP/whole -Recurse -Depth 3 -Directory -Filter FreeVideo-engine | Select-Object -First 1).FullName
+          python -B .github/checks/plugins_address.py $engine $env:RUNNER_TEMP/plugins-address
+          exit $LASTEXITCODE
+      - name: A card asks the assistant that is connected
+        if: ${{ !cancelled() && matrix.case == 'space' }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $env:FV_PAGE_PYTHON = (Get-Command python).Source
+          $engine = (Get-ChildItem $env:RUNNER_TEMP/whole -Recurse -Depth 3 -Directory -Filter FreeVideo-engine | Select-Object -First 1).FullName
+          python -B .github/checks/agent_card_walk.py $engine $env:RUNNER_TEMP/agent-card
+          exit $LASTEXITCODE
       - name: The case that needs a real Windows and the engine, by its name
         if: ${{ !cancelled() && matrix.case == 'space' }}
         timeout-minutes: 10
@@ -6357,9 +6375,9 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          fetch 'v0.9.0'
+          fetch 'v0.9.1'
           $case, $language = $env:CASE -split '-'
-          python -B .github/checks/version_question.py $case $language $env:RUNNER_TEMP/walk "$rel/v0.9.0" "$rel/new"
+          python -B .github/checks/version_question.py $case $language $env:RUNNER_TEMP/walk "$rel/v0.9.1" "$rel/new"
           exit $LASTEXITCODE
       - name: The pictures of every question
         if: ${{ !cancelled() }}
@@ -6422,8 +6440,8 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          fetch 'v0.9.0'
-          python -B .github/checks/icon_question.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.9.0" "$rel/new"
+          fetch 'v0.9.1'
+          python -B .github/checks/icon_question.py $env:CASE $env:RUNNER_TEMP/walk "$rel/v0.9.1" "$rel/new"
           exit $LASTEXITCODE
       - name: The pictures of every question
         if: ${{ !cancelled() }}
@@ -6487,9 +6505,9 @@ jobs:
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
           $folders = switch ($env:CASE) {
-            'before' { , 'v0.9.0' }
-            'real' { 'v0.8.2', 'v0.9.0' }
-            default { , 'v0.9.0' }
+            'before' { , 'v0.9.1' }
+            'real' { 'v0.9.0', 'v0.9.1' }
+            default { , 'v0.9.1' }
           }
           foreach ($v in $folders) { fetch $v }
           $folders = @($folders | ForEach-Object { "$rel/$_" })
@@ -6720,9 +6738,9 @@ jobs:
           $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
           python -B .github/checks/back_check.py describe $exe $build $rel/new
           if ($LASTEXITCODE) { throw 'the new package was not described' }
-          fetch 'v0.9.0'
+          fetch 'v0.9.1'
           $case, $language = $env:CASE -split '-'
-          python -B .github/checks/desktop_refused.py $case $language $env:RUNNER_TEMP/walk "$rel/v0.9.0" "$rel/new"
+          python -B .github/checks/desktop_refused.py $case $language $env:RUNNER_TEMP/walk "$rel/v0.9.1" "$rel/new"
           exit $LASTEXITCODE
       - name: The pictures of every window
         if: ${{ !cancelled() }}
@@ -8041,7 +8059,7 @@ jobs:
           $env:OLD = (curl.exe -fsSL -o NUL -w '%{url_effective}' https://github.com/FlashML-org/FreeVideo/releases/latest).Split('/')[-1]
           "$env:OLD -> $env:NEW"
           if ($env:OLD -notmatch '^v\d+\.\d+\.\d+$' -or $env:OLD -eq $env:NEW) { throw 'there is no earlier release that is the latest' }
-          $env:OLD = 'v0.8.2'; "here $env:OLD -> $env:NEW"
+          $env:OLD = 'v0.9.0'; "here $env:OLD -> $env:NEW"
           $at = 'https://github.com/FlashML-org/FreeVideo/releases/download'
           curl.exe -sSL --retry 3 -o $env:RUNNER_TEMP/new.json -w '%{http_code}' "$at/$env:NEW/update-windows.json" | Tee-Object -Variable code
           if ($code -ne '200') { throw "$env:NEW is not public" }
@@ -8108,7 +8126,7 @@ jobs:
           OLD=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/FlashML-org/FreeVideo/releases/latest); OLD=${OLD##*/}
           echo "$OLD -> $NEW"
           [[ "$OLD" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$OLD" != "$NEW" ]] || { echo 'there is no earlier release that is the latest'; exit 2; }
-          OLD=v0.8.2; echo "here $OLD -> $NEW"
+          OLD=v0.9.0; echo "here $OLD -> $NEW"
           code=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/new.json" -w '%{http_code}' "$at/$NEW/update-macos.json")
           [ "$code" = 200 ] || { echo "$NEW is not public"; exit 2; }
           for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 3 -o "$rel/$name" "$at/$OLD/$name"; done
@@ -8258,7 +8276,7 @@ jobs:
           ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
           count() { pgrep -f "$1/Contents/MacOS/" | wc -l | tr -d ' '; }
           stop() { for p in $(pgrep -f "$1/Contents/MacOS/"); do kill "$p" 2>/dev/null; done; }
-          for v in v0.6.17 v0.6.18 v0.6.29 v0.7.3 v0.7.4 v0.7.5 v0.7.6 v0.7.7 v0.7.8 v0.7.9 v0.7.10 v0.7.11 v0.7.12 v0.7.13 v0.7.14 v0.7.15 v0.8.0 v0.8.1 v0.8.2 v0.9.0; do
+          for v in v0.6.17 v0.6.18 v0.6.29 v0.7.3 v0.7.4 v0.7.5 v0.7.6 v0.7.7 v0.7.8 v0.7.9 v0.7.10 v0.7.11 v0.7.12 v0.7.13 v0.7.14 v0.7.15 v0.8.0 v0.8.1 v0.8.2 v0.9.0 v0.9.1; do
             W="$WORK/$v"; APP="$W/FreeVideo.app"; U="$W/home/updates/x"; mkdir -p "$U" "$W/docs" "$W/mnt" "$W/old"
             gh release download $v -R FlashML-org/FreeVideo -p FreeVideo-Mac-arm64.dmg -p SHA256SUMS.txt -D "$W/old"
             want=$(awk '$2 ~ /FreeVideo-Mac-arm64.dmg$/ {print $1}' "$W/old/SHA256SUMS.txt"); have=$(shasum -a 256 "$W/old/FreeVideo-Mac-arm64.dmg" | cut -c1-64)
@@ -8545,6 +8563,16 @@ jobs:
             ${{ runner.temp }}/plugins/service.log
           if-no-files-found: ignore
           retention-days: 7
+      - name: A plugin from the address of a repository, installed, updated and uninstalled
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          FV_PAGE_PYTHON="$RUNNER_TEMP/page/bin/python" "$RUNNER_TEMP/page/bin/python" -B .github/checks/plugins_address.py "$RUNNER_TEMP/fv-first/FreeVideo/FreeVideo-engine" "$RUNNER_TEMP/plugins-address"
+      - name: A card asks the assistant that is connected
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          FV_PAGE_PYTHON="$RUNNER_TEMP/page/bin/python" "$RUNNER_TEMP/page/bin/python" -B .github/checks/agent_card_walk.py "$RUNNER_TEMP/fv-first/FreeVideo/FreeVideo-engine" "$RUNNER_TEMP/agent-card"
       - name: Every language of the package, in the window and on the page, and back
         if: ${{ !cancelled() }}
         timeout-minutes: 12

@@ -1,1 +1,0 @@
-export{sd as loadFailedWords}from"./opening-BORraeZF.js";

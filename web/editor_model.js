@@ -1566,6 +1566,28 @@ export function replaceFromCard(record, id, {source, length}, {by = 'user'} = {}
     }
     return finish(next);
 }
+// What an edit of the shown stretch made: `source` is that stretch and nothing else (it begins where the part begins, as long as
+// what was handed over). Speed, crop, volume and fades stay on the part, and the parts after it do not move. The earlier video is
+// a version of the part; a sound of another file stays as it is, on its own from then on. `same`: it is another version of the file
+// that is shown, frame by frame, and the part, which may have been cut since, keeps its own beginning in it.
+export function replaceShown(record, id, {source, length}, {by = 'user', same = false} = {}) {
+    check(whole(length, 1) && TEXT_BY.includes(by), 'range');
+    const picture = find(record, id); check(picture?.source && trackOf(record, id).kind === 'video', 'missing');
+    const clips = pair(record, id); busy(clips);
+    const next = copy(record), media = sourceData(source), was = key(picture.source);
+    detachAttempt(next, clips.map(c => c.id));
+    for (const old of clips.filter(clip => clip.source && key(clip.source) === was)) {
+        const clip = find(next, old.id), span = replacedSpan(same ? old : {...old, in: 0}, length); numberTakes(clip);
+        remember(clip, media); clip.source = media; clip.length = length; clip.in = span.in; clip.frames = span.frames;
+        if (clip.speed_source_frames !== undefined) clip.speed_source_frames = span.used;
+        check(speedRange(clip), 'range');
+        delete clip.take; delete clip.made_text; delete clip.splice; touchedBy(clip, by);
+        clip.pending = clip.reason = clip.job = null; clip.extend = media.kind !== 'import' || length >= TAIL_FRAMES; clearPlan(clip);
+    }
+    const now = find(next, id), mate = now.link && find(next, now.link);
+    if (mate && key(mate.source) !== key(media)) { now.link = mate.link = null; now.detached_from = mate.id; mate.detached_from = now.id; }
+    return finish(next);
+}
 connectSpeedOperations({copy, finish, detachAttempt, trackOf, freshId, splitAudioFields,
     makeRoom: (record, track, start, frames, excluded) => applyRoom(record, start, frames, {tracks: [].concat(track), excluded: [...excluded]}),
 });

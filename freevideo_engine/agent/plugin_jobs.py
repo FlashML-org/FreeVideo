@@ -20,18 +20,21 @@ The public interface does not take this kind: which node runs, and on what, is t
 A task's result is {outputs: {port: a reference, a list of them, {text} or {file}}}, as the canvas stores it, main (the port its
 card shows, or None), and {files: {port: name}} for what no reference names. A failure is {code, message} and what of TOLD is known.
 """
+import hashlib
+import json
 import re
 import uuid
 from pathlib import Path
 
 from . import schema, spec as specs
+from .. import plugin_edit
 from ..canvas_words import with_shared
 
 KIND = 'plugin_node'
 REFERENCE = re.compile(r'(?:work|image|input):(?!/)[^\\:\x00-\x1f]{1,290}')
 PENDING = 'freevideo/agent/pending/'      # stands for a file an earlier task has yet to make
 SUFFIX = dict(image='.png', mask='.png', video='.mp4', audio='.wav')
-FIELDS = {'kind', 'plugin', 'node', 'inputs', 'source', 'title', 'label', 'project', 'metadata', 'after'}
+FIELDS = {'kind', 'plugin', 'node', 'inputs', 'source', 'title', 'label', 'project', 'metadata', 'after', 'agent'}
 ROW_KIND = dict(generate='video', assemble='video', image='image')
 TAKES = dict(image=('image', 'mask'), mask=('mask', 'image'), video=('video',), audio=('audio', 'video'), text=('text',))
 RETRY = ('interrupted', 'host_failed', 'out_of_memory', 'ram_pressure', 'no_space', 'download_failed', 'packages_offline')
@@ -63,6 +66,16 @@ MESSAGES = {
     'bad_value': 'An input or setting cannot be used (a file that is no longer there, a value outside what it takes), or the node gave back something it did not declare.',
     'stopped': 'The step was stopped.',
     'missing_input': 'An input this node needs is empty, or has fewer files than it needs.',
+    'no_area': 'Nothing was chosen on the video, or nothing was found where it was chosen.',
+    'find_none': 'What to change was not found in the video. Mark it on the card.',
+    'find_several': 'The video shows several things that fit. Mark the one to change on the card.',
+    'find_unanswered': 'What to change could not be looked for. Mark it on the card, or run it again.',
+    'find_no_model': 'The prompt model, which looks for what to change, is not on this computer. Mark it on the card.',
+    'agent_off': 'No agent is connected. Connect one, or mark what to change on the card.',
+    'agent_away': 'The agent did not take the question.',
+    'agent_busy': 'The agent is at work on something else.',
+    'agent_late': 'The agent did not answer in time.',
+    'agent_declined': 'The agent could not do this.',
     'wrong_kind': 'An input was given a file of another kind than it takes.',
     'not_media': 'A file this node was given cannot be read as a picture, a video or a sound.',
     'no_sound': 'The video this node was given has no sound.',
@@ -74,8 +87,9 @@ MESSAGES = {
 
 # What goes with an error's code. limit: how many (files, pixels of one); needed, free: bytes (no_space);
 # mask, image: the sizes that do not agree, [width, height] each (mask_size). said, said_next: what the node itself says is wrong and
-# what to do about it, in the languages it gives, and by: which plugin (plugin_refused; plugin_refuse).
-TOLD = ('port', 'index', 'limit', 'needed', 'free', 'mask', 'image', 'said', 'said_next', 'by')
+# what to do about it, in the languages it gives, and by: which plugin (plugin_refused; plugin_refuse). agent: what the person's own
+# agent is called, agent_said: why it could not do what it was asked, as it said it.
+TOLD = ('port', 'index', 'limit', 'needed', 'free', 'mask', 'image', 'said', 'said_next', 'by', 'agent', 'agent_said')
 
 
 def is_reference(value):
@@ -209,6 +223,8 @@ def _problems(raw, path, names, jobs):
             bad('/' + field, 'text', raw[field])
     if raw.get('source') is not None and not (is_reference(raw['source']) and not raw['source'].startswith('input:')):
         bad('/source', 'a work: or image: reference', raw['source'])
+    if raw.get('agent') not in (None, True):
+        bad('/agent', 'true or absent', raw['agent'])
     if not isinstance(raw.get('metadata') or {}, dict):
         bad('/metadata', 'an object')
     after = raw.get('after') or []
@@ -227,7 +243,12 @@ def _problems(raw, path, names, jobs):
             continue
         given.add(port['name'])
         if 'value' in entry:
-            if not (entry['value'] is None or type(entry['value']) in (str, int, float, bool)):
+            if plugin_edit.painted(port) or port['type'] in plugin_edit.PICKS:
+                try:
+                    plugin_edit.read(port, entry['value'])
+                except ValueError:
+                    bad(where + '/value', 'what was chosen on the video')
+            elif not (entry['value'] is None or type(entry['value']) in (str, int, float, bool)):
                 bad(where + '/value', 'a plain value')
             continue
         items = entry['items']
@@ -247,7 +268,7 @@ def _problems(raw, path, names, jobs):
             index = item.get('index') if isinstance(item, dict) else None
             made = (_makes(item['from_job'], item.get('port'), names, jobs) if isinstance(item, dict) and isinstance(item.get('from_job'), str)
                     and not set(item) - {'from_job', 'port', 'index'} and (index is None or type(index) is int and index >= 0) else None)
-            if made is None or made not in TAKES.get(port['type'], ()):
+            if made is None or made not in (('video',) if plugin_edit.painted(port) else TAKES.get(port['type'], ())):
                 bad(spot, 'something of this kind an earlier job makes')
     for name, port in ports[0].items():
         if name not in given and port['type'] in SUFFIX and not port.get('optional') and (port.get('many') or {}).get('min', 1) > 0:
@@ -387,6 +408,14 @@ def preparing(row):
     return row['kind'] == KIND and row['status'] == 'running' and (row.get('_plugin') or {}).get('stage') == 'packages'
 
 
+def asking(row):
+    """{agent: {name, state, about}} while the person's own agent is asked for a node, {found: what was found on its video} and {take, takes: which
+    attempt it is from the second on, of how many at most}; each only where there is one."""
+    state = (row.get('_plugin') or {}) if row.get('status') in ('queued', 'running') else {}
+    agent = dict(agent=dict(state['agent'], about=state.get('stage') or 'words')) if state.get('agent') else {}
+    return dict(agent, **{key: state[key] for key in ('found', 'take', 'takes') if state.get(key)})
+
+
 def quiet(row):
     """{quiet: minutes} of a node at work that has not said for long how far it is, else {}."""
     state = row.get('_plugin') or {} if row['kind'] == KIND and row['status'] == 'running' else {}
@@ -396,6 +425,25 @@ def quiet(row):
 def plugin_id_of(row):
     from .. import plugin_host
     return plugin_host.plugin_id(row['spec']['plugin'])
+
+
+def another(jobs, row, given):
+    """{plugin_same, plugin_again} for a node that has another way of the same thing, else {}. A card asked again with nothing
+    changed is meant as another try: one more than the last time the same was made."""
+    from .. import plugin_host, plugin_node_queue
+    spec, loaded = row['spec'], plugin_host._loaded.get(plugin_id_of(row))
+    if not ((loaded.api.nodes.get(spec['node']) if loaded else None) or {}).get('again'):
+        return {}
+    same = hashlib.sha256(json.dumps([plugin_id_of(row), spec['node'], spec.get('source'), given], sort_keys=True).encode()).hexdigest()
+    with jobs.lock:
+        made = [one.get('plugin_again', 0) for one in jobs.jobs.values() if one is not row and one.get('plugin_same') == same and one['status'] == 'succeeded']
+    return dict(plugin_same=same, plugin_again=(max(made) + 1) % (plugin_node_queue.AGAIN + 1) if made else 0)
+
+
+def _asking(spec):
+    """The card a run is for, as the person's agent is told of it (agent_ask)."""
+    place = (spec.get('metadata') or {}).get('canvas') or {}
+    return dict(canvas=place.get('canvas'), id=place.get('card'), title=spec.get('label') or spec.get('title'))
 
 
 def start(jobs, row):
@@ -413,14 +461,16 @@ def start(jobs, row):
         if why:
             raise _failed(why)
     given = values(jobs, spec)
+    other = another(jobs, row, given)
     outputs = (_ports(spec['plugin'], spec['node']) or ({}, {}))[1]
     # What its outputs are is kept with the row: when it ends the plugin may be off, changed or gone, with nothing to ask.
     jobs.touch(row, status='queued', queued_at=jobs.clock(),
-               plugin_makes=dict(main=main(outputs), types={name: port['type'] for name, port in outputs.items()}))
+               plugin_makes=dict(main=main(outputs), types={name: port['type'] for name, port in outputs.items()}), **other)
     try:
         run = queue().submit(spec['plugin'], spec['node'], given, spec.get('source'), title=spec.get('title'), canvas=True,
                              person=not metadata.get('asked') and not metadata.get('away'), fetch=not metadata.get('asked') and not metadata.get('away'),
-                             away=metadata.get('files') or {} if metadata.get('away') else None)
+                             away=metadata.get('files') or {} if metadata.get('away') else None, **({'again': other['plugin_again']} if other else {}),
+                             **(dict(agent=_asking(spec)) if spec.get('agent') else {}))
     except plugin_node_queue.Busy:
         jobs.touch(row, status='waiting', queued_at=None)      # another took the last place: its turn comes again
         return
@@ -458,7 +508,8 @@ def poll(jobs, row):
         if state['state'] == 'running' and row['status'] == 'queued':
             jobs.touch(row, status='running', started_at=jobs.clock())
     elif state['state'] == 'done':
-        jobs.finish(row, 'succeeded', result=result(row.get('plugin_makes') or {}, state.get('outputs')))
+        jobs.finish(row, 'succeeded', result=dict(result(row.get('plugin_makes') or {}, state.get('outputs')),
+                                                **(dict(looked=state['looked']) if state.get('looked') else {})))
     elif state['state'] == 'stopped' or state.get('error') == 'interrupted' and row.get('cancel_requested'):
         jobs.finish(row, 'cancelled', error=dict(code='cancelled'))
     else:
@@ -508,10 +559,13 @@ def result(makes, outputs):
 
 def progress(row):
     state = row.get('_plugin') or {}
+    take = dict(take=state['take'], takes=state['takes']) if state.get('take') else {}      # from the second one on: which, of how many at most
+    if state.get('stage') in ('find', 'words', 'look') and state.get('agent'):       # without the card, the agent is asked
+        return dict(phase='agent', agent=dict(state['agent'], about=state['stage']), **take)
     if state.get('state') != 'running':
         return dict(phase='queued', **({'queue_position': state['position']} if state.get('position') else {}))
     return dict(phase=state['stage'] if state.get('stage') in ('model', 'packages') else 'running',
-                **({'fraction': state['progress']} if state.get('progress') is not None else {}))
+                **({'fraction': state['progress']} if state.get('progress') is not None else {}), **take)
 
 
 def failure(error, request):

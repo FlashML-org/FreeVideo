@@ -17,6 +17,13 @@ from .plugin_models import would_fetch
 
 MEDIA = ('image', 'video', 'audio', 'mask')
 TAKES = dict(image=('image',), mask=('image',), video=('video',), audio=('audio', 'video'), text=('text',))
+
+
+def takes(port):
+    """The kinds of card an input can be linked to: a mask of a video is a video itself."""
+    return ('video',) if port.get('over') == 'video' else TAKES.get(port['type'], ())
+
+
 FIELD_DEFAULTS = dict(number=0, boolean=False, text='')
 # Whether an assistant's run may run plugin cards at all (Asked); while it may not, they are skipped as plugin_here_only.
 ASSISTANT_RUNS_PLUGINS = False
@@ -184,6 +191,9 @@ def is_many(link, table, nodes):
     return bool(port and port.get('many'))
 
 
+AGENT = 'agent'      # the type of the card that stands for the person's own AI agent
+
+
 def input_of(node, link, kind):
     """The input a link ends at; an older link, which names none, at the first that takes its kind. One an update of the plugin
     named anew (app/src/links/uses.ts portOf): at the only one that takes its kind, else at none."""
@@ -191,8 +201,8 @@ def input_of(node, link, kind):
     found = port_named(node['inputs'], name)
     if found:
         return found
-    takes = [port for port in node['inputs'] if kind in TAKES.get(port['type'], ()) and port['type'] in MEDIA]
-    return takes[0] if takes and (name in (None, 'reference') or len(takes) == 1) else None
+    fit = [port for port in node['inputs'] if kind in takes(port) and port['type'] in MEDIA]
+    return fit[0] if fit and (name in (None, 'reference') or len(fit) == 1) else None
 
 
 def field(port, given):
@@ -218,27 +228,56 @@ def field(port, given):
     return given if isinstance(given, fits) else default if isinstance(default, fits) else FIELD_DEFAULTS.get(kind, '')
 
 
+def shown_elsewhere(value, rows, cards):
+    """Whether what was chosen on a video was chosen on another than the one that is linked in now. `of`: what the card it came
+    from was showing then, a version's reference or its own (the page writes it: canvasNodes.tsx editedOn)."""
+    from .canvas_export import current_ref
+    of = value.get('of') if isinstance(value, dict) else None
+    row = next(((link, found[0]) for link, found in rows if found), None)
+    if not isinstance(of, str) or row is None:
+        return False
+    link, item = row
+    if isinstance(item, dict) and str(item.get('from_job') or '').startswith('@'):      # made again in this same run: nobody has seen it yet
+        return True
+    return current_ref(cards.get(link['from']['card']) or {}) != of
+
+
 def request_of(document, card, links, node, bring):
     """(request, problems) of a node's card. `bring(link)` gives (kind, items) of any source, items empty when it has
     nothing to give yet; problems name the input (`port`) they are about."""
-    from . import plugin_host as host
-    problems, into = [], {}
+    from . import plugin_edit, plugin_finds, plugin_host as host
+    problems, into, agent = [], {}, None
     for link in links:
         if link.get('enabled') is False:
+            continue
+        if node.get('agent') and link['to'].get('port') == node['agent']['name'] and (document['cards'].get(link['from']['card']) or {}).get('type') == AGENT:
+            agent = link['from']['card']       # it gives nothing: it answers while the node runs
             continue
         kind, items = bring(link)
         port = input_of(node, link, kind)
         if port is None or link['use'] != 'reference':
             problems.append(dict(code='wrong_use', link=link['id'], use=link['use']))
-        elif kind not in TAKES.get(port['type'], ()):
+        elif kind not in takes(port):
             problems.append(dict(code='wrong_kind', link=link['id'], use=link['use'], kind=kind, port=port['name']))
         else:
             into.setdefault(port['name'], []).append((link, items))
     inputs, given = [], (card.get('settings') or {}).get('fields')
     given = given if isinstance(given, dict) else {}
-    hidden = host.unseen(node['inputs'], {port['name']: field(port, given.get(port['name'])) for port in node['inputs'] if port['type'] not in MEDIA})
+    hidden = host.unseen(node['inputs'], {port['name']: field(port, given.get(port['name'])) for port in node['inputs'] if port['type'] not in MEDIA + host.PICKS})
     for port in node['inputs']:
         name, rows = port['name'], into.get(port['name'], [])
+        if (plugin_edit.painted(port) or port['type'] == 'range') and not rows:      # chosen on the video, kept on the card
+            try:
+                chosen = plugin_edit.read(port, given.get(name))
+            except ValueError:
+                chosen = None
+            if chosen is not None and shown_elsewhere(given[name], into.get(port.get('of') or plugin_edit.edited(node.get('kind'), node['inputs']), []), document['cards']):
+                chosen = None
+            if chosen is not None:
+                inputs.append(dict(name=name, value=chosen))
+            elif not port.get('optional') and not port.get('find') and not (agent and plugin_finds.findable(node, port)):
+                problems.append(dict(code='missing_input', port=name))
+            continue
         if port['type'] not in MEDIA and not rows:
             value = field(port, given.get(name))
             if port['type'] == 'file' and not value and name not in hidden:
@@ -263,7 +302,7 @@ def request_of(document, card, links, node, bring):
     # What it is made from: the first picture or video linked, and that card's title, for the library.
     first = next(((link, item) for rows in into.values() for link, found in rows for item in found if isinstance(item, str) and item.startswith(('work:', 'image:'))), None)
     title = first and (document['cards'][first[0]['from']['card']].get('title') or '').strip()
-    return dict(kind='plugin_node', plugin=node['plugin'], node=node['name'], inputs=inputs, **(dict(source=first[1]) if first else {}),
+    return dict(kind='plugin_node', plugin=node['plugin'], node=node['name'], inputs=inputs, **(dict(agent=True) if agent else {}), **(dict(source=first[1]) if first else {}),
                 **(dict(title=title) if title else {})), problems
 
 
@@ -419,6 +458,12 @@ def natural(view, ref):
     return dict(width=size['width'], height=size['height'])
 
 
+def tries_of(answer):
+    """{tries} of a run whose result was looked at and never was as asked for: the best of so many is kept (plugin_look)."""
+    looked = answer.get('looked')
+    return dict(tries=looked['takes']) if isinstance(looked, dict) and looked.get('good') is False and type(looked.get('takes')) is int and 1 < looked['takes'] <= 99 else {}
+
+
 def finished(document, identity, job, at, answer, node, *, view=None):
     """The operations that write a finished run on the canvas: the card's own new version, what each output gave, and the
     cards that came down before given a new version, or new ones beside the node's card. [] when the card is gone; its
@@ -499,5 +544,5 @@ def finished(document, identity, job, at, answer, node, *, view=None):
             operations.append(dict(op='add', card=new))
             made.setdefault(name, []).append(new['id'])
     earlier = kept_runs([*earlier_runs(card), before], versions)
-    operations.append(dict(op='results', id=identity, outputs=outputs, made=made, ran=dict(job=job, at=at), **left, **(dict(earlier=dict(runs=earlier)) if earlier else {})))
+    operations.append(dict(op='results', id=identity, outputs=outputs, made=made, ran=dict(job=job, at=at, **tries_of(answer)), **left, **(dict(earlier=dict(runs=earlier)) if earlier else {})))
     return operations

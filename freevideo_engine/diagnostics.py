@@ -193,6 +193,12 @@ class Redactor:
                                 self.prompts.update(line for line in row['text'].splitlines() if len(line.strip()) >= 20)
                     result[key] = [{part: self.NAME_LABEL if part in ('name', 'text') else held for part, held in row.items()}
                                    if isinstance(row, dict) else self.NAME_LABEL for row in item]
+                elif lowered == 'plugin_node' and isinstance(item, dict):
+                    # What an edit was asked with, the description it used, and what its work was called: fields a plugin named itself, so no name tells
+                    # which of them hold somebody's words or files. Left out whole, and learned for a log that repeats them.
+                    self._learn_name(item.get('title'))
+                    self._learn_given([item.get('given'), item.get('answer')])
+                    result[key] = self.structured({part: held for part, held in item.items() if part not in ('given', 'title', 'answer')}, lowered)
                 elif SENSITIVE.search(key) or key.lower() in (
                         'gpu_uuid', 'machine_id', 'device_uuid', 'hostname', 'username', 'computer_name'):
                     if isinstance(item, str) and len(item) >= 8:
@@ -241,6 +247,20 @@ class Redactor:
         elif isinstance(value, list):
             for item in value:
                 self.learn_names(item, key)
+
+    def _learn_given(self, value):
+        """The words and the files among what an edit was asked with. Short ones are anybody's ("video"): a log keeps those."""
+        if isinstance(value, (dict, list)):
+            self.structured(value)      # a field called prompt, whatever its length
+            for one in value.values() if isinstance(value, dict) else value:
+                self._learn_given(one)
+        elif self._is_media(value):
+            self._media(value, learn=True)
+        elif isinstance(value, str) and (' ' in value.strip() or not value.isascii()):      # an id or a choice has neither
+            least = 20 if value.isascii() else 8
+            if len(value.strip()) >= least:
+                self.prompts.update(self._spellings(value))
+                self.prompts.update(line for line in value.splitlines() if len(line.strip()) >= least)
 
     def _learn_name(self, name):
         if isinstance(name, str):
