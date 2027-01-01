@@ -78,9 +78,14 @@ def say_whose_weights():
         other_installations.say_used(one)
 
 
+def tidy_settings():
+    from . import accel_sets
+    accel_sets.tidy(comfy_bridge.installation()[0])
+
+
 def begin():
     """Start each. All are optional: without an engine yet, or when it cannot start, the first request does the work."""
-    for work in (say_whose_weights, prefetch, background_compile, sage_repair):
+    for work in (say_whose_weights, tidy_settings, prefetch, background_compile, sage_repair):
         try:
             work()
         except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:

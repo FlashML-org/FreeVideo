@@ -19,6 +19,7 @@ from .long_paths import io_path
 from .schemes.read import OWN
 
 FILE = 'accel.json'
+LEFT_SECONDS = 600     # a write takes far less: what is older was left behind
 KEPT = '.kept'      # what was saved last once more, for a file that is damaged later
 FACTS = 'accel-computer.json'        # the computer as it was last read: thrown away without loss
 NOT_OPENED = 'accel-not-opened.json'     # that the page could not be shown, for a report
@@ -116,6 +117,24 @@ def not_shown(folder, error):
         save(path, value, plain_paths=False)
     except OSError:             # this process remembers it
         pass
+
+
+def tidy(folder, now=None):
+    """What a write left beside these files when the computer went off in the middle of it: gone after the next start. Only
+    plain files with exactly the names `monitoring.save` gives them, straight in this folder, that nobody has written to for
+    some minutes. How many were deleted."""
+    names, gone = '|'.join(re.escape(name) for name in ('accel.json', 'accel.json' + KEPT, NOT_KEPT, FACTS)), 0
+    try:
+        with os.scandir(io_path(folder)) as found:
+            left = [entry for entry in found if re.fullmatch('(%s)[.][a-z0-9_]{8}[.]tmp' % names, entry.name)]
+        for entry in left:
+            with suppress(OSError):
+                if entry.is_file(follow_symlinks=False) and (now or time.time()) - entry.stat(follow_symlinks=False).st_mtime > LEFT_SECONDS:
+                    os.unlink(entry.path)
+                    gone += 1
+    except OSError:
+        pass
+    return gone
 
 
 def _noted(path, here):
