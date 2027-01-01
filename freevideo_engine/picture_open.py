@@ -10,14 +10,20 @@ _SCALED = (0xC0, 0xC1, 0xC2)                                         # the JPEG 
 
 def open_picture(source):
     """`PIL.Image.open` for the formats above: a path or a binary stream in, the same lazy picture out."""
+    image = open_stored(source)
+    return _eight_bits(image) if image.mode.startswith('I;16') else image
+
+
+def open_stored(source, formats=FORMATS):
+    """The same with a picture of 16-bit greys left as it is stored, for a caller that tells them apart. `formats`: fewer of them."""
     from PIL import Image
     if Image.MAX_IMAGE_PIXELS == 89478485:        # Pillow's own number; it refuses a picture of twice as many
         Image.MAX_IMAGE_PIXELS = MOST_PIXELS // 2
-    image = Image.open(source, formats=FORMATS)
+    image = Image.open(source, formats=formats)
     if image.format in ('JPEG', 'MPO') and not _scales(image.fp):
         # Every other kind decodes at its own size only: asking for a smaller one is not taken.
         image.draft = lambda mode, size: None
-    return _eight_bits(image) if image.mode.startswith('I;16') else image
+    return image
 
 
 def _eight_bits(image):
@@ -34,8 +40,9 @@ def _eight_bits(image):
 def shown_size(path):
     """(width, height) of the picture at `path` as it is shown: a photo taken upright is higher than wide."""
     with open_picture(path) as picture:
-        turned = picture.getexif().get(0x0112, 1) in (5, 6, 7, 8)
-        return picture.size[::-1] if turned else picture.size
+        # Pillow may tell a TIFF's size as it is shown already; its own tags say how it is stored, as `size` does for the other kinds.
+        width, height = (picture.tag_v2[256], picture.tag_v2[257]) if picture.format == 'TIFF' else picture.size
+        return (height, width) if picture.getexif().get(0x0112, 1) in (5, 6, 7, 8) else (width, height)
 
 
 def _scales(stream):

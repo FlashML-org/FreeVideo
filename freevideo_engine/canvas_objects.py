@@ -9,6 +9,7 @@ own: the canvas store keeps the cards, Jobs keeps the jobs, the library keeps th
 from __future__ import annotations
 
 import collections
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from functools import lru_cache
 import math
@@ -21,9 +22,11 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import canvas_cast, canvas_origin, canvas_sent, canvas_words, request_paths, video_colour, video_request
+from . import canvas_cast, canvas_nodes, canvas_origin, canvas_sent, canvas_words, request_paths, video_colour, video_request
+from .agent import canvas_words as plugin_words
 from .canvas_box import DEFAULT_FRAME, card_size
-from .canvas_store import ENHANCED_KEY, TURN, TURN_NAME, CanvasError
+from .canvas_store import (ENHANCED_KEY, RESULT_EACH, RESULTS, TURN, TURN_NAME, CanvasError, is_node, is_result_ref,
+                           named_jobs as jobs_named, results, running_jobs)
 from .geometry import LONGEST_SIDE
 from .picture_open import open_picture, shown_size
 from .run_still import TOLD
@@ -81,7 +84,7 @@ def input_poster_url(relative, info):
 POSTER_SIZE = (384, 256)  # as the editor's import posters
 # A picture of the history (freevideo-image/<image-date-time-nn.png|jpg, or an older 32-hex .png>), as
 # work_thumbnails.PICTURE and the old page's worksThumbnailURL name them.
-HISTORY_PICTURE = re.compile(r'freevideo-image/(?:image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{32}\.png)')
+HISTORY_PICTURE = re.compile(r'freevideo-image/(?:image-\d{8}-\d{6}-\d{2}\.(?:png|jpg|gif|webp)|[0-9a-f]{32}\.png)')
 
 
 # Small posters made here, kept in memory: a few tens of KB each, so a few hundred canvas cards take some MB.
@@ -217,9 +220,15 @@ def op_refs(ops):
     while stack and len(found) < OP_REFS:
         value = stack.pop()
         if isinstance(value, dict):
-            ref = value.get('ref')
-            if isinstance(ref, str) and ref and ref not in found:
-                found.append(ref)
+            made = value.get('outputs')   # a plugin node's card: each output a reference or a list of them
+            earlier = value.get('earlier')   # and what its runs before gave, which it gives again at an earlier version
+            runs = [made, *(earlier['runs'] if isinstance(earlier, dict) and isinstance(earlier.get('runs'), list) else ())]
+            running = value.get('running')   # and the runs it shows without a version: the page needs their views
+            jobs = running.get('jobs') if isinstance(running, dict) else None
+            for ref in [value.get('ref'), *('job:' + job for job in (jobs if isinstance(jobs, list) else ()) if isinstance(job, str)), *(each for run in runs if isinstance(run, dict) for item in run.values()
+                                            for each in canvas_nodes.as_list(item) if is_result_ref(each))]:
+                if isinstance(ref, str) and ref and ref not in found:
+                    found.append(ref)
             stack.extend(reversed([v for v in value.values() if isinstance(v, (dict, list))]))
         elif isinstance(value, list):
             stack.extend(reversed([v for v in value if isinstance(v, (dict, list))]))
@@ -311,6 +320,7 @@ class Objects:
         # The detailed view is the one that says where a waiting generation stands in the queue.
         view = self.jobs.view(row, detail=True)
         spec = row.get('spec') or {}
+        node = row['kind'] == 'plugin_node'
         kind = 'image' if row['kind'] == 'image' else 'video'
         prompt = spec.get('prompt') if isinstance(spec.get('prompt'), str) else None
         value = dict(kind=kind, state=STATES.get(view['status'], 'failed'), created_at=view.get('created_at'),
@@ -323,6 +333,15 @@ class Objects:
             source = (spec.get('refine_from') or {}).get('library') if isinstance(spec.get('refine_from'), dict) else None
             first = self.views(['work:' + source])['work:' + source] if source else {}
             value.update({key: first[key] for key in ('title', 'width', 'height', 'seconds') if first.get(key) is not None})
+        by = plugin_words.wrote(row).get('title')
+        if by:
+            value['title_by'] = by     # the plugin whose words the title is the beginning of
+        if node:
+            value['node'] = True   # a plugin's: a picture, a video or a sound, known when it is made
+            made = row.get('result') if value['state'] == 'done' and isinstance(row.get('result'), dict) else {}
+            main = canvas_nodes.on_canvas((made.get('outputs') or {}).get(made.get('main')))
+            if is_result_ref(main):
+                return {**self.views([main])[main], 'state': 'done', 'node': True, 'created_at': value['created_at']}
         progress = view.get('progress') or {}
         if value['state'] in ACTIVE and (view['status'] == 'cancelling' or stopping(row)):
             # Told to stop: how far it was and how long it had left say nothing any more. It ends when its work has.
@@ -405,7 +424,7 @@ class Objects:
             value['seed'] = spec['seed']
         error = view.get('error')
         if value['state'] == 'failed' and isinstance(error, dict):
-            value.update(failure(error))
+            value.update(failure(error, node=node))
             # The phase it stopped in (its last progress message): an unexplained stop is named by it on the card. A job
             # that has a reason of its own keeps it: the card would say the phase in its place.
             phase = error.get('phase') or progress.get('phase') or progress.get('stage')
@@ -671,9 +690,16 @@ class Objects:
         return value
 
 
-def failure(error):
+def failure(error, *, node=False):
     """The failure fields of a view: a stable code, the engine's own sentence in English and Chinese (the page looks
-    the pair up in its catalogue), the report and whether it can resume."""
+    the pair up in its catalogue), the report and whether it can resume. `node`: a plugin node's, which also says which
+    input it was and how many or how much there is room for (error_at); the page has its own words for its codes."""
+    if node:
+        from .agent import plugin_jobs
+        code = 'missing_upstream' if error.get('code') == 'dependency_failed' else error.get('code') or 'plugin_failed'
+        at = failed_at(error)
+        return dict(error_code=code, error=plugin_jobs.MESSAGES.get(code) or error.get('message') or code, **(dict(error_at=at) if at else {}),
+                    **(dict(report_id=error['report_id']) if isinstance(error.get('report_id'), str) else {}))
     value = dict(error_code=error.get('code') or 'failed')
     try:
         from .agent import errors
@@ -744,6 +770,30 @@ def program_said(error):
             or message == ERRORS[code][2]:
         return ''
     return without_file_names(message)
+
+
+def failed_at(error):
+    """Where a plugin's node was stopped and the numbers its words name, each of the kind it must be and nothing else: the
+    input, which of several (from 0), the limit passed, the room needed and left, the sizes of a mask and its picture;
+    and what the node itself says is wrong and what to do about it (plugin_refuse)."""
+    from .plugin_refuse import CAUSE, NEXT, shown
+    at = {}
+    if isinstance(error.get('port'), str) and 0 < len(error['port']) <= 64:
+        at['port'] = error['port']
+    for key in ('index', 'limit', 'needed', 'free'):
+        if type(error.get(key)) in (int, float) and 0 <= error[key] < 1e18:
+            at[key] = error[key]
+    for key in ('mask', 'image'):
+        size = error.get(key)
+        if isinstance(size, (list, tuple)) and len(size) == 2 and all(type(n) is int and 0 < n <= 65536 for n in size):
+            at[key] = list(size)
+    for key, most in (('said', CAUSE), ('said_next', NEXT)):
+        words = shown(error.get(key), most)
+        if words:
+            at[key] = words
+    if 'said' in at and isinstance(error.get('by'), str):
+        at['by'] = error['by'][:200]
+    return at
 
 
 def fits_now(details):
@@ -880,18 +930,40 @@ def follows(link):
     return link['use'] in FOLLOWS and link.get('enabled') is not False
 
 
+def made_by(document):
+    """{card: the plugin node's card whose last run it came down from} (canvas_store.results)."""
+    return {made: identity for identity, card in card_table(document).items()
+            for row in results(card).get('made', {}).values() for made in row}
+
+
+def order_pairs(document, made=None):
+    """(source, target) of each link a run follows; and, for a card a plugin's node made, (that node, target) too: what
+    comes after it waits for the node when both run, and takes what the node makes this time."""
+    made, table = made_by(document) if made is None else made, card_table(document)
+    pairs = []
+    for link in link_list(document):
+        if follows(link):
+            source, target = link['from']['card'], link['to']['card']
+            pairs.append((source, target))
+            if made.get(source, target) != target and not (table.get(source) or {}).get('locked'):      # locked: it stays as it is
+                pairs.append((made[source], target))
+    return pairs
+
+
 def expand(document, cards, scope):
     """The cards a run takes, upstream first. `segment` takes segment ids; `downstream` follows links from the start
-    cards (the start included)."""
+    cards (the start included). A card a plugin's node made is that node's to renew: with the node in the run it is not
+    generated by itself, unless it was named (`card`)."""
     table = card_table(document)
+    made = made_by(document)
+    pairs = order_pairs(document, made)
     if scope == 'segment':
         segments = {segment['id']: segment for segment in document.get('segments', [])}
         chosen = [card for identity in cards for card in segments.get(identity, {}).get('cards', [])]
     elif scope == 'downstream':
         out = {}
-        for link in link_list(document):
-            if follows(link):
-                out.setdefault(link['from']['card'], []).append(link['to']['card'])
+        for source, target in pairs:
+            out.setdefault(source, []).append(target)
         chosen, seen, frontier = list(cards), set(cards), list(cards)
         while frontier:
             source = frontier.pop()
@@ -905,14 +977,16 @@ def expand(document, cards, scope):
     else:
         raise RunError('invalid_scope', 'scope is card, segment or downstream')
     chosen = [card for card in dict.fromkeys(chosen) if card in table]
+    if scope != 'card':
+        taken = set(chosen)
+        chosen = [card for card in chosen if made.get(card) not in taken]
     # Upstream first: a card waits for the chosen cards it takes something from. A stable topological order (Kahn's,
     # always taking the earliest ready card as named), linear in cards and links.
     import heapq
     rank = {identity: position for position, identity in enumerate(chosen)}
     waits, frees = {identity: 0 for identity in chosen}, {}
-    for link in link_list(document):
-        source, target = link['from']['card'], link['to']['card']
-        if follows(link) and source in rank and target in rank and source != target:
+    for source, target in pairs:
+        if source in rank and target in rank and source != target:
             waits[target] += 1
             frees.setdefault(source, []).append(target)
     ready = [rank[identity] for identity in chosen if not waits[identity]]
@@ -941,7 +1015,8 @@ def text_mark(text):
 
 def input_mark(card):
     """What a card gives the cards after it, as a mark that changes when that does (canvas_inputs): its current
-    version, else the object it shows, else its text; None when it gives nothing."""
+    version, else the object it shows, else its text, else (a plugin node whose result no version can hold) the run that made what it
+    gives, else its first one, under way; None when it gives nothing."""
     if card.get('type') == 'lora':  # a LoRA card gives its file, strength and whether it is on: what it sends
         row = lora_row(card)
         return 'l:' + (json.dumps(row, sort_keys=True) if row else 'none')
@@ -954,7 +1029,8 @@ def input_mark(card):
         return 'r:' + card['ref']
     if isinstance(card.get('text'), str) and card['text']:
         return 't:' + text_mark(card['text'])
-    return None
+    job = results(card).get('ran', {}).get('job') or next(iter(running_jobs(card)[-1:]), None)
+    return 'n:' + job if job else None
 
 
 # The mark of an enhance card whose words the same run writes first: this and the rewrite's job, until they are there
@@ -1267,13 +1343,17 @@ def enhance_request(info, canvas, ref, pictures_of):
 
 
 def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, shot_prompt=None, versions=None,
-                  mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, starts=None, without_words=(),
+                  mac=False, keep_problems=False, accepts=None, pictures=None, one_run=None, nodes=None, here=True, asked=None, starts=None, without_words=(),
                   many_to_h3=None, picture_room=None, lost=(), unmade=(), made_for=None, size_of=None):
     """(requests, rows, skipped). requests is the batch for Jobs; rows says which card and new version each request
     is (with the link problems found); skipped lists cards left out with a stable reason. `explicit` are the cards
     the person named. A locked card never runs, named or not (canvas item 23): it is skipped as locked. A card whose links ask what a request cannot take
     is skipped as invalid_links, unless `keep_problems` (plan shows them on the card's row instead). `cast_card(id)` reads a cast card; `shot_prompt(document, card, cast)` builds a
     script shot's prompt. `one_run(request)` says whether a request is made in one generation (one_generation).
+    `nodes`: the plugin nodes there are, by card type (canvas_nodes); None where none can run.
+    `here`: whether the run was asked for on this computer; a plugin runs for no other device (as its own queue has it),
+    so its cards are then skipped, what they made before still given on. `asked`: an assistant's run (canvas_nodes.Asked), or
+    one from another device (canvas_nodes.Away), which says of each plugin card whether it may run.
     `many_to_h3()` says whether more pictures than Qwen-Image takes go to H3 Image here (most_pictures).
     `picture_room(request)` says how many of a picture request's pictures this computer can use, None when all or unknown;
     `made_for(name)` the picture model a LoRA file was made for (picture_lora_models); `size_of(file)` an input picture's
@@ -1285,17 +1365,23 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
     into = incoming_index(document)
     from .prompt_gaps import names_removed
     requests, rows, skipped, names = [], [], [], {}
+    bring = Bring(document, names, pictures or {}, nodes)
     dropped = set()
     enhancing = {}  # {enhance card: its enhance_need or None}: one rewrite for all the shots that take its words
     for identity in order:
         card = table[identity]
         reason = None
-        if card['type'] not in RUNNABLE:
-            reason = 'not_runnable'
+        node = canvas_nodes.declared(card, nodes)
+        if node is None and card['type'] not in RUNNABLE:
+            reason = 'plugin_missing' if nodes is not None and is_node(card) else 'not_runnable'
         elif production_shot(card, canvas):
             reason = 'production'  # a shot of a production: retaken through its production, never as a new request
         elif card.get('locked'):
             reason = 'locked'
+        elif node is not None and not here:
+            reason = 'plugin_here_only'
+        elif node is not None and asked is not None:
+            reason = asked.refuses(node)
         links = into.get(identity, [])
         if reason is None and any(follows(link) and link['from']['card'] in dropped for link in links):
             reason = 'missing_upstream'
@@ -1305,18 +1391,22 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
         if gone is not None and reason in (None, 'missing_upstream'):
             reason = 'missing_file'
         picture = card['type'] == 'image'
-        problems = ((image_link_problems(document, card, links, many_to_h3=many_to_h3, made_for=made_for) if picture
-                     else link_problems(document, card, links, mac=mac)) if reason is None else [])
+        if node is not None and reason is None:
+            request, problems = canvas_nodes.request_of(dict(cards=table), card, links, node, bring)
+        else:
+            problems = ((image_link_problems(document, card, links, bring, many_to_h3=many_to_h3, made_for=made_for) if picture else
+                         link_problems(document, card, links, mac=mac, bring=bring)) if reason is None else [])
         if problems and not keep_problems:
             reason = 'invalid_links'
-        wanted = wanted_media(card, links, table, unmade) if reason is None else None
+        wanted = wanted_media(card, links, table, unmade, bring) if reason is None else None
         if wanted:
             reason = 'wanted_media'
         after = shared_cards(identity, into, table) if reason is None else []
         shared = [card.get('text') or '' for card in after]
-        if reason is None:
-            unsupported, left_out, refused = [], [], []
-            prompts, written_first = {}, []
+        cast_revisions, left_out, written_first = {}, [], []
+        if reason is None and node is None:
+            unsupported, refused, later = [], [], []
+            prompts = {}
             # The one card whose words go into the request: a shot takes its last prompt link's, a picture its first's.
             worded = [table[l['from']['card']] for l in links if l['use'] == 'prompt' and l.get('enabled') is not False
                       and (table.get(l['from']['card']) or {}).get('type') in TEXT_CARDS]
@@ -1339,13 +1429,16 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                 from_card = dict(card, settings=dict(card.get('settings') or {}, prompt=''))
             try:
                 if picture:
-                    request, cast_revisions = image_request(document, card, links, names, pictures or {}, prompts, shared, size_of=size_of), {}
+                    request, cast_revisions = image_request(document, card, links, names, pictures or {}, prompts, shared, bring, size_of=size_of), {}
                 else:
                     request, cast_revisions = card_request(document, from_card, links, names, cast_card=cast_card,
                                                            shot_prompt=shot_prompt, accepts=accepts, unsupported=unsupported,
                                                            pictures=pictures, left_out=left_out, refused=refused,
                                                            starts=starts, one_run=one_run, prompts=prompts, shared=shared,
-                                                           agreed=identity in without_words)
+                                                           agreed=identity in without_words, bring=bring, later=later)
+                if later:
+                    request.pop('freevideo_enhance', None)
+                    request['prompt'] = later[-1]
             except ObjectError:
                 request, reason = None, 'missing_upstream'
             # A cast card is several references (its pictures and its voice), so the engine's number is counted on
@@ -1393,33 +1486,40 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
             # Words that point at a third picture where two are sent (written by hand, or copied from another card). Not the
             # words an enhance card is still to write from: those number that card's pictures.
             # Shared words number the card's own media whatever is before them.
-            words = canvas_words.with_shared('', shared) if written_first or wordless else (request or {}).get('prompt')
-            mark = mark_without_media(dict(request, prompt=words)) if reason is None and not request.get('refine_from') else None
+            words = canvas_words.with_shared('', shared) if written_first or wordless or isinstance((request or {}).get('prompt'), dict) else (request or {}).get('prompt')
+            mark = mark_without_media(dict(request, prompt=words)) if reason is None and node is None and not request.get('refine_from') else None
             if mark:
                 reason = 'missing_media'
                 said_by = next((card['id'] for card in after if mark in (card.get('text') or '')), None) if mark not in (own or '') else None
+        if reason is None and asked is not None:
+            reason = asked.takes('c%d' % len(requests), identity, request, node)
         if reason is not None:
             skipped.append(dict(card=identity, reason=reason, **({'problems': problems} if problems else {}),
                                 **({'mark': mark} if reason == 'missing_media' else {}),
                                 **({'said_by': said_by} if reason in ('removed_media', 'missing_media') and said_by else {}),
                                 **({'source': gone} if reason == 'missing_file' else {}),
-                                **({'wanted': wanted} if wanted else {})))
+                                **({'wanted': wanted} if wanted else {}),
+                                **(dict(download_bytes=canvas_nodes.would_fetch(node['models'])) if reason == 'plugin_model_missing' else {})))
             # A card left out still gives what it has to the cards after it (a locked shot its current version, a
             # text card its text); only one with nothing to give takes its followers out too.
-            if reason in ('empty_prompt', 'removed_media', 'missing_media', 'missing_file', 'wanted_media', 'invalid_links', 'missing_upstream') and not current_ref(card):
+            if (reason in ('empty_prompt', 'removed_media', 'missing_media', 'missing_file', 'wanted_media', 'invalid_links', 'missing_upstream') or reason.startswith('plugin_')) and not current_ref(card) and not results(card).get('outputs'):
                 dropped.add(identity)
             continue
         name = 'c%d' % len(requests)
         names[identity] = name
-        version = next_version(card) if versions is None else versions(card)
+        # A node whose result is words, or several, has no versions: what it made is on its card (canvas_store.results).
+        version = None if node is not None and not canvas_nodes.own_version(node) else next_version(card) if versions is None else versions(card)
         request['ref'] = name
         words, then = request.pop('words', None), request.pop('then', None)
-        request['metadata'] = dict(request.get('metadata') or {}, canvas=dict(canvas=canvas, card=identity, version=version,
+        request['metadata'] = dict(request.get('metadata') or {}, canvas=dict(canvas=canvas, card=identity, **({} if version is None else dict(version=version)),
                                                                               **(dict(words=words) if words else {})))
         if cast_revisions:
             request['metadata']['cast_revisions'] = cast_revisions
+        by = plugin_wrote(card, table, links, node, bring)
+        if by:
+            request['metadata'][plugin_words.WROTE] = by
         requests.append(request)
-        dropped_loras = lora_left_out(document, links, 'image' if picture else 'video')
+        dropped_loras = lora_left_out(document, links, 'image' if picture else 'video') if node is None else []
         rows.append(dict(card=identity, version=version, problems=problems,
                          **(dict(voice_left_out=left_out) if left_out else {}),
                          **(dict(loras_left_out=dropped_loras) if dropped_loras else {}),
@@ -1437,6 +1537,20 @@ def picture_made(settings, count, masked, loras):
     """What the words of a picture card are written for (Jobs.picture_rewrite): its shape, and what decides its model."""
     return dict({k: settings[k] for k in ('model', 'aspect', 'width', 'height') if settings.get(k) is not None},
                 **(dict(images=count) if count else {}), **(dict(mask=True, model=MASK_MODEL) if masked else {}), **(dict(loras=True) if loras else {}))
+
+
+def plugin_wrote(card, table, links, node, bring):
+    """What plugins wrote of what this card's job is given, kept with it (agent/canvas_words.WROTE), or None. A shot of a
+    script is made from the script's own words; a card with a title is listed by that."""
+    settings, title = card.get('settings') or {}, plugin_words.whose(card, card.get('title'))
+    by = plugin_words.taken(table, links, bring, first=card['type'] == 'image', own=plugin_words.whose(card, settings.get('prompt')))
+    if by and (node is not None or settings.get('shot')):
+        by.pop('prompt', None)
+    if by and by.get('prompt') and not card.get('title'):
+        by['title'] = by['prompt']
+    if title:
+        by = dict(by or dict(texts={}), title=title)
+    return by if by and (by['texts'] or by.get('prompt') or by.get('title')) else None
 
 
 def next_version(card, taken=None):
@@ -1509,6 +1623,9 @@ def repeat_check(document, requests, rows, count):
         return
     from .agent.schema import MAX_BATCH
     in_run = {row['card'] for row in rows}
+    nodes = [row['card'] for request, row in zip(requests, rows) if request.get('kind') == 'plugin_node']
+    if nodes:   # it has no seed: N runs would make the same thing N times
+        raise RunError('invalid_repeat', 'A plugin card runs once at a time.', path='/repeat', nodes=nodes)
     into = incoming_index(document)
     following = [dict(card=row['card'], follows=link['from']['card']) for row in rows for link in into.get(row['card'], [])
                  if follows(link) and link['from']['card'] in in_run]
@@ -1597,9 +1714,11 @@ def with_rewrites(requests):
             batch.append({k: v for k, v in request.items() if k != 'freevideo_enhance'} if isinstance(words, dict) else request)
             continue
         ref = 'w%d' % len(batch)
+        by = (request.get('metadata') or {}).get(plugin_words.WROTE)
         batch.append(dict(kind='enhance', ref=ref, text=body.get('text') if isinstance(body.get('text'), str) else words,
                           seconds=body.get('seconds') or request.get('seconds') or 10,
-                          **({'skills': styles} if (styles := usable(body.get('skills'))) else {})))
+                          **({'skills': styles} if (styles := usable(body.get('skills'))) else {}),
+                          **(dict(metadata={plugin_words.WROTE: by}) if by else {})))
         places.append(len(batch))
         batch.append({**{k: v for k, v in request.items() if k != 'freevideo_enhance'},
                       'prompt': dict(from_job='@' + ref, fallback=words, **(dict(then=enhance['then']) if enhance.get('then') else {}))})
@@ -1659,7 +1778,10 @@ def source_kind(card):
         return 'text'
     if card['type'] in ('image', 'text', 'cast', 'lora', 'skill'):
         return card['type']
-    ref = current_ref(card) or ''
+    return ref_kind(current_ref(card) or '')
+
+
+def ref_kind(ref):
     if ref.startswith(('input:', 'import:')):
         extension = ref.rsplit('.', 1)[-1].lower() if '.' in ref else ''
         return INPUT_KINDS.get(extension, 'video' if ref.startswith('import:') else 'image')
@@ -1681,9 +1803,9 @@ def upscales(card):
         and not str(settings.get('prompt') or '').strip()
 
 
-def wanted_media(card, links, table, unmade=()):
+def wanted_media(card, links, table, unmade=(), bring=None):
     """What the shot was made for and still lacks, or None: nothing once it has a video (`unmade`: the versions without a
-    result), or the picture it was made from is gone. An item that is turned off is there. An upscale card lacks its video
+    result), or the picture it was made from is gone. An item that is turned off is there. `bring`: a plugin node's video counts too. An upscale card lacks its video
     whenever it uses none, made or not."""
     if upscales(card):
         return None if any(link['use'] == 'refine' and link.get('enabled') is not False for link in links) else 'video'
@@ -1695,7 +1817,8 @@ def wanted_media(card, links, table, unmade=()):
     base, use = WANTED[wants]
     # A picture and the video to follow are references both: the picture is known by its card, the video by its kind.
     has = any(link['use'] == base and (wants != 'motion' or link['from']['card'] == settings.get('wants_from')) for link in links)
-    there = any(link['use'] == use and (wants != 'motion' or link['from']['card'] in table and source_kind(table[link['from']['card']]) == 'video')
+    kind = bring.kind if bring is not None else lambda link, source: source_kind(source)
+    there = any(link['use'] == use and (wants != 'motion' or link['from']['card'] in table and kind(link, table[link['from']['card']]) == 'video')
                 for link in links)
     return wants if has and not there else None
 
@@ -1748,10 +1871,56 @@ def spoken_line(words, references=()):
         'non_diegetic_music: N/A'])
 
 
+class Bring:
+    """What a link brings to the card it ends at: (kind, items), items references, {'text'} or a card of this same run
+    ({'from_job'}); none when the source has nothing yet. `node(link)` is the same for what plugin nodes make, None for
+    any other source."""
+
+    def __init__(self, document, names, pictures, nodes):
+        self.table, self.names, self.pictures, self.nodes = card_table(document), names, pictures, nodes
+        self.places = canvas_nodes.made_places(document)
+
+    def node(self, link):
+        return canvas_nodes.brought(link, self.table, self.nodes, self.names, self.places, current_ref, ref_kind)
+
+    def kind(self, link, source):
+        found = self.node(link)
+        return found[0] if found is not None else source_kind(source)
+
+    def many(self, link):
+        return canvas_nodes.is_many(link, self.table, self.nodes)
+
+    def __call__(self, link):
+        found = self.node(link)
+        if found is not None:
+            return found
+        source = self.table.get(link['from']['card'])
+        if source is None:
+            return None, []
+        kind = source_kind(source)
+        if source['id'] in self.names:
+            return kind, [dict(from_job='@' + self.names[source['id']])]
+        if kind == 'text':
+            return kind, [dict(text=source['text'])] if source.get('text') else []
+        ref = current_ref(source) or ''
+        if ref in self.pictures:   # a picture made on this canvas: its file
+            folder, _, name = self.pictures[ref].rpartition('/')
+            return kind, ['image:' + name if folder == IMAGE_FOLDER else 'input:' + self.pictures[ref]]
+        if ref.startswith('job:'):
+            return kind, [dict(from_job=ref[4:])]
+        return kind, [ref] if is_result_ref(ref) else []
+
+
+def takes_kind(use, kind):
+    return kind in USE_TAKES.get('continue_' if use == 'continue' else use, ())
+
+
 def takes(use, source):
     if use == 'shared':     # words as they stand: a prompt enhance card gives a prompt alone
         return source['type'] == 'text'
-    return source_kind(source) in USE_TAKES.get('continue_' if use == 'continue' else use, ())
+    return takes_kind(use, source_kind(source))
+
+
 # Cards that send nothing down a link: a join card's result is a card of its own (app/src/join), not the join card.
 NO_OUTPUT = ('segment', 'script', 'join')
 
@@ -1869,7 +2038,7 @@ def lora_problems(document, links):
     return rows
 
 
-def link_problems(document, card, links, *, mac=False):
+def link_problems(document, card, links, *, mac=False, bring=None):
     """What the incoming links ask that the request cannot take, in the codes the page shares (app/src/links)."""
     table = card_table(document)
     problems = []
@@ -1881,6 +2050,12 @@ def link_problems(document, card, links, *, mac=False):
         counted[link['use']] = counted.get(link['use'], 0) + 1
         if source is not None and source['type'] in NO_OUTPUT:
             problems.append(dict(code='no_output', link=link['id'], use=link['use']))
+        elif source is not None and bring is not None and (made := bring.node(link)) is not None:
+            kind = bring.kind(link, source)
+            if link['use'] in ('continue', 'refine') and not str(next(iter(made[1]), '')).startswith('work:'):   # those take a video of the library, not one still to be made
+                problems.append(dict(code='wrong_use', link=link['id'], use=link['use']))
+            elif kind is not None and not takes_kind(link['use'], kind):
+                problems.append(dict(code='wrong_kind', link=link['id'], use=link['use'], kind=kind))
         elif source is not None and not takes(link['use'], source):
             problems.append(dict(code='wrong_kind', link=link['id'], use=link['use'], kind=source_kind(source)))
     if counted.get('reference', 0) + counted.get('sound', 0) > reference_limit():
@@ -1972,7 +2147,7 @@ def room_problem(most):
                 if most == 1 else 'This computer can use up to %d reference images at a time.' % most)
 
 
-def image_link_problems(document, card, links, *, many_to_h3=None, made_for=None):
+def image_link_problems(document, card, links, bring=None, *, many_to_h3=None, made_for=None):
     """What the links into a picture card ask that an image request cannot take (codes as link_problems)."""
     table = card_table(document)
     problems, pictures, refines = [], 0, 0
@@ -1990,7 +2165,7 @@ def image_link_problems(document, card, links, *, many_to_h3=None, made_for=None
         if source is not None and source['type'] in NO_OUTPUT:
             problems.append(dict(code='no_output', link=link['id'], use=use))
             continue
-        kind = source_kind(source) if source is not None else None
+        kind = None if source is None else bring.kind(link, source) if bring is not None else source_kind(source)
         if kind != ('text' if use in ('prompt', 'shared') else 'image') or use == 'shared' and not takes(use, source):
             problems.append(dict(code='wrong_kind', link=link['id'], use=use, kind=kind))
             continue
@@ -2039,7 +2214,7 @@ def picture_file(ref, pictures):
     return pictures.get(ref) if kind == 'job' else None
 
 
-def image_request(document, card, links, names, pictures, prompts=None, shared=(), *, size_of=None):
+def image_request(document, card, links, names, pictures, prompts=None, shared=(), bring=None, *, size_of=None):
     """A picture card's request. ObjectError when a source has no picture yet, or makes its picture in this same run
     (the request takes files, not a job of the batch). `shared`: the words put after its prompt (shared_cards)."""
     table = card_table(document)
@@ -2050,8 +2225,14 @@ def image_request(document, card, links, names, pictures, prompts=None, shared=(
         source = table.get(link['from']['card'])
         if source is None:
             raise ObjectError('The link starts at a card that is gone')
-        if source_kind(source) != 'image':
+        made = bring.node(link) if bring is not None else None
+        if (made[0] if made is not None else source_kind(source)) != 'image':
             continue  # named on the card's row (image_link_problems), never sent
+        if made is not None:
+            images.append(node_media(made[1], bring.many(link), pictures))
+            if link['use'] == 'refine' and isinstance(link.get('mask'), str) and link['mask']:
+                mask = link['mask']
+            continue
         if link['from']['card'] in names:
             raise ObjectError('The source card makes its picture in this same run')
         file = picture_file(current_ref(source), pictures)
@@ -2076,12 +2257,17 @@ def image_request(document, card, links, names, pictures, prompts=None, shared=(
             prompt = canvas_words.placed(source['text'], labels)
         if prompt:
             break
+    if bring is not None:
+        prompt = next((words for words in (node_words(bring, link) for link in links if link.get('enabled') is not False and link['use'] == 'prompt') if words), prompt)
     if prompt is None and isinstance(settings.get('prompt'), str):
         prompt = settings['prompt'].strip()
     then = canvas_words.with_shared('', shared).rstrip()     # the end of the prompt, to the letter (canvas_words.shared_with)
     if then and any(source in prompts for source in (link['from']['card'] for link in links)):
         request['words'] = canvas_words.frame((request.get('words') or {}).get('labels'), shared=len(then))
-    prompt = '\n'.join(text for text in (prompt or '', then) if text.strip())     # always at its very end
+    if isinstance(prompt, dict):        # a plugin's node writes it in this same run: they go after that (plugin_jobs.fill)
+        prompt = dict(prompt, then=then) if then else prompt
+    else:
+        prompt = '\n'.join(text for text in (prompt or '', then) if text.strip())     # always at its very end
     if prompt:
         request['prompt'] = prompt
     if images:
@@ -2208,7 +2394,7 @@ def with_seeds(document, seeds):
 
 def said_instead(document, words):
     """The canvas as it is compiled when the cards of `words` ({card: text, or {text, seconds} for a line with a length of its own})
-    are made with those words, one line of a prompt that is run line by line, instead of their own and of the text linked into them. A line of an enhance card numbers that
+    are made with those words, one line of a prompt that is run line by line, instead of their own and of the text linked into them, a plugin's too. A line of an enhance card numbers that
     card's pictures: it stays an enhance card's, so that its numbers become the card's own. The words shared with those cards
     stay after every line. One the person wrote there is
     said as it is; one of the words that card is written from is written first, by itself (enhance_need), as they would be.
@@ -2218,7 +2404,7 @@ def said_instead(document, words):
     lengths = {card: said['seconds'] for card, said in words.items() if isinstance(said, dict)}
     words = {card: said['text'] if isinstance(said, dict) else said for card, said in words.items()}
     table = card_table(document)
-    gives = {card['id'] for card in table.values() if card['type'] in TEXT_CARDS}
+    gives = {card['id'] for card in table.values() if card['type'] in TEXT_CARDS or is_node(card)}
     told = [link for link in link_list(document) if link['use'] == 'prompt' and link['to']['card'] in words and link['from']['card'] in gives]
     left = {link['id'] for link in told}
     into = incoming_index(document)
@@ -2308,8 +2494,31 @@ def as_the_level_says(request, passes):
     return PASSES[passes]['two_pass'] == schema.QUALITY.get(quality, (None,))[0] and quality in levels.changed(comfy_bridge.installation_root, family=video_request.OWN)
 
 
+def node_media(items, many, pictures):
+    """The one file a shot or a picture card takes of what a plugin's node made: an input file for a picture or a sound, a
+    saved video, or the job of this same run that will make it. ObjectError when there is nothing yet."""
+    if not items:
+        raise ObjectError('The plugin card has made nothing yet')
+    item = canvas_nodes.one(items, many)
+    if isinstance(item, dict):
+        return dict(item)
+    file = picture_file(item, pictures)
+    return item if file is None else file
+
+
+def node_words(bring, link):
+    """The prompt a link from what a plugin's node made brings: its words, or the job of this same run that writes them
+    ({'from_job', 'port'}); None for any other source. Words of an earlier run never stand in for those."""
+    found = bring.node(link)
+    if found is None or found[0] != 'text' or not found[1]:
+        return None
+    item = canvas_nodes.one(found[1], bring.many(link))
+    return item if 'from_job' in item else item.get('text')
+
+
 def card_request(document, card, links, names, *, cast_card=None, shot_prompt=None, accepts=None, unsupported=None,
-                 pictures=None, left_out=None, refused=None, one_run=None, prompts=None, starts=None, shared=(), agreed=False):
+                 pictures=None, left_out=None, refused=None, one_run=None, prompts=None, starts=None, shared=(), agreed=False,
+                 bring=None, later=None):
     """One card's request and the cast cards' revisions it used. ObjectError when a source has nothing to give. Settings
     the engine does not take (`accepts`, from accepted_settings) are left out and named in `unsupported`. A picture card
     gives its file (`pictures` names a finished picture job's): Jobs reads a job as a video, and a picture job has none.
@@ -2350,6 +2559,10 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         source = table.get(link['from']['card'])
         if source is None:
             raise ObjectError('The link starts at a card that is gone')
+        made = bring.node(link) if bring is not None else None
+        if made is not None:
+            item = node_media(made[1], bring.many(link), pictures or {})
+            return source, item if isinstance(item, dict) or item.startswith('work:') else dict(file=item)
         if source['type'] == 'image':
             if link['from']['card'] in names:
                 # Made first in this same run: the shot waits for it and takes its picture (Jobs.take_pictures).
@@ -2369,6 +2582,9 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         if not ref:
             raise ObjectError('The source card has no version yet')
         return source, ref
+
+    def kind_of(link, source):
+        return bring.kind(link, source) if bring is not None else source_kind(source)
 
     # The cast cards linked as references and for their voice alone, read first: the voices said alone count before
     # those that come with pictures.
@@ -2419,7 +2635,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         elif use in ('first', 'last', 'middle'):
             source, value = take(link)
             # A video source gives the frame that meets this shot: its last frame starts it, its first frame ends it.
-            frame = ('last' if use in ('first', 'middle') else 'first') if source['type'] in VIDEO_KINDS else None
+            frame = ('last' if use in ('first', 'middle') else 'first') if (kind_of(link, source) == 'video' if is_node(source) else source['type'] in VIDEO_KINDS) else None
             item = dict(value, frame=frame) if isinstance(value, dict) and frame else (
                 value if isinstance(value, dict) else source_media(value, frame=frame))
             if use == 'middle':
@@ -2452,7 +2668,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             source, value = take(link)
             item = value if isinstance(value, dict) else source_media(value)
             # A reference video's switches; a card whose file became a picture or a sound keeps them on its link.
-            if source_kind(source) == 'video':
+            if kind_of(link, source) == 'video':
                 item.update({key: True for key in ('depth', 'lines') if link.get(key)})
                 # Depth only and lines only have their own number of steps.
                 if link.get('early_steps') and not (link.get('depth') or link.get('lines')):
@@ -2460,7 +2676,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
                 if type(link.get('sound')) is bool:
                     item['sound'] = link['sound']
             # Where the used part of a longer video or sound begins; a picture has no seconds.
-            if link.get('start') and source_kind(source) in ('video', 'audio'):
+            if link.get('start') and kind_of(link, source) in ('video', 'audio'):
                 item['start'] = link['start']
             media['references'].append(item)
             sent[link['id']] = item
@@ -2487,14 +2703,21 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
                 item['use'] = 'original'
                 if 'range' in link:
                     item['range'] = dict(link['range'])
-            elif link.get('start') and source_kind(source) in ('video', 'audio'):
+            elif link.get('start') and kind_of(link, source) in ('video', 'audio'):
                 item['start'] = link['start']
             if link.get('voice_only'):
                 item['voice_only'] = True
             media['references'].append(item)
         elif use == 'prompt':
             source = table.get(link['from']['card'])
-            if source is not None and source['type'] in TEXT_CARDS:
+            words = node_words(bring, link) if bring is not None else None
+            if isinstance(words, dict):   # written in this same run: sent as that job, there being nothing to read yet
+                worded = None
+                later.append(words)
+            elif words:
+                worded = None
+                request['prompt'] = words
+            elif source is not None and source['type'] in TEXT_CARDS:
                 worded = source
                 if prompts and source['id'] in prompts:  # an enhance card to be written first: what it is written from is the fallback
                     request['prompt'] = prompts[source['id']]
@@ -2646,7 +2869,9 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         request['freevideo_enhance'] = dict(enhance, body=dict(enhance['body'], text=numbered))
         request['words'] = canvas_words.frame({}, mention_people(strip_names(table, links, cast_card), linked,
                                                                  media['references'], shown, continued=continued))
-    if then:
+    if then and later:      # a plugin's node writes the prompt in this same run: they go after that (plugin_jobs.fill)
+        later[-1] = dict(later[-1], then=then)
+    elif then:
         if worded and worded['id'] in (prompts or {}):
             request['then'] = then
         if 'freevideo_enhance' in request:
@@ -2995,6 +3220,10 @@ def plannable(request):
         value.pop('continue_from')
     if str(value.get('refine_from') or '').startswith('@'):
         value['refine_from'] = PLANNED_JOB
+    if isinstance(value.get('prompt'), dict):
+        value['prompt'] = '...'   # words still to be written
+    if isinstance(value.get('images'), list):
+        value['images'] = [item for item in value['images'] if not named(item)] or None
     media = value.get('media')
     if isinstance(media, dict):
         media = {key: ([item for item in items if not named(item)] if isinstance(items, list) else (None if named(items) else items))
@@ -3117,6 +3346,8 @@ class Runner:
         # One run at a time per canvas, so two runs never take the same version id; answers by key, so a retry of a
         # run that went through gets that run back instead of a stale_revision.
         self.canvas_locks, self.answers = {}, {}
+        # One assistant's run with plugin cards at a time, on whichever canvas: each counts what the others ran (canvas_nodes.Asked).
+        self.asked_lock = threading.Lock()
         # record_cast(canvas, card, version, {cast_id: revision}) keeps which cast cards each new version used, beyond
         # the job (canvas-agent's table sets it), so "the character changed" still shows once the version is a work.
         self.record_cast = None
@@ -3127,6 +3358,8 @@ class Runner:
         # part_words(canvas): the parts' words changed by hand, by card (canvas_sent).
         self.part_words = getattr(store, 'part_words', lambda canvas: {})
         self.settle_inputs = None    # settle_inputs(canvas, mark of a rewrite to come, the mark of what it gave)
+        # nodes() gives the plugin nodes there are now, {card type: node} (canvas_nodes); None where plugins cannot run.
+        self.nodes = None
 
     @property
     def jobs(self):
@@ -3142,7 +3375,26 @@ class Runner:
         except Exception:
             return False
 
-    def compiled(self, canvas, cards, scope, document, *, keep_problems=False, without_words=None, words=None, arriving=None, levels=None, seeds=None, must=False):
+    def node_table(self):
+        """The plugin nodes there are now, or None where plugins cannot run."""
+        try:
+            return self.nodes() if self.nodes is not None else None
+        except Exception as error:   # read while they are being loaded
+            raise RunError('not_ready', 'The plugins are still loading. Try again in a moment.') from error
+
+    def person_ran(self, canvas, runs):
+        """The person ran these cards on the page: their plugins count as used (plugin_host.person_used)."""
+        from . import plugin_host
+        try:
+            nodes = self.node_table()
+            cards = card_table(self.store.get(canvas)['document']) if runs and nodes else {}
+        except (CanvasError, RunError):
+            return
+        found = [canvas_nodes.declared(cards[run['card']], nodes) for run in runs if run.get('card') in cards]
+        for plugin in {node['plugin'] for node in found if node is not None}:
+            plugin_host.person_used(plugin)
+
+    def compiled(self, canvas, cards, scope, document, *, keep_problems=False, here=False, sentence=None, away=False, without_words=None, words=None, arriving=None, levels=None, seeds=None, must=False):
         from .agent.spec import MAX_SEED
         if not isinstance(cards, list) or not cards or not all(isinstance(card, str) for card in cards):
             raise RunError('invalid_cards', 'cards is a list of card or segment ids')
@@ -3163,10 +3415,13 @@ class Runner:
         from .comfy_bridge import installation_root
         document = video_request.cards_for(document, video_models.chosen(installation_root()))
         order = expand(document, cards, scope)
+        asked = canvas_nodes.Asked(sentence, canvas, self.jobs) if sentence is not None and canvas_nodes.ASSISTANT_RUNS_PLUGINS \
+            else canvas_nodes.Here() if here else canvas_nodes.Away(self.jobs) if away else None
         compiled = compile_cards(document, order, canvas=canvas, explicit=cards if scope == 'card' else (),
                              cast_card=self.cast_card, shot_prompt=self.shot_prompt, mac=self.on_mac(),
                              keep_problems=keep_problems, accepts=accepted_settings(), pictures=self.pictures(document), starts=accel_use.card_start(installation_root),
                              one_run=lambda request: one_generation(request, getattr(self.jobs, 'port', None)),
+                             nodes=self.node_table(), here=here or asked is not None, asked=asked,
                              without_words=frozenset(without_words or ()), many_to_h3=self.many_to_h3(),
                              picture_room=self.picture_room, size_of=self.file_size,
                              lost=self.lost_files(document, order, arriving), unmade=self.unmade(document, order), made_for=self.made_for())
@@ -3283,7 +3538,7 @@ class Runner:
         from .comfy_bridge import installation_root
         return (accel_use.told(installation_root)['chosen'] or {}).get('timed') is False
 
-    def plan(self, canvas, cards, scope, *, repeat=None, without_words=None, words=None, arriving=None, shown=False, levels=None, seeds=None, must=False):
+    def plan(self, canvas, cards, scope, *, repeat=None, here=False, sentence=None, away=False, without_words=None, words=None, arriving=None, shown=False, levels=None, seeds=None, must=False):
         """`shown`: the times are for a person to read, so a video whose time nobody measured (untimed) has none, and nor has
         the total. Else, as for the assistant's budget, the planner's are given and the answer says `untimed`."""
         from .agent import spec as specs
@@ -3292,7 +3547,7 @@ class Runner:
         count = repeat_count(repeat)
         found = in_list(self.store.get(canvas))
         found = dict(found, document=with_skills(found['document'], self.skills))
-        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True, without_words=without_words, words=words, arriving=arriving, levels=levels, seeds=seeds, must=must)
+        requests, rows, skipped = self.compiled(canvas, cards, scope, found['document'], keep_problems=True, here=here, sentence=sentence, away=away, without_words=without_words, words=words, arriving=arriving, levels=levels, seeds=seeds, must=must)
         said = said_instead(found['document'], words)
         # Each card's row stays one row: its times are one run's, the totals count every run (app/API.md, plan).
         repeat_check(found['document'], requests, rows, count)
@@ -3322,7 +3577,7 @@ class Runner:
                     extra[1] += span[0] if span else seconds
                     extra[2] += span[1] if span else seconds
                     ranged = ranged or bool(span)
-            if entry['problems']:
+            if entry['problems'] or request.get('kind') == 'plugin_node':   # a plugin's own time is not known
                 pass
             elif named_jobs(request) & gone:
                 gone.add(request['ref'])
@@ -3388,7 +3643,7 @@ class Runner:
         total, low, high = total * count + extra[0], low * count + extra[1], high * count + extra[2]
         whole = not any(unsaid)
         return dict(revision=found['revision'], rows=answer, total_s=round(total) if whole else None, skipped=skipped,
-                    total_range=[round(low), round(high)] if ranged and whole else None, **(dict(untimed=True) if untimed and not shown else {}))
+                    total_range=[round(low), round(high)] if ranged and whole else None, **(dict(untimed=True) if untimed and not shown else {}), **canvas_nodes.told((), skipped))
 
     def kept_of_film(self, request, row, requests, rows, table):
         """What a video that goes on from another keeps of that one instead of what its card's quality level says (accel_again);
@@ -3515,20 +3770,23 @@ class Runner:
             return None
         return seconds if isinstance(seconds, (int, float)) else None
 
-    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None, edit=None, beside=(), shows=None, without_words=None, words=None, levels=None, seeds=None, must=False,
+    def run(self, canvas, cards, scope, key, *, base_revision=None, by=None, repeat=None, edit=None, beside=(), shows=None, here=False, sentence=None, away=False, without_words=None, words=None, levels=None, seeds=None, must=False,
             second_pass=False):
         """`shows`: {card: ref}, what the page shows on the cards linked into these; a run that would be made with anything
         else is refused. So is a key already used once what its run is made from has changed since (material_of).
+        `here`: the person asked for it on this computer (compile_cards); anyone else's run leaves plugin nodes out, and so does
+        an assistant's without a `sentence` of the person's to run them for (canvas_nodes.Asked). `away`: a person asked for it on
+        another device of the network, which runs those canvas_nodes.Away lets.
         With `edit`, pictures are changed as it says: each of `cards` in place, but those in `beside` from the photo they
         are linked to, as they stand. `second_pass`: the previews these cards show are finished instead (second_passes)."""
         count = 1 if second_pass else repeat_count(repeat)
         if edit is None and not second_pass and (canvas, key) not in self.answers:
             self.set_ready(canvas, cards, scope)
-        with self.canvas_lock(canvas):
+        with self.canvas_lock(canvas), self.asked_lock if sentence is not None else nullcontext():
             answer, made = self.answers.get((canvas, key)) or (None, None)
             if answer is None:
                 made = {}
-                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count, edit=edit, beside=beside, by=by, shows=shows, made=made, without_words=without_words, words=words, levels=levels, seeds=seeds, must=must, second_pass=second_pass)
+                answer = self.run_once(canvas, cards, scope, key, base_revision=base_revision, repeat=count, edit=edit, beside=beside, by=by, shows=shows, made=made, here=here, sentence=sentence, away=away, without_words=without_words, words=words, levels=levels, seeds=seeds, must=must, second_pass=second_pass)
                 self.answers[(canvas, key)] = answer, made
                 while len(self.answers) > ANSWERS_KEPT:  # the oldest go first; Jobs and the store still replay them
                     self.answers.pop(next(iter(self.answers)))
@@ -3540,10 +3798,10 @@ class Runner:
 
     def set_ready(self, canvas, cards, scope):
         """A video card nobody chose a quality on is made with the chosen acceleration, as it shows it: wait until that can
-        be said, before the canvas is locked. Pictures have none."""
+        be said, before the canvas is locked. Pictures and plugins' cards have none."""
         table = card_table(self.store.get(canvas)['document'])
         if scope == 'card' and isinstance(cards, list) and all(
-                isinstance(card, str) and (table.get(card) or {}).get('type') == 'image' for card in cards):
+                isinstance(card, str) and ((table.get(card) or {}).get('type') == 'image' or is_node(table.get(card) or {})) for card in cards):
             return
         from . import accel_use
         from .comfy_bridge import installation_root
@@ -3552,7 +3810,7 @@ class Runner:
         except (OSError, ValueError):
             pass                    # no installation to be read: card_start says so
 
-    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=(), by=None, shows=None, made=None, without_words=None, words=None, levels=None, seeds=None, must=False,
+    def run_once(self, canvas, cards, scope, key, *, base_revision=None, repeat=1, edit=None, beside=(), by=None, shows=None, made=None, here=False, sentence=None, away=False, without_words=None, words=None, levels=None, seeds=None, must=False,
                  second_pass=False):
         """`made`: receives, for each card run, what its run is made from (made_from)."""
         from .agent import spec as specs
@@ -3589,13 +3847,13 @@ class Runner:
             requests, rows, skipped, shown = self.second_passes(canvas, cards, document)
             asked = []
         with waiting(ENGLISH_WAIT):
-            requests, rows, skipped = (requests, rows, skipped) if second_pass else self.compiled(canvas, asked, scope, seen, without_words=without_words, words=words, levels=levels, seeds=seeds, must=must) if asked else ([], [], [])
+            requests, rows, skipped = (requests, rows, skipped) if second_pass else self.compiled(canvas, asked, scope, seen, here=here, sentence=sentence, away=away, without_words=without_words, words=words, levels=levels, seeds=seeds, must=must) if asked else ([], [], [])
         canvas_sent.as_changed(self.part_words(canvas), requests, rows, lambda request: part_frames(request, getattr(self.jobs, 'port', None)))
         skipped = skipped + [dict(card=card, reason='being_made') for card in making]
         forced = self.forced_enhance(document, cards, scope) if edit is None and not second_pass else []
         skipped = [row for row in skipped if row['card'] not in {info['card'] for info in forced}]
         if not requests and not forced:
-            return dict(revision=found['revision'], runs=[], skipped=skipped)
+            return dict(revision=found['revision'], runs=[], skipped=skipped, **canvas_nodes.told((), skipped))
         requests, rows = repeat_batch(document, requests, rows, repeat, canvas=canvas, key=key)
         if edit is None and not second_pass:
             material = material_of(document, [row['card'] for row in rows])
@@ -3604,10 +3862,12 @@ class Runner:
         infos, enhances = self.rewrites_first(canvas, said_instead(document, words), requests, rows, forced)
         for request in requests:    # last: nothing is added to a request's metadata after this
             canvas_words.fit(request['metadata'])
+        # Only a canvas's own run may name a plugin's node (Jobs refuses it from anyone else).
+        own = dict(nodes=True) if any(request.get('kind') == 'plugin_node' for request in requests) else {}
         while True:
             submitted, places = with_rewrites(requests)
             try:
-                receipt, replayed = self.jobs.submit_request(dict(jobs=enhances + submitted), client='canvas', key='canvas.' + key)
+                receipt, replayed = self.jobs.submit_request(dict(jobs=enhances + submitted), client='canvas', key='canvas.' + key, **own)
                 break
             except specs.SpecError as error:
                 # Jobs takes a batch whole or not at all. The cards it refuses are left out, as the plan says they are,
@@ -3630,10 +3890,14 @@ class Runner:
 
         def add_versions(table):
             # One update per card: all its new versions (one per run), the first of them current, as it starts first.
-            changes = {}
+            changes, unversioned = {}, {}
             for index, (row, job) in enumerate(zip(rows, identities)):
                 card = table.get(row['card'])
-                if card is None:  # removed since the run started: its job still runs and shows in the task list
+                if card is None:    # removed since the run started: its job still runs and shows in the task list
+                    continue
+                if row['version'] is None:      # what it makes is no version: the card keeps the run itself
+                    if is_node(card):
+                        unversioned.setdefault(row['card'], []).append(job)
                     continue
                 change = changes.get(row['card'])
                 if change is None:
@@ -3648,7 +3912,8 @@ class Runner:
                 added[index] = version
                 if change['current'] is None:
                     change['current'] = version
-            operations = [dict(op='update', id=card, set=change) for card, change in changes.items()]
+            operations = [dict(op='update', id=card, set=change) for card, change in changes.items()] + [
+                dict(op='results', id=card, **dict(results(table[card]), running=dict(jobs=jobs[:RESULT_EACH]))) for card, jobs in unversioned.items()]
             for identity, job in written.items():  # the card shows its words being written until the job ends
                 card = table.get(identity)
                 if card is not None:
@@ -3660,7 +3925,7 @@ class Runner:
             return operations
         # The new versions are bookkeeping for the run that already started: written by the server, outside every
         # undo stack, on the revision just read so a change made meanwhile is never overwritten.
-        result = self.write(canvas, 'run.' + key, add_versions, 'run')
+        result = self.write(canvas, 'run.' + key, add_versions, 'run', engine=any(row['version'] is None for row in rows))
         runs = [dict(card=row['card'], version=added.get(index, row['version']), ref='job:' + job)
                 for index, (row, job) in enumerate(zip(rows, identities))]
         for run, row in zip(runs, rows):
@@ -3690,6 +3955,12 @@ class Runner:
             # What each new version is made from, for "Upstream changed": the canvas as it was run, a card given a new
             # version by this run marked by that version.
             made = {run['card']: run['version'] for index, run in enumerate(runs) if index in added}
+            # A node whose result no version can hold is marked by its run, as its card will be (input_mark).
+            unheld = {run['card']: 'n:' + run['ref'][4:] for run in runs if run['version'] is None}
+            # A card such a node made beside its result is made again by the same run, and marked once it is (settle).
+            jobs_of, table = {run['card']: run['ref'][4:] for run in runs}, card_table(document)
+            again = {identity: AWAITED + jobs_of[node] + ':' + identity for identity, node in made_by(document).items()
+                     if node in jobs_of and identity not in jobs_of and not (table.get(identity) or {}).get('locked')}
             into, recorded = incoming_index(document), set()
             for index, run in enumerate(runs):
                 if index not in added or run['card'] in shown or (run['card'], run['version']) in recorded:
@@ -3698,6 +3969,7 @@ class Runner:
                 try:
                     marks = inputs_of(document, run['card'], made, into)
                     marks.update({source: AWAITED + written[source] for source in marks if source in written})
+                    marks.update({source: known[source] for known in (unheld, again) for source in marks if source in known})
                     try:
                         table = card_table(document)
                         own = table[run['card']].get('settings'), strip_names(table, into.get(run['card'], []), self.cast_card)
@@ -3712,7 +3984,7 @@ class Runner:
         for identity, job in written.items():
             self.watch_enhance(job, canvas, identity, infos[identity]['sig'], infos[identity].get('force'), infos[identity].get('marks'), TURN.get(), by,
                                device=infos[identity].get('device'), skills=[skill['card'] for skill in infos[identity].get('skills') or ()])
-        return dict(revision=result['revision'] if result else found['revision'], runs=runs, skipped=skipped,
+        return dict(revision=result['revision'] if result else found['revision'], runs=runs, skipped=skipped, **canvas_nodes.told(requests, skipped),
                     **(dict(enhancing=[dict(card=identity, job=job) for identity, job in written.items()]) if written else {}))
 
     def rewrites_first(self, canvas, document, requests, rows, forced):
@@ -3955,7 +4227,7 @@ class Runner:
             changes = {}
             for run in runs:
                 card = table.get(run['card'])
-                if card is None:
+                if card is None or run['version'] is None:
                     continue
                 change = changes.setdefault(run['card'], dict(versions=[dict(v) for v in (first_kept(card) if whole.get(run['ref']) else card.get('versions') or [])],
                                                               current=None))
@@ -3970,9 +4242,9 @@ class Runner:
         for run in runs:
             self.watch(run['ref'][4:], canvas, run['card'], run['version'], batch=batches.get(run['card']), back=whole.get(run['ref']))
         revision = result['revision'] if result else self.store.get(canvas)['revision']
-        return dict(revision=revision, runs=runs, skipped=[])
+        return dict(revision=revision, runs=runs, skipped=[], **canvas_nodes.told([row.get('spec') or {} for row in rows]))
 
-    def write(self, canvas, key, build, kind, *, attempts=8, by=lambda: 'server'):
+    def write(self, canvas, key, build, kind, *, attempts=8, by=lambda: 'server', engine=False):
         """Apply build(cards)'s operations on the revision just read, reading again when someone changed the canvas in
         between; None when there is nothing to write."""
         for _ in range(attempts):
@@ -3981,7 +4253,7 @@ class Runner:
             if not operations:
                 return None
             try:
-                result = self.store.apply(canvas, found['revision'], key, operations, by=by())
+                result = self.store.apply(canvas, found['revision'], key, operations, by=by(), **(dict(engine=True) if engine else {}))
             except Exception as error:
                 if getattr(error, 'code', None) == 'stale_revision':
                     continue
@@ -4080,7 +4352,8 @@ class Runner:
             except Exception:
                 logging.getLogger(__name__).warning('[FreeVideo] An earlier job of a canvas could not be followed', exc_info=True)
 
-    def recover_job(self, row, horizon):
+    def recover_job(self, row, horizon=0):
+        """Watch a job by what it says itself of its canvas and card; not one that ended before `horizon`."""
         def named(value, *keys):    # names are text: another kind would stop the one task that follows every canvas (tick)
             return isinstance(value, dict) and all(isinstance(value.get(key), str) and value[key] for key in keys)
         metadata = (row.get('spec') or {}).get('metadata') or {}
@@ -4101,11 +4374,28 @@ class Runner:
         batch = repeat.get('versions') if isinstance(repeat.get('versions'), list) else None
         self.watch(row['id'], origin['canvas'], origin.get('card'), origin.get('version'), batch=batch, ended=ended, back=went_on_from(row))
 
+    def brought_back(self, patches):
+        """A change put cards back (`patches` hold them whole). A job they name that ended while its card was away was let go, as
+        there was nothing to write it on: watched again, so its result comes now and not only after a restart."""
+        if self.jobs is None:
+            return
+        cards = {patch['id']: patch['value'] for patch in patches or () if patch.get('area') == 'cards' and patch.get('value')}
+        for job in jobs_named(dict(cards=cards)):
+            try:
+                row = self.jobs.get(job)
+            except Exception:   # forgotten by Jobs: the card says so
+                continue
+            with self.lock:     # still followed: it is written when it ends, and keeps what is known of who asked for it
+                held = job in self.enhancing or job in self.watched and row.get('status') not in ENHANCE_ENDED
+            if not held:
+                self.recover_job(row)
+
     def tick(self, only=None):
         """Send each watched job's view when it changed; a finished job's version becomes its saved work."""
         self.tick_enhance(only)
         with self.lock:
-            watched = {job: dict(origin) for job, origin in self.watched.items() if only is None or origin['canvas'] == only}
+            held = dict(self.watched)
+            watched = {job: dict(origin) for job, origin in held.items() if only is None or origin['canvas'] == only}
         if not watched:
             return
         views = self.read_now(['job:' + job for job in watched])
@@ -4143,7 +4433,9 @@ class Runner:
             view = views[ref]
             # A picture's job keeps its ref (it has no saved work to turn into); one of a batch still takes its turn
             # as current when it ends, as a video's does, so the last to finish is the one shown.
-            if job in works:
+            if view.get('node'):
+                swapped = self.settle(job, origin) if view.get('state') == 'done' else True
+            elif job in works:
                 swapped = self.swap(job, origin, works[job])
             elif origin.get('batch') and not origin.get('ended') and view.get('state') == 'done':
                 swapped = self.swap(job, origin, None)
@@ -4161,8 +4453,10 @@ class Runner:
                             self.watched[job]['tries'] = origin['tries']
                     continue
             if view.get('state') in ('done', 'failed', 'cancelled', 'missing') and self.shown.get(ref) == view:   # its end was sent
+                self.mark_made(job, origin)
                 with self.lock:
-                    self.watched.pop(job, None)
+                    if self.watched.get(job) is held[job]:   # else its card was put back meanwhile (brought_back): once more
+                        self.watched.pop(job)
                 self.shown.pop(ref, None)
                 self.shown.pop(works.get(job), None)
                 self.failing.pop(ref, None)
@@ -4199,6 +4493,46 @@ class Runner:
             self.failing[what] = 0
             logging.getLogger(__name__).warning('[FreeVideo] %s; it is tried again', trouble, exc_info=True)
 
+    def settle(self, job, origin):
+        """A finished plugin node's run, written in one change: the card's version, what each output gave, and the cards
+        that come down from it (canvas_nodes.finished). Only here do results reach a canvas, from Jobs' own record."""
+        try:
+            row = self.jobs.get(job)
+        except Exception:   # forgotten by Jobs: there is nothing left to write
+            return True
+        answer, at = row.get('result'), row.get('finished_at')
+        if not isinstance(answer, dict) or not isinstance(at, (int, float)):
+            return True
+        try:
+            node = (self.node_table() or {}).get(self.card_type(origin))
+        except RunError:   # they are being loaded: written at a later tick, with what each output is known
+            return None
+
+        def size(ref):
+            view = self.objects.views([ref])[ref]
+            return view if view.get('state') != 'missing' else None
+
+        def build(table):
+            return canvas_nodes.finished(dict(cards=table), origin['card'], job, at, answer, node, view=size)
+        return self.written(origin, 'server.job.' + job, build, engine=True)
+
+    def mark_made(self, job, origin):
+        """This run has ended, however it did: what was recorded while a node was still to make its cards again by it (AWAITED) is
+        given their marks as they are now."""
+        if self.settle_inputs is None:
+            return
+        try:
+            table = card_table(self.store.get(origin['canvas'])['document'])
+            self.settle_inputs(origin['canvas'], AWAITED + job + ':', {identity: input_mark(card) for identity, card in table.items()})
+        except Exception:  # a note for the page's mark; what was made is in place
+            pass
+
+    def card_type(self, origin):
+        try:
+            return (card_table(self.store.get(origin['canvas'])['document']).get(origin['card']) or {}).get('type')
+        except Exception:   # the canvas is gone
+            return None
+
     def swap(self, job, origin, work):
         """The finished version names its saved work instead of the job, which Jobs eventually forgets. `work` None:
         a job with no saved work (a picture's): its ref stays, only its turn as current is taken."""
@@ -4219,13 +4553,17 @@ class Runner:
             if hit and origin.get('batch') and card.get('current') in origin['batch'] and origin.get('version'):
                 change['current'] = origin['version']
             return [dict(op='update', id=origin['card'], set=change)] if hit and change else []
+        return self.written(origin, 'server.job.' + job, build)
+
+    def written(self, origin, key, build, *, engine=False):
+        """build's change written on the canvas: True, False when it could not be, None when it is left for a later tick."""
         # A run being submitted on this canvas holds its lock while it waits for the machine's limit: the swap is left
         # for a later tick, so the one thread that follows every canvas never stands still behind it.
         lock = self.canvas_lock(origin['canvas'])
         if not lock.acquire(blocking=False):
             return None
         try:
-            self.write(origin['canvas'], 'server.job.' + job, build, 'saved')
+            self.write(origin['canvas'], key, build, 'saved', engine=engine)
         except Exception as error:  # the canvas is gone or kept changing; the job view still points at the work
             return getattr(error, 'code', None) == 'not_found'
         finally:
@@ -4298,7 +4636,8 @@ def material_of(document, cards, together=None):
             if source['id'] not in together and current_ref(source):
                 shown[source['id']] = [source.get('current'), current_ref(source)]
         words += [source.get('text') or '' for source in shared_cards(identity, into, table)]
-        settings = {k: v for k, v in (card.get('settings') or {}).items() if k != 'enhance'}
+        # What its own runs write among a plugin node's settings is not asked for.
+        settings = {k: v for k, v in (card.get('settings') or {}).items() if k != 'enhance' and not (is_node(card) and k in RESULTS)}
         mark = json.dumps([settings, card.get('text'), words, links], sort_keys=True, ensure_ascii=False, default=str)
         found[identity] = dict(mark=text_mark(mark), shown=shown)
     return found
@@ -4337,6 +4676,16 @@ def register(server=None):
         return getattr(canvases, 'runner', None)
     from . import host
     from .canvas_store import CanvasError, refs
+    from .comfy_monitor import from_this_machine
+    from .agent.access import carries_token
+
+    def by_person(request):
+        """Asked for on this computer, by the page and not by an assistant."""
+        return from_this_machine(request) and not carries_token(request)
+
+    def from_elsewhere(request):
+        """Asked for by a person on another device of the network, not by an assistant."""
+        return not from_this_machine(request) and not carries_token(request)
     log = logging.getLogger(__name__)
     folders = host.folders()  # ComfyUI's folder_paths, or the own page service's folders
     objects = Objects(lambda: getattr(server, '_freevideo_agent', None), folders.get_output_directory(),
@@ -4357,6 +4706,7 @@ def register(server=None):
     runner.record_inputs = inputs.record
     runner.carry_inputs = inputs.carry
     runner.settle_inputs = inputs.settle
+    runner.nodes = canvas_nodes.running
 
     def heard(canvas, message):
         # A change that names objects its pages were not sent yet (a file dropped on the canvas, a work brought in, a
@@ -4370,10 +4720,17 @@ def register(server=None):
             return
         brings_back = kind in RESTORING or any(isinstance(op, dict) and op.get('op') in RESTORING_OPS for op in ops or ())
         refs = op_refs(message.get('patches') if brings_back else ops)
-        if not refs:
+        if not refs and not brings_back:
             return
 
         async def send():
+            if brings_back:
+                try:
+                    await asyncio.to_thread(runner.brought_back, message.get('patches'))
+                except Exception:
+                    log.warning('[FreeVideo] The runs of a card put back could not be followed', exc_info=True)
+            if not refs:
+                return
             try:
                 views = await asyncio.to_thread(objects.views, refs)
             except Exception:
@@ -4514,7 +4871,7 @@ def register(server=None):
         cards, scope = cards_scope(body)
         try:
             return reply(await asyncio.to_thread(runner.plan, request.match_info['id'], cards, scope,
-                                                 repeat=body.get('repeat'), without_words=body.get('without_words'), words=body.get('words'),
+                                                 repeat=body.get('repeat'), here=by_person(request), away=from_elsewhere(request), without_words=body.get('without_words'), words=body.get('words'),
                                                  arriving=body.get('arriving'), shown=True, levels=body.get('levels'), seeds=body.get('seeds'), must=body.get('level_must')))
         except RunError as error:
             return failed(error)
@@ -4548,11 +4905,13 @@ def register(server=None):
         def prepare():
             found = canvases.store.get(canvas)
             document = found['document']
-            table = canvas_export.cards_of(document)
-            chosen = canvas_export.chosen_items(document, body.get('items'))
-            refs = [ref for identity, version in chosen for ref in [canvas_export.version_ref(table[identity], version)] if ref]
+            try:
+                nodes = runner.node_table()
+            except RunError:    # the plugins are still loading: told from the cards alone
+                nodes = None
+            refs = canvas_export.asked_refs(document, body.get('items'), nodes)
             roots = {'output': objects.output_root, 'input': objects.input_root}
-            entries, skipped = canvas_export.plan(document, body.get('items'), objects.views(refs), roots)
+            entries, skipped = canvas_export.plan(document, body.get('items'), objects.views(refs), roots, nodes)
             carried = canvas_export.with_settings(entries, objects.output_root)
             title = (document.get('title') or found.get('title') or '').strip() or None
             return entries, skipped, canvas_export.manifest(canvas, title, entries, skipped, document), title, carried
@@ -4586,6 +4945,23 @@ def register(server=None):
         if kept is None or kept[0] != request.match_info['id'] or kept[4] < time.monotonic():
             return reply(dict(error='not_found', message='This export is no longer here; plan it again.'), 404)
         _, entries, info, name, _ = kept
+        # The recipe written into each picture and video, when the confirmation asked for it (internal, plugins growth
+        # A: only while plugins are on; canvas_recipe). Built from the canvas as it is now.
+        from . import plugin_routes
+        if request.query.get('recipe') == '1' and plugin_routes.enabled():
+            from . import canvas_recipe, plugin_host, plugin_registry
+
+            def built():
+                try:
+                    made_with = plugin_registry.current_product_version()
+                except Exception:  # noqa: BLE001 - a build without a product version still writes its recipe
+                    made_with = None
+                document = canvases.store.get(request.match_info['id'])['document']
+                return canvas_recipe.encode(canvas_recipe.build(document, plugin_host.listing(), made_with))
+            try:
+                info = dict(info, recipe=await asyncio.to_thread(built))
+            except canvas_recipe.RecipeError:
+                pass
         response = web.StreamResponse(headers={'Content-Type': 'application/zip', 'Cache-Control': 'no-store',
                                                'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name)})
         await response.prepare(request)
@@ -4623,10 +4999,14 @@ def register(server=None):
         if shows is not None and not (isinstance(shows, dict) and len(shows) <= SHOWN_MOST and all(isinstance(ref, str) for ref in shows.values())):
             raise CanvasError('invalid', 'What each linked card shows: {card: its reference}.', path='/shows')
         try:
-            return reply(await asyncio.to_thread(runner.run, request.match_info['id'], cards, scope, key, base_revision=base,
-                                                 by=canvases.author(request), repeat=body.get('repeat'), shows=shows,
-                                                 without_words=body.get('without_words'), words=body.get('words'), levels=body.get('levels'), seeds=body.get('seeds'), must=body.get('level_must'),
-                                                 second_pass=body.get('second_pass') is True))
+            here, canvas = by_person(request), request.match_info['id']
+            answer = await asyncio.to_thread(runner.run, canvas, cards, scope, key, base_revision=base,
+                                             by=canvases.author(request), repeat=body.get('repeat'), shows=shows, here=here, away=from_elsewhere(request),
+                                             without_words=body.get('without_words'), words=body.get('words'), levels=body.get('levels'), seeds=body.get('seeds'), must=body.get('level_must'),
+                                             second_pass=body.get('second_pass') is True)
+            if here:
+                await asyncio.to_thread(runner.person_ran, canvas, answer.get('runs') or [])
+            return reply(answer)
         except RunError as error:
             return failed(error)
 
@@ -4777,13 +5157,14 @@ def showcase_document(output_root, *, rows=None, prompt=None):
     running it again makes another take. Nothing is copied: versions name the saved works."""
     if rows is None:
         rows = library_rows(output_root)
-    from .comfy_library import typed_prompt
+    from .comfy_library import one_video, typed_prompt
     if prompt is None:
         from .comfy_library import prompt_text
 
         def prompt(identity):
             try:
-                return prompt_text(output_root, identity)
+                with one_video():
+                    return prompt_text(output_root, identity)
             except (OSError, ValueError, UnicodeDecodeError):
                 return None
     groups = {}
@@ -4808,7 +5189,8 @@ def showcase_document(output_root, *, rows=None, prompt=None):
         # No made-up title: the page names a card from its prompt, or in its own language when there is none.
         # Each card its own place in the stacking order, as a card the page adds has (it puts a new one above them all).
         # A prompt with its "@names" written out is titled by what was typed; the card still runs the text as sent.
-        typed = typed_prompt(output_root, newest['id'], settings['prompt'])
+        with one_video():
+            typed = typed_prompt(output_root, newest['id'], settings['prompt'])
         card = dict(id='s%04d' % number, type='shot', title=title_of(typed or settings['prompt'], '') or None, z=number,
                     rect=dict(x=0, y=0, **card_size(dict(type='shot', settings=settings))),
                     settings=settings, versions=versions, current=versions[-1]['id'])

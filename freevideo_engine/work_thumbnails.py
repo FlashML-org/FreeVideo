@@ -18,10 +18,11 @@ import re
 import stat
 import time
 from pathlib import Path
+from . import shared_file
 from .picture_open import open_picture
 
 # The history's own names (image_gen.service.HISTORY_NAME and LEGACY_NAME).
-PICTURE = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)|[0-9a-f]{32}\.png')
+PICTURE = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg|gif|webp)|[0-9a-f]{32}\.png')
 FOLDER = 'freevideo-image'
 CACHE = '.thumbnails'
 # The long edge of a small copy: about two grid columns' width on a dense display.
@@ -186,7 +187,7 @@ def picture_thumbnail(input_directory, file, edge=EDGE):
             with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
                                    | getattr(os, 'O_BINARY', 0), 0o600), 'wb') as stream:
                 stream.write(data)
-            os.replace(temporary, saved)
+            shared_file.replace(temporary, saved)
         finally:
             if os.path.lexists(temporary):
                 os.unlink(temporary)

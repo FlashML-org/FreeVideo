@@ -22,6 +22,8 @@ HERE = frozenset((
     ('GET', '/connect/other'), ('POST', '/connect/other'),
     # Files of this computer an assistant asks for: seen and answered by the person at it.
     ('GET', '/files/asked'), ('POST', '/files/asked'), ('GET', '/files/asked/{id}/{part}'),
+    # What plugins bring for the assistant: picked by the person at this computer.
+    ('GET', '/chat/guides'),
     # Gone for good once deleted.
     ('POST', '/chat/delete'), ('DELETE', '/cast/{id}'),
 ))

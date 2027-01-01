@@ -19,6 +19,7 @@ import platform
 from pathlib import Path, PurePosixPath
 import re
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -292,12 +293,76 @@ def base(root=None):
     return Path(root).expanduser().absolute() / 'image_gen'
 
 
+class _Folders(threading.local):
+    plain = None        # folders found to be no link while status() looks through one pack on this thread; None outside it
+
+
+_FOLDERS = _Folders()
+
+
+def _linked_folder(path):
+    """_linked of a folder above a file: one that holds many files is looked at once for all of them (status)."""
+    if _FOLDERS.plain is None:
+        return _linked(path)
+    if path in _FOLDERS.plain:
+        return False
+    found = _linked(path)
+    if not found:
+        _FOLDERS.plain.add(path)
+    return found
+
+
 def _linked(path):
     """A symbolic link, or a Windows directory junction (which is_symlink() does not count)."""
     if path.is_symlink():
         return True
     junction = getattr(path, 'is_junction', None)
     return bool(junction and junction())
+
+
+LINK_REASONS = 'broken_link', 'link_mismatch', 'unsafe_path'
+
+
+def seen_link(link):
+    """What stands behind a link now: to tell later whether the person has put something else there."""
+    try:
+        found = os.stat(link)
+    except OSError:
+        return None
+    return [found.st_size, found.st_mtime_ns]
+
+
+def _own_link(root, path):
+    """Whether a link belongs to the image model alone: its folder, or something in it. A link above that, or the one of the
+    text encoder's folder, leads to the video models too."""
+    return Path(os.path.abspath(path)).is_relative_to(base(os.path.abspath(root)))
+
+
+def remove_link(root, state):
+    """The link the last download stopped at, taken away as the person asks for the download again: the link only, never what
+    it points to. Only one that is still a link, and never one the video models are reached by."""
+    link = state.get('link') if state.get('state') == 'failed' and state.get('reason') in LINK_REASONS else None
+    if not link:
+        return False
+    path = Path(os.path.abspath(link))
+    # A single file of the text encoder that is the wrong one is replaced by the right one: nothing else is reached by its link.
+    single = state['reason'] == 'link_mismatch' and path.is_relative_to(os.path.abspath(root)) and os.path.isfile(path)
+    if not (single or _own_link(root, path)) or not _linked(path):
+        return False
+    # Looked at again first: a drive connected since, or another file put behind the link, keeps it.
+    if state['reason'] == 'broken_link' and os.path.exists(path):
+        return False
+    if state['reason'] == 'link_mismatch' and seen_link(path) != state.get('link_seen'):
+        return False
+    try:
+        if path.is_symlink():
+            path.unlink()
+        else:
+            os.rmdir(path)              # a Windows junction: the directory entry, not what is behind it
+    except OSError as error:
+        logging.warning('[FreeVideo] An image model link could not be removed: %s', type(error).__name__)
+        return False
+    return True
 
 
 def _follow(path):
@@ -337,13 +402,14 @@ def _path(folder, name, *, kind='record'):
     Names never leave the pack: _relative refuses absolute paths and '..'."""
     relative = _relative(name)
     path = folder
-    if _linked(path):
+    if _linked_folder(path):
         _follow(path)
     for index, part in enumerate(relative.parts):
         path /= part
-        if not _linked(path):
+        last = index == len(relative.parts) - 1
+        if not (_linked if last else _linked_folder)(path):
             continue
-        if index == len(relative.parts) - 1 and kind != 'weight':
+        if last and kind != 'weight':
             logging.warning('[FreeVideo] An image model record file is a link: %s', redacted_launcher_error(str(path)))
             raise PackError('unsafe_path', link=str(path))
         _follow(path)
@@ -702,13 +768,22 @@ def _start_recheck(root, folder, stale):
 def _size(path):
     """A file's size, 0 when it is not there: a removal running beside this read can take it between two looks."""
     try:
-        return path.stat().st_size if path.is_file() else 0
-    except FileNotFoundError:
+        found = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
         return 0
+    return found.st_size if stat.S_ISREG(found.st_mode) else 0
 
 
 def status(root=None, *, group='image'):
     """Missing files and unique retained bytes; no network and no weight reads on this thread."""
+    outer, _FOLDERS.plain = _FOLDERS.plain, set()
+    try:
+        return _status(root, group)
+    finally:
+        _FOLDERS.plain = outer
+
+
+def _status(root, group):
     folder = base(root)
     ledger = _read(folder, LEDGER, tries=1)         # a window asks this again and again: it never waits here
     files, missing, downloaded, verified_bytes, own = [], [], 0, 0, 0
@@ -1696,6 +1771,8 @@ class Installer:
         with self.lock:
             if self.busy:
                 return dict(self.value)
+            if action in ('install', 'repair'):
+                remove_link(self.root, self.value)
             self.stop = threading.Event()
             self.resume_anyway.clear()
             self.background = background
@@ -1848,6 +1925,11 @@ class Installer:
             while len(self.reports) > 16:
                 del self.reports[next(iter(self.reports))]
             details.pop('sources', None)
+            if code in LINK_REASONS and getattr(error, 'details', {}).get('link'):
+                details['link'] = str(error.details['link'])     # kept beside the report, not in it: remove_link
+                details['link_seen'] = seen_link(details['link'])
+                if code == 'broken_link' and not _own_link(self.root, details['link']):
+                    code = 'models_away'            # remove_link leaves it: only connecting the drive helps
             self.value.update(state='failed', reason=code, report_id=report_id, **self._where(action, error), **details)
 
 

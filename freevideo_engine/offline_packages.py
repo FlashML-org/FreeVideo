@@ -1139,6 +1139,8 @@ def assemble(runtime, models, source, progress=lambda **kw: None, *, model_dirs=
     runtime = io_path(runtime)
     # An older launcher is refused before any planning or review.
     check_bound_source(runtime, source)
+    from .disk_others import tidy_copies
+    tidy_copies(runtime, after=3600)        # of an import the computer went off in: this one needs the room
     plan = assembly_plan(runtime, models, progress, model_dirs=model_dirs)
     confirm_replacements(plan['replace_models'], reviewed)
     if plan['replace_models'] and cancelled():
@@ -1247,6 +1249,9 @@ def finish(runtime, config, model, source, here=None, *, optional=(), placed=Non
     save(runtime / 'engine' / 'portable-verified.json',
          {row['path']: dict(bytes=final[row['path']][0], mtime_ns=final[row['path']][1], sha256=row['sha256'])
           for row in value['files'] + list(optional) if row['path'] in trusted and row['path'] in final}, durable=True)
+    if not engine_only:
+        from .portable import follow_list
+        follow_list(runtime / 'engine')
     return Path(plain(runtime))
 
 

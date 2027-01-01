@@ -21,6 +21,13 @@ TIMED = ('model', 'precision', 'attention_global', 'attention_window', 'sampler'
 ATTENTION = {'attention_global', 'attention_window'}
 
 
+# Why a piece of a stack cannot be used here, as hitches() says it: whoever shows it has words for every one of them. What is turned
+# off by the person, and what stands behind another one in its place, is in nobody's way.
+REASONS = ('card_50', 'machine', 'kernel', 'not_installed', 'not_offered', 'misplaced', 'against', 'lost_needs', 'needs', 'needed', 'params', 'second_steps', 'unknown', 'unreadable')
+QUIET = ('off', 'covered')
+SETTINGS = ('params', 'second_steps')       # the piece itself can be used: only how it is set cannot
+
+
 def _same(one, other):
     return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
 
@@ -403,6 +410,86 @@ class Bench:
             return 'card_50'
         return 'not_offered' if why == 'planned' else why
 
+    def hitches(self, stack=None):
+        """[{slot, id, name, why, other, other_id}]: what of a stack cannot be used here, each piece once, in the model's order. `why`: one
+        of REASONS, the same word the lists have for it. `other`: what it cannot be used with. A row nobody can read has no id."""
+        stack, order = self.stack if stack is None else stack, list(self.slots_of(self.stack if stack is None else stack))
+        rows, off = [], [row for row in self.resolved(stack)['off'] if row['reason'] not in QUIET]
+        for row in sorted(off, key=lambda row: order.index(row['slot']) if row['slot'] in order else len(order)):
+            piece = self.data['pieces'].get(row['id'])
+            if any(row['id'] == one['id'] for one in rows):
+                continue
+            why, other = row['reason'], None
+            if piece is not None and why == resolve.usable(self.data, row['id'], self.machine):
+                why = self.why_not(row['id'])
+            elif why == 'lost_needs':
+                other = self._beside(stack, row['id'])
+                why = 'against' if other else why
+            rows.append(dict(slot=row['slot'], id=row['id'], name=piece['show']['name'] if piece else None, why=why,
+                             other=other and self.data['pieces'][other]['show']['name'], other_id=other))
+        return rows
+
+    def _beside(self, stack, identity):
+        """The piece of a stack that this one cannot be used with, whichever of the two says so."""
+        def barred(one):
+            return {rule['slot'] for rule in self.data['pieces'].get(one, {}).get('excludes', ())}
+        mine = {entry['slot'] for entry in stack if entry['id'] == identity}
+        return next((entry['id'] for entry in stack if entry['id'] != identity and entry.get('on', True) and entry['id'] in self.data['pieces']
+                     and (entry['slot'] in barred(identity) or mine & barred(entry['id']))), None)
+
+    def unfilled(self, stack=None):
+        """A place of a stack that has to be filled and has nothing this computer can use; None: there is none. Of several, the one for
+        which there is nothing at all here: a whole stack that could not be made is empty in every place because of that one."""
+        stack = self.stack if stack is None else stack
+        used, spec = {slot for slot, _ in self._used(stack)}, resolve.spec_of(self.data, stack)
+        left = [slot['id'] for slot in spec['slots'] if slot['required'] and slot['id'] not in used]
+        return next((slot for slot in left if not any(self.why_not(identity) is None and resolve._stands(self.data, spec, slot, identity) for identity in self.data['pieces'])),
+                    left[0] if left else None)
+
+    def mended(self, usual):
+        """(the stack with every piece that cannot be used here changed for one of its kind that can, what was done), or None where that
+        cannot be: then only the stack as it was made helps. Nothing else of it is touched. `usual`: the level as it was made,
+        whose piece is taken first; what has to be downloaded is taken last."""
+        stack, unread = resolve._entries(self.stack)
+        items = [self._item('taken', None) for _ in unread]
+        for _ in range(len(stack) + 1):
+            found = self.hitches(stack)
+            if not found:
+                return (stack, items) if items and self.unfilled(stack) is None else None
+            row, at = found[0], len(found)
+            made = next((made for made in self._instead(stack, row, usual) if len(self.hitches(made[0])) < at), None)
+            if made is None:
+                return None
+            stack, items = made[0], items + [made[1]]
+        return None
+
+    def _instead(self, stack, row, usual):
+        """The stacks that could stand for one with a piece that cannot be used, the best first, each with what is said of it."""
+        identity, slots = row['id'], [entry['slot'] for entry in stack if entry['id'] == row['id']]
+        if row['why'] in SETTINGS:
+            yield [{name: value for name, value in entry.items() if name != 'params'} if entry['id'] == identity else entry for entry in stack], self._item('set_back', identity)
+        places, kept = self.slots_of(stack), [entry for entry in stack if entry['id'] != identity]
+        if row['why'] not in SETTINGS and any(places.get(slot, {}).get('required') for slot in slots):
+            spec, first = resolve.spec_of(self.data, stack), {entry['id']: entry for entry in usual if entry['slot'] in slots}
+            order = [name for slot in slots for name in places.get(slot, {}).get('fallback', ())]
+            able = [name for name in dict.fromkeys([*first, *order, *sorted((name for name, piece in self.data['pieces'].items() if not name.startswith(read.USER)),
+                                                                            key=lambda name: self.data['pieces'][name].get('code', 999))])
+                    if name != identity and self.why_not(name) is None and all(resolve._stands(self.data, spec, slot, name) for slot in slots)]
+            for name in sorted(able, key=lambda name: bool(self.lacks([dict(id=name, slot=slots[0])]))):
+                settings = {key: copy.deepcopy(first[name][key]) for key in ('params', 'where') if name in first and key in first[name]}
+                yield [dict(settings, slot=entry['slot'], id=name, by=resolve.PERSON) if entry['id'] == identity else entry for entry in stack], self._item('mended', identity, name, slots[0])
+        elif not any(places.get(slot, {}).get('required') for slot in slots):
+            ours = [dict(copy.deepcopy(entry), by=resolve.PERSON) for entry in usual if entry['slot'] in slots and entry['id'] != identity and self.why_not(entry['id']) is None]
+            if ours and not any(entry['slot'] in slots for entry in kept):
+                yield kept + ours, self._item('mended', identity, ours[0]['id'], slots[0])
+            yield kept, self._item('taken', identity)
+
+    def mend(self, usual):
+        made = self.mended(usual)
+        if made is None:
+            return False
+        return self._step(made[0], made[1] if len(made[1]) == 1 else [dict(code='mended_all', n=len(made[1]))])
+
     @staticmethod
     def _is_same(one, other):
         # Here in both places and there only in one of them: it is the piece in the other place that differs.
@@ -456,19 +543,20 @@ class Bench:
         return {row['index'] for row in rows if any(self._is_same(row, one) for one in there) is not row['gone']}
 
     def options(self, slot, planned=False, places=None):
-        """Every piece that may stand in a slot. Planned ones only when asked for. `places`: as put() would be told."""
+        """Every piece that may stand in a slot. Planned ones only when asked for, and the one that is on whatever it is: what the page
+        says of it is said of a piece one can see. `places`: as put() would be told."""
         found, usual = [], {entry['id'] for entry in self.ready_made(SETS[0])}
         # What is made instead of the set in use was not chosen, and nothing is made with what is still to be downloaded:
         # neither is called in use (layers() too).
         made = set() if self.lost(self.using) else {entry['id'] for entry in self.made_with()} - set(self.lacks(self.using))
         for identity, piece in self.data['pieces'].items():
-            if slot not in piece['slots'] or piece.get('state') == 'planned' and not planned:
+            if slot not in piece['slots'] or piece.get('state') == 'planned' and not planned and not self._here(identity):
                 continue
             after = self.data['pieces'].get(piece.get('followed_by'), dict(state='planned'))
             if after.get('state') != 'planned' and not self._here(identity):
                 continue            # the maker's newer one is there: one card, not two of one name
             got = self.look(slot, identity, places)
-            if got['why'] == 'misplaced':
+            if got['why'] == 'misplaced' and not self._here(identity):
                 continue            # for another model: not a choice
             here, other = self._here(identity), self._other_model(self.stack, identity)
             found.append(dict(id=identity, own=identity.startswith(read.USER), name=piece['show']['name'], line=piece['show']['line'], picture=piece['picture'],
@@ -581,9 +669,9 @@ class Bench:
 
     def view(self):
         got = self.resolved(self.stack)
-        bad = [row['reason'] for row in got['off'] if row['reason'] != 'off']
+        bad = self.hitches()
         return dict(state=got['state'], picture=got['picture'], layers=self.layers(), groups=self.groups(), sets=self.sets(),
                     estimate=self.time(), can_undo=bool(self.past), can_redo=bool(self.later), said=self.said,
                     same=self.alike(self.stack, self.using), bytes=sum(self.lacks(self.stack).values()),
                     waits=resolve.rebuilds(self.data, self.made_with(), self.stack, self.machine),
-                    cannot='empty' if got['state'] == 'cannot_run' else bad[0] if bad else None)
+                    cannot=bad[0]['why'] if bad else 'empty' if got['state'] == 'cannot_run' else None, hitches=bad)

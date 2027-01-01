@@ -363,6 +363,7 @@ class ImageRunner(PictureRunner):
                                      edit_mask=edit_mask, loras=loras, progress=progress, cancel=cancel)
             finally:
                 self.generator.reference_resolution = usual
+        from .qwen_pipeline import ImageGenerationCancelled
         # A request without a seed draws one here, and stats() reports it: the picture can be made again.
         self.last_seed = seed = secrets.randbits(32) if seed is None else seed
         plan = self._placed(width, height, reference_images)
@@ -394,6 +395,9 @@ class ImageRunner(PictureRunner):
             return self.generator.generate(prompt, width=width, height=height, seed=seed,
                                            reference_images=reference_images, edit_mask=edit_mask,
                                            progress=told, cancel=cancel, **extra)
+        except ImageGenerationCancelled:
+            self.te_stack.end_between()     # stopped while the words were read: the model stays as it is for the next picture
+            raise
         finally:
             if self.giving is not None:
                 self.giving.close()

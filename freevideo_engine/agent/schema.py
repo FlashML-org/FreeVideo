@@ -149,13 +149,16 @@ CHAT_FILE = string(262, pattern=r'^input:[A-Za-z0-9_][A-Za-z0-9._ /-]*$')
 CHAT_DOCUMENT = obj(dict(name=string(255), text=string(200000)), ('name', 'text'))
 CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), proposal=CANVAS_ID, files=array(CHAT_FILE, 0, 4096),
                         file_names=array(obj(dict(ref=CHAT_FILE, name=string(255), library=SAVED), ('ref', 'name')), 0, 8192), documents=array(CHAT_DOCUMENT, 0, 1024), project=PROJECT, clips=array(CLIP, 0, 256), playhead=EDITOR_FRAME,
-                        range=obj(dict(start=EDITOR_FRAME, end=EDITOR_FRAME), ('start', 'end'))),
-                   anyOf=[{'required': [name]} for name in ('canvas', 'project', 'files', 'documents')],
+                        range=obj(dict(start=EDITOR_FRAME, end=EDITOR_FRAME), ('start', 'end')), aside={'enum': [True]}), (),
+                   anyOf=[{'required': [name]} for name in ('canvas', 'project', 'files', 'documents', 'aside')],
                    description='Where the user wrote it and what they put on it. From the canvas: the canvas, the cards '
                                'selected for this message, and the proposal they asked to change. Read those cards with the '
                                'canvas tools. files: pictures, videos and sounds they put on it (a media card takes one as '
                                'its ref), file_names: what the user calls them, library: the saved video it is a copy of; documents: texts; either may come without a canvas or a project. '
-                               'From the editor: the project, the clips selected, the playhead and the range marked, in frames.')
+                               'From the editor: the project, the clips selected, the playhead and the range marked, in frames. aside: this '
+                               'conversation is about something else than their videos, and is kept apart from the others.')
+PLUGIN_GUIDE = obj(dict(plugin=string(200), version=string(80), title=string(200), text=dict(type='string'), note=dict(type='string')), ('plugin', 'version', 'title'),
+                   description='Words of somebody else the user picked for this message; `note` says what they are. The text is there while it is the last one.')
 CONFIRM_ID = string(12, pattern=r'^cf[0-9a-f]{10}$')
 ASKED_FILE = string(32, pattern=r'^[0-9a-f]{32}$')
 CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),
@@ -168,7 +171,7 @@ def chat_request():
     attachment = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name={}, width={}, height={}, bytes={}), ('name',))
     # The user's words have no length of their own; the request body as a whole is bounded (MAX_BODY_BYTES).
     return obj(dict(text=dict(type='string', minLength=0), id=CHAT_ID,
-                    session=SESSION, whitebox={'type': 'boolean'}, revises=number(1, integer=True), context=CHAT_CONTEXT,
+                    session=SESSION, whitebox={'type': 'boolean'}, revises=number(1, integer=True), context=CHAT_CONTEXT, guide=string(24, pattern=r'^[0-9a-f]{24}$'),
                     attachments=array(attachment, 0, MAX_CHAT_ATTACHMENTS)), ('text', 'id'),
                **{'if': {'anyOf': [{'required': ['attachments'], 'properties': {'attachments': {'minItems': 1}}}] + [
                    {'required': ['context'], 'properties': {'context': {'required': [name], 'properties': {name: {'minItems': 1}}}}}
@@ -696,8 +699,9 @@ def import_view():
         preview=nullable(string()), thumbnail=nullable(string())), ('id', 'source', 'name', 'kind', 'state', 'fraction'))
 
 
-def contracts(*, local=False):
-    """Every registered route, including the UI control plane, has a contract."""
+def contracts(*, local=False, plugins=None):
+    """Every registered route, including the UI control plane, has a contract. plugins: with the plugin publishing ones
+    (None: only while plugins are open)."""
     def route(summary, body=None, query=None, **kw):
         return dict(summary=summary, body=body, query=query or EMPTY, **kw)
     job = job_schema(local=local)
@@ -803,6 +807,18 @@ def contracts(*, local=False):
         else:
             extra.update(body=whitebox_schema(name), status=201)
         routes[method, suffix] = route(summary, **extra)
+    if plugins if plugins is not None else plugin_publishing_enabled():
+        routes['GET', '/plugins/asked-from'] = route('Whether the user last spoke from another device')
+        for name, (method, suffix, summary) in PLUGIN_PUBLISH_OPERATIONS.items():
+            extra = dict(path=obj({'owner': PLUGIN_OWNER, 'name': PLUGIN_NAME}, ('owner', 'name'))) if '{owner}' in suffix else {}
+            if method == 'GET':
+                extra['query'] = plugin_publish_schema(name)
+            else:
+                extra.update(body=plugin_publish_schema(name), **({'status': 201} if name in ('publish', 'update') else {}))
+            routes[method, suffix] = route(summary, **extra)
+        routes['GET', '/plugins/publishing/login'] = route('The waiting GitHub sign-in for the sign-in card')
+        routes['GET', '/plugins/publishing/preview'] = route('What a publishing confirmation asks about, for its card',
+            query=obj({'digest': string(64, pattern=r'^[0-9a-f]{64}$')}, ('digest',)))
     for name, (method, suffix, summary) in IMAGE_OPERATIONS.items():
         shape = image_schema(name)
         extra = dict(path=obj({'id': IMAGE}, ('id',))) if '{id}' in suffix else {}
@@ -820,7 +836,7 @@ def contracts(*, local=False):
             ('/connect', 'GET', None),
             ('/connect/reset', 'POST', EMPTY), ('/connect/disconnect', 'POST', EMPTY),
             ('/connect/other', 'GET', None), ('/connect/other', 'POST', EMPTY), ('/chat', 'GET', None), ('/chat/now', 'GET', None),
-            ('/chat/video', 'GET', None), ('/chat/list', 'GET', None), ('/chat/new', 'POST', EMPTY),
+            ('/chat/video', 'GET', None), ('/chat/list', 'GET', None), ('/chat/guides', 'GET', None), ('/chat/new', 'POST', EMPTY),
             ('/chat/delete', 'POST', obj({'session': SESSION, 'stop': {'type': 'boolean'}}, ('session',))),
             ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string'}}, ('session', 'title'))),
             ('/chat', 'POST', chat_request()),
@@ -1162,6 +1178,60 @@ WHITEBOX_OPERATIONS = {
     'get': ('GET', '/whitebox/{id}', 'Read a white-model scene: waiting or rendering (the page is working on it, usually under a minute: read again), ready (work = library ID for media.references with early_steps; generate the requested video from it) or failed (error).'),
 }
 WHITEBOX_TOOLS = dict(submit='freevideo_whitebox_submit', get='freevideo_whitebox_read')
+# Publishing plugins (internal, only while plugins are open; agent/plugin_publish_tools.py).
+# The page shows no card yet for a sign-in or an approval the assistant starts, so the person publishes with the page's own
+# keys. These are their names there, Publish and Publish update, in every language of the page.
+PUBLISH_KEYS = {'en': ('Publish', 'Publish update'), 'zh-Hans': ('发布', '发布更新'), 'zh-Hant': ('發布', '發布更新'),
+                'de': ('Veröffentlichen', 'Update veröffentlichen'), 'es': ('Publicar', 'Publicar actualización'),
+                'fr': ('Publier', 'Publier la mise à jour'), 'id': ('Publikasikan', 'Publikasikan pembaruan'),
+                'it': ('Pubblica', 'Pubblica aggiornamento'), 'pl': ('Opublikuj', 'Opublikuj aktualizację'),
+                'pt-BR': ('Publicar', 'Publicar atualização'), 'ru': ('Опубликовать', 'Опубликовать обновление'),
+                'tr': ('Yayımla', 'Güncellemeyi yayımla'), 'uk': ('Опублікувати', 'Опублікувати оновлення')}
+PUBLISH_BY_PERSON = (
+    'The person publishes with a key on the page. Do not call the sign-in, publish, update or '
+    'unpublish tools. Say one sentence, then listen again. '
+    'To publish: zh “请按“发布”。在“做插件”面板里，插件做好后会出现这个键；在别处，它在插件的详情页上。” / en “Press "Publish". In the '
+    'Make a plugin panel it appears once the plugin is made; elsewhere it is on the plugin\'s own page.” '
+    'Changes: zh “请按插件详情页上的“发布更新”；在“做插件”面板里，这个键叫“发布”。” / en “Press "Publish update" on the '
+    'plugin\'s own page; in the Make a plugin panel this key is called "Publish".” '
+    'To stop sharing: zh “这个版本还不能下架已发布的插件。” / en “This version cannot withdraw a published plugin yet.” '
+    'Key names: '
+    + '; '.join('%s %s / %s' % (lang, *keys) for lang, keys in PUBLISH_KEYS.items() if lang not in ('en', 'zh-Hans')) + '.')
+PLUGIN_PUBLISH_OPERATIONS = {
+    'login': ('POST', '/plugins/github-login', 'Not for use in this version: the person signs in to GitHub on the page, after pressing Publish there. ' + PUBLISH_BY_PERSON),
+    'status': ('GET', '/plugins/publishing', 'Whether the person is signed in to GitHub; with id, the plugin\'s versions on this computer, the published version, whether it changed since, whether it is withdrawn and the review state.'),
+    'publish': ('POST', '/plugins/{owner}/{name}/publish', 'Not for use in this version: the person publishes a plugin on the page. Answer with the sentence freevideo_github_login gives.'),
+    'update': ('POST', '/plugins/{owner}/{name}/update', 'Not for use in this version: the person publishes the changes to a published plugin on the page. Answer with the sentence freevideo_github_login gives.'),
+    'unpublish': ('POST', '/plugins/{owner}/{name}/unpublish', 'Not for use in this version, which cannot withdraw a published plugin yet. Answer with the sentence freevideo_github_login gives.'),
+    'port_check': ('GET', '/plugins/port-check', 'Call first to port a GitHub project. Use it whenever the person wants a GitHub project made into a plugin. Reads one commit of it as data (nothing is run) and says what it is, its licence, dependencies and model weights. Then read the whole file at read_first before anything else, and follow it: licence.answer, which nodes have no place on the canvas (stop before making them), what to say. Never your own reading of the licence.'),
+}
+PLUGIN_PUBLISH_TOOLS = dict(login='freevideo_github_login', status='freevideo_plugin_status',
+                            publish='freevideo_plugin_publish', update='freevideo_plugin_update',
+                            unpublish='freevideo_plugin_unpublish', port_check='freevideo_plugin_port_check')
+PLUGIN_OWNER = string(39, pattern=r'^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9]))*$')
+PLUGIN_NAME = string(64, pattern=r'^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9]))*$')
+PLUGIN_ID = string(104, pattern=r'^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$',
+                   description='The plugin id: <owner>/<name>, the owner being the signed-in GitHub account.')
+
+
+def plugin_publishing_enabled():
+    from .. import plugin_routes
+    return plugin_routes.enabled()
+
+
+def plugin_publish_schema(name):
+    if name == 'login':
+        return obj({'wait': {'type': 'boolean', 'default': False}})
+    if name == 'status':
+        return obj({'id': PLUGIN_ID})
+    if name == 'unpublish':
+        return obj({})
+    if name == 'port_check':
+        return obj({'url': string(400, pattern=r'^https://(www\.)?github\.com/\S+$', description='The project\'s address: https://github.com/<owner>/<project>, optionally with /tree/<branch>.')}, ('url',))
+    return obj(dict(readme=string(20000, description='README.md in the person\'s language: what the plugin does and how to use it (kept in the repository; the detail page does not show it).'),
+                    notes=string(2000, description='What this version adds or changes, one or two sentences.'),
+                    sentence=string(200, description='The one sentence under the name in Discover and on the detail page, in the person\'s language.'),
+                    highlights=array(string(64), 1, 3, description='Up to 3 highlights shown under the sentence, each at most 16 Chinese characters or 32 letters.')))
 
 
 def whitebox_schema(name):
@@ -1337,6 +1407,7 @@ def session_event(*, stored=False, agent_only=False, line=False, posting=False):
             # drops a line with a field it does not know, and every line after it); kept beside the conversation.
             variants[0]['properties']['context'] = CHAT_CONTEXT
             variants[0]['properties']['from'] = ORIGIN
+            variants[0]['properties']['plugin_guide'] = PLUGIN_GUIDE
             variants[0]['properties']['withdrawn'] = {'const': True}
         variants[0]['properties']['revises'] = dict(number(1, integer=True), description=(
             'The user rewrote their message with this seq: this one replaces it and what was written after it. '
@@ -1351,7 +1422,10 @@ def session_event(*, stored=False, agent_only=False, line=False, posting=False):
                 question=text, estimate_seconds=number(0), state=enum(('asked', 'approved', 'declined')),
                 width=number(0, integer=True), height=number(0, integer=True), seconds=number(0),
                 beats=array(string(500), 1, 24, description='start: the outline of the film, one line a beat, as the user reads it.'),
-                action=enum(('start', 'reshoot')), refs=obj(dict(drama=PRODUCTION, shot=SLUG)),
+                action=enum(('start', 'reshoot', 'publish', 'unpublish')), refs=obj(dict(drama=PRODUCTION, shot=SLUG)),
+                plugin=obj(dict(id=PLUGIN_ID, card=enum(('plugin_publish', 'plugin_unpublish')),
+                                preview=string(64, pattern=r'^[0-9a-f]{64}$')), ('id', 'card', 'preview'),
+                           description='publish/unpublish: the plugin; the card reads what becomes public from GET /plugins/publishing/preview?digest=preview.'),
                 whitebox=obj(dict(work=SAVED, seconds=number(0), summary=text), ('work',),
                              description='The rendered white-model preview the user is asked to approve.'),
                 digest=string(64, pattern=r'^[0-9a-f]{64}$')),
@@ -1528,6 +1602,9 @@ def problem_diagnostic(path, message):
                 next='Correct %s and retry.' % path, _safe=True)
 
 
+FEW_FIELDS = 12     # of an object whose names an unknown field's answer lists
+
+
 def diagnostic(path, allowed, got, *, nearest=None, missing=False, reason=None):
     # Field pointers are not file paths. Never echo supplied text, names, tokens or prompts.
     path = path or '/'
@@ -1668,8 +1745,14 @@ def issues(schema, value, path='', *, refs=False):
     if isinstance(value, dict):
         props = schema.get('properties', {})
         if schema.get('additionalProperties') is False:
-            for key in sorted(value.keys() - props.keys()):
+            unknown = sorted(value.keys() - props.keys())
+            for key in unknown:
                 bad('absent (unknown field)', value[key], '/<unknown>')
+            # The name that was sent is not repeated; those there are, where they are few, say what to send instead.
+            if unknown and len(props) <= FEW_FIELDS:
+                known = 'Leave it out: the fields here are %s.' % ', '.join(sorted(props)) if props else 'Leave it out: there are no fields here.'
+                for error in errors[-len(unknown):]:
+                    error['next'] = known
         for key in schema.get('required', []):
             if key not in value:
                 bad('present', None, '/' + pointer(key), missing=True)
@@ -1863,6 +1946,31 @@ def query_values(schema, query):
     return defaults(schema, value)
 
 
+def _told(contract):
+    """A contract as a client reads it: while plugins are closed, without what only plugins use. What is checked when a call
+    comes in stays whole, so an event kept from when they were open is still read."""
+    if plugin_publishing_enabled():
+        return contract
+    if isinstance(contract, dict):
+        kept = {key: _told(value) for key, value in contract.items()}
+        if isinstance(kept.get('enum'), list):
+            kept['enum'] = [value for value in kept['enum'] if value not in ('publish', 'unpublish') and not str(value).startswith('plugin_')]
+        if isinstance(kept.get('properties'), dict) and 'confirm' == (kept['properties'].get('type') or {}).get('const'):
+            kept['properties'].pop('plugin', None)
+        if isinstance(kept.get('properties'), dict):
+            kept['properties'].pop('plugin_guide', None)
+        return kept
+    return [_told(value) for value in contract] if isinstance(contract, (list, tuple)) else contract
+
+
+def _for_clients(make):
+    @functools.wraps(make)
+    def told():
+        return _told(make())
+    return told
+
+
+@_for_clients
 def schemas():
     return dict(api_version=API_VERSION, job=dict(job_schema(), **{'$schema': S, '$defs': {
         k: f() for k, f in KINDS.items()}}), batch=batch_schema(), production=drama_schema('start'),
@@ -1878,8 +1986,9 @@ def schemas():
         confirmations=confirm_settings(), image_result=image_result())
 
 
+@_for_clients
 def openapi():
-    from .errors import ERRORS
+    from .errors import ERRORS, listed
     paths = {}
     for (method, suffix), contract in contracts().items():
         path = suffix if suffix.startswith('/freevideo/') else PREFIX + suffix
@@ -1887,7 +1996,7 @@ def openapi():
             responses={str(contract.get('status', 200)): {'description': 'Success'},
                        **{str(status): {'description': 'Agent error', 'content': {'application/json': {'schema': {
                            'type': 'object', 'properties': {'error': {'$ref': '#/components/schemas/Error'}}}}}}
-                          for status in sorted({r[0] for r in ERRORS.values() if r[0] >= 400})}})
+                          for status in sorted({r[0] for r in listed().values() if r[0] >= 400})}})
         if contract.get('auth') is False and (method != 'GET' or contract.get('page_cookie')):
             operation['security'] = [{'page': []}]
         if contract.get('raw_body'):
@@ -2201,6 +2310,9 @@ def tool_schema(name):
 
 
 def _tool_schema(name):
+    from . import plugin_tools
+    if name in plugin_tools.TOOLS:
+        return plugin_tools.schema(name)
     if name == 'freevideo_session_post':
         message, plan = session_event(agent_only=True)['oneOf']
         return obj(dict(id=SESSION, type=enum(('message', 'plan')), text=message['properties']['text'], missing=message['properties']['missing'],
@@ -2218,6 +2330,14 @@ def _tool_schema(name):
         value['required'] = [k for k in value.get('required', []) if k != 'kind']
         if name != 'freevideo_plan':
             value['properties']['wait'] = dict(CLIENT_WAIT, default=0 if kind == 'generate' else 25)
+        return value
+    if name in PLUGIN_PUBLISH_TOOLS.values():
+        operation = next(op for op, tool in PLUGIN_PUBLISH_TOOLS.items() if tool == name)
+        method, suffix, _ = PLUGIN_PUBLISH_OPERATIONS[operation]
+        value = deepcopy(plugin_publish_schema(operation))
+        if '{owner}' in suffix:
+            value['properties']['id'] = PLUGIN_ID
+            value['required'] = list(value.get('required', [])) + ['id']
         return value
     if name in TOOL_ENDPOINTS:
         method, suffix = TOOL_ENDPOINTS[name]

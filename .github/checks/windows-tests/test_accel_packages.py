@@ -606,7 +606,7 @@ class AddedLoras(Installation):
             table.setdefault('package', 'pika-8step')
         self.spec['models']['h3']['packages']['pika-8step'] = dict(ABOUT['pika-8step'], folder='pika-8step', files=published()['models']['h3']['packages']['pika-8step']['files'])
         method_tables._published.cache_clear()
-        self.provider.looked = None
+        self.provider.looked.clear()
         size = sum(len(data) for data in FILES['pika-8step'].values())
         self.assertEqual(self.rows()['beside-h3-pika-8step']['bytes'], size + 3000)
         with mock.patch.object(sampling_assets, 'bring', self.bring):

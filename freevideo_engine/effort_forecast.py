@@ -7,7 +7,9 @@ resource policy, and never uses prompt text or sends reports elsewhere.
 """
 import json
 import math
+import os
 import platform
+import stat
 from pathlib import Path
 from statistics import median
 import threading
@@ -322,6 +324,7 @@ def estimate(records, canvas, *, base_steps=8, refine_steps=3, two_pass=True, ta
 
 
 _CACHE = {}
+_REPARSE = 0x400        # FILE_ATTRIBUTE_REPARSE_POINT
 
 
 def task_has_references(task):
@@ -744,9 +747,9 @@ def history_read_at(output_directory, machine):
 _ROWS = file_memo.Memo(4096)
 
 
-def _timing_row(path, key, gpu_uuid, system, stage_details, sets=False):
+def _timing_row(path, key, gpu_uuid, system, stage_details, sets=False, signature=None):
     """timing_record of one saved summary for this device, system and detail (local_records' key), or None."""
-    signature = file_memo.stamp(path)
+    signature = signature or file_memo.stamp(path)
     memo = (str(path),) + key[1:]
     if signature is not None:
         kept = _ROWS.get(memo, signature)
@@ -776,6 +779,42 @@ def set_of(row):
                       sort_keys=True, default=str)
 
 
+def _folders(folder):
+    """(path, whether it is an ordinary folder) of each folder in `folder`; the listing itself says so, no further look is needed."""
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_dir():
+                        continue
+                    linked = entry.is_symlink() or os.name == 'nt' and entry.stat(follow_symlinks=False).st_file_attributes & _REPARSE
+                except OSError:
+                    continue
+                yield entry.path, not linked
+    except OSError:
+        return
+
+
+def _saved_summaries(root):
+    """(mtime, path, signature) of every saved video's request summary in the library, one look at each. Only a summary reached
+    through a link (or a Windows junction) is followed to see that it stays inside the library."""
+    found = []
+    for day, plain_day in _folders(root):
+        for run, plain_run in _folders(day):
+            name = os.path.join(run, 'video.request.json')
+            try:
+                info = os.lstat(name)
+                if not (plain_day and plain_run) or stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & _REPARSE:
+                    if not Path(name).resolve().is_relative_to(root):
+                        continue
+                    info = os.stat(name)
+            except OSError:
+                continue
+            if info.st_size <= 4 * 1024 * 1024:
+                found.append((info.st_mtime_ns, Path(name), (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)))
+    return found
+
+
 def local_records(output_directory, gpu_uuid, *, system=None, stage_details=False, refresh=False, sets=False):
     """Bounded recent JSON reads, cached between slider changes; never open MP4s. `sets`: as timing_record takes it, and the 48
     newest rows are followed by older ones of the sets that have fewer than SET_RUNS: a set that was used stays known as used
@@ -791,19 +830,13 @@ def local_records(output_directory, gpu_uuid, *, system=None, stage_details=Fals
     cached = _CACHE.get(key)
     if cached and not refresh and now - cached[0] < 15:
         return cached[1]
-    paths = []
-    for path in root.glob('*/*/video.request.json'):
-        try:
-            if path.resolve().is_relative_to(root) and path.stat().st_size <= 4 * 1024 * 1024:
-                paths.append((path.stat().st_mtime_ns, path))
-        except OSError:
-            continue
+    paths = _saved_summaries(root)
     records, runs = [], {}
     # Slider estimates keep their original window of the 48 newest files; the
     # progress history reads on until it has 48 usable rows.
     candidates = sorted(paths, reverse=True)
-    for _, path in (candidates[:SET_FILES] if stage_details and sets else candidates if stage_details else candidates[:48]):
-        row = _timing_row(path, key, gpu_uuid, system, stage_details, sets)
+    for _, path, signature in (candidates[:SET_FILES] if stage_details and sets else candidates if stage_details else candidates[:48]):
+        row = _timing_row(path, key, gpu_uuid, system, stage_details, sets, signature)
         if row and sets:
             one = set_of(row)
             if len(records) < 48 or runs.get(one, 0) < SET_RUNS:

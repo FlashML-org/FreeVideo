@@ -12,6 +12,23 @@ def target_dir(target, home=None):
     return Path(home or Path.home()).joinpath(*TARGETS[target]) / 'freevideo'
 
 
+def _shown(source):
+    """A file of the skill as it is copied, or None: what it says of plugins is left out while they are closed."""
+    from ..plugin_routes import enabled
+    text = source.read_text(encoding='utf-8')
+    if enabled():
+        return text
+    if source.stem.startswith('plugin-'):
+        return None
+    kept, inside = [], False
+    for line in text.splitlines(keepends=True):
+        if line.startswith('## '):
+            inside = line.startswith('## Making a plugin')
+        if not inside and not line.startswith('- Making or changing a plugin:'):
+            kept.append(line)
+    return ''.join(kept)
+
+
 def install(targets=('agents', 'claude'), home=None):
     """Replace the installed copy (only our own freevideo folder) and return the paths written."""
     written = []
@@ -23,9 +40,12 @@ def install(targets=('agents', 'claude'), home=None):
         try:
             for source in SOURCE.rglob('*.txt'):
                 # Stored as .txt so the update payload only carries file types every launcher accepts; agents read .md.
+                text = _shown(source)
+                if text is None:
+                    continue
                 copy = staging / source.relative_to(SOURCE).with_suffix('.md')
                 copy.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, copy)
+                copy.write_bytes(text.encode('utf-8'))
             if destination.is_symlink():
                 destination.unlink()
             elif destination.exists():

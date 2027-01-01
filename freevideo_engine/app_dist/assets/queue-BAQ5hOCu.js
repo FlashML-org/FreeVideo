@@ -1,0 +1,1 @@
+export{xo as queueClient}from"./opening-Bipvpcz2.js";

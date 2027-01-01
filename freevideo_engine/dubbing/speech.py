@@ -1,4 +1,5 @@
-"""Reads a text aloud in the voice of a recording.
+"""Reads a text aloud in the voice of a recording: the editor's text to speech, and the canvas's "Read aloud" card
+(official_plugins/dubbing-cosyvoice3).
 
 A dubbing job fits a line to the time a mouth moves (align.fit); here the text decides how long it takes. It is read
 sentence by sentence, a long one from comma to comma, each trimmed and put after the last with a pause, so a long text
@@ -6,6 +7,7 @@ neither runs away nor is cut.
 What the recording says is not asked for: the model then takes the voice from it and not its words.
 """
 import re
+from pathlib import Path
 
 from .numbers_said import said
 
@@ -20,6 +22,7 @@ COMMA = re.compile(r'[，、；：]|[,;:](?=\s)|(?<=[\u3040-\u30ff\u3400-\u9fff]
 JOINED = re.compile(r'[^\W\u3040-\u30ff\u3400-\u9fff]|[.,:\'’-]')      # of a word written in letters, or a number
 END = re.compile(r'(?:[。！？!?…]+|\.)["”’」』）)]*')
 TITLE = re.compile(r'(?:\b\w|\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|Sra|Fr|vs|No))\.$')      # a full stop that ends no sentence: "Mr. Li", "J. R."
+NEXT = re.compile(r'(\s*)(\S?)')
 WIDE = re.compile(r'[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]')
 CLOSE = re.compile(r'[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]')      # written without spaces
 DRAG = 2.5              # seconds of quiet inside what was read in one go: the model did not find its end, and it is read again
@@ -43,6 +46,60 @@ class TooShort(ValueError):
         self.seconds, self.voice = seconds, voice
 
 
+def ensure(progress, stopped):
+    """The dubbing model and its libraries, fetched and checked if they are not here: before the card takes the graphics card.
+    The errors are those of a plugin's declared model (plugin_models), so the card says them in the same words."""
+    import time
+    from .. import disk_space, plugin_models
+    from ..comfy_bridge import installation_root
+    from ..locking import runtime_lock
+    from . import pack
+    root = installation_root()
+    if pack.settle(root):
+        return
+    if not pack.status(root)['supported']:
+        raise plugin_models.NotHere('the dubbing model does not run on this computer')
+    seen = dict(at=time.monotonic(), done=None, speed=0.)
+
+    def moved(row):
+        done, now = row.get('done', 0), time.monotonic()
+        if seen['done'] is None:
+            seen.update(at=now, done=done)
+        elif now - seen['at'] >= 1:
+            seen.update(speed=max(0., (done - seen['done']) / (now - seen['at'])), at=now, done=done)
+        progress(done, row.get('total', 0), seen['speed'])
+
+    def check():
+        if stopped():
+            raise InterruptedError('stopped')      # the one error the download passes on as it is
+    while True:
+        try:
+            check()
+            with runtime_lock(root / 'dubbing-install.lock', inherit=False):      # the dubbing page may be fetching it
+                pack.install(root, moved, check)
+            return
+        except InterruptedError as error:
+            raise plugin_models.Stopped() from error
+        except BlockingIOError:
+            time.sleep(1)
+        except pack.PackError as error:
+            if error.reason == 'disk_space':
+                raise plugin_models.NoSpace(pack.missing_bytes(root) + pack.RESERVE, disk_space.free_bytes(root)) from error
+            raise RuntimeError('the dubbing model could not be downloaded') from error
+
+
+def about():
+    """What the page says of the card before it runs, as plugin_models.about does of a declared model; {unsupported} where the model does not run on
+    this computer, so that nothing is fetched for it."""
+    from ..comfy_bridge import installation_root
+    from . import pack
+    now = pack.status(installation_root())
+    if not now['supported'] and not now['ready']:
+        return dict(unsupported=True)
+    return dict(bytes=now['total'], missing_bytes=0 if now['ready'] else now['bytes'], at_most=0 if now['ready'] else now['bytes'], unreviewed=[],
+                licences=[dict(name=now['license'], restricted=False)] if now['license'] else [])
+
+
 def _length(text):
     return len(text) + len(WIDE.findall(text))
 
@@ -50,8 +107,9 @@ def _length(text):
 def _split(paragraph):
     at = 0
     for end in END.finditer(paragraph):
-        after = paragraph[end.end():]
-        if end[0][0] == '.' and (not re.match(r'\s', after) or after.lstrip()[:1].islower() or TITLE.search(paragraph[:end.start() + 1])):
+        # Only what stands next to it is looked at: a whole book may be one paragraph.
+        space, letter = NEXT.match(paragraph, end.end()).groups()
+        if end[0][0] == '.' and (not space or letter.islower() or TITLE.search(paragraph[max(0, end.start() - 9):end.start() + 1])):
             continue
         yield paragraph[at:end.end()]
         at = end.end()
@@ -181,34 +239,84 @@ def _say(backend, text, voice, speed, tone, seeds):
     return best[1:]
 
 
-def joined(parts, rate):
-    """One sound out of [(samples, seconds of quiet after them)]."""
-    import numpy as np
-    from . import align
-    pieces = []
-    for samples, quiet in parts:
-        pieces += [align.trim_silence(samples, rate), np.zeros(int(quiet * rate), np.float32)]
-    whole = np.concatenate(pieces)
-    peak = float(np.abs(whole).max()) if len(whole) else 0.
-    return whole * np.float32(.95 / peak) if peak > .95 else whole
+class Reading:
+    """The readings of a text put together in the folder `out` as they are made, each followed by its quiet: hours of it are never
+    in memory at once."""
+    BLOCK = 1 << 20
+
+    def __init__(self, out):
+        self.target, self.part, self.length, self.peak = Path(out) / 'reading.wav', Path(out) / 'reading.part', 0, 0.
+        self.file = open(self.part, 'wb')
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.file.close()
+        self.part.unlink(missing_ok=True)
+
+    def add(self, samples, quiet, rate):
+        import numpy as np
+        from . import align
+        samples = np.asarray(align.trim_silence(samples, rate), np.float32)
+        self.peak = max(self.peak, float(np.abs(samples).max()) if len(samples) else 0.)
+        for piece in (samples, np.zeros(int(quiet * rate), np.float32)):
+            self.file.write(piece.tobytes())
+            self.length += len(piece)
+
+    def write(self, rate):
+        """The sound, no louder than .95 at its loudest; the path of the wav."""
+        import numpy as np
+        from . import wavio
+        self.file.close()
+
+        def blocks():
+            with open(self.part, 'rb') as file:
+                while raw := file.read(4 * self.BLOCK):
+                    samples = np.frombuffer(raw, np.float32)
+                    yield samples * np.float32(.95 / self.peak) if self.peak > .95 else samples
+        wavio.write_blocks(self.target, blocks(), rate)
+        return str(self.target)
 
 
 def read(text, voice, out, *, backend, tone='', speed=1., progress=lambda index, count: None, seed=None):
     """`text` read in the voice of `voice` (what `reference` made), written into the folder `out`; (path of the wav, its samples,
     their rate). `progress` is told before each part which one it is, and of how many."""
-    import os
     import secrets
-    from . import wavio
     rows = sentences(said(text))
     seed = secrets.randbelow(2 ** 31 - TRIES * len(rows)) if seed is None else seed      # each press reads it a little differently
-    parts, rate = [], backend.sample_rate
-    for index, (one, quiet) in enumerate(rows):
-        progress(index, len(rows))
-        samples, rate = _say(backend, one, voice, speed, tone, range(seed + index, seed + TRIES * len(rows), len(rows)))
-        parts.append((samples, quiet))
-    whole, target = joined(parts, rate), os.path.join(str(out), 'reading.wav')
-    wavio.write(target, whole, rate)
-    return target, len(whole), rate
+    rate = backend.sample_rate
+    with Reading(out) as reading:
+        for index, (one, quiet) in enumerate(rows):
+            progress(index, len(rows))
+            samples, rate = _say(backend, one, voice, speed, tone, range(seed + index, seed + TRIES * len(rows), len(rows)))
+            reading.add(samples, quiet, rate)
+        return reading.write(rate), reading.length, rate
+
+
+def read_aloud(text, source, out, *, tone='', speed=1., progress=lambda fraction: None, seed=None, backend=None):
+    """What the canvas's card runs: `text` in the voice of the recording `source`, written into the folder `out`; the path of the
+    wav. `progress` is told how much of it is done, 0 to 1."""
+    from . import backends, pack
+    try:
+        voice = reference(source, out)
+    except (NoVoice, TooShort):
+        raise
+    except ValueError as error:      # no sound in the file
+        raise NoVoice(str(error)) from error
+    if backend is None:
+        from ..comfy_bridge import installation_root
+        root = installation_root()
+        pack.activate(pack.runtime_path(root))
+        backend = backends.CosyVoice3Backend(str(pack.directory(root)), device=backends.compute_device())
+        once(backend.model.frontend)
+    try:
+        made = read(text, voice, out, backend=backend, tone=tone, speed=speed, seed=seed,
+                    progress=lambda index, count: progress(.25 + .75 * index / count))[0]
+    finally:
+        backend.close()
+    progress(1.)
+    return made
 
 
 def _seed(value):

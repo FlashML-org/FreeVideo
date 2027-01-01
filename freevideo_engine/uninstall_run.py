@@ -24,7 +24,7 @@ RECORD, LIST = 'uninstall.json', 'uninstall-list.json'
 KNOWN_BY = 'machine.json', 'launcher/kept', 'launcher/installation.json', LIST, RECORD         # deleted last, in this order
 # Held until the end: whoever installs, generates or downloads holds one of them.
 LOCKS = ('setup.lock', 'setup-turn.lock', 'video-making.lock', 'engine.lock', 'launcher/host-setup.lock', 'model-downloader.lock', 'beside-download.lock', 'fast-pack-download.lock',
-         'swap-lora-download.lock', 'prompt-vlm-install.lock')
+         'swap-lora-download.lock', 'video-part-download.lock', 'video-model-places.lock', 'prompt-vlm-install.lock')
 PICTURES = 'models/image_gen/pack.lock'         # the same for the models of pictures, in the files folder
 # What says that other files are ours: an offline package's inventory and receipt, the record of downloaded image models. After the
 # files they name, or those could not be told again after the computer went off.

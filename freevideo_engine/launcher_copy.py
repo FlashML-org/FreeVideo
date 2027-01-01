@@ -113,6 +113,7 @@ ZH = dict([
     ('Prepare ComfyUI environment', '准备运行环境'),
     ('Open FreeVideo', '打开 FreeVideo'), ('Starting FreeVideo', '正在启动 FreeVideo'),
     ("Preparing FreeVideo's files", '正在准备 FreeVideo 所需的文件'),
+    ('A plugin changed parts FreeVideo needs to run. Repairing them…', '有个插件改动了 FreeVideo 运行所需的组件，正在修复…'),
     ('FreeVideo needs an internet connection once to finish preparing. It continues by itself when the connection is back.',
      'FreeVideo 需要联网完成一次准备。网络恢复后会自动继续。'),
     ('Loading nodes and the web interface', '正在加载界面'),

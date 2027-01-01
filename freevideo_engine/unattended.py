@@ -3,7 +3,9 @@
 The launcher's window shows the progress as always; FreeVideo and its video model are installed, no page is opened, and
 the program ends with one of the codes below. A second run completes what is missing. `/D` alone opens the launcher with
 that folder filled in."""
+import os
 from pathlib import Path
+import sys
 import time
 
 from . import installed_files
@@ -12,6 +14,25 @@ from .long_paths import plain, resolved
 DONE, FAILED, REFUSED, OPEN = 0, 1, 2, 3        # REFUSED: the options or the folder; OPEN: a launcher is open already
 WAIT = 30 * 60                                  # an installation that waits for free memory or for a video is given this long
 STILL = 2 * 60                                  # and one where nothing at all runs this long: it does not go on by itself
+
+
+def end(code):
+    """Ends the program with `code`, the one thing a script reads. In FreeVideo.exe nothing comes after it: all is saved and closed by now, and a fault
+    while Python and Qt take down what is left would give another code for an installation that is done."""
+    if os.name != 'nt' or not getattr(sys, 'frozen', False):
+        raise SystemExit(code)
+    import atexit
+    import ctypes
+    import threading
+    threading._shutdown()           # waits for the threads that Python's own end waits for
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
+    kernel = ctypes.windll.kernel32
+    kernel.TerminateProcess.argtypes = ctypes.c_void_p, ctypes.c_uint
+    kernel.TerminateProcess(-1, code)           # this process: no library is asked to end itself
+    raise SystemExit(code)
 
 
 def options(argv):

@@ -55,6 +55,12 @@ def foreign_environment(root):
 NOTICE_FILES = ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')
 
 
+def _languages_left_out(root):
+    from .i18n import carried
+    folder = root / 'web/locales'
+    return {folder / name for name in carried(folder)}
+
+
 def source_files(root):
     from freevideo_source_bootstrap import TOUR_FILES
     names = ['pyproject.toml', 'README.md', 'MANIFEST.in',
@@ -80,13 +86,13 @@ def source_files(root):
     # The small preview decoder's weights are the one binary file the engine reads from its own folder.
     decoder = root / 'freevideo_engine/frame_preview_decoder.safetensors'
     files += [decoder] if decoder.is_file() else []
-    return sorted(files)
+    return sorted(set(files) - _languages_left_out(root))
 
 
 # What the launcher's modules read outside freevideo_engine: the words of each language (i18n), the limits on the parts
 # of a long video (chain_plan), and the versions an installation's packages are held to (environments.constraints_file):
 # without those package_updates finds nothing to update.
-OUTSIDE = ('web/locales/*.json', 'web/chain_rules.js', 'constraints/*.txt')
+OUTSIDE = ('web/locales/*.json', 'web/locales/packed.txt', 'web/chain_rules.js', 'constraints/*.txt')
 
 
 def package_data_files(root):
@@ -95,7 +101,8 @@ def package_data_files(root):
     Its modules find a file by their own place, so one they read from another folder (OUTSIDE) is packaged there too."""
     pictures = root / 'freevideo_engine/assets'      # what the launcher's own pages show
     outside = [p for pattern in OUTSIDE for p in root.glob(pattern) if p.is_file()]
-    return sorted(outside + [p for p in (root / 'freevideo_engine').rglob('*')
+    left_out = _languages_left_out(root)
+    return sorted([p for p in outside if p not in left_out] + [p for p in (root / 'freevideo_engine').rglob('*')
                   if p.is_file() and p.name != 'model_code.tar.gz.json' and (p.suffix in ('.json', '.ps1', '.svg', '.png', '.ico', '.qml')
                      or p.suffix == '.webp' and p.is_relative_to(pictures) or p.name == 'build-version.txt' or (p.suffix == '.txt' and 'licenses' in p.parts))])
 

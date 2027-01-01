@@ -106,7 +106,7 @@ class Store:
     def __init__(self, folder, providers=()):
         self.folder = Path(folder)
         self.path = self.folder / 'model-queue.json'
-        self.providers = {}
+        self.providers, self.kinds = {}, {}       # kinds: {row: the kind it is of}, as far as a table has told
         for provider in providers:
             self.add(provider)
 
@@ -166,12 +166,16 @@ class Store:
             return answer
 
     # --- the table ----------------------------------------------------------------------------------------------
-    def table(self):
-        """Every row as the page draws it: the provider's facts plus the queue's state."""
+    def table(self, ids=None):
+        """Every row as the page draws it: the provider's facts plus the queue's state. `ids`: who asks for these only does not have
+        the files of every other kind looked for."""
         saved = self.read()
-        rows = []
+        rows, kinds = [], {self.kinds.get(row_id) for row_id in ids or [None]}
         for kind, provider in self.providers.items():
+            if None not in kinds and kind not in kinds:
+                continue
             for row in provider.rows():
+                self.kinds[row['id']] = kind
                 rows.append(self._row(row, saved['rows'].get(row['id'], {})))
         return dict(models=rows, queue=[item for item in saved['queue'] if item in {row['id'] for row in rows}])
 
@@ -191,8 +195,8 @@ class Store:
                     done=done, total=kept.get('total', total) if state != 'ready' else total,
                     speed=kept.get('speed', 0) if state == 'downloading' else 0, reason=kept.get('reason'),
                     needs=list(row.get('needs', ())), can=self.can(state, reused), reused=reused, made=row.get('made', 0),
-                    **self._short(state, kept),
-                    **{key: row[key] for key in ('folder', 'away', 'fresh') if key in row})        # of a kind that can be saved elsewhere
+                    **self._short(state, kept), **self._moving(row, kept),
+                    **{key: row[key] for key in ('folder', 'away', 'left', 'fresh') if key in row})        # of a kind that can be saved elsewhere
 
     @staticmethod
     def _short(state, kept):
@@ -201,6 +205,15 @@ class Store:
         if state != 'failed' or kept.get('reason') != 'disk_space' or not all(isinstance(more.get(key), int) for key in ('need', 'free')):
             return {}
         return dict(short=dict(need=more['need'], free=more['free']))
+
+    @staticmethod
+    def _moving(row, kept):
+        """Of a row whose files are to be brought to another place, `moving` {name}, also while it can be used where they are: how far that is."""
+        if not row.get('moving'):
+            return {}
+        more, state = kept.get('more') or {}, kept.get('state')
+        return dict(moving=dict(row['moving'], state=state if state in (*LIVE, 'paused', 'failed') else 'paused', reason=kept.get('reason'),
+                                done=more.get('moved', 0), total=more.get('to_move', 0), **Store._short(state, kept)))
 
     @staticmethod
     def can(state, reused=False):
@@ -378,14 +391,21 @@ class Store:
                 kept['again'] = again + 1
         self.update(change, durable=True)
 
+    def run_again(self, row_id):
+        """A person wants what its next run does although it is here: its files are brought to another place (video_part_pack)."""
+        self.update(lambda value: self._move(value, row_id, 'queued'), durable=True)
+
     def deleted(self, row_id=None):
-        """A person deleted models beside this queue: its rows that say they are here, and are not, say so."""
+        """A person deleted models beside this queue: its rows that say they are here, and are not, say so. Of the one named, a download
+        that stopped is over as well: what it had is gone."""
         gone = {row['id'] for row in self.table()['models'] if row['state'] == 'absent'} | {row_id}
 
         def change(value):
             for name in gone:
-                if value['rows'].get(name, {}).get('state') == 'ready':
-                    value['rows'][name].update(state='absent', done=0, total=0, speed=0)
+                state = value['rows'].get(name, {}).get('state')
+                if state == 'ready' or name == row_id and state in ('paused', 'failed'):
+                    value['rows'][name].update(state='absent', done=0, total=0, speed=0, reason=None)
+                    value['rows'][name].pop('more', None)
         self.update(change)
 
     def goes_on(self, row_id):

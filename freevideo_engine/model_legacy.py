@@ -34,20 +34,21 @@ class Through:
             return self._built
 
     def _rows(self):
-        return self._sorted()[0]
-
-    def _sorted(self):
-        """(this pack's rows, the other rows of the table)"""
+        """This pack's rows of the table."""
         store, base = self._table()
-        rows = {row['id']: row for row in store.table()['models']}
-        return [rows[i] for i in self._ids if i in rows], [row for i, row in rows.items() if i not in self._ids]
+        rows = {row['id']: row for row in store.table(self._ids)['models']}
+        return [rows[i] for i in self._ids if i in rows]
+
+    def _others(self):
+        store, base = self._table()
+        return [row for row in store.table()['models'] if row['id'] not in self._ids]
 
     def status(self):
         install = self.state()   # before the files are looked for: see swap_lora.Installer.status
         return dict(self._installer.status(), install=install)
 
     def state(self):
-        rows, others = self._sorted()
+        rows = self._rows()
         if not rows:
             return self._installer.state()
         busy = [row for row in rows if row['state'] in ('queued', 'downloading', 'checking')]
@@ -62,7 +63,7 @@ class Through:
         if busy:
             value['done'], value['total'] = sum(r['done'] or 0 for r in busy), sum(r['total'] or 0 for r in busy)
             # Downloads run one at a time: nothing arrives here until the other one has ended.
-            if all(r['state'] == 'queued' for r in busy) and any(r['state'] in ('downloading', 'checking') for r in others):
+            if all(r['state'] == 'queued' for r in busy) and any(r['state'] in ('downloading', 'checking') for r in self._others()):
                 value['waiting'] = True
         return value
 
@@ -70,7 +71,7 @@ class Through:
         from . import model_routes
         store, base = self._table()
         ids = self._ids if groups is None else [i for i in self._ids if i in groups]
-        rows = {row['id']: row for row in store.table()['models']}
+        rows = {row['id']: row for row in self._rows()}
         for row_id in ids:
             # A row that is already installed or already on its way has nothing to start; the others still do.
             if 'install' in (rows.get(row_id, {}).get('can') or ('install',)):

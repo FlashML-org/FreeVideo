@@ -584,6 +584,10 @@ class SettingsCleanupTests(InstallationShapeTests):
         (workflows / 'w.json').write_text(json.dumps({'widgets_values': ['images.webp']}))
         self.assertEqual(private_refs.legacy_delete(self.context(), 'images.webp'), dict(removed=False, reason='in-use'))
         self.assertTrue((self.input / 'images.webp').is_file())
+        # One that no creation uses and that the system does not let go is told apart: it was not kept on purpose.
+        with mock.patch.object(store.os, 'unlink', side_effect=PermissionError):
+            self.assertEqual(private_refs.legacy_delete(self.context(), names[0]), dict(removed=False, reason='locked', freed_bytes=0))
+        self.assertTrue((self.input / names[0]).is_file())
         # A canvas card that shows a picture from the input folder by its own name keeps it; an unreadable canvas file
         # keeps every picture.
         from freevideo_engine.canvas_store import CanvasStore

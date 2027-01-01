@@ -26,7 +26,7 @@ from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlencode, urlsplit
 
-from . import file_memo, shared_file
+from . import disk_space, file_memo, shared_file
 from .origin_scheme import effective_scheme
 from .comfy_library import _ID, _plain, _video, finished
 from .system import windows
@@ -922,9 +922,10 @@ def warm_covers(root, busy, *, pause=.02):
             break
         first = next(iter(record['tracks'][0]['clips']), None)
         if first and first['source']:
+            started = time.monotonic()
             sources(root, [source_key(first['source'])])
             read += 1
-            time.sleep(pause)
+            time.sleep(max(pause, time.monotonic() - started))      # at most half of the time: a page may be open
     return read
 
 
@@ -1615,10 +1616,14 @@ async def receive(request, root, *, receipt=None):
     stream = None
     try:
         stream = await asyncio.to_thread(temporary.open, 'xb')
-        size = 0
+        size, room = 0, disk_space.Received(folder)
+
+        def keep(chunk):
+            room.add(len(chunk))
+            stream.write(chunk)
         async for chunk in request.content.iter_chunked(256 * 1024):
             size += len(chunk)
-            await asyncio.to_thread(stream.write, chunk)
+            await asyncio.to_thread(keep, chunk)
         if not size:
             raise ValueError('Import is empty')
         await asyncio.to_thread(stream.flush)

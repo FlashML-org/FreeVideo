@@ -327,12 +327,14 @@ def environment(root, environ):
 
 
 def activate():
-    """Recover Unicode knob values when the native getenv binding cannot decode.
+    """Give Triton its settings as they are where the native getenv binding cannot.
 
     triton-windows 3.7.1.post27 exposes narrow CRT getenv strings through a
     UTF-8 pybind return value. A Chinese TRITON_CACHE_DIR on a GBK Windows
-    installation fails before a kernel can compile. Python's Windows
-    environment mapping already preserves the original Unicode value.
+    installation fails before a kernel can compile. Where the code page has no
+    such letters there is no error: each is a question mark, and the folder of
+    that name cannot be made. Python's Windows environment mapping preserves
+    the original Unicode value, so a value with such letters is taken there.
     """
     if os.name != 'nt':
         return
@@ -343,13 +345,8 @@ def activate():
 
     @wraps(native_getenv)
     def unicode_getenv(key, *args, **kwargs):
-        try:
-            return native_getenv(key, *args, **kwargs)
-        except UnicodeDecodeError:
-            value = os.environ.get(key)
-            if value is None or value.isascii():
-                raise
-            return value
+        value = os.environ.get(key)
+        return native_getenv(key, *args, **kwargs) if value is None or value.isascii() else value
 
     unicode_getenv._freevideo_unicode_env = True
     knobs.getenv = unicode_getenv

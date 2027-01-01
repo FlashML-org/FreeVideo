@@ -9,6 +9,8 @@ import logging
 from pathlib import Path
 import re
 
+from . import shared_file
+
 SUFFIX = '.lead.npz'
 
 
@@ -33,7 +35,7 @@ def save(directory, chain, index, lead, previous, output=None):
                      output=np.array(output if isinstance(output, str) else ''))
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        shared_file.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -70,7 +72,7 @@ def copy(directory, source, target, index):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        shared_file.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return True

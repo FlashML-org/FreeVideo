@@ -65,8 +65,8 @@ def message(found, zh=False):
         what = ('ends with a space or a dot, which Windows does not allow',
                 '以空格或句点结尾，Windows 不允许这样的名称')
     if zh:
-        return '路径中的第 %d 个文件夹名%s。请修改该名称，或另选一个文件夹。' % (number, what[1])
-    return 'Folder name %d in the path %s. Rename it or choose another folder.' % (number, what[0])
+        return '路径中的第 %d 个文件夹名%s。请另选一个文件夹。' % (number, what[1])
+    return 'Folder name %d in the path %s. Choose another folder.' % (number, what[0])
 
 
 def error(found, zh=False):

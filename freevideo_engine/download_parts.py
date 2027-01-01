@@ -4,7 +4,9 @@ One curl fetches the file in parts of 16 or 32 MiB, four at a time (`--parallel`
 connection: `<name>.partial` holds the beginning of the file without a gap, and grows by each part whose turn has come; the parts
 that are ahead lie beside it as `<name>.partial.at<where it starts, in hex>`. So every earlier version, and one connection,
 can go on from it at any time. The parts ahead are gone when the download ends or is stopped, so that nobody else has to know of
-them; those of a process that was killed are gone on with by the next one.
+them; those of a process that was killed are gone on with by the next one. While it lasts nothing takes them away: one connection
+goes around them (`Parts` with one connection), and where a part is so slow that AHEAD_BYTES lie beyond it, the gaps before them
+come first.
 
 A source that does not give parts, or not several at once (HTTP 429, 403), and a curl that cannot do it, are asked in the
 usual way: `Parts.refused`.
@@ -22,6 +24,8 @@ PART_BYTES = 16 * 2**20
 # With twice the size for larger files, all that FreeVideo can fetch asks half as often as that. Larger still, and a pause would lose
 # more: the parts that are ahead come again.
 LARGE_BYTES = 256 * 2**20
+AHEAD_BYTES = 512 * 2**20       # no more than this lies ahead: it is what a pause or a stop would lose
+ALONE_PARTS = 4                 # so much comes over one connection before several are tried once more
 CONNECTIONS, SIDE_BY_SIDE = 4, 2        # of one file; of each of several files that are fetched at once
 WINDOWS_PATH = 260
 _running, _mutex = set(), threading.Lock()       # the unfinished files this process fetches in parts now
@@ -117,11 +121,19 @@ def wanted(partial, size, network):
 
 
 class Parts:
-    """The several connections of one try of one source."""
-    def __init__(self, partial, size, connections):
+    """The several connections of one try of one source, or one that fetches part after part around what lies ahead; `few`: only the
+    next parts, to see whether one connection does better."""
+    def __init__(self, partial, size, connections, few=False):
         self.partial, self.connections = partial, connections
         self.joined = join(partial)
         self.rows = missing(partial, size)
+        beyond = [(start, count) for start, count, _ in pieces(partial) if count]
+        self.gaps = connections > 1 and sum(count for _, count in beyond) >= AHEAD_BYTES // 2
+        if self.gaps:
+            last = max(start for start, _ in beyond)
+            self.rows = [row for row in self.rows if row[0] < last]
+        elif few:
+            self.rows = self.rows[:ALONE_PARTS]
         self.due, self.whole_answers = dict(self.rows), False
         self.began = self.held()
         with _mutex:
@@ -140,7 +152,8 @@ class Parts:
             value = rest[index + 1] if index + 1 < len(rest) and not rest[index + 1].startswith('--') else None
             self.options.append((rest[index][2:], value))
             index += 1 if value is None else 2
-        return [usual[0], '--silent', '--show-error', '--parallel', '--parallel-max', str(self.connections), '--fail-early', '--config', '-']
+        together = ['--parallel', '--parallel-max', str(self.connections)] if self.connections > 1 else []
+        return [usual[0], '--silent', '--show-error', *together, '--fail-early', '--config', '-']
 
     def plain(self):
         """Whether curl reads all of it as it is meant: on Windows it takes a file with its options for text of another kind."""
@@ -164,7 +177,12 @@ class Parts:
     def held(self):
         """The bytes that are here, in the file and ahead of it. What is whole and next is put into the file on the way."""
         self.joined = join(self.partial, self.due)
-        return self.joined + sum(max(0, start + count - max(start, self.joined)) for start, count, _ in pieces(self.partial))
+        self.ahead = sum(max(0, start + count - max(start, self.joined)) for start, count, _ in pieces(self.partial))
+        return self.joined + self.ahead
+
+    def too_far(self):
+        """Whether so much lies beyond a slow part that the gaps are to come first, over new connections."""
+        return self.connections > 1 and not self.gaps and self.ahead > AHEAD_BYTES
 
     def ended(self, status):
         """The same once curl writes no more; `status`: what it said of each part it has finished."""
@@ -182,16 +200,21 @@ class Parts:
         """Whether this try brought enough for the next one to be made in the same way."""
         return self.held() - self.began >= PART_BYTES
 
-    def away(self, code, status):
+    def away(self, code, status, no_better=False):
         """Whether nobody was there at all, which says nothing against several connections. One that was turned away or never
-        answered may also be a source that takes only one: where parts lie ahead, several have worked, and those parts are kept."""
+        answered may also be a source that takes only one: not where parts lie ahead, for several have worked, nor where one
+        connection did `no_better`."""
         if self.held() > self.began or any(line.strip() not in ('', '000') for line in status.splitlines()):
             return False
-        return code in NOT_FOUND or code in NOT_CONNECTED and bool(pieces(self.partial))
+        return code in NOT_FOUND or code in NOT_CONNECTED and (self.connections == 1 or no_better or bool(pieces(self.partial)))
+
+    def no_parts(self, code, status):
+        """curl has ended: whether this source, or this curl, does not do it in parts at all."""
+        return self.whole_answers or code in NOT_THIS_WAY or self.said(status) == '416'
 
     def refused(self, code, status):
-        """curl has ended: whether this source is to be asked in the usual way from now on."""
-        return self.whole_answers or code in NOT_THIS_WAY or self.said(status) in TOO_MANY
+        """The same, or whether this source wants one connection only."""
+        return self.no_parts(code, status) or self.said(status) in TOO_MANY
 
     def lets_go(self, status):
         """How long to leave the source alone before one connection asks it, in seconds."""

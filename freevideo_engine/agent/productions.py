@@ -266,7 +266,7 @@ class Productions:
                 logging.getLogger(__name__).warning('A production receipt could not be read; it is kept, and other films remain available')
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
                 try:
-                    path.replace(path.with_name(path.name + '.bad-' + uuid.uuid4().hex))
+                    shared_file.patiently(lambda: path.replace(path.with_name(path.name + '.bad-' + uuid.uuid4().hex)), tries=4)
                 except OSError:
                     # A receipt that cannot be moved aside is left in place; the agent still starts.
                     logging.getLogger(__name__).warning('Skipped an invalid production receipt that could not be renamed')
@@ -1757,7 +1757,7 @@ class _JobDirectorAdapter(DirectorAdapter):
                 temporary = target.with_name('.sheet-' + uuid.uuid4().hex + '.tmp')
                 try:
                     temporary.write_bytes(data)
-                    os.replace(temporary, target)
+                    shared_file.replace(temporary, target)
                 finally:
                     temporary.unlink(missing_ok=True)
             return dict(file=name)

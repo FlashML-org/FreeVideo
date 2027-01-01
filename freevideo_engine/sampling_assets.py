@@ -334,7 +334,7 @@ def original_weights(cache, manifest, sampling, task):
     missing = []
     for row in groups:
         try:
-            if io_path(assets.asset_path(cache, row['file'])).stat().st_size == row['bytes']:
+            if io_path(assets.asset_path(cache, row['file'], look=True)).stat().st_size == row['bytes']:
                 continue
         except OSError:
             pass
@@ -386,7 +386,7 @@ def pending(root, machine, sampling, task):
     for table in selected:
         for row in table['files']:
             for folder in (cache, shared):
-                path = assets.asset_path(folder, row['file'])
+                path = assets.asset_path(folder, row['file'], look=True)
                 try:
                     if io_path(path).stat().st_size == row['bytes']:
                         break

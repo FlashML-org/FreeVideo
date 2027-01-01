@@ -1,0 +1,1 @@
+export{Rc as afterDrop}from"./opening-Bipvpcz2.js";

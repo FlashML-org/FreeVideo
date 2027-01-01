@@ -175,6 +175,48 @@ def own_environment(root, value):
     return execution_environment(environment(root, value))
 
 
+def video_part(root, value):
+    """What an installation's record says of the video model of this package's list: where it is, or that there is none yet."""
+    if value.get('engine_only') is True:
+        return dict(video_model=False, engine_only=True)
+    return dict(cache=str(inside(root, value['cache'])))
+
+
+def follow_list(engine):
+    """Let the installation's record name the video model that came into this package after its last start. Until the next start wrote
+    the record anew, it said that there is none, and the model was offered for download once more. True when that was changed. Never
+    raises: the next start writes the same."""
+    from .base_model import none_installed
+    engine = Path(engine)
+    try:
+        if engine.name != 'engine' or not kept_records.offline(engine.parent):
+            return False
+        file = engine / 'machine.json'
+
+        def without_video():
+            saved = json.loads(io_path(file).read_text(encoding='utf-8'))
+            # One whose own model is another's says the same two things of it, for earlier versions (own_record): it is left alone.
+            return saved if saved.get('portable') is True and saved.get('engine_only') is True and none_installed(saved) else None
+        if without_video() is None:
+            return False
+        root = resolved(engine.parent)
+        value = manifest(root)
+        if value.get('engine_only') is True or lacking(root)[0]:
+            return False
+        said = plain_data(dict(video_part(root, value), prepared_format='int8_convrot' if value['variant'] == 'int8_convrot' else 'fp8'))
+        # Read again right before it is written: a download may have named another model meanwhile, which stays.
+        saved = without_video()
+        if saved is None:
+            return False
+        for name in ('video_model', 'engine_only'):
+            saved.pop(name, None)
+        save(file, dict(saved, **said), durable=True)
+        kept_records.mend(engine)
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def configuration(root, value, hardware):
     root = resolved(root)
     from .prepared_model import preferred_format
@@ -196,7 +238,7 @@ def configuration(root, value, hardware):
         comfy_root=plain(files_folder(root, value)), vdn_root=plain(inside(root, value['vdn'])),
         model_root=str(models), encoder_model_root=str(inside(root, value['encoder_root'])),
         base=str(models/'h3-base'), checkpoint=str(models/'stage-dmd-step-250'),
-        **(dict(video_model=False, engine_only=True) if engine_only else dict(cache=str(inside(root, value['cache'])))), encoder=spec['models']['encoder_file'].split('/')[-1],
+        **video_part(root, value), encoder=spec['models']['encoder_file'].split('/')[-1],
         prepared_format=prepared_format,
         model_paths=str(root/'engine/encoder-paths.yaml'), kernel_capabilities=str(root/'engine/kernel-capabilities.json'),
         gpu_uuid=hardware.gpu_uuid, gpu_name=hardware.gpu_name, model_revision=spec['models']['vdn_revision'],

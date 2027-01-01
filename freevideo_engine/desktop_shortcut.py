@@ -447,10 +447,13 @@ def appimage_target(engine, appimage):
     return root / APPIMAGE_NAME
 
 
-def desktop_entry(target, icon):
+def desktop_entry(target, icon, links=False):
+    """links: the entry also opens freevideo:// links (Exec gets the link as %u; link_scheme)."""
+    from .link_scheme import LINUX_TYPE
     return ('[Desktop Entry]\nType=Application\nName=FreeVideo\nComment=Install and open FreeVideo\n'
-            'Comment[zh_CN]=安装并打开 FreeVideo\nExec=%s\nIcon=%s\nTerminal=false\n'
-            'Categories=AudioVideo;Video;Graphics;\nStartupWMClass=FreeVideo\n' % (desktop_quote(target), icon))
+            'Comment[zh_CN]=安装并打开 FreeVideo\nExec=%s%s\nIcon=%s\nTerminal=false\n'
+            'Categories=AudioVideo;Video;Graphics;\nStartupWMClass=FreeVideo\n%s'
+            % (desktop_quote(target), ' %u' if links else '', icon, 'MimeType=%s;\n' % LINUX_TYPE if links else ''))
 
 
 def desktop_entry_target(path):
@@ -515,8 +518,16 @@ def create_linux(engine):
     if not icon.is_file() or digest(icon) != digest(source_icon):
         icon.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source_icon, icon)
-    content = desktop_entry(target, icon)
+    from . import link_scheme
+    links = link_scheme.enabled()
+    content = desktop_entry(target, icon, links=links)
     menu = _write_entry(data / 'applications' / (APP_ID + '.desktop'), content)
+    if links and menu['status'] in ('created', 'present'):
+        from .linux_bundle import child_environment
+        try:
+            link_scheme.register_linux(APP_ID + '.desktop', data / 'applications', environment=child_environment())
+        except Exception as error:  # a link handler must never cost the shortcut
+            _log_links(error)
     # A server has no desktop folder; never create one for it.
     result = (_write_entry(desktop / 'FreeVideo.desktop', content, trusted=True) if desktop.is_dir()
               else dict(status='not-applicable', path=str(desktop / 'FreeVideo.desktop')))
@@ -579,8 +590,10 @@ def create(engine, source, portable_root=None, *, asked=False):
             except (OSError, AttributeError, ValueError):
                 continue
             if named and _newer_copy(named, current):
+                _register_links(named, [], current)
                 return dict(status='present', path=str(path), target=str(named))
     target, arguments, icon = launcher_target(engine, source, portable_root)
+    _register_links(target, arguments, current)
     # Each place on its own: a refused desktop must not cost the Start menu entry.
     try:
         menu = _place(start_menu_directory(), previous.get('start_menu') or {}, target, arguments, icon)
@@ -609,6 +622,27 @@ def create(engine, source, portable_root=None, *, asked=False):
     if result != previous:
         save(receipt, result)
     return result
+
+
+def _register_links(target, arguments, current):
+    """freevideo:// links start this launcher (Windows, the launcher executable only; never from a source checkout,
+    whose start needs arguments). A failure is logged and never costs the shortcut."""
+    from . import link_scheme
+    if arguments:
+        return None
+    try:
+        return link_scheme.register_windows(target, newer_copy=lambda named: _newer_copy(named, current))
+    except Exception as error:
+        _log_links(error)
+        return None
+
+
+def _log_links(error):
+    try:
+        from .launcher_session import log_error
+        log_error('freevideo:// links were not registered: %s' % plain_text(str(error)))
+    except Exception:
+        pass
 
 
 def create_after_install(engine, source, portable_root=None, *, asked=False):

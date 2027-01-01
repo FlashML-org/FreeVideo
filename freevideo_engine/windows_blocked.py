@@ -33,18 +33,26 @@ _PACKAGE = re.compile(r'Failed to (?:read|download|build|prepare|install|unzip|e
 
 def refuses_new(error, *, windows=None):
     """Whether a "not found" (error 2) means that nothing new may be made in a folder that is there: Controlled folder access answers
-    so, not with "access denied". A file that is only missing gets the same error, so a file of our own is tried in the
-    same folder: only when that is "not found" too is it a refusal. Always False off Windows."""
+    so, not with "access denied". Making a folder in one that is there (pack_step 'folder') has no other reason to be answered
+    so. A file that is only missing gets the same error, so there a file of our own is tried in the same folder: only when
+    that is refused too is it a refusal. The answer stays with the error: Windows may answer a second trial otherwise, and
+    the reason and the sentence of one failure must agree. Always False off Windows."""
     from .long_paths import io_path, is_windows
     if not (is_windows() if windows is None else windows) or not isinstance(error, FileNotFoundError) \
             or getattr(error, 'winerror', None) not in (None, 2) or not isinstance(error.filename, str):
         return False
-    folder = os.path.dirname(os.path.abspath(error.filename))
+    if (known := getattr(error, 'refuses_new', None)) is None:
+        folder = os.path.dirname(os.path.abspath(error.filename))
+        made = getattr(error, 'pack_step', None) == 'folder' and getattr(error, 'winerror', None) == 2
+        known = error.refuses_new = os.path.isdir(folder) and (made or _nothing_new(io_path(folder)))
+    return known
+
+
+def _nothing_new(folder):
+    """Whether a file of our own is refused in a folder that is there."""
     try:
-        if not os.path.isdir(folder):
-            return False
-        handle, name = tempfile.mkstemp(prefix='.freevideo-write-check-', dir=io_path(folder))
-    except FileNotFoundError:
+        handle, name = tempfile.mkstemp(prefix='.freevideo-write-check-', dir=folder)
+    except (FileNotFoundError, PermissionError):
         return os.path.isdir(folder)
     except (OSError, ValueError):
         return False

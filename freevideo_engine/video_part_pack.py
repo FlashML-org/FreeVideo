@@ -8,14 +8,20 @@ other the file itself. They stay as they are, as the model's program reads them 
 would write all of it once more. A person's own whole file counts as well. A model without a catalogue, or whose files are not
 published yet (`revision` null), has no row.
 
+Where the files are, and where a person wants them, is in part_places. Files that are to go to another disk are copied there by run() too:
+each is read again there and its SHA-256 compared, the model is used where it was until all of them are right, and only then the
+old ones are deleted.
+
 A file has its name only when it is whole and its SHA-256 is right; one that was begun goes on where it stopped. Then prepare()
 sets the model's program up (video_part_setup), and part.json, written last, is what makes the model installed."""
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
+import time
 
-from . import download_parts, video_models
+from . import download_parts, part_places, video_models
 from .locking import runtime_lock
 from .long_paths import io_path
 from .model_providers import _begun
@@ -23,7 +29,8 @@ from .model_store import ModelError, Provider
 from .monitoring import save
 from .shared_file import patiently, remove
 
-RECEIPT, LOCK = 'weights.json', 'video-part-download.lock'
+RECEIPT, LOCK, COPY = 'weights.json', 'video-part-download.lock', '.moving'
+PIECE = 8 * 2**20            # bytes copied at once
 
 
 def catalogue(part):
@@ -64,29 +71,56 @@ def _size(path):
         return 0
 
 
+class _Changed(Exception):
+    """A person chose another place for the files while they were being fetched or brought to one."""
+
+
+_stuck = {}                 # {(installation, part): bytes in places that are not used any more, which could not be deleted}
+
+
 class PartPack(Provider):
     video_model = True
+    _pinned = None              # the folder run() works in
 
     def __init__(self, base, engine_root, model, spec, fetch=None, prepare=None):
         self.kind, self.model, self.spec = model['id'], model, spec
-        self.root, self.folder = Path(engine_root), video_models.weights(base, model)
+        self.root, self.part, self.own = Path(engine_root), model['part'], Path(base)
         self.fetch, self.prepare = fetch, prepare
 
-    def _whole(self):
+    @property
+    def folder(self):
+        return self._pinned or part_places.folder(self.root, self.part, self.own)
+
+    def folders(self):
+        """Every folder that has, or may have, something of it."""
+        row = part_places.of(self.root, self.part)
+        return list(dict.fromkeys(part_places.inside(place, self.part, self.own) for place in (row['at'], *row['to'], *row['left'])))
+
+    def at_home(self):
+        return part_places.of(self.root, self.part)['at'] is None
+
+    def of_another(self):
+        """Whether another installation has its models in the place the files are in."""
+        from .beside_places import of_another
+        at = part_places.of(self.root, self.part)['at']
+        return at is not None and of_another(self.root, at['path'])
+
+    def _whole(self, folder=None):
         """{file: (bytes, time)} of the files whose hash was found right, while they are as they were then."""
-        said, found = self._said(), {}
+        folder = folder or self.folder
+        said, found = self._said(folder), {}
         for row in self._named():
             try:
-                stat = io_path(self.folder / row['file']).stat()
+                stat = io_path(folder / row['file']).stat()
             except OSError:
                 continue
             if said.get(row['file']) == [row['sha256'], stat.st_size, stat.st_mtime_ns]:
                 found[row['file']] = said[row['file']]
         return found
 
-    def _said(self):
+    def _said(self, folder=None):
         try:
-            said = json.loads(io_path(self.folder / RECEIPT).read_text(encoding='utf-8'))
+            said = json.loads(io_path((folder or self.folder) / RECEIPT).read_text(encoding='utf-8'))
             return said if isinstance(said, dict) else {}
         except (OSError, ValueError):
             return {}
@@ -99,33 +133,92 @@ class PartPack(Provider):
     def _named(self):
         return [one for row in self.spec['files'] for one in (row, *row.get('slices', ()))]
 
+    def _is_whole(self):
+        whole = self._whole()
+        return all(row['file'] in whole for row in self._wanted(whole))
+
     def _wanted(self, whole):
         """The rows that make the model: a file in slices is there as the whole file or as all of them."""
         return [one for row in self.spec['files'] for one in ([row] if row['file'] in whole or not row.get('slices') else row['slices'])]
 
     def rows(self):
+        away = video_models.away(self.root, self.model)         # first: its disk may have another letter now
         whole, total = self._whole(), sum(row['bytes'] for row in self.spec['files'])
         have = sum(row['bytes'] if row['file'] in whole else self._there(row) for row in self._wanted(whole))
         said = video_models.part(self.root, self.model)
         ready = all(row['file'] in whole for row in self._wanted(whole)) and said is not None and said['version'] == self.spec['version']
-        return [dict(id=self.model['id'], kind=self.kind, bytes=total, have_bytes=total if ready else min(have, total - 1), unsupported=self.unsupported(), needs=[], ready=ready)]
+        place = part_places.of(self.root, self.part)
+        return [dict(id=self.model['id'], kind=self.kind, bytes=total, have_bytes=total if ready else min(have, total - 1), unsupported=self.unsupported(), needs=[], ready=ready,
+                     away=away, left=_stuck.get((str(self.root), self.part), 0), moving=dict(name=place['to'][0]['name'] if place['to'][0] else '') if place['to'] else None)]
 
     def unsupported(self):
-        try:
-            backend = json.loads((self.root / 'machine.json').read_text(encoding='utf-8')).get('device_backend')
-        except (OSError, ValueError):
-            backend = None
-        return 'unsupported' if backend == 'mps' else None
+        return 'unsupported' if video_models.only_built_in(self.root) else None
+
+    def place_for(self, path=None):
+        """{path, free, need, short, problem} of a folder a person chose for the files ('': the models folder), or without one of where they are or
+        would go. `path`: the folder that would be used; `need`: bytes still to be written there; `short`: how many of them do not fit."""
+        from . import beside_places
+        from .beside_install import SMALL_RESERVE
+        at = part_places.of(self.root, self.part)['at']
+        have = sum(self._there(row) for row in self._wanted(self._whole()))
+        if path is None:
+            path = at['path'] if at else '' if have else part_places.last(self.root)
+        known = [each['path'] for each in part_places.known(self.root)]
+        place = str(beside_places.placed(self.root, path, known)) if path else ''
+        folder, total = part_places.inside(place and dict(path=place), self.part, self.own), sum(row['bytes'] for row in self.spec['files'])
+        need = total - sum(self._there(row, folder) for row in self._wanted(self._whole(folder)))
+        if self._linked(self.folder, folder):
+            need = min(need, total - have)          # what is here is not written again
+        said = beside_places.one(self.own, place or str(self.own))
+        return dict(path=place or str(self.own), own=not place, here=part_places.same_folder(dict(path=place) if place else None, at, self.part, self.own), free=said['free'], need=need, problem=said['problem'],
+                    short=max(0, need + SMALL_RESERVE - said['free']) if need and said['free'] is not None else 0)
+
+    def place(self, path):
+        """Its files go there from now on; those that are here are brought there by the next run."""
+        part_places.choose(self.root, self.part, path, self.own, lambda folder: bool(self._whole(folder)) or any(self._there(row, folder) for row in self._named()))
+
+    def stay(self):
+        part_places.stay(self.root, self.part)
 
     def run(self, row_id, progress, check):
+        try:
+            self._until_settled(progress, check)
+        finally:
+            self.tidy()
+
+    def _until_settled(self, progress, check):
+        while True:
+            self._seen, looked, changed = part_places.stamp(self.root), [0.], []
+
+            def look():
+                check()
+                if time.monotonic() - looked[0] >= 1:
+                    looked[0] = time.monotonic()
+                    if part_places.stamp(self.root) != self._seen:
+                        changed.append(True)
+                        raise _Changed
+            try:
+                self._run(progress, look)
+                break
+            except Exception:
+                if not changed:
+                    raise
+                check()             # the person may have stopped it with the same look
+            finally:
+                self._pinned = None
+
+    def _run(self, progress, check):
         from . import network
         from .beside_install import SMALL_RESERVE, NotEnoughDisk, Stopped
         from .disk_space import free_bytes
         from .image_gen.image_pack import _download_plan, _transfer
         try:
             with runtime_lock(self.root / LOCK, inherit=False):         # not setup.lock: this takes hours, and an update may come in between
-                whole = self._whole()
+                self._here()
+                part_places.dropped(self.root, self.part, False)
                 total = sum(row['bytes'] for row in self.spec['files'])
+                self._bring_over(progress, check, total)
+                whole = self._whole()
                 io_path(self.folder).mkdir(parents=True, exist_ok=True)
                 self._bring_in(whole, check)
                 left = [row for row in self._wanted(whole) if row['file'] not in whole]
@@ -150,9 +243,170 @@ class PartPack(Provider):
         except BlockingIOError as error:
             raise Stopped('busy') from error
 
-    def _there(self, row):
+    def _here(self):
+        """The folder this run works in. Not while its disk is away: nothing is fetched twice, and no folder made where the disk was."""
+        from .beside_install import Stopped
+        if away := video_models.away(self.root, self.model):
+            if not away['missing']:
+                raise Stopped('disk_away', folder=away['path'], name=away['name'])
+            part_places.made_again(self.root, self.part)        # it was deleted: from the beginning
+        self._pinned = part_places.folder(self.root, self.part, self.own)
+
+    def _bring_over(self, progress, check, total):
+        """Copies everything that is here to the place a person chose, and works there from then on."""
+        from .beside_install import SMALL_RESERVE, NotEnoughDisk, Stopped
+        from .disk_space import existing, free_bytes
+        place = part_places.of(self.root, self.part)['to']
+        if not place:
+            return
+        place = place[0]
+        if away := part_places.away(self.root, self.part, place):
+            raise Stopped('disk_away', folder=away['path'], name=away['name'])
+        old, new = self.folder, part_places.inside(place, self.part, self.own)
+        if part_places.same_folder(place, part_places.of(self.root, self.part)['at'], self.part, self.own):
+            if part_places.arrived(self.root, self.part, place):        # one folder by two names: nothing to bring, and nothing to delete
+                self._pinned, self._seen = new, part_places.stamp(self.root)
+            return
+        whole, right = self._whole(), self._whole(new)
+        begun = [path for row in self._named() if row['file'] not in whole for path in self._unfinished(old, row)]
+        names = [name for name in whole if name not in right]
+        sizes = {name: _size(old / name) for name in names} | {path: _size(path) for path in begun}
+        have, size = sum(_size(old / name) for name in whole) + sum(sizes[path] for path in begun), sum(sizes.values())
+        if sizes and not self._linked(old, new):
+            need = size + max(0, total - have) + SMALL_RESERVE - sum(_size(Path(str(new / name) + COPY)) for name in names)
+            if free_bytes(existing(new)) < need:
+                raise NotEnoughDisk(need, free_bytes(existing(new)), new)
+        done = 0
+        tell = lambda more=0: progress(min(have, total), total, 'moving', dict(moved=done + more, to_move=size))
+        tell()
+        rows = {row['file']: row for row in self._named()}
+        for name in names:
+            if self._copied(old / name, new / name, rows[name]['sha256'], check, tell):
+                stat = io_path(new / name).stat()
+                right[name] = [rows[name]['sha256'], stat.st_size, stat.st_mtime_ns]
+                save(new / RECEIPT, right)
+            done += sizes[name]
+        for row in (row for row in self._named() if begun and row['file'] not in whole):
+            self._forget(row, new)      # of an earlier try: it does not belong to this
+        for path in begun:
+            self._copied(path, new / path.relative_to(io_path(old)), None, check, tell)
+            done += sizes[path]
+        check()
+        if part_places.arrived(self.root, self.part, place):
+            self._pinned, self._seen = new, part_places.stamp(self.root)
+
+    @staticmethod
+    def _unfinished(folder, row):
+        """What there is of a file that is not whole."""
+        partial = _partial(folder / row['file'])
+        return [path for path in (io_path(partial), io_path(partial.with_name(partial.name + '.source.json')), *(path for _, _, path in download_parts.pieces(partial))) if path.is_file()]
+
+    @staticmethod
+    def _linked(old, new):
+        """Whether a file of `old` can have a second name in `new`: both are on one disk, and nothing has to be written."""
+        from .disk_space import disk_key, existing
+        try:
+            return disk_key(existing(old)) == disk_key(existing(new)) and os.stat(io_path(existing(old))).st_dev == os.stat(io_path(existing(new))).st_dev
+        except OSError:
+            return False
+
+    def _copied(self, source, target, sha256, check, tell):
+        """Whether the file is whole at `target` now. One that cannot be read right where it is is not taken along: it is fetched there."""
+        from .lora_repo import _sha256
+        io_path(target.parent).mkdir(parents=True, exist_ok=True)
+        aside = io_path(Path(str(target) + COPY))
+        if sha256 and self._linked(source, target.parent):
+            check()
+            remove(aside)
+            try:
+                os.link(io_path(source), aside)
+                os.replace(aside, io_path(target))
+                return True
+            except OSError:
+                pass                    # a disk without second names
+        for _ in range(2):
+            with io_path(source).open('rb') as reading, aside.open('ab' if sha256 else 'wb') as writing:
+                at = writing.tell()     # a copy that was stopped goes on, and is compared as a whole
+                if at > os.fstat(reading.fileno()).st_size:
+                    writing.truncate(at := 0)
+                reading.seek(at)
+                while piece := reading.read(PIECE):
+                    writing.write(piece)
+                    tell(writing.tell())
+                    check()
+                writing.flush()
+                os.fsync(writing.fileno())
+                if hasattr(os, 'posix_fadvise'):
+                    os.posix_fadvise(writing.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)        # what is compared is read from the disk
+            if sha256 is None or _sha256(aside, check) == sha256:
+                os.replace(aside, io_path(target))
+                return True
+            remove(aside)
+        if _sha256(io_path(source), check) != sha256:
+            return False
+        from .beside_install import Stopped
+        raise Stopped('write_failed', 'A file was not written as it is', folder=str(target.parent))
+
+    def tidy(self):
+        """Delete what is left of it in places that are not used any more. Not while a video is made or another program holds one of the
+        files: then later (video_models.tidy). Never raises."""
+        from .beside_places import of_another
+        from .installation_cleanup import local_path
+        from .model_shelf import _models_lent
+        here, size = (str(self.root), self.part), 0
+        try:
+            for place in part_places.of(self.root, self.part)['left']:
+                home, folder = Path(place['path'] if place else self.own), part_places.inside(place, self.part, self.own)
+                if away := place and part_places.away(self.root, self.part, place):
+                    if away['missing']:
+                        part_places.cleared(self.root, self.part, place)
+                    continue            # with its disk
+                if os.path.isdir(io_path(folder)) and local_path(home, folder) and not (of_another(self.root, home) if place else _models_lent(self.root)):
+                    with runtime_lock(self.root / LOCK, inherit=False), runtime_lock(self.root / 'engine.lock', inherit=False):
+                        now = part_places.of(self.root, self.part)
+                        if place in (now['at'], *now['to']):
+                            continue
+                        if any(part_places.same_folder(place, used, self.part, self.own) for used in (now['at'], *now['to'])):
+                            part_places.cleared(self.root, self.part, place)        # the folder in use, by another name
+                            continue
+                        whole = self._whole(folder)
+                        if not now.get('dropped') and not self._is_whole() and not set(whole) <= set(self._whole()):
+                            continue        # the only ones so far
+                        size = sum(_size(folder / name) for name in whole) + sum(_size(path) for row in self._named() for path in self._unfinished(folder, row))
+                        self._movable(whole, folder)
+                        self._clear(folder, whole)
+                part_places.cleared(self.root, self.part, place)
+            _stuck.pop(here, None)
+        except BlockingIOError:
+            pass                        # a video is made, or files of it are being brought: soon
+        except ModelError:
+            _stuck[here] = size
+        except Exception as error:      # noqa: BLE001 - the model is used where it is now: this only takes room
+            _stuck[here] = size
+            logging.warning('[FreeVideo] The files of a video model were not deleted where they were before (%s)', type(error).__name__)
+
+    def _clear(self, folder, whole):
+        for name in whole:
+            remove(io_path(folder / name))
+        for row in self._named():
+            self._forget(row, folder)
+            begins = Path(row['file']).name
+            try:
+                beside = [path for path in io_path((folder / row['file']).parent).iterdir() if path.name.startswith(begins) and path.name.endswith(COPY)]
+            except OSError:
+                beside = []             # the folder is not there
+            for path in beside:
+                remove(path)
+        remove(io_path(folder / RECEIPT))
+        for path in sorted({folder, *((folder / row['file']).parent for row in self._named())}, key=lambda path: -len(path.parts)) + [folder.parent]:
+            try:
+                io_path(path).rmdir()
+            except OSError:
+                pass                    # something else is in it, or it is not there
+
+    def _there(self, row, folder=None):
         """Bytes of this file that need not be fetched any more."""
-        path = self.folder / row['file']
+        path = (folder or self.folder) / row['file']
         return min(row['bytes'], _size(path) or _size(_partial(path)) + sum(size for _, size, _ in download_parts.pieces(_partial(path))))
 
     def _right(self, row, check):
@@ -189,9 +443,9 @@ class PartPack(Provider):
                 if whole.pop(piece['file'], None):
                     remove(io_path(self.folder / piece['file']))
 
-    def _forget(self, row):
+    def _forget(self, row, folder=None):
         """Delete what was begun of a file, not the file."""
-        partial = _partial(self.folder / row['file'])
+        partial = _partial((folder or self.folder) / row['file'])
         download_parts.forget(partial)
         for left in (partial, partial.with_name(partial.name + '.source.json')):
             remove(io_path(left))
@@ -218,27 +472,31 @@ class PartPack(Provider):
         """Only what this pack wrote: a file whose record no longer fits it is a person's own and stays. While another program holds
         one of the files, which Windows does not delete then, all of them stay and the model is as it was."""
         from .video_part import PART
+        away = video_models.away(self.root, self.model)
+        if away and not away['missing']:
+            raise ModelError('disk_away')
+        if self.of_another():
+            raise ModelError('elsewhere')
         PART.release_idle()             # it has the files open, which Windows does not delete then
         try:
             with runtime_lock(self.root / LOCK, inherit=False), runtime_lock(self.root / 'engine.lock', inherit=False):
                 home, whole = video_models.folder(self.root, self.model), self._whole()
                 self._movable(whole)
                 remove(io_path(home / 'part.json'))
-                for name in whole:
-                    remove(io_path(self.folder / name))
-                for row in self._named():
-                    self._forget(row)
-                remove(io_path(self.folder / RECEIPT))
+                part_places.stay(self.root, self.part)
+                part_places.dropped(self.root, self.part)
+                self._clear(self.folder, whole)
                 if os.path.islink(home):
                     os.unlink(home)
                 elif io_path(home).is_dir():
                     shutil.rmtree(io_path(home), ignore_errors=True)
         except BlockingIOError as error:
             raise ModelError('in_use') from error
+        self.tidy()
 
-    def _movable(self, names):
+    def _movable(self, names, folder=None):
         """To give a file its own name takes what deleting it takes, and changes nothing."""
-        for path in (io_path(self.folder / name) for name in names):
+        for path in (io_path((folder or self.folder) / name) for name in names):
             try:
                 patiently(lambda: os.rename(path, path))
             except PermissionError as error:

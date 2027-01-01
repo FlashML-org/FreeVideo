@@ -118,6 +118,9 @@ class MappedStack:
         self.resident = count
         return count
 
+    def end_between(self):
+        """Each layer finds its weights by itself: one pass more or less changes nothing."""
+
     def stats(self):
         return dict(name=self.name, layers=len(self.layers), layer_bytes=self.layer_bytes, pinned_layers=0,
                     pinned_bytes=0, resident_layers=self.resident, cached_bytes=len(self.bound) * self.layer_bytes,

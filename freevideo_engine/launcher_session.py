@@ -97,7 +97,7 @@ CLEANUP_FAILURES = {
 # Report exports that failed for a reason the user can act on; anything else keeps its own words.
 EXPORT_FAILURES = {
     'exists': ('A file with this name already exists. Choose another name.', '已有同名文件，请换一个文件名。'),
-    'permission': ('This folder cannot be written to. Choose another folder.', '该文件夹无法写入，请换一个位置保存。'),
+    'permission': ('This folder cannot be written to. Choose another folder.', '该文件夹无法写入，请选择其他文件夹。'),
     'in-use': ('The existing file is open in another program or is read-only, so it was not replaced. '
                'Close that program, or choose another name.',
                '原文件正被其他程序打开或为只读，未被替换。请关闭该程序，或换一个文件名。'),
@@ -231,9 +231,9 @@ class Session:
     version_switch_cancel = None
     models_there = None      # {(engine, version, package): (when, _models_there)}
     version_refused = None   # {direction, reason} of a switch that something running held back, until that has ended
-    version_stay = False     # that switch turns updating by itself off (change_version)
     version_waiting = None   # (direction, deadline, revision) of a switch asked for before the queue was known
     version_noted = False
+    updates_chosen = False   # the person set updating by itself since this start: what ran before no longer stops it
     switching_from = None     # the version this one takes over from after its file was opened by hand (update_rollback.ask_switch)
     switch_tries = 0
     # Model folders this session leaves out of the check because they held too much to check (never saved).
@@ -390,6 +390,8 @@ class Session:
         self.log_source = None
         self.model_groups = []
         self.image_installer = self.h3_installer = self.prompt_installer = None
+        from .launcher_video_models import Watcher
+        self.other_videos = Watcher()       # the video models that run in a process of their own, here or not
         self.image_files = {}               # the last reading of each image model's files (_image_files)
         self.download_export = self.download_error = self.download_error_key = ''
         self._download_view = None
@@ -400,6 +402,7 @@ class Session:
         self.browser_url = None
         self.port_notice_url = None
         self.browser_error = ''
+        self.pending_link = None  # ('plugin', id) or ('code', code) from a freevideo:// link, opened once ready
         # What the opened page reported about loading FreeVideo (web/health.js).
         from .page_check import PageCheck
         self.page_check = PageCheck()
@@ -449,6 +452,11 @@ class Session:
                 from . import launcher_update
                 launcher_update.connection = lambda: launcher_update.connection_of(self.engine_root)
         candidate = None
+        if self.updater and not smoke:
+            try:
+                self._keep_to_version(self.updater.current)     # before an update that waited for this start goes in
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                pass
         if self.updater and not smoke and not unattended:
             from .launcher_settings import auto_update_setting
             from .launcher_update import manual_install, next_start_candidate, next_start_unasked
@@ -558,22 +566,22 @@ class Session:
         kind, number, character = found
         if kind == 'reserved':
             return self.t('Folder name {number} in the path is a name Windows reserves for devices (such as CON, NUL or COM1). '
-                          'Rename it or choose another folder.',
-                          '路径中的第 {number} 个文件夹名是 Windows 为设备保留的名称（例如 CON、NUL、COM1）。请修改该名称，或另选一个文件夹。',
+                          'Choose another folder.',
+                          '路径中的第 {number} 个文件夹名是 Windows 为设备保留的名称（例如 CON、NUL、COM1）。请另选一个文件夹。',
                           {'number': number})
         if kind == 'ending':
             return self.t('Folder name {number} in the path ends with a space or a dot, which Windows does not allow. '
-                          'Rename it or choose another folder.',
-                          '路径中的第 {number} 个文件夹名以空格或句点结尾，Windows 不允许这样的名称。请修改该名称，或另选一个文件夹。',
+                          'Choose another folder.',
+                          '路径中的第 {number} 个文件夹名以空格或句点结尾，Windows 不允许这样的名称。请另选一个文件夹。',
                           {'number': number})
         if character:
             return self.t('Folder name {number} in the path contains "{character}", which Windows does not allow. '
-                          'Rename it or choose another folder.',
-                          '路径中的第 {number} 个文件夹名含有 Windows 不允许出现在文件夹名中的“{character}”。请修改该名称，或另选一个文件夹。',
+                          'Choose another folder.',
+                          '路径中的第 {number} 个文件夹名含有 Windows 不允许出现在文件夹名中的“{character}”。请另选一个文件夹。',
                           {'number': number, 'character': character})
         return self.t('Folder name {number} in the path contains a control character, which Windows does not allow. '
-                      'Rename it or choose another folder.',
-                      '路径中的第 {number} 个文件夹名含有 Windows 不允许出现在文件夹名中的控制字符。请修改该名称，或另选一个文件夹。',
+                      'Choose another folder.',
+                      '路径中的第 {number} 个文件夹名含有 Windows 不允许出现在文件夹名中的控制字符。请另选一个文件夹。',
                       {'number': number})
 
     def location_problem_text(self, found, disk=''):
@@ -587,6 +595,9 @@ class Session:
         if found == 'fat32':
             return self.t('This disk is formatted as FAT32, which cannot hold model files larger than 4 GB. Choose another disk.',
                           '这块磁盘的格式是 FAT32，放不下 4 GB 以上的模型文件。请换一块磁盘。')
+        if found == 'refused':
+            return self.t('FreeVideo cannot create files in this folder. Choose another folder.',
+                          'FreeVideo 不能在这个文件夹里新建文件，请换一个文件夹。')
         return ''
 
     def location_problem(self, now=False):
@@ -603,9 +614,36 @@ class Session:
                 return 'away' if gone else '', gone
             return installed_files.location_problem(engine or installed_files.chosen(destination)[1]), ''
         try:
-            return self.location_problem_text(*(read() if now else disk_space._cache.get(('location', engine, destination), read) or ('', '')))
+            found = read() if now else disk_space._cache.get(('location', engine, destination), read) or ('', '')
+            if not found[0] and new and self._place_refused((engine, destination), now):
+                found = 'refused', ''
+            return self.location_problem_text(*found)
         except (OSError, RuntimeError, ValueError):
             return ''       # said by the step that uses the folder
+
+    _place_tried = None     # (engine, destination) that a person chose, or that refused new files: while it is shown it is tried
+    _place_times = 0
+
+    def _place_refused(self, place, now):
+        """Whether nothing can be written in the chosen place (installed_files.refused). That makes folders for a moment, so it is
+        only tried for a folder that somebody chose, when the installation is asked for, and again while the answer was no."""
+        if now:
+            self._place_times += 1          # an answer from before does not count any more
+        elif self._place_tried is None or self._place_tried[:2] != place:
+            return False
+        times = self._place_times
+
+        def tried():
+            return installed_files.refused(place[0] or installed_files.chosen(place[1])[1], lambda: times == self._place_times)
+        found = tried() if now else disk_space._cache.get(('refused', *place, times), tried)
+        if found is not None and times == self._place_times:
+            self._place_tried = (*place, found) if found else None
+        return bool(self._place_tried and self._place_tried[2])
+
+    def _place_done(self):
+        """No folder is tried any more, and one that is being tried is left as it was: nothing of a trial stays when the window closes."""
+        self._place_times, self._place_tried = self._place_times + 1, None
+        installed_files.settled(2)
 
     def away(self, installed):
         """The name of the disk that is not there (disk_space.away) under the installation in use, or under the folders
@@ -760,6 +798,13 @@ class Session:
         """An installation folder has been chosen (engine_root() answers instead of asking for one)."""
         return bool(self.form['engine'].strip() or self.form['new_comfy'] or self.form['comfy'].strip())
 
+    def _repairable(self, folder):
+        from . import install_permissions
+        try:
+            return sys.platform == 'win32' and install_permissions.contained(Path(folder), self.engine_root())
+        except Exception:       # noqa: BLE001 - then the key only tries again
+            return False
+
     def engine_root(self):
         if self.form['engine'].strip():
             return Path(plain(resolved(Path(self.form['engine']).expanduser())))
@@ -911,7 +956,7 @@ class Session:
             found = windows_names.refused(value)
             if found:
                 raise ValueError(self.folder_name_problem(found))
-            found = key == 'engine' and installed_files.location_problem(value)
+            found = key == 'engine' and (installed_files.location_problem(value) or installed_files.refused(value) and 'refused')
             if found:
                 raise ValueError(self.location_problem_text(found, disk_space.away(value)))
         if key in ('separate', 'repair', 'new_comfy', 'sampling_caches', 'lan_access', 'lan_moved', 'image_model', 'prompt_model', 'prompt_hint_dismissed'):
@@ -989,6 +1034,9 @@ class Session:
             # A remembered installation's engine belongs to that installation;
             # another location installs into its own FreeVideo-engine.
             self.form['engine'] = os.environ.get('FREEVIDEO_HOME') or ''
+        if key == 'destination':
+            self._place_times += 1
+            self._place_tried = (self.form['engine'].strip(), self.install_location(), False)
         if ((key == 'destination' and self.form['new_comfy'])
                 or (key == 'comfy' and not self.form['new_comfy'])):
             # Package paths belong to the chosen installation. Keep unrelated
@@ -1749,6 +1797,9 @@ class Session:
             return
         if name == 'earlier-version':
             self.change_version('earlier')
+            return
+        if name == 'resume-updates':
+            self.choose_auto_update(on=True)
             return
         if name == 'cancel-version':
             self.cancel_version_switch()
@@ -2837,8 +2888,21 @@ class Session:
         return urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                            urlencode(query), parsed.fragment))
 
+    def open_link(self, link):
+        """A freevideo:// link (link_scheme): open the page at that plugin now when FreeVideo is open, else once it is.
+        Never installs anything; the plugins page asks first."""
+        from .link_scheme import parse
+        found = parse(link)
+        if found is None:
+            return False
+        self.pending_link = found
+        if self.controller.state.get('status') == 'open' and not self.closing:
+            self.open_browser()
+        return True
+
     def open_browser(self, page=None):
-        """Open FreeVideo's address in the browser; page: another address on the same server (the ComfyUI node view)."""
+        """Open FreeVideo's address in the browser; page: another address on the same server (the ComfyUI node view).
+        A pending freevideo:// link goes along as freevideo_open=plugin:<id> or code:<code>, once."""
         if self.controller.state.get('status') != 'open':
             return
         from .windows_ux import open_browser
@@ -2847,6 +2911,12 @@ class Session:
             return
         self.browser_url = self.controller.state['url']
         address = self._browser_url(page or self.browser_url)
+        if self.pending_link and not page:
+            from .link_scheme import page_parameter
+            parsed = urlsplit(address)
+            query = parse_qsl(parsed.query, keep_blank_values=True) + [('freevideo_open', page_parameter(self.pending_link))]
+            address = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+            self.pending_link = None
         moved_from = None if page else self.controller.state.get('moved_from')
         if moved_from and self.port_notice_url != self.browser_url:
             parsed = urlsplit(address)
@@ -3565,6 +3635,25 @@ class Session:
         except Exception as error:
             self.error = str(error)
 
+    relaunch_engine = False   # the engine asked to be started again (plugin_restart), once nothing is being made
+
+    def _relaunch_engine_when_idle(self):
+        """A plugin the registry stopped keeps threads it started until the engine restarts, so the engine asks for it
+        ('relaunch'): once nothing is being made the engine stops, then starts as the person's own Start would
+        (_start_after_relaunch). Only an engine this launcher started; never under an update or another operation."""
+        if not self.relaunch_engine or self.task_busy() or self.update_restarting:
+            return
+        owns = getattr(self.controller, 'owns_server', None)
+        if not callable(owns) or owns() is not True:
+            self.relaunch_engine = False   # not this launcher's engine: nothing of ours to restart
+            return
+        if self._queue_busy() is not False:
+            return   # a video is being made, or not known yet: looked at again at the next tick
+        self.relaunch_engine = False
+        self.relaunch_start = True
+        self.queue_state = None
+        self.controller.run('stop_engine')
+
     def _start_after_relaunch(self):
         """The start the launcher that opened this one could not make: made once, as the person's own click would."""
         if (not self.relaunch_start or self.closing or getattr(self.controller, 'busy', False) or self.page != 'launcher'
@@ -3732,9 +3821,9 @@ class Session:
             from .launcher_bridge import take_settings
             for setting in take_settings(self.bridge):
                 if setting['action'] == 'version':
-                    self.change_version(setting.get('direction'), stay=setting.get('stay') is True)
+                    self.change_version(setting.get('direction'))
                 elif setting['action'] == 'auto_update':
-                    self.set_auto_update(setting.get('on'), setting.get('asked'))
+                    self.choose_auto_update(setting.get('on'), setting.get('asked'))
             request = take_request(self.bridge)
             if request and request['action'] in ('download', 'restart'):
                 self.bridge_pending = False
@@ -3746,6 +3835,8 @@ class Session:
                 self.bridge_pending = False
                 if self.update_intent or self.pending_update:
                     self.dismiss_update()
+            elif request and request['action'] == 'relaunch':
+                self.relaunch_engine = True   # the engine asks for its own restart (plugin_restart)
             elif request or (self.bridge_pending and not self.controller.busy):
                 self.bridge_pending = False
                 self.update(source='browser')
@@ -3954,6 +4045,7 @@ class Session:
         hidden = bool(left and (view.get('candidate') or {}).get('product_version') == left)
         view['skipped'] = left
         view['rollback'] = self.rollback_view()
+        view['automatic'] = self.auto_update_view()
         view['remind'] = bool(key and due and self.update_snoozed.get(key, 0) <= time.monotonic()
                               and not self.update_intent and not view['phase'] and not hidden)
         view['media'] = self.release_media_view(view)
@@ -4049,9 +4141,7 @@ class Session:
         if exe is None:
             return
         self.version_noted, self.switching_from = True, None
-        paused = update_rollback.updates_paused(self.updater.root)
-        if paused:
-            self.set_auto_update(**paused)      # as it was until going back to a version that skips none, or loses it
+        self._keep_to_version(build)
         try:
             # The version this one replaced, when it never noted itself (from before going back existed).
             update_rollback.claim_previous(self.updater.root, build, engine=(self.selected or {}).get('engine'))
@@ -4059,6 +4149,29 @@ class Session:
             pass
         update_rollback.note_run(self.updater.root, build, exe, source, candidate=self._cached_candidate(),
                                  overlay=running_overlay())
+
+    def _keep_to_version(self, build):
+        """Updating by itself ends with any way back, also with an older version installed by hand, until the person updates."""
+        from . import update_rollback
+        from .launcher_settings import auto_update_setting
+        from .launcher_update import forget_next_start
+        root = self.updater.root
+        paused = update_rollback.updates_paused(root)
+        if paused:
+            self.set_auto_update(**paused)      # as it was until going back to a version that skips none, or loses it
+        ended = update_rollback.stop_ended(root, build)
+        if ended:
+            self.set_auto_update(**ended)
+        was = auto_update_setting()
+        if not self.updates_chosen and self._updates_stopped() is None and update_rollback.opened_older(root, build):
+            try:
+                # A second step back keeps what was before the first.
+                update_rollback.stop_updates(root, build, was if was['on'] else update_rollback.stopped_anywhere(root) or was)
+            except OSError:
+                pass        # a full disk: the setting itself says it is off
+            forget_next_start(root)     # an update put off to the next start was asked for before this way back
+            if was['on']:
+                self.set_auto_update(on=False, asked=True)
 
     def switch_failed(self):
         """The versions a switch that did not succeed is between ({'old', 'new', 'again', 'network'}), or None. `again`: more than once."""
@@ -4099,13 +4212,39 @@ class Session:
             return None
 
     def auto_update_view(self):
-        """{'on', 'asked', 'available'}: an install that cannot replace itself (manual_install) is told to update by
+        """{'on', 'asked', 'available', 'stopped', 'resumes'}: an install that cannot replace itself (manual_install) is told to update by
         hand, so the setting does nothing there."""
         from .launcher_settings import auto_update_setting
         from .launcher_update import manual_install
         value = auto_update_setting()
         value['available'] = bool(self.updater) and not manual_install(self.updater.current, self.updater)
+        value.update(self.updates_stopped_here())
         return value
+
+    def updates_stopped_here(self):
+        """{'stopped': this version was gone back to and does not update by itself, 'resumes': it did before, and does again
+        once the person updates}."""
+        from .launcher_settings import auto_update_setting
+        was = self._updates_stopped()
+        stopped = was is not None and not auto_update_setting()['on']
+        return dict(stopped=stopped, resumes=stopped and was['on'])
+
+    def _updates_stopped(self):
+        from . import update_rollback
+        try:
+            return update_rollback.updates_stopped(self.updater.root, self.updater.current)
+        except (AttributeError, TypeError, ValueError):
+            return None     # no launcher home to read (a session without one)
+
+    def choose_auto_update(self, on=None, asked=None):
+        """The person's own choice. Turned on again after a way back, it is as before that: the version left is offered too."""
+        self.updates_chosen = self.updates_chosen or type(on) is bool
+        if type(on) is bool and self._updates_stopped() is not None:
+            from . import update_rollback
+            update_rollback.forget_stop(self.updater.root)
+            if on:
+                update_rollback.clear_skip(self.updater.root)
+        self.set_auto_update(on, asked)
 
     def set_auto_update(self, on=None, asked=None):
         from .launcher_settings import model_directory_store
@@ -4159,11 +4298,11 @@ class Session:
             return False
         return 'failed-start'
 
-    def change_version(self, direction, revision=None, stay=False):
+    def change_version(self, direction, revision=None):
         """'back' to the previous version, 'earlier' to the one before it, or 'forward' to the one just left ('cancel'
         stops its download). Waits for nothing: a running job or queue refuses. The switch (engine packages, entry point) runs off the page's thread; the launcher then
         closes as it does for an update. `revision`: 'back' to that older version (an older launcher was opened by hand).
-        `stay`: updating by itself is turned off for a version gone back to, and only if it opens."""
+        Updating by itself stops at a version gone back to, if it opens, until the person updates (stop_updates)."""
         from . import update_rollback
         if direction == 'cancel':
             self.cancel_version_switch()
@@ -4186,7 +4325,7 @@ class Session:
             # The queue is being asked right now (the first ask takes up to a few seconds): the click is kept and
             # decided as soon as the answer is in (tick), instead of being dropped without a word.
             if not self.version_waiting:
-                self.version_waiting, self.version_stay = (direction, time.monotonic() + VERSION_WAIT_SECONDS, revision), stay
+                self.version_waiting = (direction, time.monotonic() + VERSION_WAIT_SECONDS, revision)
             return
         self.version_waiting = self.version_refused = None
         root, build = self.updater.root, self.updater.current
@@ -4223,25 +4362,31 @@ class Session:
         def launch(target):
             # Just before the other version starts, which reads the setting; as it was if that did not start.
             from .launcher_settings import auto_update_setting
-            before = auto_update_setting()
-            lost = update_rollback.loses_setting(row)
-            # Put back when this version is back.
-            again = lost or (not stay and before['on'] and not update_rollback.shows_ways(row))
-            if direction == 'forward' or not (again or (stay and before['on'])):
+            before, undo = auto_update_setting(), None
+            if direction == 'forward':
                 return self._open_version(target, start=starts)
-            if again:
+            # A second step back keeps what was before the first.
+            was = before if before['on'] else self._updates_stopped() or before
+            if update_rollback.loses_setting(row) or (was['on'] and not update_rollback.shows_ways(row)):
                 # Nothing there skips the version left: it must not come back by itself. And a version that drops the
                 # setting must not turn it on again for the person who turned it off.
                 try:
-                    update_rollback.pause_updates(root, **(dict(on=False, asked=True) if stay else before))
+                    update_rollback.pause_updates(root, **was)
                 except OSError:
                     pass        # a full disk does not keep anybody here; the setting itself says it is off
-            self.set_auto_update(on=False, asked=True if stay else None)
+            try:
+                undo = update_rollback.stop_updates(root, row, was)
+            except OSError:
+                pass
+            if before['on']:
+                self.set_auto_update(on=False, asked=True)
             try:
                 return self._open_version(target, start=starts)
             except BaseException:
                 self.set_auto_update(**before)
                 update_rollback.updates_paused(root)
+                if undo:
+                    undo()
                 raise
 
         def work():
@@ -4266,8 +4411,10 @@ class Session:
                         raise BlockingIOError(ENGINE_BUSY)
                 update_rollback.go(root, build, row, switch_engine=lambda source: self.controller.switch_source(selected, source, waiting),
                                    launch=launch)
-                from .launcher_update import forget_newer_choice
+                from .launcher_update import forget_newer_choice, forget_next_start
                 forget_newer_choice(root)
+                if direction != 'forward':
+                    forget_next_start(root)     # an update put off to the next start was asked for before this way back
                 self.update_restarting = True
                 self.closing = True
             except Exception as error:
@@ -4367,7 +4514,7 @@ class Session:
         direction, deadline, revision = self.version_waiting
         if self._queue_busy(any_server=True) is not None:
             self.version_waiting = None
-            self.change_version(direction, revision, stay=self.version_stay)
+            self.change_version(direction, revision)
         elif time.monotonic() >= deadline:
             self.version_waiting = None
             self._refuse_version(direction, video=False)
@@ -4534,9 +4681,11 @@ class Session:
             self.persist()
         finally:
             self.closing = True
+            self._place_done()
             if self.updater:
                 self.updater.cancelled.set()
             self.upgrade.close()
+            self.other_videos.close()
             for installer in (self.image_installer, self.h3_installer):
                 if installer:
                     installer.close()      # its own repair or check; a download goes on
@@ -4719,6 +4868,7 @@ class Session:
         self._recover_silent_start()
         self._replace_broken_code()
         self._repair_lost_python()
+        self._relaunch_engine_when_idle()
         self._start_after_relaunch()
         self._start_after_stop()
         self._resume_interrupted_setup()
@@ -4913,6 +5063,9 @@ class Session:
             self.browser_attempted = False
             self.reload_expected = False
         installing = bool((getattr(self.controller, 'selection', None) or {}).get('page_only'))   # the first start's engine is still being installed
+        if self.pending_link and not busy and not self.closing and row.get('status') == 'open' and not installing:
+            # A link opens its own tab, even when a FreeVideo page is open already: that page cannot be told to go there.
+            self.open_browser()
         if not busy and not self.closing and row.get('status') == 'open' and not self.browser_attempted and not installing:
             # After an update, open pages reload themselves; open a new tab
             # only if none of them returns. So does a page this launcher opened before FreeVideo started again (a
@@ -5203,14 +5356,19 @@ class Session:
 
     def licenses(self, row):
         """What the consent accepts, listed when the user reads the licences: an offline runtime's, or the installation plan's."""
-        from .component_licenses import MODEL, is_file, named
+        from .component_licenses import MODEL, named
         if getattr(self.controller, 'fixed_environment', False) is True:
             rows = self.controller.licenses
         else:
             rows = [named(url) for url in row.get('plan', {}).get('licenses') or ()]
+        return self.licence_rows(rows or [MODEL])
+
+    def licence_rows(self, rows):
+        """Rows of component_licenses as the window that lists them draws them."""
+        from .component_licenses import is_file
         return [dict(key=value['key'], name=self.t(*value['name']), license=self.t(*value['license']),
                      terms=self.t(*value['terms']) if value['terms'] else '', url=value['link'], file=is_file(value['link']))
-                for value in rows or [MODEL]]
+                for value in rows]
 
     def lan_qr_rows(self):
         """The first access link as rows of '0'/'1' for the settings page to draw."""
@@ -5379,6 +5537,7 @@ class Session:
         task = row.get('task', {})
         port_from = int(row['moved_from']) if row.get('status') == 'open' and 'moved_from' in row else 0
         port_to = (urlsplit(row.get('selection', {}).get('url') or row['url']).port or 80) if port_from else 0
+        core_repair_needed = row.get('status') == 'open' and row.get('core_repair_needed') is True
         progress = progress_view(task.get('progress') or {}, language)
         offline_review = self.importer.state.get('status') == 'review'
         offline_progress = self.page == 'progress' and self.offline_review_page is not None
@@ -5694,12 +5853,14 @@ class Session:
                     failure['path'] = line[len(MISMATCH_PATH) + 2:]
                     break
         if failure.get('kind') == 'folder-denied':
-            # The folder the person is asked to delete or rename, as the installer named it; copied details stay redacted.
+            # The folder the installer could not move, as it named it; copied details stay redacted.
             from .install import FOLDER_DENIED_PATH
             for line in reversed(raw_error.splitlines()):
                 if line.startswith(FOLDER_DENIED_PATH + ': '):
                     failure['path'] = line[len(FOLDER_DENIED_PATH) + 2:]
                     break
+            # Whether the main key repairs the folder's permissions before it tries again.
+            failure['fix'] = '[WinError 5]' in raw_error and bool(failure.get('path')) and self._repairable(failure['path'])
         if failure.get('kind') == 'engine-folder-denied' and not failure.get('path'):
             # The error names only a drive; the card names the folder the person chose, copied details stay redacted.
             try:
@@ -5833,7 +5994,7 @@ class Session:
                          if row.get('lan_status') == 'stopped' else
                          self.t('No LAN address found. Connect to Wi-Fi or a wired network first.', '未找到局域网地址，请先连接 Wi-Fi 或有线网络。')
                          if row.get('lan_status') == 'no-address' else ''),
-            port_from=port_from, port_to=port_to,
+            port_from=port_from, port_to=port_to, core_repair_needed=core_repair_needed,
             engine_exit_text=self.engine_exit_text(row),
             old_versions=self.old_versions_text(), copied_models=self.copied_models_text(),
             archives=self.archives_text(), archives_confirm=self.archives_confirm_text(),

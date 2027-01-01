@@ -28,6 +28,11 @@ ROUTE = {
                              '这次重新生成已按之前的设置提交过。请先查看队列；'
                              '仍需要按现在的设置生成时，再点一次“从这段重新生成”。'),
 }
+# The page says the same in its own language, with the number of the part (app/src/chain/PartsList.tsx).
+PART_GONE = ('The files of part {number} are missing. Choose "Redo from here" at part {number}.',
+             '第 {number} 段的文件找不到了，请在第 {number} 段点“从这段重新生成”。')
+SOURCE_GONE = ('The video it continues is missing. If you deleted it, you can restore it from "Recently deleted" in Creations.',
+               '它接着的那个视频找不到了。如果删除过，可以在作品库的“最近删除”里恢复。')
 HOST_UNAVAILABLE = {
     'after': ('Extend is not available in this version. Update FreeVideo and try again.',
               '当前版本不支持接着生成。请更新 FreeVideo 后重试。'),
@@ -87,12 +92,16 @@ def route_body(code, detail=None, **extra):
     return body
 
 
+def part_gone(number):
+    return tuple(text.format(number=number) for text in (PART_GONE if number else SOURCE_GONE))
+
+
 def refusal(failure, invalid_status=400):
     """(body, HTTP status) of what a chain route refuses: a code, an English and a Chinese sentence, and the original
     text only in `detail` (technical details and reports). Codes the engine already gives are kept as they are."""
     from . import chain_plan
     from .accel_use import LevelNotHere
-    from .chain_runner import ChainBusy, ChainPartTooShort, ChainTooLong, RedoRequestChanged
+    from .chain_runner import ChainBusy, ChainPartTooShort, ChainTooLong, PartGone, RedoRequestChanged
     if isinstance(failure, KeyError):
         return route_body('unknown_chain', 'Unknown chain or part: %s' % failure), 404
     if isinstance(failure, OSError):
@@ -105,6 +114,8 @@ def refusal(failure, invalid_status=400):
         return route_body('level_not_here', str(failure)), 409
     if isinstance(failure, RedoRequestChanged):  # Not 409: the part list reads that as another video generating.
         return route_body('redo_request_changed', str(failure)), 400
+    if isinstance(failure, PartGone):       # Not 409, for the same reason.
+        return {'error': str(failure), 'error_zh': failure.message_zh, 'code': failure.code, 'part': failure.number}, 410
     if isinstance(failure, ChainTooLong):
         return {'error': str(failure), 'error_zh': failure.message_zh, 'code': failure.code,
                 'parts': failure.parts, 'max_parts': failure.limit}, 400

@@ -35,6 +35,10 @@ from .monitoring import save
 STAGES = dict(load='Loading the model', encode='Reading the description', sample='Sampling', decode='Decoding the video', save='Saving the video')
 KINDS = ('gpu_oom', 'ram', 'disk', 'file', 'cancelled', 'other')
 CANCEL_SECONDS, QUIT_SECONDS, IDLE_SECONDS, POLL = 10., 10., 600., .1
+READ_SECONDS = 1.        # how often what a step has read is said
+FOUND_SECONDS = 10.      # and how long the processes found for it are read again
+SAY_SECONDS = 5.         # a run that has nothing new is still said this often
+LEAST_READ = 5e9         # a step with less than this to read is not followed by its reading
 WATCH_SECONDS = 1.       # how often a waiting process is looked at: whether another program or another model needs the room
 NOTE_KEYS, LOG_BYTES = 200, 256 * 1024
 
@@ -58,15 +62,18 @@ class Part:
         self.lock = threading.RLock()       # starting, ending and the idle clock
         self.process = self.model = self.key = self.timer = self.log = None
         self.active = False
+        self.found = None       # (pid, when, its processes) as disk() last found them
+        self.kept_gb = None     # what the last step of the last video kept of the model in memory, as the process said
 
     def start(self, model, command, cwd, environment, log):
         """The process for this model, the one that is there or a new one. Returns whether it was there already."""
-        key = (model['id'], tuple(command), str(cwd))
+        key = (model['id'], tuple(command), str(cwd), environment.get('FREEVIDEO_PART_WEIGHTS'))        # the files are in another place: it knows only the one it began with
         with self.lock:
             self._still()
             if self.process is not None and self.process.poll() is None and self.key == key:
                 return True
             self.quit()
+            self.kept_gb = None
             self.log = Path(log)
             self.log.parent.mkdir(parents=True, exist_ok=True)
             with open(log, 'wb') as said:
@@ -91,14 +98,19 @@ class Part:
         except (OSError, TypeError):
             pass
 
-    def disk(self):
-        """(bytes read from the disk, bytes written to it) by the process and what it started, or None where that cannot be read."""
+    def disk(self, age=0.):
+        """(bytes read from the disk, bytes written to it) by the process and what it started, or None where that cannot be read.
+        `age`: processes found up to so long ago are read again, as finding them looks at every process of the computer."""
         try:
             import psutil
-            process = psutil.Process(self.process.pid)
-            rows = [one.io_counters() for one in (process, *process.children(recursive=True))]
+            pid, found = self.process.pid, self.found
+            if found is None or found[0] != pid or time.monotonic() - found[1] >= age:
+                process = psutil.Process(pid)
+                found = self.found = pid, time.monotonic(), (process, *process.children(recursive=True))
+            rows = [one.io_counters() for one in found[2]]
             return sum(row.read_bytes for row in rows), sum(row.write_bytes for row in rows)
         except Exception:       # noqa: BLE001 - it ended, or this system does not say: the video is made all the same
+            self.found = None   # one of them may have ended: they are found again next time
             return None
 
     def tell(self, value):
@@ -294,6 +306,8 @@ def check(name, inputs):
     why = refused(video_models.usable(installation_root(), model), inputs)
     if why:
         raise InputError('video_model', why)
+    if (away := video_models.away(installation_root(), model)) and not away['missing']:
+        raise InputError('video_model', '%s is on the disk %s, which is not connected.' % (model['label'], away['name']))
     if not video_models.installed(installation_root(), model):
         raise InputError('video_model', '%s is not installed.' % model['label'])
     return video_models.canvas(model, inputs.get('width'), inputs.get('height'), inputs.get('seconds'), inputs.get('fps') or None, count)
@@ -342,7 +356,7 @@ def from_the_voice(model, assets, output_root, cancelled=None):
         return assets
     from . import comfy_bridge
     from .speech import speech_spans
-    hears, cache, found = video_models.hears(comfy_bridge.engine_model_root(), model), Path(output_root) / 'FreeVideo' / '.editor' / 'speech', []
+    hears, cache, found = video_models.hears(comfy_bridge.installation_root(), model, comfy_bridge.engine_model_root()), Path(output_root) / 'FreeVideo' / '.editor' / 'speech', []
     for row in assets:
         if hears and heard(row):
             try:
@@ -397,7 +411,7 @@ def _command(model, root, machine, environment):
     """(command, folder, environment) of the model's process."""
     said, home = video_models.part(root, model), video_models.folder(root, model)
     from . import comfy_bridge
-    weights = str(video_models.weights(comfy_bridge.engine_model_root(), model))
+    weights = str(video_models.files(root, model, comfy_bridge.engine_model_root()))
     known = {'{python}': machine['comfy_python'], '{weights}': weights}         # the installation's own Python, for a part without one
     words = [known.get(word) or (str(home / word) if (home / word).exists() else word) for word in said['command']]
     # Its own environment: nothing of the engine's packages is put in its way, and it may import what lies beside its program.
@@ -419,7 +433,97 @@ def _command(model, root, machine, environment):
     return words, folder, dict(environment, FREEVIDEO_PART_WEIGHTS=weights)
 
 
-def wait_for(run_events, identity, *, label, part, tell, interrupted, cancelled):
+def kept_of(notes, step):
+    row = notes.get('step_%d' % step)
+    value = row.get('kept_gb') if isinstance(row, dict) else None
+    return value if isinstance(value, (int, float)) and value >= 0 else None
+
+
+class StepRead:
+    """What the step under way has read of what it has to read, by the process's own counter. Nothing where either is not known."""
+
+    def __init__(self, part, first_gb, kept):
+        self.part, self.first, self.kept, self.mark, self.step, self.most = part, first_gb, kept, None, 0, 0
+
+    def begin(self, step):
+        """The step after the first `step` of them starts here."""
+        read = self.part.disk(FOUND_SECONDS) if self.first else None
+        self.mark, self.step, self.most = read[0] if read else None, step, 0
+
+    def inner(self, notes):
+        if self.mark is None:
+            return None
+        if self.step:
+            kept = kept_of(notes, self.step)
+            total = None if kept is None else (self.first - kept) * 1e9
+        elif not self.kept:
+            total = self.first * 1e9
+        else:       # a later video of the same process starts with what the one before left in memory
+            total = None if self.part.kept_gb is None else (self.first - self.part.kept_gb) * 1.15e9
+        if total is None or total < LEAST_READ:
+            return None
+        read = self.part.disk(FOUND_SECONDS)
+        if read is None:
+            return None
+        self.most = max(self.most, min(read[0] - self.mark, int(total * .98)))
+        return dict(what='read', done=self.most, total=int(total), unit='bytes')
+
+
+class Shown:
+    """What the page is told while a video is made: each stage and step, and between them what still moves."""
+
+    def __init__(self, publish, count, report_id, told, started, stood=lambda: None, clock=time.monotonic):
+        self.publish, self.count, self.report_id, self.told, self.started = publish, count, report_id, told, started
+        self.stood, self.clock, self.reading = stood, clock, None
+        self.fraction, self.message, self.inner, self.times = 0., None, None, ()
+        self.left, self.left_at, self.stepped, self.looked, self.sent = None, 0., 0., 0., 0.
+
+    def say(self, fraction):
+        now = self.sent = self.clock()
+        self.fraction = max(self.fraction, fraction)
+        # Counted down from when it was worked out: a message said again must not put the time left back.
+        left = None if self.left is None else max(0., self.left - (now - self.left_at))
+        overall = dict(status='running', estimated=True, fraction=self.fraction, remaining_seconds=left, elapsed_seconds=now - self.started)
+        self.publish(self.told.on(dict(self.message, overall=overall, **({'inner': self.inner} if self.inner else {}))))
+
+    def tell(self, stage, done, total, times):
+        now = self.clock()
+        if stage == 'sample':
+            done, total = done or 0, total or self.count
+            self.reading.begin(done)
+        self.times, self.stepped = times, now
+        self.left, self.left_at = left_after(times, done, total), now
+        self.message = dict(label=STAGES[stage], phase=dict(load='load', encode='encoding', sample='sampling', decode='decode', save='decode')[stage],
+                            report_id=self.report_id, **(dict(done=done, total=total, detail='%d / %d' % (done, total)) if done is not None else {}))
+        self.inner = None
+        self.told.heard(self.message)
+        # The steps are most of the work and the only part that is counted; the rest has no estimate of its own yet.
+        self.say(.05 if stage in ('load', 'encode') else .9 if stage in ('decode', 'save') else .1 + .8 * done / total)
+
+    def tick(self, notes):
+        now = self.clock()
+        if now - self.looked < READ_SECONDS:
+            return
+        self.looked = now
+        self.told.look()
+        self.stood()
+        if self.message is None:
+            return
+        done, total = self.message.get('done'), self.message.get('total')
+        sampling = self.message['phase'] == 'sampling' and done is not None and done < total
+        inner = self.reading.inner(notes) if sampling else None
+        share = inner['done'] / inner['total'] if inner else None
+        recent = self.times[1:][-3:]        # the first step also reads the model: no measure of the others
+        if share is None and sampling and recent:
+            share = min(.9, (now - self.stepped) * len(recent) / sum(recent)) if sum(recent) > 0 else None
+        fraction = self.fraction if share is None else .1 + .8 * (done + share) / total
+        # Said again every few seconds with nothing new, too: that a step is long is only said with a message.
+        if inner != self.inner or fraction > self.fraction + .001 or now - self.sent >= SAY_SECONDS:
+            self.inner = inner
+            self.say(fraction)
+
+
+def wait_for(run_events, identity, *, label, part, tell, interrupted, cancelled, tick=None):
     """Reads what the process says until the video is made; returns (made, notes, steps' seconds, seconds of each stage)."""
     notes, times, stages, stage, since, stepped = {}, [], {}, None, time.monotonic(), None
     asked = None
@@ -453,6 +557,8 @@ def wait_for(run_events, identity, *, label, part, tell, interrupted, cancelled)
         if asked is not None and (not alive or time.monotonic() - asked > CANCEL_SECONDS):
             part.quit(grace=1.)
             interrupted()
+        if tick is not None and alive:
+            tick(notes)
         if not alive:
             # Ended from outside while nobody here asked for it: that is how Linux makes room when the memory runs out.
             kind = 'ram' if process is not None and process.poll() == -9 else 'other' if stage else 'start'
@@ -512,14 +618,20 @@ def run(inputs, host):
     save(folder / 'request.json', dict(prompt=inputs['text'], seed=inputs['seed'], video_model=model['id'], steps=count, geometry=canvas,
                                        media=[dict(row, path=Path(row['path']).name) for row in assets], metadata=metadata))
 
-    def tell(stage, done, total, times):
-        elapsed = time.monotonic() - started
-        left = left_after(times, done, total)
-        # The steps are most of the work and the only part that is counted; the rest has no estimate of its own yet.
-        fraction = .05 if stage in ('load', 'encode') else .9 if stage in ('decode', 'save') else .1 + .8 * (done or 0) / (total or count)
-        host.publish(dict(label=STAGES[stage], phase=dict(load='load', encode='encoding', sample='sampling', decode='decode', save='decode')[stage],
-                          report_id=report_id, **(dict(done=done, total=total, detail='%d / %d' % (done, total)) if done is not None else {}),
-                          overall=dict(status='running', estimated=True, fraction=fraction, remaining_seconds=left, elapsed_seconds=elapsed)))
+    from .run_still import Card, Told
+    card = Card(machine.get('gpu_uuid'))
+    # Whether anything of the model's process still moves, for a step that says nothing for minutes.
+    told = Told(lambda: [PART.process.pid] if PART.process is not None else [], card)
+
+    def stood():
+        row = told.record()
+        if row:
+            state['stood_still'] = row
+            try:
+                save(folder / 'comfy-request.json', state)
+            except OSError:     # only for the report
+                pass
+    shown = Shown(host.publish, count, report_id, told, started, stood)
     from .locking import runtime_lock, wait_for_own_holders
     try:
         wait_for_own_holders(said=lambda task: host.publish(dict(label='Waiting for another FreeVideo task', waiting_task=task, report_id=report_id)),
@@ -534,13 +646,15 @@ def run(inputs, host):
             except OSError as error:        # its program or its Python is not there, or may not be run
                 raise PartFailed(model['label'], 'start', str(error)) from error
             printed, disk = PART.said() if kept else 0, (PART.disk() or (0, 0)) if kept else (0, 0)
+            shown.reading = StepRead(PART, video_models.first_read(root, model), kept)
             state.update(status='running', pid=PART.process.pid, kept=kept)
             save(folder / 'comfy-request.json', state)
             events = Events(folder / 'events.jsonl')
             PART.tell(dict(do='make', id=identity, events=str(events.path), out=str(output), prompt=named(inputs['text'], assets), width=canvas['width'],
                            height=canvas['height'], frames=canvas['frames'] + tail, fps=canvas['fps'], steps=count, seed=inputs['seed'], media=assets,
                            options=inputs.get('video_options') or {}))
-            made, notes, times, stages = wait_for(events, identity, label=model['label'], part=PART, tell=tell, interrupted=host.interrupted, cancelled=host.cancel_requested)
+            made, notes, times, stages = wait_for(events, identity, label=model['label'], part=PART, tell=shown.tell, interrupted=host.interrupted, cancelled=host.cancel_requested, tick=shown.tick)
+            PART.kept_gb = kept_of(notes, len(times))
             traffic = moved(disk)
         found = looked_at(output, made, model['label'])
         seconds = time.monotonic() - started
@@ -562,6 +676,7 @@ def run(inputs, host):
         host.publish({'label': 'Generation cancelled' if cancelled else 'Generation stopped', 'phase': phase, 'report_id': report_id, 'overall': {'status': phase}})
         raise
     finally:
+        card.close()
         PART.active = False
         PART.keep_said(printed, folder / 'run.log')
         if not getattr(host, 'keeps_part', True):
@@ -585,6 +700,8 @@ def run(inputs, host):
     summary = output_summary(report, relative)
     summary.update(report_id=report_id)
     host.publish({'label': 'Video saved', 'phase': 'complete', 'report_id': report_id, 'overall': {'status': 'complete', 'fraction': 1.}, 'result': summary})
+    from .comfy_library import thumbnail_later
+    thumbnail_later(output_root, relative)
     host.chain_finished(inputs.get('chain'), relative.as_posix(), report_id, None)
     return dict(output=output, report=json.dumps(report), measured=report, summary=summary, relative=relative, output_root=output_root, reused=False)
 

@@ -3,9 +3,16 @@
 The rule is the one in web/i18n.js (negotiate); tests/i18n_negotiate_cases.json holds the cases both must pass.
 A language file is web/locales/<tag>.json with a "_meta" entry ({"name": "繁體中文", "dir": "ltr"}); adding a language
 is adding such a file. Nothing here reads settings or changes what is shown yet.
+
+An installation carries these files as one, web/locales/packed.txt (scripts/pack_languages.py writes it; carried says when it
+stands in for them): a file of its own always comes first, and every reader asks language_file or language_bytes.
 """
+import base64
+import functools
+import hashlib
 import json
 import re
+import zlib
 from pathlib import Path
 
 LOCALES = Path(__file__).resolve().parents[1] / 'web' / 'locales'
@@ -63,9 +70,91 @@ def interface_languages(folder=None):
     return {**available_languages(LOCALES if folder is None else folder), **BUILT_IN}
 
 
+PACKED = 'packed.txt'
+_packed_read = {}
+
+
+def packed(folder=None):
+    """What packed.txt of a folder holds, {"keys": ..., "languages": {tag: {"sha256", "indent", "meta", "words"}}}, or None without
+    one that can be read. The sentences stay packed (_unpacked)."""
+    path = Path(LOCALES if folder is None else folder) / PACKED
+    try:
+        stat = path.stat()
+        stamp = stat.st_mtime_ns, stat.st_size
+        known = _packed_read.get(str(path))
+        if known is None or known[0] != stamp:
+            value = json.loads(path.read_text(encoding='utf-8'))
+            known = _packed_read[str(path)] = (stamp, value if value.get('format') == 1 and isinstance(value.get('languages'), dict) else None)
+        return known[1]
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+
+
+def _small(text):
+    return json.loads(zlib.decompress(base64.b64decode(text)))
+
+
+_keys = functools.lru_cache(maxsize=1)(_small)      # the same for every language: unpacked once where all are read, one after the other
+
+
+def _unpacked(held, tag):
+    """One language of packed.txt as its own file has it: _meta, then every sentence it has in the order of the keys."""
+    row = held['languages'][tag]
+    return {'_meta': row['meta'], **{key: word for key, word in zip(_keys(held['keys']), _small(row['words'])) if word is not None}}
+
+
+def as_written(words, indent):
+    """A language file's own text: what it was before it was packed, to the byte."""
+    return (json.dumps(words, ensure_ascii=False, indent=indent) + '\n').encode('utf-8')
+
+
+def language_bytes(tag, folder=None):
+    """The language file of a tag as bytes: the file itself, else as packed.txt holds it. OSError without either."""
+    folder = Path(LOCALES if folder is None else folder)
+    try:
+        return (folder / (tag + '.json')).read_bytes()
+    except FileNotFoundError:
+        held = packed(folder)
+        if held is None or tag not in held['languages']:
+            raise
+    try:
+        return as_written(_unpacked(held, tag), held['languages'][tag]['indent'])
+    except (ValueError, KeyError, TypeError, zlib.error) as error:
+        raise OSError('packed.txt cannot be read') from error
+
+
+def language_file(tag, folder=None):
+    """What language_bytes holds. OSError or ValueError where it cannot be read."""
+    return json.loads(language_bytes(tag, folder).decode('utf-8'))
+
+
+def language_tags(folder=None):
+    """The name of every file there is or packed.txt holds, languages or not (available_languages)."""
+    folder = Path(LOCALES if folder is None else folder)
+    return sorted({path.stem for path in folder.glob('*.json')} | set((packed(folder) or {}).get('languages', ())))
+
+
+def carried(folder):
+    """The names in this folder an installation does not carry: each file packed.txt holds exactly as it is now; packed.txt itself
+    where it holds none of them so. A file changed after it was written is carried and comes first: nobody has to remember to write
+    it again, an old one only makes the package larger."""
+    folder = Path(folder)
+    held = (packed(folder) or {}).get('languages', {})
+    files = {tag: folder / (tag + '.json') for tag in held if (folder / (tag + '.json')).is_file()}
+    same = {path.name for tag, path in files.items() if hashlib.sha256(path.read_bytes()).hexdigest() == held[tag]['sha256']}
+    return same or ({PACKED} if len(files) == len(held) else set())
+
+
 # path -> (st_mtime_ns, st_size, _meta or None). The page asks for the language list on every load, and the files are
 # large (every string of the interface), so each file is read again only when its time or size changes.
 _META_CACHE = {}
+
+
+def _meta_of(content):
+    try:
+        return json.loads(content.decode('utf-8')).get('_meta')
+    except (ValueError, AttributeError, RecursionError):
+        return None
 
 
 def _file_meta(path):
@@ -80,8 +169,8 @@ def _file_meta(path):
     if known is not None and known[0] == stat.st_mtime_ns and known[1] == stat.st_size:
         return known[2]
     try:
-        meta = json.loads(path.read_text(encoding='utf-8')).get('_meta')
-    except (OSError, ValueError, AttributeError, RecursionError):
+        meta = _meta_of(path.read_bytes())
+    except OSError:
         meta = None
     _META_CACHE[key] = (stat.st_mtime_ns, stat.st_size, meta)
     return meta
@@ -92,11 +181,13 @@ def available_languages(folder=LOCALES, drafts=False):
     (_meta.ready is true once its screens are signed); drafts=True lists the others too. A file without a _meta name
     (the collector's list of calls, a broken file) is not a language. A draft is still read when a page asks for it by
     name (?freevideo_lang=ru), so it can be checked before it is offered."""
-    result = {}
-    for path in sorted(Path(folder).glob('*.json')):
-        meta = _file_meta(path)
+    result, folder = {}, Path(folder)
+    held = (packed(folder) or {}).get('languages', {})
+    for tag in language_tags(folder):
+        path = folder / (tag + '.json')
+        meta = held[tag].get('meta') if tag in held and not path.exists() else _file_meta(path)
         if isinstance(meta, dict) and isinstance(meta.get('name'), str) and meta['name'].strip() and (drafts or meta.get('ready') is True):
-            result[path.stem] = {'name': meta['name'], 'dir': 'rtl' if meta.get('dir') == 'rtl' else 'ltr'}
+            result[tag] = {'name': meta['name'], 'dir': 'rtl' if meta.get('dir') == 'rtl' else 'ltr'}
     return result
 
 
@@ -158,7 +249,7 @@ def language_keywords(tag, folder=LOCALES):
     if not chosen:
         return {kind: [] for kind in KEYWORD_KINDS}
     try:
-        meta = json.loads((Path(folder) / (chosen + '.json')).read_text(encoding='utf-8')).get('_meta')
+        meta = language_file(chosen, folder).get('_meta')
     except (OSError, ValueError, AttributeError, RecursionError):
         meta = None
     return keywords_in(meta)
@@ -329,7 +420,7 @@ def catalog(language, folder=None):
         value = {}
         if language and language not in CODE_LANGUAGES and '/' not in language and '\\' not in language:
             try:
-                loaded = json.loads((Path(folder) / (language + '.json')).read_text(encoding='utf-8'))
+                loaded = language_file(language, folder)
                 if isinstance(loaded, dict):
                     # Texts, and entries with plural forms (an object whose "other" is a text).
                     value = {k: v for k, v in loaded.items() if k != '_meta'

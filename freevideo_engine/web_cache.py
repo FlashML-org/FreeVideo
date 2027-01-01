@@ -60,21 +60,25 @@ class Copies:
         self.rows = collections.OrderedDict()
         self.lock = threading.Lock()
 
-    def get(self, path):
-        """(etag, last_modified, body, gzipped) for the file as it is now; None when it cannot be read."""
+    def get(self, path, part=None, read=None):
+        """(etag, last_modified, body, gzipped) for the file as it is now; None when it cannot be read. `part`, `read`: one thing
+        the file holds, and what gives its bytes."""
         try:
             info = os.stat(path)
         except OSError:
             return None
         key = (info.st_mtime_ns, info.st_size)
         with self.lock:
-            row = self.rows.get(path)
+            row = self.rows.get((path, part))
             if row is not None and row[0] == key:
-                self.rows.move_to_end(path)
+                self.rows.move_to_end((path, part))
                 return row[1]
         try:
-            with open(path, 'rb') as source:
-                data = source.read()
+            if read is None:
+                with open(path, 'rb') as source:
+                    data = source.read()
+            else:
+                data = read()
         except OSError:
             return None
         digest = hashlib.sha1(data).hexdigest()[:20]
@@ -84,10 +88,10 @@ class Copies:
         else:
             value = ('"%s"' % digest, info.st_mtime, data, False)
         with self.lock:
-            old = self.rows.pop(path, None)
+            old = self.rows.pop((path, part), None)
             if old is not None:
                 self.size -= len(old[1][2])
-            self.rows[path] = (key, value)
+            self.rows[path, part] = (key, value)
             self.size += len(value[2])
             while self.size > self.limit and len(self.rows) > 1:
                 _, dropped = self.rows.popitem(last=False)

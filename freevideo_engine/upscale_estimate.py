@@ -19,6 +19,8 @@ import tempfile
 from statistics import median
 import threading
 
+from . import shared_file
+
 TIMES_FILE = 'upscale-times.json'
 KEEP = 24
 KINDS = ('fast', 'detailed', '4k')
@@ -106,7 +108,7 @@ def remember(root, kind, hardware, source, target, frames, seconds):
             try:
                 with stream:
                     stream.write(json.dumps(rows, indent=1))
-                os.replace(stream.name, path)
+                shared_file.replace(stream.name, path)
             except BaseException:
                 # A full disk or a failed replace leaves no temporary file behind.
                 Path(stream.name).unlink(missing_ok=True)

@@ -219,14 +219,23 @@ class Whitebox:
             self._save(record)
             return self.view(record)
 
-    def finish(self, identity, upload, owner=None):
-        """Store the page's rendered mp4 as a library work and mark the scene ready."""
+    def expected(self, identity, owner=None):
+        """Asked before a byte of the video is taken: None while the scene waits for it, the scene when it has it already;
+        refused when it is somebody else's or is not being rendered."""
         with self.lock:
             record = self._mine(identity, owner)
             if record['status'] == 'ready':
                 return self.view(record)
             if record['status'] != 'rendering':
                 raise JobError('conflict', 'The scene is not being rendered')
+            return None
+
+    def finish(self, identity, upload, owner=None):
+        """Store the page's rendered mp4 as a library work and mark the scene ready."""
+        there = self.expected(identity, owner)
+        if there is not None:
+            return there
+        record = self._get(identity)
         upload = Path(upload)
         if upload.stat().st_size > MAX_VIDEO_BYTES:
             raise JobError('too_large', 'The rendered video is too large')

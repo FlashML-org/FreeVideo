@@ -129,6 +129,14 @@ def resign_environment(prefix, run=subprocess.run):
         before, len(files), failed)
 
 
+def developer_git():
+    """The git /usr/bin/git would start, or None where Apple's developer tools are not installed. It looks where xcode-select looks and
+    starts nothing: available_git asks xcode-select, which is too much for a question put before every git command."""
+    chosen = '/var/db/xcode_select_link'
+    places = [chosen] if os.path.lexists(chosen) else ['/Applications/Xcode.app/Contents/Developer', '/Library/Developer/CommandLineTools']
+    return next((git for git in (os.path.join(place, 'usr/bin/git') for place in places) if os.path.isfile(git)), None)
+
+
 def available_git():
     executable = shutil.which('git')
     if not executable:

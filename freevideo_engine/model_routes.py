@@ -146,6 +146,14 @@ def act(store, base, row_id, action):
     return state
 
 
+def again(store, base, row_id):
+    """Its run is asked for, also of a model that is here (model_store.run_again)."""
+    store.run_again(row_id)
+    with _WAKING:
+        _forget(str(store.folder))
+    model_downloader.ensure_running(store.folder, base)
+
+
 def register(store=None, base=None):
     from aiohttp import web
     from . import device_rights, host

@@ -24,6 +24,7 @@ ERRORS = {
     'session_full': (409, False, 'This session has reached its event limit.', 'Create a new session with POST /freevideo/agent/v1/sessions.'),
     'lan_unavailable': (409, False, 'LAN settings require a launcher installation.', 'Complete installation in the FreeVideo launcher on this computer. 请在本机 FreeVideo 启动器中完成安装。'),
     'page_session_required': (403, False, 'A valid page session and CSRF header are required.', 'Reload the page served by this FreeVideo instance and repeat the action.'),
+    'page_only': (403, False, 'This is for the FreeVideo page only.', 'Ask the user to do this on the FreeVideo page themselves.'),
     'redirect_forbidden': (403, False, 'A credentialed request cannot follow a cross-origin redirect.', 'Connect directly to the intended FreeVideo instance using its verified HTTP or HTTPS endpoint.'),
     'method_not_allowed': (405, False, 'This method is not registered for the requested endpoint.', 'Read GET /freevideo/agent/v1/openapi.json and use the documented method.'),
     'unauthorized': (401, False, 'The bearer token is missing or incorrect.', 'Read the token file described by GET /freevideo/agent/v1/connect and send Authorization: Bearer <token>.'),
@@ -89,6 +90,17 @@ ERRORS = {
     'invalid_capabilities_query': (422, False, 'The capabilities query contains invalid size, task or material fields.', 'Use width=1344&height=768&task=t2va&adapters=0, or correct all fields in details.'),
     'unsupported_comfyui': (503, False, 'FreeVideo’s generation endpoint is not available.', 'In the FreeVideo launcher, open Settings and click Repair.'),
 }
+
+# Publishing plugins (internal; only reachable with FREEVIDEO_PLUGINS=1).
+from .plugin_publish_tools import error_codes as _plugin_publish_codes  # noqa: E402
+ERRORS.update(_plugin_publish_codes())
+
+
+def listed():
+    """The errors a client is told of: those of plugins only while plugins are open."""
+    from ..plugin_routes import enabled
+    return ERRORS if enabled() else {code: row for code, row in ERRORS.items() if not code.startswith('plugin_')}
+
 
 # not_ready predates productions and also means installation-not-ready (503).
 # Preserve that runtime contract while the pure production code keeps its 409.
@@ -351,7 +363,9 @@ IMAGE_ONLY = ('small_memory', 'busy_video', 'model_unreadable', 'device_unavaila
 # Program-facing codes: only an Agent or a command-line client meets them, never a person as a task's failure.
 PROTOCOL_ONLY = ('forbidden', 'redirect_forbidden', 'method_not_allowed', 'unauthorized', 'no_token', 'invalid_json',
                  'unsupported_media_type', 'idempotency_conflict', 'invalid_range', 'invalid_wait', 'invalid_resume',
-                 'invalid_library_id', 'invalid_capabilities_query', 'canvas_changed', 'card_in_hand', 'clip_in_hand')
+                 'invalid_library_id', 'invalid_capabilities_query', 'canvas_changed', 'card_in_hand', 'clip_in_hand',
+                 # Publishing plugins: answered to the AI only, which says one sentence of its own to the person.
+                 *_plugin_publish_codes())
 
 
 # One public sentence shared by conversation cards, HTTP and MCP. Backend text
@@ -480,6 +494,8 @@ FAILURE_REASONS = {
                      '这个对话的消息已达到上限'),
     'page_session_required': ('This page has expired',
                               '这个页面已过期'),
+    'page_only': ('This can only be done on the FreeVideo page',
+                  '这项操作只能在 FreeVideo 页面上进行'),
     'origin_forbidden': ('This action came from a different web address and was refused',
                          '这次操作来自其他网址，已被拒绝'),
     'device_not_allowed': ('Other devices are not allowed to use the AI assistant on this computer',
@@ -605,6 +621,8 @@ FAILURE_NEXT = {
                      '点击“新对话”后继续'),
     'page_session_required': ('Reload the page and repeat the action',
                               '刷新页面后再操作一次'),
+    'page_only': ('Open FreeVideo and do it there',
+                  '打开 FreeVideo，在页面上操作'),
     'origin_forbidden': ('Use the page served by FreeVideo',
                          '在 FreeVideo 提供的页面中操作'),
     'unsupported_comfyui': ('Repair the installation in the launcher or in Settings',

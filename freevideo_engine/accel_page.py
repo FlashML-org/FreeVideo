@@ -2233,9 +2233,45 @@ class Page:
             stays = all_of_it - sum(self._to_write(row, goes_on) for row in movable)
             elsewhere = bool(movable and (short or goes_on and view['loading']['reason'] == 'disk_space') and not (stays > 0 and self._lacks(stays)))
         rest = next((row for row in self._needed(self.bench.stack) if row['id'] == SharedFiles.row_id), None) if state == 'download' else None
-        return dict(state=state, reason=view.pop('cannot'), bytes=wanted, shared=max(0, rest['bytes'] - rest['have_bytes']) if rest else 0, waits=view.pop('waits'), instead=bool(lost and view['same'] and self.bench.usual), same=view.pop('same') and (lost or self.level not in levels.BUILT_IN or not self.bench.alike(self.bench.using, self.bench.ready_made(self.level))), short=short, elsewhere=elsewhere,
+        return dict(state=state, **self._why(state, view.pop('hitches'), view.pop('cannot')), bytes=wanted, shared=max(0, rest['bytes'] - rest['have_bytes']) if rest else 0, waits=view.pop('waits'), instead=bool(lost and view['same'] and self.bench.usual), same=view.pop('same') and (lost or self.level not in levels.BUILT_IN or not self.bench.alike(self.bench.using, self.bench.ready_made(self.level))), short=short, elsewhere=elsewhere,
                     away=self.said_away['path' if self.said_away['missing'] else 'name'] if state == 'away' else None,
                     missing=state == 'away' and self.said_away['missing'])
+
+    def _why(self, state, hitches, reason):
+        """{reason, piece, other, other_id, kind, all, next} of what the page's key says: what is in the way and of which piece, and what helps.
+        `next`: 'mend', 'restore' and 'retry' are keys of this page (mend, check); None: the state has a key of its own."""
+        said = dict(reason=reason, piece=None, other=None, other_id=None, kind=None, all=[dict(id=row['id'], why=row['why']) for row in hitches] if state == 'cannot' else [], next=None)
+        if state == 'cannot':
+            row = hitches[0] if hitches else None
+            return dict(said, piece=row and dict(id=row['id'], name=row['name'], slot=row['slot']), other=row and row['other'], other_id=row and row['other_id'], kind=row['slot'] if row else self.bench.unfilled(), next=self._helps())
+        if state == 'away':
+            return dict(said, next='retry')
+        if state == 'lost':
+            row = next((row for row in self.bench.layers() if row['id'] in self.lost), None)
+            return dict(said, piece=row and dict(id=row['id'], name=row['name'], slot=row['slots'][0]), kind=row and row['slots'][0])
+        return said
+
+    def _helps(self):
+        """What takes away what is in the way of the page's stack: other pieces of the same kinds, or else the level as we made it, where
+        that one can be used; 'retry' where neither helps."""
+        usual = self.bench.ready_made(self.level if self.level in levels.BUILT_IN else SETS[0])
+        if self.bench.mended(usual) is not None:
+            return 'mend'
+        whole = self.level in levels.BUILT_IN and usual and not self.bench.hitches(usual) and self.bench.unfilled(usual) is None
+        return 'restore' if whole else 'retry'
+
+    def mend(self):
+        """Take what this computer cannot use out of the way, in one step that undo() takes back."""
+        helps = self._helps() if self.bench is not None and (self.bench.hitches() or self.bench.unfilled()) else None
+        if helps == 'restore':
+            done = self.restore_level(self.level)
+            if done:
+                self._tell('level_back')
+            return done
+        if helps != 'mend':
+            return False
+        usual = self.bench.ready_made(self.level if self.level in levels.BUILT_IN else SETS[0])
+        return self._change(lambda: self.bench.mend(usual))
 
     def _away(self):
         """The place that holds something of the page's stack and is not there (beside_places.away); None when all are there."""

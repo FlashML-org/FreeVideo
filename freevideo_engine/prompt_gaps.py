@@ -1,20 +1,24 @@
 """The prompt's placeholders of media that is gone, cut from a canvas card's prompt as the creation panel cuts them
 before it sends one (web/prompt_references.js referenceGaps and withoutReferenceGaps; tests/test_canvas_objects.py and
 tests/prompt_references.mjs run the same cases). The page writes them in its own language, which the server does not
-know, so every language file's wording counts. Standard library only."""
+know, so every language file's wording counts, and the two languages written in the code, whose files no installation has.
+Standard library only."""
 from functools import lru_cache
-import json
 import re
 
 from . import i18n
 
 
+REMOVED = '[Removed reference]', '[素材已移除]'
+TURNED_OFF = '[Turned off: {name}]', '[已关闭：{name}]'
+
+
 @lru_cache(maxsize=1)
 def _pattern():
     """"[Removed reference]" and "[Turned off: name]" in any language's exact form."""
-    removed, off = {'[Removed reference]'}, {'[Turned off: {name}]'}
+    removed, off = set(REMOVED), set(TURNED_OFF)
     for tag in i18n.available_languages(drafts=True):
-        words = json.loads((i18n.LOCALES / (tag + '.json')).read_text(encoding='utf-8'))
+        words = i18n.language_file(tag)
         for found, key in ((removed, '[Removed reference]'), (off, '[Turned off: {name}]')):
             if isinstance(words.get(key), str):
                 found.add(words[key])
@@ -25,9 +29,9 @@ def _pattern():
 
 @lru_cache(maxsize=1)
 def _removed():
-    words = {'[Removed reference]'}
+    words = set(REMOVED)
     for tag in i18n.available_languages(drafts=True):
-        said = json.loads((i18n.LOCALES / (tag + '.json')).read_text(encoding='utf-8')).get('[Removed reference]')
+        said = i18n.language_file(tag).get('[Removed reference]')
         if isinstance(said, str) and said:
             words.add(said)
     return tuple(sorted(words))

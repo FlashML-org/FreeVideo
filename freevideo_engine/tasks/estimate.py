@@ -25,7 +25,12 @@ HISTORY = 8                 # recent runs an estimate is the median of
 KEPT = 48                   # finished runs of one kind looked at, newest last
 RATIO_LIMITS = (.2, 5.)     # how far this machine's own runs may move a planner time (a fresh table was seen 3x high)
 WARMING = 2                 # first runs of a group after FreeVideo starts that are still loading and warming up
-WARMING_BY_KIND = {'image': 4}  # a picture model takes longer to settle (measured: 83, 43, 43, 34, then 20 s)
+WARMING_BY_KIND = {'image': 4,  # a picture model takes longer to settle (measured: 83, 43, 43, 34, then 20 s)
+                   'plugin_node': 0}  # a process of its own each time: no run warms the next one up
+
+# Kinds with no guess from their other groups: another quality or pass of a video, or another plugin, takes a different
+# time altogether.
+OWN_TIMES = ('generate', 'plugin_node')
 
 
 def warming(group):
@@ -85,6 +90,8 @@ def shape(row):
         return ('assemble',), (), len(spec.get('clips') or ()) or None
     if kind == 'listen':
         return ('listen', spec.get('mode')), (), None
+    if kind == 'plugin_node':      # one plugin's time says nothing of another's
+        return ('plugin_node', spec.get('plugin'), spec.get('node')), (), None
     return (kind,), (), None
 
 
@@ -212,8 +219,7 @@ class Estimator:
             rates = [(run['seconds'] / run['units'], run['cold']) for run in runs if run['units']]
             if rates:
                 return statistics.median(_alike(rates, cold)) * units, 'history'
-        if group[0] == 'generate':
-            # Another quality or pass takes a different time altogether: no guess across them.
+        if group[0] in OWN_TIMES:
             return None, None
         # Nothing alike: this kind's usual time on this machine (another model or size included).
         runs = runs or self.kinds.get(group[0], ())
@@ -267,7 +273,7 @@ def spread(estimator, row, planner=None, cold=None):
         if rates:
             band = _band(_alike(rates, cold))
             return (band[0] * units, band[1] * units) if band else None
-    if group[0] == 'generate':
+    if group[0] in OWN_TIMES:
         return None
     runs = runs or estimator.kinds.get(group[0], ())
     return _band(_alike([(run['seconds'], run['cold']) for run in runs], cold)) if runs else None

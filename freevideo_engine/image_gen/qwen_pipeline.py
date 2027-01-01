@@ -313,9 +313,11 @@ class QwenImageGenerator:
             if kept_text is not None:
                 embeds, mask, image_mask = kept_text
             elif hasattr(self.text_encoder, "encode_prompt_with_image_mask"):
-                embeds, mask, image_mask = self.text_encoder.encode_prompt_with_image_mask(
-                    prompt, images, device=self.device
-                )
+                # Reading takes many seconds on a small card: a stop is heard before its next layer.
+                with self.text_encoder.asked_between(check_cancel) if hasattr(self.text_encoder, "asked_between") else nullcontext():
+                    embeds, mask, image_mask = self.text_encoder.encode_prompt_with_image_mask(
+                        prompt, images, device=self.device
+                    )
             else:
                 if images:
                     raise TypeError("Image conditioning needs encode_prompt_with_image_mask")

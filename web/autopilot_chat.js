@@ -1303,21 +1303,14 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
         const stop = press('fv-chat-stop', null, () => void cancelJobs([job.id])); tip(stop, 'stop', t);
         foot.append(left, stop); info.append(head, middle, foot); item.replaceChildren(box, info);
         const said = {};
-        // Three minutes without a new step or stage: the card says so, once, in the line that names the stage.
-        let signature = null, changed = performance.now(), quiet = false;
-        const stalled = next => {
-            const key = progressKey(next);
-            if (key !== signature) { signature = key; changed = performance.now(); }
-            return next.status === 'running' && performance.now() - changed >= STALL_MS;
-        };
         // The page header carries the one overall percentage; the card keeps the parts and the time left.
         const level = next => {
             const seconds = leftOf(next);
             left.textContent = seconds === null ? '' : about(seconds, t);
         };
-        let current = job, draw = null;
-        item.tick = () => { current = state.jobs[job.id] || job; level(current); card.draw(current, current.status === 'running' ? fractionOf(current) : null); if (stalled(current) !== quiet) draw?.(current); };
-        return draw = next => {
+        let current = job;
+        item.tick = () => { current = state.jobs[job.id] || job; level(current); card.draw(current, current.status === 'running' ? fractionOf(current) : null); };
+        return next => {
             const cells = jobParts(next);
             level(next);
             put(name, jobName(next, t)); put(meta, jobMeta(next, t)); meta.hidden = !meta.textContent;
@@ -1330,10 +1323,8 @@ export function agentChat(t, api, {open, edit, shown = () => true, changed = () 
             parts.hidden = !cells.length;
             const block = next.progress?.block;
             const where = cardLine(said, next, t);
-            quiet = stalled(next);
-            const waiting = t('Progress has not updated recently; generation is still running.', '进度暂未更新，仍在生成中。');
-            put(part, cells.length ? t('Part {index} / {total}', '第 {index} / {total} 段', { index: block.index, total: block.total }) : quiet ? waiting : where);
-            put(step, cells.length ? quiet ? waiting : where : '');
+            put(part, cells.length ? t('Part {index} / {total}', '第 {index} / {total} 段', { index: block.index, total: block.total }) : where);
+            put(step, cells.length ? where : '');
             const going = stopping.has(next.id) || next.status === 'cancelling';
             stop.disabled = going; stop.textContent = going ? t('Stopping…', '正在停止…') : t('Stop', '停止');
             stop.setAttribute('aria-busy', String(going));

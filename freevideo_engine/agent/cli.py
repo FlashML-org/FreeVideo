@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 import sys
 
-from .client import ApiError, Client
+from .client import ApiError, Client, settle
 from . import errors
 
 
@@ -40,6 +40,30 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, errors.text(errors.build('invalid_request')) + '\n')
 
 
+def _plugin_steps(commands):
+    command = commands.add_parser('plugin', help='Make a plugin: new, check, api, reload, try, publish (short JSON answers)')
+    steps = command.add_subparsers(dest='step', required=True)
+    for step, text, arguments in (
+            ('new', 'A plugin folder from an example (--kind page, node, skill or workflow), or from an installed plugin (--based-on owner/name)', ('folder', '--id', '--kind', '--based-on')),
+            ('check', 'One pass over a plugin folder; short rows, each with a fix', ('folder', '--no-smoke')),
+            ('api', 'Usage of one name of the plugin interface; no name lists them', ('name?',)),
+            ('install', 'Put a checked plugin folder into FreeVideo and have it read now', ('folder',)),
+            ('status', 'The installed plugins and their states', ()),
+            ('find', 'Search the plugin list as last read here', ('text',)),
+            ('reload', 'FreeVideo reads an installed plugin again, no restart', ('id',)),
+            ('try', 'Run a node of a plugin folder once with sample inputs; outputs and one picture to look at', ('folder', '--node', '--inputs', '--example')),
+            ('port-check', 'What a GitHub project is and whether its licence lets it be made into a plugin; first of all in a port', ('address',)),
+            ('model-file', 'Size, SHA-256 and licence of a model file or repository, as plugin.json takes them', ('address',)),
+            ('compare', 'How close the result of a port is to that of the original: numbers and one picture to look at', ('original', 'port')),
+            ('publish', 'Whether it is ready, and how the person publishes it on the page', ('folder',))):
+        sub = steps.add_parser(step, help=text)
+        for argument in arguments:
+            if argument.startswith('--'):
+                sub.add_argument(argument, action='store_true' if argument in ('--no-smoke', '--example') else 'store', help='JSON object' if argument == '--inputs' else None)
+            else:
+                sub.add_argument(argument.rstrip('?'), nargs='?' if argument.endswith('?') else None)
+
+
 def build_parser():
     from . import schema
     parser = Parser(prog='./freevideo agent', description='Drive FreeVideo through its agent API.')
@@ -51,6 +75,8 @@ def build_parser():
     commands.add_parser('schema', help='JSON Schemas of jobs')
     command = commands.add_parser('install-skill', help='Copy the FreeVideo skill where Codex, Gemini CLI, Cursor and Claude Code read skills')
     command.add_argument('--target', choices=('agents', 'claude'), action='append', help='Default: both')
+    if schema.plugin_publishing_enabled():
+        _plugin_steps(commands)
     command = commands.add_parser('capabilities', help='Read the studio capability cache')
     schema.cli_arguments(command, schema.contract('GET', '/capabilities')['query'])
     command = commands.add_parser('asset', help='Download a saved library video or thumbnail over HTTP')
@@ -233,6 +259,26 @@ def main(argv=None):
             value = {k: values[k] for k in shape['properties'] if k in values}
             schema.validate(shape, value)
             result = client.get(path, **value) if method == 'GET' else client.post(path, value)
+        elif args.command == 'plugin':
+            from . import plugin_tools
+            settle(client)
+            fields = dict(folder=args.folder if hasattr(args, 'folder') else None, id=getattr(args, 'id', None),
+                          name=getattr(args, 'name', None), node=getattr(args, 'node', None), url=getattr(args, 'address', None),
+                          original=getattr(args, 'original', None), port=getattr(args, 'port', None), text=getattr(args, 'text', None))
+            fields = {k: v for k, v in fields.items() if v is not None}
+            if getattr(args, 'kind', None):
+                fields['kind'] = args.kind
+            if getattr(args, 'based_on', None):
+                fields['based_on'] = args.based_on
+            if args.step == 'check' and args.no_smoke:
+                fields['smoke'] = False
+            if args.step == 'try' and args.inputs:
+                fields['inputs'] = json.loads(args.inputs)
+            if args.step == 'try' and args.example:
+                fields['example'] = True
+            tool = 'freevideo_plugin_' + ('installed' if args.step == 'status' else args.step.replace('-', '_'))
+            schema.validate(plugin_tools.schema(tool), fields)
+            result = plugin_tools.run(tool, fields, client)
         elif args.command == 'status':
             result = client.capabilities()
         elif args.command == 'guide':

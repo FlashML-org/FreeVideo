@@ -739,11 +739,11 @@ test('main browser entry registers both views and preserves node hooks', async t
                 const activity = progress.snapshot().label;
                 removalNode.freevideoShowProgress({compatibility: {level: 2, name_en: 'Compatible', name_zh: '兼容'}});
                 assert.equal(progress.snapshot().label, activity, 'The node must not replace the activity for settings-only events');
-                assert.match(progress.snapshot().status, /so far|已进行/, 'pause has priority over a settings-only compatibility notice');
+                assert.match(progress.snapshot().status, /Compatibility setting|兼容性设置/, 'the reason is said while nothing else is');
                 removalNode.freevideoShowProgress({phase: 'recovery', retry: {kind: 'ram_pressure'}});
                 assert.match(progress.snapshot().status, /Out of RAM|内存不足/);
                 removalNode.freevideoShowProgress({new_request: true, phase: 'load', received_at: 0});
-                assert.match(progress.snapshot().status, /so far|已进行/, 'An aged new request clears retry and compatibility but shows its own pause');
+                assert.equal(progress.snapshot().status, '', 'An aged new request clears retry and compatibility');
                 assert.doesNotMatch(progress.snapshot().status, /Out of RAM|内存不足|Compatibility setting|兼容档/);
                 assert.equal(progress.stall.hidden, false);
                 assert.equal(timers.size, 1);

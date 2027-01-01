@@ -1,0 +1,111 @@
+{
+  "id": "export-animation",
+  "name": "Export as GIF",
+  "version": "1.0.0",
+  "api": 2,
+  "kinds": [
+    "node"
+  ],
+  "author": "FreeVideo",
+  "description": "Exports video as GIF or WebP, at a file size you set.",
+  "usage": {
+    "text": "1. Right-click a video in Creations and choose \"Export as GIF…\".\n2. Choose GIF or WebP under \"Format\", set \"Largest file size\", then choose \"Export\".\n3. When it is done, choose \"Show in folder\" or \"Save as…\" on the result."
+  },
+  "workflows": [
+    {
+      "file": "workflows/gif.freevideo.json",
+      "label": {
+        "en": "Save a video as a GIF",
+        "zh-Hans": "把视频存成动图",
+        "zh-Hant": "把影片存成動圖",
+        "de": "Ein Video als GIF speichern",
+        "es": "Guardar un video como GIF",
+        "fr": "Enregistrer une vidéo en GIF",
+        "pt-BR": "Salvar um vídeo como GIF",
+        "id": "Simpan video sebagai GIF",
+        "it": "Salvare un video come GIF",
+        "pl": "Zapisz film jako GIF",
+        "ru": "Сохранить видео как GIF",
+        "tr": "Videoyu GIF olarak kaydet",
+        "uk": "Зберегти відео як GIF"
+      },
+      "picture": "workflows/gif.webp",
+      "media": {
+        "c0": {
+          "file": "workflows/gif.mp4",
+          "from": "Made with FreeVideo",
+          "licence": "Apache-2.0"
+        }
+      }
+    }
+  ],
+  "icon": "icon.svg",
+  "engine": {
+    "entry": "engine.py"
+  },
+  "issues": "https://github.com/FlashML-org/FreeVideo/issues/new",
+  "i18n": {
+    "zh-Hans": {
+      "name": "导出动图",
+      "description": "把视频导出成 GIF 或 WebP，可设定文件大小。",
+      "usage": "1. 在“作品库”里右键一段视频，选“导出动图…”。\n2. 在“格式”中选 GIF 或 WebP，填写“文件大小上限”，点“导出”。\n3. 完成后，在结果上点“在文件夹中显示”或“另存为…”。"
+    },
+    "zh-Hant": {
+      "name": "匯出動圖",
+      "description": "把影片匯出成 GIF 或 WebP，可設定檔案大小。",
+      "usage": "1. 在「作品庫」裡右鍵一段影片，選「匯出動圖…」。\n2. 在「格式」中選 GIF 或 WebP，填寫「檔案大小上限」，點一下「匯出」。\n3. 完成後，在結果上點一下「在資料夾中顯示」或「另存為…」。"
+    },
+    "de": {
+      "name": "Als GIF exportieren",
+      "description": "Exportiert als GIF oder WebP, Dateigröße wählbar.",
+      "usage": "1. Klicken Sie unter „Werke“ mit der rechten Maustaste auf ein Video und wählen Sie „Als GIF exportieren…“.\n2. Wählen Sie unter „Format“ GIF oder WebP, stellen Sie „Max. Dateigröße“ ein und wählen Sie „Exportieren“.\n3. Wenn es fertig ist, wählen Sie beim Ergebnis „Im Ordner anzeigen“ oder „Speichern unter…“."
+    },
+    "es": {
+      "name": "Exportar como GIF",
+      "description": "Exporta a GIF o WebP con el peso de archivo que elija.",
+      "usage": "1. Haga clic con el botón derecho en un video en \"Creaciones\" y elija \"Exportar como GIF…\".\n2. En \"Formato\", elija GIF o WebP, ajuste \"Tamaño máx.\" y elija \"Exportar\".\n3. Al terminar, elija \"Mostrar en la carpeta\" o \"Guardar como…\" en el resultado."
+    },
+    "fr": {
+      "name": "Exporter en GIF",
+      "description": "Exporte en GIF ou WebP, à la taille de fichier choisie.",
+      "usage": "1. Faites un clic droit sur une vidéo dans « Créations » et choisissez « Exporter en GIF… ».\n2. Sous « Format », choisissez GIF ou WebP, réglez « Taille max. », puis choisissez « Exporter ».\n3. Une fois terminé, choisissez « Afficher dans le dossier » ou « Enregistrer sous… » sur le résultat."
+    },
+    "id": {
+      "name": "Ekspor sebagai GIF",
+      "description": "Ekspor video ke GIF atau WebP dengan ukuran file pilihan.",
+      "usage": "1. Klik kanan video di “Karya” dan pilih “Ekspor sebagai GIF…”.\n2. Di “Format”, pilih GIF atau WebP, atur “Ukuran maks.”, lalu pilih “Ekspor”.\n3. Setelah selesai, pilih “Tampilkan di folder” atau “Simpan sebagai…” pada hasilnya."
+    },
+    "pt-BR": {
+      "name": "Exportar como GIF",
+      "description": "Exporta em GIF ou WebP no tamanho de arquivo escolhido.",
+      "usage": "1. Clique com o botão direito em um vídeo em \"Criações\" e escolha \"Exportar como GIF…\".\n2. Em \"Formato\", escolha GIF ou WebP, ajuste \"Tamanho máx.\" e escolha \"Exportar\".\n3. Ao terminar, escolha \"Mostrar na pasta\" ou \"Salvar como…\" no resultado."
+    },
+    "ru": {
+      "name": "Экспорт в GIF",
+      "description": "Сохраняет видео в GIF или WebP заданного размера.",
+      "usage": "1. Щелкните правой кнопкой видео в разделе «Работы» и выберите «Экспорт в GIF…».\n2. В поле «Формат» выберите GIF или WebP, задайте «Макс. размер» и выберите «Экспорт».\n3. Когда все готово, выберите у результата «Показать в папке» или «Сохранить как…»."
+    },
+    "tr": {
+      "name": "GIF olarak dışa aktar",
+      "description": "Videoyu seçtiğiniz dosya boyutunda GIF/WebP yapar.",
+      "usage": "1. “Eserler” bölümünde bir videoya sağ tıklayın ve “GIF olarak dışa aktar…” seçeneğini seçin.\n2. “Biçim” altında GIF veya WebP seçin, “En fazla boyut” değerini ayarlayın ve “Dışa aktar” düğmesine basın.\n3. Bittiğinde sonuçta “Klasörde göster” veya “Farklı kaydet…” seçeneğini seçin."
+    },
+    "uk": {
+      "name": "Експорт у GIF",
+      "description": "Зберігає відео в GIF або WebP із заданою вагою файлу.",
+      "usage": "1. Клацніть правою кнопкою відео в розділі «Роботи» і виберіть «Експорт у GIF…».\n2. У полі «Формат» виберіть GIF або WebP, задайте «Макс. розмір» і виберіть «Експорт».\n3. Коли все готово, виберіть біля результату «Показати в папці» або «Зберегти як…»."
+    },
+    "it": {
+      "name": "Esporta come GIF",
+      "description": "Esporta video in GIF o WebP, nella dimensione scelta.",
+      "usage": "1. In Creazioni, fare clic con il pulsante destro su un video e scegliere “Esporta come GIF…”.\n2. In “Formato” scegliere GIF o WebP, impostare “Dimensione max”, quindi scegliere “Esporta”.\n3. Al termine, scegliere “Mostra nella cartella” o “Salva con nome…” sul risultato."
+    },
+    "pl": {
+      "name": "Eksportuj jako GIF",
+      "description": "Eksportuje wideo jako GIF lub WebP o wybranym rozmiarze.",
+      "usage": "1. W widoku Prace kliknij prawym przyciskiem wideo i wybierz „Eksportuj jako GIF…”.\n2. W polu „Format” wybierz GIF lub WebP, ustaw „Maks. rozmiar”, a potem wybierz „Eksportuj”.\n3. Gdy plik będzie gotowy, wybierz przy wyniku „Pokaż w folderze” lub „Zapisz jako…”."
+    }
+  },
+  "licence": "Apache-2.0",
+  "permissions": []
+}

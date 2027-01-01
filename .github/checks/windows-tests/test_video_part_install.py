@@ -122,11 +122,14 @@ class InstallTests(unittest.TestCase):
 
     def test_its_command_runs_with_the_python_of_the_installation(self):
         self.install()
-        with patch('freevideo_engine.comfy_bridge.engine_model_root', lambda *args, **more: self.base):
-            words, folder, environment = video_part._command(self.model, self.root, dict(comfy_python='/env/python'), dict(PYTHONPATH='/engine', PATH='/bin'))
         program = self.home / program_name(self.site) / 'serve.py'
-        self.assertEqual((words, folder), (['/env/python', '-B', str(program), '--models', str(self.weights)], self.home))
-        self.assertEqual(environment, dict(PATH='/bin', FREEVIDEO_PART_WEIGHTS=str(self.weights)))
+        first = str(Path(video_part.__file__).with_name('video_part_start.py'))
+        for windows, before in ((False, []), (True, [first])):        # on Windows something goes before the program
+            with self.subTest(windows=windows), patch.object(video_part, 'is_windows', lambda: windows), \
+                    patch('freevideo_engine.comfy_bridge.engine_model_root', lambda *args, **more: self.base):
+                words, folder, environment = video_part._command(self.model, self.root, dict(comfy_python='/env/python'), dict(PYTHONPATH='/engine', PATH='/bin'))
+                self.assertEqual((words, folder), (['/env/python', '-B', *before, str(program), '--models', str(self.weights)], self.home))
+                self.assertEqual(environment, dict(PATH='/bin', FREEVIDEO_PART_WEIGHTS=str(self.weights)))
 
     def test_a_download_that_ended_goes_on_with_the_slice_it_was_at(self):
         self.site.breaks['weights.bin.part-02'] = 1000
@@ -303,7 +306,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((raised.exception.args[0], self.look()['ready']), ('in_use', True))
         self.assertEqual(sorted(path.name for path in self.weights.iterdir()), before)
         self.pack().remove('magi-2')
-        self.assertEqual(([*self.weights.iterdir()], self.home.exists()), ([], False))
+        self.assertEqual((self.weights.exists(), self.home.exists()), (False, False))
 
     def test_nothing_is_deleted_while_it_is_fetched(self):
         def check():
@@ -347,7 +350,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(store.table()['models'][0]['state'], 'ready')
         store.act('magi-2', 'delete')
         self.assertEqual(store.table()['models'][0]['state'], 'absent')
-        self.assertFalse(self.home.exists() or list(self.weights.iterdir()))
+        self.assertFalse(self.home.exists() or self.weights.exists())
 
     def test_the_list_of_model_files_names_it_with_what_it_takes(self):
         self.install()
@@ -355,8 +358,11 @@ class InstallTests(unittest.TestCase):
             row = next(row for row in model_shelf._packs(self.root, model_shelf._Seen()) if row['id'] == 'magi-2')
             self.assertEqual((row['name'], row['kind']), ('MAGI-2', 'part'))
             self.assertGreaterEqual(row['bytes'], self.look()['bytes'])
+            self.assertIs(row['now'], False)
+            with patch.object(video_models, 'chosen', lambda root: 'magi-2'):       # the one videos are made with now
+                self.assertIs(next(row for row in model_shelf._packs(self.root, model_shelf._Seen()) if row['id'] == 'magi-2')['now'], True)
             model_shelf._pack(self.root, 'magi-2')
-        self.assertFalse(self.home.exists() or list(self.weights.iterdir()))
+        self.assertFalse(self.home.exists() or self.weights.exists())
 
 
 class CatalogTests(unittest.TestCase):

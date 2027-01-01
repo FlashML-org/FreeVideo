@@ -26,6 +26,7 @@ INPUTS = dict(cast=dict(w=INPUT_W, h=210), script=dict(w=INPUT_W, h=150), lora=d
 PLACES = dict(setting=CARD_SIZE, prop=dict(w=210, h=210))   # a scene and a prop without a picture, and what each covers with one
 SOUND_SIZE = dict(w=320, h=128)   # a sound: an empty audio card, or an imported sound file (cardBox.ts SOUND_SIZE)
 TEXT = dict(least=76, most=360, pad=16, line=22, wide=14, narrow=7.5)   # words in a card: 14/22 inside 16 all round
+FIT = dict(w=320, least=180, most=900)          # a plugin's own card, as tall as what it shows (card.fit; cardBox.ts FIT)
 WORDS = dict(text=240, enhance=320, skill=240)   # the cards that are words, and how wide each is
 ENHANCE = dict(more=60, least=3, most=13)   # a prompt enhance card: its name over 3 to 13 lines (cardBox.ts ENHANCE)
 SKILL = dict(head=28, least=120, empty=142)   # a skill: its name over its words, or over its keys while empty (cardBox.ts SKILL)
@@ -124,6 +125,20 @@ def is_sound(card):
     return isinstance(ref, str) and bool(SOUND_FILE.search(ref))
 
 
+
+def fit_height(card):
+    """The height a plugin's own card ("<plugin>.<name>") is drawn at, as the page that draws it measured it (card.fit,
+    canvas_store); None for any other card, or one not measured yet (cardBox.ts fitHeight)."""
+    kind = str(card.get('type') or '')
+    fit = card.get('fit')
+    if '.' not in kind or '.node-' in kind or not isinstance(fit, dict):
+        return None
+    h = fit.get('h')
+    if isinstance(h, bool) or not isinstance(h, (int, float)) or not -1e20 < h < 1e20:
+        return None
+    return int(min(FIT['most'], max(FIT['least'], round(h))))
+
+
 def card_size(card):
     """{w, h} the page draws `card` at (a card dict with 'type', 'settings', 'natural', 'text', 'ref', 'current' and
     'versions'; any may be missing)."""
@@ -148,6 +163,9 @@ def card_size(card):
     own = PLACES.get(settings.get('cast_kind')) if kind == 'cast' else None
     if kind in INPUTS and not own:
         return dict(INPUTS[kind])
+    fit = fit_height(card)
+    if fit is not None:
+        return dict(w=FIT['w'], h=fit)
     # An imported file: its own size (natural) alone says its frame, and it is as large as any card of that frame; without
     # it, as a card with no frame (cardBox.ts cardSize).
     found = (None if emptied(card) else over(card.get('natural'))) if own or kind == 'media' else ratio(card)

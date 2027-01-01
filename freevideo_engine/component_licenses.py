@@ -22,6 +22,12 @@ MODEL_TERMS = ('The MiniMax H3 Community License Agreement grants rights only ou
                'MiniMax H3 社区许可协议只授权在欧盟、英国、韩国和美国以外的地区使用，并对模型及其生成内容的用途有限制'
                '（例如公开发布生成的内容时须标明由 AI 生成，生成的内容不得用于改进其他 AI 模型），详见协议原文及附件 A。')
 QWEN_IMAGE_TERMS = ('For research and evaluation only; commercial use needs a separate license', '仅限研究和评估使用，商用须另行取得许可')
+H3_IMAGE_TERMS = ('The MiniMax-H3-Image Community License Agreement grants rights only outside the European Union, the United Kingdom, '
+                  'the Republic of Korea and the United States, and restricts how the model and its outputs may be used (for example, '
+                  'content posted publicly must be disclosed as AI-generated, and outputs may not be used to improve other AI models). '
+                  'See the agreement and its Exhibit A.',
+                  'MiniMax-H3-Image 社区许可协议只授权在欧盟、英国、韩国和美国以外的地区使用，并对模型及其生成内容的用途有限制'
+                  '（例如公开发布生成的内容时须标明由 AI 生成，生成的内容不得用于改进其他 AI 模型），详见协议原文及附件 A。')
 MODEL_URL = 'https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE'
 MODEL_TITLE = 'MiniMax H3 COMMUNITY LICENSE AGREEMENT'
 
@@ -56,6 +62,28 @@ RIFE = row('frame-interpolation', ('RIFE frame interpolation code and weights', 
 MAGI = row('magi-2', ('MAGI-2 model and program', 'MAGI-2 模型和程序'),
            ('MAGI Model Community License Agreement', 'MAGI 模型社区许可协议'),
            'https://github.com/SandAI-org/MAGI-2/blob/bb7cae9e853ea0e598c585470ec6cc4bbeffaffe/LICENSE')
+
+
+H3_IMAGE = row('h3-image', ('MiniMax H3 Image', 'MiniMax H3 Image'),
+               ('MiniMax-H3-Image Community License Agreement', 'MiniMax-H3-Image 社区许可协议'),
+               'https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE', terms=H3_IMAGE_TERMS)
+APACHE, APACHE_URL = DEPTH['license'], 'https://www.apache.org/licenses/LICENSE-2.0'
+PROMPT = row('prompt', ('Prompt enhancer model', '提示词增强模型'), APACHE, APACHE_URL)
+# The models of the launcher's Models page, by their keys there: the model's own licence first, then those of what it reads and draws
+# with, each with the name of its text in HERE/licenses where FreeVideo ships one.
+MODELS = {
+    'video': ((MODEL, 'MiniMax-H3-Community-License-Agreement.txt'), (ENCODER, None)),
+    'video:magi-2': ((MAGI, 'MAGI-Model-Community-License-Agreement.txt'),
+                     *((row('magi-2-%d' % at, (name, name), APACHE, APACHE_URL), None) for at, name in enumerate(('Qwen3.5 27B', 'Wan 2.2 VAE', 'EAR-VAE')))),
+    'qwen': ((QWEN_IMAGE, 'Qwen-Research-License.txt'),),
+    'h3': ((H3_IMAGE, None),),
+    'prompt': ((PROMPT, 'Qwen3-VL-Apache-2.0.txt'),),
+}
+
+
+def of_model(key):
+    """The rows of one model of the Models page, each opening its text on this computer where there is one."""
+    return [local(value, HERE / 'licenses' / name) if name else value for value, name in MODELS.get(key, ())]
 
 
 def magi_license():

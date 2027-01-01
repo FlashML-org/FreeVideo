@@ -27,6 +27,7 @@ NOT_HERE = tuple('tests.test_beside_places.Disks.' + name for name in (
         'tests.test_download_parts.SeveralConnections.test_killed_and_gone_on_with',
         'tests.test_download_parts.SeveralConnections.test_no_network_for_a_minute_keeps_the_parts_that_lie_ahead',
         'tests.test_download_parts.SeveralConnections.test_a_source_that_turns_several_connections_away_is_asked_over_one',
+        'tests.test_download_parts.SeveralConnections.test_several_connections_are_back_after_a_file_began_without_a_network',
         # A folder that cannot be written is made there by the rights of Linux, and a link by a right that is not given on Windows.
         'tests.test_source_bytecode.FailureTests.test_a_read_only_folder_stays_as_it_is_and_opens',
         'tests.test_source_bytecode.RemoveTests.test_a_folder_that_leads_elsewhere_is_not_followed',

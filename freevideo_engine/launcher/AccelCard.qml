@@ -34,10 +34,12 @@ Item {
     readonly property bool soon: lit && lacks === 0 && host.wished === row.id && host.installed && !host.waiting && !host.tower.some(function(one) { return one.bytes > 0 })
     readonly property bool placed: !!worn && worn.note !== "" && (!on || !host.spot)         // which of the two places it is in is said
     readonly property string against: row.why === "against" ? host.whyNot(row) : ""      // said once below the list, and under the pointer
-    readonly property string state1: against !== "" ? "" : !can ? host.whyNot(row) : lost ? worn ? "" : t("File missing", "文件不在了") : busy ? host.percent + "%"
+    // It is on and keeps the set from being used: its row says why, as the line by the key does.
+    readonly property string hitch: on && !lost ? host.hitchOf(row.id) : ""
+    readonly property string state1: against !== "" ? "" : hitch !== "" ? hitch : !can ? host.whyNot(row) : lost ? worn ? "" : t("File missing", "文件不在了") : busy ? host.percent + "%"
         : placed ? worn.slots[0] === "attention_window" ? t("Used for Local", "用在局部") : t("Used for Global", "用在全局")
         : lit ? inUse ? t("In use", "使用中") : t("Selected", "已选") : host.lasts(row)      // what there is to download is said on the key alone
-    readonly property color ink1: !can ? host.offInk : lost ? host.quietInk : lit || busy ? theme.accent : inUse || placed ? host.quietInk : host.faintInk
+    readonly property color ink1: !can || hitch !== "" ? host.offInk : lost ? host.quietInk : lit || busy ? theme.accent : inUse || placed ? host.quietInk : host.faintInk
     readonly property string full: [title, steps ? t("{a} steps", "{a} 步", {a: row.steps}) : ""].filter(Boolean).join(" ")
     objectName: "accelPiece_" + row.id
     implicitHeight: host.cardHigh
@@ -114,14 +116,14 @@ Item {
     FText {
         id: ending
         objectName: "accelRowEnd"
-        // Where the words do not fit beside the steps or the whole name a tick says that it is chosen; what else does not fit is read under the pointer.
+        // Where the words do not fit beside the steps or the whole name a tick says that it is chosen, or a warning that it cannot be used; what else does not fit is read under the pointer.
         readonly property real room: card.width - card.endAt - 14 - (take.visible ? 26 : 0)
         readonly property bool tick: (card.inUse || card.lit) && !card.placed && !card.busy && (implicitWidth > room || !card.steps && name.x + name.implicitWidth + 8 + implicitWidth > room)
         anchors.right: parent.right; anchors.rightMargin: 14 + (take.visible ? 26 : 0); anchors.verticalCenter: parent.verticalCenter; visible: text !== ""; opacity: tick ? 0 : 1
         width: tick ? 18 : Math.min(implicitWidth, card.steps ? room : Math.min(room, card.width * .62)); horizontalAlignment: Text.AlignRight
         text: card.state1; wrapMode: Text.NoWrap; elide: Text.ElideRight; lineHeight: 1; font.pixelSize: 13; font.weight: card.lit ? Font.DemiBold : Font.Normal; color: card.ink1
     }
-    AccelGlyph { objectName: "accelRowTick"; visible: ending.tick; anchors.right: ending.right; anchors.verticalCenter: parent.verticalCenter; size: 18; path: "M5 12.5l4.5 4.5L19 7.5"; ink: card.ink1 }
+    AccelGlyph { objectName: "accelRowTick"; visible: ending.tick; anchors.right: ending.right; anchors.verticalCenter: parent.verticalCenter; size: 18; path: card.hitch ? "M12 4 21 20H3zM12 10v4M12 17.2v.1" : "M5 12.5l4.5 4.5L19 7.5"; ink: card.hitch ? theme.warning : card.ink1 }
     FToolTip { visible: hover.containsMouse && !win.dialogShown && text !== ""; text: [name.truncated ? card.title : "", card.against, ending.visible && (ending.truncated || ending.tick) ? card.state1 : ""].filter(Boolean).join(" · ") }
 
     activeFocusOnTab: can

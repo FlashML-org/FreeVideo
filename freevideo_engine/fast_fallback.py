@@ -28,7 +28,7 @@ SENTENCES = dict(light_used='Fast did not finish, so Light was used.',
                  set_off_used='The chosen acceleration did not work, so this video was finished with it off.',
                  set_off_dropped='The chosen acceleration did not work twice in a row, so it is off now. The quality stays the same.',
                  set_off_row_used='The chosen acceleration did not work for the last two videos, so this one was made without it.',
-                 set_gone_used='The files of the chosen acceleration are gone, so this one was made without it.')
+                 set_gone_used='The chosen acceleration could not be used, so this video was made without it.')
 SET_REASON = 'The set chosen on the acceleration page did not finish this video.\n'
 SET_OFF_REASON = 'The attention chosen on the acceleration page did not finish this video.\n'
 SET_ROW = 'The set chosen on the acceleration page was given up before this video was made.'

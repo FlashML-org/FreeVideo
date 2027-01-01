@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import asyncio
 from collections import OrderedDict, deque
 from copy import deepcopy
+import itertools
 import json
 import logging
 import math
@@ -88,7 +89,7 @@ OUTSIDE_EXITS = frozenset(('terminated_externally', 'system_commit_limit', 'syst
 # exit_diagnostics.stderr_kinds words that name running out of memory.
 MEMORY_COMPLAINTS = frozenset(('cuda_out_of_memory', 'allocator_out_of_memory', 'memory_error', 'commit_limit'))
 WARM_MODES = ('eager', 'conservative')
-HISTORY_NAME = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg)')
+HISTORY_NAME = re.compile(r'image-\d{8}-\d{6}-\d{2}\.(?:png|jpg|gif|webp)')     # gif, webp: what a plugin exported, never a model's input (WORK_SOURCE)
 # Which model made each history picture; a picture from before this record has no entry.
 MODELS_FILE = 'image-models.json'
 LEGACY_NAME = re.compile(r'[0-9a-f]{32}\.png')
@@ -1079,16 +1080,20 @@ class Service:
         return output
 
     def output_path(self, named=False, suffix='.jpg'):
-        """A new picture's path. Generated pictures get a readable name that the history lists."""
+        """A new picture's path. Generated pictures get a readable name that the history lists: its second, and 01 to 99 in it. A plugin
+        may make more than that at once: they go on in the seconds after it."""
         output = self.output_directory()
         if not named:
             return str(output / (uuid.uuid4().hex + '.png'))
-        stamp = time.strftime('image-%Y%m%d-%H%M%S')
-        for number in range(1, 100):
-            base = '%s-%02d' % (stamp, number)
-            if not any(os.path.lexists(output / (base + other)) for other in ('.jpg', '.png')):
-                return str(output / (base + suffix))
-        raise ValueError('invalid_media')
+        taken = lambda base: any(os.path.lexists(output / (base + other)) for other in ('.jpg', '.png', '.gif', '.webp'))
+        for later in itertools.count():
+            stamp = time.strftime('image-%Y%m%d-%H%M%S', time.localtime(time.time() + later))
+            if taken(stamp + '-99'):
+                continue
+            for number in range(1, 100):
+                base = '%s-%02d' % (stamp, number)
+                if not taken(base):
+                    return str(output / (base + suffix))
 
     def copy_directory(self):
         """Where the copy of a finished picture goes: the output folder of ComfyUI, in a folder named like the one the
@@ -1122,7 +1127,7 @@ class Service:
             temporary = directory / ('.%s.%s.partial' % (source.name, uuid.uuid4().hex[:8]))
             try:
                 shutil.copyfile(source, temporary)
-                os.replace(temporary, target)
+                shared_file.replace(temporary, target)
             finally:
                 temporary.unlink(missing_ok=True)
         except Exception:
@@ -1421,6 +1426,9 @@ class Service:
                     row[key] = kept[key]
             if name in reports:
                 row['report_id'] = reports[name]
+            if kept.get('origin') == 'plugin' and isinstance(kept.get('plugin'), str):
+                # A picture a plugin's node made: which plugin and node, the work it was made from, and what the page called it.
+                row['plugin_node'] = {key: kept[key][:120] for key in ('plugin', 'node', 'source', 'title') if isinstance(kept.get(key), str)}
             return row
         page = names[offset:offset + limit]
         return dict(items=[item(name) for name in page], more=offset + limit < len(names), total=len(names))

@@ -2,7 +2,7 @@
 import asyncio
 import copy
 import hashlib
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import io
 import json
 import logging
@@ -32,14 +32,84 @@ from .system import windows
 _ID = re.compile(r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}')
 
 
+class _Reading(threading.local):
+    kept = None     # what one_video has read so far on this thread; None outside it
+
+
+_READING = _Reading()
+
+
+@contextmanager
+def one_video():
+    """While one saved video is read on this thread, where it lies and each small file of it are asked of the disk once: its
+    prompt, its settings and its names each look at the same few files. Nothing is kept once the reading is over."""
+    if _READING.kept is not None:       # a reading inside another
+        yield
+        return
+    _READING.kept = {}
+    try:
+        yield
+    finally:
+        _READING.kept = None
+
+
+def _once(key, read):
+    kept = _READING.kept
+    if kept is None:
+        return read()
+    if key not in kept:
+        kept[key] = read()
+    return kept[key]
+
+
+def _library_root(output_directory):
+    return _once(('root', str(output_directory)), lambda: Path(output_directory).resolve() / 'FreeVideo')
+
+
+def _own(path):
+    """Whether `path` is there and is itself: no link and no Windows junction. One look."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return not (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400)      # a reparse point
+
+
+def _straight(library, identity):
+    """The video's path where no step of it below the output folder is a link: then it lies where its name says, and following
+    it from the disk's root again would find the same. None otherwise."""
+    day, run = identity.split('/')
+    folder = library / day / run
+    path = folder / 'video.mp4'
+    if _once(('own', str(library)), lambda: _own(library)) and _own(library / day) and _own(folder) and _own(path):
+        return path
+    return None
+
+
 def _video(root, identity):
     if not isinstance(identity, str) or not _ID.fullmatch(identity):
         raise ValueError('Invalid saved video')
-    root = Path(root).resolve()
-    path = (root / 'FreeVideo' / identity / 'video.mp4').resolve()
-    if not path.is_relative_to(root / 'FreeVideo'):
-        raise ValueError('Saved video is outside the output folder')
-    return path
+
+    def look():
+        library = _library_root(root)
+        path = _straight(library, identity)
+        if path is None:
+            path = (library / identity / 'video.mp4').resolve()
+        if not path.is_relative_to(library):
+            raise ValueError('Saved video is outside the output folder')
+        if _READING.kept is not None:       # resolved and inside: so is its folder (_inside)
+            _READING.kept['folder', str(path.parent), str(library)] = True
+        return path
+    return _once(('video', str(root), identity), look)
+
+
+def _inside(path, root):
+    """Whether a file beside a saved video is the library's own: no link, and not in a folder that leads out of it."""
+    if path.is_symlink():
+        return False
+    if _READING.kept is None:
+        return path.resolve().is_relative_to(root)
+    return _once(('folder', str(path.parent), str(root)), lambda: path.parent.resolve().is_relative_to(root))
 
 
 class _Unfinished(ValueError):
@@ -58,6 +128,10 @@ def finished(report):
 
 
 def _report(path):
+    return _once(('report', str(path)), lambda: _read_report(path))
+
+
+def _read_report(path):
     # Read only the small request summary, never tensors, prompts or media.
     with path.with_suffix('.request.json').open('rb') as stream:
         data = stream.read(4 * 1024 * 1024 + 1)
@@ -219,7 +293,7 @@ def set_favorite(output_directory, identity, favorite):
     if type(favorite) is not bool:
         raise ValueError('Invalid favorite state')
     output_directory = checked_real_path(output_directory)
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     with _PENDING, _RELEASING:
         path = _video(output_directory, identity)
         expected = root / identity / 'video.mp4'
@@ -361,6 +435,10 @@ def _read_entry(root, path, relative, with_agent):
             summary['encoder_file'].pop('path', None)
         if not (root / summary['report']).is_file():
             summary['report'] = None
+        # A work a plugin's node made: which plugin and node, and the work it was made from (the page marks it).
+        node = report.get('plugin_node')
+        if isinstance(node, dict) and all(isinstance(node.get(key), str) for key in ('plugin', 'node')):
+            summary['plugin_node'] = {key: node[key][:120] for key in ('plugin', 'node', 'source') if isinstance(node.get(key), str)}
         # A video made without a request of its own (the editor's merged export) can go to 4K but not up one step.
         summary['saved_request'] = (path.parent / 'comfy-request.json').is_file()
         settings = run_settings(path.parent, root / 'FreeVideo')
@@ -389,14 +467,14 @@ WARM_AFTER_SECONDS = 60.
 WARM_GIVE_UP_SECONDS = 3600.
 
 
-def warm_first_page(output_directory, busy, *, pause=.02):
+def warm_first_page(output_directory, busy, *, pause=.02, saved=None):
     """Read the rows of the list's first page (its 48 newest saved videos) into the kept rows while busy() is false;
-    returns how many listed rows were read."""
+    returns how many listed rows were read. `saved`: _saved_videos as it was just read."""
     root = Path(output_directory).resolve()
     from .comfy_chain import hidden_outputs
     hidden = hidden_outputs(root)
     context = _list_context()
-    found = sorted(((info.st_mtime_ns, identity, path) for identity, path, info in _saved_videos(root) if info.st_size),
+    found = sorted(((info.st_mtime_ns, identity, path) for identity, path, info in saved or _saved_videos(root) if info.st_size),
                    key=lambda item: item[:2], reverse=True)
     listed = 0
     for _, identity, path in found:
@@ -405,8 +483,9 @@ def warm_first_page(output_directory, busy, *, pause=.02):
         relative = Path('FreeVideo') / identity / 'video.mp4'
         if relative.as_posix() in hidden:
             continue
+        started = time.monotonic()
         listed += _library_entry(root, path, relative, context)['state'] == 'listed'
-        time.sleep(pause)
+        time.sleep(max(pause, time.monotonic() - started))      # at most half of the time, as make_thumbnails
     return listed
 
 
@@ -417,9 +496,9 @@ async def _read_ahead(server, output_directory):
 
 
 def _warm_later(server, output_directory):
-    """warm_first_page, then the edit list's covers (comfy_editor.warm_covers), once in a thread of their own when the
-    start's own reading is over: never while a request is queued or running, nor while the startup read of the model
-    files goes on; on Linux at the lowest priority."""
+    """warm_first_page, then the edit list's covers (comfy_editor.warm_covers) and the thumbnails that are missing, once in a
+    thread of their own when the start's own reading is over: never while a request is queued or running, nor while the
+    startup read of the model files goes on; on Linux at the lowest priority."""
     from .encoder_prewarm import IDLE
 
     def busy():
@@ -439,9 +518,12 @@ def _warm_later(server, output_directory):
                 if time.monotonic() > deadline:
                     return
                 time.sleep(5)
-            warm_first_page(output_directory(), busy)
+            folder = output_directory()
+            saved = _saved_videos(Path(folder).resolve())
+            warm_first_page(folder, busy, saved=saved)
             from .comfy_editor import warm_covers
-            warm_covers(output_directory(), busy)
+            warm_covers(folder, busy)
+            make_thumbnails(folder, busy, saved=saved)
         except Exception:
             # Optional: the list reads the rows itself when it is opened.
             logging.getLogger(__name__).debug('[FreeVideo] Creations were not read ahead.', exc_info=True)
@@ -699,10 +781,36 @@ def videos_together(output_directory, identity):
     return result
 
 
+# What a canvas card shows of each saved video, kept as _ROWS keeps the list's rows: a canvas shows every video there is, and
+# each was read from seven files at every opening.
+_WORKS = file_memo.Memo(4096)
+
+
 def saved_work(output_directory, identity):
     """One finished saved video, as a canvas card shows it: its geometry, prompt, favourite mark and when it was made.
     ValueError (or OSError) when the identity does not name a finished video in the library; only relative names."""
-    path = _video(output_directory, identity)
+    from .comfy_progress import REPORTS
+    with one_video():
+        path = _video(output_directory, identity)
+        # By its name too: a folder that is a link to another video's is a work of its own.
+        signature, key = _row_signature(path.parent), (str(path), identity)
+        kept = file_memo.MISSING if signature is None else _WORKS.get(key, signature)
+        if kept is file_memo.MISSING:
+            kept, alone = _read_work(output_directory, identity, path)
+            if signature is not None and alone:
+                _WORKS.put(key, signature, kept)
+        library = _library_root(output_directory)
+    # Its diagnostic report, as the library's row has it (the card's menu offers Download report with it).
+    tokens = REPORTS.tokens(library.parent)
+    if tokens:
+        REPORTS.roots.add(library)
+    report_id = tokens.get(identity + '/video.mp4')
+    return dict(kept, geometry=dict(kept['geometry']), **({} if report_id is None else {'report_id': report_id}))
+
+
+def _read_work(output_directory, identity, path):
+    """(saved_work without its report, whether the video's own files say all of it): a larger copy and a joined video are named
+    by the video they were made from, which may go or change by itself."""
     info = path.stat()
     if not info.st_size:
         raise ValueError('Saved video is empty')
@@ -717,25 +825,20 @@ def saved_work(output_directory, identity):
     # Whether it can be upscaled one step, as the library tells it: a preview needs its second pass first; a video made
     # without a request of its own (the editor's merged export) can go to the larger sizes only.
     typed = typed_prompt(output_directory, identity, prompt)
-    # Its diagnostic report, as the library's row has it (the card's menu offers Download report with it).
-    from .comfy_progress import REPORTS
-    tokens = REPORTS.tokens(Path(output_directory).resolve())
-    if tokens:
-        REPORTS.roots.add(Path(output_directory).resolve() / 'FreeVideo')
-    report_id = tokens.get(identity + '/video.mp4')
+    sent = _saved_json(path.with_name('comfy-request.json'), _library_root(output_directory))
+    alone = bool(prompt) and not (isinstance(sent, dict) and (sent.get('upscaled_preview') or sent.get('upscaled_work')))
     return dict(id=identity, geometry=geometry, prompt=prompt, **({} if typed is None else {'typed': typed}),
-                **({} if report_id is None else {'report_id': report_id}),
                 favorite=_favorite(path),
                 request_seconds=summary.get('request_seconds'),
                 created_at=datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
-                preview=bool(summary.get('preview')), saved_request=path.with_name('comfy-request.json').is_file())
+                preview=bool(summary.get('preview')), saved_request=path.with_name('comfy-request.json').is_file()), alone
 
 def prompt_text(output_directory, identity):
     """The text a saved video was made from, or None for a run that kept none."""
     path = _video(output_directory, identity)
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     saved = path.with_name('prompt.txt')
-    if saved.is_symlink() or not saved.resolve().is_relative_to(root):
+    if not _inside(saved, root):
         raise ValueError('Saved prompt is outside the library or is a symbolic link')
     _report(path)
     try:
@@ -751,18 +854,19 @@ _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 
 
 def prompt_title(output_directory, identity):
-    """An exported edit's name, or a joined film's, as its receipt keeps it (editor_export.name, sequence.label), on one
-    line and at most 120 letters; None for a generated video or when there is none."""
+    """An exported edit's name, or a joined film's, as its receipt keeps it (editor_export.name, sequence.label), or what a
+    plugin's work was called when it was made (plugin_node.title), on one line and at most 120 letters; None for a
+    generated video or when there is none."""
     path = _video(output_directory, identity)
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     saved = path.with_suffix('.request.json')
     try:
-        if saved.is_symlink() or not saved.resolve().is_relative_to(root):
+        if not _inside(saved, root):
             return None
         with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
             report = json.loads(stream.read(1 << 20).decode('utf-8'))
-        name = ((report.get('editor_export') or {}).get('name') or (report.get('sequence') or {}).get('label')) \
-            if isinstance(report, dict) else None
+        name = ((report.get('editor_export') or {}).get('name') or (report.get('sequence') or {}).get('label')
+                or (report.get('plugin_node') or {}).get('title')) if isinstance(report, dict) else None
     except (OSError, ValueError, AttributeError):
         return None
     if not isinstance(name, str):
@@ -839,7 +943,7 @@ def _first_part_name(output_directory, identity, letters):
     """What a joined video is called, or None: by its whole description (_whole_name), else as its first part. A larger
     copy of one asks the video it was made from."""
     from .comfy_chain import first_part
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     seen = set()
     while identity not in seen and len(seen) < 8:
         seen.add(identity)
@@ -884,7 +988,7 @@ def _whole_name(output_directory, joined, first):
 def whole_words(output_directory, first, sent):
     """The words typed for a long video, as the workflow of its first part keeps them: none, one, or several when it cannot
     be told which. `sent`: what its chain was sent ('' when no longer kept)."""
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     saved = _saved_json(root / first / 'workflow.json', root)
     own = _own_words(saved)
     if own is not None:
@@ -930,7 +1034,7 @@ def _first_made(output_directory, folder):
     """The folder of the video a larger copy was made from (a preview's second pass, an upscale), through every copy
     between them; the folder itself for any other video, or once that video is gone. A copy takes its prompt, media,
     size and seed from there. Its own saved workflow is whatever the page sent with it, which may have moved on since."""
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     seen = set()
     while folder not in seen and len(seen) < 8:
         seen.add(folder)
@@ -949,7 +1053,7 @@ def _kept_words(output_directory, folder, sent, named):
     None when there are none, they were written for the model themselves, the prompt has names
     written out and they hold no "@", the run is a part of a long video, or a background chain made it from words that
     are not the box's."""
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     folder = _first_made(output_directory, folder)
     saved = _saved_json(folder / 'workflow.json', root)
     if not isinstance(saved, dict):
@@ -977,7 +1081,7 @@ def _kept_words(output_directory, folder, sent, named):
 def _other_words(output_directory, folder, sent):
     """The words a canvas or an assistant kept with a run that was sent others, such as their English; None when it was
     sent the same words, or kept none. A part of a long video keeps the words of the whole."""
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     folder = _first_made(output_directory, folder)
     own = _own_words(_saved_json(folder / 'workflow.json', root))
     if own is None or not own.strip() or _one_line(own) == _one_line(sent) or _DEFINITIONS.match(own) or _REWRITTEN.match(own):
@@ -1061,10 +1165,10 @@ def prompt_names(output_directory, identity, prompt):
 def prompt_seed(output_directory, identity):
     """The seed a saved video was generated with, or None (an export, an import, an old or damaged receipt)."""
     path = _video(output_directory, identity)
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     saved = path.with_name('comfy-request.json')
     try:
-        if saved.is_symlink() or not saved.resolve().is_relative_to(root):
+        if not _inside(saved, root):
             return None
         with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
             data = stream.read(4 * 1024**2 + 1)
@@ -1078,8 +1182,12 @@ def prompt_seed(output_directory, identity):
 def _saved_json(path, root):
     """A small JSON file of a saved run, read the way prompt_seed reads its request: inside the library, not through a
     link, at most 4 MiB. None when it is missing or cannot be read."""
+    return _once(('json', str(path), str(root)), lambda: _read_json(path, root))
+
+
+def _read_json(path, root):
     try:
-        if path.is_symlink() or not path.resolve().is_relative_to(root):
+        if not _inside(path, root):
             return None
         with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
             data = stream.read(4 * 1024**2 + 1)
@@ -1184,7 +1292,7 @@ def saved_media(output_directory, input_directory, identity):
     import, an Agent job without them, an old receipt) or whose list cannot be told gives None. A larger copy
     gives the list of the video it was made from (_first_made). The rows go back to this machine's page only: file names are not logged."""
     path = _video(output_directory, identity)
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     state = _saved_json(path.with_name('comfy-request.json'), root)
     if not isinstance(state, dict) or state.get('status') != 'complete':
         return None
@@ -1361,33 +1469,98 @@ def large_cover(output_directory, identity, *, known=None):
 def thumbnail(output_directory, identity, *, cached=False):
     """The JPEG thumbnail of a saved video: its first frame, made once and kept beside it. ``cached`` returns None
     instead of decoding."""
-    path = _video(output_directory, identity)
-    saved = path.with_suffix('.thumbnail.jpg')
-    root = Path(output_directory).resolve() / 'FreeVideo'
-    def check_sidecar(sidecar):
-        if sidecar.is_symlink() or not sidecar.resolve().is_relative_to(root):
-            raise ValueError('Saved thumbnail sidecar is outside the library or is a symbolic link')
-    check_sidecar(path.with_suffix('.request.json'))
-    check_sidecar(saved)
-    _report(path)
-    info = path.stat()
-    if saved.is_file() and saved.stat().st_mtime_ns >= info.st_mtime_ns:
-        with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
-            data = stream.read(512 * 1024 + 1)
-        if data.startswith(b'\xff\xd8') and len(data) <= 512 * 1024:
-            return data
+    with one_video():
+        path, root = _video(output_directory, identity), _library_root(output_directory)
+        saved = path.with_suffix('.thumbnail.jpg')
+
+        def check_sidecar(sidecar):
+            if not _inside(sidecar, root):
+                raise ValueError('Saved thumbnail sidecar is outside the library or is a symbolic link')
+        check_sidecar(path.with_suffix('.request.json'))
+        check_sidecar(saved)
+        _report(path)
+        info = path.stat()
+        try:
+            held = saved.stat()
+        except OSError:
+            held = None
+        if held is not None and stat.S_ISREG(held.st_mode) and held.st_mtime_ns >= info.st_mtime_ns:
+            with os.fdopen(os.open(saved, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)), 'rb') as stream:
+                data = stream.read(512 * 1024 + 1)
+            if data.startswith(b'\xff\xd8') and len(data) <= 512 * 1024:
+                return data
     if cached:
         return None
     data = _first_frame(path)
     check_sidecar(saved)
+    # Whole under its name at once: the page may ask for it while it is made beside the page (thumbnail_later).
+    fresh = saved.with_name(saved.name + '.' + os.urandom(8).hex())
     try:
-        with os.fdopen(os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
                                 | getattr(os, 'O_BINARY', 0), 0o666), 'wb') as stream:
             stream.write(data)
+        shared_file.replace(fresh, saved)
     except OSError:
+        with suppress(OSError):
+            os.unlink(fresh)
         check_sidecar(saved)
         pass  # A read-only output directory still supports browsing.
     return data
+
+
+# Up to which video the thumbnails are made: only later ones are looked at by the next start. One deleted since is made as it is asked for.
+_THUMBNAILS_MADE = '.thumbnails-made.json'
+
+
+def make_thumbnails(output_directory, busy, *, pause=.05, wait=5., saved=None):
+    """Make the missing thumbnails of the saved videos, newest first, waiting while busy(); returns how many were made.
+    `saved`: _saved_videos as it was just read."""
+    root = Path(output_directory).resolve()
+    marker, missing, newest = root / 'FreeVideo' / _THUMBNAILS_MADE, [], 0
+    try:
+        before = json.loads(marker.read_text(encoding='utf-8'))['before']
+        before = before if type(before) is int and before <= time.time_ns() else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        before = 0
+    for identity, path, info in saved or _saved_videos(root):
+        newest = max(newest, info.st_mtime_ns)
+        if info.st_mtime_ns <= before:
+            continue
+        try:
+            if not info.st_size or os.stat(path.with_suffix('.thumbnail.jpg')).st_mtime_ns >= info.st_mtime_ns:
+                continue
+        except OSError:
+            pass
+        missing.append((info.st_mtime_ns, identity))
+    made = 0
+    for _, identity in sorted(missing, reverse=True):
+        while busy():
+            time.sleep(wait)
+        started = time.monotonic()
+        try:
+            if thumbnail(output_directory, identity, cached=True) is None:
+                thumbnail(output_directory, identity)
+                made += 1
+        except Exception:
+            pass  # Unfinished or damaged: on to the next.
+        time.sleep(max(pause, time.monotonic() - started))      # at most half of one core: a page may be open
+    if newest > before:
+        from .monitoring import save
+        with suppress(OSError):
+            save(marker, dict(schema=1, before=newest))
+    return made
+
+
+def thumbnail_later(output_directory, relative_video):
+    """Make the thumbnail of a video just saved (FreeVideo/<day>/<id>/video.mp4) in a thread of its own."""
+    def work():
+        try:
+            thumbnail(output_directory, '/'.join(Path(relative_video).parts[1:3]))
+        except Exception:
+            pass  # Optional: the page makes it when it asks.
+    thread = threading.Thread(target=work, name='freevideo-thumbnail', daemon=True)
+    thread.start()
+    return thread
 
 
 def download_settings(output_directory, identity):
@@ -2001,7 +2174,7 @@ def clear_working_files(output_directory, *, apply=False, since=None):
         output_directory = checked_real_path(output_directory)
     except AliasUnavailable:
         raise OSError('The output folder cannot be accessed') from None
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     totals = dict(bytes=0, freed_bytes=0, left=0)
     if not root.is_dir():
         return totals
@@ -2194,7 +2367,7 @@ def clean_interrupted(output_directory, *, older=3600., now=None):
         output_directory = checked_real_path(output_directory)
     except AliasUnavailable:
         return 0
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     now = time.time() if now is None else now
     freed = 0
     for path in sorted(root.glob('*/*/.*')):
@@ -2236,7 +2409,7 @@ def failed_runs(output_directory, *, now=None, older=FAILED_KEEP):
         output_directory = checked_real_path(output_directory)
     except AliasUnavailable:
         return []
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     now = time.time() if now is None else now
     rows = []
     for folder in sorted(root.glob('*/*')):
@@ -2276,7 +2449,7 @@ def release_later(output_directory):
     from .monitoring import save
     output_directory = checked_real_path(output_directory)
     with _RELEASING:
-        save(Path(output_directory).resolve() / 'FreeVideo' / _RELEASED, dict(schema=1, pending=True))
+        save(_library_root(output_directory) / _RELEASED, dict(schema=1, pending=True))
 
 
 def release_earlier(output_directory):
@@ -2291,7 +2464,7 @@ def release_earlier(output_directory):
         output_directory = checked_real_path(output_directory)
     except AliasUnavailable:
         return None
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     marker = root / _RELEASED
     if not root.is_dir():
         return None
@@ -2424,7 +2597,7 @@ def _trash_creation(output_directory, identity, queue, cache, announce=None, *, 
     ``announce(target, identifier)`` runs under the same locks just before the move, so a
     caller can write down where the folder is going first; if it raises, nothing moves.
     """
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     folder, linked = _work_entry(root, identity)
     path = folder / 'video.mp4'
     from .report_later import wait
@@ -2698,7 +2871,7 @@ def delete_video(output_directory, identity, *, queue=None):
         output_directory = checked_real_path(output_directory)
     except AliasUnavailable as error:
         raise DeleteRefused('not-freevideo') from error
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     for pause in (*_HELD_WAITS, None):
         try:
             target, identifier = _trash_creation(output_directory, identity, queue, {})
@@ -2765,7 +2938,8 @@ def _pending_manifests(trash, unread=None):
         return rows
     for path in names:
         try:
-            value = json.loads(path.read_text(encoding='utf-8'))
+            # A scan holds a file just written for a moment: passed over then, what it names would count as held by nothing.
+            value = json.loads(shared_file.patiently(lambda: path.read_text(encoding='utf-8'), tries=3))
         except (OSError, ValueError):
             value = None
         if isinstance(value, dict) and isinstance(value.get('items'), list):
@@ -2976,7 +3150,7 @@ def delete_videos(output_directory, identities, *, queue=None, batch=None, exten
         output_directory = checked_real_path(output_directory)
     except AliasUnavailable as error:
         raise DeleteRefused('not-freevideo') from error
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     finish_deleted(output_directory)
     cache, moved, skipped = {}, [], []
     from .monitoring import save
@@ -3240,7 +3414,7 @@ class UndoBusy(ValueError):
 def undo_deleted(output_directory, token):
     """Put a batch back while its undo time lasts; raises ValueError('expired') afterwards."""
     output_directory = checked_real_path(output_directory)
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     if not isinstance(token, str) or not _BATCH_NAME.fullmatch(token):
         raise ValueError('Invalid batch')
     restored, lost = [], []
@@ -3305,6 +3479,20 @@ def undo_deleted(output_directory, token):
                 manifest.unlink()
         except OSError:
             pass
+    # A hidden part of a video that came back may lie here with another one it is a part of too: it comes along.
+    from .comfy_chain import segment_identities
+    parts = set(segment_identities(restored)) if restored else ()
+    for place in _trashes(root) if parts else ():
+        # In a record that only puts back: whatever fails from here on, they are never removed, and come back later.
+        try:
+            tokens = _split_kept(place, (), parts, restore=True, due=0)[0]
+        except OSError:         # the video is back either way; its part stays with the other one
+            logging.warning('FreeVideo could not put back a part that two long videos share yet.', exc_info=True)
+            continue
+        with _PENDING, _RELEASING:
+            for path, value in _pending_manifests(place):
+                if path.name[len(_MANIFEST):-len('.json')] in tokens:
+                    _recover(root, path, value)
     return dict(restored=restored, lost=lost)
 
 
@@ -3352,7 +3540,7 @@ def list_deleted(output_directory):
     output_directory = checked_real_path(output_directory)
     finish_deleted(output_directory)
     with _PENDING:
-        held = [(path.parent, value, item) for trash in _trashes(Path(output_directory).resolve() / 'FreeVideo')
+        held = [(path.parent, value, item) for trash in _trashes(_library_root(output_directory))
                 for path, value, item in _kept_rows(trash)]
     rows, extra = {}, {}
     for trash, value, item in held:
@@ -3393,16 +3581,17 @@ def _checked_ids(identities):
     return set(identities)
 
 
-def _split_kept(trash, chosen, **changes):
+def _split_kept(trash, chosen, parts=(), **changes):
     """Move the chosen creations (and their hidden parts) of each kept batch into a record of their own with
-    ``changes``; returns the new batch names and the chosen ids found. The new record is written first, so a stop in
+    ``changes``; returns the new batch names and the chosen ids found. ``parts``: hidden parts that come along whichever
+    creation they were deleted with, as a part can belong to two long videos. The new record is written first, so a stop in
     between leaves a creation named twice, never not at all."""
     from .monitoring import save
     tokens, found = [], []
     with _PENDING:
         batches = {}
         for path, value, item in _kept_rows(trash):
-            if item['id'] in chosen or item.get('part_of') in chosen:
+            if item['id'] in chosen or item.get('part_of') in chosen or item.get('part_of') and item['id'] in parts:
                 batches.setdefault(path, (value, []))[1].append(item)
         for path, (value, items) in batches.items():
             names = {item['name'] for item in items}
@@ -3418,12 +3607,38 @@ def _split_kept(trash, chosen, **changes):
     return tokens, found
 
 
+def _hand_on_parts(trash, chosen):
+    """Before these creations are removed for good: a hidden part that another creation in Recently deleted is made of too
+    goes over to that one, and into its record. Written there first, so a stop in between names it twice, never not at all."""
+    from .comfy_chain import segment_identities
+    from .monitoring import save
+    with _PENDING:
+        rows = list(_kept_rows(trash))
+        held = [(path, item) for path, _, item in rows if item.get('part_of') in chosen and item['id'] not in chosen]
+        if not held:
+            return
+        heirs = {part: (path, item['id']) for path, _, item in rows if not item.get('part_of') and item['id'] not in chosen
+                 for part in segment_identities([item['id']])}
+        records = {path: value for path, value, _ in rows}
+        for old, item in held:
+            if item['id'] not in heirs:
+                continue
+            new, owner = heirs[item['id']]
+            rest = [row for row in records[new]['items'] if not (isinstance(row, dict) and row.get('name') == item['name'])]
+            records[new] = dict(records[new], items=rest + [dict(item, part_of=owner)])
+            save(new, records[new])
+            if old != new:
+                records[old] = dict(records[old], items=[row for row in records[old]['items']
+                                                         if not (isinstance(row, dict) and row.get('name') == item['name'])])
+                save(old, records[old])
+
+
 def restore_deleted(output_directory, identities):
     """Put these creations of Recently deleted back; ids it does not hold are left out of the answer."""
     chosen = _checked_ids(identities)
     output_directory = checked_real_path(output_directory)
     restored, lost = [], []
-    for trash in _trashes(Path(output_directory).resolve() / 'FreeVideo'):
+    for trash in _trashes(_library_root(output_directory)):
         for token in _split_kept(trash, chosen)[0]:
             answer = undo_deleted(output_directory, token)
             restored += [identity for identity in answer['restored'] if identity in chosen]
@@ -3435,16 +3650,18 @@ def purge_deleted(output_directory, identities):
     """Remove these creations of Recently deleted for good now."""
     chosen = _checked_ids(identities)
     output_directory = checked_real_path(output_directory)
-    trashes = _trashes(Path(output_directory).resolve() / 'FreeVideo')
+    trashes = _trashes(_library_root(output_directory))
     if not trashes:
         return dict(removed=[], freed_bytes=0)
+    for trash in trashes:
+        _hand_on_parts(trash, chosen)
     found = {identity for trash in trashes for identity in _split_kept(trash, chosen, due=0)[1]}
     return dict(removed=sorted(found), freed_bytes=finish_deleted(output_directory))
 
 
 def kept_runs(output_directory):
     """The run folder names Recently deleted holds: records kept elsewhere about them stay until they are removed."""
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     with _PENDING:
         return {item['id'].split('/')[1] for trash in _trashes(root) for _, _, item in _kept_rows(trash)}
 
@@ -3545,7 +3762,7 @@ def folder_sizes(output_directory, identities):
 
 def video_folder(output_directory, identity=None):
     """The folder holding the saved videos, or one saved video's own folder when `identity` names it."""
-    root = Path(output_directory).resolve() / 'FreeVideo'
+    root = _library_root(output_directory)
     if identity is None:
         folder = root
     else:
@@ -3784,32 +4001,39 @@ def register():
             return web.json_response(dict(error='not_found'), status=404, headers={'Cache-Control': 'no-store'})
         return web.json_response(value, headers={'Cache-Control': 'no-store'})
 
+    def words_of(output, files, identity, versions_too):
+        """What a saved video says of itself (the prompt route), its files looked at once for all of it."""
+        with one_video():
+            text = prompt_text(output, identity)
+            # The seed is optional: without it, reusing the settings fills only the prompt and the size.
+            seed = prompt_seed(output, identity)
+            # An exported edit is named by its edit's name (the list shows it before the prompt's beginning).
+            title = prompt_title(output, identity)
+            # The media list is optional too: without it, reusing the settings leaves the Media node as it is.
+            try:
+                media = saved_media(output, files, identity)
+            except (OSError, ValueError):
+                media = None
+            # A prompt with its "@names" written out is not a name: the list is told what was typed.
+            names = prompt_names(output, identity, text)
+            if title is not None:
+                names['title'] = title
+            if versions_too:        # asked for the one work whose information is read, not for a list
+                from .words_used import versions
+                try:
+                    names['versions'] = versions(output, identity)
+                except (OSError, ValueError):
+                    names['versions'] = {}
+        return text, seed, media, names
+
     @server.routes.get('/freevideo/library/prompt')
     async def prompt(request):
         try:
-            text = await asyncio.to_thread(prompt_text, folder_paths.get_output_directory(), request.query.get('id'))
+            text, seed, media, names = await asyncio.to_thread(
+                words_of, folder_paths.get_output_directory(), folder_paths.get_input_directory(), request.query.get('id'),
+                request.query.get('versions') == '1')
         except (OSError, ValueError, UnicodeDecodeError):
             raise web.HTTPNotFound(text='Prompt unavailable') from None
-        # The seed is optional: without it, reusing the settings fills only the prompt and the size.
-        seed = await asyncio.to_thread(prompt_seed, folder_paths.get_output_directory(), request.query.get('id'))
-        # An exported edit is named by its edit's name (the list shows it before the prompt's beginning).
-        title = await asyncio.to_thread(prompt_title, folder_paths.get_output_directory(), request.query.get('id'))
-        # The media list is optional too: without it, reusing the settings leaves the Media node as it is.
-        try:
-            media = await asyncio.to_thread(saved_media, folder_paths.get_output_directory(), folder_paths.get_input_directory(),
-                                            request.query.get('id'))
-        except (OSError, ValueError):
-            media = None
-        # A prompt with its "@names" written out is not a name: the list is told what was typed.
-        names = await asyncio.to_thread(prompt_names, folder_paths.get_output_directory(), request.query.get('id'), text)
-        if title is not None:
-            names['title'] = title
-        if request.query.get('versions') == '1':        # asked for the one work whose information is read, not for a list
-            from .words_used import versions
-            try:
-                names['versions'] = await asyncio.to_thread(versions, folder_paths.get_output_directory(), request.query.get('id'))
-            except (OSError, ValueError):
-                names['versions'] = {}
         return web.json_response(dict(prompt=text, **({} if seed is None else {'seed': seed}), **({} if media is None else {'media': media}), **names),
                                  headers={'Cache-Control': 'no-store'})
 

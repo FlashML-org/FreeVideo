@@ -8,6 +8,8 @@ import logging
 import math
 import os
 from pathlib import Path
+import threading
+import time
 
 from .geometry import LONGEST_SIDE, SHORTEST_FRAMES
 from .input_error import InputError
@@ -55,21 +57,32 @@ def rows():
     return (*ROWS, FAKE) if os.environ.get(FAKE_ENV) == '1' and FAKE_PROGRAM.is_file() else ROWS
 
 
+# What the first step of a process just started reads from the disk, in GB of 10**9 bytes, measured with these weights (a
+# later step reads this less what it kept in memory): the page shows how far a long first step is. Other weights: not known.
+FIRST_READ = {'magi-2': ('magi2_qtip_2bit_layers5-34', 134.4)}      # the name part.json gives its weights
+
+
+def first_read(root, model):
+    """GB the first step reads with the weights installed here, or None."""
+    known = FIRST_READ.get(model['id'])
+    return known[1] if known and (part(root, model) or {}).get('weights') == known[0] else None
+
+
 VOICE_FILE = 'silero-vad/model.onnx'       # hears where a voice begins (video_part.from_the_voice)
 
 
-def hears(base, model):
-    """The small model that hears voices, from the models folder `base`: with the video model's own files or with those for music. None: not here."""
+def hears(root, model, base=None):
+    """The small model that hears voices: with the video model's own files or with those for music, in the models folder (`base`). None: not here."""
     from .image_gen import image_pack
     from .long_paths import io_path
     from .speech import MODEL_FILE
-    return next((path for path in (weights(base, model) / VOICE_FILE, image_pack.base(base) / MODEL_FILE) if io_path(path).is_file()), None)
+    return next((path for path in (files(root, model, base) / VOICE_FILE, image_pack.base(base or _models(root)) / MODEL_FILE) if io_path(path).is_file()), None)
 
 
 def usable(root, model):
     """The row as it is on this computer. A model that repeats the start of a reference sound (`from_voice`) takes sounds only where it can be
     told where the voice in them begins, and offers a reference video's own sound (`sound`) only there."""
-    if not (model['references'].get('audio') or {}).get('from_voice') or not installed(root, model) or hears(_models(root), model):
+    if not (model['references'].get('audio') or {}).get('from_voice') or not installed(root, model) or hears(root, model):
         return model
     return dict(model, references={kind: dict(limit, sound=None) if 'sound' in limit else limit for kind, limit in model['references'].items() if kind != 'audio'})
 
@@ -182,16 +195,24 @@ def installed(root, model):
         return False
 
 
-def _files_there(root, model, files):
+def _files_there(root, model, named):
     """Whether the files the model was set up with, [name, bytes] each, are in the models folder as it is now: one that was deleted, or left
     in an earlier folder, is offered for download again. Their content is not read here."""
-    if not files:
+    if not named:
         return True
     from .long_paths import io_path
-    here = weights(_models(root), model)
     try:
-        return all(io_path(here / name).stat().st_size == size for name, size in files)
+        here = files(root, model)
+        return all(io_path(here / name).stat().st_size == size for name, size in named)
     except OSError:
+        return False
+
+
+def only_built_in(root):
+    """Whether this computer makes videos with the engine's own model alone: the others have no program for a Mac."""
+    try:
+        return json.loads((Path(root) / 'machine.json').read_text(encoding='utf-8')).get('device_backend') == 'mps'
+    except (OSError, ValueError, AttributeError):
         return False
 
 
@@ -201,8 +222,24 @@ def _models(root):
 
 
 def weights(base, model):
-    """Where the model's downloaded files are: in the models folder a person chose, like every other large file."""
-    return Path(base) / 'video-model-files' / model['part']
+    """Where the model's files are in the models folder a person chose, like every other large file."""
+    from . import part_places
+    return part_places.inside(None, model['part'], base)
+
+
+def files(root, model, base=None):
+    """Where they are now: there, or on the disk a person chose for this model (part_places)."""
+    from . import part_places
+    return part_places.folder(root, model['part'], base or _models(root))
+
+
+def away(root, model):
+    """{path, name, missing} of the disk the model's files are on while it is not connected, else None."""
+    from . import part_places
+    try:
+        return part_places.away(root, model['part'])
+    except OSError:
+        return None
 
 
 def chosen(root):
@@ -224,6 +261,19 @@ def levels_of(root, model):
         return []
 
 
+LIVE = ('queued', 'downloading', 'checking')        # model_store.LIVE
+
+
+def _place(root, model):
+    """The folder a model that is downloaded apart is, or would be, installed in, as a person writes it; '' for any other."""
+    if model['part'] is None:
+        return ''
+    from . import part_places
+    from .long_paths import plain
+    try:
+        return plain(part_places.at(root, model['part'], _models(root)))
+    except (OSError, ValueError, ImportError):
+        return ''
 STATES = dict(ready='ready', absent='missing', queued='downloading', downloading='downloading', paused='paused', checking='verifying', failed='failed',
               unsupported='unsupported')
 
@@ -235,43 +285,171 @@ def listed(root, table=()):
     for model in rows():
         row, here = queue.get(model['id']) or {}, installed(root, model)
         size, done = row.get('bytes', 0), row.get('done', 0)
+        if row.get('away') and not row['away']['missing'] and row.get('state') not in LIVE:
+            row = dict(row, state='failed', reason='disk_away')         # not missing: it is there again with its disk
         found.append(dict({key: value for key, value in usable(root, model).items() if key != 'part'}, built_in=model['part'] is None, installed=here,
                           state='ready' if here else STATES.get(row.get('state'), 'missing'), bytes=size, have_bytes=row.get('have_bytes', 0),
                           fraction=1. if here else min(1., done / row['total']) if row.get('total') else 0., reason=None if here else row.get('reason'),
-                          can=row.get('can', []), levels=levels_of(root, model), **({'short': row['short']} if 'short' in row and not here else {})))
+                          can=row.get('can', []), levels=levels_of(root, model), **({'short': row['short']} if 'short' in row and not here else {}),
+                          **{key: row[key] for key in ('away', 'moving', 'left') if row.get(key)},
+                          **({'place': place} if (place := _place(root, model)) else {})))
     return dict(chosen=chosen(root), models=found)
+
+
+def install_at(store, base, pack, path):
+    """This model is installed in a folder ('': the models folder; the one it has: as it is), and what there is of it goes there
+    (part_places.choose): its download brings it."""
+    from . import model_routes
+    from .model_store import ModelError
+    said = pack.place_for(path)
+    if said['problem'] or said['short']:
+        raise ModelError(said['problem'] or 'disk_space')
+    pack.place(path)
+    model_routes.again(store, base, pack.kind)
+
+
+PRESSED = ('install', 'pause', 'stay', 'tidy')
+
+
+def press(store, base, pack, action):
+    """What a person asks of a model that is downloaded apart, on a page or in the launcher. `install`: begun, or gone on with, also bringing
+    it to another place; `stay`: it is not brought there after all; `tidy`: what could not be deleted where it was before is tried again."""
+    from . import model_routes
+    row = next(row for row in store.table()['models'] if row['id'] == pack.kind)
+    if action == 'tidy':
+        pack.tidy()
+    elif action == 'stay':
+        pack.stay()
+        if row['state'] in LIVE and not pack.rows()[0]['ready']:
+            model_routes.act(store, base, pack.kind, 'pause')           # it stays as far as it is, where it is
+    elif action == 'install' and row.get('moving'):
+        model_routes.again(store, base, pack.kind)
+    else:
+        model_routes.act(store, base, pack.kind, action)
+
+
+_tidied = {}
+
+
+def tidy(store, every=60.):
+    """Files of a model that were left in another place while something held them are deleted when nothing does (video_part_pack.tidy)."""
+    from . import part_places
+    for pack in store.providers.values():
+        if not pack.video_model or time.monotonic() - _tidied.get(pack.kind, -every) < every:
+            continue
+        _tidied[pack.kind] = time.monotonic()
+        try:
+            if part_places.of(pack.root, pack.part)['left']:
+                threading.Thread(target=pack.tidy, name='freevideo-model-left', daemon=True).start()
+        except OSError:
+            pass
 
 
 def add_routes(routes, root):
     """GET /freevideo/video-models: the rows and the chosen one. POST …/install, …/pause {id}: its download, the same as
-    model_routes' actions on the row of that id."""
+    model_routes' actions on the row of that id. The rest only for this computer, as another device is not told where anything is:
+    GET …/place?id=&path=: where its files are or would go, and whether they fit (PartPack.place_for);
+    GET …/folders?path=: the folders a person can choose one from (folder_list);
+    POST …/place {id, path}: it is installed there, and what is here of it goes there; …/stay {id}: it does not after all;
+    POST …/tidy {id}: what could not be deleted where it was is tried again."""
     import asyncio
     from aiohttp import web
-    from . import model_routes, model_store
+    from . import device_rights, model_routes, model_store
     headers = {'Cache-Control': 'no-store'}
+
+    def asks_here(request):
+        # The page's own header, which another site cannot send: reading a folder named in an address is enough to reach a network place.
+        return device_rights.may_change(request) and request.headers.get('X-FreeVideo-Canvas') == '1'
 
     def now():
         store, base = model_routes.build(engine_root=root())
         table = store.table()['models']
         model_routes.keep_running(store, base, table)
+        tidy(store)
         return listed(root(), table)
 
     @routes.get('/freevideo/video-models')
     async def models(request):
+        return web.json_response(seen(await asyncio.to_thread(now), request), headers=headers)
+
+    def seen(said, request):
+        """As the one who asks may have it: what the disks are called is not for another device, which changes nothing of it either."""
+        if device_rights.may_change(request):
+            return said
+        return dict(said, models=[dict({key: value for key, value in row.items() if key != 'place'}, **{key: dict(row[key], name='', **({'path': ''} if key == 'away' else {})) for key in ('away', 'moving') if key in row})
+                                  for row in said['models']])
+
+    def pack(store, identity):
+        found = store.providers.get(identity)
+        if found is None or not found.video_model:
+            raise ValueError('Invalid request')
+        return found
+
+    def asked(identity, path, go=False):
+        store, base = model_routes.build(engine_root=root())
+        if path and not os.path.isabs(path):
+            if go:
+                raise ValueError('Invalid folder')
+            return dict(path=path, problem='relative', short=0, here=False)
+        if go:
+            return install_at(store, base, pack(store, identity), path)
+        from .long_paths import plain
+        said = pack(store, identity).place_for(path)
+        return dict(said, path=plain(said['path']))
+
+    @routes.get('/freevideo/video-models/place')
+    async def place(request):
+        if not asks_here(request):
+            return device_rights.refused()
+        try:
+            return web.json_response(await asyncio.to_thread(asked, request.query.get('id', ''), request.query.get('path')), headers=headers)
+        except (ValueError, OSError) as error:
+            return web.json_response(dict(error=str(error) if isinstance(error, ValueError) else 'folder'), status=400, headers=headers)
+
+    @routes.get('/freevideo/video-models/folders')
+    async def folders(request):
+        if not asks_here(request):
+            return device_rights.refused()
+        from . import folder_list
+        try:
+            return web.json_response(await asyncio.to_thread(folder_list.look, request.query.get('path', '')), headers=headers)
+        except (ValueError, OSError):
+            return web.json_response(dict(error='folder'), status=400, headers=headers)
+
+    @routes.post('/freevideo/video-models/place')
+    async def put(request):
+        if not asks_here(request):
+            return device_rights.refused()
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or set(body) != {'id', 'path'} or not all(isinstance(value, str) for value in body.values()):
+                raise ValueError('Invalid request')
+            await asyncio.to_thread(asked, body['id'], body['path'], True)
+        except ValueError as error:
+            return web.json_response(dict(error=str(error)), status=400, headers=headers)
+        except (model_store.ModelError, OSError) as error:
+            logging.warning('[FreeVideo] A video model could not be given a folder (%s)', getattr(error, 'reason', None) or type(error).__name__)
+            return web.json_response(dict(error=getattr(error, 'reason', None) or 'read-only'), status=409, headers=headers)
         return web.json_response(await asyncio.to_thread(now), headers=headers)
 
     def action(name):
         async def answer(request):
+            if name in ('stay', 'tidy') and not device_rights.may_change(request):
+                return device_rights.refused()
             try:
                 body = await request.json()
                 if not isinstance(body, dict) or set(body) != {'id'} or row(body['id'])['part'] is None:
                     raise ValueError('Invalid request')
-                await asyncio.to_thread(lambda: model_routes.act(*model_routes.build(engine_root=root()), body['id'], name))
+
+                def go():
+                    store, base = model_routes.build(engine_root=root())
+                    press(store, base, pack(store, body['id']), name)
+                await asyncio.to_thread(go)
             except model_store.ModelError as error:
                 return web.json_response(dict(error=error.reason), status=409, headers=headers)
             except ValueError as error:
                 return web.json_response(dict(error=str(error)), status=400, headers=headers)
-            return web.json_response(await asyncio.to_thread(now), headers=headers)
+            return web.json_response(seen(await asyncio.to_thread(now), request), headers=headers)
         return answer
-    for name in ('install', 'pause'):
+    for name in PRESSED:
         routes.post('/freevideo/video-models/' + name)(action(name))

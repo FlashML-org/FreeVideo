@@ -1,0 +1,137 @@
+{
+  "id": "color-grade",
+  "name": "Color looks",
+  "version": "1.0.0",
+  "api": 2,
+  "author": "FreeVideo",
+  "description": "Eight color looks for images and video, or your own.",
+  "usage": {
+    "text": "1. Right-click an image or a video in Creations and choose \"Color looks\".\n2. Choose one of the eight looks, set \"Strength\", then choose \"Process\".\n3. To use your own .cube file, choose \"Import from file…\" at the end of \"Look\", then choose the file.\n4. The result appears in Creations. The original is not changed."
+  },
+  "workflows": [
+    {
+      "file": "workflows/video.freevideo.json",
+      "label": {
+        "en": "Give a video a film look",
+        "zh-Hans": "给视频调出胶片色调",
+        "zh-Hant": "為影片調出底片色調",
+        "de": "Einem Video einen Filmlook geben",
+        "es": "Dar a un video un aspecto de cine",
+        "fr": "Donner un rendu film à une vidéo",
+        "pt-BR": "Dar visual de filme a um vídeo",
+        "id": "Beri video tampilan film",
+        "it": "Dare a un video un look da film",
+        "pl": "Nadaj filmowi wygląd kliszy",
+        "ru": "Придать видео вид плёнки",
+        "tr": "Videoya film görünümü ver",
+        "uk": "Надати відео вигляд плівки"
+      },
+      "picture": "workflows/video.webp",
+      "media": {
+        "c0": {
+          "file": "workflows/video.mp4",
+          "from": "Made with FreeVideo",
+          "licence": "Apache-2.0"
+        }
+      }
+    },
+    {
+      "file": "workflows/photo.freevideo.json",
+      "label": {
+        "en": "Turn a photo black and white",
+        "zh-Hans": "把照片变成黑白",
+        "zh-Hant": "把照片變成黑白",
+        "de": "Ein Foto schwarzweiß machen",
+        "es": "Pasar una foto a blanco y negro",
+        "fr": "Passer une photo en noir et blanc",
+        "pt-BR": "Deixar uma foto em preto e branco",
+        "id": "Ubah foto menjadi hitam putih",
+        "it": "Rendere una foto in bianco e nero",
+        "pl": "Zrób zdjęcie czarno-białe",
+        "ru": "Сделать фото чёрно-белым",
+        "tr": "Fotoğrafı siyah beyaz yap",
+        "uk": "Зробити фото чорно-білим"
+      },
+      "picture": "workflows/photo.webp",
+      "media": {
+        "c0": {
+          "file": "workflows/photo-in.webp",
+          "from": "Made with FreeVideo",
+          "licence": "Apache-2.0"
+        }
+      }
+    }
+  ],
+  "kinds": [
+    "node"
+  ],
+  "icon": "icon.svg",
+  "engine": {
+    "entry": "engine.py"
+  },
+  "issues": "https://github.com/FlashML-org/FreeVideo/issues/new",
+  "i18n": {
+    "zh-Hans": {
+      "name": "调色滤镜",
+      "description": "为图片或视频调色，内置 8 种风格，也能导入调色文件。",
+      "usage": "1. 在“作品库”里右键一张图片或一段视频，选“调色滤镜”。\n2. 从 8 种风格中选一种，调整“强度”，点“开始处理”。\n3. 要用自己的 .cube 文件，在“风格”最后选“从文件导入…”，再选择文件。\n4. 结果出现在作品库里，原作品不变。"
+    },
+    "zh-Hant": {
+      "name": "調色濾鏡",
+      "description": "為圖片或影片調色，內建 8 種風格，也能匯入調色檔案。",
+      "usage": "1. 在「作品庫」裡右鍵一張圖片或一段影片，選「調色濾鏡」。\n2. 從 8 種風格中選一種，調整「強度」，點一下「開始處理」。\n3. 要用自己的 .cube 檔案，在「風格」最後選「從檔案匯入…」，再選擇檔案。\n4. 結果出現在作品庫裡，原作品不變。"
+    },
+    "de": {
+      "name": "Farblooks",
+      "description": "Acht Farblooks für Bild und Video oder Ihr eigener.",
+      "usage": "1. Klicken Sie unter „Werke“ mit der rechten Maustaste auf ein Bild oder Video und wählen Sie „Farblooks“.\n2. Wählen Sie einen der acht Looks, stellen Sie „Stärke“ ein und wählen Sie „Verarbeiten“.\n3. Für eine eigene .cube-Datei wählen Sie am Ende von „Look“ den Eintrag „Aus Datei importieren…“ und dann die Datei.\n4. Das Ergebnis erscheint unter „Werke“. Das Original bleibt unverändert."
+    },
+    "es": {
+      "name": "Estilos de color",
+      "description": "Ocho estilos de color para imagen y video, o el suyo.",
+      "usage": "1. Haga clic con el botón derecho en una imagen o un video en \"Creaciones\" y elija \"Estilos de color\".\n2. Elija uno de los ocho estilos, ajuste \"Intensidad\" y elija \"Procesar\".\n3. Para usar su propio archivo .cube, elija \"Importar desde archivo…\" al final de \"Estilo\" y luego el archivo.\n4. El resultado aparece en \"Creaciones\". El original no cambia."
+    },
+    "fr": {
+      "name": "Rendus colorimétriques",
+      "description": "Huit rendus de couleur pour image et vidéo, ou le vôtre.",
+      "usage": "1. Faites un clic droit sur une image ou une vidéo dans « Créations » et choisissez « Rendus colorimétriques ».\n2. Choisissez l’un des huit rendus, réglez « Intensité », puis choisissez « Traiter ».\n3. Pour utiliser votre propre fichier .cube, choisissez « Importer depuis un fichier… » à la fin de « Rendu », puis le fichier.\n4. Le résultat apparaît dans « Créations ». L’original n’est pas modifié."
+    },
+    "id": {
+      "name": "Gaya warna",
+      "description": "8 gaya warna untuk gambar dan video, atau gaya Anda.",
+      "usage": "1. Klik kanan gambar atau video di “Karya” dan pilih “Gaya warna”.\n2. Pilih salah satu dari delapan gaya, atur “Kekuatan”, lalu pilih “Proses”.\n3. Untuk memakai file .cube Anda sendiri, pilih “Impor dari file…” di akhir “Gaya”, lalu pilih filenya.\n4. Hasilnya muncul di “Karya”. Yang asli tidak berubah."
+    },
+    "pt-BR": {
+      "name": "Estilos de cor",
+      "description": "Oito estilos de cor para imagem e vídeo, ou o seu.",
+      "usage": "1. Clique com o botão direito em uma imagem ou um vídeo em \"Criações\" e escolha \"Estilos de cor\".\n2. Escolha um dos oito estilos, ajuste \"Intensidade\" e escolha \"Processar\".\n3. Para usar seu próprio arquivo .cube, escolha \"Importar de arquivo…\" no fim de \"Estilo\" e depois o arquivo.\n4. O resultado aparece em \"Criações\". O original não muda."
+    },
+    "ru": {
+      "name": "Цветовые стили",
+      "description": "Восемь цветовых стилей для фото и видео или свой.",
+      "usage": "1. Щелкните правой кнопкой изображение или видео в разделе «Работы» и выберите «Цветовые стили».\n2. Выберите один из восьми стилей, задайте «Сила» и выберите «Обработать».\n3. Чтобы использовать свой файл .cube, выберите «Импорт из файла…» в конце списка «Стиль», затем файл.\n4. Результат появится в разделе «Работы». Оригинал не изменится."
+    },
+    "tr": {
+      "name": "Renk görünümleri",
+      "description": "Görsel ve video için sekiz renk görünümü ya da sizinki.",
+      "usage": "1. “Eserler” bölümünde bir görsele veya videoya sağ tıklayın ve “Renk görünümleri” seçeneğini seçin.\n2. Sekiz görünümden birini seçin, “Güç” değerini ayarlayın ve “İşle” düğmesine basın.\n3. Kendi .cube dosyanızı kullanmak için “Görünüm” listesinin sonundaki “Dosyadan içe aktar…” seçeneğini, ardından dosyayı seçin.\n4. Sonuç “Eserler” bölümünde görünür. Orijinal değişmez."
+    },
+    "uk": {
+      "name": "Колірні стилі",
+      "description": "8 колірних стилів для фото й відео або свій.",
+      "usage": "1. Клацніть правою кнопкою зображення або відео в розділі «Роботи» і виберіть «Колірні стилі».\n2. Виберіть один із восьми стилів, задайте «Сила» і виберіть «Обробити».\n3. Щоб використати свій файл .cube, виберіть «Імпортувати з файлу…» у кінці списку «Стиль», потім файл.\n4. Результат з’явиться в розділі «Роботи». Оригінал не зміниться."
+    },
+    "it": {
+      "name": "Look colore",
+      "description": "Otto look colore per immagini e video, o uno tuo.",
+      "usage": "1. In Creazioni, fare clic con il pulsante destro su un'immagine o un video e scegliere “Look colore”.\n2. Scegliere uno degli otto look, regolare “Intensità”, quindi scegliere “Elabora”.\n3. Per usare un proprio file .cube, scegliere “Importa da file…” in fondo a “Stile”, quindi il file.\n4. Il risultato compare in Creazioni. L'originale non viene modificato."
+    },
+    "pl": {
+      "name": "Style kolorów",
+      "description": "Osiem stylów kolorów obrazu i wideo albo własny.",
+      "usage": "1. W widoku Prace kliknij prawym przyciskiem obraz lub wideo i wybierz „Style kolorów”.\n2. Wybierz jeden z ośmiu stylów, ustaw „Siła”, a potem wybierz „Przetwórz”.\n3. Aby użyć własnego pliku .cube, wybierz „Importuj z pliku…” na końcu listy „Styl”, a potem wskaż plik.\n4. Wynik pojawi się w widoku Prace. Oryginał pozostaje bez zmian."
+    }
+  },
+  "licence": "Apache-2.0",
+  "permissions": []
+}

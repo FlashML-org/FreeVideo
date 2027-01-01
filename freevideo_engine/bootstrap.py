@@ -646,7 +646,8 @@ def prepared_precision(prepared):
     return 'ConvRot int8' if (prepared or {}).get('scale_granularity') == 'int8_convrot' else 'FP8'
 
 
-def model_target(row, model_dir, encoder_dir, prepared_dir=None):
+def model_target(row, model_dir, encoder_dir, prepared_dir=None, *, look=False):
+    """Where a file of the models belongs. `look`: only to see whether it is there (adaln_assets.asset_path)."""
     if row.get('at'):                   # it belongs to a model beside (one_base.along)
         return Path(row['at'])
     from .model_status import family
@@ -656,14 +657,14 @@ def model_target(row, model_dir, encoder_dir, prepared_dir=None):
     if row.get('sampling_file'):
         from .adaln_assets import asset_path
         from .sampling_assets import cache_root
-        return asset_path(cache_root(model_dir), row['sampling_file'])
+        return asset_path(cache_root(model_dir), row['sampling_file'], look=look)
     if row.get('role') == 'latent_upscaler':
         return model_dir / 'latent_upscaler' / Path(row['file']).name
     if row.get('prepared'):
         if prepared_dir is None:
             raise ValueError('Prepared model download has no destination directory')
         from .adaln_assets import asset_path
-        return asset_path(prepared_dir, row['file'])
+        return asset_path(prepared_dir, row['file'], look=look)
     return (model_dir if model_places.is_video(row) else encoder_dir) / row['file']
 
 
@@ -725,7 +726,7 @@ def bytes_left(root, saved, capability, scale):
     left, rows = 0, installation_model_files(prepared, None, True, model_dir)
     for row in whole_from_base.fetched(root, prepared, rows) + one_base.along(root, prepared, rows):
         try:
-            there = io_path(Path(model_target(row, model_dir, encoder_dir, prepared['directory']))).stat().st_size == row['bytes']
+            there = io_path(Path(model_target(row, model_dir, encoder_dir, prepared['directory'], look=True))).stat().st_size == row['bytes']
         except OSError:
             there = False
         left += 0 if there else row['bytes']

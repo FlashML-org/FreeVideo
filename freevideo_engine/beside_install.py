@@ -200,6 +200,14 @@ def record(root, spec, name, packages):
     return entry
 
 
+def changed(folder):
+    """When something in this folder came, went or was renamed last; None where there is none."""
+    try:
+        return io_path(folder).stat().st_mtime_ns
+    except (OSError, ValueError):
+        return None
+
+
 class _Files:
     """What is known of the files here: which are whole, by notes that are saved now and then. Without `reads` no file is read:
     one without a note counts as whole."""
@@ -207,7 +215,21 @@ class _Files:
     def __init__(self, root, name, reads=True):
         self.reads, self.path = reads, notes_file(root, name)
         self.mine, self.saved = video_weights._read(self.path), time.monotonic()
-        self.others = video_weights.notes(root)
+        self.others, self.seen = video_weights.notes(root), {}
+        self.folders = {}       # {folder of a file looked at: when something in it came, went or was renamed, as of before the look}
+
+    def state(self, row, notes):
+        """video_weights.state of a file. Where no file is read it is looked at once for as long as this is held: the packages of a
+        model share its base, and the disk is not asked about the same hundred files for each of them."""
+        if self.reads:
+            return video_weights.state(row, notes)
+        key = str(row['path']), row['bytes'], row.get('sha256')
+        if key not in self.seen:
+            folder = os.path.dirname(key[0])
+            if folder not in self.folders:
+                self.folders[folder] = changed(folder)
+            self.seen[key] = video_weights.state(row, notes)
+        return self.seen[key]
 
     def notes(self):
         return self.others | {path: [note] for path, note in self.mine.items() if isinstance(note, dict)}
@@ -217,7 +239,7 @@ class _Files:
         notes, lacks = self.notes(), []
         for row in rows:
             path = folder / row['file']
-            state = video_weights.state(dict(row, path=path), notes)[0]
+            state = self.state(dict(row, path=path), notes)[0]
             if state == 'unsure' and not self.reads:
                 continue
             if state == 'unsure' or again and state == 'ready':
@@ -390,7 +412,7 @@ def _left_of(root, spec, name, lacks, files):
     for package, rows in lacks.items():
         folder = place(root, spec, name, package) if rows else None         # once each: it reads the whole list
         for row in rows:
-            state, there = video_weights.state(dict(row, path=folder / row['file']), notes)
+            state, there = files.state(dict(row, path=folder / row['file']), notes)
             left[package] = left.get(package, 0) + row['bytes'] - (there if state == 'partial' else 0)
     return left
 
@@ -399,16 +421,16 @@ def _weights(rows):
     return [row for row in rows if row.get('group')]
 
 
-def look(root, name, packages=(), *, spec=None):
+def look(root, name, packages=(), *, spec=None, files=None):
     """What `install` would do, read only and at once: a file nobody has read yet counts as whole.
 
     {ready, download_bytes, free_bytes, needed_bytes, fresh_bytes, folder, away}; needed_bytes: free space it asks for;
     fresh_bytes: what it would write in a place that has nothing of it yet; folder: where the last of the packages is saved;
     away: the place of one of them that is not connected (beside_places.away): it counts as not here, and `install` does not
-    fetch it again."""
+    fetch it again. `files`: what was seen of this model's files a moment ago (glance), for several looks in a row."""
     root, spec = Path(root), spec or catalog()
     from .model_batches import _links, known_copy
-    files, wanted, about = _Files(root, name, reads=False), list(dict.fromkeys(('base', *packages))), spec['models'][name]['packages']
+    files, wanted, about = files or glance(root, name), list(dict.fromkeys(('base', *packages))), spec['models'][name]['packages']
     at = {package: whole_folder(root, spec, name, package) for package in wanted}      # once each: it reads the whole list
     gone = {package: found for package in wanted if (found := beside_places.away(root, at[package].parent))}
 
@@ -436,6 +458,11 @@ def look(root, name, packages=(), *, spec=None):
     return dict(ready=not any(lacks.values()) and _said(root, spec, name, helper, whole, through), download_bytes=sum(left.values()),
                 free_bytes=free if free is not None else 0 if wanted[-1] in gone else _free(folder), needed_bytes=needed, folder=str(folder), away=next(iter(gone.values()), None),
                 fresh_bytes=sum(weighs[package] for package in lacks if lacks[package]))
+
+
+def glance(root, name):
+    """What `look` sees of a model's files, kept for the looks of one moment."""
+    return _Files(Path(root), name, reads=False)
 
 
 def _instead(spec, name, lacks, helper, rest, through):

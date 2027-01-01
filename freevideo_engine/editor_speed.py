@@ -289,12 +289,12 @@ def reverse_copy(path, target, cancelled=None):
     """Reverse the source's 24 fps display grid; encode a browser-playable copy."""
     import av
     from .editor_export import _check, _audio_frame, _checked_target
-    from .editor_frames import last_frame_end
+    from .editor_frames import last_frame_end, picture_stream, shown_size
     from .media_encoding import clip_seconds
     _check(cancelled)
     _checked_target(path)
     with av.open(str(path)) as source:
-        vin, ain = next(iter(source.streams.video), None), next(iter(source.streams.audio), None)
+        vin, ain = picture_stream(source), next(iter(source.streams.audio), None)       # a song's cover is no video
         stream = vin or ain
         if stream is None:
             raise ValueError('Unplayable reverse source')
@@ -306,8 +306,6 @@ def reverse_copy(path, target, cancelled=None):
         if vin is not None:
             if min(vin.width, vin.height) < 2 or vin.width * vin.height > 64_000_000:
                 raise ValueError('Invalid reverse dimensions')
-            scale = min(1., 720 / min(vin.width, vin.height), 1920 / max(vin.width, vin.height))
-            width, height = (max(2, int(side * scale) // 2 * 2) for side in (vin.width, vin.height))
             # Some containers report only the last PTS, excluding its duration.
             # Count the actual display grid with one decoded frame, including VFR.
             vin.thread_count = 1
@@ -316,6 +314,11 @@ def reverse_copy(path, target, cancelled=None):
             rate = vin.average_rate or vin.guessed_rate or FPS
             for index, frame in enumerate(source.decode(vin)):
                 _check(cancelled)
+                if not width:
+                    # As it is shown: a phone saves an upright video lying down and says how it is turned.
+                    sides = shown_size(frame, vin.sample_aspect_ratio)
+                    scale = min(1., 720 / min(sides), 1920 / max(sides))
+                    width, height = (max(2, int(side * scale) // 2 * 2) for side in sides)
                 stamp = (Fraction(frame.pts) * frame.time_base - origin if frame.pts is not None
                          else Fraction(index, 1) / rate)
                 end = last_frame_end(stamp, frame, rate)
@@ -402,7 +405,7 @@ class ReverseCache:
                 path = original
         if not path.is_file():
             raise FileNotFoundError('Reverse source unavailable')
-        stamp = '24fps-v2:' + ':'.join(map(str, _file_identity(path)))
+        stamp = '24fps-v3:' + ':'.join(map(str, _file_identity(path)))
         target = _cache(self.root, 'reverse', key, path, stamp).with_suffix('.mp4')
         return path, _safe(self.root, target.relative_to(Path(self.root).resolve()).as_posix())
 

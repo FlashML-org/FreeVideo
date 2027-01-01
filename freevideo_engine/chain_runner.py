@@ -148,6 +148,18 @@ class ChainPartTooShort(ValueError):
         self.message_zh = '后面还接着其他段时，这一段至少 %d 秒，请加长这一段。' % limit
 
 
+class PartGone(ValueError):
+    """A part that is taken as it is, or (`number` 0) the video this one goes on from, has no file any more. Said before
+    anything is made: what is made after it could not be joined, and trying again would end the same way."""
+    code = 'part_gone'
+
+    def __init__(self, number):
+        from .chain_errors import part_gone
+        english, self.message_zh = part_gone(number)
+        super().__init__(english)
+        self.number = number
+
+
 def _work_key(path):
     return PurePosixPath(str(path).replace('\\', '/')).as_posix()
 
@@ -493,6 +505,29 @@ class ChainRunner:
             parts, short = self._work_lineage(work, ())
             return parts, short, True
 
+    def check_files(self, chain_id, block_id=None):
+        """Raises PartGone when a part that stays as it is has no file any more: of a video made again from `block_id`, or
+        (None) of one that goes on from where it stopped."""
+        with self.lock:
+            record = self.records[chain_id]
+            blocks = record['blocks']
+            start = next((row['index'] for row in blocks if (row['state'] != 'done' if block_id is None else row['id'] == block_id)),
+                         len(blocks))
+            kept = blocks[:start]
+            missing = getattr(self.host, 'work_missing', None)
+            if missing is None:
+                return
+            first = blocks[start] if start < len(blocks) else None
+            # Joined, every part is in the video; else only the one the next part goes on from is needed.
+            needed = kept if record['join'] else [row for row in kept if first is not None and row['id'] in (first['after'], first['before'])]
+            for row in needed:
+                if row['output'] and missing(row['output']):
+                    raise PartGone(row['index'] + 1)
+            if first is not None:
+                for source in self._sources(record, first).values():
+                    if source is not None and 'work' in source and source['work'] and missing(source['work']):
+                        raise PartGone(0)
+
     def _check_parts(self, record):
         """Refuses, before anything is written or queued, a chain with a continuing part too short or a video
         continued through too many parts."""
@@ -594,6 +629,7 @@ class ChainRunner:
                 raise ValueError('This chain cannot be resumed')
             if client_id is not None and not isinstance(client_id, str):
                 raise ValueError('Client ID must be a string')
+            self.check_files(chain_id)
             for block in record['blocks']:
                 if block['state'] != 'done':
                     self.starts.pop(block['prompt_id'], None)
@@ -671,6 +707,7 @@ class ChainRunner:
             names = {row['id'] for row in kept}
             if any(isinstance(row[key], str) and row[key] not in names for row in kept for key in ('after', 'before')):
                 raise ValueError('A kept part depends on a part that is made again')
+            self.check_files(chain_id, block_id)
             record = deepcopy(source)
             identity = source['id']
             while identity in self.records or (Path(self.store_dir) / (identity + '.json')).exists():

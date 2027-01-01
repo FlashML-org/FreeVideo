@@ -17,6 +17,8 @@ Under /freevideo/levels, for this computer's page and the devices the user let i
                           (POST /freevideo/accel/v1/again). `rev` is another whenever anything else in `levels` is
 - POST   ''               {name, from?, changes?}: a new one, made of another (or of the set in use that was never saved: 'using')
 - PATCH  /{id}            {changes: {field: value}} or {name}: only what is named changes, whoever changed something else meanwhile
+Fields go together, so a change may move others: the answer to a change, or to a new one made of a level with changes, then has
+`also_changed`, {field: {from, to}}, for each field that was not named and is another now. Another acceleration keeps the second pass; for one pass, say `second: 0`.
 - DELETE /{id}            a saved one goes; one of the five is as we made it again
 - POST   /{id}/restore    the last of these taken back
 - POST   /{id}/again      one that was given up after it failed for two videos in a row is tried again
@@ -319,7 +321,19 @@ class Levels:
                                         values=dict({field: said for field, said in old.get('values', {}).items() if field not in values}, **own))
         kept['levels_before'].pop(name, None)       # a reset is taken back only until the next change
 
+    def _fields(self, listing, identity):
+        return next((row['values'] for row in listing['levels'] if row['id'] == identity), None)
+
+    @staticmethod
+    def _also(before, after, changes):
+        """{also_changed} of an answer: the fields a change took with it that it did not name; nothing where there are none."""
+        also = {field: {'from': before[field], 'to': after[field]} for field in FIELDS
+                 if field not in changes and field in before and field in after and before[field] != after[field]} if before and after else {}
+        return dict(also_changed=also) if also else {}
+
     def change(self, identity, changes):
+        before = self._fields(self.listing(), identity)
+
         def work(kept):
             kept['waiting'].pop(identity, None)
             if identity in BUILT_IN:
@@ -339,7 +353,8 @@ class Levels:
                 row['stack'] = self.stack(row['stack'], values)
                 row.pop('before', None)
                 row.update(taken_away(values))
-        return self._write(work)
+        result = self._write(work)
+        return dict(result, **self._also(before, self._fields(result, identity), changes))
 
     def wear(self, identity, stack, before=None):
         """A level as the acceleration page has put it together. `before`: what a count of steps took away (level_choices.move),
@@ -404,6 +419,8 @@ class Levels:
         kept['waiting'].pop(identity, None)
 
     def create(self, name, source='light', changes=None):
+        before = self._fields(self.listing(), source) if changes and isinstance(source, str) else None
+
         def work(kept):
             if source == USING:
                 if not kept['using']:
@@ -424,7 +441,8 @@ class Levels:
             row = accel_sets.new_set(kept, name, stack)
             kept['sets'].append(row)
             self.made = row['uid']
-        return dict(self._write(work), made=self.made)
+        result = self._write(work)
+        return dict(result, made=self.made, **self._also(before, self._fields(result, self.made), changes or {}))
 
     def rename(self, identity, name):
         def work(kept):

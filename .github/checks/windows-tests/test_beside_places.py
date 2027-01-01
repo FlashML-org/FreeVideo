@@ -399,14 +399,14 @@ class LetterGone(Saved):
             beside_install._free(self.far)
         look = beside_install.look(self.root, 'h3', ['pika-8step'])
         self.assertEqual((look['ready'], look['away']['name'], look['free_bytes'], look['needed_bytes']), (False, 'Backup', 0, 0))
-        self.provider.looked = None
+        self.provider.looked.clear()
         rows = self.rows()
         self.assertEqual(rows.keys(), kept.keys())
         gone = {name: row['away']['name'] for name, row in rows.items() if row.get('away')}
         self.assertEqual(gone, {'beside-h3-pika-8step': 'Backup', 'beside-h3-sparse-attention': 'Backup'})       # the other would be saved there
         self.assertEqual({name: row for name, row in rows.items() if name not in gone}, {name: row for name, row in kept.items() if name not in gone})
         self.plug()
-        self.provider.looked = None
+        self.provider.looked.clear()
         self.assertEqual(self.rows(), kept)
 
 
@@ -515,7 +515,7 @@ class OnThePage(Saved):
         self.page.use()
         self.download()
         self.unplug()
-        self.provider.looked = None
+        self.provider.looked.clear()
         self.fetched.clear()
         self.assertEqual(self.apply()['state'], 'away')
         self.page.places.rows = lambda: [dict(name='C:', path='', here=False, own_disk=True, free=10**12, problem='')]

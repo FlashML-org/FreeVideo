@@ -10,6 +10,8 @@ stay on the card between uses (``set_resident``).
 A stack must be run front to back every pass (the offloader enforces it): 32
 DiT blocks each denoising step, 36 encoder layers once per prompt.
 """
+from contextlib import contextmanager
+
 from ..offload import LayerOffloader, pin_layer_weights
 
 
@@ -59,6 +61,18 @@ def checkpoint_layer_source(path, layers, prefix='blocks.'):
     return source
 
 
+@contextmanager
+def asked_between(layers, check):
+    """``check()`` before each of ``layers`` runs, before its weights are brought: what it raises ends the pass between two
+    layers, the one before it finished and let go of (``StreamedStack.end_between``)."""
+    hooks = [layer.register_forward_pre_hook(lambda *_: check(), prepend=True) for layer in layers]
+    try:
+        yield
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+
 class StreamedStack:
     """``layers`` hold frozen CPU weights; they are moved to the card on use."""
 
@@ -102,6 +116,11 @@ class StreamedStack:
         self.offloader.cache_between_steps(count * self.layer_bytes, max_layers=count)
         self.resident = count
         return count
+
+    def end_between(self):
+        """After a pass that was ended between two layers (``asked_between``): the next one begins at the first again."""
+        if not self.offloader.at_boundary:
+            self.offloader.end_pass_early()
 
     def release_card(self, wanted):
         """Take at least ``wanted`` bytes of blocks off the card, whole layers at a time; the bytes given back. The
@@ -165,6 +184,9 @@ class ResidentStack:
 
     def set_resident(self, count):
         return self.resident
+
+    def end_between(self):
+        pass
 
     def stats(self):
         return dict(name=self.name, layers=len(self.layers), layer_bytes=self.layer_bytes, pinned_layers=0,

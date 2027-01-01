@@ -225,8 +225,9 @@ class Kept:
             pass
 
 
-def _encode(module, folder, prompts, device, placement, stats, progress=None):
-    """Encode ``prompts`` with the text encoder; returns a list of (embeds, mask) on the CPU."""
+def _encode(module, folder, prompts, device, placement, stats, progress=None, check=None):
+    """Encode ``prompts`` with the text encoder; returns a list of (embeds, mask) on the CPU. ``check()`` is called before each
+    of its layers and may raise."""
     import torch
     from transformers import AutoConfig, AutoModel, AutoTokenizer
     from .layer_stream import DiskLayerStream
@@ -278,22 +279,27 @@ def _encode(module, folder, prompts, device, placement, stats, progress=None):
     pipe.__class__._execution_device = property(lambda self: torch.device(device))
     out = []
     started = time.time()
-    with torch.no_grad():
-        for prompt in prompts:
-            prompt, cut = fit_prompt(prompt, lambda text: len(tokenizer(tokenizer.apply_chat_template(
-                [{'role': 'user', 'content': text}], tokenize=False, add_generation_prompt=True,
-                enable_thinking=True))['input_ids']))
-            if cut:
-                stats['prompt_cut'] = cut
-            embeds, mask = pipe.encode_prompt(prompt, MAX_TOKENS)
-            out.append((embeds.cpu(), mask.cpu()))
-    stats['encode_s'] = round(time.time() - started, 2)
-    if stream is not None:
-        stats['encoder_read_gib'] = round(stream.bytes_read / 2**30, 2)
-        stats['encoder_pinned'] = stream.pinned
-        stream.close()
-    if int8 is not None:
-        moss_int8.forget_activation()
+    from .image_stream import asked_between
+    layers = (text_encoder if hasattr(text_encoder, 'language_model') else text_encoder.model).language_model.layers if check else ()
+    try:
+        with torch.no_grad(), asked_between(layers, check):
+            for prompt in prompts:
+                prompt, cut = fit_prompt(prompt, lambda text: len(tokenizer(tokenizer.apply_chat_template(
+                    [{'role': 'user', 'content': text}], tokenize=False, add_generation_prompt=True,
+                    enable_thinking=True))['input_ids']))
+                if cut:
+                    stats['prompt_cut'] = cut
+                embeds, mask = pipe.encode_prompt(prompt, MAX_TOKENS)
+                out.append((embeds.cpu(), mask.cpu()))
+        stats['encode_s'] = round(time.time() - started, 2)
+        if stream is not None:
+            stats['encoder_read_gib'] = round(stream.bytes_read / 2**30, 2)
+            stats['encoder_pinned'] = stream.pinned
+    finally:
+        if stream is not None:
+            stream.close()
+        if int8 is not None:
+            moss_int8.forget_activation()
     return out
 
 
@@ -408,7 +414,7 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
             # The layers it keeps on the card were planned for the picture alone, not beside the encoder.
             kept.drop_dit()
             torch.cuda.empty_cache()
-        encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress)
+        encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress, check)
         if guided and kept.negative is None:
             kept.negative = tuple(t.to(device) for t in encoded.pop())
         if known is None:

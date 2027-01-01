@@ -19,7 +19,7 @@ import textwrap
 import threading
 import time
 
-from .client import ApiError, Client, DONE, installation_language
+from .client import ApiError, Client, DONE, installation_language, settle
 from ..picture_open import open_picture
 
 JOB_WAIT = 45.  # freevideo_wait only; the other waits keep 25 s. Fewer empty turns, each of which carries the whole context again.
@@ -105,8 +105,8 @@ def tool_list():
         dict(name='freevideo_prompt_guide', title='H3 prompt guide', description='How to write prompts: sections, shots and cuts, camera motion, dialogue, references, short-drama tips, and a full example.', annotations=read),
         dict(name='freevideo_schema', title='Job JSON Schemas', description='JSON Schemas of every job kind and of image edit recipes.', annotations=read),
         dict(name='freevideo_plan', title='Plan a job', description="Validate a job without running it: actual frames/seconds, sampling passes, warnings and a time estimate from this computer's history. Same fields as freevideo_generate.", annotations=read),
-        dict(name='freevideo_generate', title='Generate a video', description='Generate one video from an H3 prompt, up to 2 hours long. Under 30 s defaults to one generation if the device supports this size and quality; unknown limits use 15 s. Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s, and how many parts depends on how long this computer can generate in one run; the parts continue and join automatically. Prefer a new shot with its reference pictures wherever the film can cut; continue only a take, action or sound that must stay unbroken. Use this for any single video, also after freevideo_enhance_prompt (pass its job id as prompt, {from_job: id}); the drama tools are only for a film of several separately chosen shots. Optionally from first/last frames or references (files, local paths, or frames of earlier jobs). Returns the job; with wait, its result (video path and URL).', annotations=write),
-        dict(name='freevideo_generate_image', title='Generate a picture', description='Generate a picture from a prompt, on its own or as a first frame, with the installed picture model (MiniMax H3 Image, or Qwen-Image 2.1; the one chosen on the picture page when both are installed; model names one). With aspect, H3 Image makes about 4 MP, or about 16 MP with tier high; a smaller width and height gives the same shape at 4 MP, not scaled back (the result states the real width and height; make it smaller with the picture editing tool). With images, change or combine input pictures; with people, make a first frame with them near the places you say, in the scene from scene_image or the prompt. The result is an input file to use as a first frame, as a reference, or in images again.', annotations=write),
+        dict(name='freevideo_generate', title='Generate a video', description='Generate one video from an H3 prompt, up to 2 hours long. Under 30 s: one generation if the device supports this size and quality (unknown limits: 15 s). Otherwise the video is cut into as few parts as possible, each continuing part 10 s or longer where the length allows and never under 5 s (how many depends on how long this computer can generate in one run); the parts continue and join automatically. Prefer a new shot with its reference pictures wherever the film can cut; continue only a take, action or sound that must stay unbroken. Use this for any single video, also after freevideo_enhance_prompt (pass its job id as prompt, {from_job: id}); the drama tools are for a film of several separately chosen shots. Optionally from first/last frames or references (files, local paths, or frames of earlier jobs). Returns the job; with wait, its result (video path and URL).', annotations=write),
+        dict(name='freevideo_generate_image', title='Generate a picture', description='Generate a picture from a prompt, on its own or as a first frame, with the installed picture model (MiniMax H3 Image or Qwen-Image 2.1; the one chosen on the picture page when both are installed; model names one). With aspect, H3 Image makes about 4 MP, or about 16 MP with tier high; a smaller width and height gives the same shape at 4 MP, not scaled back (the result states the real size; shrink it with the picture editing tool). With images, change or combine input pictures; with people, make a first frame with them near the places you say, in the scene from scene_image or the prompt. The result is an input file for a first frame, a reference, or images again.', annotations=write),
         dict(name='freevideo_submit_batch', title='Submit a storyboard', description='Submit several jobs at once. Each row is a job object with "kind" (generate default, assemble, vlm, enhance, image) and an optional "ref"; later rows use "@ref" wherever a job id is expected (from_job, after, clips, refine_from). FreeVideo runs them in dependency order.', annotations=write),
         dict(name='freevideo_job', title='Job status', description='Status, progress, result or error of a job.', annotations=read),
         dict(name='freevideo_wait', title='Wait for a job or the user', description="Wait for a job (with id) or, without id, for what the user says in FreeVideo (inbox). again=true: nothing new yet, call it again. A job wait returns early when the user says something; while the job is active call it again with the same ID, do not resubmit. A job behind others reports queue: keep waiting, even for many minutes, until it has succeeded or failed.", annotations=read),
@@ -151,6 +151,20 @@ def tool_list():
     rows.extend(dict(name=tool, title='Session: ' + name, description=SESSION_OPERATIONS[name][2],
                      annotations=read if SESSION_OPERATIONS[name][0] == 'GET' else write)
                 for name, tool in SESSION_TOOLS.items())
+    from .schema import PLUGIN_PUBLISH_OPERATIONS, PLUGIN_PUBLISH_TOOLS, plugin_publishing_enabled
+    if plugin_publishing_enabled():
+        rows.extend(dict(name=tool, title='Plugins: ' + name, description=PLUGIN_PUBLISH_OPERATIONS[name][2],
+                         annotations=dict(read, openWorldHint=True) if name == 'port_check'
+                         else read if PLUGIN_PUBLISH_OPERATIONS[name][0] == 'GET'
+                         else dict(write, openWorldHint=True, destructiveHint=name == 'unpublish'))
+                    for name, tool in PLUGIN_PUBLISH_TOOLS.items())
+        from .canvas_words import RULE
+        for row in rows:
+            if row['name'] == CANVAS_TOOLS['read']:
+                row['description'] += ' ' + RULE
+    from . import plugin_tools
+    if plugin_publishing_enabled():   # the tools for making a plugin, with plugins on as the publishing ones
+        rows.extend(plugin_tools.rows(read, write))
     for row in rows:
         row['inputSchema'] = mcp_tool_schema(row['name'])
     return rows
@@ -164,14 +178,23 @@ def hidden_tools():
     and these are the largest and the least often used. They are described by name and listed in the help tool."""
     from .schema import IMAGE_TOOLS
     from .canvas import CANVAS_HIDDEN
-    return frozenset(IMAGE_TOOLS.values()) | frozenset(CANVAS_HIDDEN) | {'freevideo_submit_batch', 'freevideo_edit_image', 'freevideo_editor_operations', 'freevideo_plan'}
+    from .schema import PLUGIN_PUBLISH_TOOLS, plugin_publishing_enabled
+    from . import plugin_tools
+    # With the plugins' tools in the list, this one makes room for them.
+    publishing = frozenset(PLUGIN_PUBLISH_TOOLS.values()) | frozenset(plugin_tools.names()) | {'freevideo_project_voice_replace'} if plugin_publishing_enabled() else frozenset()
+    return frozenset(IMAGE_TOOLS.values()) | frozenset(CANVAS_HIDDEN) | publishing | {'freevideo_submit_batch', 'freevideo_edit_image', 'freevideo_editor_operations', 'freevideo_plan'}
 
 
 def listed_tools(rows=None):
     """What tools/list returns: the common tools in full, the rest through freevideo_tool_help and freevideo_call."""
     rows = rows if rows is not None else tool_list()
     hidden = hidden_tools()
-    brief = '; '.join('%s (%s)' % (r['name'], textwrap.shorten(r['description'].split('. ')[0].rstrip('.'), 44, placeholder='')) for r in rows if r['name'] in hidden)
+    from .schema import PLUGIN_PUBLISH_TOOLS
+    from . import plugin_tools as making
+    # By name only: their guide is references/plugin-*.md and the skill's making-a-plugin section.
+    plugin_tools = set(PLUGIN_PUBLISH_TOOLS.values()) | set(making.names())
+    brief = '; '.join(r['name'] if r['name'] in plugin_tools else '%s (%s)' % (r['name'], textwrap.shorten(r['description'].split('. ')[0].rstrip('.'), 44, placeholder=''))
+                      for r in rows if r['name'] in hidden)
     read = {'readOnlyHint': True, 'openWorldHint': False}
     visible = [r for r in rows if r['name'] not in hidden]
     visible.append(dict(name='freevideo_tool_help', title='Schema of a tool not listed', annotations=read,
@@ -335,6 +358,7 @@ class Server:
     def dispatch(self, identity, method, params):
         from .. import __version__
         if method == 'initialize':
+            from .canvas_words import rule
             language = 'Chinese' if installation_language(getattr(self.client, 'root', None)) == 'zh' else 'English'
             name = (params.get('clientInfo') or {}).get('name')
             self.patient = name in PATIENT
@@ -347,7 +371,7 @@ class Server:
                         capabilities=dict(tools=dict(listChanged=False), prompts=dict(listChanged=False),
                                           resources=dict(listChanged=False)),
                         serverInfo=dict(name='freevideo', title='FreeVideo', version=__version__),
-                        instructions=first + '\n' + (cards + '\n' if cards else '') + rest + '\nThis installation\'s interface language is ' + language +
+                        instructions=first + '\n' + (cards + '\n' if cards else '') + rest + '\n' + (rule() and rule() + '\n') + 'This installation\'s interface language is ' + language +
                         '; reply to the user in ' + language + ', and follow their language if they switch.')
         if method == 'ping':
             return {}
@@ -422,7 +446,12 @@ class Server:
                 content.append(dict(type='text', text=json.dumps(dict(inbox=error.inbox), ensure_ascii=False, indent=1)))
             return dict(content=content, structuredContent=body, isError=True)
         if isinstance(value, dict) and value.get('error'):
-            return dict(content=[dict(type='text', text=errors.text(value['error']))],
+            # Some clients show the assistant the text alone: what went wrong and what to do about it are both in it.
+            # What a plugin's code said (canvas_words.KEY) stays one quoted line under that name.
+            words = {key: json.dumps(one, ensure_ascii=False) if isinstance(one, dict) and 'plugin_words' in one else one for key, one in value.items()}
+            said = [errors.text(value['error'])] + [label + words[key].strip() for key, label in (('message', ''), ('detail', 'Detail: '), ('fix', 'Next: '))
+                                                    if isinstance(words.get(key), str) and words[key].strip()]
+            return dict(content=[dict(type='text', text='\n'.join(said))],
                         structuredContent=value, isError=True)
         content = [dict(type='text', text=json.dumps(value, ensure_ascii=False, indent=1))]
         content += images
@@ -446,6 +475,9 @@ class Server:
             return c.schema(), []
         if name == 'freevideo_plan':
             return c.plan(dict(args, kind='generate')), []
+        from . import plugin_tools
+        if name in plugin_tools.TOOLS:
+            return plugin_tools.run(name, args, c), []
         from .schema import TOOL_KINDS
         if name in TOOL_KINDS:
             kind = TOOL_KINDS[name]
@@ -487,6 +519,18 @@ class Server:
                 path = path.replace('{id}', args.pop('id'))
             if method == 'GET' and wait is not None:
                 args['wait'] = wait
+            return (c.get(path, **args) if method == 'GET' else c.post(path, args)), []
+        from .schema import PLUGIN_PUBLISH_OPERATIONS, PLUGIN_PUBLISH_TOOLS
+        if name in PLUGIN_PUBLISH_TOOLS.values():
+            operation = next(op for op, tool in PLUGIN_PUBLISH_TOOLS.items() if tool == name)
+            method, path, _ = PLUGIN_PUBLISH_OPERATIONS[operation]
+            if '{owner}' in path:
+                from .. import plugin_registry
+                plugin_id = args.pop('id', None)
+                if not isinstance(plugin_id, str) or not plugin_registry.ID.fullmatch(plugin_id):
+                    raise ValueError('id must be <owner>/<name>, as freevideo_plugin_status lists it')
+                owner, _, plugin_name = plugin_id.partition('/')
+                path = path.replace('{owner}', owner).replace('{name}', plugin_name)
             return (c.get(path, **args) if method == 'GET' else c.post(path, args)), []
         if name in CANVAS_TOOLS.values() and wait is not None:
             args['wait'] = wait
@@ -716,6 +760,7 @@ def main(argv=None):
     if args.print_config:
         print_config(client.root)
         return 0
+    settle(client)
     sys.stdin.reconfigure(encoding='utf-8')
     sys.stdout.reconfigure(encoding='utf-8')
     Server(client).serve()

@@ -6,7 +6,9 @@ used before updating: the first earlier product version along those "from" notes
 passed over). When that one is not known or no longer complete, it is the newest earlier product version in the
 ledger whose executable and engine source are still complete. Going back keeps the works and settings (they are not part of either), switches the engine source
 the installation points at, makes the next start open the previous executable, and skips the version that was left
-(updates/rollback.json) so it is not reinstalled at once. A later release is offered as usual. Standard library only.
+(updates/rollback.json) so it is not reinstalled at once. A later release is offered as usual, but not installed by itself:
+updating by itself stops with a way back (updates/stopped.json) until the person updates or turns it on again. Standard
+library only.
 """
 import json
 import os
@@ -665,6 +667,78 @@ def updates_paused(root):
         return None
     note = note if isinstance(note, dict) else {}
     return dict(on=note.get('on') is not False, asked=True if note.get('asked') is True else None)
+
+
+STOPPED = 'stopped.json'
+
+
+def stop_updates(root, target, was):
+    """Updating by itself stops at `target`, the older version that is opened. `was`: the setting before, {'on', 'asked'}, for
+    when the person updates. Returns what puts the note back as it was, for a version that did not open. Not in
+    automatic-paused.json: the earlier versions that know that one turn the setting on again at their start."""
+    from .monitoring import save
+    path, before = _updates(root) / STOPPED, _read(_updates(root) / STOPPED)
+    save(path, dict(revision=target.get('revision'), product_version=target.get('product_version') or '', built_at=target.get('built_at'),
+                    on=was['on'] is True, asked=was['asked'] is True, at=time.time()), durable=True)
+
+    def undo():
+        try:
+            if before is None:
+                io_path(path).unlink()
+            else:
+                save(path, before, durable=True)
+        except OSError:
+            pass
+    return undo
+
+
+def _stop(root):
+    note = _read(_updates(root) / STOPPED)
+    return note if isinstance(note, dict) and isinstance(note.get('revision'), str) and type(note.get('built_at')) is int else None
+
+
+def _setting(note):
+    return dict(on=note.get('on') is True, asked=note.get('asked') is True)
+
+
+def updates_stopped(root, build):
+    """The setting as it was before updating by itself stopped at `build`, the version gone back to, or None."""
+    note = _stop(root)
+    return _setting(note) if note and note['revision'] == build.get('revision') else None
+
+
+def stopped_anywhere(root):
+    """The same for the last version gone back to, whichever that is."""
+    note = _stop(root)
+    return _setting(note) if note else None
+
+
+def forget_stop(root):
+    try:
+        io_path(_updates(root) / STOPPED).unlink()
+    except OSError:
+        pass
+
+
+def stop_ended(root, build):
+    """The setting to have again, once: `build` is newer than the version updating stopped at, so the person updated. None
+    when it was off before, nothing stopped, or the version that runs is that one or a still older one."""
+    note = _stop(root)
+    if not note or build.get('built_at', 0) <= note['built_at']:
+        return None
+    try:
+        io_path(_updates(root) / STOPPED).unlink()
+    except OSError:
+        return None     # it would be done again at every start, over what the person chose since
+    return _setting(note) if note.get('on') is True else None
+
+
+def opened_older(root, build):
+    """Whether a later version ran here last: this one was installed or opened by hand. Asked before this start is noted."""
+    from .release_notes import older
+    last = _last(root)
+    row = next((r for r in entries(root) if last and r['revision'] == last), None)
+    return row is not None and row['revision'] != build.get('revision') and older(_release(build), _release(row))
 
 
 def forward(root, build, fetch=False):

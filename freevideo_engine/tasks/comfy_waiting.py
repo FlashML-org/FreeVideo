@@ -10,7 +10,7 @@ queue, which answers /prompt and /queue there.
 
     waiting(port, known) -> [{prompt_id, node, view}]   in the order they run; known: prompt ids the store holds
     listed(row, known) -> node id | None              whether the queue lists this request; a paused queue holds those
-    signature(port) -> tuple                          what changes when that queue does (cheap to compare)
+    signature(port, waits=False) -> tuple             what changes when that queue does (cheap to compare)
     cancel(port, prompt_id) -> 'cancelled' | 'cancelling' | 'finished'
     first(port, prompt_id) -> 'moved' | 'first' | 'running' | 'finished' | 'unavailable'
 """
@@ -74,10 +74,13 @@ def rows(port):
     return list(running), sorted(pending, key=comfy_queue.number)
 
 
-def signature(port):
+def signature(port, waits=False):
+    """`waits`: whether something stands in the store's own line, which a setup holds back as well."""
     from .. import setup_under_way
     running, pending = rows(port)
-    return tuple(comfy_queue.ids(running)), tuple(comfy_queue.ids(pending)), (setup_under_way.asked() or {}).get('state')
+    # A setup matters to what stands in line only: with nothing there, its files are not read each second of a page that is open.
+    setup = (setup_under_way.asked() or {}).get('state') if running or pending or waits else None
+    return tuple(comfy_queue.ids(running)), tuple(comfy_queue.ids(pending)), setup
 
 
 def _node(row):

@@ -7,9 +7,11 @@ and tensor layout are dependencies. Never substitute a different schedule.
 import hashlib
 import json
 import math
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import struct
 import time
 from . import disk_space
@@ -34,20 +36,48 @@ def file_hash(path):
     return h.hexdigest()
 
 
-def asset_path(root, name):
+_REAL = {}                  # folder: (when it was asked, where it really leads)
+REAL_SECONDS = 2
+
+
+def _real(folder):
+    """Where a folder leads, asked once in REAL_SECONDS: the files of a model are looked at by the dozen."""
+    key, now = str(folder), time.monotonic()
+    kept = _REAL.get(key)
+    if kept is None or now - kept[0] >= REAL_SECONDS or not folder.is_absolute():
+        if len(_REAL) > 64:
+            _REAL.clear()
+        kept = _REAL[key] = now, folder.resolve()
+    return kept[1]
+
+
+def asset_path(root, name, *, look=False):
+    """Where an asset lies, which is never outside `root`. `look`: only to see whether it is there. Each path is then not followed from the
+    disk's root again; what is written, or read to be used, asks without it."""
     if not isinstance(name, str):
         raise ValueError('Invalid AdaLN asset path')
     parts = PurePosixPath(name)
     if (not isinstance(name, str) or not name or '\\' in name or ':' in name
             or parts.is_absolute() or any(p in ('..', '.') for p in name.split('/'))):
         raise ValueError('Invalid AdaLN asset path')
-    root = Path(root).resolve()
+    root = _real(Path(root)) if look else Path(root).resolve()
     path = root.joinpath(*parts.parts)
     try:
-        path.resolve().relative_to(root)
+        (_followed(path) if look else path.resolve()).relative_to(root)
     except ValueError as error:
         raise ValueError('AdaLN asset escapes the cache') from error
     return path
+
+
+def _followed(path):
+    """path.resolve() for a file in a folder just asked about: only one that is a link itself leads elsewhere."""
+    try:
+        here = os.lstat(path)
+    except OSError:
+        return _real(path.parent) / path.name
+    if stat.S_ISLNK(here.st_mode) or getattr(here, 'st_file_attributes', 0) & 0x400:        # a reparse point of Windows
+        return path.resolve()
+    return _real(path.parent) / path.name
 
 
 def tensor_header(path):
@@ -87,7 +117,7 @@ def sources_present(cache, manifest):
     every listed file at its size. Size only, no hashing; computing from them checks them as before."""
     rows = projection_groups(manifest)
     try:
-        return bool(rows) and all(asset_path(Path(cache), row['file']).stat().st_size == row['bytes'] for row in rows)
+        return bool(rows) and all(asset_path(Path(cache), row['file'], look=True).stat().st_size == row['bytes'] for row in rows)
     except (OSError, ValueError, KeyError, TypeError):
         return False
 

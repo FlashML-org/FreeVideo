@@ -3,6 +3,7 @@
 The installed engine owns resource policy, input caches, retries and history.
 This bridge only retains a request, supervises that CLI and forwards progress.
 """
+import functools
 import json
 import logging
 import math
@@ -1224,8 +1225,26 @@ class WholeVideoProgress:
         return self._render(self.last_message, now, heartbeat=True)
 
 
+@functools.lru_cache(maxsize=1)
 def source_root():
+    """This program's own folder: it stays where it is while it runs."""
     return Path(__file__).resolve().parents[1]
+
+
+# Where the installation's path leads, kept a little while: it is asked for by nearly every request and once a second by the
+# queue, and each time every folder above it was looked at.
+ROOT_SECONDS = 30.
+_roots = {}
+
+
+def _real_root(root, clock=time.monotonic):
+    key, now = str(root), clock()
+    kept = _roots.get(key)
+    if kept is None or not 0 <= now - kept[0] < ROOT_SECONDS:
+        if len(_roots) >= 16:
+            _roots.clear()
+        kept = _roots[key] = now, Path(plain(resolved(root)))
+    return kept[1]
 
 
 @plain_errors
@@ -1241,7 +1260,7 @@ def installation_root(source=None, environ=None):
     root = io_path(Path(selected).expanduser()) if selected else source
     if not root.is_absolute():
         root = source / root
-    return Path(plain(resolved(root)))
+    return _real_root(root)
 
 
 def engine_model_root(source=None, environ=None):

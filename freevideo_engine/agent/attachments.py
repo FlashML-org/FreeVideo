@@ -7,7 +7,7 @@ import re
 import threading
 import uuid
 
-from .. import private_store
+from .. import private_store, shared_file
 from . import media, schema
 
 FOLDER = 'freevideo/agent/assets'
@@ -49,7 +49,7 @@ def publish(input_root, temporary, name, original_name, info=None):
             pending = metadata.with_name('.attachment-' + uuid.uuid4().hex + '.tmp')
             try:
                 pending.write_text(json.dumps(dict(original_name=original_name), ensure_ascii=False), encoding='utf-8')
-                os.replace(pending, metadata)
+                shared_file.replace(pending, metadata)
             finally:
                 pending.unlink(missing_ok=True)
         # Identical bytes are already in place; replacing a file the page is reading fails on Windows.

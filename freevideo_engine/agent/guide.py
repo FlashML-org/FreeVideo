@@ -3,12 +3,14 @@
 Summarised from MiniMax's h3-prompt-writing skill (linked below) and FreeVideo's
 own prompt rules; the enhancement job applies the same contract.
 """
+import re
+
 from ..continuation import every_level
 from ..default_prompt import DEFAULT_PROMPT
 from ..reference_words import REFERENCE_WINS
 from .client import installation_language
 from .editing import HOW as EDIT_HOW
-from .schema import CAST_OPERATIONS, DRAMA_OPERATIONS, IMAGE_OPERATIONS, PROJECT_OPERATIONS, SESSION_OPERATIONS, WHITEBOX_OPERATIONS
+from .schema import CAST_OPERATIONS, DRAMA_OPERATIONS, IMAGE_OPERATIONS, PROJECT_OPERATIONS, PUBLISH_BY_PERSON, SESSION_OPERATIONS, WHITEBOX_OPERATIONS
 
 from .whitebox import SCENE_PROMPT
 
@@ -494,6 +496,35 @@ def page_language(lang=None):
     return _PAGE_LANGUAGE[0] if _PAGE_LANGUAGE else None
 
 
+# The word for a plugin in the languages of the page: what the make panel sends, and what the user says elsewhere.
+PLUGIN_WORDS = re.compile('plug-?in|插件|外掛|プラグイン|플러그인|complemento|extensi[oó]n|плаг[иі]н|eklenti', re.I)
+
+
+def plugin_rule(root, zh=False):
+    """What an assistant is told about making plugins while plugins are open. Assistants have a plugin feature of their own
+    and take "make a plugin" for that one; one connected with the copied text may have neither the skill nor the MCP tools."""
+    from ..plugin_port import guide
+    from .mcp import cli_command, client_config
+    make, port, command = guide('plugin-make'), guide('plugin-port'), cli_command(client_config(root), 'plugin')
+    if zh:
+        return ('插件。用户在这里说的“插件”，都指 FreeVideo 的插件，不是你自己程序的插件、模组、扩展或技能：'
+                '不要用你自己程序里做插件或技能的功能，也不要往 FreeVideo 插件文件夹以外的地方写插件（例如 ~/.claude）。'
+                '用户要做、改或移植插件时，先读完这份说明书，再照它做：' + make + '（给的是 GitHub 地址时，先调 plugins/port-check，再读 ' + port + '）。'
+                '用 freevideo_plugin_new、freevideo_plugin_check、freevideo_plugin_try 这些工具做；'
+                '当前会话没有这些 MCP 工具时，用命令行，步骤名相同：' + command + ' new --help。'
+                '发布由用户按页面上的键完成，页面不会为你显示登录卡或确认卡：不要调登录、发布、更新、下架这些工具。只回一句话，然后接着听用户说话。'
+                '用户要发布时说：“请按“发布”。在“做插件”面板里，插件做好后会出现这个键；在别处，它在插件的详情页上。”'
+                '要发布改动时说：“请按插件详情页上的“发布更新”；在“做插件”面板里，这个键叫“发布”。”'
+                '要下架时说：“这个版本还不能下架已发布的插件。”')
+    return ('Plugins. A "plugin" here always means a FreeVideo plugin, never a plugin, mod, extension or skill of your own '
+            'program: do not use your own program\'s feature or skill for making plugins, and write no plugin outside '
+            'FreeVideo\'s plugins folder (not in ~/.claude, for example). When the user wants a plugin made, changed or '
+            'ported, first read this whole file and then follow it: ' + make + ' (for a GitHub address, call '
+            'plugins/port-check first and then read ' + port + '). Make it with the tools freevideo_plugin_new, '
+            'freevideo_plugin_check and freevideo_plugin_try; when this session does not have these MCP tools, use the '
+            'command line, where the steps have the same names: ' + command + ' new --help. ' + PUBLISH_BY_PERSON)
+
+
 def connection_discovery(root, base, lang=None):
     from . import API_VERSION
     from .schema import PREFIX
@@ -548,24 +579,52 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False, cards=No
     """Public bootstrap text contains locations and commands, never credential values."""
     import json
     from pathlib import Path
+    from urllib.parse import urlsplit
     from .cards import said
     from .mcp import ARGUMENTS, ARGUMENTS_ZH, SCRIPTS, SCRIPTS_ZH, client_config
-    from .schema import PREFIX, contracts
+    from .schema import PREFIX, contracts, plugin_publishing_enabled
     lang = lang or page_language() or installation_language(root)
     zh = lang == 'zh'
     config = client_config(root)
     token_file = str(Path(root).resolve() / 'agent' / 'token')
+    # An http address is opened with http.client: build_opener reads the system certificate store even for plain http.
+    # A certificate the user supplied may be self-signed: it is not verified where the token stays on this computer.
+    url = urlsplit(base)
+    unverified = url.scheme == 'https' and url.hostname in ('127.0.0.1', '::1', 'localhost')
+    if url.scheme == 'https':
+        imports = 'import json, pathlib, ssl, urllib.request' if unverified else 'import json, pathlib, urllib.request'
+        handlers = 'urllib.request.ProxyHandler({})' + (', urllib.request.HTTPSHandler(context=context)' if unverified else '')
+        send = [
+            '    req = urllib.request.Request(base + path, data=data, method=method,',
+            '        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})',
+            '    opener = urllib.request.build_opener(' + handlers + ')',
+            '    with opener.open(req) as response: return json.load(response)',
+        ]
+    else:
+        imports = 'import json, pathlib, http.client, urllib.parse'
+        send = [
+            '    url = urllib.parse.urlsplit(base + path)',
+            '    connection = http.client.HTTPConnection(url.netloc)  # never uses a proxy',
+            '    connection.request(method, url._replace(scheme="", netloc="").geturl(), body=data,',
+            '        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})',
+            '    response = connection.getresponse()',
+            '    answer = response.read().decode(errors="replace")',
+            '    connection.close()',
+            '    if response.status >= 400: raise RuntimeError("HTTP %s: %s" % (response.status, answer))',
+            '    return json.loads(answer)',
+        ]
     # The executable/API/credential locations come from this running installation.
     example = '\n'.join([
-        'import json, pathlib, urllib.request',
+        imports,
         'base = ' + repr(base + PREFIX),
         'token = pathlib.Path(' + repr(token_file) + ').read_text().strip()',
+        *(['# The server on this computer may use a self-signed certificate.',
+           'context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)',
+           'context.check_hostname = False',
+           'context.verify_mode = ssl.CERT_NONE'] if unverified else []),
         'def call(method, path, body=None):',
         '    data = None if body is None else json.dumps(body).encode()',
-        '    req = urllib.request.Request(base + path, data=data, method=method,',
-        '        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})',
-        '    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))',
-        '    with opener.open(req) as response: return json.load(response)',
+        *send,
         '# client is the name the user sees as connected: put your own, for example "Claude Code" or "Codex".',
         'call("POST", "/connect/hello", {"client": "Local Agent", "via": "http"})',
         'print(call("GET", ""))',
@@ -617,27 +676,27 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False, cards=No
                 'If you stop after "connected", nobody hears the user. The text below is long: read all of it, in parts, not only the beginning.'),
         # An agent connecting again while the user's conversation is under way has greeted there once already.
         first_reply=(('用中文回复用户；如果用户改用其他语言，就跟随用户。用户所在的对话已经开始了：连接后不要自我介绍，'
-                      '也不要说“已连接”，先调一次等待接口，回应里的 before 是这段对话的最后几句；什么都不说，等用户开口再接着做。'
+                      '也不要说“已连接”，先调一次等待接口，回应里的 before 是这段对话的最后几句；什么都不说，等用户开口，按用户说的做。以前的要求，用户再提起才做。'
                       '不要自行启动任务。' if zh else
                       'Reply to the user in English; if the user switches languages, follow their language. '
                       'The user is in a conversation that has already begun: after connecting do not introduce yourself '
                       'and do not say that you are connected. Call the wait once; "before" in its answer holds the last '
-                      'lines of that conversation. Say nothing until the user speaks, then carry on from there. '
+                      'lines of that conversation. Say nothing until the user speaks, then do what they say; take up an earlier request only when they ask for it again. '
                       'Do not start any task yourself.') if resumed else (
                         '用中文回复用户；如果用户改用其他语言，就跟随用户。连接后先用通俗的话告诉用户你能做“先介绍这几样”里的事，'
                         '只说这几样，并举两三个用户可以提出的要求。不要报版本号，不要念接口名。'
-                        '不要自行启动任务，等待用户提出要求。如果第一次等待的回应说这段对话已经在进行，就不再介绍，接着之前的做。' if zh else
+                        '不要自行启动任务，等待用户提出要求。如果第一次等待的回应说这段对话已经在进行，就不再介绍，等用户开口；以前的要求，用户再提起才做。' if zh else
                         'Reply to the user in English; if the user switches languages, follow their language. '
                         'After connecting, first reply in plain words: tell the user you can do the things under '
                         '"Introduce these", only those, and give two or three requests they can say. Do not quote version '
                         'numbers or endpoint names. Do not start any task yourself; wait for the user to ask. If the first wait says '
-                        'the conversation is already under way, do not introduce yourself again; carry on from it.')),
+                        'the conversation is already under way, do not introduce yourself again: wait for the user to speak, and take up an earlier request only when they ask for it again.')),
         introduce=introduction(zh, offers or {}),
         conversation='用户会在 FreeVideo 的“AI 全自动”页里直接和你说话，你的话也显示在那里。'
                      '连接后先调一次等待接口 GET ' + base + PREFIX + '/inbox?wait=0（MCP 用不带 id 的 freevideo_wait），'
                      '回应里的 session 就是用户现在所在的对话（用户新开或换到另一段对话时它会变，话总是发到最近一次等待给的那个 session）；往 POST ' + base + PREFIX + '/sessions/{session}/events 发 '
                      '{"type":"message","text":"…"}（MCP 用 freevideo_session_post）。在这里先只说一句话，不超过 20 个字，'
-                     '不列条目、不举例（页面上已经有例句），例如“连上了。请说明想做什么视频。”'
+                     '不列条目、不举例（页面上已经有例句），例如“连上了。请说明想做什么。”'
                      '你自己窗口里的那段介绍照常说，但它不是这一轮的结尾：说完紧接着去调等待接口。'
                      '然后守在这段对话里：再调等待接口，用户一说话它马上返回，否则到 wait 的秒数才返回。它的回答要完整打印，不要截断：里面的 next 写着用户要的事怎么做。能让一条命令等 10 分钟的（例如 Claude Code，把 Bash 的 timeout 设为 600000），以后都用 wait=540，空等就不会反复消耗额度；做不到的用 wait=50。"again": true 表示用户还没说话，'
                      '马上再调下一次，一次接一次，不限次数。页面只在等待接口开着、或你上一次调用后 90 秒内显示你在听；'
@@ -658,7 +717,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False, cards=No
                      'without id). Its "session" is the conversation the user is in (it changes when the user opens or returns to another one; always post to the session the latest wait named); POST ' + base + PREFIX + '/sessions/{session}/events '
                      'with {"type":"message","text":"..."} (MCP: freevideo_session_post). Say only one short sentence '
                      'there first, at most 12 words, no list and no examples (the page already shows examples), for example '
-                     '"Connected. Describe the video or picture you want.", in the language the user writes to you in. Give the introduction in your own window as usual, but it '
+                     '"Connected. What would you like to make?", in the language the user writes to you in. Give the introduction in your own window as usual, but it '
                      'does not end your turn: right after it, call the wait. Then stay in this conversation: call the wait again; it answers as soon as the user speaks, or after the seconds in wait. Print its answer whole, never cut: `next` in it says how to do what the user asks. If one command of yours may run for 10 minutes (Claude Code: Bash with timeout 600000), use wait=540 from now on, so that waiting does not keep using up the user\'s allowance; otherwise wait=50. '
                      '"again": true means the user has not spoken yet, so call it again at once, time after time, with no '
                      'limit. The page shows you as listening only while a wait is open or within 90 seconds of your last call; what the user '
@@ -676,7 +735,7 @@ def connection_guide(root, base, lang=None, offers=None, resumed=False, cards=No
                      'window (a summary ends your turn, and then nobody hears the next thing the user says); call the wait '
                      'again right away, and keep waiting however many waits come back empty. Do not create another session for this conversation. '
                      'Stop only when the user clearly tells you to.',
-        rules=RULES_ZH if zh else RULES,
+        rules=(RULES_ZH if zh else RULES) + ([plugin_rule(root, zh)] if plugin_publishing_enabled() else []),
         fallback='你就装在这台电脑上，只是命令连不上网络：照最前面给 Codex 的那一段做，不要让用户换助手。'
                  '你不在这台电脑上运行（例如网页里的聊天），才如实告诉用户：'
                  '“连接不到您电脑上的 FreeVideo，请改用安装在这台电脑上的 AI 助手。”'
@@ -768,6 +827,8 @@ _EVERY_LEVEL = ('continue_from takes any quality but "fast", with no preview; a 
 
 def guide():
     """The guide as this computer has it: which levels a video that goes on from another takes is asked when it is read."""
+    from .errors import listed
+    now = dict(GUIDE, errors={code: GUIDE['errors'][code] for code in listed()})
     if not every_level():
-        return GUIDE
-    return dict(GUIDE, timing=[line.replace(_TWO_PASSES, _EVERY_LEVEL) for line in GUIDE['timing']])
+        return now
+    return dict(now, timing=[line.replace(_TWO_PASSES, _EVERY_LEVEL) for line in GUIDE['timing']])

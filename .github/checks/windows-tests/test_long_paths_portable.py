@@ -355,8 +355,12 @@ class PortableIOTests(PortableFixture, unittest.TestCase):
         self.enterContext(patch.object(sys, 'argv', ['FreeVideo.exe']))
         self.enterContext(patch.object(sys, 'frozen', False, create=True))
         ui = self.enterContext(patch.object(modern_launcher, 'create_ui', return_value=(Mock(), Mock(), Mock(), Mock())))
+        # The window itself is not part of this: neither what Qt prepares for it nor what listens once it is there.
+        ahead = self.enterContext(patch.object(modern_launcher, 'window_ahead')).return_value
+        for name in ('watch_opened_links', 'after_first_picture'):
+            self.enterContext(patch.object(modern_launcher, name))
         modern_launcher.main(session)
-        ui.assert_called_once_with(session, instance=None)
+        ui.assert_called_once_with(session, instance=None, ahead=ahead)
         forward.assert_not_called()
         client.assert_not_called()
 

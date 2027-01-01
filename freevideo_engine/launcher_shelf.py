@@ -35,7 +35,7 @@ def _listed(view):
 def _question(view, identity):
     """What the question before deleting a row is made of; None where it is not in the list."""
     row = next((row for row in _rows(view) if row['id'] == identity), None)
-    said = row and [row.get('can'), row.get('resets') or [], row.get('used') or {}, bool(row.get('last')), bool(row.get('again'))]
+    said = row and [row.get('can'), row.get('resets') or [], row.get('used') or {}, bool(row.get('last')), bool(row.get('again')), bool(row.get('now'))]
     return said and json.dumps(said, sort_keys=True)
 
 

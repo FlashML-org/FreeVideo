@@ -1,1 +1,0 @@
-export{t as default,n as firstFrame,r as warm}from"./creation-DHT8lAr8.js";

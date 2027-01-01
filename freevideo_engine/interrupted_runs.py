@@ -21,7 +21,7 @@ import shutil
 import threading
 import time
 
-from . import jobs_journal
+from . import jobs_journal, shared_file
 from .long_paths import io_path
 from .runtime_alias import is_junction
 
@@ -214,7 +214,7 @@ def _write_image_record(folder, key, report_id, snapshot, started):
     folder = io_path(folder)
     temporary = folder / (RECORD + '.partial')
     temporary.write_text(json.dumps(state, allow_nan=False), encoding='utf-8')
-    os.replace(temporary, folder / RECORD)
+    shared_file.replace(temporary, folder / RECORD)
 
 
 def image_start(output_root, key, report_id, snapshot):
@@ -262,7 +262,7 @@ def image_end(folder):
             try:
                 temporary = folder / (RECORD + '.partial')
                 temporary.write_text(json.dumps(dict(kind='image', status='ended')), encoding='utf-8')
-                os.replace(temporary, record)
+                shared_file.replace(temporary, record)
             except OSError:
                 _LOG.debug('The picture\'s record could not be closed.', exc_info=True)
         shutil.rmtree(folder, ignore_errors=True)

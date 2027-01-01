@@ -2149,8 +2149,12 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     # Try the next ranked candidate promptly. The final candidate gets bounded
     # retries; every mirror must honor the retained prefix, with no silent reset.
     measured_rates = {}
-    one_connection = set()      # (source, route) that did not give the file in parts, or not several at once
+    no_parts = set()            # (source, route) that did not give the file in parts
+    one_connection = set()      # those that give it over one connection only
     broke_early = {}            # (source, route) -> how often in a row several connections broke off before they brought much
+    # After two of those one connection fetches some parts, and then several are tried again: a network that was away for a moment
+    # looks the same. Only where one did it and several broke off twice more is it the source.
+    alone, alone_did, no_better = set(), set(), set()
     left_slow = set()
     unresolved = set()
     # Sources whose answer ended early without an error and is part of the prefix that is there now. Mostly the connection
@@ -2227,9 +2231,15 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 except CurlUnavailable as error:
                     without_curl(error, name, route, url)
                     break
-                connections = 1 if (validate_url or updating or max_seconds is not None or (name, route) in one_connection
+                way = name, route
+                connections = 1 if (validate_url or updating or max_seconds is not None or way in no_parts
                                     ) else download_parts.wanted(partial, size, network)
-                parts = download_parts.Parts(partial, size, connections) if connections > 1 else None
+                parts = None
+                if connections > 1:
+                    if way in one_connection or way in alone:
+                        connections = 1
+                    if connections > 1 or way in alone or any(count for _, count, _ in download_parts.pieces(partial)):
+                        parts = download_parts.Parts(partial, size, connections, few=way in alone)
                 if parts:
                     offset = parts.held()
                 event(network, category=category, source=name, route=route, file=path.name, action='attempt', method='curl', cycle=cycle, resume_bytes=offset,
@@ -2260,11 +2270,10 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     if parts.plain():
                         command = several
                     else:
-                        one_connection.add((name, route))
+                        no_parts.add(way)
                         parts.ended('')
                         parts, offset = None, download_parts.join(partial)
-                if not parts:
-                    download_parts.forget(partial)      # what was ahead comes once more with the rest
+                if not parts:       # what lies ahead stays: should this one break off before it gets there, the next goes on with it
                     if offset:
                         command += ['--continue-at', str(offset)]
                 try:
@@ -2274,7 +2283,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     if parts:
                         # Nothing against curl yet: it was to start in the folder of the file, which only several connections need.
                         parts.ended('')
-                        one_connection.add((name, route))
+                        no_parts.add(way)
                         event(network, category=category, source=name, route=route, file=path.name, action='parts-ended',
                               reason='not-started', resume_bytes=offset, connections=1)
                         tries += 1
@@ -2286,6 +2295,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 oversized = None
                 stalled = False
                 slow = False
+                too_far = False
                 faster = None
                 compare = dict(thread=None, rates={}, checks=0, at=started + SWITCH_AFTER_SECONDS, current=0.)
                 # An update also weighs the same source on its other route (a working but slow system proxy
@@ -2311,6 +2321,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                             if keep_going:
                                 gave(name, original_url)
                         now = time.monotonic()
+                        if parts and parts.too_far():
+                            too_far = True
+                            break
                         if now-last_body > stall_limit:
                             stalled = True
                             break
@@ -2389,16 +2402,44 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         continue
                 current_size = parts.held() if parts else partial.stat().st_size if partial.exists() else 0
                 if parts:
-                    if (current_size < size and process.returncode not in (23, 35) and not parts.away(process.returncode, status)
+                    if current_size > offset:
+                        no_better.discard(way)
+                    if current_size < size and (too_far or process.returncode == 0 and current_size > offset and not parts.whole_answers):
+                        # What this try was for is here, or the gaps are to come first: on with the rest.
+                        if connections == 1 and way in alone:
+                            alone.discard(way)
+                            alone_did.add(way)
+                        elif parts.got_on():
+                            alone_did.discard(way)
+                        broke_early.pop(way, None)
+                        tries += 1
+                        continue
+                    if connections == 1:
+                        if parts.no_parts(process.returncode, status) or not process.returncode and current_size < size:
+                            no_parts.add(way)       # also where all went well and nothing came
+                            tries += 1
+                            continue
+                        if parts.away(process.returncode, status):      # it was not for the several connections
+                            alone.discard(way)
+                            broke_early.pop(way, None)
+                            no_better.add(way)
+                    elif (current_size < size and process.returncode not in (23, 35)
+                            and not parts.away(process.returncode, status, way in no_better)
                             and not (stalled or slow or oversized or faster is not None)):
                         # Not a word against the source yet: it is asked once more, in the usual way where it does not give parts, or
                         # where several connections twice broke off before they had brought much.
-                        broke_early[name, route] = 0 if parts.got_on() else broke_early.get((name, route), 0) + 1
-                        if parts.refused(process.returncode, status) or broke_early[name, route] == 2:
-                            one_connection.add((name, route))
+                        broke_early[way] = 0 if parts.got_on() else broke_early.get(way, 0) + 1
+                        if parts.got_on():
+                            alone_did.discard(way)
+                        if parts.no_parts(process.returncode, status):
+                            no_parts.add(way)
+                        elif parts.refused(process.returncode, status) or broke_early[way] == 2 and way in alone_did:
+                            one_connection.add(way)
+                        elif broke_early[way] == 2:
+                            alone.add(way)
                         event(network, category=category, source=name, route=route, file=path.name, action='parts-ended',
                               reason='curl-%d' % process.returncode, http_status=parts.said(status), resume_bytes=current_size,
-                              connections=1 if (name, route) in one_connection else connections)
+                              connections=1 if way in no_parts | one_connection | alone else connections)
                         if parts.lets_go(status):
                             retry_wait(network, 0, delays=(parts.lets_go(status),), action='connections-let-go', category=category, source=name,
                                        route=route, file=path.name)

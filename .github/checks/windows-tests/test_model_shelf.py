@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -330,6 +331,63 @@ class Shelf(test_beside_install.Installed):
         self.assertTrue(base.is_dir())
         self.assertEqual(set(self.models()['second']['loras']), {'four'})
         self.readable()
+
+    def a_model_of_its_own(self, state):
+        """A video model with a folder of its own, of which the queue says `state`."""
+        from freevideo_engine.model_store import Store
+        folder = self.root / 'apart'
+        folder.mkdir()
+        (folder / 'weights').write_bytes(b'x' * 50)
+        provider = mock.Mock(model=dict(id='magi-2', label='MAGI-2'), rows=lambda: [dict(id='magi-2', bytes=80, ready=state == 'ready')], remove=lambda _: shutil.rmtree(folder))
+        self.packs.append(('magi-2', 'part', provider, lambda: [folder], 'provider'))
+        queue = Store(self.root, [])
+        queue.update(lambda value: value['rows'].update({'magi-2': dict(state=state, done=50, total=80, reason='disk_space', more=dict(need=9, free=1))}))
+        return queue
+
+    def test_deleting_the_video_model_in_use_goes_back_to_the_usual_one(self):
+        from freevideo_engine import chosen_video_model
+        for used in ('magi-2', chosen_video_model.OWN):
+            with self.subTest(used=used), mock.patch.object(accel_use, 'shown', lambda: True):
+                chosen_video_model.choose(self.root, used)
+                self.a_model_of_its_own('ready')
+                self.assertEqual(self.shelf()['magi-2']['can'], 'delete')
+                model_shelf.act(self.root, 'magi-2', 'delete')
+                self.over()
+                self.assertNotIn('magi-2', self.shelf())
+                self.assertEqual(chosen_video_model.current(self.root), chosen_video_model.OWN)
+                self.packs.clear()
+
+    def test_what_a_stopped_download_had_goes_and_the_queue_says_nothing_of_it(self):
+        for state in ('paused', 'failed'):
+            with self.subTest(state=state):
+                queue = self.a_model_of_its_own(state)
+                model_shelf.act(self.root, 'magi-2', 'delete')
+                self.over()
+                said = queue.read()['rows']['magi-2']
+                self.assertEqual((said['state'], said['done'], said['reason'], 'more' in said), ('absent', 0, None, False))
+                self.packs.clear()
+
+    def test_a_video_that_waits_for_it_is_made_first_and_half_a_model_goes_at_once(self):
+        from freevideo_engine import beside_use
+        jobs = self.root / 'out' / 'FreeVideo' / '.agent' / 'jobs'
+        jobs.mkdir(parents=True)
+        video = jobs / ('j' + '1' * 32 + '.json')
+        with mock.patch.object(beside_use, '_output', lambda root: self.root / 'out'), mock.patch('freevideo_engine.installed_files.recorded', lambda root: {}):
+            for state in ('ready', 'paused'):
+                with self.subTest(state=state):
+                    video.write_text(json.dumps(dict(id='j1', status='waiting', kind='generate', spec=dict(prompt='x', video_model='magi-2'))))
+                    self.a_model_of_its_own(state)
+                    model_shelf.act(self.root, 'magi-2', 'delete')
+                    if state == 'ready':
+                        for _ in range(100):
+                            if self.shelf()['magi-2']['state'] == 'waiting':
+                                break
+                            time.sleep(.05)
+                        self.assertEqual(((self.root / 'apart' / 'weights').is_file(), self.shelf()['magi-2']['state']), (True, 'waiting'))
+                        video.unlink()
+                    self.over()
+                    self.assertFalse((self.root / 'apart').exists())
+                    self.packs.clear()
 
     def test_deleting_a_piece_leaves_the_rest(self):
         from freevideo_engine.model_store import Store

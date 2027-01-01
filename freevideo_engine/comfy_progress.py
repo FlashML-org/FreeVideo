@@ -79,7 +79,7 @@ class ProgressState:
                 'sampling_plan', 'bytes_per_second', 'block', 'blocks', 'elapsed_seconds', 'step_elapsed_seconds',
                 'estimated_step_seconds', 'remaining_seconds', 'display_fraction',
                 'estimated', 'uniform_remaining_steps', 'overall', 'retry', 'warning', 'kernel_cache_note',
-                'new_request', 'reset', 'result', 'report_id', 'compatibility', 'memory_tight', 'references', 'chain',
+                'new_request', 'reset', 'result', 'report_id', 'inner', 'compatibility', 'memory_tight', 'references', 'chain',
                 'frame_preview', 'waiting_task', 'route_note')
         value = deepcopy({key: message[key] for key in keys if key in message})
         if message.get('task_id'):

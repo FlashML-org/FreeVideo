@@ -206,7 +206,7 @@ def issue_url(error, version=None, title=None, zh=False, environment='', diagnos
     notes = [scrub(line).strip() for line in diagnostics if str(line).strip()]
 
     def build(body):
-        params = {'template': 'bug_launcher.yml', 'title': f'[{place}] ' + (str(title).strip() if title else place),
+        params = {'template': 'bug_launcher.yml', 'title': f'[{place}] ' + (' '.join(scrub(title).split())[:200] if title else place),
                   'problem': problem[:MAX_PROBLEM], 'report': body}
         if version:
             params['version'] = 'v' + str(version).lstrip('v')

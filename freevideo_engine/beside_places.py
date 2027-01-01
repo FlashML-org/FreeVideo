@@ -100,8 +100,9 @@ def of_another(root, place):
     try:
         if first == Path(root) or not os.path.isdir(io_path(first)) or os.path.samefile(io_path(first), io_path(root)):
             return False                # the last two: this installation was moved, or has two names
+        from . import part_places
         own = mark(place)               # by that too: its disk may have another letter now
-        return any(Path(place) == Path(row['path']) or own and own == row['id'] for row in read(first)['folders'])
+        return any(Path(place) == Path(row['path']) or own and own == row['id'] for row in [*read(first)['folders'], *part_places.known(first)])
     except OSError:
         return True
 
@@ -123,20 +124,27 @@ def _inside(place):
     return found and found[1]
 
 
-def follow(root, renamed):
-    """A chosen disk is connected again under another letter or name: its places are read from there from now on, and nothing has
-    to be chosen or fetched again. Known by the id in the folder itself. `renamed({old: new})` is told before
-    that is written down, so that what fails is done again the next time. Returns whether there was one."""
-    said = read(root)
-    lost = {row['path']: (row['id'], inside) for row in said['folders'] if row['id'] and not os.path.isdir(io_path(row['path'])) and (inside := _inside(row['path']))}
+def found_again(root, rows):
+    """{path: (where it is now, what its disk is called)} of those places of `rows` that are not where they were, and whose disk is connected
+    under another letter or name. Known by the id in the folder itself."""
+    lost = {row['path']: (row['id'], inside) for row in rows if row['id'] and not os.path.isdir(io_path(row['path'])) and (inside := _inside(row['path']))}
     if not lost:
-        return False
+        return {}
     found = {}
     disks = [disk for disk in disk_space.volumes() if not disk.get('disconnected')]
     for old, (own, inside) in lost.items():
         there = {str(place): disk['name'] for disk in disks if mark(place := Path(disk['mount']) / inside) == own and not of_another(root, place)}
         if len(there) == 1:             # with a copy of that disk beside it nobody can tell which one is meant
             found[old] = next(iter(there.items()))
+    return found
+
+
+def follow(root, renamed):
+    """A chosen disk is connected again under another letter or name: its places are read from there from now on, and nothing has
+    to be chosen or fetched again. Known by the id in the folder itself. `renamed({old: new})` is told before
+    that is written down, so that what fails is done again the next time. Returns whether there was one."""
+    said = read(root)
+    found = found_again(root, said['folders'])
     if not found:
         return False
     renamed({old: new for old, (new, _) in found.items()})
@@ -161,9 +169,20 @@ def _disk_there(place):
         return False
 
 
-def make(root, folder):
-    """The folder for this installation's models in `folder`, made and written to. OSError: nothing can be saved there."""
+def make(root, folder, known=()):
+    """The folder for this installation's models in `folder`, made and written to. OSError: nothing can be saved there. `known`: other
+    places that are this installation's."""
     from .monitoring import save
+    place = placed(root, folder, known)
+    io_path(place).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=io_path(place)):
+        pass
+    save(place / OWNER, dict(root=str(root), id=mark(place) or uuid.uuid4().hex), durable=True)
+    return place
+
+
+def placed(root, folder, known=()):
+    """Which folder that is; nothing is made."""
     folder = Path(folder)
     base = folder.parent if folder.name.startswith(FOLDER) else folder
     for name in (FOLDER, *(FOLDER + ' %d' % number for number in range(2, 100))):
@@ -174,11 +193,7 @@ def make(root, folder):
             said = None if not io_path(place).exists() or os.path.isdir(io_path(place)) and not os.listdir(io_path(place)) else ''
         except (ValueError, KeyError, TypeError):
             said = ''
-        if place in others(root) or said is None or said == str(root):
-            io_path(place).mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryFile(dir=io_path(place)):
-                pass
-            save(place / OWNER, dict(root=str(root), id=mark(place) or uuid.uuid4().hex), durable=True)
+        if place in others(root) or str(place) in known or said is None or said == str(root):
             return place
     raise FileExistsError(str(base))
 

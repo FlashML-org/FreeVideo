@@ -55,18 +55,23 @@ export async function loadCatalog(tag, base = import.meta.url, fetcher = globalT
     try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
 }
 
-// Where the language files are read from: web/locales next to this file on the ComfyUI pages. A page that bundles this
-// file somewhere else (the standalone page in /app/) names the folder that holds locales/ in
-// <meta name="freevideo-locales" content="/app/">, so the file is not looked for beside the bundle.
-export function localesBase(doc = globalThis.document, here = globalThis.location?.href) {
+// Where the language files are read from: the server gives them at /app/locales/ (an installation carries them as one packed
+// file), from ComfyUI's own page too, where this file is under /extensions/. The standalone page in /app/ names the folder
+// that holds locales/ in <meta name="freevideo-locales" content="/app/">, so the file is not looked for beside the bundle.
+export function localesBase(doc = globalThis.document, here = globalThis.location?.href, from = import.meta.url) {
     const named = doc?.querySelector?.('meta[name="freevideo-locales"]')?.getAttribute?.('content');
-    if (!named) return import.meta.url;
-    try { return new URL(named, here).href; } catch { return import.meta.url; }
+    const own = String(from), at = own.indexOf('/extensions/');
+    if (!named) return at < 0 ? own : `${own.slice(0, at)}/app/`;
+    try { return new URL(named, here).href; } catch { return own; }
 }
 
 const wanted = fileLanguage();
+// On ComfyUI's page a server that does not give them at /app/locales/ has them beside this file.
+export async function firstCatalog(tag, base, own = import.meta.url, fetcher = globalThis.fetch) {
+    return await loadCatalog(tag, base, fetcher) ?? (base !== own && own.includes('/extensions/') ? await loadCatalog(tag, own, fetcher) : null);
+}
 // The texts of the page's language when it is neither English nor Simplified Chinese, otherwise null.
-export const CATALOG = wanted && typeof globalThis.fetch === 'function' ? await loadCatalog(wanted, localesBase()) : null;
+export const CATALOG = wanted && typeof globalThis.fetch === 'function' ? await firstCatalog(wanted, localesBase()) : null;
 // The language the page shows, as a language file's tag.
 export const LANGUAGE = CATALOG ? wanted : isChinese() ? 'zh-Hans' : 'en';
 if (CATALOG && globalThis.document?.documentElement) globalThis.document.documentElement.dataset.fvLanguage = LANGUAGE;
