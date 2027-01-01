@@ -2784,7 +2784,7 @@ ApplicationWindow {
                                 objectName: "updatesRow"
                                 Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 8
                                 // The link is one line, so it needs its whole width there.
-                                columns: parent.width - checkUpdatesButton.implicitWidth - columnSpacing >= Math.max(updatesTitle.implicitWidth, updatesNote.implicitWidth) ? 2 : 1
+                                columns: parent.width - checkUpdatesButton.implicitWidth - columnSpacing >= Math.ceil(Math.max(updatesTitle.implicitWidth, updatesNote.implicitWidth)) + 1 ? 2 : 1
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 2
                                     FText { id: updatesTitle; text: t("Updates", "更新"); Layout.fillWidth: true }
