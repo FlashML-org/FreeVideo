@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.parse
 
-from .long_paths import io_path
+from .long_paths import io_path, plain
 
 KINDS = {'.mp4': 'video', '.webm': 'video', '.gif': 'animated', '.webp': 'animated',
          '.png': 'image', '.jpg': 'image', '.jpeg': 'image'}
@@ -195,8 +195,8 @@ def view(store, release, *, fetch):
         store.start(value, 'poster')
     if media is None and fetch:
         store.start(value, 'media')
-    return dict(kind=kind(value), poster=poster.resolve().as_uri() if poster else '',
-                source=media.resolve().as_uri() if media else '', key=value['sha256'][:16])
+    return dict(kind=kind(value), poster=Path(plain(poster.resolve())).as_uri() if poster else '',
+                source=Path(plain(media.resolve())).as_uri() if media else '', key=value['sha256'][:16])
 
 
 def download(url, limit, seconds):

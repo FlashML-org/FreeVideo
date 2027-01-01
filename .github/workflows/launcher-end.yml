@@ -8,6 +8,7 @@ on:
       - .github/workflows/launcher-end.yml
       - .github/checks/launcher_end.py
       - .github/checks/accel_window.py
+      - .github/checks/updated_window.py
       - .github/checks/own_tests.py
       - .github/checks/accel_asked.py
 
@@ -119,12 +120,27 @@ jobs:
           if ($LASTEXITCODE) { throw 'the package was not described' }
           python -B .github/checks/accel_window.py "$env:RUNNER_TEMP/rel/new" "$env:RUNNER_TEMP/walk"
           exit $LASTEXITCODE
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          persist-credentials: false
+          ref: 24cfd795767a611b6d97b27a30c2858e8e9b87ed   # 0.8.1
+          path: before
+      - name: Every page of the window as it is after a small update, and the same in 0.8.1
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          python -B .github/checks/updated_window.py . before "$env:RUNNER_TEMP/updated"
+          exit $LASTEXITCODE
       - name: Pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: windows-accel-window
-          path: ${{ runner.temp }}/walk/pictures
+          path: |
+            ${{ runner.temp }}/walk/pictures
+            ${{ runner.temp }}/updated/pictures
           if-no-files-found: ignore
           retention-days: 7
   windows-own-tests:

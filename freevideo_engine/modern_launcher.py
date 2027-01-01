@@ -79,7 +79,7 @@ def launcher_open(name):
 
 def _ask_version(old, new, write):
     try:
-        from PySide6.QtCore import QObject, QUrl, Slot
+        from PySide6.QtCore import QObject, Slot
         from PySide6.QtGui import QFont
         from PySide6.QtQml import QQmlApplicationEngine
         from PySide6.QtWidgets import QApplication
@@ -105,7 +105,7 @@ def _ask_version(old, new, write):
         context.setContextProperty('older', older)
         context.setContextProperty('olderWords', words)
         context.setContextProperty('backend', dict(fontFamily=QFont().family()))      # FText reads the font from it
-        engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/OlderVersion.qml')))
+        engine.load(file_url(Path(__file__).parent / 'launcher/OlderVersion.qml'))
         if not engine.rootObjects():
             return None, False
         app.exec()
@@ -166,6 +166,16 @@ def multimedia_available():
         return False
 
 
+def file_url(path):
+    """A file or folder of this computer as an address for Qt.
+
+    After a small update the launcher's code is read from a folder spelled with Windows' \\\\?\\ in front. A page opened
+    by such an address opens, but what it names relative to itself (another page, a picture) is then looked for in a place
+    that does not exist. Qt finds a long path by its ordinary name too."""
+    from PySide6.QtCore import QUrl
+    return QUrl.fromLocalFile(plain(path))
+
+
 def launcher_icon():
     from PySide6.QtGui import QIcon
     if sys.platform == 'darwin' and getattr(sys, 'frozen', False):
@@ -173,9 +183,9 @@ def launcher_icon():
         icon = QIcon(str(Path(sys.executable).parent.parent / 'Resources/FreeVideo.icns'))
         if not icon.isNull():
             return icon
-    icon = QIcon(str(Path(__file__).parent / 'assets/icon.ico'))
+    icon = QIcon(plain(Path(__file__).parent / 'assets/icon.ico'))
     if icon.isNull():
-        icon = QIcon(str(Path(__file__).parent / 'assets/icon.png'))
+        icon = QIcon(plain(Path(__file__).parent / 'assets/icon.png'))
     return icon
 
 
@@ -856,7 +866,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
                     session.action_notice = 'folder_open_failed'
                     self.refresh()
                 return
-            self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
+            self.invoke(QDesktopServices.openUrl, file_url(folder.resolve()))
 
         @Slot(str)
         def openModelFolder(self, place=''):
@@ -882,7 +892,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
                     session.action_notice = 'folder_open_failed'
                     self.refresh()
                 return
-            self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
+            self.invoke(QDesktopServices.openUrl, file_url(folder.resolve()))
 
         @Slot()
         def openShortcutTarget(self):
@@ -910,7 +920,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
                 session.action_notice = 'folder_open_failed'
                 self.refresh()
                 return
-            self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
+            self.invoke(QDesktopServices.openUrl, file_url(folder.resolve()))
 
         @Slot()
         def openDeniedFolder(self):
@@ -922,7 +932,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
                 session.action_notice = 'folder_open_failed'
                 self.refresh()
                 return
-            self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(folder.resolve())))
+            self.invoke(QDesktopServices.openUrl, file_url(folder.resolve()))
 
         @Slot()
         def openDownloadFolder(self):
@@ -937,7 +947,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
                         session.action_notice = 'folder_open_failed'
                         self.refresh()
                     return
-                self.invoke(QDesktopServices.openUrl, QUrl.fromLocalFile(str(Path(folder).resolve())))
+                self.invoke(QDesktopServices.openUrl, file_url(Path(folder).resolve()))
             else:
                 session.action_notice = 'download_missing'
                 self.refresh()
@@ -1126,7 +1136,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
     bridge.shelf = shelf(bridge, session.engine_root)
     bridge.shelf.gone.connect(lambda row: bridge.invoke(session.upgrade.room_again, session.engine_root()))      # what did not fit may fit now
     engine.rootContext().setContextProperty('shelf', bridge.shelf)
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / 'launcher/Main.qml')))
+    engine.load(file_url(Path(__file__).parent / 'launcher/Main.qml'))
     if not engine.rootObjects():
         bridge.timer.stop()
         raise RuntimeError('FreeVideo desktop layout could not be loaded')
