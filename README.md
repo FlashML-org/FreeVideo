@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## News
 
+- **2027-01-01** · **[v0.9.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.9.0): compare any number of videos or images at once.** The page opens faster with many creations, and video models can be downloaded and managed on the Models page.
 - **2026-12-31** · **[v0.8.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.8.2): MAGI-2, a 482B-parameter video model, on as little as 8 GB of VRAM.**
 - **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5): one sentence, one short film.** Type “a puppy sees the sea for the first time” and watch AI work on the canvas: it writes the story, draws the reference image, makes every shot and joins them into a finished film. Keep talking to change an image or add a shot, and undo everything done for one sentence at once.
 - **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0): Infinite canvas and a newly optimized standalone FreeVideo model scheduler.**
