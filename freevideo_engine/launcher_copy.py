@@ -61,7 +61,7 @@ ACTION_COPY = {
 SOURCES = {
     'auto': ('Automatic', '自动选择'), 'official': ('Hugging Face', 'Hugging Face'),
     'hf-mirror': ('HF Mirror', 'HF 镜像'), 'modelscope': ('ModelScope', '魔搭'),
-    'user': ('Custom source', '自定义源'),
+    'user': ('Custom source', '自定义源'), 'mirror': ('Custom source', '自定义源'),
 }
 
 ZH = dict([

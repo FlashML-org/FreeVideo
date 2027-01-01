@@ -55,6 +55,9 @@ class watching:
 def heard(network, row):
     """One event of a download (network.event). Whatever goes wrong here, the download goes on."""
     try:
+        if row.get('source') == 'mirror':
+            from . import download_mirror
+            download_mirror.heard(network, row)
         key = (str(network.get('download_settings_path')), row.get('file'))
         with _mutex:
             mine = _open.get(key)

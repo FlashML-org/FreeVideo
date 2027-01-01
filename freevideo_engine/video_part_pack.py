@@ -350,7 +350,7 @@ class PartPack(Provider):
     def tidy(self):
         """Delete what is left of it in places that are not used any more. Not while a video is made or another program holds one of the
         files: then later (video_models.tidy). Never raises."""
-        from .beside_places import of_another
+        from .beside_places import of_another, unmade
         from .installation_cleanup import local_path
         from .model_shelf import _models_lent
         here, size = (str(self.root), self.part), 0
@@ -376,6 +376,8 @@ class PartPack(Provider):
                         self._movable(whole, folder)
                         self._clear(folder, whole)
                 part_places.cleared(self.root, self.part, place)
+                if place:
+                    unmade(self.root, home)
             _stuck.pop(here, None)
         except BlockingIOError:
             pass                        # a video is made, or files of it are being brought: soon

@@ -67,6 +67,8 @@ def read(path, tries=1):
     """The chosen source and connection. What cannot be understood counts as not chosen: a file a power loss left empty or full of
     zeros, or a choice only a newer version knows. It is read before every download and before a new choice is saved, so
     refusing it would stop both for good. `tries`: for a caller that may wait while the file is being replaced (shared_file)."""
+    from .download_mirror import _roots
+    _roots.add(str(Path(path).parent))
     try:
         value = json.loads(shared_file.read_text(io_path(path), tries=tries))
     except FileNotFoundError:
@@ -121,19 +123,29 @@ def observed_speed(root):
         return None
 
 
-def preference(root, source=None, *, proxy_mode=None):
+def preference(root, source=None, *, proxy_mode=None, mirror=None):
+    """`mirror`: the address asked first (download_mirror), '' for none; Refused, a ValueError, where it is no such address."""
     if source is not None and source not in CHOICES:
         raise ValueError('Choose Auto, Hugging Face, HF Mirror or ModelScope')
     if proxy_mode is not None and proxy_mode not in MODES:
         raise ValueError('Choose Auto, Proxy only or Direct only')
+    if mirror is not None:
+        from .download_mirror import checked, keep
+        mirror = checked(mirror)
     path=Path(root)/'download-settings.json'
     value=read(path)
     if source is not None:
         value['source'] = source
     if proxy_mode is not None:
         value['proxy_mode'] = proxy_mode
+    if mirror is not None:
+        value.pop('mirror', None)
+        if mirror:
+            value['mirror'] = mirror
     value.update(updated_at=time.time(),switch_id=uuid.uuid4().hex)
     save(path,value)
+    if mirror is not None:
+        keep(root, '', [mirror])         # what was said was of the one before
     return value
 
 
@@ -226,6 +238,6 @@ class Probe:
             self.thread.start()
             return dict(self.state)
 
-    def select(self, root, source=None, *, proxy_mode=None):
+    def select(self, root, source=None, *, proxy_mode=None, mirror=None):
         with self.lock:
-            return preference(root,source,proxy_mode=proxy_mode)
+            return preference(root,source,proxy_mode=proxy_mode,mirror=mirror)

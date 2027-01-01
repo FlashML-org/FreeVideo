@@ -1,20 +1,23 @@
 // Settings' words and rules without the page: the language, sizes, what each installer refusal means and what to do
 // next, and the pages with the old names callers still pass. No DOM, so tests/settings_words.mjs runs them in Node.
-import { isChinese, translator } from './i18n.js';
+import { isChinese, pageLanguage, translator } from './i18n.js';
 export const cn = isChinese();
 export const t = translator(cn);
 export const INSTALLED_HINT = ['Already installed. To reinstall, click Check installation first.', '已装好。要重装，请先点“检查安装”。'];
-export const gib = n => Number.isFinite(n) ? (n / 2 ** 30).toFixed(1) + " GB" : "—";
+// One decimal, with the decimal sign of the page's language ("31,9" in German), as the app's i18n decimal writes it.
+const POINT = (1.1).toLocaleString(pageLanguage())[1];
+const tenths = n => n.toFixed(1).replace('.', POINT);
+export const gib = n => Number.isFinite(n) ? tenths(n / 2 ** 30) + " GB" : "—";
 // Download and disk sizes in decimal units (1 GB = 1e9 bytes), as every download size on the site (downloads
 // and disks decimal, only memory in the binary units the system shows); the app's settings/sizes.ts decimalSize: GB with
 // one decimal from 999.5 MB, whole MB below.
 export const decimalText = n => { const b = Number.isFinite(n) && n > 0 ? n : 0;
-    return b >= 999.5e6 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1e6) + " MB"; };
+    return b >= 999.5e6 ? tenths(b / 1e9) + " GB" : Math.round(b / 1e6) + " MB"; };
 // Disk sizes with a finer unit (storage, Recently deleted), decimal as well: KB below 1 MB, MB and GB with one decimal,
 // so a few-MB file does not read as "0.0 GB". The cut-offs sit where rounding would print 1000.0 MB or 1000 KB, so those
 // carry to the next unit.
-export const bytesText = n => !(n > 0 && n < 999.95e6) ? (Number.isFinite(n) ? (n / 1e9).toFixed(1) + " GB" : "—")
-    : n >= 999.5e3 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
+export const bytesText = n => !(n > 0 && n < 999.95e6) ? (Number.isFinite(n) ? tenths(n / 1e9) + " GB" : "—")
+    : n >= 999.5e3 ? tenths(n / 1e6) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
 const SPEED_TEST_FAILED = 'The speed test did not finish. Click "Test source speeds".';
 const BUSY_LOCK = /using this installation\/GPU lock/;
 const BUSY_TEXT = ['FreeVideo is busy with another task. Try again when it finishes. If nothing else is running, close duplicate FreeVideo instances, then try again.',

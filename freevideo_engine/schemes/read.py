@@ -73,6 +73,7 @@ CHECKED = ({'at', 'engine', 'result'}, set())
 HOSTS = ('huggingface', 'modelscope')
 TARGETS = ('video', 'image')
 USER = 'user/'
+PART = 'freevideo_engine.video_part:'       # the adapter of a model that is made in a process of its own
 
 
 class Invalid(ValueError):
@@ -324,7 +325,12 @@ def of_family(data, family):
         model = piece.get('value', {}).get('spec') if 'model' in piece['slots'] else None
         fits = [model] if model else piece.get('fits', {}).get('model')
         return bool(set(fits) & set(specs)) if fits is not None else family == OWN or identity in named
-    return dict(data, specs=specs, rows=rows, pieces={identity: piece for identity, piece in data['pieces'].items() if belongs(identity, piece)})
+    pieces = {identity: piece for identity, piece in data['pieces'].items() if belongs(identity, piece)}
+    # The kernels that were looked for on this computer are those of the engine, and PyTorch for Windows has not all of them. A model made
+    # in a process of its own (video_part) computes its attention there, with whatever it finds: none of them decides what it can do.
+    if specs and all(spec['run']['adapter'].startswith(PART) for spec in specs.values()):
+        pieces = {identity: {name: value for name, value in piece.items() if name != 'needs_kernel'} for identity, piece in pieces.items()}
+    return dict(data, specs=specs, rows=rows, pieces=pieces)
 
 
 def load(root=ROOT, family=OWN):

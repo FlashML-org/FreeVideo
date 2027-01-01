@@ -23,6 +23,7 @@ import torch.nn.functional as F
 from .qwen_lora import _ALPHA, _DOWN, _PREFIXES, _UP, LoraSet
 
 TRAINING_ONLY = 'crepa_projector.'   # a trainer's helper layers, saved beside the LoRA; no part of drawing
+BESIDE = 16384                       # rows multiplied at once where the LoRAs stand beside the weight
 _LOKR = ('lokr_w1', 'lokr_w2', 'lokr_w1_a', 'lokr_w1_b', 'lokr_w2_a', 'lokr_w2_b')
 
 
@@ -314,8 +315,38 @@ def _unrounded(module, rows):
     return product
 
 
+def _beside(module, rows):
+    """The projection of BF16 ``rows`` with its LoRAs in one BF16 product: their up matrices stand beside the weight, and what
+    their down matrices make of the rows beside the rows. Such a product is summed in FP32 and rounded once, at its end, so
+    nothing a LoRA adds is lost, and it costs the ranks more than the projection alone. The rows go ``BESIDE`` at a time, so
+    a large picture is never held a second time whole."""
+    ups = []
+    for branch in module._qwen_lora:
+        up = branch.b
+        if up.shape[0] != module.out_features:   # some of the columns only
+            up = F.pad(up, (0, 0, branch.at, module.out_features - branch.at - up.shape[0]))
+        ups.append(up)
+    weight = torch.cat([module.weight, *ups], 1)
+    output = rows.new_empty(len(rows), module.out_features)
+    for first in range(0, len(rows), BESIDE):
+        part = rows[first:first + BESIDE]
+        lows = [(F.linear(part, branch.a).float() * (branch.scales if isinstance(branch, Joined) else branch.scale)).to(rows.dtype)
+                for branch in module._qwen_lora]
+        output[first:first + BESIDE] = F.linear(torch.cat([part, *lows], 1), weight, module.bias)
+    return output
+
+
+def _all_bf16(module, rows):
+    # How an Apple GPU sums a BF16 product is not known here: there each layer goes on in FP32.
+    return (rows.device.type != 'mps' and not hasattr(module, 'weight_int8') and rows.dtype == module.weight.dtype == torch.bfloat16
+            and all(isinstance(branch, (Low, Joined)) and branch.a.dtype == branch.b.dtype == torch.bfloat16
+                    for branch in module._qwen_lora))
+
+
 def _forward(module, value):
     rows = value.reshape(-1, value.shape[-1])
+    if _all_bf16(module, rows):
+        return _beside(module, rows).reshape(*value.shape[:-1], module.out_features)
     output = rows.new_empty(len(rows), module.out_features)
     unrounded = _unrounded(module, rows)
     for first in range(0, len(rows), module._lora_rows):

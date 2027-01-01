@@ -695,20 +695,39 @@ def video_steps(root, identity, family, steps=None):
     """(steps, options) of a level of this video model, for a request that names the model and not its steps; None: it has no such
     level, or it cannot be read now. A saved level is that model's own only; for one of the five that the model has not, it is made at
     the next below (level_of). `steps`: a number of the request's own, made the way of the first of the five that has as many or more, so
-    that few steps are never made the way that needs many."""
-    try:
+    that few steps are never made the way that needs many. Steps and way go together: where this computer's levels do not say them, they
+    are those of the level as it comes with the model, and never the steps alone."""
+    def read():
         known = here(_folder(root), family=family)
-        identity = level_of(known.bench.data, family, identity)
-        found = known.listing()['levels']
-        said = next((row['request'] for row in found if row['id'] == identity), None)
+        return level_of(known.bench.data, family, identity), {row['id']: row['request'] for row in known.listing()['levels']}
+
+    for levels_of in (read, lambda: _shipped(identity, family)):
+        try:
+            name, found = levels_of()
+        except Exception as error:          # noqa: BLE001 - as the model came, or with the steps it is usually made with
+            logging.warning('[FreeVideo] The steps of a quality level could not be read (%s).', type(error).__name__)
+            continue
+        said = found.get(name)
         if steps is not None and (said is None or said['base_steps'] != steps):
-            five = sorted((row['request'] for row in found if row['id'] in BUILT_IN and row['request']), key=lambda one: one['base_steps'])
+            five = sorted((found[one] for one in BUILT_IN if found.get(one)), key=lambda one: one['base_steps'])
             near = next((one for one in five if one['base_steps'] >= steps), five[-1] if five else None)
             said = near and dict(near, base_steps=steps)
-    except Exception as error:          # noqa: BLE001 - the video is made with the steps its model is usually made with
-        logging.warning('[FreeVideo] The steps of a quality level could not be read (%s).', type(error).__name__)
-        return None
-    return (said['base_steps'], dict(said.get('video_options') or {})) if said and said.get('video_model', OWN) == family else None
+        if said and said.get('video_model', OWN) == family:
+            return said['base_steps'], dict(said.get('video_options') or {})
+    return None
+
+
+def _shipped(identity, family):
+    """(the level, {level: request}) of this video model as it came, without anything of this computer or of what a person changed."""
+    from .accel_bench import Bench
+    from .accel_page import any_machine, as_request
+    from .chosen_video_model import data_of
+    data = data_of(family)
+    if not offered(data, family):
+        return identity, {}         # one that a plugin brought has the steps it says itself
+    machine = any_machine(data)
+    bench = Bench(data, machine)
+    return level_of(data, family, identity), {name: as_request(data, bench.ready_made(name), machine) for name in offered(data, family)}
 
 
 def video_levels(root, family):

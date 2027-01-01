@@ -5,6 +5,8 @@ TextField {
     id: control
     // State updates must preserve the draft until the user submits it.
     property var value: undefined
+    // What is in it cannot be used: a line under it says why.
+    property bool wrong: false
     Binding {
         target: control; property: "text"
         value: control.value === undefined ? "" : control.value
@@ -26,7 +28,7 @@ TextField {
     background: Rectangle {
         radius: theme.radiusSm; color: theme.bg
         border.width: control.activeFocus ? 2 : 1
-        border.color: control.activeFocus ? theme.accent : control.hovered ? theme.sheen : theme.border
+        border.color: control.wrong ? theme.danger : control.activeFocus ? theme.accent : control.hovered ? theme.sheen : theme.border
         Behavior on border.color { ColorAnimation { duration: 140 } }
     }
 }

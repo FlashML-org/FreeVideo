@@ -62,8 +62,9 @@ def policy(args, memory=None):
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(name + ' must be positive and finite')
         return int(value * GiB)
-    # Memory macOS can free for this request without paging (FREEVIDEO_MEMORY_TAKE, macos_memory.room_to_take): counted
-    # as available while pressure is normal, and the reserve drops to its 1 GiB minimum, as on the other platforms.
+    # Memory macOS can free for this request without paging (macos_memory.room_to_take): counted as available while pressure
+    # is normal, and the reserve drops to its 1 GiB minimum, as on the other platforms. The numbers without it go along
+    # (`without_taking`): a stage that finds nothing left to take, or that runs out of memory, goes on with those.
     from .macos_memory import take_enabled
     taken = memory.get('take_bytes') if take_enabled() else 0
     taken = taken if type(taken) is int and taken > 0 else 0
@@ -94,10 +95,19 @@ def policy(args, memory=None):
     # to Metal's recommendation and rechecks availability when the worker starts.
     allocator = min(working, amount('allocator_limit_gib', working))
     allocator_capacity = min(capacity - reserve, amount('allocator_limit_gib', capacity - reserve))
+    plain = {}
+    if taken:
+        plain_reserve = max(GiB, amount('ram_reserve_gib', 2 * GiB))
+        plain_working = min(capacity, memory['available_bytes']) - plain_reserve
+        if plain_working >= 2 * GiB:
+            limit = min(plain_working, amount('allocator_limit_gib', plain_working))
+            plain = dict(reserve_bytes=plain_reserve, allocator_bytes=limit, encoder_bytes=limit,
+                         allocator_capacity_bytes=min(capacity - plain_reserve, amount('allocator_limit_gib', capacity - plain_reserve)),
+                         ram_budget_bytes=capacity if getattr(args, 'ram_gib', None) is not None else plain_working)
     return dict(device_backend='mps', memory_model='unified', observed=memory,
         reserve_bytes=reserve, reserve_is_set=getattr(args, 'ram_reserve_gib', None) is not None,
         allocator_bytes=allocator, allocator_capacity_bytes=allocator_capacity,
-        **({'ram_taken_bytes': taken} if taken else {}),
+        **({'ram_taken_bytes': taken} if taken else {}), **({'without_taking': plain} if plain else {}),
         # Text/vision encoding gets the same live allowance: a fixed 3 GiB trial
         # cap failed once reference images added vision tokens on large Macs.
         encoder_bytes=allocator,
@@ -162,6 +172,17 @@ def _memory_stop(error, metrics, resource):
     if len(numbers) == 2:
         numbers['missing_bytes'] = max(0, numbers['floor_bytes'] - numbers['available_bytes'])
     return dict(reason='request_floor', phase=phase, reserve_bytes=resource['reserve_bytes'], **numbers)
+
+
+def _stopped_while_taking(error, name):
+    """Whether a child that counted memory of other programs ended for want of memory: the guard stopped it, or a child that does
+    not try again itself was refused memory or ended by the system. The engine has tried again without the taking by then."""
+    if isinstance(error, MemoryError):
+        return True
+    from .adaptive import WorkerExit
+    if name == 'engine' or not isinstance(error, WorkerExit):
+        return False
+    return error.returncode in (-9, 137) or 'MPS backend out of memory' in str(error) or 'MemoryError' in str(error)
 
 
 def _smaller_after(stop, canvas, args, task, *, preview, scale, conditioning_rows):
@@ -368,6 +389,25 @@ def run(args):
             report['keep_awake'] = record()
             env[LOCK_ENV] = str(descriptor)
             def execute(value, name, module='freevideo_engine.macos_generate'):
+                from .macos_memory import without_taking
+                try:
+                    return execute_once(value, name, module)
+                except Exception as error:
+                    plain = without_taking(resource)
+                    if plain is resource or not _stopped_while_taking(error, name):
+                        raise
+                    # As if nothing had been taken, once: a video that is made without it is not lost to it.
+                    report['memory_take_off'] = dict(phase=name, error_type=type(error).__name__)
+                    resource.pop('ram_taken_bytes', None)
+                    resource.pop('without_taking', None)
+                    resource.update(plain)
+                    save(output.with_suffix('.request.json'), report)
+                    print(json.dumps(dict(event='resource_retry', retry=dict(failed_phase=name, kind='unified_memory', attempt=2,
+                                                                          max_attempts=2, reuse_first_pass=False))), flush=True)
+                    if name == 'engine' and macos_resume.passes(artifacts):
+                        value = dict(value, stopped_run=True)       # what is finished is not made again
+                    return execute_once(dict(value, **(dict(resources=resource) if 'resources' in value else {})), name, module)
+            def execute_once(value, name, module):
                 request = artifacts / (name + '-request.json')
                 save(request, value)
                 return child([sys.executable, '-m', module, '--request', str(request)],
@@ -615,8 +655,9 @@ def worker(value):
     if value['phase'] != 'encoding':
         raise ValueError('Unknown native request worker phase')
     import torch
+    from .macos_memory import settled
     torch.set_num_threads(2)
-    resource, output = value['resources'], Path(value['output'])
+    resource, output = settled(value['resources']), Path(value['output'])
     path = Path(value['report'])
     result = dict(success=False, device_backend='mps', phase=value['phase'])
     started = time.monotonic()

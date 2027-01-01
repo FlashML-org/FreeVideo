@@ -145,14 +145,42 @@ Item {
                         }
                     }
                     FGroup {
-                        Layout.fillWidth: true; title: t("Hugging Face token · optional", "Hugging Face 令牌 · 可选")
-                        FField { Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: s.token_set ? t("Token set for this session", "本次已设置令牌") : "hf_…"; enabled: !s.busy; onEditingFinished: backend.edit("token", text) }
-                        FText { objectName: "tokenError"; visible: s.field_error.key === "token"; text: visible ? s.field_error.message : ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                        id: ownGroup; objectName: "downloadsAdvanced"; folds: true
+                        Layout.fillWidth: true; title: t("Advanced", "高级")
+                        // The names stand in one column, the boxes in the next; a name that leaves its box too little room goes over it.
+                        readonly property real names: Math.max(72, mirrorName.implicitWidth, tokenName.implicitWidth)
+                        readonly property int across: width - 2 * padX - names - 12 >= 240 ? 2 : 1
                         GridLayout {
-                            Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 4
-                            columns: fitsBeside(parent.width - tokenLinkButton.implicitWidth - columnSpacing, "", tokenNote.text) ? 2 : 1
-                            FText { id: tokenNote; text: t("Use your account's download quota. Kept for this session only.", "使用账号下载额度，仅本次打开有效。"); color: theme.muted; font.pixelSize: theme.micro; Layout.fillWidth: true }
-                            FButton { id: tokenLinkButton; objectName: "tokenLinkButton"; text: t("Get a token ↗", "获取令牌 ↗"); flat: true; rightPadding: 0; rightInset: -10; Layout.alignment: parent.columns === 2 ? Qt.AlignRight | Qt.AlignVCenter : Qt.AlignLeft; implicitHeight: theme.heightSm - 2; font.pixelSize: theme.micro + 1; onClicked: backend.link("https://huggingface.co/settings/tokens") }
+                            Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 6; columns: ownGroup.across
+                            FText { id: mirrorName; text: t("Mirror address", "镜像地址"); color: theme.muted; font.pixelSize: theme.micro; verticalAlignment: Text.AlignVCenter; wrapMode: Text.NoWrap
+                                    Layout.alignment: Qt.AlignTop; Layout.preferredWidth: ownGroup.across === 2 ? ownGroup.names : implicitWidth; Layout.preferredHeight: ownGroup.across === 2 ? mirrorField.height : implicitHeight }
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 6
+                                // Taken where it is left or with Return; what the person types stays when it is no address.
+                                FField { id: mirrorField; objectName: "mirrorAddress"; readonly property bool refused: s.field_error.key === "mirror_address"; wrong: refused || s.mirror_said === "away"
+                                         Layout.fillWidth: true; value: refused ? undefined : s.mirror_address; placeholderText: "https://"; Accessible.name: mirrorName.text
+                                         onEditingFinished: if (text !== s.mirror_address || refused) backend.edit("mirror_address", text) }
+                                FText { objectName: "mirrorAddressSaid"; visible: !!text; Layout.fillWidth: true; font.pixelSize: theme.micro; color: mirrorField.wrong ? theme.danger : theme.muted
+                                        text: mirrorField.refused ? s.field_error.message : s.mirror_said === "away" ? t("This address could not be reached", "无法连接这个地址")
+                                            : s.mirror_said === "other_file" ? t("The files at this address do not match the list; another source is used", "这个地址的文件与清单不符，已改用其他下载源") : "" }
+                            }
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 6; columns: ownGroup.across
+                            FText { id: tokenName; text: t("Access token", "访问令牌"); color: theme.muted; font.pixelSize: theme.micro; verticalAlignment: Text.AlignVCenter; wrapMode: Text.NoWrap
+                                    Layout.alignment: Qt.AlignTop; Layout.preferredWidth: ownGroup.across === 2 ? ownGroup.names : implicitWidth; Layout.preferredHeight: ownGroup.across === 2 ? tokenField.height : implicitHeight }
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 6
+                                FField {
+                                    id: tokenField; objectName: "accessToken"; Layout.fillWidth: true; echoMode: TextInput.Password; rightPadding: tokenLinkButton.width; readonly property bool refused: s.field_error.key === "token" && (!!text || !s.token_set); wrong: refused
+                                    placeholderText: s.token_set ? "••••••••" : "hf_…"; placeholderTextColor: s.token_set ? theme.text : theme.disabled; enabled: !s.busy; onEditingFinished: if (text || !s.token_set) backend.edit("token", text)      // left empty is no “clear”: that has its key
+                                     Accessible.name: tokenName.text; Accessible.description: s.token_set ? t("Token set for this session", "本次已设置令牌") : ""
+                                    FButton { id: tokenLinkButton; objectName: "tokenLinkButton"; text: s.token_set ? t("Clear", "清除") : t("Get a token ↗", "获取令牌 ↗"); flat: true; link: !s.token_set; singleLine: true      // taking it away is no call to act
+                                              leftPadding: 14; rightPadding: 14; width: contentItem.implicitWidth + 28; height: parent.height; anchors.right: parent.right; font.pixelSize: theme.micro
+                                              onClicked: { if (s.token_set) { tokenField.text = ""; backend.edit("token", "") } else backend.link("https://huggingface.co/settings/tokens") } }
+                                }
+                                FText { objectName: "tokenError"; visible: tokenField.refused; text: visible ? s.field_error.message : ""; color: theme.danger; font.pixelSize: theme.micro; Layout.fillWidth: true }
+                            }
                         }
                     }
                 }

@@ -1,1 +1,0 @@
-export{dd as freeSpot}from"./opening-Bipvpcz2.js";

@@ -107,9 +107,29 @@ PRESSURE_NORMAL = 1   # kern.memorystatus_vm_pressure_level: 1 normal, 2 warning
 
 
 def take_enabled():
-    """Whether admission may count memory other programs hold (FREEVIDEO_MEMORY_TAKE=1, the switch the other platforms
-    use). Off by default until measured on a Mac."""
-    return os.environ.get('FREEVIDEO_MEMORY_TAKE', '0').strip().lower() in ('1', 'true', 'on', 'yes')
+    """Whether a request may count memory other programs hold, as on the other platforms. FREEVIDEO_MEMORY_TAKE=0 turns it off."""
+    return os.environ.get('FREEVIDEO_MEMORY_TAKE', '1').strip().lower() not in ('0', 'false', 'off', 'no')
+
+
+def without_taking(resource):
+    """The request's resources as they are planned with nothing taken (macos_generate.policy, `without_taking`). Unchanged where
+    nothing was taken, and where the request has no room to start without it."""
+    plain = resource.get('without_taking')
+    if not plain:
+        return resource
+    return dict({key: value for key, value in resource.items() if key not in ('ram_taken_bytes', 'without_taking')}, **plain)
+
+
+def settled(resource, read=None):
+    """The resources a stage begins with: without the taking once macOS has nothing left to give, as when memory pressure rose
+    after the request was planned, or when that cannot be read."""
+    if not resource.get('without_taking'):
+        return resource
+    try:
+        room = (read or memory_status)().get('take_bytes')
+    except Exception:           # noqa: BLE001 - a reading that fails is no reason to stop the video
+        room = 0
+    return resource if type(room) is int and room > 0 else without_taking(resource)
 
 
 def room_to_take(total, page_size, stats, pressure, own=0):

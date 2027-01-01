@@ -1087,6 +1087,7 @@ def _own(folder, owned, path, row=None):
 
 
 def _transfer(plan, row, path, progress, check, background=None, diagnostic=None):
+    from ..download_mirror import KEY, chosen
     from ..download_settings import current, SwitchRequested
     failures = deque(maxlen=128)
     plan = dict(plan)
@@ -1138,11 +1139,11 @@ def _transfer(plan, row, path, progress, check, background=None, diagnostic=None
             background.wait()
         settings = current(plan)
         # An explicit choice supersedes affinity to the old partial's source.
-        plan['manual_source_switch'] = settings['source'] in ('official', 'hf-mirror', 'modelscope')
+        plan['manual_source_switch'] = chosen(settings) in ('official', 'hf-mirror', 'modelscope', KEY)
         def resource_check():
             check()
             latest = current(plan)
-            if any(latest[k] != settings[k] for k in ('source', 'proxy_mode')):
+            if any(latest.get(k) != settings.get(k) for k in ('source', 'proxy_mode', KEY)):
                 raise SwitchRequested(latest)
         plan['resource_check'] = resource_check
         try:

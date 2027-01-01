@@ -1,0 +1,1 @@
+import{wv as e}from"./opening-DmWJWZeD.js";export default e();

@@ -1,1 +1,0 @@
-export{g as readNotes}from"./cardparts-CorL8CBP.js";

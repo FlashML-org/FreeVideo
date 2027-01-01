@@ -147,6 +147,18 @@ def first_frame_poster(path, edge=None):
     return target.getvalue()
 
 
+def last_frame_poster(path, edge=None):
+    """A video's last picture as first_frame_poster gives its first: what a shot that starts from the video begins with."""
+    import io
+    from PIL import Image
+    from .canvas_bridge import read_frame
+    image = Image.fromarray(read_frame(path)[0])
+    image.thumbnail((edge, edge) if edge else POSTER_SIZE, Image.Resampling.LANCZOS)
+    target = io.BytesIO()
+    image.convert('RGB').save(target, format='JPEG', quality=80)
+    return target.getvalue()
+
+
 @functools.lru_cache(maxsize=512)
 def media_length(path, size, mtime_ns):
     """The seconds an input video or sound lasts, from its header, or None where the file does not say. Kept by name,
@@ -615,31 +627,32 @@ class Objects:
         info = path.stat()
         return media_shape(str(path), info.st_size, info.st_mtime_ns)
 
-    def input_poster_tag(self, relative, large=False):
+    def input_poster_tag(self, relative, large=False, last=False):
         """The poster's ETag, from the file's name, size and time, so an unchanged one answers without decoding."""
         info = self.input_file(relative).stat()
-        name = f'{relative}:{info.st_size}:{info.st_mtime_ns}' + (':large' if large else '')
+        name = f'{relative}:{info.st_size}:{info.st_mtime_ns}' + (':large' if large else '') + (':last' if last else '')
         return '"%s"' % hashlib.sha256(name.encode()).hexdigest()[:32]
 
-    def input_poster(self, relative, large=False):
+    def input_poster(self, relative, large=False, last=False):
         """A small JPEG of an input video's first picture, or a small WebP of an input picture (picture_poster_bytes);
         FileNotFoundError for anything else. Kept in memory by name, size and time (POSTERS_KEPT, least recently used
         out first), so a canvas opened again or by a second browser does not decode its pictures again. `large`: the
-        larger copy (PICTURE_LARGE), for the few cards seen large, so not kept here."""
+        larger copy (PICTURE_LARGE), for the few cards seen large, so not kept here. `last`: a video's last picture."""
         path = self.input_file(relative)
         kind = INPUT_KINDS.get(relative.rsplit('.', 1)[-1].lower())
         if kind not in ('image', 'video'):
             raise FileNotFoundError(relative)
+        make = picture_poster_bytes if kind == 'image' else last_frame_poster if last else first_frame_poster
         if large:
-            return (picture_poster_bytes if kind == 'image' else first_frame_poster)(path, PICTURE_LARGE)
+            return make(path, PICTURE_LARGE)
         info = path.stat()
-        key = (str(self.input_root), relative, info.st_size, info.st_mtime_ns)
+        key = (str(self.input_root), relative, info.st_size, info.st_mtime_ns, make is last_frame_poster)
         with _posters_lock:
             data = _posters.get(key)
             if data is not None:
                 _posters.move_to_end(key)
                 return data
-        data = picture_poster_bytes(path) if kind == 'image' else first_frame_poster(path)
+        data = make(path)
         with _posters_lock:
             _posters[key] = data
             while len(_posters) > POSTERS_KEPT:
@@ -4821,13 +4834,13 @@ def register(server=None):
         name = request.query.get('name')
         try:
             await asyncio.to_thread(shown_there, request, name)
-            large = request.query.get('edge') == str(PICTURE_LARGE)
-            tag = await asyncio.to_thread(objects.input_poster_tag, name, large)
+            large, last = request.query.get('edge') == str(PICTURE_LARGE), request.query.get('at') == 'last'
+            tag = await asyncio.to_thread(objects.input_poster_tag, name, large, last)
             headers = {'Cache-Control': 'private, no-cache', 'ETag': tag}
             if request.headers.get('If-None-Match') == tag:
                 return web.Response(status=304, headers=headers)
             async with posters:
-                data = await asyncio.to_thread(objects.input_poster, name, large)
+                data = await asyncio.to_thread(objects.input_poster, name, large, last)
         except Exception:
             # Not an input video or picture, gone, or unreadable: the card shows the video itself.
             return web.Response(status=404, text='Poster unavailable', headers={'Cache-Control': 'no-store'})

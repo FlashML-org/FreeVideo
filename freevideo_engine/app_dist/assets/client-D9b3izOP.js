@@ -1,1 +1,0 @@
-import{Cv as e}from"./opening-Bipvpcz2.js";export default e();

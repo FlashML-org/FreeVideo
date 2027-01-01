@@ -163,7 +163,7 @@ If the user agrees:
 
 `permissions` in plugin.json lists what the plugin does: `network` (uses the internet), `files` (reads or writes files outside its own folder), `commands` (runs other programs); `[]` when none. Fill it in truthfully. People see it before they install the plugin. A plugin that declares `network` or `commands`, and the first plugin of an account, is in the list two days after it was accepted; until then its share link installs it.
 
-A plugin that declares `network` lists every host it connects to in `domains`: full host names in lowercase, at most 32, such as `["api.example.org"]`. A wildcard (`*.example.org`) is refused: write out each host, including the ones a download is sent on to (a release file is often served from another host). The check of the plugin list looks for hosts that are missing. The hosts of `models` are not listed: FreeVideo downloads those itself.
+A plugin that declares `network` lists every host it connects to in `domains`: full host names in lowercase, at most 32, such as `["api.example.org"]`. A wildcard (`*.example.org`) is refused: write out each host, including the ones a download is sent on to (a release file is often served from another host). The check of the plugin list looks for hosts that are missing. The hosts of `models` and of requirements.txt are listed too, although FreeVideo does the downloading. A file from Hugging Face may also come from `hf-mirror.com`: list both. For these downloads the hosts of the addresses you give, and that one, are enough: the ones they are sent on to need not be listed.
 
 ## Review state (addition to "Publishing and managing plugins", step 5)
 

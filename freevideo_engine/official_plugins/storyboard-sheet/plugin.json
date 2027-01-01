@@ -1,7 +1,7 @@
 {
   "id": "storyboard-sheet",
   "name": "Storyboard sheet",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "author": "FreeVideo",
   "description": "Lays out a video's shots on one sheet, with times.",
@@ -107,5 +107,7 @@
   },
   "icon": "icon.svg",
   "licence": "Apache-2.0",
-  "permissions": []
+  "permissions": [
+    "files"
+  ]
 }
