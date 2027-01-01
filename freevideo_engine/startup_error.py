@@ -92,20 +92,10 @@ def in_start_window(path, name, folder):
         return False
 
 
-def unpack_again():
-    """Where this start used files an earlier one unpacked, the next one unpacks its own."""
-    try:
-        from . import start_program
-        start_program.forget()
-    except Exception:
-        pass
-
-
 def report(folder, detail=None):
     """Save the current exception's traceback and tell the person; returns the file it was saved to. FreeVideo.exe /S runs
     without a person: a message would hold it for ever, its exit code and the saved file say it."""
     name = name_of(sys.exc_info()[1])
-    unpack_again()
     show = not any(word.lower() == '/s' for word in sys.argv[1:])
     detail = detail if detail is not None else traceback.format_exc()
     path = save(detail, folder)

@@ -1,9 +1,8 @@
-"""The small program behind FreeVideo's icon, and the unpacked files that are kept for the next start."""
+"""The small program behind FreeVideo's icon."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import sys
 import tempfile
@@ -11,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from freevideo_engine import desktop_shortcut, start_program, startup_error, version_cleanup
+from freevideo_engine import desktop_shortcut, start_program, version_cleanup
 from freevideo_engine.long_paths import plain
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,13 +36,10 @@ class Case(unittest.TestCase):
         self.put(self.program, LARGE)
         self.identity(self.program, '0.9.0')
         self.download = self.put(self.root / 'Downloads/FreeVideo.exe', LARGE)
-        self.unpacked = self.root / 'Temp/_MEI0000123abc'
-        for name, data in (('base_library.zip', b'1'), ('PySide6/qml/Main.qml', b'22'), ('freevideo_engine/文.txt', b'')):
-            self.put(self.unpacked / name, data)
         for change in (patch.object(start_program, 'windows', return_value=True), patch.object(start_program, 'NOTE', note), patch.object(start_program, '_log'), patch.object(start_program.time, 'sleep'),
                        patch.object(start_program, '_runs', side_effect=lambda small: self.runs),
                        patch.object(start_program, '_begun', []), patch.object(sys, 'frozen', True, create=True),
-                       patch.object(sys, '_MEIPASS', str(self.unpacked), create=True), patch.object(sys, 'executable', str(self.download))):
+                       patch.object(sys, 'executable', str(self.download))):
             change.start()
             self.addCleanup(change.stop)
 
@@ -65,9 +61,6 @@ class Case(unittest.TestCase):
         """It is there and ran once, as after a whole session of FreeVideo."""
         self.put(self.small, SMALL)
         start_program._note(self.home, 'ok')
-
-    def kept(self):
-        return self.home / 'opened' / sha(LARGE)[:16]
 
 
 class Icon(Case):
@@ -128,8 +121,7 @@ class Fetched(Case):
 
     def test_after_one_session_the_icon_may_take_it(self):
         with self.fetched():
-            self.assertTrue(start_program.ready(self.program))
-        self.assertTrue((self.kept() / 'files.txt').is_file())
+            self.assertTrue(start_program.get(self.home))
         self.assertEqual(start_program.front(self.program), self.small)
 
 
@@ -139,7 +131,7 @@ class TakenAway(Case):
     def never_again(self):
         self.assertEqual(start_program.front(self.program), self.program)
         with patch('freevideo_engine.launcher_update.fetch', side_effect=AssertionError('brought again')):
-            self.assertFalse(start_program.ready(self.program))
+            self.assertFalse(start_program.get(self.home))
         self.assertEqual(start_program.front(self.program), self.program)
         self.assertIsNone(start_program.beside(self.program))
         self.assertTrue(self.program.is_file())
@@ -147,7 +139,7 @@ class TakenAway(Case):
     def test_one_that_may_not_run_is_never_behind_the_icon(self):
         self.runs = False
         with self.fetched():
-            self.assertFalse(start_program.ready(self.program))
+            self.assertFalse(start_program.get(self.home))
         self.never_again()
 
     def test_gone_between_two_openings_or_changed(self):
@@ -229,7 +221,7 @@ class TakenAway(Case):
                 shutil.rmtree(lost)
                 self.small.unlink(missing_ok=True)
                 with patch.object(start_program, '_fetched', return_value=False):
-                    start_program.ready(self.program)
+                    start_program.get(self.home)
                     start_program.watch(self.home, self.program, self.again, lambda seconds: self.fail('looked again'))
                 self.assertEqual(self.links, dict(desktop=str(self.program), taskbar=str(self.program)))
 
@@ -276,7 +268,7 @@ class TakenAway(Case):
         shutil.rmtree(self.small.parent)
         self.assertEqual(start_program.front(self.program), self.program)
         with self.fetched():
-            self.assertTrue(start_program.ready(self.program))
+            self.assertTrue(start_program.get(self.home))
         self.assertEqual(start_program.front(self.program), self.small)
 
     def test_one_that_cannot_be_read_for_a_moment_is_not_gone(self):
@@ -306,99 +298,6 @@ class TakenAway(Case):
         self.assertEqual({Path(call.args[0]) for call in links.call_args_list}, {self.program})
 
 
-class Kept(Case):
-    def setUp(self):
-        super().setUp()
-        self.put(self.small, SMALL)
-
-    def test_every_file_and_the_list_last(self):
-        self.assertTrue(start_program.keep(self.program))
-        rows = (self.kept() / 'files.txt').read_text(encoding='utf-8').splitlines()
-        self.assertEqual(rows, ['2\tPySide6\\qml\\Main.qml', '1\tbase_library.zip', '0\tfreevideo_engine\\文.txt', 'all\t3'])
-        files = self.kept() / '_MEI00000000'
-        self.assertTrue(os.path.samefile(files / 'base_library.zip', self.unpacked / 'base_library.zip'))
-        shutil.rmtree(self.unpacked)        # as the first process does in the end
-        self.assertEqual((files / 'PySide6/qml/Main.qml').read_bytes(), b'22')
-        self.assertEqual([path.name for path in (self.home / 'opened').iterdir()], [self.kept().name])
-
-    def test_on_another_drive_they_are_copied_while_there_is_room(self):
-        with patch.object(os, 'link', side_effect=OSError(18, 'another drive')):
-            with patch.object(shutil, 'disk_usage', return_value=type('Usage', (), dict(free=start_program.SPARE))):
-                self.assertFalse(start_program.keep(self.program))
-            self.assertEqual(list((self.home / 'opened').iterdir()), [])
-            self.assertTrue(start_program.keep(self.program))
-        self.assertFalse(os.path.samefile(self.kept() / '_MEI00000000/base_library.zip', self.unpacked / 'base_library.zip'))
-
-    def test_only_those_of_the_program_the_icon_opens(self):
-        self.download.write_bytes(b'another version')
-        self.assertFalse(start_program.keep(self.program))
-        self.assertFalse(self.kept().exists())
-
-    def test_nothing_without_the_small_program_or_when_kept_files_are_in_use(self):
-        with patch.object(sys, '_MEIPASS', str(self.kept() / '_MEI00000000')):
-            self.assertFalse(start_program.keep(self.program))
-        self.small.unlink()
-        self.assertFalse(start_program.keep(self.program))
-
-    def test_a_start_that_failed_with_them_lets_the_next_one_unpack(self):
-        start_program.keep(self.program)
-        startup_error.unpack_again()        # this one unpacked its own
-        self.assertTrue((self.kept() / 'files.txt').is_file())
-        with patch.object(sys, '_MEIPASS', str(self.kept() / '_MEI00000000')):
-            startup_error.unpack_again()
-        self.assertFalse((self.kept() / 'files.txt').exists())
-        self.assertTrue(start_program.keep(self.program))       # and that one keeps them anew
-        self.assertEqual(len(list((self.home / 'opened').iterdir())), 1)
-
-    def test_what_is_kept_goes_with_its_program_and_halves_after_a_day(self):
-        start_program.keep(self.program)
-        gone, new, old = (self.home / 'opened' / name for name in ('0' * 16, sha(LARGE)[:16] + '.' + '1' * 32, sha(LARGE)[:16] + '.' + '2' * 32))
-        for folder in (gone, new, old):
-            self.put(folder / '_MEI00000000/a', b'a')
-        os.utime(old, (time.time() - 2 * 86400,) * 2)
-        other = self.put(self.home / 'opened/mine/a', b'a')
-        start_program.tidy(self.home)
-        self.assertEqual([path.exists() for path in (self.kept(), gone, new, old, other)], [True, False, True, False, True])
-
-
-class Links(Case):
-    """Nothing is removed through a link or a junction, nor anything this module did not make."""
-
-    def setUp(self):
-        super().setUp()
-        self.theirs = self.put(self.root / 'mine/0123456789abcdef/files.txt', b'x')
-
-    def link(self, target, path):
-        if os.name == 'nt':
-            import _winapi
-            _winapi.CreateJunction(str(target), str(path))      # what a person who moved a folder has
-        else:
-            os.symlink(target, path)
-
-    def test_through_no_link_at_any_level(self):
-        self.link(self.theirs.parent.parent, self.home / 'opened')
-        start_program.tidy(self.home)
-        self.assertTrue(self.theirs.is_file())
-        (self.home / 'opened').unlink()
-        (self.home / 'opened').mkdir()
-        self.link(self.theirs.parent, self.home / 'opened/0123456789abcdef')
-        start_program.tidy(self.home)
-        self.assertTrue(self.theirs.is_file())
-        self.put(self.home / 'opened/fedcba9876543210/files.txt', b'')
-        os.rename(self.home / 'application', self.root / 'apps')
-        self.link(self.root / 'apps', self.home / 'application')
-        start_program.tidy(self.home)
-        self.assertTrue((self.home / 'opened/fedcba9876543210').is_dir())
-
-    def test_a_file_that_is_not_ours_keeps_its_folder(self):
-        film = self.put(self.home / 'opened/0123456789abcdef/film.mp4', b'x')
-        start_program.tidy(self.home)
-        self.assertTrue(film.is_file())
-        film.unlink()
-        start_program.tidy(self.home)
-        self.assertFalse(film.parent.exists())
-
-
 class Cleanup(Case):
     def test_the_program_behind_an_icon_that_has_gone_is_used(self):
         self.ran()
@@ -425,20 +324,13 @@ class Cleanup(Case):
 
 class Source(unittest.TestCase):
     def test_both_sides_name_the_same_files(self):
-        for name in (start_program.NAME, start_program.LIST, start_program.HOME, start_program.KEPT, start_program.EXE):
+        for name in (start_program.NAME, start_program.HOME, start_program.EXE):
             self.assertIn(name, SOURCE)
-        self.assertIn('all\\t', SOURCE)
         self.assertIn('L"%s"' % start_program.ASKS, SOURCE)
-        self.assertEqual(len(start_program.KEPT), 12)        # as the program that unpacks wants it: _MEI and eight hexadecimal digits
-        self.assertRegex(start_program.KEPT, r'^_MEI[0-9a-f]{8}$')
 
-    def test_an_administrators_start_never_uses_kept_files(self):
-        body = SOURCE[SOURCE.index('static int find_kept'):]
-        self.assertLess(body.index('if (administrator()) return 0;'), body.index('read_all('))
-
-    def test_what_it_hands_over_is_what_this_pyinstaller_reads(self):
-        pinned = re.search(r'^pyinstaller==(\S+)', (ROOT / 'constraints/windows-launcher.txt').read_text(encoding='utf-8'), re.M | re.I)[1]
-        self.assertIn('PyInstaller ' + pinned, SOURCE)       # another one: read its pyi_main.c again and open the real program
+    def test_freevideo_unpacks_its_own_files_whatever_started_the_icon(self):
+        body = SOURCE[SOURCE.index('static int start('):]
+        self.assertLess(body.index('L"PYINSTALLER_RESET_ENVIRONMENT", L"1"'), body.index('CreateProcessW('))
 
 
 if __name__ == '__main__':

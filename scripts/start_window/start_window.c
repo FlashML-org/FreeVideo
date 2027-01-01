@@ -781,8 +781,6 @@ int fv_start_begin(int argc, wchar_t **argv)
     return 0;
 }
 
-int fv_start_waits(void) { return my.thread && my.state == OPENING; }
-
 /* Nothing is left on the drive FreeVideo.exe unpacks to, now that it ended without a window: that is the reason. */
 static int drive_full(void)
 {

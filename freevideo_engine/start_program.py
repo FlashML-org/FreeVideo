@@ -1,16 +1,14 @@
-"""What FreeVideo's icon starts, and the files FreeVideo.exe does not unpack a second time. (Windows)
+"""What FreeVideo's icon on the desktop starts: a small program that shows a window at once. (Windows)
 
-FreeVideo.exe unpacks itself each time it is opened and shows nothing meanwhile. The icon on the desktop therefore starts a small program
-(scripts/start_window/start.c) that shows a window at once and opens FreeVideo.exe with the files an earlier start unpacked. It lies
-where every FreeVideo.exe behind an icon lies, in a folder named by its fingerprint, so every FreeVideo, an older one too, takes the
-icon for its own and clears the program away once no icon starts it:
+FreeVideo.exe unpacks itself each time it is opened and shows nothing meanwhile. The icon therefore starts a small program
+(scripts/start_window/start.c) that shows a window at once and opens FreeVideo.exe as a double click does. It lies where every
+FreeVideo.exe behind an icon lies, in a folder named by its fingerprint, so every FreeVideo, an older one too, takes the icon for its own
+and clears the program away once no icon starts it:
 
     launcher/application/<fingerprint of FreeVideo.exe>/FreeVideo.exe
     launcher/application/<fingerprint of the small program>/FreeVideo.exe
     launcher/opened/program.txt                      which of them it opens
     launcher/opened/tried.txt                        "<fingerprint of a small program> ok", "gone" or "away", one in a line
-    launcher/opened/<first 16 of that>/files.txt     what was kept, written last; without it nothing was
-    launcher/opened/<first 16 of that>/_MEI00000000/ the files: second names of the ones that were unpacked, which take no room of their own
 
 Without the small program (no network, a read-only disk) the icon starts FreeVideo.exe itself, as before. Nothing here may stop a start,
 and an icon whose program was taken away starts nothing. So the entry in the Start menu and freevideo:// links always start FreeVideo.exe
@@ -22,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -32,13 +29,11 @@ import uuid
 from .long_paths import io_path, plain
 from .system import windows
 
-EXE, HOME, NAME, LIST, KEPT, TRIED = 'FreeVideo.exe', 'opened', 'program.txt', 'files.txt', '_MEI00000000', 'tried.txt'
+EXE, HOME, NAME, COMES, TRIED = 'FreeVideo.exe', 'opened', 'program.txt', 'program.part', 'tried.txt'
 NOTE = Path(__file__).with_name('start_program.json')       # {sha256, bytes, tag, name}: the one this FreeVideo takes (scripts/start_window.py)
 FOLDER = re.compile(r'[0-9a-f]{64}(-[0-9a-f]{8})?')
-SHORT = re.compile(r'([0-9a-f]{16})(\.[0-9a-f]{32})?')
 _begun = []
 ASKS, TRIAL, LOOK, TRIES = '/check', 30, 30, 20     # the word at which it ends at once; seconds it has for that; seconds between two looks at it; times an icon is tried
-SPARE = 2 << 30             # left free on a drive the files have to be copied to
 
 
 def given():
@@ -196,23 +191,23 @@ def _fetched(home, row):
     from . import launcher_update as update
     from .desktop_runtime import launcher_root
     from .desktop_shortcut import digest
-    stage = io_path(home) / HOME / (row['sha256'][:16] + '.' + uuid.uuid4().hex)        # tidy() clears one that was left
+    part, place = io_path(home) / HOME / COMES, io_path(home) / 'application' / row['sha256']
     sources = dict(github=update.asset_url(row['tag'], row['name']), mirror=update.mirror_url('releases/' + row['tag'] + '/' + row['name']))
     try:
-        stage.mkdir(parents=True)
-        update.fetch([(name, sources[name]) for name in update.source_order()], stage / EXE, row['sha256'], row['bytes'],
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.unlink(missing_ok=True)
+        update.fetch([(name, sources[name]) for name in update.source_order()], part, row['sha256'], row['bytes'],
                      lambda *_, **__: None, launcher_root(), 'start-program', cancelled=lambda: None)
-        if digest(stage / EXE) != row['sha256']:
-            return False
-        place = io_path(home) / 'application' / row['sha256']
-        if (place / EXE).is_file():     # another one under its name, which nobody starts: this one takes its place
-            os.replace(stage / EXE, place / EXE)
-        else:
-            stage.rename(place)
+        if digest(part) == row['sha256']:
+            place.mkdir(parents=True, exist_ok=True)
+            os.replace(part, place / EXE)       # also in place of another one under its name, which nobody starts
     except Exception as error:          # whatever it was: the icon goes on starting FreeVideo.exe itself
         _log(error)
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
     return starter(home) is not None
 
 
@@ -222,134 +217,6 @@ def _log(error):
         log_error('The program behind the icon: %s: %s' % (type(error).__name__, error))
     except Exception:
         pass
-
-
-def _unpacked():
-    """The folder this FreeVideo.exe unpacked itself to just now; None when it uses files that were kept."""
-    place = getattr(sys, '_MEIPASS', None)
-    if not windows() or not getattr(sys, 'frozen', False) or not place or not Path(place).name.startswith('_MEI') or Path(place).name == KEPT:
-        return None
-    return Path(place)
-
-
-def _rows(folder):
-    """(name, bytes) of every file below it."""
-    folder = os.fspath(folder)
-    for parent, _, names in os.walk(folder, onerror=_raise):
-        for name in names:
-            path = os.path.join(parent, name)
-            yield os.path.relpath(path, folder), os.stat(path).st_size
-
-
-def _raise(error):
-    raise error
-
-
-def keep(program, unpacked=None):
-    """Keep what this start unpacked for the next ones; whether it is kept now. `program`: the FreeVideo.exe the small program opens,
-    which has to be the very one that runs."""
-    unpacked = unpacked or _unpacked()
-    home = home_of(program)
-    if unpacked is None or home is None or starter(home) is None:
-        return False
-    from .desktop_shortcut import digest
-    name = Path(program).parent.name
-    place = io_path(home) / HOME / name[:16]
-    if (place / LIST).is_file():
-        return True
-    if digest(sys.executable) != name[:64]:
-        return False
-    stage = place.with_name(name[:16] + '.' + uuid.uuid4().hex)
-    try:
-        rows = sorted(_rows(io_path(unpacked)))
-        (stage / KEPT).mkdir(parents=True)
-        room = None
-        for relative, size in rows:
-            old, new = io_path(unpacked) / relative, stage / KEPT / relative
-            new.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                os.link(old, new)
-            except OSError:             # another drive, or one without second names
-                if room is None:
-                    room = shutil.disk_usage(stage).free - SPARE - sum(size for _, size in rows)
-                if room < 0:
-                    return False
-                shutil.copyfile(old, new)
-                with new.open('rb+') as stream:
-                    os.fsync(stream.fileno())
-        if sorted(_rows(stage / KEPT)) != rows:
-            return False
-        (stage / LIST).write_text(''.join('%d\t%s\n' % (size, relative.replace(os.sep, '\\')) for relative, size in rows) + 'all\t%d\n' % len(rows), encoding='utf-8', newline='\n')
-        if place.exists():              # what an earlier one left without its list
-            _remove(place)
-        stage.rename(place)
-        return True
-    except (OSError, ValueError) as error:
-        _log(error)
-        return False
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
-
-
-def forget():
-    """This start used kept files and did not get as far as its window: the next one unpacks its own."""
-    place = getattr(sys, '_MEIPASS', None)
-    if place and Path(place).name == KEPT and Path(place).parent.parent.name == HOME:
-        try:
-            (io_path(place).parent / LIST).unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _remove(place):
-    """Only what this module makes, in the installation itself: not through a link or junction, and not with anything else in it. And only
-    when no program has it open: Windows refuses to rename it then."""
-    from .installation_cleanup import local_path
-    try:
-        if not local_path(place.parent.parent.parent, place) or {path.name for path in place.iterdir()} - {LIST, KEPT, EXE}:
-            return False
-        gone = place.with_name(place.name[:16] + '.' + uuid.uuid4().hex)
-        place.rename(gone)
-    except OSError:
-        return False
-    shutil.rmtree(gone, ignore_errors=True)
-    return True
-
-
-def tidy(home):
-    """Remove what was kept of a FreeVideo.exe that has gone, and what a start that was ended left half done."""
-    from .installation_cleanup import local_path
-    home = io_path(home)
-    try:
-        if not all(local_path(home.parent, home / name) for name in (HOME, 'application')):
-            return
-        programs = {path.name[:16] for path in (home / 'application').iterdir() if FOLDER.fullmatch(path.name) and (path / EXE).is_file()}
-        places = sorted((home / HOME).iterdir())
-    except OSError:
-        return
-    for place in places:
-        named = SHORT.fullmatch(place.name)
-        if named and place.is_dir() and (named[1] not in programs or named[2] and _old(place)):
-            _remove(place)
-
-
-def _old(place):
-    try:
-        return time.time() - place.stat().st_mtime > 86400
-    except OSError:
-        return False
-
-
-def ready(program):
-    """After the window is there: the small program, then the files. Whether the icon may start it, from the next time FreeVideo opens."""
-    home = home_of(program)
-    if home is None or not windows():
-        return False
-    good = get(home)
-    if good:
-        keep(program)
-    tidy(home)
-    return good
 
 
 def _hang(home):
@@ -421,7 +288,7 @@ def later(engine, source, again):
             if arguments or not Path(program).is_file() or home_of(program) is None:
                 return
             try:
-                ready(program)
+                get(home_of(program))
             finally:                    # whatever it was: no icon is left that starts nothing
                 watch(home_of(program), program, again)
         except Exception as error:

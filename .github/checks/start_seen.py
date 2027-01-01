@@ -2,12 +2,12 @@
 
     python start_seen.py <new work folder> <folder of a release: FreeVideo.exe and update-windows.json> <the small program>
 
-The release is the published one and is not changed. Its icon is opened as Explorer does it: FreeVideo.exe itself, then the small program
-without kept files, then with them. Each time: seconds to the small window and to FreeVideo's own, and whether the small one has gone.
-Then: two double clicks, a click while it is open, a kept file that is missing, one that is there and wrong, and no FreeVideo.exe at all.
-Last the real icons, written by this source, and the small program taken away as a protection program does it: between two openings and
+The release is the published one and is not changed. Its icon is opened as Explorer does it: FreeVideo.exe itself, then the small
+program. Each time: seconds to the small window and to FreeVideo's own, and whether the small one has gone. Then: two double clicks, a
+click while it is open, and no FreeVideo.exe at all. Last the real icons, written by this source, and the small program taken away as a protection program does it: between two openings and
 while FreeVideo is open. The Start menu has to open FreeVideo each time, and the desktop's icon as soon as FreeVideo looked at it.
-A picture of each, and what the protection that comes with Windows says of the small program."""
+A picture of each, and what the protection that comes with Windows says of the small program. In the end that protection is turned on, as
+it is on a person's computer, and both ways are opened by turns, with where the seconds go."""
 import json
 import os
 from pathlib import Path
@@ -22,7 +22,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import back_check
 import first_click
-import kept_start
 
 from freevideo_engine import desktop_shortcut, start_program, version_cleanup
 from scripts import scan_windows_release
@@ -223,11 +222,81 @@ def protection_says(work, small, expected):
         return said, words
     said, words = asked(known, 'scan-known')
     check('the protection of Windows finds the test file here', said['files'][0].get('exit_code') == 2 and 'EICAR' in words.upper(), words[-200:])
+    known.unlink()
     there = small.is_file() and back_check.sha(small) == expected
     check('the small program is there to be looked at, the very one', there)
     said, words = asked(small, 'scan-small')
     check('the protection of Windows says that it found nothing', there and said['status'] == 'clean' and said['files'][0]['sha256'] == expected
           and 'found no threats' in words, words[-200:])
+
+
+STEPS = ('python312.dll', 'qt6core.dll', 'qt6gui.dll', 'qt6qml.dll', 'qt6quick.dll', 'qt6quickcontrols2.dll')
+
+
+def looked_into(click, program):
+    """One opening, with where its seconds go: the first process (it unpacks), the second one (it is FreeVideo), when that has its
+    libraries, FreeVideo's own window, and how long processor and disk were at work for both until then."""
+    import psutil
+    began, clock, row, runs = time.time(), time.monotonic(), {}, []
+    click()
+    while time.monotonic() - clock < LONGEST:
+        if len(runs) < 2:
+            for process in psutil.process_iter(['exe', 'create_time']):
+                if process.info['exe'] and os.path.normcase(process.info['exe']) == os.path.normcase(program) and process not in runs:
+                    runs.append(process)
+            runs.sort(key=lambda process: process.create_time())
+            row.update({'process %d' % number: round(process.create_time() - began, 2) for number, process in enumerate(runs, 1)})
+        elif 'qt6quickcontrols2.dll' not in row:
+            try:
+                have = {Path(one.path).name.lower() for one in runs[1].memory_maps()}
+            except (psutil.Error, OSError):
+                have = set()
+            for name in STEPS:
+                if name in have:
+                    row.setdefault(name, round(time.monotonic() - clock, 2))
+        if first_click.windows_now():
+            row['window'] = round(time.monotonic() - clock, 2)
+            for process, name in zip(runs, ('first', 'second')):
+                try:
+                    used, moved = process.cpu_times(), process.io_counters()
+                    row[name + ': processor s'], row[name + ': read, written MB'] = round(used.user + used.system, 2), (moved.read_bytes >> 20, moved.write_bytes >> 20)
+                except (psutil.Error, OSError):
+                    pass
+            break
+        time.sleep(.03)
+    return row
+
+
+def protected(computer, work, home, program, front, small):
+    """The same with the protection of Windows turned on and nothing left out, as a person has it."""
+    try:
+        scan_windows_release.enable_realtime()
+        before = {row['id'] for row in scan_windows_release.threat_history()}
+    except Exception as error:
+        print('NOTE the protection could not be turned on here:', error, flush=True)
+        return check('the protection of Windows is on for the last openings', False)
+    print(first_click.aside(first_click.protection), flush=True)
+    (home / start_program.HOME / start_program.TRIED).unlink(missing_ok=True)
+    front.parent.mkdir(exist_ok=True)
+    front.unlink(missing_ok=True)
+    shutil.copy2(small, front)
+    began = time.monotonic()
+    check('protected: it may run', start_program.get(home) and start_program.front(program) == front, '%.1f s' % (time.monotonic() - began))
+    ways, found = dict(itself=computer.icon(str(program)), small=computer.icon(str(front))), dict(itself=[], small=[])
+    for turn in range(5):
+        for name in ('itself', 'small') if turn % 2 == 0 else ('small', 'itself'):
+            found[name].append(looked_into(ways[name], program))
+            print('WHERE', name, turn, json.dumps(found[name][-1]), flush=True)
+            time.sleep(3)
+            first_click.nothing_runs(computer)
+            time.sleep(3)
+    for name, rows in found.items():
+        print('MIDDLE protected', name, {key: statistics.median(row[key] for row in rows if key in row) for key in rows[-1] if not isinstance(rows[-1][key], tuple)}, flush=True)
+    row = opening(ways['small'])
+    first_click.nothing_runs(computer)
+    check('protected: the small window within half a second, then FreeVideo', row['small'] is not None and row['small'] <= .5 and row['own'] is not None, str(row))
+    new = [row for row in scan_windows_release.threat_history() if row['id'] not in before]
+    check('protected: the small program is still there and nothing was reported', front.is_file() and back_check.sha(front) == back_check.sha(small) and not new, str(new)[:600])
 
 
 def main():
@@ -238,7 +307,7 @@ def main():
     print(first_click.aside(first_click.protection), '; processors:', os.cpu_count(), flush=True)
     version, place = back_check.Version(folder, work), work / 'computer'
     place.mkdir()
-    computer, icons, rows = back_check.Computer(place), [], dict(itself=[], small=[], kept=[])
+    computer, icons, rows = back_check.Computer(place), [], dict(itself=[], small=[])
     os.environ.update({key: value for key, value in computer.env.items() if key.startswith(('FREEVIDEO_', 'TEMP', 'TMP', 'LOCALAPPDATA', 'QT_'))})
     home = computer.place / 'FreeVideo-engine/launcher'
     try:
@@ -271,26 +340,12 @@ def main():
                 time.sleep(3)
                 if not rows[name][-1]['own']:
                     picture(work, '%s-%d-none' % (name, turn))
-                if name == 'small' and not turn:
-                    began = time.monotonic()
-                    unpacked = kept_start.unpacked(computer)
-                    sys.frozen, executable, sys.executable = True, sys.executable, str(program)
-                    try:
-                        check('the unpacked files are kept', start_program.keep(program, unpacked), '%.1f s' % (time.monotonic() - began))
-                    finally:
-                        del sys.frozen
-                        sys.executable = executable
-                    (home / 'opened' / program.parent.name[:16] / 'files.txt').rename(work / 'files.txt')
                 first_click.nothing_runs(computer)
                 time.sleep(3)
         round_of('itself', itself, 4)
         round_of('small', icon, 4)
-        listed = home / 'opened' / program.parent.name[:16] / 'files.txt'
-        shutil.copyfile(work / 'files.txt', listed)
-        round_of('kept', icon, 5)
-        for name in ('small', 'kept'):
-            check(name + ': the small window within half a second, each time', all(one['small'] is not None and one['small'] <= .5 for one in rows[name]))
-            check(name + ': then FreeVideo, and the small one goes', all(one['own'] is not None and one['gone'] is not None for one in rows[name]))
+        check('the small window within half a second, each time', all(one['small'] is not None and one['small'] <= .5 for one in rows['small']))
+        check('then FreeVideo, and the small one goes', all(one['own'] is not None and one['gone'] is not None for one in rows['small']))
 
         icon(), time.sleep(.4), icon()
         opening(lambda: None)
@@ -303,20 +358,6 @@ def main():
         picture(work, 'clicked-while-open')
         first_click.nothing_runs(computer)
 
-        kept = listed.with_name(start_program.KEPT)
-        away = kept / 'base_library.zip'
-        away.rename(work / 'away.zip')
-        found = opening(icon)
-        check('a kept file is missing: it unpacks itself and opens', found['own'] is not None, str(found))
-        first_click.nothing_runs(computer)
-        whole = (work / 'away.zip').read_bytes()
-        away.write_bytes(bytes(len(whole)))
-        found = opening(icon)
-        check('a kept file is wrong: it opens all the same', found['own'] is not None, str(found))
-        check('and those files are not used again', not listed.exists())
-        picture(work, 'after-a-wrong-file')
-        first_click.nothing_runs(computer)
-
         program.rename(work / 'FreeVideo.exe')
         icon()
         time.sleep(4)
@@ -325,6 +366,7 @@ def main():
         (work / 'FreeVideo.exe').rename(program)
         taken_away(computer, work, home, program, front, small, icons)
         protection_says(work, small, row['sha256'])
+        protected(computer, work, home, program, front, small)
     finally:
         computer.close()
         for path in icons:
