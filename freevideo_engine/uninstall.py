@@ -49,6 +49,7 @@ ENGINE = {
 }
 # Written beside another file and given its name at the end (monitoring.save), a lock, or what SQLite keeps beside a database.
 BESIDE = re.compile(r'(?P<name>.+?)(?:\.[a-z0-9_]{6,12}\.tmp|\.tmp|\.lock|-wal|-shm|-journal|\.previous)')
+UNREAD = re.compile(r'accel-unreadable-\d+\.json')       # a copy of saved levels that could not be read
 LOCK = re.compile(r'[a-z0-9-]+\.lock|engine-install[a-z0-9.-]*|\.removing')
 MODELS = 'models', 'prepared'           # the program's, file by file: a person may have put one of their own in
 # What setup downloads: a file of another name in `downloads` is one that a person put there.
@@ -200,7 +201,8 @@ def _models(folder, known):
 
 
 def _engine(engine, files, known):
-    kinds = {name: kind for kind, names in ENGINE.items() for name in names}
+    from . import accel_sets
+    kinds = {**{name: SETTINGS for name in accel_sets.files()}, **{name: kind for kind, names in ENGINE.items() for name in names}}
     for path in _names(engine):
         name = path.name
         if name in MODELS:
@@ -217,7 +219,7 @@ def _engine(engine, files, known):
                 yield from ((PROGRAM if DOWNLOADED.fullmatch(entry.name) else None, file) for file in _files(entry))
             continue
         base = BESIDE.fullmatch(name)
-        kind = kinds.get(name) or base and kinds.get(base['name']) or (PROGRAM if LOCK.fullmatch(name) else None)
+        kind = kinds.get(name) or base and kinds.get(base['name']) or (PROGRAM if LOCK.fullmatch(name) else SETTINGS if UNREAD.fullmatch(name) else None)
         yield from ((kind, file) for file in _files(path))
 
 

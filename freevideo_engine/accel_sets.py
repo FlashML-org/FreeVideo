@@ -119,11 +119,18 @@ def not_shown(folder, error):
         pass
 
 
+def files():
+    """The name of each file kept here that has one of its own: for every video model the record and its copy, then the notes."""
+    from .video_models import rows
+    records = [FILE, *('accel-%s.json' % row['id'] for row in rows() if row['id'] != OWN)]
+    return (*records, *(name + KEPT for name in records), NOT_KEPT, FACTS)
+
+
 def tidy(folder, now=None):
     """What a write left beside these files when the computer went off in the middle of it: gone after the next start. Only
     plain files with exactly the names `monitoring.save` gives them, straight in this folder, that nobody has written to for
     some minutes. How many were deleted."""
-    names, gone = '|'.join(re.escape(name) for name in ('accel.json', 'accel.json' + KEPT, NOT_KEPT, FACTS)), 0
+    names, gone = '|'.join(map(re.escape, files())), 0
     try:
         with os.scandir(io_path(folder)) as found:
             left = [entry for entry in found if re.fullmatch('(%s)[.][a-z0-9_]{8}[.]tmp' % names, entry.name)]
@@ -259,10 +266,15 @@ class Sets:
             pass
 
     def _set_aside(self):
-        number = 1
-        while os.path.lexists(io_path(self.path.with_name('accel-unreadable-%d.json' % number))):
+        """A copy of what cannot be read, for whoever wants to look. The file itself stays where it is until the new one takes its
+        place in one step: with none there, a computer that goes off in between would read as one where nothing was ever saved."""
+        bad, number = shared_file.patiently(lambda: io_path(self.path).read_bytes(), tries=3), 1
+        while os.path.lexists(there := io_path(self.path.with_name('accel-unreadable-%d.json' % number))):
+            with suppress(OSError):
+                if there.read_bytes() == bad:       # the same one again, as the last change was not written down
+                    return
             number += 1
-        shared_file.replace(io_path(self.path), io_path(self.path.with_name('accel-unreadable-%d.json' % number)))
+        there.write_bytes(bad)
 
     # --- what the computer said last -------------------------------------------------------------------------------------
     def remembered(self):
