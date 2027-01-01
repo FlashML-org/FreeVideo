@@ -1,0 +1,111 @@
+{
+  "id": "dubbing-cosyvoice3",
+  "name": "Dubbing",
+  "version": "1.0.0",
+  "api": 2,
+  "kinds": [
+    "model",
+    "node"
+  ],
+  "author": "FreeVideo",
+  "description": "Speaks your lines in a recorded voice. Nine languages.",
+  "usage": {
+    "text": "1. On the canvas, choose \"Add\", then \"Plugins\", and pick \"Dubbing\".\n2. Link a voice clip to the card and write what to say.\n3. Choose \"Generate\". The first use asks to download the dubbing model.\n\nYou can also dub in Edit: right-click an empty spot on a sound track and choose \"Narration\". Choose a speaker, a recording or a sound clip under \"Voice\". If there is none, record or import a voice clip first.\nTo change words already spoken, select the sound clip, edit the text under \"Lines\", then choose \"Redub\".\nUse only your own voice, or a voice whose owner has agreed to it.\nLanguages: Chinese, English, Japanese, Korean, German, French, Spanish, Italian, Russian.\nThe dubbing model is Fun-CosyVoice3-0.5B-2512 by FunAudioLLM (Apache-2.0)."
+  },
+  "workflows": [
+    {
+      "file": "workflows/voice.freevideo.json",
+      "label": {
+        "en": "Read text aloud in this voice",
+        "zh-Hans": "用这个声音念一段话",
+        "zh-Hant": "用這個聲音唸一段話",
+        "de": "Text mit dieser Stimme vorlesen",
+        "es": "Leer un texto con esta voz",
+        "fr": "Lire un texte avec cette voix",
+        "pt-BR": "Ler um texto com esta voz",
+        "id": "Baca teks dengan suara ini",
+        "it": "Leggere un testo con questa voce",
+        "pl": "Odczytaj tekst tym głosem",
+        "ru": "Прочитать текст этим голосом",
+        "tr": "Metni bu sesle oku",
+        "uk": "Прочитати текст цим голосом"
+      },
+      "media": {
+        "c0": {
+          "file": "workflows/voice.m4a",
+          "from": "Made with Qwen3-TTS VoiceDesign from a written description",
+          "licence": "Apache-2.0"
+        }
+      }
+    }
+  ],
+  "icon": "icon.svg",
+  "engine": {
+    "entry": "engine.py"
+  },
+  "issues": "https://github.com/FlashML-org/FreeVideo/issues/new",
+  "i18n": {
+    "zh-Hans": {
+      "name": "配音",
+      "description": "用一段录音里的声音念出台词，支持九种语言。",
+      "usage": "1. 在画布上点“添加”，在“插件”里选“配音”。\n2. 给这张卡连上一段人声，写下要说的话。\n3. 点“生成”。第一次使用时会提示下载配音模型。\n\n也可以在剪辑视图里配音：在声音轨道空白处右键，选“旁白”。在“音色”中选一位说话人、一段录音或一个声音片段；没有可用的音色时，先录音或导入一段人声。\n要改已有的台词，选中那段声音，在“台词”中修改文字，再点“重新配音”。\n请只使用自己的声音，或已得到本人同意的声音。\n可用的语言：中文、英语、日语、韩语、德语、法语、西班牙语、意大利语、俄语。\n配音模型是 FunAudioLLM 的 Fun-CosyVoice3-0.5B-2512（Apache-2.0 许可）。"
+    },
+    "zh-Hant": {
+      "name": "配音",
+      "description": "用一段錄音裡的聲音念出台詞，支援九種語言。",
+      "usage": "1. 在畫布上點一下「新增」，在「外掛」裡選「配音」。\n2. 給這張卡連上一段人聲，寫下要說的話。\n3. 點一下「生成」。第一次使用時會提示下載配音模型。\n\n也可以在剪輯檢視裡配音：在聲音軌道空白處右鍵，選「旁白」。在「音色」中選一位說話人、一段錄音或一個聲音片段；沒有可用的音色時，先錄音或匯入一段人聲。\n要改已有的台詞，選中那段聲音，在「台詞」中修改文字，再點一下「重新配音」。\n請只使用自己的聲音，或已得到本人同意的聲音。\n可用的語言：中文、英語、日語、韓語、德語、法語、西班牙語、義大利語、俄語。\n配音模型是 FunAudioLLM 的 Fun-CosyVoice3-0.5B-2512（Apache-2.0 授權）。"
+    },
+    "de": {
+      "name": "Synchronisation",
+      "description": "Liest Text mit aufgenommener Stimme. 9 Sprachen.",
+      "usage": "1. Wählen Sie auf dem Canvas „Hinzufügen“ und unter „Plugins“ die „Synchronisation“.\n2. Verbinden Sie eine Stimme mit der Karte und schreiben Sie den Text.\n3. Wählen Sie „Generieren“. Bei der ersten Verwendung wird angeboten, das Synchronisationsmodell herunterzuladen.\n\nAuch unter „Schnitt“ möglich: Klicken Sie mit der rechten Maustaste auf eine leere Stelle einer Tonspur und wählen Sie „Sprechertext“. Wählen Sie unter „Stimme“ einen Sprecher, eine Aufnahme oder einen Audioclip. Wenn es noch keine gibt, nehmen Sie zuerst eine Stimme auf oder importieren Sie eine.\nUm bereits Gesprochenes zu ändern, wählen Sie den Audioclip aus, bearbeiten Sie den Text unter „Dialoge“ und wählen Sie „Neu synchronisieren“.\nVerwenden Sie nur Ihre eigene Stimme oder eine Stimme, deren Inhaber zugestimmt hat.\nSprachen: Chinesisch, Englisch, Japanisch, Koreanisch, Deutsch, Französisch, Spanisch, Italienisch, Russisch.\nModell: Fun-CosyVoice3-0.5B-2512 von FunAudioLLM (Apache-2.0)."
+    },
+    "es": {
+      "name": "Doblaje",
+      "description": "Lee su texto con la voz de una grabación. Nueve idiomas.",
+      "usage": "1. En el lienzo, elija \"Añadir\" y, en \"Complementos\", \"Doblaje\".\n2. Conecte una voz a la tarjeta y escriba lo que se debe decir.\n3. Elija \"Generar\". La primera vez se ofrece descargar el modelo de doblaje.\n\nTambién puede doblar en \"Edición\": haga clic con el botón derecho en un hueco de una pista de sonido y elija \"Narración\". En \"Voz\", elija un hablante, una grabación o un clip de sonido. Si no hay ninguno, grabe o importe antes una voz.\nPara cambiar algo ya dicho, seleccione el clip de sonido, edite el texto en \"Líneas\" y elija \"Redoblaje\".\nUse solo su propia voz o la de alguien que haya dado su consentimiento.\nIdiomas: chino, inglés, japonés, coreano, alemán, francés, español, italiano y ruso.\nEl modelo de doblaje es Fun-CosyVoice3-0.5B-2512, de FunAudioLLM (Apache-2.0)."
+    },
+    "fr": {
+      "name": "Doublage",
+      "description": "Lit vos textes avec une voix enregistrée. Neuf langues.",
+      "usage": "1. Sur le canevas, choisissez « Ajouter », puis « Doublage » sous « Extensions ».\n2. Reliez une voix à la carte et écrivez le texte à dire.\n3. Choisissez « Générer ». À la première utilisation, le téléchargement du modèle de doublage est proposé.\n\nVous pouvez aussi doubler dans « Montage » : faites un clic droit sur un emplacement vide d’une piste son et choisissez « Narration ». Sous « Voix », choisissez une personne, un enregistrement ou un clip audio. S’il n’y en a pas, enregistrez ou importez d’abord une voix.\nPour changer un texte déjà dit, sélectionnez le clip audio, modifiez le texte sous « Répliques », puis choisissez « Redoublage ».\nN’utilisez que votre propre voix, ou celle d’une personne qui a donné son accord.\nLangues : chinois, anglais, japonais, coréen, allemand, français, espagnol, italien et russe.\nLe modèle de doublage est Fun-CosyVoice3-0.5B-2512, de FunAudioLLM (Apache-2.0)."
+    },
+    "id": {
+      "name": "Sulih suara",
+      "description": "Membacakan teks Anda dengan suara rekaman. 9 bahasa.",
+      "usage": "1. Di kanvas, pilih “Tambahkan”, lalu “Sulih suara” di “Plugin”.\n2. Tautkan klip suara ke kartu itu dan tulis yang akan diucapkan.\n3. Pilih “Hasilkan”. Pada pemakaian pertama, Anda diminta mengunduh model sulih suara.\n\nBisa juga di “Sunting”: klik kanan tempat kosong pada trek suara dan pilih “Narasi”. Di “Suara”, pilih pembicara, rekaman, atau klip suara. Jika belum ada, rekam atau impor klip suara terlebih dahulu.\nUntuk mengubah ucapan yang sudah ada, pilih klip suaranya, sunting teks di “Dialog”, lalu pilih “Sulih ulang”.\nGunakan hanya suara Anda sendiri, atau suara yang pemiliknya sudah menyetujui.\nBahasa: Tionghoa, Inggris, Jepang, Korea, Jerman, Prancis, Spanyol, Italia, dan Rusia.\nModel sulih suaranya adalah Fun-CosyVoice3-0.5B-2512 dari FunAudioLLM (Apache-2.0)."
+    },
+    "pt-BR": {
+      "name": "Dublagem",
+      "description": "Lê seu texto com a voz de uma gravação. Nove idiomas.",
+      "usage": "1. Na tela, escolha \"Adicionar\" e, em \"Plugins\", \"Dublagem\".\n2. Conecte uma voz ao cartão e escreva o que deve ser dito.\n3. Escolha \"Gerar\". No primeiro uso, é oferecido o download do modelo de dublagem.\n\nTambém é possível dublar em \"Editar\": clique com o botão direito em um espaço vazio de uma faixa de som e escolha \"Narração\". Em \"Voz\", escolha uma pessoa, uma gravação ou um clipe de som. Se não houver, grave ou importe uma voz antes.\nPara mudar algo já falado, selecione o clipe de som, edite o texto em \"Falas\" e escolha \"Redublagem\".\nUse apenas a sua própria voz ou a de alguém que tenha dado consentimento.\nIdiomas: chinês, inglês, japonês, coreano, alemão, francês, espanhol, italiano e russo.\nO modelo de dublagem é o Fun-CosyVoice3-0.5B-2512, da FunAudioLLM (Apache-2.0)."
+    },
+    "ru": {
+      "name": "Озвучка",
+      "description": "Озвучивает реплики голосом из записи. 9 языков.",
+      "usage": "1. На холсте выберите «Добавить», затем в разделе «Плагины» — «Озвучка».\n2. Свяжите с этой карточкой запись голоса и напишите текст.\n3. Выберите «Создать». При первом использовании будет предложено скачать модель переозвучивания.\n\nОзвучить можно и в разделе «Монтаж»: щелкните правой кнопкой пустое место на звуковой дорожке и выберите «Закадровый голос». В поле «Голос» выберите говорящего, запись или звуковой клип. Если их нет, сначала запишите или импортируйте голос.\nЧтобы изменить уже сказанное, выберите звуковой клип, исправьте текст в поле «Реплики» и выберите «Переозвучить».\nИспользуйте только свой голос или голос человека, который дал на это согласие.\nЯзыки: китайский, английский, японский, корейский, немецкий, французский, испанский, итальянский, русский.\nМодель переозвучивания — Fun-CosyVoice3-0.5B-2512 от FunAudioLLM (Apache-2.0)."
+    },
+    "tr": {
+      "name": "Seslendirme",
+      "description": "Kayıttaki sesle dokuz dilde konuşur.",
+      "usage": "1. Tuvalde “Ekle”ye basın ve “Eklentiler” altından “Seslendirme”yi seçin.\n2. Karta bir ses kaydı bağlayın ve söylenecekleri yazın.\n3. “Üret” düğmesine basın. İlk kullanımda seslendirme modelini indirmeniz istenir.\n\n“Kurgu” görünümünde de seslendirme yapabilirsiniz: bir ses izinde boş bir yere sağ tıklayın ve “Anlatım” seçeneğini seçin. “Ses” altında bir konuşmacı, bir kayıt veya bir ses klibi seçin. Hiçbiri yoksa önce bir ses kaydedin veya içe aktarın.\nSöylenmiş sözleri değiştirmek için ses klibini seçin, “Replikler” altındaki metni düzenleyin ve “Seslendir” düğmesine basın.\nYalnızca kendi sesinizi veya sahibinin izin verdiği bir sesi kullanın.\nDiller: Çince, İngilizce, Japonca, Korece, Almanca, Fransızca, İspanyolca, İtalyanca ve Rusça.\nSeslendirme modeli FunAudioLLM’nin Fun-CosyVoice3-0.5B-2512 modelidir (Apache-2.0)."
+    },
+    "uk": {
+      "name": "Переозвучення",
+      "description": "Озвучує репліки голосом із запису. 9 мов.",
+      "usage": "1. На полотні виберіть «Додати», а в розділі «Плагіни» — «Переозвучення».\n2. Під’єднайте до цієї картки запис голосу й напишіть текст.\n3. Виберіть «Згенерувати». Під час першого використання буде запропоновано завантажити модель переозвучення.\n\nОзвучити можна й у розділі «Монтаж»: клацніть правою кнопкою порожнє місце на звуковій доріжці й виберіть «Закадровий голос». У полі «Голос» виберіть мовця, запис або звуковий кліп. Якщо їх немає, спершу запишіть або імпортуйте голос.\nЩоб змінити вже сказане, виберіть звуковий кліп, відредагуйте текст у полі «Репліки» і виберіть «Переозвучити».\nВикористовуйте лише свій голос або голос людини, яка дала на це згоду.\nМови: китайська, англійська, японська, корейська, німецька, французька, іспанська, італійська, російська.\nМодель переозвучення — Fun-CosyVoice3-0.5B-2512 від FunAudioLLM (Apache-2.0)."
+    },
+    "it": {
+      "name": "Doppiaggio",
+      "description": "Legge il testo con una voce registrata. Nove lingue.",
+      "usage": "1. Sulla tela, scegliere “Aggiungi”, poi “Plugin”, quindi “Doppiaggio”.\n2. Collegare alla scheda una clip vocale e scrivere il testo da pronunciare.\n3. Scegliere “Genera”. Al primo uso viene proposto il download del modello di doppiaggio.\n\nÈ possibile doppiare anche in Montaggio: fare clic con il pulsante destro su un punto vuoto di una traccia audio e scegliere “Voce narrante”. In “Voce” scegliere una persona, una registrazione o una clip audio. Se non ce ne sono, registrare o importare prima una clip vocale.\nPer cambiare parole già pronunciate, selezionare la clip audio, modificare il testo in “Battute”, quindi scegliere “Ridoppia”.\nUsare solo la propria voce o quella di una persona che ha dato il consenso.\nLingue: cinese, inglese, giapponese, coreano, tedesco, francese, spagnolo, italiano, russo.\nIl modello di doppiaggio è Fun-CosyVoice3-0.5B-2512 di FunAudioLLM (Apache-2.0)."
+    },
+    "pl": {
+      "name": "Dubbing",
+      "description": "Czyta tekst nagranym głosem. Dziewięć języków.",
+      "usage": "1. Na kanwie wybierz „Dodaj”, potem „Wtyczki”, a następnie „Dubbing”.\n2. Połącz z kartą nagranie głosu i napisz tekst do wypowiedzenia.\n3. Wybierz „Generuj”. Przy pierwszym użyciu pojawi się propozycja pobrania modelu dubbingu.\n\nDubbing jest też dostępny w widoku Montaż: kliknij prawym przyciskiem puste miejsce na ścieżce dźwięku i wybierz „Narracja”. W polu „Głos” wybierz osobę, nagranie lub klip dźwiękowy. Jeśli nic tam nie ma, najpierw nagraj lub zaimportuj głos.\nAby zmienić wypowiedziane już słowa, zaznacz klip dźwiękowy, zmień tekst w polu „Kwestie”, a potem wybierz „Ponów dubbing”.\nUżywaj tylko własnego głosu albo głosu osoby, która wyraziła na to zgodę.\nJęzyki: chiński, angielski, japoński, koreański, niemiecki, francuski, hiszpański, włoski, rosyjski.\nModel dubbingu to Fun-CosyVoice3-0.5B-2512 od FunAudioLLM (Apache-2.0)."
+    }
+  },
+  "licence": "Apache-2.0",
+  "permissions": []
+}

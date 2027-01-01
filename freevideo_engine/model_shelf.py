@@ -230,6 +230,7 @@ def _videos(root, seen):
 
 def _packs(root, seen):
     """The other models, each with a folder of its own or files that its installer names."""
+    from . import video_models
     from .image_gen import image_pack
     from .model_store import Store
     chosen, _ = _levels(root)
@@ -239,14 +240,17 @@ def _packs(root, seen):
     for identity, kind, provider, paths, _ in _kinds(root):
         try:
             size = seen.size(*(each for path in paths() for each in (path, _aside(path))))
-            total = sum(row['bytes'] for row in provider.rows() if identity in (row['id'], kind))
+            rows = [row for row in provider.rows() if identity in (row['id'], kind)]
+            total, away = sum(row['bytes'] for row in rows), kind == 'part' and any(row.get('away') and not row['away']['missing'] for row in rows)
             if kind == 'image':
                 total -= sum(row['bytes'] for row in image_pack.rows(group=provider._group(identity)) if row.get('shared'))
         except (OSError, ValueError):
             continue                            # a folder that cannot be read now
-        if size[0]:
+        if size[0] or away:             # on a disk that is not connected: it is there again with it
             yield _row(identity, kind, _picture_name(identity) if kind == 'image' else FAST_NAME if kind == 'fast' else provider.model['label'] if kind == 'part' else None, size, used=dict(images=True) if kind == 'image' else dict(levels=fast) if kind == 'fast' else {}, again=total,
-                       why='reused' if (kept.get(identity) or {}).get('reused') else 'linked' if lent else None)
+                       why='away' if away else 'reused' if (kept.get(identity) or {}).get('reused') else 'linked' if (lent if kind != 'part' or provider.at_home() else provider.of_another()) else None,
+                       # the one videos are made with now: they are made with the usual one after it is deleted
+                       **(dict(now=video_models.chosen(root) == identity) if kind == 'part' else {}))
 
 
 def _picture_name(identity):
@@ -290,7 +294,7 @@ def _kinds(root):
     try:
         from .video_models import folder
         # Everything of it on the disk, a download that was begun as well.
-        made += [(one.model['id'], 'part', one, lambda one=one: [one.folder, folder(root, one.model)], 'provider') for one in providers.video_part_providers(base, root)]
+        made += [(one.model['id'], 'part', one, lambda one=one: [*one.folders(), folder(root, one.model)], 'provider') for one in providers.video_part_providers(base, root)]
     except Exception:                           # noqa: BLE001 - as below
         pass
     for identity, kind, make, paths, how in (
@@ -623,12 +627,24 @@ def _one(root, identity):
         Store(root, [Beside(root)]).deleted(Path(row['place']).stem if row['kind'] == 'lora' else identity)       # that file has its row's name
     except OSError as error:
         logging.warning('[FreeVideo] The download queue could not be told of a deleted model (%s).', type(error).__name__)
+    if row['kind'] == 'part':
+        _usual_again(root, identity)
 
     def done(value):
         value['asked'].pop(identity, None)
         value['done'] = dict(id=identity, kind=row['kind'], name=row['name'], bytes=max(0, before - left))
     _write(root, done)
     return False
+
+
+def _usual_again(root, identity):
+    """Videos are made with the usual model again where the one deleted was in use."""
+    from . import chosen_video_model
+    try:
+        if chosen_video_model.current(root) == identity:
+            chosen_video_model.choose(root, chosen_video_model.OWN)
+    except OSError as error:
+        logging.warning('[FreeVideo] The usual video model could not be chosen again (%s).', type(error).__name__)
 
 
 def tidy_decoder(root, stand_aside=None):
@@ -699,6 +715,9 @@ def _delete(root, row):
         """By a video that waits its turn, or a long one between two of its parts."""
         if (which := model or row.get('last_of')) and at_work(root, which, spec=spec):
             return True
+        if kind == 'part':          # a video may wait for one that is only half here: what there is of it goes all the same
+            provider = next((provider for each, _, provider, *_ in _kinds(root) if each == identity), None)
+            return provider is not None and any(one.get('ready') for one in provider.rows()) and asks_for(root, [identity])
         return model is None and kind in ('lora', 'fast', 'swap') and asks_for(root, dict(lora=row.get('called') or (), fast=['fast2'], swap=[swap_lora.catalog()['name']])[kind])
     if wanted():
         raise _Waits            # before an engine is asked for anything

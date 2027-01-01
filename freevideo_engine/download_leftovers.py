@@ -108,7 +108,10 @@ def look(store, *, now=None):
             offered = provider.rows()
             for row in offered:
                 queue = kept.get(row['id']) or {}
-                said, begun = verdict(row, queue), provider.begun(row['id'])
+                said = verdict(row, queue)
+                if said is None and not queue:          # never asked for here: what is there of it is not ours to know
+                    continue
+                begun = provider.begun(row['id'])
                 if said is None:
                     if queue:           # another row may be of the same file
                         needed.update(_place(entry['path']) for entry in begun)
@@ -152,7 +155,8 @@ def sweep(store, *, now=None):
                     freed += info.st_size
         except (_Taken, OSError):
             continue
-    for provider in store.providers.values():       # a cancelling that something held up then
+    dropped = any(row.get('state') == 'absent' for row in store.read(strict=True)['rows'].values())
+    for provider in store.providers.values() if dropped else ():       # a cancelling that something held up then
         try:
             for row in provider.rows():
                 queue = store.read(strict=True)['rows'].get(row['id']) or {}

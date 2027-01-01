@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import time
 
+from . import shared_file
 from .long_paths import io_path
 
 REPORT, PACKED = 'video.debug.json', 'video.report.json.gz'
@@ -52,7 +53,7 @@ def _put(path, data, times=None):
             raise OSError('what was written differs')
         if times is not None:
             os.utime(temporary, ns=times)
-        os.replace(temporary, path)
+        shared_file.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

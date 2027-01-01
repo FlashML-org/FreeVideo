@@ -852,7 +852,8 @@ def register():
                     raise ValueError('Finish or cancel queued requests before calibrating')
                 result = setup.calibrate(value)
             elif name in ('compatibility-check', 'compatibility-save', 'compatibility-ack'):
-                result = setup.compatibility_settings(value, name)
+                # It waits for databases that another process may be writing, some seconds each: other requests do not wait for it.
+                result = await asyncio.to_thread(setup.compatibility_settings, value, name)
             elif name == 'install':
                 from . import setup_under_way
                 # One that first downloads beside the model in use waits for its turn by itself (Setup._go_on).

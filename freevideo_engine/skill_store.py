@@ -6,7 +6,8 @@ data folder. Deleting only marks it: it leaves the list at once, can be put back
 Under /freevideo/skills/v1, for this computer's page and the devices the user let in:
 - GET    ''                 {skills: [{id, name, text, rev, updated_at, bytes, source, editable}], limits}, by name. source is 'mine', or
                             who else brings it (SOURCES): such a one cannot be changed, only copied. 'builtin' is there
-                            once for each language, with lang 'zh' or 'en': the page lists those of its own
+                            once for each language, with lang 'zh' or 'en': the page lists those of its own. 'plugin' has the
+                            plugin {id, name, i18n} it came with, and names {language: name}
 - POST   ''                 {name, text} or {file, text}: made, or read in from a file of that name -> 201 the style. A name that is
                             taken gets a number
 - PUT    /{id}              {name?, text?, rev}: changed; 409 stale_revision with the style as it is now when rev is an older one, 410
@@ -24,7 +25,7 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from . import skill_builtin
+from . import plugin_skills, skill_builtin
 from .prompt_vlm import skills
 
 PREFIX = '/freevideo/skills/v1'
@@ -34,7 +35,7 @@ MOST = 1000             # that can be chosen, and as many again that are deleted
 KEPT_DAYS = 30
 BESIDES = 1000          # of a heading that is read for a name
 KINDS = ('.md', '.txt', '.markdown')
-SOURCES = [skill_builtin.rows]      # functions giving further rows {id, name, text, source, lang?}, read each time the list is
+SOURCES = [skill_builtin.rows, plugin_skills.rows]      # functions giving further rows {id, name, text, source, lang?}, read each time the list is
 _LOCK = threading.RLock()
 
 
@@ -140,7 +141,7 @@ def listing(*, folder=None, now=None):
     for source in list(SOURCES):
         try:
             others += [dict(id=row['id'], name=row['name'], text=row['text'], rev=0, updated_at=0, bytes=len(row['text'].encode('utf-8')),
-                            source=row['source'], editable=False, **({'lang': row['lang']} if row.get('lang') else {})) for row in source()]
+                            source=row['source'], editable=False, **{key: row[key] for key in ('lang', 'names', 'plugin') if row.get(key)}) for row in source()]
         except Exception as error:  # noqa: BLE001 - the user's own are listed whatever is wrong with the others
             logging.warning('[FreeVideo] Some writing styles could not be read (%s).', type(error).__name__)
     return sorted(mine, key=lambda row: (row['name'].casefold(), row['id'])) + others

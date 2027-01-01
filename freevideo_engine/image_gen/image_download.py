@@ -24,7 +24,7 @@ TRIES = 3                   # a downloader started this often that never ran: th
 BUSY_LOOK_SECONDS = .5      # the launcher's window asks many times in one refresh, and refreshes four times a second
 STATES = {'queued': 'queued', 'downloading': 'running', 'checking': 'running', 'paused': 'cancelled', 'failed': 'failed',
           'ready': 'done'}
-MORE = ('phase', 'verify_done', 'verify_total', 'waiting_for', 'report_id', 'write', 'needed_bytes', 'free_bytes', 'stage', 'error')
+MORE = ('phase', 'verify_done', 'verify_total', 'waiting_for', 'report_id', 'write', 'needed_bytes', 'free_bytes', 'stage', 'error', 'link', 'link_seen')
 
 
 def row_id(group):
@@ -255,6 +255,8 @@ class Download:
     def start(self, action='install', *, background=False):
         if self.local.busy:
             return self.state()
+        if action in ('install', 'repair'):
+            image_pack.remove_link(self.root, self.state())
         self.unwritten = None
         if action != 'install':
             self.forget()

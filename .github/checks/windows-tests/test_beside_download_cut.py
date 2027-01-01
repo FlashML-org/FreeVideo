@@ -48,9 +48,10 @@ print('DONE', flush=True)
 
 
 class Host:
-    """The place the files are fetched from: slow when it is told to be, and away while it is `gone`."""
+    """The place the files are fetched from: slow when it is told to be, and away while it is `gone`. While it is slow it gives
+    the large file only up to `hold`, so an end from outside, however late it comes, is in the middle of that file."""
     def __init__(self):
-        self.asked, self.slow, self.port, self.http, self.sockets = [], True, 0, None, set()
+        self.asked, self.slow, self.port, self.http, self.sockets, self.hold = [], True, 0, None, set(), 10 * 2**20
 
     def start(self):
         host = self
@@ -70,6 +71,8 @@ class Host:
                 host.sockets.add(self.connection)
                 try:
                     for at in range(begin, end, 2**18):
+                        while host.slow and len(data) > 2**21 and at >= host.hold:
+                            time.sleep(.02)
                         self.wfile.write(data[at:min(end, at + 2**18)])
                         if host.slow and len(data) > 2**21:
                             time.sleep(.1)          # about 2.5 MB a second
@@ -142,7 +145,7 @@ class Cut(unittest.TestCase):
 
     def until_half(self, process, count=6 * 2**20):
         """Until several megabytes of the large file are on the disk, and the small ones before it are whole."""
-        end = time.monotonic() + 60
+        self.host.hold, end = count + 4 * 2**20, time.monotonic() + 60
         while not ((found := self.partial()) and found.stat().st_size > count):
             self.assertIsNone(process.poll(), 'it ended by itself: ' + (process.stdout.read() if process.poll() is not None else ''))
             self.assertLess(time.monotonic(), end, 'the download did not get going')
@@ -152,6 +155,7 @@ class Cut(unittest.TestCase):
         return (json.loads((self.root / 'machine.json').read_text(encoding='utf-8')).get('models') or {}).get('second')
 
     def finishes(self):
+        self.host.hold = len(FILES[BIG])
         with self.fetching() as process:
             said, _ = process.communicate(timeout=120)
         self.assertTrue(said.rstrip().endswith('DONE'), said[-1500:])
@@ -174,6 +178,7 @@ class Cut(unittest.TestCase):
             else:
                 self.end(process)
             self.assertIsNone(self.named(), 'half a model is named')
+            self.assertIsNotNone(self.partial(), 'the large file was whole already')
             before = len(self.host.asked)
             if alone:
                 self.finishes()

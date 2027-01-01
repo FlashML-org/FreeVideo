@@ -127,15 +127,19 @@ export function viewSwitch(view, onStudio, onNodes, onEditor, onAutopilot, onIma
 // The view that was left hid what had focus; focus goes to the pressed tab of the bar now in front, so keys go on
 // from where the press was (never to the page itself). Focus the user already moved elsewhere stays.
 function keepFocusOnTab(id, byPointer = false) {
-    const lost = () => { const at = document.activeElement; return !at || at === document.body || !at.checkVisibility?.(); };
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    // A view that closes gives the focus back to the tab it was opened from (the browser's own doing): that tab is not the one in front now.
+    const lost = () => { const at = document.activeElement; return !at || at === document.body || !at.checkVisibility?.() || at.matches('.fv-view-switch [data-view][aria-pressed=false]'); };
+    const back = () => {
+        // The old view may stay on screen until the new one has risen (shell.js, holdSwitch), and the focus with it: it is lost after that.
+        if (document.documentElement.dataset.fvSwitching === 'hold') { requestAnimationFrame(back); return; }
         if (!lost()) return;
         const tab = [...document.querySelectorAll(`.fv-view-switch [data-view="${id}"][aria-pressed=true]`)].find(b => b.checkVisibility?.());
         if (!tab) return;
         // Focus put back after a mouse press is not keyboard focus: no ring until a key is used (a11y.css).
         if (byPointer) { tab.dataset.fvPointerFocus = 'true'; tab.addEventListener('blur', () => delete tab.dataset.fvPointerFocus, {once: true}); tab.addEventListener('keydown', () => delete tab.dataset.fvPointerFocus, {once: true}); }
         tab.focus({preventScroll: true});
-    }));
+    };
+    requestAnimationFrame(() => requestAnimationFrame(back));
 }
 
 // The entries on the right of the top bar: the same set, in the same order, in every view (the node view's bar too).

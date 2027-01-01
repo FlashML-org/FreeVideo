@@ -27,7 +27,7 @@ PART = 2**16
 class Source(http.server.BaseHTTPRequestHandler):
     """/good, /slow; /no-range answers with the whole file; /one-only takes one connection at a time (429); /late the same, and counts
     one for a second after it has ended; /breaks ends in the middle;
-    /closes says nothing; /cut breaks off all that runs once `path_open` is false, until `cut` says that this is over; /stutters breaks off in the middle of every sixth answer; /page answers each part with a page of its own."""
+    /closes says nothing; /nothing is well and sends nothing; /cut breaks off all that runs once `path_open` is false, until `cut` says that this is over; /stutters breaks off in the middle of every sixth answer; /page answers each part with a page of its own."""
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, *_):
@@ -48,6 +48,11 @@ class Source(http.server.BaseHTTPRequestHandler):
                 return
             if self.path.startswith(('/one-only', '/late')) and not alone:
                 self.send_response(429)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            if self.path.startswith('/nothing'):
+                self.send_response(202)
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
@@ -77,7 +82,7 @@ class Source(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(body[at:at + 2**14])
                 with site.mutex:
                     site.sent += len(body[at:at + 2**14])
-                time.sleep(site.pause)
+                time.sleep(site.pause * (site.slower if first in site.slow_at else 1))
         except OSError:
             self.close_connection = True
         finally:
@@ -93,6 +98,7 @@ def site(data, pause=.004):
     server.data, server.pause, server.mutex = data, pause, threading.Lock()
     server.now = server.most = server.sent = 0
     server.asked, server.path_open, server.cut = [], True, False
+    server.slow_at, server.slower = (), 12       # the parts that begin there come so much slower
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -242,23 +248,26 @@ class SeveralConnections(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'A shell stands in for the curl that finds no network')
     def test_no_network_for_a_minute_keeps_the_parts_that_lie_ahead(self):
         # A minute of a real computer without a network: each curl ends at once, for its name server or the source is not there.
+        # With a source in front that never answers as well: one that is asked over one connection by then.
         real = network.curl_process
-        for code in (6, 7, 28, 5):
-            with self.subTest(code=code), site(self.data, pause=.03) as (server, url):
+        for code, blocked in ((6, False), (7, False), (28, False), (5, False), (7, True), (28, True)):
+            with self.subTest(code=code, blocked=blocked), site(self.data, pause=.02) as (server, url):
+                server.slow_at = (4 * PART,)
                 self.events.clear()
                 self.path.unlink(missing_ok=True)
                 state = dict(left=9, ahead=None)
 
                 def cut(command, **options):
+                    away = ['sh', '-c', 'cat > /dev/null; printf "000\\n000\\n"; exit %d' % code]
                     if server.sent < 6 * PART or not state['left']:
-                        return real(command, **options)
+                        return real(away if blocked and self.tries()[-1][0] == 'official' else command, **options)
                     state['left'] -= 1
                     server.cut = True
                     ahead = {start: count for start, count, _ in download_parts.pieces(self.partial)}
                     if state['ahead'] is None:
                         state['ahead'] = ahead
                     self.assertEqual(ahead, state['ahead'], 'a part went while there was no network')
-                    return real(['sh', '-c', 'cat > /dev/null; printf "000\\n000\\n"; exit %d' % code], **options)
+                    return real(away, **options)
 
                 def leaves(done, *_):
                     if server.sent >= 6 * PART and server.path_open:
@@ -266,11 +275,12 @@ class SeveralConnections(unittest.TestCase):
                 server.path_open = True
                 with patch.object(network, 'curl_process', cut), patch.object(network, 'PATIENT_WAITS', (.01,)), \
                         patch.object(network, 'RETRY_DELAYS', (.01,)), patch.object(network, 'outage_goes_on', return_value=True):
-                    self.fetch(('modelscope', url + '/cut'), ('official', url + '/cut'), progress=leaves, patient=True, wait_out=True, cycles=4)
+                    sources = [('modelscope', url + '/cut'), ('official', url + '/cut')]
+                    self.fetch(*(reversed(sources) if blocked else sources), progress=leaves, patient=True, wait_out=True, cycles=4)
                 self.assertEqual(self.path.read_bytes(), self.data)
                 self.assertEqual(state['left'], 0)
                 self.assertTrue(state['ahead'], 'nothing lay ahead: this shows nothing')
-                self.assertEqual({count for _, count in self.tries()[:-1]}, {4}, 'several connections all the way')
+                self.assertEqual({count for source, count in self.tries()[:-1] if not (blocked and source == 'official')}, {4}, 'several connections all the way')
                 again = server.sent - len(self.data)
                 self.assertLess(again, 2 * PART, 'what lay ahead was fetched again')
                 self.assertEqual(self.left(), ['model.safetensors'])
@@ -284,7 +294,58 @@ class SeveralConnections(unittest.TestCase):
         with site(self.data) as (server, url), patch.object(network, 'curl_process', one_only):
             self.fetch(('modelscope', url + '/good'))
         self.assertEqual(self.path.read_bytes(), self.data)
-        self.assertEqual(self.tries(), [('modelscope', 4), ('modelscope', 4), ('modelscope', 1)])
+        # Some parts over one connection, then several once more: after that it is the source, and it is asked over one to the end.
+        self.assertEqual([count for _, count in self.tries()], [4, 4, 1, 4, 4, 1])
+        self.assertEqual(server.sent, len(self.data))
+
+    @unittest.skipIf(os.name == 'nt', 'A shell stands in for the curl that finds no network')
+    def test_several_connections_are_back_after_a_file_began_without_a_network(self):
+        real = network.curl_process
+        for away in (2, 3, 4, 5, 6):
+            with self.subTest(away=away), site(self.data) as (server, url):
+                self.events.clear()
+                self.path.unlink(missing_ok=True)
+
+                def later(command, **options):
+                    return real(['sh', '-c', 'cat > /dev/null; printf "000\\n"; exit 7'] if len(self.tries()) <= away else command, **options)
+                with patch.object(network, 'curl_process', later), patch.object(network, 'PATIENT_WAITS', (.01,)), \
+                        patch.object(network, 'RETRY_DELAYS', (.01,)), patch.object(network, 'outage_goes_on', return_value=True):
+                    self.fetch(('modelscope', url + '/good'), patient=True, wait_out=True, cycles=4)
+                self.assertEqual((self.path.read_bytes() == self.data, server.most, self.tries()[-1][1], server.sent), (True, 4, 4, len(self.data)))
+
+    def test_one_connection_fills_the_gaps_before_what_lies_ahead(self):
+        for place in ('/one-only', '/no-range'):
+            with self.subTest(place):
+                self.events.clear()
+                self.path.unlink(missing_ok=True)
+                self.partial.write_bytes(self.data[:2 * PART + 5])
+                for start, count in ((4 * PART, PART), (7 * PART, 100)):
+                    (self.folder / (self.partial.name + '.at%x' % start)).write_bytes(self.data[start:start + count])
+                with site(self.data) as (server, url):
+                    self.fetch(('modelscope', url + place), ('official', url + '/good'), allow_model_restart=True)
+                self.assertEqual((self.path.read_bytes() == self.data, self.left()), (True, ['model.safetensors']))
+                if place == '/one-only':
+                    self.assertLess(server.sent, len(self.data) - 2 * PART - 5 - PART - 100 + 2**14 * 4)      # nothing twice
+
+    def test_what_lies_ahead_of_a_slow_part_stays_small(self):
+        most, real = [], download_parts.Parts.held
+
+        def held(parts):
+            done = real(parts)
+            most.append(parts.ahead)
+            return done
+        for limit in (4 * PART, 2**40):
+            with self.subTest(limit=limit), patch.object(download_parts, 'AHEAD_BYTES', limit), patch.object(download_parts.Parts, 'held', held), \
+                    site(self.data, pause=.06) as (server, url):
+                server.slow_at, server.slower = (2 * PART,), 12
+                self.events.clear()
+                self.path.unlink(missing_ok=True)
+                most.clear()
+                self.fetch(('modelscope', url + '/good'))
+                self.assertEqual((self.path.read_bytes() == self.data, self.left()), (True, ['model.safetensors']))
+                self.assertLess(server.sent, len(self.data) + 2 * PART)
+                (self.assertLess if limit < 2**40 else self.assertGreater)(max(most), 9 * PART)
+                self.assertEqual({count for _, count in self.tries()[:-1]} | {4}, {4})
 
     def test_a_page_in_place_of_the_parts_never_gets_into_what_is_there(self):
         for begun in (0, 5 * PART + 9):
@@ -294,6 +355,15 @@ class SeveralConnections(unittest.TestCase):
                     self.partial.write_bytes(self.data[:begun])
                 with site(self.data) as (server, url):
                     self.fetch(('hf-mirror', url + '/page'), ('modelscope', url + '/good'))
+                self.assertEqual((self.path.read_bytes() == self.data, server.sent), (True, len(self.data) - begun))
+
+    def test_an_answer_with_nothing_in_it_is_no_file(self):
+        for begun in (0, 5 * PART + 9):
+            with self.subTest(begun), site(self.data) as (server, url):
+                self.path.unlink(missing_ok=True)
+                if begun:
+                    self.partial.write_bytes(self.data[:begun])
+                self.fetch(('hf-mirror', url + '/nothing'), ('modelscope', url + '/good'))
                 self.assertEqual((self.path.read_bytes() == self.data, server.sent), (True, len(self.data) - begun))
 
     def test_a_full_disk_while_a_part_is_put_in_place_is_said_and_gone_on_from(self):

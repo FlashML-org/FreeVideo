@@ -16,6 +16,7 @@ from .long_paths import io_path, plain
 
 REPLACED = re.compile(r'.+\.replaced-\d{8}(-\d+)?')       # model_repair.replacement, image_pack
 GOING = '.removing'
+COPYING = re.compile(r'model-copy-[a-z0-9_]{8}\.copying')        # offline_packages.place_model
 DAY = 86400
 
 
@@ -170,6 +171,33 @@ def tidy_decoder(root, known=None, *, stand_aside=None, now=None):
             if (look(path), look(small)) == before:
                 io_path(path).unlink()
     return kept
+
+
+def tidy_copies(root, folders=None, *, after=DAY, now=None):
+    """Delete what the copying of a model from an offline package left where the computer went off in the middle of it: nothing
+    goes on from such a part, the next import copies the file anew. Only by the name such a copy has, in this installation's own
+    folders and not through a link, and not written to for `after` seconds. `folders`: to look in those alone."""
+    from .failed_copies import here_since
+    from .installation_cleanup import local_path
+    root, now, freed = Path(root), time.time() if now is None else now, 0
+    def unwanted(path):
+        info = _regular(path)
+        return info if info is not None and info.st_nlink == 1 and now - here_since(info) >= after and local_path(root, path) else None
+    if folders is None:
+        folders = [folder for name in ('models', 'prepared') if local_path(root, root / name) for folder, _, _ in os.walk(io_path(root / name))]
+    for folder in folders:
+        try:
+            names = [name for name in os.listdir(io_path(folder)) if COPYING.fullmatch(name)]
+        except OSError:
+            continue
+        for path in (Path(folder) / name for name in names):
+            try:
+                if (info := unwanted(path)) is not None:
+                    io_path(path).unlink()
+                    freed += info.st_size
+            except OSError:
+                continue        # held by another program: the next start
+    return freed
 
 
 def _decoder(root):

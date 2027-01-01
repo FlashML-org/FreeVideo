@@ -57,12 +57,14 @@ IMAGE_PACK_FAILURES = {
     # The text is built in image_pack_failure from model_repair's sentence; this row only makes the code known.
     'shared_mismatch': ('The image model files are incomplete or damaged; repair them in the launcher.', '图像模型文件不完整或已损坏，请在启动器里修复。'),
     'changed': ('The image model files changed during the check; they were kept, so check again.', '图像模型文件在检查期间发生变化，已保留，请重新检查。'),
-    'unsafe_path': ("One of FreeVideo's own record files in the image model folder (image_gen) is a link or leads outside that folder, so it was not written; delete that link and try again.",
-                    '图像模型目录（image_gen）里 FreeVideo 自己的记录文件是链接或指向目录之外，所以没有写入；请删掉这个链接后重试。'),
-    'broken_link': ('A link in the image model folder leads to a place that does not exist, for example a drive that is not connected; connect that drive or folder, or delete the link and download the model again.',
-                    '图像模型目录里有链接指向不存在的位置（例如没接上的硬盘）；请接上它指向的盘或文件夹，或删掉这个链接后重新下载模型。'),
-    'link_mismatch': ('A model file in the image model folder is a link to a file that is damaged or a different version; delete the link so FreeVideo can download the file again, or point the link to the right file.',
-                      '图像模型目录里有模型文件是链接，它指向的文件已损坏或版本不对；请删掉这个链接让 FreeVideo 重新下载，或把链接改指向正确的文件。'),
+    'unsafe_path': ("The image model's download record could not be saved; try again.",
+                    '图像模型的下载记录未能保存，请重试。'),
+    'broken_link': ("The image model's files were not found; if they are on another drive, connect it and try again, otherwise they are downloaded again.",
+                    '没有找到图像模型的文件；如果它存放在另一块硬盘上，请接上后重试，否则会重新下载。'),
+    'models_away': ('The folder of the models was not found; if it is on another drive, connect it and try again.',
+                    '没有找到存放模型的文件夹；如果它在另一块硬盘上，请接上后重试。'),
+    'link_mismatch': ("The image model's files are damaged or the wrong version, and trying again downloads them while the original files are kept.",
+                      '图像模型的文件已损坏或版本不对，重试时会重新下载，原来的文件会保留。'),
     'failed': ('The image model operation stopped because of an unexpected error. Send us the report and we\'ll tune FreeVideo for your device.',
                '图像模型操作因意外错误停止。把报告发给我们，我们会针对你的设备专门优化。'),
 }
@@ -232,9 +234,7 @@ IMAGE_PACK_WRITE_NEXT = {
                           'only by resetting Windows. To turn it off, search Windows for "Smart App Control" and open its settings, then try again.',
                           '智能应用控制不能为单个程序设置例外，关闭后才能继续。关闭会降低 Windows 对未知程序的防护，在部分版本上只有重置 Windows 才能重新打开。'
                           '如需关闭，请在 Windows 搜索中输入“智能应用控制”打开设置，然后重试。'),
-    None: ('Close programs that may be using the model files (for example an antivirus scan), check that the model folder can be '
-           'written to, then try again.',
-           '请关闭可能正在使用模型文件的程序（例如杀毒软件扫描），确认模型文件夹可以写入，然后重试。'),
+    None: ('Check that the model folder can be written to, then try again.', '请确认模型文件夹可以写入，然后重试。'),
 }
 # FreeVideo's own check after curl 23 made a file it could not delete again (image_pack._write_answer).
 # What is kept, where a retry continues from it.
@@ -848,23 +848,28 @@ PLACE_RULES = (
     (r'The installation folder is on a disk that is not connected', 'disk-missing',
      ('The disk is not connected', '这块硬盘没有连接'),
      ('Connect the disk that holds the installation folder, then check again, or choose another folder.',
-      '请接上安装位置所在的硬盘后重新检查，或者换一个位置。')),
+      '请接上安装位置所在的硬盘后重新检查，或选择其他文件夹。')),
     (r'Windows does not let this account create folders in', 'engine-folder-denied',
      ('This location cannot be used', '无法使用这个位置'),
      ('Windows does not let this account create folders in this location. Choose a folder in the user folder or on another drive.',
       'Windows 不允许当前账户在这个位置创建文件夹。请改选用户文件夹或其他硬盘上的文件夹。')),
     # install.prepare_diffusers: an old source folder that can be neither read nor renamed.
+    # Only a refusal of access (WinError 5) is something the permission repair can help with: the key then says so.
+    (r'FreeVideo could not move a folder in the installation(?s:.)*?\[WinError 5\]', 'folder-denied',
+     ('A folder in the installation could not be moved', '安装目录中有一个文件夹未能移动'),
+     ('Choose "Fix and retry"; Windows asks for your permission. If this appears again, restart the computer and try again. '
+      'Models and videos are not affected.',
+      '点“修复并重试”，Windows 会请求确认权限。再次出现时，请重启电脑后重试。模型和视频不受影响。')),
     (r'FreeVideo could not move a folder in the installation', 'folder-denied',
      ('A folder in the installation could not be moved', '安装目录中有一个文件夹未能移动'),
-     ('Close all FreeVideo windows, then delete or rename this folder (Windows may ask for '
-      'administrator permission) and click "Retry installation". Models and videos are not affected.',
-      '请关闭所有 FreeVideo 窗口，删除这个文件夹或为它改名（Windows 可能要求管理员确认），然后点击“重试安装”。模型和视频不受影响。')),
+     ('If this appears again, restart the computer and try again. Models and videos are not affected.',
+      '再次出现时，请重启电脑后重试。模型和视频不受影响。')),
     (r'Windows does not accept a folder name in the installation folder path', 'folder-name-invalid',
      ('A folder name in the install location is not valid', '安装位置中有无效的文件夹名'),
      ('A folder name in the install location contains a character Windows does not allow, is a name Windows '
-      'reserves for devices, or ends with a space or a dot. Rename it or choose another folder.',
+      'reserves for devices, or ends with a space or a dot. Choose another folder.',
       '安装位置中有一个文件夹名含有 Windows 不允许的字符、是 Windows 为设备保留的名称，或以空格或句点结尾。'
-      '请修改该名称，或另选一个文件夹。')),
+      '请另选一个文件夹。')),
     (r'The path of the installation folder has a character such as', 'folder-name-invalid',
      ('Cannot install in this folder', '无法安装到这个文件夹'),
      ('The path has a character such as \u2160 or \u2460. Choose another folder.', '路径里有 \u2160、\u2460 这类字符，请另选一个文件夹。')),

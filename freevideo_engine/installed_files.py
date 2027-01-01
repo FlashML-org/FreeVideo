@@ -7,11 +7,14 @@ import errno
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import threading
+import time
 
 from . import disk_space, kept_records, windows_names
 from .finished_records import _settled
-from .long_paths import io_path, plain, plain_errors, resolved
+from .long_paths import io_path, is_windows, plain, plain_errors, resolved
 from .monitoring import save
 
 PROTOCOL = 1
@@ -78,6 +81,67 @@ def location_problem(engine):
     if '#' in plain(engine):
         return 'number-sign'
     return 'fat32' if disk_space.problem(engine) == 'fat32' else ''
+
+
+TRIAL = '.freevideo-write-check-'
+_trying = threading.Lock()
+
+
+def refused(engine, wanted=lambda: True):
+    """Whether nothing new may be made where the engine folder `engine` is to be. It is really tried: the folders up to it that
+    are not there, one more in it, and a file in that. What a system says of its permissions is no answer: on Windows os.access does
+    not read them. Only what was made here is removed again, and only while it is empty. An installation that is there already is
+    never asked. `wanted`: asked once it is this one's turn; an installation may have begun meanwhile, which needs those folders."""
+    engine, made, file = resolved(Path(engine).expanduser()), [], None
+    with _trying:
+        if not wanted():
+            return False
+        try:
+            folder, missing = io_path(engine), []
+            if (folder / 'machine.json').is_file():
+                return False
+            while not folder.exists() and folder.parent != folder:
+                missing.append(folder)
+                folder = folder.parent
+            for each in (*reversed(missing), io_path(engine) / (TRIAL + secrets.token_hex(6))):
+                try:
+                    each.mkdir()
+                except FileExistsError:
+                    continue            # made by somebody else meanwhile: not ours to take away
+                made.append(each)
+            with open(made[-1] / 'file', 'xb'):
+                file = made[-1] / 'file'
+        except FileNotFoundError as error:
+            # Controlled folder access answers so, while the folder that something was to be made in is there.
+            return is_windows() and isinstance(error.filename, str) and os.path.isdir(os.path.dirname(error.filename))
+        except OSError as error:
+            return isinstance(error, PermissionError) or error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+        finally:
+            if file is not None:
+                _take_away(os.unlink, file)
+            for each in reversed(made):
+                _take_away(os.rmdir, each)
+    return False
+
+
+def settled(seconds):
+    """Wait until a trial that has begun has taken away what it made. False: it is still at it, as on a drive that does not answer."""
+    done = _trying.acquire(timeout=seconds)
+    if done:
+        _trying.release()
+    return done
+
+
+def _take_away(remove, path):
+    for wait in (0, .1, .3):            # a scanner may just be looking at it
+        time.sleep(wait)
+        try:
+            return remove(path)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            if error.errno in (errno.ENOTEMPTY, errno.EEXIST):      # something of another program's is in it: it stays
+                return
 
 
 def engine_beside(files):

@@ -179,6 +179,7 @@ class Parts:
     def resume(self, canvas, card, version):
         """The stopped video goes on from its first unfinished part, as the same version."""
         row, found, _ = self.of(canvas, card, version)
+        found.check_files(row['chain_id'])      # said in the video's own words, with the part's number
         self.runner.jobs.resume(row['id'])
         self.runner.watch(row['id'], canvas, card, version)
         return found.get(row['chain_id'])

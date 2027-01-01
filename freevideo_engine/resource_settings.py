@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+from . import shared_file
 from .monitoring import save
 
 
@@ -55,7 +56,7 @@ def keep(path):
         count += 1
         target = path.with_name('%s-%d.json' % (stamp, count))
     try:
-        os.replace(path, target)
+        shared_file.replace(path, target)
     except FileNotFoundError:
         pass  # Another reader already set it aside.
     except OSError:

@@ -396,7 +396,7 @@ class Cast:
                     logging.getLogger(__name__).warning('A cast card could not be read; it is kept, and other cards remain available')
                 except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
                     try:
-                        path.replace(path.with_name(path.name + '.bad-' + uuid.uuid4().hex))
+                        shared_file.patiently(lambda: path.replace(path.with_name(path.name + '.bad-' + uuid.uuid4().hex)), tries=4)
                         self._unreadable.discard(path)
                     except OSError:
                         if target is self.records:
@@ -429,7 +429,7 @@ class Cast:
         temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
         try:
             temporary.write_text(json.dumps(dict(rows)), encoding='utf-8')
-            os.replace(temporary, path)
+            shared_file.replace(temporary, path)
         except OSError:
             logging.getLogger(__name__).warning('Could not note the pictures of a deleted card for cleanup')
         finally:
@@ -902,7 +902,7 @@ class Cast:
                 temporary = target.with_name(target.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
                 try:
                     compose_sheet(pictures, temporary)
-                    os.replace(temporary, target)
+                    shared_file.replace(temporary, target)
                 finally:
                     temporary.unlink(missing_ok=True)
                 # A sheet is never deleted here: a queued shot or an earlier answer may still name it.

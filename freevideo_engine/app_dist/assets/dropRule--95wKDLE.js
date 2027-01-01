@@ -1,0 +1,1 @@
+export{cd as loadFailedWords}from"./opening-Bipvpcz2.js";

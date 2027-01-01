@@ -7,6 +7,7 @@
 *.json text eol=lf
 *.yml text eol=lf
 constraints/*.txt text eol=lf
+web/locales/packed.txt text eol=lf
 freevideo_engine/licenses/*.txt text eol=lf
 freevideo_engine/text_encoder/tokenizer_data/* text eol=lf
 freevideo_engine/model_code.tar.gz.json -text -diff

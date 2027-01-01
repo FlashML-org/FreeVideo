@@ -12,6 +12,7 @@ from pathlib import Path
 import threading
 import time
 import tempfile
+from . import shared_file
 from .system import windows
 from .long_paths import io_path, plain_data
 
@@ -72,7 +73,7 @@ def replace_bytes(path, data, *, temporary):
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    shared_file.replace(temporary, path)
 
 
 def on_disk(*paths):

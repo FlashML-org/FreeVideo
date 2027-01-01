@@ -397,10 +397,11 @@ def run(inputs, host):
         if note:
             two_pass = True
             notes.append(note)
-    if in_parts and (options.get('continue_from') or model) and not two_pass:
-        # With an acceleration LoRA the first part too: the next one goes on from its small first pass, and all look alike.
+    if in_parts and not two_pass:
+        # The first part too: the next one goes on from its small first pass, and all look alike.
         two_pass = True
-        notes.append('Extending a video needs "Faster second pass", so it is on for this part.')
+        notes.append('Extending a video needs "Faster second pass", so it is on for this part.' if options.get('continue_from')
+                     else 'Parts of a long video are made with "Faster second pass", so it is on for this part.')
     from .two_pass import level_steps, whole_person
     if two_pass and not (preview or in_parts or refine_from or upscale_from or model or fast_mode_option(fast_mode)) and whole_person(
             width, height, media.get('references') if isinstance(media, dict) else None, loras, base_steps=base_steps, refine_steps=refine_steps,
@@ -656,6 +657,8 @@ def run(inputs, host):
     host.publish({'label': 'Reused previous result' if result_reused[0] else 'Video saved', 'phase': 'complete',
                   **({'route_note': detailed_instead or summary['level_note']} if detailed_instead or summary.get('level_note') else {}),
                   'overall': {'status': 'complete', 'fraction': 1.}, 'result': summary})
+    from .comfy_library import thumbnail_later
+    thumbnail_later(output_root, relative)
     host.chain_finished(chain, relative.as_posix(), result_report[0], measured.get('continuation'))
     from .encoder_prewarm import warm_target
     target = warm_target(measured)

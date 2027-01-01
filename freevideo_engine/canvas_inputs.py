@@ -116,12 +116,15 @@ class VersionInputs:
         self._write(write)
 
     def settle(self, canvas, awaited, mark):
-        """Versions recorded while a rewrite was still to come (`awaited`, canvas_objects.AWAITED + its job) were made from `mark`."""
+        """Versions recorded while a rewrite was still to come (`awaited`, canvas_objects.AWAITED + its job) were made from `mark`.
+        With {card: mark}: every mark that begins with `awaited` becomes that of the card it stands for (None: it is gone)."""
+        each = isinstance(mark, dict)
         with self.lock:
             rows = self.db.execute('SELECT card, version, marks FROM canvas_version_inputs WHERE canvas = ? AND instr(marks, ?)',
-                                   (canvas, json.dumps(awaited))).fetchall()
+                                   (canvas, json.dumps(awaited)[:-1] if each else json.dumps(awaited))).fetchall()
             for card, version, text in rows:
-                marks = {source: (mark if value == awaited else value) for source, value in json.loads(text).items()}
+                marks = {source: (mark.get(source) if each and (value or '').startswith(awaited) else mark if value == awaited else value)
+                         for source, value in json.loads(text).items()}
                 self.db.execute('UPDATE canvas_version_inputs SET marks = ? WHERE canvas = ? AND card = ? AND version = ?',
                                 (json.dumps(marks, sort_keys=True), canvas, card, version))
 

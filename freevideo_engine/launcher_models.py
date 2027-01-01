@@ -5,7 +5,8 @@ ownership-ledger removal (only files FreeVideo recorded as its own and still int
 user replaced are skipped), so nothing outside FreeVideo's model directory can be reached from here.
 """
 from pathlib import Path
-from .model_status import NAMES
+from . import component_licenses
+from .model_shelf import MODEL as OWN_NAME
 
 # key -> (group, image-pack model id or None, icon)
 MODELS = {
@@ -14,6 +15,7 @@ MODELS = {
     'h3': ('image', 'h3-image', 'image'),
     'prompt': ('extra', None, 'text'),
 }
+OTHER_VIDEO = 'video:'          # and the id of a video model that runs in a process of its own
 VIDEO_GROUPS = ('text', 'decoder', 'video')
 ACTIONS = ('install', 'cancel', 'remove')
 
@@ -123,13 +125,15 @@ def model_list(session, image=None, prompt=None):
     if lacks == 'shared' and engine:
         from .video_needs import left
         video_bytes = left(engine, lacks) or 0
-    rows.append(_row('video', 'video', 'video', session.t(*NAMES['video']),
+    rows.append(_row('video', 'video', 'video', OWN_NAME,
                      # Installed with the environment alone: Install plans the video model, as the Models page's methods do.
                      dict(ready=engine and not missing, busy=False, can_act=bool(engine and missing and session.can_add_video()), total_bytes=video_bytes,
                           detail='' if engine and not missing else session.t('Not installed', '未安装'))))
     if engine and missing and session.video_queues():
         # Another model downloads: Install takes its place behind it.
         rows[0].update(can_act=True, queues=True, waiting=bool(session.video_waits))
+    if engine and _others(session):
+        rows += [_other_video(session, row) for row in _others(session).rows(session.installation_engine())]
     for key in ('qwen', 'h3'):
         group, model, icon = MODELS[key]
         view = image if image is not None and model == 'image' else session.image_pack_view(model, kept=True)
@@ -145,7 +149,65 @@ def model_list(session, image=None, prompt=None):
         rows.append(_row('prompt', 'extra', 'text', session.t('Prompt enhancer model', '提示词增强模型'), dict(view, can_act=bool(view.get('can_act', not view.get('checking'))))))
     for row in rows:
         row['place'] = row.get('own_place') or place
+        papers = component_licenses.MODELS.get(row['key'], ())
+        row.update(licence=session.t(*papers[0][0]['license']) if papers else '', licences=len(papers))
     return rows
+
+
+def licences(session, key):
+    """The licences of one model, as the window that lists them draws them."""
+    return session.licence_rows(component_licenses.of_model(key))
+
+
+def _stopped(session, row):
+    """Why a download of such a model ended, in the words of the page that makes videos with it (videoModel/words)."""
+    short = row.get('short')
+    if row['reason'] == 'disk_space' and short:
+        return session.t('Not enough disk space: {need} GB needed, this disk has only {free} GB left.', '磁盘空间不够：需要 {need} GB，这个盘只剩 {free} GB。',
+                         dict(need=-(-short['need'] // 10 ** 9), free=short['free'] // 10 ** 9))
+    if row['reason'] == 'disk_space':
+        return session.t('The disk is full. Free some space, then try again.', '磁盘空间不足，请清理出空间后重试。')
+    return session.t('The download stopped; choose "Retry"', '下载已中断，请点击“重试”')
+
+
+def _said(session, row):
+    """(what is said in place of its size, the key that goes with it) of a model that is not where it should be: '' as a rule."""
+    moving = row.get('moving')
+    if row.get('away') and not row['away']['missing']:
+        return session.t('"{name}" is not connected. Connect it to continue.', '“{name}”没有连接，请接上这块硬盘。', dict(name=row['away']['name'])), ''
+    if moving and moving['state'] in ('failed', 'paused'):
+        return session.t('The move did not finish. The files are still where they were.', '移动未完成，文件仍在原来的位置。'), 'install'
+    if row.get('left') and not moving:
+        return session.t('Moved, but {size} GB at the old place could not be deleted.', '已移动，原来位置的 {size} GB 未能删除。', dict(size='%.*f' % (row['left'] < 99.95 * 10 ** 9, row['left'] / 10 ** 9))), 'tidy'
+    return '', ''
+
+
+def _other_video(session, row):
+    """A video model of a process of its own (launcher_video_models) as a row of the list. It can be installed in a folder a person chooses
+    (`places`) and brought to another one: `moves` is how far that is, while it goes on."""
+    blocked = getattr(session, 'model_actions_blocked', lambda: False)()
+    moving, (said, key) = row.get('moving'), _said(session, row)
+    view = dict(total_bytes=row['bytes'], can_act=not blocked, install={}, downloaded_bytes=row['done'], remaining_bytes=max(0, row['bytes'] - row['done']),
+                own_bytes=row['done'])
+    if row['state'] == 'ready' or said and key != 'install':
+        view.update(ready=True)
+    elif moving:
+        view.update(state='partial')
+    elif row['state'] in ('downloading', 'checking'):
+        view.update(busy=True, can_act=True, install=dict(action='verify' if row['state'] == 'checking' else 'install', bytes_per_second=row['speed']))
+    elif row['state'] in ('paused', 'failed'):
+        view.update(state='partial')
+        if row['state'] == 'failed':
+            view.update(failure=_stopped(session, row))
+    live = bool(moving) and not said
+    return dict(_row(OTHER_VIDEO + row['id'], 'video', 'video', row['name'], view), own_place=row['place'], folder=row['folder'], places=True, begun=row.get('have', 0) > 0,
+                said=said, said_key=key, gone=bool(said) and not key,
+                **(dict(moves=dict(done=moving['done'], bytes=moving['total'])) if live and moving['state'] != 'queued' else {}),
+                **(dict(waiting=True) if row['state'] == 'queued' or live and moving['state'] == 'queued' else {}))
+
+
+def _others(session):
+    return getattr(session, 'other_videos', None)
 
 
 def replacement(session, key):
@@ -165,8 +227,39 @@ def remove_preview(session, key):
                 replacement=replacement(session, key) if row['group'] == 'image' else '')
 
 
+# Why nothing can be saved in a folder a person chose, by the word of beside_places.one.
+PLACE_PROBLEMS = dict(
+    fat32=('This disk is formatted as FAT32, which cannot hold model files larger than 4 GB. Choose another disk.', '这块磁盘的格式是 FAT32，放不下 4 GB 以上的模型文件。请换一块磁盘。'),
+    disconnected=('The disk is not connected', '这块硬盘没有连接'),
+    relative=('Enter the full path of the folder', '请填写完整的文件夹路径'))
+
+
+def place(session, key, path=None):
+    """Where a model's files go: {path, line, can, here}. `line`: why they cannot go there, '' as a rule. It may ask a slow disk, so the window
+    asks it from a thread."""
+    from . import launcher_video_models
+    said = launcher_video_models.place(session.installation_engine(), key[len(OTHER_VIDEO):], path)
+    line = ''
+    if said['problem']:
+        line = session.t(*PLACE_PROBLEMS.get(said['problem'], ('This folder cannot be written to. Choose another folder.', '该文件夹无法写入，请选择其他文件夹。')))
+    elif said['short']:
+        line = session.t('Not enough space, {size} GB more needed', '空间不足，还需要 {size} GB', dict(size=-(-said['short'] // 10 ** 9)))
+    return dict(path=said['path'], line=line, can=not line, here=said['here'])
+
+
+def install_at(session, key, path):
+    """It is installed in this folder, and what is here of it is brought there."""
+    if not key.startswith(OTHER_VIDEO) or not _others(session) or getattr(session, 'model_actions_blocked', lambda: False)():
+        return False
+    return _others(session).act(session.installation_engine(), key[len(OTHER_VIDEO):], 'install', path)
+
+
 def model_action(session, key, action):
     """install / cancel / remove one model. Anything else, or a model without that action, does nothing."""
+    if key.startswith(OTHER_VIDEO) and _others(session):
+        if action == 'install' and getattr(session, 'model_actions_blocked', lambda: False)():
+            return False
+        return _others(session).act(session.installation_engine(), key[len(OTHER_VIDEO):], action)
     if key not in MODELS or action not in ACTIONS:
         return False
     group, model, _ = MODELS[key]

@@ -1,0 +1,117 @@
+{
+  "id": "remove-background",
+  "name": "Remove background",
+  "version": "1.0.0",
+  "api": 2,
+  "kinds": [
+    "node"
+  ],
+  "author": "FreeVideo",
+  "description": "Cuts out an image's subject as a transparent PNG.",
+  "usage": {
+    "text": "1. Right-click an image in Creations and choose \"Remove background\". The first time, it shows how large the model to download is; choose \"Process\" to download it and start. After that, it starts right away.\n2. The cut-out subject appears in Creations as a PNG with a transparent background. The original is not changed."
+  },
+  "workflows": [
+    {
+      "file": "workflows/person.freevideo.json",
+      "label": {
+        "en": "Cut a person out of an image",
+        "zh-Hans": "把人物从图片里取出来",
+        "zh-Hant": "把人物從圖片裡取出來",
+        "de": "Eine Person freistellen",
+        "es": "Recortar a una persona",
+        "fr": "Détourer une personne",
+        "pt-BR": "Recortar uma pessoa",
+        "id": "Pisahkan orang dari gambar",
+        "it": "Scontornare una persona",
+        "pl": "Wytnij osobę ze zdjęcia",
+        "ru": "Вырезать человека из картинки",
+        "tr": "Kişiyi resimden ayır",
+        "uk": "Вирізати людину із зображення"
+      },
+      "picture": "workflows/person.webp",
+      "media": {
+        "c0": {
+          "file": "workflows/person-in.webp",
+          "from": "Made with FreeVideo",
+          "licence": "Apache-2.0"
+        }
+      }
+    }
+  ],
+  "engine": {
+    "entry": "engine.py"
+  },
+  "issues": "https://github.com/FlashML-org/FreeVideo/issues/new",
+  "i18n": {
+    "zh-Hans": {
+      "name": "去背景",
+      "description": "抠出图片中的主体，存成透明背景的 PNG。",
+      "usage": "1. 在“作品库”里右键一张图片，选“去背景”。第一次使用时会先写明要下载的模型有多大，点“开始处理”后下载并开始；以后选了就直接开始。\n2. 抠出的主体出现在作品库里，是透明背景的 PNG，原图不变。"
+    },
+    "zh-Hant": {
+      "name": "去背景",
+      "description": "摳出圖片中的主體，存成透明背景的 PNG。",
+      "usage": "1. 在「作品庫」裡右鍵一張圖片，選「去背景」。第一次使用時會先寫明要下載的模型有多大，點一下「開始處理」後下載並開始；以後選了就直接開始。\n2. 摳出的主體出現在作品庫裡，是透明背景的 PNG，原圖不變。"
+    },
+    "de": {
+      "name": "Hintergrund entfernen",
+      "description": "Stellt das Motiv eines Bildes als transparentes PNG frei.",
+      "usage": "1. Klicken Sie unter „Werke“ mit der rechten Maustaste auf ein Bild und wählen Sie „Hintergrund entfernen“. Beim ersten Mal wird angezeigt, wie groß das Modell ist; wählen Sie „Verarbeiten“, um es herunterzuladen und zu starten. Danach startet es sofort.\n2. Das freigestellte Motiv erscheint unter „Werke“ als PNG mit transparentem Hintergrund. Das Original bleibt unverändert."
+    },
+    "es": {
+      "name": "Quitar fondo",
+      "description": "Recorta el sujeto de una imagen en PNG transparente.",
+      "usage": "1. Haga clic con el botón derecho en una imagen en \"Creaciones\" y elija \"Quitar fondo\". La primera vez se indica el tamaño del modelo que se descargará; elija \"Procesar\" para descargarlo y empezar. Después empieza de inmediato.\n2. El sujeto recortado aparece en \"Creaciones\" como PNG con fondo transparente. El original no cambia."
+    },
+    "fr": {
+      "name": "Supprimer l’arrière-plan",
+      "description": "Détoure le sujet d’une image en PNG transparent.",
+      "usage": "1. Faites un clic droit sur une image dans « Créations » et choisissez « Supprimer l’arrière-plan ». La première fois, la taille du modèle à télécharger est indiquée ; choisissez « Traiter » pour le télécharger et commencer. Ensuite, le traitement démarre aussitôt.\n2. Le sujet détouré apparaît dans « Créations » en PNG à fond transparent. L’original n’est pas modifié."
+    },
+    "id": {
+      "name": "Hapus latar",
+      "description": "Memotong subjek gambar menjadi PNG transparan.",
+      "usage": "1. Klik kanan gambar di “Karya” dan pilih “Hapus latar”. Pertama kali, ukuran model yang akan diunduh ditampilkan; pilih “Proses” untuk mengunduh dan memulai. Setelah itu, proses langsung dimulai.\n2. Subjek yang dipotong muncul di “Karya” sebagai PNG dengan latar transparan. Aslinya tidak berubah."
+    },
+    "pt-BR": {
+      "name": "Remover fundo",
+      "description": "Recorta o assunto da imagem em um PNG transparente.",
+      "usage": "1. Clique com o botão direito em uma imagem em \"Criações\" e escolha \"Remover fundo\". Na primeira vez, aparece o tamanho do modelo a baixar; escolha \"Processar\" para baixá-lo e começar. Depois disso, começa na hora.\n2. O assunto recortado aparece em \"Criações\" como PNG com fundo transparente. O original não muda."
+    },
+    "ru": {
+      "name": "Удалить фон",
+      "description": "Вырезает объект с фото в прозрачный PNG.",
+      "usage": "1. Щелкните правой кнопкой изображение в разделе «Работы» и выберите «Удалить фон». В первый раз будет указан размер модели для скачивания; нажмите «Обработать», чтобы скачать ее и начать. Потом обработка начинается сразу.\n2. Вырезанный объект появится в разделе «Работы» как PNG с прозрачным фоном. Оригинал не изменится."
+    },
+    "tr": {
+      "name": "Arka planı kaldır",
+      "description": "Görselin öznesini saydam PNG olarak keser.",
+      "usage": "1. “Eserler” bölümünde bir görsele sağ tıklayın ve “Arka planı kaldır” seçeneğini seçin. İlk seferde indirilecek modelin boyutu gösterilir; indirip başlatmak için “İşle” seçeneğini seçin. Sonrasında işlem hemen başlar.\n2. Kesilen nesne, arka planı saydam bir PNG olarak “Eserler” bölümünde görünür. Orijinal değişmez."
+    },
+    "uk": {
+      "name": "Видалити фон",
+      "description": "Вирізає об’єкт із зображення в прозорий PNG.",
+      "usage": "1. Клацніть правою кнопкою зображення в розділі «Роботи» і виберіть «Видалити фон». Першого разу буде вказано розмір моделі для завантаження; натисніть «Обробити», щоб завантажити її й почати. Далі обробка починається одразу.\n2. Вирізаний об’єкт з’явиться в розділі «Роботи» як PNG із прозорим тлом. Оригінал не зміниться."
+    },
+    "it": {
+      "name": "Rimuovi sfondo",
+      "description": "Scontorna un'immagine in un PNG trasparente.",
+      "usage": "1. In Creazioni, fare clic con il pulsante destro su un'immagine e scegliere “Rimuovi sfondo”. La prima volta viene mostrata la dimensione del modello da scaricare; scegliere “Elabora” per scaricarlo e iniziare. In seguito l'elaborazione parte subito.\n2. Il soggetto scontornato compare in Creazioni come PNG con sfondo trasparente. L'originale non viene modificato."
+    },
+    "pl": {
+      "name": "Usuń tło",
+      "description": "Wycina główny obiekt obrazu do przezroczystego PNG.",
+      "usage": "1. W widoku Prace kliknij prawym przyciskiem obraz i wybierz „Usuń tło”. Za pierwszym razem zobaczysz, jak duży jest model do pobrania; wybierz „Przetwórz”, aby go pobrać i zacząć. Później przetwarzanie zaczyna się od razu.\n2. Wycięty obiekt pojawi się w widoku Prace jako PNG z przezroczystym tłem. Oryginał pozostaje bez zmian."
+    }
+  },
+  "icon": "icon.svg",
+  "licence": "MIT",
+  "permissions": [
+    "network"
+  ],
+  "domains": [
+    "huggingface.co",
+    "modelscope.cn"
+  ]
+}

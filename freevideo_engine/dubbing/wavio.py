@@ -25,3 +25,13 @@ def write(path, samples, rate):
         file.setsampwidth(2)
         file.setframerate(int(rate))
         file.writeframes(pcm.tobytes())
+
+
+def write_blocks(path, blocks, rate):
+    """Mono float samples in [-1, 1], given block by block, as 16-bit PCM."""
+    with wave.open(str(path), 'wb') as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(int(rate))
+        for block in blocks:
+            file.writeframesraw(np.round(np.clip(block, -1., 1.) * 32767.).astype('<i2').tobytes())

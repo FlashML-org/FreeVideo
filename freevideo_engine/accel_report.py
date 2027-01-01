@@ -100,8 +100,24 @@ def stack(data, entries):
     return dict(pieces=[piece(data, entry) for entry in entries], upscaler=upscaler(data, entries), code=code(data, entries))
 
 
+def cannot(data, entries, machine):
+    """[{id, why}] of what a stack has that this computer cannot use, in the page's own words for it; a piece a person added as `own`."""
+    from .accel_bench import Bench
+    try:
+        bench = Bench(data, machine)
+        rows, left = bench.hitches(entries), bench.unfilled([entry for entry in entries if isinstance(entry, dict)])
+    except Exception:           # noqa: BLE001 - what stands beside it is said all the same
+        return []
+    said = []
+    for row in rows[:MOST]:
+        one = piece(data, dict(id=row['id'], slot=row['slot']))
+        said.append(dict({name: one[name] for name in ('id', 'own', 'unknown') if name in one}, why=row['why']))
+    return said or ([dict(slot=left, why='empty')] if left else [])
+
+
 def _levels(data, kept, sets, machine, page):
     from . import level_choices, levels
+    from .accel_bench import SETS, Bench
     from .schemes import resolve
     rows = level_choices.choices(data, usable=lambda identity: resolve.usable(data, identity, machine), accelerations=page)
     found, out = levels.Levels(sets, data, machine, rows, page), []
@@ -121,10 +137,14 @@ def _levels(data, kept, sets, machine, page):
             now, before = found._others(base), found._others(found.bench.ready_made(name))
             changed = [field for field in levels.FIELDS if values.get('piece' if field == 'acceleration' else field) != usual.get('piece' if field == 'acceleration' else field)]
             changed += [slot for slot in dict.fromkeys([*before, *now]) if slot != levels.CACHE and [entry['id'] for entry in now.get(slot, ())] != [entry['id'] for entry in before.get(slot, ())]]
-            out.append(dict(level=name, changed=changed, **stack(data, base), **(dict(not_here=True) if lost else {}),
+            bad = cannot(data, base, machine)
+            out.append(dict(level=name, changed=changed, **stack(data, base), **(dict(cannot=bad) if bad else {}), **(dict(not_here=True) if lost else {}),
                             **(dict(failed_twice=True) if levels.named(name, base) in gone else {}), **waiting(name)))
+        elif name == SETS[0] and (bad := cannot(data, Bench(data, machine).ready_made(name), machine)):
+            out.append(dict(level=name, cannot=bad))        # as we made it, and there is nothing for it here
     for row in kept['sets'][:MOST]:
-        out.append(dict(level=own[row['uid']], **stack(data, row['stack']), **(dict(failed_twice=True) if levels.named(row['uid'], row['stack']) in gone else {}), **waiting(row['uid'])))
+        bad = cannot(data, row['stack'], machine)
+        out.append(dict(level=own[row['uid']], **stack(data, row['stack']), **(dict(cannot=bad) if bad else {}), **(dict(failed_twice=True) if levels.named(row['uid'], row['stack']) in gone else {}), **waiting(row['uid'])))
     return out
 
 
@@ -200,13 +220,14 @@ def chosen(root):
             out['file_was_damaged'] = True
         kept = levels.whole(kept)
         earlier = {name: kept[name] for name in ('using', 'wanted') if isinstance(kept.get(name), dict)}     # of a version without levels
-        if kept['sets'] or kept['levels'] or kept['waiting'] or earlier:
+        heard = sets.remembered().get('machine')
+        if kept['sets'] or kept['levels'] or kept['waiting'] or earlier or heard:
             # Also those the engine leaves aside now, because the model they are for is not here.
             data = read.load()
             data = dict(data, pieces=dict(data['pieces'], **accel_link.readable(data, kept.get('added'))))
             out.update({'earlier_' + name: stack(data, said['stack']) for name, said in earlier.items()})
             # As it was heard last; asking now could take a minute.
-            out['levels'] = _levels(data, kept, sets, sets.remembered().get('machine') or any_machine(data), out['page'])
+            out['levels'] = _levels(data, kept, sets, heard or any_machine(data), out['page'])
         gone = kept.get('given_up') if isinstance(kept.get('given_up'), list) else []
         if gone:
             out['given_up'] = len(gone)
@@ -260,6 +281,7 @@ def line(root, limit=600):
             text = row['level'] + (' (%s)' % ', '.join(row['changed']) if row.get('changed') else '')
             own = ['own LoRA ' + one['own'] + (' (%d steps assumed)' % one['steps'] if one.get('steps_from') == 'assumed' else '') for one in row.get('pieces', ()) if 'own' in one]
             flags = [word for name, word in (('not_here', 'cannot be made here'), ('failed_twice', 'failed twice'), ('waiting', 'waits for a download')) if row.get(name)]
+            flags += ['cannot use ' + ', '.join('%s (%s)' % (one.get('id') or ('own LoRA ' + one['own'] if 'own' in one else one.get('slot') or 'an unknown piece'), one['why']) for one in row['cannot'])] if row.get('cannot') else []
             parts.append(' '.join([text, *([row['code']] if codes and row.get('code') else []), *own]) + (' - ' + ', '.join(flags) if flags else ''))
         out = [('page off; ' if not said['page'] else '') + ('; '.join(parts) or 'all levels as made')]
         shut = said.get('not_opened')

@@ -75,7 +75,7 @@ def launcher_view(status):
         view['skipped'] = status.get('skipped') if isinstance(status.get('skipped'), str) else ''
     auto = status.get('auto_update')
     if isinstance(auto, dict):
-        view['auto_update'] = {k: auto.get(k) is True for k in ('on', 'asked', 'available')}
+        view['auto_update'] = {k: auto.get(k) is True for k in ('on', 'asked', 'available', 'stopped', 'resumes')}
     return view
 
 

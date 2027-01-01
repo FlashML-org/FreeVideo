@@ -32,8 +32,8 @@ const ROUTE_NOTES = {
     light_row: ['Fast did not finish for the last two videos. Using Light for this one', '前两条极速档未完成，这条改用轻量档生成'],
     light_row_used: ['Fast did not finish for the last two videos, so Light was used.', '前两条极速档未完成，这条已改用轻量档。'],
     // The same for the set chosen on the launcher's acceleration page.
-    set_gone: ['The files of the chosen acceleration are gone, so this one was made without it.', '所选加速的文件不在了，这条没有使用它。'],
-    set_gone_used: ['The files of the chosen acceleration are gone, so this one was made without it.', '所选加速的文件不在了，这条没有使用它。'],
+    set_gone: ['The chosen acceleration could not be used, so this video was made without it.', '所选的加速无法使用，这个视频没有用到它。'],
+    set_gone_used: ['The chosen acceleration could not be used, so this video was made without it.', '所选的加速无法使用，这个视频没有用到它。'],
     set_instead: ['The chosen acceleration did not work. Generating again with "Light"', '所选的加速没有成功，正在改用“轻量”重新生成'],
     set_used: ['The chosen acceleration did not work, so this video was finished with "Light".', '所选的加速没有成功，这条视频已改用“轻量”完成。'],
     set_dropped: ['The chosen acceleration did not work twice in a row, so the quality is back to "Light".', '所选的加速连续两次没有成功，已换回“轻量”。'],
@@ -118,11 +118,6 @@ function subactivity(message, activity, t) {
     return {key: `other:${activity?.key || 'prepare'}`, sampling,
         text: !named ? t(...ACTIVITY.prepare) : activity.key === 'download' ? t('Still working: {named}', '仍在进行：{named}', { named }) : named};
 }
-const waitDuration = (seconds, t) => {
-    const n = Math.floor(Math.max(0, seconds)), minutes = Math.floor(n / 60), rest = n % 60;
-    return minutes ? t(`${minutes} min${rest ? ` ${rest} s` : ''}`, rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`)
-        : t('{rest} s', '{rest} 秒', { rest });
-};
 // Only our status sentences, scoped to a request; no prompt or engine log.
 // A reopened Studio/tab must not announce the replayed explanation again.
 const announcementKey = 'freevideo.progress.announcements';
@@ -862,7 +857,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
     // A segment can take several minutes. Extended silence gets a notice once;
     // leave the run going, and
     // offer the report, whose engine log shows the step it stopped at.
-    let stallHasReport = null;
+    let stallHasReport = null, stallMinutes = 0;
     const segmentTypical = () => detail?.sampling && valid(state.estimated_step_seconds)
         ? state.estimated_step_seconds : overall.typical_seconds;
     function drawStall(age, ended) {
@@ -874,9 +869,9 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
         const wasShown = !stall.hidden;
         const hasReport = diagnostic.hasReport();
         // The separate notice never adds another clock or blocks the run.
-        if (shown && (stall.hidden || hasReport !== stallHasReport)) {
-            const first = t('Progress has not updated recently; generation is still running.',
-                    '进度暂未更新，仍在生成中。');
+        const minutes = Math.max(1, Math.floor(age / 60));
+        if (shown && (stall.hidden || hasReport !== stallHasReport || minutes !== stallMinutes)) {
+            const first = t('No progress received for {n} minutes.', '已有 {n} 分钟没有收到进度。', { n: minutes });
             const sentence = hasReport ? first + t(
                 ' You can also use Download report below and submit it in a GitHub issue; we will look into it.',
                 '也可以点下方“下载报告”提交到 GitHub issue，我们会专门排查。') : first;
@@ -889,7 +884,7 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
                 else stallText.replaceChildren(document.createTextNode(sentence.slice(0, offset)), buttonName,
                     document.createTextNode(sentence.slice(offset + buttonName.textContent.length)));
             } else stallText.textContent = sentence;
-            stallHasReport = hasReport;
+            stallHasReport = hasReport; stallMinutes = minutes;
         }
         if (shown && hasReport) report.dataset.emphasis = 'true';
         else delete report.dataset.emphasis;
@@ -1045,15 +1040,6 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
                 '生成已自动放慢，稳定后会逐步加快。') : '';
         // All explanations share one row, including automatic compatibility.
         compatibilityNote.hidden = true;
-        let pauseText = '';
-        if (paused) {
-            const elapsed = waitDuration((now() - segmentStartedAt) / 1000, t);
-            const typical = segmentTypical(), usual = valid(typical) && typical > 0 ? waitDuration(typical, t) : '';
-            const similar = overall.typical_source === 'similar';
-            pauseText = t('{elapsed} so far', '已进行 {elapsed}', { elapsed });
-            if (usual) pauseText += similar ? t(' (about {usual} on similar hardware)', '（相近配置约 {usual}）', { usual })
-                : t(' (usually about {usual})', '（通常约 {usual}）', { usual });
-        }
         // Only an available engine estimate can supply this long-decode fallback.
         const remainingEstimate = rawRemaining();
         if (!ended && detail?.key === 'decode' && valid(remainingEstimate) && remainingEstimate >= 180) {
@@ -1063,9 +1049,9 @@ export function createGenerationProgress(t, now = () => Date.now(), {compact = f
             }
         } else { decodeMinutes = null; decodeMinutesAt = -Infinity; }
         const decodeEta = decodeMinutes === null ? '' : t('About {decodeMinutes} min left', '还需约 {decodeMinutes} 分钟', { decodeMinutes });
-        const progressText = [paused ? pauseText : '', decodeEta].filter(Boolean).join(t(' · ', '，'));
+        const progressText = decodeEta;
         const slept = WHILE_MADE.test(routeNote);
-        const level = ended ? (routeNote && !slept && overall.status === 'complete' ? 'route' : '') : recovery && !slept ? 'retry' : paused ? 'pause'
+        const level = ended ? (routeNote && !slept && overall.status === 'complete' ? 'route' : '') : recovery && !slept ? 'retry' : paused && decodeEta ? 'pause'
             : lowMemory ? 'memory' : memoryTight ? 'unified-memory' : automatic ? 'automatic'
                 : compatibility && compatibility.level > 0 ? 'compatibility' : trims.size ? 'notice'
                     : (splitFailed || splitNote) && !progressText ? 'split' : routeNote ? 'route' : '';

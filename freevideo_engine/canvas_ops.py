@@ -22,8 +22,9 @@ import threading
 import time
 
 from . import canvas_cast, canvas_prompts, canvas_store
+from .agent import canvas_words
 from .canvas_box import card_box, card_size
-from .canvas_store import CanvasError
+from .canvas_store import FROM_PLUGIN, CanvasError, running_jobs, words_mark
 from .video_request import new_card
 
 GAP = 40
@@ -54,7 +55,7 @@ RUN_RULES = {'invalid_scope': 'one of card, segment, downstream',
 # What a brief card keeps: enough to choose which cards to read in full.
 BRIEF = ('id', 'type', 'title', 'rect', 'locked', 'current', 'ref')
 # What a version's row takes from the view of the job or work it points at (the page's contract names them).
-RESULT_FIELDS = ('state', 'kind', 'title', 'video', 'poster', 'image', 'width', 'height', 'seconds', 'fps', 'fraction',
+RESULT_FIELDS = ('title_by', 'state', 'kind', 'title', 'video', 'poster', 'image', 'width', 'height', 'seconds', 'fps', 'fraction',
                  'eta_s', 'queue_position', 'step', 'steps', 'favorite', 'work', 'error_code', 'error', 'resumable',
                  'created_at')
 
@@ -417,6 +418,7 @@ class CanvasOps:
             refs.update(version['ref'] for version in card.get('versions') or () if version.get('ref'))
             if card.get('type') == 'enhance' and rewrite_of(card):
                 refs.add(rewrite_of(card))
+            refs.update('job:' + job for job in running_jobs(card))
         if not refs:
             return {}
         try:
@@ -443,7 +445,7 @@ class CanvasOps:
             versions = [dict(id=version['id'], ref=version.get('ref'), current=version['id'] == card.get('current'),
                              **({'flag': version['flag']} if version.get('flag') else {}),
                              **self._result(views.get(version.get('ref')))) for version in card.get('versions') or ()]
-            rows.append(dict(card=card['id'], type=card['type'], title=card.get('title'), current=card.get('current'),
+            rows.append(dict(card=card['id'], type=card['type'], title=canvas_words.title_of_card(card), current=card.get('current'),
                              locked=card.get('locked', False), versions=versions))
         return dict(id=found['id'], revision=found['revision'], results=rows)
 
@@ -827,20 +829,21 @@ class CanvasOps:
             raise CanvasError('not_ready', 'Cards cannot be run in this installation yet.')
         return runner
 
-    def plan(self, canvas, cards, scope='card'):
-        """What running `cards` would do: one row per card with its estimate, the total, and the cards skipped."""
+    def plan(self, canvas, cards, scope='card', *, sentence=None):
+        """What running `cards` would do: one row per card with its estimate, the total, and the cards skipped. `sentence`: run."""
         runner = self._need_runner()
         try:
-            return runner.plan(canvas, cards, scope)
+            return runner.plan(canvas, cards, scope, **({'sentence': sentence} if sentence else {}))
         except CanvasError:
             raise
         except ValueError as error:
             raise self._run_error(error, canvas, None) from None
 
-    def run(self, canvas, base_revision, key, cards, scope='card', *, by, edit=None):
+    def run(self, canvas, base_revision, key, cards, scope='card', *, by, edit=None, sentence=None):
         """Run cards as they stand at `base_revision`; each gets a new version at once. A canvas that changed since
         is refused like any other write: what would run is no longer what the caller read. With `edit` the pictures the
-        cards show are changed as those words say (canvas_objects.edited_in_place)."""
+        cards show are changed as those words say (canvas_objects.edited_in_place). `sentence`: what the person said on this
+        computer that an assistant runs them for (Sessions.said_here); without one no plugin card runs."""
         if edit is not None and (scope != 'card' or not edit.strip()):
             raise _invalid('/edit', 'what to change, for named cards (scope card)')
         if isinstance(base_revision, bool) or not isinstance(base_revision, int):
@@ -851,7 +854,7 @@ class CanvasOps:
             found = self.store.get(canvas)
             joins = [card for card in cards if isinstance(card, str) and (found['document']['cards'].get(card) or {}).get('type') == 'join']
         if edit is not None and isinstance(cards, list):
-            return self._run_edit(canvas, base_revision, key, cards, edit, by)
+            return self._run_edit(canvas, base_revision, key, cards, edit, by, sentence)
         if joins and len(joins) == len(cards):
             if found['revision'] != base_revision and not self.joins.asked(canvas, joins, key):
                 error = CanvasError('stale_revision', 'The canvas changed since it was read.', revision=found['revision'])
@@ -860,7 +863,7 @@ class CanvasOps:
         runner = self._need_runner()
         try:
             answer = runner.run(canvas, [card for card in cards if card not in joins] if joins else cards, scope, key,
-                                base_revision=base_revision, by=by)
+                                base_revision=base_revision, by=by, **({'sentence': sentence} if sentence else {}))
             # Only now: the videos this same request makes are the ones to wait for.
             return dict(answer, joins=[self.joins.start(canvas, card, key, by=by) for card in joins]) if joins else answer
         except CanvasError as error:
@@ -877,7 +880,7 @@ class CanvasOps:
         except ValueError as error:
             raise self._run_error(error, canvas, None) from None
 
-    def _run_edit(self, canvas, base_revision, key, cards, words, by):
+    def _run_edit(self, canvas, base_revision, key, cards, words, by, sentence=None):
         """Change the pictures `cards` show as `words` say: a picture card gets a new version; a photo the user brought
         (a media card) stays as it is, and a new picture card linked from it is made beside it, in its shape. The new
         cards stand to one another as the photos do. Answers {cards: [{from, card}]} for those."""
@@ -914,6 +917,9 @@ class CanvasOps:
                     for card in photos:
                         photo, shape = document['cards'][card], runner.photo_size(document['cards'][card])
                         new = dict(id=made[card], type='image', settings=dict(prompt=words, **shape), **(dict(title=photo['title']) if photo.get('title') else {}))
+                        plugin = canvas_words.whose(photo, photo.get('title'))
+                        if plugin:      # the name it takes over stays the plugin's
+                            new['settings'][FROM_PLUGIN] = dict(also={words_mark(photo['title']): plugin})
                         new['rect'] = dict(card_size(new), x=place['x'] + boxes[card]['x'] - left, y=place['y'] + boxes[card]['y'] - top)
                         operations.append(dict(op='add', card=new))
                         operations.append(dict(op='link', link=self._link(document, {'from': card, 'use': 'refine'}, made_id('l', stored, 'edit', card),
@@ -930,7 +936,7 @@ class CanvasOps:
                                                     [dict(op='restore', id=card) for card in away], by=by)['revision']
             try:
                 answer = runner.run(canvas, [made.get(card, card) for card in cards], 'card', key, base_revision=base_revision, by=by,
-                                    edit=words, beside=list(made.values()))
+                                    edit=words, beside=list(made.values()), **({'sentence': sentence} if sentence else {}))
             except Exception as error:
                 # Refused with nothing under way: no empty card stays behind. Otherwise the same request goes on with them.
                 if made and getattr(error, 'code', None) not in ('stale_revision', 'busy') and not runner.earlier_run(key):
@@ -1208,7 +1214,8 @@ class CanvasOps:
         cards, joins = found['document']['cards'], self.joins.states(canvas)
         views, making, ended = self._views(cards.values()), [], []
         for card in cards.values():
-            states = [(views.get(version.get('ref')) or {}).get('state') for version in card.get('versions') or ()]
+            refs = [version.get('ref') for version in card.get('versions') or ()] + ['job:' + job for job in running_jobs(card)]
+            states = [(views.get(ref) or {}).get('state') for ref in refs]
             if any(state in ACTIVE for state in states) or card['type'] == 'enhance' and (views.get(rewrite_of(card)) or {}).get('state') in ACTIVE:
                 making.append(card['id'])
             elif card['type'] == 'enhance' and ((card.get('settings') or {}).get('enhance') or {}).get('failed'):

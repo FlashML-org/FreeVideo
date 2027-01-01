@@ -1,0 +1,1 @@
+import{ia as e}from"./opening-Bipvpcz2.js";import{Br as t,Gr as n,Hr as r,Jr as i,Kr as a,Ur as o,Vr as s,Wr as c,Xr as l,Yr as u,qr as d}from"./cardparts-CorL8CBP.js";export{t as branch,e as closeCompare,s as compareCards,r as compareWith,o as favouriteOf,c as libraryId,n as makeCurrent,a as remove,d as sayRestored,i as step,u as toggleFavourite,l as versionNumber};

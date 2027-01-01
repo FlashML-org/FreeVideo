@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import sys
 
+from . import shared_file
+
 NAME = re.compile(r'FreeVideo-report-\d{8}-\d{6}\.(?:json|zip)')
 WAIT = 3            # seconds an opener has to fail in; the page itself waits 5 (app/src/report/handover.ts)
 KEPT = 5            # the newest ones stay, for a form that is still open; nobody is asked to clear the rest
@@ -34,7 +36,7 @@ def keep(root, name, data):
         new = place / (name + '.new')
         try:
             new.write_bytes(data)
-            os.replace(new, path)
+            shared_file.replace(new, path)
         finally:
             new.unlink(missing_ok=True)
     older = sorted((row for row in os.listdir(place) if NAME.fullmatch(row) and row != name), reverse=True, key=lambda row: row[17:32])

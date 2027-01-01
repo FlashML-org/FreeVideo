@@ -1,9 +1,17 @@
 """Publish closed files without restarting downloads on Windows sharing locks."""
+import errno
 from pathlib import Path
 import shutil
 import time
 from .system import windows
 from .long_paths import io_path, plain
+
+
+def in_use(error):
+    """Whether Windows refused a file because another program has it open; a scanner or an indexer lets go of it in a moment.
+    Opening a file goes through the C library, which leaves only its own number, not that of Windows."""
+    number = getattr(error, 'winerror', None)
+    return windows() and (number in (5, 32, 33) or number is None and getattr(error, 'errno', None) == errno.EACCES)
 
 
 def publish(source, destination):
@@ -15,7 +23,7 @@ def publish(source, destination):
             source.rename(destination)
             return
         except OSError as error:
-            if not windows() or getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 7:
+            if not in_use(error) or attempt == 7:
                 raise
             # Defender/indexers can briefly open a just-closed model. Retry only
             # publication, never the transfer. Permanent permission errors stop.
@@ -39,7 +47,7 @@ def retain(source, destination, seconds=RETAIN_SECONDS):
             source.rename(destination)
             return
         except OSError as error:
-            if not windows() or getattr(error, 'winerror', None) not in (5, 32, 33):
+            if not in_use(error):
                 raise
             if time.monotonic() >= until:
                 if source.suffix != '.log':

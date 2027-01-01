@@ -199,8 +199,20 @@ def _part(name, read):
         return None
 
 
-def check(*, engine_root=None, device=0):
-    """The reading the page's health check shows."""
+def _current_card():
+    from .current_card import current
+    return current()
+
+
+def _card_or_first():
+    """The card FreeVideo works on now or the next video goes to, card 0 when that cannot be told."""
+    card = _part('current card', _current_card)
+    return 0 if card is None else card
+
+
+def check(*, engine_root=None, device=None):
+    """The reading the page's health check shows. device None: the card FreeVideo works on now or the next video goes
+    to, card 0 when that cannot be told."""
     from .paths import data_root
     engine_root = engine_root or _part('engine root', data_root)
     own = _part('own processes', lambda: own_processes(roots=[engine_root] if engine_root else ())) or {os.getpid()}
@@ -216,6 +228,8 @@ def check(*, engine_root=None, device=0):
         free = disk_free(engine_root)
         # The measured read speed of the last request is not given until it is measured apart from cache hits.
         disk = dict(free_gb=_gb(free), read_mbps=None) if free is not None else None
+    if device is None:
+        device = _card_or_first()
     reading = dict(at=time.time(), memory=memory, vram=_part('vram', lambda: vram_reading(device, own)),
                    disk=disk, power=_part('power', power_reading))
     reading['findings'] = findings(reading)
@@ -545,8 +559,10 @@ def own_cache_bytes():
     return (ram, gpu) if ram or gpu else None
 
 
-def gpu_used(device=None):
-    """Bytes in use on the card (every program's), or None without NVML; with several cards, on all of them."""
+def gpu_used(device=None, card=None):
+    """Bytes in use on the card (every program's), or None without NVML; with several cards, on all of them.
+
+    device None without a card pool: `card` when given, else the current card as check() decides it."""
     from .background_room import Gpu
     if device is None:
         from .tasks.engine_executor import pool
@@ -554,7 +570,7 @@ def gpu_used(device=None):
         if cards is not None:
             used = [gpu_used(uuid) for uuid in cards.cards]
             return None if None in used else sum(used)
-        device = 0
+        device = _card_or_first() if card is None else card
     gpu = Gpu(device)
     try:
         memory = gpu.memory()
@@ -680,7 +696,9 @@ def clean(keys, *, engine_root=None, output_directory=None, sleep=time.sleep,
     from .paths import data_root
     engine_root = engine_root or data_root()
     keys = [key for key in ORDER if key in set(keys)]
-    before = check(engine_root=engine_root)
+    # Decided once: work starting or ending during the clean must not make the two readings read different cards.
+    card = _card_or_first()
+    before = check(engine_root=engine_root, device=card)
     free_before = _part('memory', memory_reading)
     used_before = None
     rows = []
@@ -688,7 +706,7 @@ def clean(keys, *, engine_root=None, output_directory=None, sleep=time.sleep,
         row = dict(key=key, done=False, bytes_freed=0)
         try:
             if key == 'engine_cache':
-                used_before = _part('card memory', gpu_used)
+                used_before = _part('card memory', lambda: gpu_used(card=card))
                 row['done'] = bool(release_engine_cache().get('released'))
             elif key == 'own_leftovers':
                 items = [item for item in leftovers(engine_root)
@@ -707,11 +725,11 @@ def clean(keys, *, engine_root=None, output_directory=None, sleep=time.sleep,
     free_after = _part('memory', memory_reading)
     for row in rows:
         if row['key'] == 'engine_cache' and row['done'] and used_before is not None:
-            used_after = _part('card memory', gpu_used)
+            used_after = _part('card memory', lambda: gpu_used(card=card))
             if used_after is not None:
                 # The card's memory in use before the release and after settling, measured: what it gave back.
                 row['vram_bytes_freed'] = max(0, used_before - used_after)
-    after = check(engine_root=engine_root)
+    after = check(engine_root=engine_root, device=card)
     # Measured in bytes, not from the checks' figures (rounded to 0.1 GB for the page).
     gained = (max(0, free_after[0] - free_before[0]) if free_before is not None and free_after is not None
               else None)

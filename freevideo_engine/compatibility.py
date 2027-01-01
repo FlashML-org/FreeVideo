@@ -177,8 +177,10 @@ def set_aside(path, broken, begin=None):
     """Renames a damaged database, with its journal, so that a new one can take its place: nothing is deleted, nothing
     replaced. One process at a time, and only while broken(path) still says so: another may have put a sound file there
     since this one looked. begin(kept path) makes the new one while the others still wait. Returns the kept name, '' where
-    the file is sound by now, None where it is still in its place (another program has it open)."""
+    the file is sound by now, None where it is still in its place (another program has it open). Windows refuses the new name
+    also while another process only looks at the file, which is over in a moment: it is asked for a few times, .6 s in all."""
     from .locking import runtime_lock
+    from .shared_file import patiently
     path = io_path(path)
     journal, kept = path.with_name(path.name + '-journal'), None
     try:
@@ -192,9 +194,9 @@ def set_aside(path, broken, begin=None):
             # The journal first: beside a new database SQLite would delete it.
             moved = journal.exists()
             if moved:
-                journal.rename(kept.with_name(kept.name + '-journal'))
+                patiently(lambda: journal.rename(kept.with_name(kept.name + '-journal')), tries=4)
             try:
-                path.rename(kept)
+                patiently(lambda: path.rename(kept), tries=4)
             except OSError:
                 if moved:
                     kept.with_name(kept.name + '-journal').rename(journal)
@@ -284,13 +286,17 @@ class Store:
 
     @contextmanager
     def transaction(self):
-        try:
-            db = self._begin()
-        except sqlite3.Error as error:
-            self._note(error)
-            if not damaged(error) or self._replace() is None:
-                raise
-            db = self._begin()
+        for left in (2, 1, 0):      # a damaged file that others look at too may be refused its new name for longer: what is set here is kept
+            try:
+                db = self._begin()
+                break
+            except sqlite3.Error as error:
+                self._note(error)
+                # While another program gives the file its new name, Windows lets SQLite open it for reading only: over in a moment.
+                moving = getattr(error, 'sqlite_errorcode', 0) & 0xff == sqlite3.SQLITE_READONLY
+                if not left or not (moving or damaged(error)):
+                    raise
+                time.sleep(.1) if moving else self._replace()
         try:
             with closing(db):
                 try:

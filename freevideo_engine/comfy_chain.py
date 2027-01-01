@@ -182,6 +182,22 @@ class ComfyHost:
         output = (root / path).resolve()
         return output.is_relative_to(root) and output.is_file()
 
+    def work_missing(self, path):
+        """Whether there surely is no such file: one that cannot be looked at counts as there. So does every file of a drive
+        that is busy or unplugged: then the folder of all videos is away too."""
+        from . import host
+        root, path = Path(host.folders().get_output_directory()), Path(path)
+        try:
+            (root / path).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            try:
+                return (root / path.parts[0] if len(path.parts) > 1 else root).is_dir()
+            except OSError:
+                return False
+        except (OSError, ValueError):
+            pass
+        return False
+
     def submit(self, prompt_id, prompt, extra_data):
         from . import host
         try:

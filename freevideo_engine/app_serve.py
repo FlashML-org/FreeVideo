@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import gzip
 import hashlib
 import json
 import logging
@@ -46,7 +47,7 @@ import re
 import threading
 import time
 
-from . import web_cache
+from . import i18n, web_cache
 
 SOURCE = Path(__file__).resolve().parent.parent
 IMMUTABLE = web_cache.IMMUTABLE
@@ -73,6 +74,15 @@ NAMED_TYPES = {'manifest.json': 'application/manifest+json'}
 # Other sites are told nothing of where a link was pressed. This service is: with 'no-referrer' a browser also names no origin
 # ("Origin: null") on a form the page posts, such as the ZIP of several creations, and this service refuses that as another site's.
 PAGE_HEADERS = {'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin'}
+
+
+def page_headers(request):
+    """PAGE_HEADERS for the page itself: while plugins' frames are on (plugin_frames), it may frame only those and what saves several works."""
+    from .plugin_frames import page_frame_source
+    extra = page_frame_source(request)
+    if not extra:
+        return PAGE_HEADERS
+    return dict(PAGE_HEADERS, **{'Content-Security-Policy': PAGE_HEADERS['Content-Security-Policy'] + extra})
 LOCALE = re.compile(r'^[A-Za-z0-9-]{1,32}$')
 TUTORIAL = re.compile(r'^[a-z0-9][a-z0-9_-]{0,127}\.(webp|mp4)$')
 FONT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.(woff2|otf)$')
@@ -203,12 +213,25 @@ def set_chosen():
         return None
 
 
+def one_model():
+    """Whether there is no other video model to choose here: Create then keeps no place for it."""
+    from . import video_models
+    from .comfy_bridge import installation_root
+    try:
+        return video_models.only_built_in(installation_root())
+    except Exception:           # noqa: BLE001 - the page opens all the same
+        return False
+
+
 SET_WAIT = .5           # seconds the page's first document may wait for the set's name; it says only that there is one after that
 
 
 async def with_set(etag, body):
-    """The page's first document and its tag with the set in use: Create then draws its place from the first frame."""
+    """The page's first document and its tag with the set in use, and whether there is one video model: Create then draws the place of
+    each from the first frame."""
     from html import escape
+    if await asyncio.to_thread(one_model):
+        etag, body = f'{etag[:-1]}-1"', body.replace(b'<html ', b'<html data-one-model ', 1)
     asked = asyncio.ensure_future(asyncio.to_thread(set_chosen))
     done, _ = await asyncio.wait([asked], timeout=SET_WAIT)
     said = asked.result() if done else {}
@@ -293,8 +316,10 @@ def read_record(path):
     return value
 
 
-def check_build(root):
-    """(reason, file) when the build in `root` cannot be shown, (None, '') when it can.
+def check_build(root, later=None):
+    """(reason, file) when the build in `root` cannot be shown, (None, '') when it can. With a list as `later`, everything
+    but the comparison of the built files' contents is checked, and what is left to compare is put in the list as
+    (file, digest, name).
 
     The build's own build.json is {"build": id, "files": {name: sha256}}: it names only the built files (the package is
     public) and the id is taken from that table. Every file it names must be there, not empty and as built, and every
@@ -321,6 +346,13 @@ def check_build(root):
     if not named:
         # A built page always names its script; one that names none is not a build.
         return 'no_build', index.name
+
+    def whole(found, digest, name):
+        if later is None:
+            return as_built(found, digest)
+        later.append((found, digest, name))
+        return True
+
     for name in named:
         found = inside(root, name)
         if found is None or found.stat().st_size == 0:
@@ -332,7 +364,7 @@ def check_build(root):
         found = inside(root, name)
         if found is None or found.stat().st_size == 0:
             return 'missing_file', name
-        if not as_built(found, digest):
+        if not whole(found, digest, name):
             return 'stale_build', name
     tree = root.parent.parent
     # The files the package has once, in another folder: as whole as the build's own, and named by their address.
@@ -340,7 +372,7 @@ def check_build(root):
         found = inside(tree, path)
         if found is None or found.stat().st_size == 0:
             return 'missing_file', name
-        if not as_built(found, digest):
+        if not whole(found, digest, name):
             return 'stale_build', name
     # A development tree: the sources are in app/src of the same tree (the build is app/dist or
     # freevideo_engine/app_dist, two levels down either way), and the page shown must be built from them.
@@ -420,6 +452,8 @@ class Page:
         self.seen = self.checked_at = None
         self.reason, self.detail = 'check_failed', ''
         self.away = {}
+        self.background = False     # the server's page: the files' contents are compared while it is already answered
+        self.comparing = None       # the thread that does that, while it runs
 
     def html(self, path):
         """(etag, body) of the page kept as index.html.json, read again only when the file changed."""
@@ -440,14 +474,43 @@ class Page:
             now = tuple(stamp(self.root / name) for name in PAGE_FILES + ('build.json',)) + (
                 stamp(self.root.parent.parent / 'app' / 'build.json'),)
             if self.checked_at is None or now != self.seen:
+                later = [] if self.background else None
                 try:
-                    found = check_build(self.root)
+                    found = check_build(self.root, later)
                     self.away = {} if found[0] else elsewhere(read_record(self.root / 'build.json'))
                 except Exception as error:
                     found = 'check_failed', type(error).__name__
                 self._note(*found)
                 self.seen, self.checked_at = now, time.time()
+                self.comparing = None
+                if later and not found[0]:
+                    self.comparing = threading.Thread(target=self._compare, args=(now, later), name='freevideo-page-check', daemon=True)
+                    self.comparing.start()
             return self.reason
+
+    def _compare(self, seen, files):
+        """The contents of the built files against the record, without holding up who asks for the page. A result for a
+        page that has been replaced meanwhile is dropped."""
+        found = None, ''
+        try:
+            for path, digest, name in files:
+                if not as_built(path, digest):
+                    found = 'stale_build', name
+                    break
+        except Exception as error:
+            found = 'check_failed', type(error).__name__
+        with self.lock:
+            if self.comparing is threading.current_thread() and self.seen == seen:
+                self._note(*found)
+                if found[0]:
+                    self.away = {}
+                self.comparing, self.checked_at = None, time.time()
+
+    def wait_checked(self, timeout=None):
+        """Until the comparison under way, if any, is over."""
+        thread = self.comparing
+        if thread is not None:
+            thread.join(timeout)
 
     def _note(self, reason, detail):
         before = None if self.checked_at is None else (self.reason, self.detail)
@@ -463,16 +526,19 @@ class Page:
     def report(self):
         """For diagnostics: fixed words and a file name of the build, never a path of this computer."""
         with self.lock:
-            return public(dict(state='unchecked' if self.checked_at is None else 'fallback' if self.reason else 'ok',
+            unfinished = self.checked_at is None or self.comparing is not None and not self.reason
+            return public(dict(state='unchecked' if unfinished else 'fallback' if self.reason else 'ok',
                                reason=self.reason, file=self.detail or None, checked_at=self.checked_at))
 
     def find(self, tail):
-        """What a path under /app/ answers: ('file', path, cache policy), ('page', index.html), ('damaged',) or ('missing',)."""
+        """What a path under /app/ answers: ('file', path, cache policy), ('words', language), ('page', index.html), ('damaged',) or ('missing',)."""
         tail = ROUTE.sub('', tail)
         if tail.startswith('locales/'):
             name = tail[len('locales/'):]
             tag = name[:-len('.json')] if name.endswith('.json') else ''
             found = inside(self.locales, tag + '.json') if LOCALE.match(tag) else None
+            if found is None and LOCALE.match(tag) and tag in (i18n.packed(self.locales) or {}).get('languages', ()):
+                return 'words', tag      # an installation carries them as one file
             return ('file', found, REVALIDATE) if found else ('missing',)
         if tail.startswith('tutorial/'):
             # Their names carry no hash, so they are checked again on every visit; a clip answers Range requests.
@@ -571,6 +637,7 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
         return None
     global _page
     page = _page = server._freevideo_app_page = Page(app_dir, locales_dir, tutorial_dir, fonts_dir, tour_dir, coverage_file)
+    page.background = True
     # The first check runs beside the start: its warning is on record before anyone opens the page.
     page.checking = threading.Thread(target=page.status, name='freevideo-app-page-check', daemon=True)
     page.checking.start()
@@ -588,7 +655,7 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
         headers = {'Cache-Control': policy, 'Content-Type': content_type(path), 'X-Content-Type-Options': 'nosniff'}
         if headers['Content-Type'].startswith('text/html'):
             # Whatever name reached an HTML file (a file system that ignores case), no other site may frame it.
-            headers.update(PAGE_HEADERS)
+            headers.update(page_headers(request))
         if path.suffix.lower() in COMPRESSED:
             headers['Vary'] = 'Accept-Encoding'
             if 'Range' not in request.headers and web_cache.accepts_gzip(request) and not comfy_compresses(request, headers):
@@ -603,6 +670,24 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
                     answer.last_modified = modified
                     return answer
         return web.FileResponse(path, headers=headers)
+
+    async def send_words(request, tag):
+        """A language file out of packed.txt, as `send` answers the file itself."""
+        headers = {'Cache-Control': REVALIDATE, 'Content-Type': content_type(Path(tag + '.json')), 'X-Content-Type-Options': 'nosniff',
+                   'Vary': 'Accept-Encoding'}
+        copy = await asyncio.to_thread(page.copies.get, str(page.locales / i18n.PACKED), tag, lambda: i18n.language_bytes(tag, page.locales))
+        if copy is None:
+            return missing()
+        etag, modified, body, small = copy
+        if small and (not web_cache.accepts_gzip(request) or comfy_compresses(request, headers)):
+            etag, body, small = etag.replace('-gz', ''), await asyncio.to_thread(gzip.decompress, body), False
+        headers['ETag'] = etag
+        if web_cache.matches(request, etag):
+            del headers['Content-Type']
+            return web.Response(status=304, headers=headers)
+        answer = web.Response(body=body, headers=dict(headers, **({'Content-Encoding': 'gzip'} if small else {})))
+        answer.last_modified = modified
+        return answer
 
     @routes.get('/app')
     async def app_bare(request):
@@ -624,13 +709,15 @@ def register(server=None, *, app_dir=None, locales_dir=None, tutorial_dir=None, 
         found = await asyncio.to_thread(page.find, request.match_info['tail'])
         if found[0] == 'file':
             return await send(request, found[1], found[2])
+        if found[0] == 'words':
+            return await send_words(request, found[1])
         if found[0] == 'page' and found[1].name.endswith('.json'):
             try:
                 etag, body = await asyncio.to_thread(page.html, found[1])
             except (OSError, ValueError):
                 return await damaged()   # changed since the check
             etag, body = await with_set(etag, body)
-            headers = {'Cache-Control': REVALIDATE, 'ETag': etag, 'X-Content-Type-Options': 'nosniff', **PAGE_HEADERS}
+            headers = {'Cache-Control': REVALIDATE, 'ETag': etag, 'X-Content-Type-Options': 'nosniff', **page_headers(request)}
             if web_cache.matches(request, etag):
                 return web.Response(status=304, headers=headers)
             return web.Response(body=body, headers=dict(headers, **{'Content-Type': 'text/html; charset=utf-8'}))

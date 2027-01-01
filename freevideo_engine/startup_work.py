@@ -78,9 +78,14 @@ def say_whose_weights():
         other_installations.say_used(one)
 
 
+def tidy_settings():
+    from . import accel_sets
+    accel_sets.tidy(comfy_bridge.installation()[0])
+
+
 def begin():
     """Start each. All are optional: without an engine yet, or when it cannot start, the first request does the work."""
-    for work in (say_whose_weights, prefetch, background_compile, sage_repair):
+    for work in (say_whose_weights, tidy_settings, prefetch, background_compile, sage_repair):
         try:
             work()
         except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -117,7 +122,7 @@ def follow(wait=None):
 
 def tidy_models(wait=time.sleep):
     """Delete the weights that others took the place of, and go on with what a person asked to delete."""
-    from . import model_shelf
+    from . import disk_others, model_shelf
     wait(WEIGHTS_DELAY)
     try:
         root = comfy_bridge.installation()[0]
@@ -128,6 +133,7 @@ def tidy_models(wait=time.sleep):
             while busy():
                 wait(5.)
         stand_aside()
+        disk_others.tidy_copies(root)
         model_shelf.tidy_decoder(root, stand_aside)
     except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
         logging.info('[FreeVideo] Earlier weights not deleted: %s', type(error).__name__)

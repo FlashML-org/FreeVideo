@@ -768,8 +768,8 @@ export function imageGenProgress(stage, fraction, withImages = false, overall = 
 // Seconds left as the service predicts them, in the video's words; null while there is none.
 export function imageRemainingText(seconds, t) {
     if (!Number.isFinite(seconds)) return '';
-    return seconds >= 60 ? t('About {minutes} min left', '预计还需约 {minutes} 分钟', { minutes: Math.ceil(seconds / 60) })
-        : t('Less than a minute left', '预计还需不到 1 分钟');
+    return seconds >= 60 ? t('About {minutes} min left', '约还需 {minutes} 分钟', { minutes: Math.ceil(seconds / 60) })
+        : t('Less than a minute left', '还需不到 1 分钟');
 }
 
 // An epoch rejects late uploads/status/results. A generate response arriving

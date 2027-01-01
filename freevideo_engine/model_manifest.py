@@ -79,7 +79,7 @@ def incomplete(cache):
         if known and held(cache, name, known):
             continue        # read from two others on purpose; were one of them gone or cut, the whole file comes back and is used
         try:
-            path = long_paths.io_path(asset_path(cache, name))  # a deep install passes Windows' 259 characters
+            path = long_paths.io_path(asset_path(cache, name, look=True))  # a deep install passes Windows' 259 characters
             present = path.is_file() and path.stat().st_size == row['bytes']
         except OSError:
             present = False

@@ -4,6 +4,7 @@ same checks, receipts and failure codes as before."""
 import json
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -19,19 +20,21 @@ def _bytes_progress(progress):
 
 
 class PackProvider(Provider):
-    """One row for a whole pack: the pack's functions say its size, whether it is there, and how to fetch it."""
+    """One row for a whole pack: the pack's functions say its size, whether it is there, and how to fetch it. With `status`, which looks
+    at its files, those three are given what it said: it is asked once for a row."""
 
     def __init__(self, kind, row_id, *, size, missing, ready, run, remove, unsupported=lambda: None, needs=(), files=lambda: [],
-                 begun=lambda: []):
+                 begun=lambda: [], status=None):
         self.kind, self.row_id = kind, row_id
         self._size, self._missing, self._ready = size, missing, ready
         self._run, self._remove, self._unsupported, self._needs = run, remove, unsupported, tuple(needs)
-        self._files, self._begun = files, begun
+        self._files, self._begun, self._status = files, begun, status
 
     def rows(self):
-        total = self._size()
-        return [dict(id=self.row_id, kind=self.kind, bytes=total, have_bytes=max(0, total - self._missing()),
-                     ready=bool(self._ready()), unsupported=self._unsupported(), needs=list(self._needs))]
+        said = (self._status(),) if self._status else ()
+        total = self._size(*said)
+        return [dict(id=self.row_id, kind=self.kind, bytes=total, have_bytes=max(0, total - self._missing(*said)),
+                     ready=bool(self._ready(*said)), unsupported=self._unsupported(), needs=list(self._needs))]
 
     def run(self, row_id, progress, check):
         self._run(_bytes_progress(progress), check)
@@ -296,8 +299,8 @@ def music_provider(base, engine_root=None):
         from .image_gen import image_pack
         return _pack_begun(image_pack, str(Path(base)), 'music')
     return PackProvider(
-        'music', 'music-pack', size=lambda: max(pack.status()['bytes'], 1),
-        missing=lambda: pack.status()['bytes'], ready=lambda: pack.status()['ready'], run=run, remove=remove,
+        'music', 'music-pack', size=lambda said: max(said['bytes'], 1),
+        missing=lambda said: said['bytes'], ready=lambda said: said['ready'], status=pack.status, run=run, remove=remove,
         unsupported=lambda: None if editor_music.available(pack.installation) else 'unsupported', begun=begun)
 
 
@@ -324,12 +327,17 @@ class Beside(Provider):
     of a place with something it needs that is not connected: it is not here, and is not fetched again; `fresh`: what it takes
     on a disk that has nothing of it."""
     kind = 'beside'
-    LOOK_AGAIN = 20.            # seconds: a folder somebody removed by hand is noticed then; a hundred files are looked at each time
+    LOOK_AGAIN = 20.            # seconds: a file written over in its place by hand is noticed then; a hundred files are looked at each time
+    # One look for every table of this process: {installation: (stamp, time, rows, {folder of a file: when it changed})}. A file that
+    # came or went changes its folder, so that one is asked of a dozen folders and seen at once.
+    _looked, _looking = {}, threading.Lock()
 
     def __init__(self, engine_root, spec=None, clock=time.monotonic, **more):
         if engine_root is None:
             raise ValueError('No installation')
-        self.root, self.spec, self.clock, self.more, self.looked = Path(engine_root), spec, clock, more, None
+        self.root, self.spec, self.clock, self.more = Path(engine_root), spec, clock, more
+        # Another catalogue or clock has looks of its own.
+        self.looked, self.looking = (self._looked, self._looking) if spec is None and clock is time.monotonic else ({}, threading.Lock())
 
     @staticmethod
     def row_id(model, package):
@@ -351,10 +359,22 @@ class Beside(Provider):
         offered = beside_install.offered(self.spec)
         if not offered:
             return []
-        stamp, now = self._stamp(dict(offered)), self.clock()
-        if self.looked is None or self.looked[0] != stamp or now - self.looked[1] >= self.LOOK_AGAIN:
-            self.looked = stamp, now, self._look(offered)
-        return [dict(row) for row in self.looked[2]]
+        key = str(self.root)
+        fits = lambda looked: looked is not None and looked[0] == self._stamp(dict(offered)) and all(
+            beside_install.changed(folder) == at for folder, at in looked[3].items())
+        fresh = lambda looked: self.clock() - looked[1] < self.LOOK_AGAIN
+        looked = self.looked.get(key)
+        known = fits(looked)
+        # Those who ask at the same time wait for the one look; what was seen a moment ago is answered meanwhile.
+        if not (known and fresh(looked)) and self.looking.acquire(blocking=not known):
+            try:
+                looked = self.looked.get(key)
+                if not (fits(looked) and fresh(looked)):
+                    stamp, now = self._stamp(dict(offered)), self.clock()
+                    looked = self.looked[key] = stamp, now, *self._look(offered)
+            finally:
+                self.looking.release()
+        return [dict(row) for row in looked[2]]
 
     def _look(self, offered):
         from . import beside_install, method_tables
@@ -362,12 +382,13 @@ class Beside(Provider):
         try:
             machine = json.loads(io_path(self.root / 'machine.json').read_text(encoding='utf-8'))
         except FileNotFoundError:
-            return []           # nothing is installed yet: the setup itself brings what it needs (looked at again as soon as it is there)
+            return [], {}       # nothing is installed yet: the setup itself brings what it needs (looked at again as soon as it is there)
         mac, found = machine.get('device_backend') == 'mps', []
-        base = {model: beside_install.look(self.root, model, spec=spec) for model in dict(offered)}
+        files = {model: beside_install.glance(self.root, model) for model in dict(offered)}
+        base = {model: beside_install.look(self.root, model, spec=spec, files=files[model]) for model in files}
         for model, package in offered:
             total = sum(row['bytes'] for row in spec['models'][model]['packages'][package]['files'])
-            both = base[model] if package == 'base' else beside_install.look(self.root, model, [package], spec=spec)
+            both = base[model] if package == 'base' else beside_install.look(self.root, model, [package], spec=spec, files=files[model])
             left = both['download_bytes'] - (0 if package == 'base' else base[model]['download_bytes'])
             entry = (machine.get('models') or {}).get(model) or {}
             named = 'cache' in entry if package == 'base' else package in (entry.get('loras') or {}) or bool(
@@ -381,7 +402,7 @@ class Beside(Provider):
                               folder=both['folder'], away=both['away'], fresh=both['fresh_bytes'] - (0 if package == 'base' else base[model]['fresh_bytes']),
                               ready=here,
                               unsupported='platform' if mac else None, needs=[] if package == 'base' else [self.row_id(model, 'base')]))
-        return found
+        return found, {folder: at for each in files.values() for folder, at in each.folders.items()}
 
     def run(self, row_id, progress, check):
         """Told in the bytes the page named before it began: the installer counts all files of the base, those already here and
@@ -403,7 +424,7 @@ class Beside(Provider):
             beside_install.give_up(self.root, model, package, spec=self.spec)
             raise
         finally:
-            self.looked = None
+            self.looked.pop(str(self.root), None)
 
     def let_go(self):
         """Whether no engine of the running page service keeps a model any more, and no video or picture waits there: that one
@@ -423,7 +444,7 @@ class Beside(Provider):
         from . import beside_install
         model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
         beside_install.give_up(self.root, model, package, spec=self.spec)
-        self.looked = None
+        self.looked.pop(str(self.root), None)
 
     def left(self, row_id):
         from . import beside_install
@@ -461,7 +482,7 @@ class Beside(Provider):
         except beside_install.Stopped as error:
             raise ModelError(error.reason) from error
         finally:
-            self.looked = None
+            self.looked.pop(str(self.root), None)
 
 
 class SharedFiles(Provider):

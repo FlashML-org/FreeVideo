@@ -196,9 +196,21 @@ def check_piece(piece, where, problems):
     return True
 
 
+_texts = {}          # {a file that comes with the program: its text}: an open page asks for all thirty of them several times a minute
+
+
+def _text(path):
+    if path not in _texts:
+        text = path.read_text(encoding='utf-8')
+        if ROOT not in path.parents:
+            return text
+        _texts[path] = text
+    return _texts[path]
+
+
 def _file(path, problems):
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
+        return json.loads(_text(path))
     except (OSError, ValueError) as error:
         problems.append('%s: %s' % (path.name, type(error).__name__))
         return None

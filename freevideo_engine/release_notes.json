@@ -1,41 +1,76 @@
 {
   "schema": 1,
-  "product_version": "0.8.2",
+  "product_version": "0.9.0",
   "en": {
-    "summary": "MAGI-2, a 482B-parameter video model, on as little as 8 GB of VRAM.",
+    "summary": "Compare any number of videos or images at once; the page opens faster with many creations; video models can be downloaded and managed on the Models page.",
     "changes": [
-      "Speed: after changing the acceleration of one level, you can apply it to all five at once; when the chosen one cannot be used on this computer, you are asked before a video is made. The \"Speed\" page now says when it is still opening or could not be opened, and you can retry.",
-      "Reference images: they can be renamed, and the prompt, the media bar and the canvas show them by name.",
-      "Canvas: a new upscale card turns a finished video, or one of your own, into a larger one, and the original stays as it is; when a preview looks right, choose \"Run second pass\", and the full video becomes the card's new version, with the preview kept. A video can be generated before the image it uses exists; the image is generated first, then the video.",
-      "Text on the canvas: right-click a text card and choose \"Break into shots…\" to get a new script card; with several shots selected, right-click and choose \"Add shared text\" to give them all the same text.",
-      "Extend and previews: a video is no longer limited to 8 parts; with \"Medium\" chosen, the preview and the full video made from it are both made at \"Medium\". On Windows and Linux, images, videos and sounds can be used as references when extending, and middle frames and a last frame can be set.",
-      "Short dramas and white models: shots with character cards or images can be longer; they are made in parts automatically. On Windows and Linux, a shot can use a first frame and reference images together. White models are up to 15 seconds, as long as the video they are for.",
-      "Prompts and lines: under the new \"Skill\" key of prompt enhancement, choose a ready-made one or write what you want, and prompts are rewritten that way. When someone speaks although no lines were written, right-click the video to make another one; the original stays.",
-      "Workflows and batch: save a workflow as a file, or import a file someone gave you; several prompts pasted together, each with its own length, can be split into separate videos.",
-      "Images: \"Expand image\" paints more around an image while the original stays as it is, on the canvas too; larger images can be made when you enter the size yourself.",
-      "Media and Edit: characters, scenes and props can have tags to filter by; videos can be exported without subtitles; the prompt box of \"Redraw area\" is taller and shows two lines.",
-      "Other: while a model downloads, videos can still be made with the models already there; \"Generate video\" waits in the queue during the installation and starts afterwards. Model files that are no longer needed are removed automatically. Video info shows about how much data was read and written to make the video (Windows and Linux).",
-      "Scripts and updates: the description is no longer lost when generating from a shot card made from a script; the problem that made checking for updates fail on some Macs is fixed. If checking for updates keeps failing on your Mac, download the latest version from the releases page and install it this once; updates work normally afterwards."
+      "Compare: any number of videos or images can be compared together, also from different runs.",
+      "Speed: the launcher window appears sooner; with many creations, the page opens faster; pressing \"Generate\" right after the page opens gets a faster response; the disk is used less during startup.",
+      "Progress: with MAGI-2, the bar also moves while the model is read, and the time left is shown; when nothing moves, you can stop or download the report right there.",
+      "Models: on the Models page in Settings and in the launcher, video models, MAGI-2 included, can be downloaded, paused and managed; the install location can be chosen during installation, and an installed model can be moved.",
+      "Acceleration: when the chosen acceleration cannot be used, the page says which piece and why, and one press changes it to one that works.",
+      "Updates: after you go back to an earlier version, it no longer updates by itself; this resumes when you update or turn \"Update automatically\" on again.",
+      "Downloads and setup: what was downloaded is kept when the connection drops; when the install location cannot be written to, you can choose another folder right there; the Models page is up to date right after a model package is imported.",
+      "Edit: a video filmed upright on a phone keeps its direction when reversed.",
+      "Extend: the small image of the chosen video is its last frame; when the files of an earlier part are missing, you are told which one.",
+      "Creations: restoring a deleted long video also restores the parts it uses; when a phone and a computer save at the same moment, it is saved again automatically.",
+      "Canvas and phone: a new card appears within the screen."
     ]
   },
   "zh": {
-    "summary": "接入 4820 亿（482B）参数的 MAGI-2，最低只需 8GB 显存。",
+    "summary": "可以同时对比任意多个视频或图片；作品较多时，打开页面更快；视频模型可以在“模型”页下载和管理。",
     "changes": [
-      "加速：更换加速后，可以一次用到五个质量档位；所选的加速在这台电脑上用不了时，会先问再生成；“加速”页打开较慢或没有打开时会写明，并可以重试。",
-      "参考图：可以重命名，在提示词、素材栏和画布上按名字认图。",
-      "画布：新增放大卡，可以把做好的或自己的视频变成更大的一条，原视频不变；预览满意后点“继续二采”，完整视频会成为这张卡的新版本，预览仍保留；图片还没生成时，也可以直接生成用到它的视频，会先生成图片，再生成视频。",
-      "画布文字：右键一张文字卡，选“拆分镜…”，会得到一张新的剧本卡；选中几张视频卡后右键，选“添加共用文字”，一段文字可以给几张卡一起用。",
-      "接着生成和预览：接着生成不再限 8 段；质量选“标准”时，预览和之后的完整视频都按“标准”生成；Windows 和 Linux 上，接着生成时可以用图片、视频和声音作参考，也可以设中间帧和尾帧。",
-      "短剧和白模：带角色卡或图片的镜头可以更长，会自动分段生成；Windows 和 Linux 上，一个镜头可以同时使用首帧和参考图；白模最长 15 秒，和要生成的视频一样长。",
-      "提示词和台词：提示词增强旁边新增“写法”，可以选现成的，也可以写下自己的要求，增强时会照着写；没写台词却有人说话时，右键这个视频，可以重新生成一条，原视频保留。",
-      "工作流和批量：工作流可以导出成文件，也可以导入别人给的文件；一次贴进多条带时长的提示词时，可以分成多条视频，各用各的时长。",
-      "图像：“扩展画面”可以把图片往外多画一些，原图不变，画布上也有；自己填写尺寸时，可以生成更大的图片。",
-      "素材和剪辑：角色、场景和道具可以加标签，按标签筛选；导出视频时可以不带字幕；局部重绘的输入框更高，能看到两行字。",
-      "其他：下载模型时，可以继续用已有的模型生成视频；安装期间点“生成视频”会排队，安装完成后自动开始；用不到的模型文件会自动清理；作品信息里写明生成这个视频大约读写了多少数据（Windows 和 Linux）。",
-      "剧本和更新：从剧本分镜的卡片上生成时，画面描述不再丢失；部分 Mac 上检查更新失败的问题已修复。Mac 上一直查不到更新时，请这一次从发布页下载安装，之后可以正常更新。"
+      "对比：可以选择多个视频或图片一起对比，数量不限，不同次生成的作品也可以一起选。",
+      "速度：启动器窗口出现得更快；作品较多时，打开页面更快；刚打开页面时按“生成”，响应更快；启动时少占用硬盘。",
+      "进度：用 MAGI-2 生成时，读取模型的过程中进度条也会前进，并显示大约还需多久；没有进展时，可以直接停止或下载报告。",
+      "模型：在设置和启动器的“模型”页，可以下载、暂停和管理视频模型，包括 MAGI-2；安装时可以选择安装位置，已安装的模型也可以移到其他位置。",
+      "加速：所选的加速用不了时，会写明是哪一件和原因，并可以一键换成可用的。",
+      "更新：退回以前的版本后，不会再自动升级；手动更新或重新打开“自动更新”后恢复。",
+      "下载和安装：断网后继续下载时，已下载的部分会保留；安装位置无法写入时，可以直接换一个文件夹；导入模型包后，模型页会马上更新。",
+      "剪辑：手机竖拍的视频倒放后，画面方向不变。",
+      "接着生成：选中的视频，小图显示的就是它的最后一帧；前面某一段的文件找不到时，会写明是哪一段。",
+      "作品：恢复删除的长视频时，它用到的各段也一起恢复；手机和电脑同时修改时，会自动重新保存。",
+      "画布和手机：新加的卡出现在屏幕内。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.8.2",
+      "en": {
+        "summary": "MAGI-2, a 482B-parameter video model, on as little as 8 GB of VRAM.",
+        "changes": [
+          "Speed: after changing the acceleration of one level, you can apply it to all five at once; when the chosen one cannot be used on this computer, you are asked before a video is made. The \"Speed\" page now says when it is still opening or could not be opened, and you can retry.",
+          "Reference images: they can be renamed, and the prompt, the media bar and the canvas show them by name.",
+          "Canvas: a new upscale card turns a finished video, or one of your own, into a larger one, and the original stays as it is; when a preview looks right, choose \"Run second pass\", and the full video becomes the card's new version, with the preview kept. A video can be generated before the image it uses exists; the image is generated first, then the video.",
+          "Text on the canvas: right-click a text card and choose \"Break into shots…\" to get a new script card; with several shots selected, right-click and choose \"Add shared text\" to give them all the same text.",
+          "Extend and previews: a video is no longer limited to 8 parts; with \"Medium\" chosen, the preview and the full video made from it are both made at \"Medium\". On Windows and Linux, images, videos and sounds can be used as references when extending, and middle frames and a last frame can be set.",
+          "Short dramas and white models: shots with character cards or images can be longer; they are made in parts automatically. On Windows and Linux, a shot can use a first frame and reference images together. White models are up to 15 seconds, as long as the video they are for.",
+          "Prompts and lines: under the new \"Skill\" key of prompt enhancement, choose a ready-made one or write what you want, and prompts are rewritten that way. When someone speaks although no lines were written, right-click the video to make another one; the original stays.",
+          "Workflows and batch: save a workflow as a file, or import a file someone gave you; several prompts pasted together, each with its own length, can be split into separate videos.",
+          "Images: \"Expand image\" paints more around an image while the original stays as it is, on the canvas too; larger images can be made when you enter the size yourself.",
+          "Media and Edit: characters, scenes and props can have tags to filter by; videos can be exported without subtitles; the prompt box of \"Redraw area\" is taller and shows two lines.",
+          "Other: while a model downloads, videos can still be made with the models already there; \"Generate video\" waits in the queue during the installation and starts afterwards. Model files that are no longer needed are removed automatically. Video info shows about how much data was read and written to make the video (Windows and Linux).",
+          "Scripts and updates: the description is no longer lost when generating from a shot card made from a script; the problem that made checking for updates fail on some Macs is fixed. If checking for updates keeps failing on your Mac, download the latest version from the releases page and install it this once; updates work normally afterwards."
+        ]
+      },
+      "zh": {
+        "summary": "接入 4820 亿（482B）参数的 MAGI-2，最低只需 8GB 显存。",
+        "changes": [
+          "加速：更换加速后，可以一次用到五个质量档位；所选的加速在这台电脑上用不了时，会先问再生成；“加速”页打开较慢或没有打开时会写明，并可以重试。",
+          "参考图：可以重命名，在提示词、素材栏和画布上按名字认图。",
+          "画布：新增放大卡，可以把做好的或自己的视频变成更大的一条，原视频不变；预览满意后点“继续二采”，完整视频会成为这张卡的新版本，预览仍保留；图片还没生成时，也可以直接生成用到它的视频，会先生成图片，再生成视频。",
+          "画布文字：右键一张文字卡，选“拆分镜…”，会得到一张新的剧本卡；选中几张视频卡后右键，选“添加共用文字”，一段文字可以给几张卡一起用。",
+          "接着生成和预览：接着生成不再限 8 段；质量选“标准”时，预览和之后的完整视频都按“标准”生成；Windows 和 Linux 上，接着生成时可以用图片、视频和声音作参考，也可以设中间帧和尾帧。",
+          "短剧和白模：带角色卡或图片的镜头可以更长，会自动分段生成；Windows 和 Linux 上，一个镜头可以同时使用首帧和参考图；白模最长 15 秒，和要生成的视频一样长。",
+          "提示词和台词：提示词增强旁边新增“写法”，可以选现成的，也可以写下自己的要求，增强时会照着写；没写台词却有人说话时，右键这个视频，可以重新生成一条，原视频保留。",
+          "工作流和批量：工作流可以导出成文件，也可以导入别人给的文件；一次贴进多条带时长的提示词时，可以分成多条视频，各用各的时长。",
+          "图像：“扩展画面”可以把图片往外多画一些，原图不变，画布上也有；自己填写尺寸时，可以生成更大的图片。",
+          "素材和剪辑：角色、场景和道具可以加标签，按标签筛选；导出视频时可以不带字幕；局部重绘的输入框更高，能看到两行字。",
+          "其他：下载模型时，可以继续用已有的模型生成视频；安装期间点“生成视频”会排队，安装完成后自动开始；用不到的模型文件会自动清理；作品信息里写明生成这个视频大约读写了多少数据（Windows 和 Linux）。",
+          "剧本和更新：从剧本分镜的卡片上生成时，画面描述不再丢失；部分 Mac 上检查更新失败的问题已修复。Mac 上一直查不到更新时，请这一次从发布页下载安装，之后可以正常更新。"
+        ]
+      }
+    },
     {
       "product_version": "0.8.1",
       "en": {

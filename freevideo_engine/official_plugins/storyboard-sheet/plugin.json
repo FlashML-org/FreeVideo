@@ -1,0 +1,111 @@
+{
+  "id": "storyboard-sheet",
+  "name": "Storyboard sheet",
+  "version": "1.0.0",
+  "api": 2,
+  "author": "FreeVideo",
+  "description": "Lays out a video's shots on one sheet, with times.",
+  "usage": {
+    "text": "1. Right-click a video in Creations and choose \"Storyboard sheet\".\n2. Set \"Frames\", then choose \"Process\".\n3. The sheet appears in Creations as an image, with a shot number and time on each frame."
+  },
+  "workflows": [
+    {
+      "file": "workflows/sheet.freevideo.json",
+      "label": {
+        "en": "Lay a video out as a storyboard",
+        "zh-Hans": "把视频排成分镜图",
+        "zh-Hant": "把影片排成分鏡圖",
+        "de": "Ein Video als Storyboard zeigen",
+        "es": "Pasar un video a guion gráfico",
+        "fr": "Mettre une vidéo en storyboard",
+        "pt-BR": "Montar um storyboard do vídeo",
+        "id": "Susun video menjadi storyboard",
+        "it": "Disporre un video in storyboard",
+        "pl": "Ułóż film w scenorys",
+        "ru": "Разложить видео на раскадровку",
+        "tr": "Videoyu storyboard yap",
+        "uk": "Розкласти відео на розкадрування"
+      },
+      "picture": "workflows/sheet.webp",
+      "media": {
+        "c0": {
+          "file": "workflows/sheet.mp4",
+          "from": "Made with FreeVideo",
+          "licence": "Apache-2.0"
+        }
+      }
+    }
+  ],
+  "kinds": [
+    "node"
+  ],
+  "engine": {
+    "entry": "engine.py"
+  },
+  "issues": "https://github.com/FlashML-org/FreeVideo/issues/new",
+  "i18n": {
+    "zh-Hans": {
+      "name": "分镜海报",
+      "description": "把视频按镜头排成一张图，标出镜头号和时间。",
+      "usage": "1. 在“作品库”里右键一段视频，选“分镜海报”。\n2. 调整“画面数”，点“开始处理”。\n3. 海报是一张图片，出现在作品库里，每格标有镜头号和时间。"
+    },
+    "zh-Hant": {
+      "name": "分鏡海報",
+      "description": "把影片按鏡頭排成一張圖，標出鏡頭號和時間。",
+      "usage": "1. 在「作品庫」裡右鍵一段影片，選「分鏡海報」。\n2. 調整「畫面數」，點一下「開始處理」。\n3. 海報是一張圖片，出現在作品庫裡，每格標有鏡頭號和時間。"
+    },
+    "de": {
+      "name": "Storyboard-Blatt",
+      "description": "Zeigt die Shots eines Videos mit Zeiten auf einem Blatt.",
+      "usage": "1. Klicken Sie unter „Werke“ mit der rechten Maustaste auf ein Video und wählen Sie „Storyboard-Blatt“.\n2. Stellen Sie „Bilder“ ein und wählen Sie „Verarbeiten“.\n3. Das Blatt erscheint als Bild unter „Werke“, mit Shot-Nummer und Zeit an jedem Bild."
+    },
+    "es": {
+      "name": "Hoja de guion gráfico",
+      "description": "Reúne las tomas de un video en una hoja, con sus tiempos.",
+      "usage": "1. Haga clic con el botón derecho en un video en \"Creaciones\" y elija \"Hoja de guion gráfico\".\n2. Ajuste \"Fotogramas\" y elija \"Procesar\".\n3. La hoja aparece como imagen en \"Creaciones\", con el número de toma y el tiempo en cada imagen."
+    },
+    "fr": {
+      "name": "Planche de storyboard",
+      "description": "Réunit les plans d’une vidéo sur une planche, minutés.",
+      "usage": "1. Faites un clic droit sur une vidéo dans « Créations » et choisissez « Planche de storyboard ».\n2. Réglez « Images », puis choisissez « Traiter ».\n3. La planche apparaît sous forme d’image dans « Créations », avec le numéro de plan et le temps sur chaque image."
+    },
+    "id": {
+      "name": "Lembar storyboard",
+      "description": "Menata shot video dalam satu lembar, dengan waktu.",
+      "usage": "1. Klik kanan video di “Karya” dan pilih “Lembar storyboard”.\n2. Atur “Frame”, lalu pilih “Proses”.\n3. Lembar itu muncul sebagai gambar di “Karya”, dengan nomor shot dan waktu di setiap gambar."
+    },
+    "pt-BR": {
+      "name": "Folha de storyboard",
+      "description": "Reúne as tomadas do vídeo em uma folha, com tempos.",
+      "usage": "1. Clique com o botão direito em um vídeo em \"Criações\" e escolha \"Folha de storyboard\".\n2. Ajuste \"Quadros\" e escolha \"Processar\".\n3. A folha aparece como imagem em \"Criações\", com o número da tomada e o tempo em cada imagem."
+    },
+    "ru": {
+      "name": "Раскадровка на листе",
+      "description": "Собирает планы видео на одном листе, с временем.",
+      "usage": "1. Щелкните правой кнопкой видео в разделе «Работы» и выберите «Раскадровка на листе».\n2. Задайте «Кадры» и выберите «Обработать».\n3. Лист появится в разделе «Работы» как изображение, с номером плана и временем на каждом кадре."
+    },
+    "tr": {
+      "name": "Storyboard sayfası",
+      "description": "Çekimleri zamanlarıyla tek sayfada gösterir.",
+      "usage": "1. “Eserler” bölümünde bir videoya sağ tıklayın ve “Storyboard sayfası” seçeneğini seçin.\n2. “Kareler” değerini ayarlayın ve “İşle” düğmesine basın.\n3. Sayfa, “Eserler” bölümünde bir görsel olarak görünür; her karede çekim numarası ve zaman yazar."
+    },
+    "uk": {
+      "name": "Розкадровка на аркуші",
+      "description": "Збирає плани відео на одному аркуші, з часом.",
+      "usage": "1. Клацніть правою кнопкою відео в розділі «Роботи» і виберіть «Розкадровка на аркуші».\n2. Задайте «Кадри» і виберіть «Обробити».\n3. Аркуш з’явиться в розділі «Роботи» як зображення, з номером плану й часом на кожному кадрі."
+    },
+    "it": {
+      "name": "Poster storyboard",
+      "description": "Le inquadrature di un video su un poster, con i tempi.",
+      "usage": "1. In Creazioni, fare clic con il pulsante destro su un video e scegliere “Poster storyboard”.\n2. Impostare “Frame”, quindi scegliere “Elabora”.\n3. Il poster compare in Creazioni come immagine, con numero di inquadratura e tempo su ogni frame."
+    },
+    "pl": {
+      "name": "Plakat ze storyboardem",
+      "description": "Pokazuje ujęcia wideo z czasami na jednym plakacie.",
+      "usage": "1. W widoku Prace kliknij prawym przyciskiem wideo i wybierz „Plakat ze storyboardem”.\n2. Ustaw „Klatki”, a potem wybierz „Przetwórz”.\n3. Plakat pojawi się w widoku Prace jako obraz, z numerem ujęcia i czasem na każdej klatce."
+    }
+  },
+  "icon": "icon.svg",
+  "licence": "Apache-2.0",
+  "permissions": []
+}

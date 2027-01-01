@@ -1,8 +1,9 @@
 """Export cards of a canvas as one .zip (canvas item 24).
 
-What a card exports is the file its current version shows (its object view's video, else its picture), as the page
-plays it from /view: a file under ComfyUI's output or input folder. A card with nothing to export (no result yet, a
-failed or running one, a text card, an import that has only a preview) is left out and named with its reason.
+What a card exports is the file its current version shows (its object view's video, picture or sound), as the page
+plays it from /view: a file under ComfyUI's output or input folder. A plugin node's card also exports what it made that
+no version holds: the other sounds on it, a GIF, its words as a .txt (made_beside). A card with nothing to export (no
+result yet, a failed or running one, a text card, an import that has only a preview) is left out and named with its reason.
 
 The files go in the order they sit on the canvas, top to bottom and then left to right, named "{nn} {title}.{ext}",
 with manifest.json saying what each one is. An export leaves this machine, so like every download it has no prompt in
@@ -134,12 +135,22 @@ def _runs(text, size):
     return {tuple(words[at:at + size]) for at in range(len(words) - size + 1)}
 
 
+def _strings(value):
+    if isinstance(value, str):
+        return [value]
+    inner = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return [text for one in inner for text in _strings(one)]
+
+
 def _written(value):
+    from .canvas_store import is_node
     found, stack = set(), [value]
     while stack:
         value = stack.pop()
         if isinstance(value, dict):
             found.update(text for key, text in value.items() if key in WRITTEN and isinstance(text, str))
+            if is_node(value):      # each plugin has names of its own for what somebody wrote
+                found.update(_strings(value.get('settings')))
             stack += value.values()
         elif isinstance(value, list):
             stack += value
@@ -194,9 +205,52 @@ class Titles:
         return found, gone
 
 
-def plan(document, items, views, roots):
+def made_beside(card, version, ref, nodes=None):
+    """[(output, a reference, {file} or {text})]: what a plugin node's card shows of the run it made `ref` in that is not that
+    version itself. Not what came down as cards of their own, a mask, or a note about the result. `nodes`: the plugin nodes there are
+    (canvas_nodes); where the card's is not among them, all it made is its result when it has no version."""
+    from . import canvas_nodes
+    from .canvas_objects import ref_kind
+    from .canvas_store import is_node, results
+    if not is_node(card) or version is not None and ref is None:
+        return []
+    node = canvas_nodes.declared(card, nodes)
+    main, down, found = canvas_nodes.main_output(node) if node else None, results(card).get('made', {}), []
+    for port, value in canvas_nodes.run_shown(card, ref).items():
+        result = port == main['name'] if main else ref is None
+        for item in () if port in down else canvas_nodes.as_list(value):
+            words = canvas_nodes.text_of(item)
+            shown = result and bool(words.strip()) if words is not None else (
+                canvas_nodes.is_file(item) or result and isinstance(value, list) or ref is not None and ref_kind(item) == 'audio')
+            if shown and item != ref:
+                found.append((port, item))
+    return found
+
+
+def asked_refs(document, items, nodes=None):
+    """The references whose views plan() reads."""
+    table, found = cards_of(document), []
+    for identity, version in chosen_items(document, items):
+        ref = version_ref(table[identity], version)
+        found += [one for one in (ref, *(item for _, item in made_beside(table[identity], version, ref, nodes))) if one and isinstance(one, str)]
+    return found
+
+
+def view_file(view, roots):
+    return served_file(view.get('video') or view.get('image') or view.get('audio'), roots)
+
+
+def kept(relative, roots):
+    """The file a plugin's node kept for its card (a GIF), or None: only what canvas_store lets a card name and the queue kept itself."""
+    from .canvas_store import is_kept_file
+    from .plugin_node_queue import kept_file
+    return kept_file(relative, roots['output']) if is_kept_file(relative) and roots.get('output') else None
+
+
+def plan(document, items, views, roots, nodes=None):
     """(entries, skipped): what an export of `items` holds, in canvas order (top to bottom, then left to right; a card's
-    versions in its own order). entries: [{card, version, flag (the version's review mark), file, path, bytes, view, ref, title}]; skipped:
+    versions in its own order). entries: [{card, version, flag (the version's review mark), file, path, bytes, view, ref, title,
+    output (the node's, of what it made beside the version), text (its words, which have no path)}]; skipped:
     [{card, version?, reason}] with reason no_result | not_ready | no_file."""
     table = cards_of(document)
     chosen = chosen_items(document, items)
@@ -214,30 +268,39 @@ def plan(document, items, views, roots):
         ref = version_ref(card, version)
         view = views.get(ref) if ref else None
         mark = dict(card=identity, **({'version': version} if version is not None else {}))
-        if not view:
-            skipped.append(dict(mark, reason='no_result'))
-            continue
-        if view.get('state') != 'done':
-            skipped.append(dict(mark, reason='not_ready'))
-            continue
-        path = served_file(view.get('video') or view.get('image') or view.get('audio'), roots)
-        if path is None:
-            skipped.append(dict(mark, reason='no_file'))
+        reason = 'no_result' if not view else 'not_ready' if view.get('state') != 'done' else None
+        files = [] if reason else [dict(path=view_file(view, roots), view=view, ref=ref)]
+        for output, item in made_beside(card, version, ref, nodes):
+            if isinstance(item, str):
+                seen = views.get(item) or {}
+                files.append(dict(output=output, path=view_file(seen, roots), view=seen, ref=item))
+            elif 'text' in item:
+                files.append(dict(output=output, path=None, view={}, ref=None, text=item['text'].encode('utf-8', 'replace')))
+            else:
+                files.append(dict(output=output, path=kept(item['file'], roots), view={}, ref=None))
+        here = [file for file in files if file['path'] is not None or 'text' in file]
+        if not here:
+            skipped.append(dict(mark, reason='no_file' if files else reason))
             continue
         shown = version if version is not None else card.get('current')
-        found.append(dict(card=identity, version=shown, flag=version_flag(card, shown), path=path,
-                          bytes=path.stat().st_size, view=view, ref=ref, title=titles.of(card, view, ref)))
-    several = {card for card, count in Counter(e['card'] for e in found).items() if count > 1}
+        found += [dict(file, card=identity, version=shown, flag=version_flag(card, shown),
+                       bytes=len(file['text']) if 'text' in file else file['path'].stat().st_size,
+                       title=titles.of(card, view or file['view'], (ref if view else file['ref']) or '')) for file in here]
+    together = Counter((e['card'], e['version']) for e in found)
+    several = {card for card, count in Counter(card for card, _ in together).items() if count > 1}
     digits = max(2, len(str(len(found))))
     taken = set()
     for number, entry in enumerate(found, 1):
         stem = '%0*d %s' % (digits, number, safe_name(entry['title'], KIND_NAMES.get(entry['view'].get('kind'), 'Card')))
         if entry['card'] in several and entry['version']:
             stem += ' ' + safe_name(entry['version'], '')
-        name = stem + entry['path'].suffix.lower()
+        if together[entry['card'], entry['version']] > 1 and entry.get('output'):
+            stem += ' ' + safe_name(entry['output'], '')
+        suffix = '.txt' if 'text' in entry else entry['path'].suffix.lower()
+        name = stem + suffix
         while name.lower() in taken:  # two titles that clean to the same name (never after the number, kept safe)
             stem += '_'
-            name = stem + entry['path'].suffix.lower()
+            name = stem + suffix
         taken.add(name.lower())
         entry['file'] = name
     return found, skipped
@@ -251,7 +314,7 @@ def manifest(canvas, title, entries, skipped, document, *, now=None):
         card, view = table[entry['card']], entry['view']
         files.append({key: value for key, value in dict(
             file=entry['file'], card=entry['card'], title=entry['title'] or None, type=card.get('type'),
-            version=entry['version'], ref=entry['ref'], flag=entry.get('flag'), seconds=view.get('seconds'), width=view.get('width'), height=view.get('height'), bytes=entry['bytes']).items()
+            version=entry['version'], output=entry.get('output'), ref=entry['ref'], flag=entry.get('flag'), seconds=view.get('seconds'), width=view.get('width'), height=view.get('height'), bytes=entry['bytes']).items()
             if value is not None})
     when = (now or datetime.now(timezone.utc)).isoformat(timespec='seconds')
     return dict(format='freevideo.canvas.export', version=1, canvas=canvas, title=title, exported_at=when, files=files,
@@ -327,13 +390,20 @@ def write_zip(entries, info, send, *, stopped=lambda: False, settings=False):
     """Write the export to `send(bytes)`: the files in order, then manifest.json. `stopped()` ends it early (the page
     went away). A file whose copy without the prompt cannot be made is left out and named in the manifest."""
     from .comfy_metadata import remove_leftovers
-    remove_leftovers(entry['path'].parent for entry in entries)
+    remove_leftovers(entry['path'].parent for entry in entries if entry['path'] is not None)
     pipe = _Pipe(send)
     sizes, left = {}, []
+    # The canvas's recipe (canvas_recipe; asked for with the export), written into each picture and video it fits.
+    recipe = info.pop('recipe', None)
+    if recipe is not None:
+        info['recipe'] = True
     with zipfile.ZipFile(pipe, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
         for entry in entries:
             if stopped():
                 return
+            if 'text' in entry:
+                archive.writestr(zipfile.ZipInfo(entry['file'], date_time=datetime.now().timetuple()[:6]), entry['text'])
+                continue
             member = zipfile.ZipInfo(entry['file'], date_time=_stamp(entry['path']))
             member.compress_type = zipfile.ZIP_STORED
             started = False
@@ -341,12 +411,24 @@ def write_zip(entries, info, send, *, stopped=lambda: False, settings=False):
                 with without_prompt(entry['path'], entry.get('settings') if settings else None) as path:
                     started = True
                     with open(path, 'rb') as source, archive.open(member, 'w', force_zip64=True) as target:
+                        place = _recipe_place(source, path) if recipe is not None else None
+                        room, sent = place[1] if place else None, 0   # bytes before the recipe's place; bytes written
                         while True:
-                            block = source.read(CHUNK)
+                            block = source.read(CHUNK if room is None else min(CHUNK, room))
                             if not block or stopped():
+                                if place and room == 0 and not stopped():
+                                    from .canvas_recipe import wrap
+                                    block = wrap(place[0], recipe)
+                                    target.write(block)
+                                    sent += len(block)
+                                    place, room = None, None
+                                    continue
                                 break
                             target.write(block)
-                        sizes[entry['file']] = source.tell()
+                            sent += len(block)
+                            if room is not None:
+                                room -= len(block)
+                        sizes[entry['file']] = sent
             except Exception:
                 if started or not entry['path'].is_file():
                     raise
@@ -361,6 +443,19 @@ def _as_sent(info, sizes, left):
     names = {entry['file'] for entry in left}
     return dict(info, files=[dict(f, bytes=sizes.get(f['file'], f['bytes'])) for f in info.get('files', ()) if f['file'] not in names],
                 skipped=[*info.get('skipped', ()), *(dict(card=e['card'], version=e['version'], reason='no_copy') for e in left)])
+
+
+def _recipe_place(source, path):
+    """Where the recipe goes in the open file `source` (canvas_recipe.placement), its position left at the start."""
+    from .canvas_recipe import placement
+    size = path.stat().st_size
+    if size < 24:
+        return None
+    head = source.read(16)
+    source.seek(size - 12)
+    tail = source.read(12)
+    source.seek(0)
+    return placement(head, tail, size, path.suffix)
 
 
 def _stamp(path):

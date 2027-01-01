@@ -11,7 +11,7 @@ import subprocess
 import sys
 from urllib import request
 from urllib.parse import urlsplit
-from . import execution_paths
+from . import execution_paths, shared_file
 
 
 PROXY_KEYS = ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
@@ -109,7 +109,7 @@ def _chosen_file():
 def chosen():
     """The address the person typed in the settings, or ''."""
     try:
-        return address(json.loads(_chosen_file().read_text(encoding='utf-8'))['address'])
+        return address(json.loads(shared_file.read_text(_chosen_file(), tries=3))['address'])
     except (OSError, ValueError, KeyError, TypeError):
         return ''
 
@@ -129,7 +129,7 @@ def choose(text):
         try:
             with os.fdopen(private_file.create(part), 'w', encoding='utf-8') as stream:
                 json.dump(dict(address=value), stream)      # made for this account alone from the start
-            os.replace(part, path)
+            shared_file.replace(part, path)
         except BaseException:
             try:
                 os.unlink(part)     # it may hold a password
@@ -137,7 +137,7 @@ def choose(text):
                 pass
             raise
     else:
-        path.unlink(missing_ok=True)
+        shared_file.patiently(lambda: path.unlink(missing_ok=True))
     return shown()
 
 

@@ -12,7 +12,7 @@ const failures = (name = '') => ({
         '无法使用“{name}”：不支持这种文件类型。请改用 PNG、JPEG 或 WebP 图片，MP4、MOV 或 WebM 视频，或 WAV 或 MP3 音频。', {name})
         : text('Choose an image, video or audio file', '请选择图片、视频或音频文件'),
     multiple: text('Upload one file at a time.', '一次只能上传一个文件。'),
-    invalid: text('This file name cannot be used. Rename the file and try again.', '这个文件名不能使用，请改名后再试。'),
+    invalid: text('This file cannot be used. Choose another file.', '这个文件不能使用，请换一个文件。'),
     disk_full: text('The upload stopped: the disk is full. Free some space, then try again.', '上传中断：磁盘空间不足，请清理出空间后重试。'),
     not_writable: text('The upload stopped: the input folder cannot be written to. Check its write permission, then try again.', '上传中断：输入文件夹无法写入，请检查它的写入权限后重试。'),
 });

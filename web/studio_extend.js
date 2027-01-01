@@ -121,48 +121,62 @@ export function extendSnapshot(snapshot, node, source, {multiple = false} = {}) 
     return copy;
 }
 
-// Seek the actual video tail; the library thumbnail is its first frame.
+// Seek the actual video tail; the library thumbnail is its first frame. The sound often ends a few milliseconds after the
+// picture, so the last frame may come before the time counted from the file's length: each frame of the last moments is drawn
+// as it comes, a later one over an earlier one, and a frame from anywhere else in the video never is.
+const TAIL = .5, TAIL_TRIES = 7, LATE_MS = 250;
 export function mountExtendThumbnail(image, api, record) {
     const video = document.createElement('video'); video.preload = 'auto'; video.muted = true;
     video.playsInline = true; video.setAttribute('aria-hidden', 'true');
     Object.assign(video.style, {position: 'absolute', width: '1px', height: '1px', opacity: '.01', pointerEvents: 'none'});
     image.parentElement.append(video);
-    let disposed = false, captured = false, target = 0, callback = null;
-    const capture = () => {
-        if (disposed || captured || !video.videoWidth) return;
-        captured = true;
-        video.pause();
+    let over = false, drawn = -1, target = 0, callback = null, again = 0, tries = 0;
+    const end = () => {
+        if (over) return;
+        over = true; clearTimeout(again); video.pause();
+        if (callback !== null) video.cancelVideoFrameCallback?.(callback);
+        video.onloadedmetadata = video.onseeked = video.onended = null;
+        video.removeAttribute('src'); video.load(); video.remove();
+    };
+    const paint = () => {
+        if (over || !video.videoWidth) return;
         const canvas = document.createElement('canvas'); canvas.width = 192;
         canvas.height = Math.round(192 * video.videoHeight / video.videoWidth);
         canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
         image.src = canvas.toDataURL('image/jpeg', .8);
-        video.removeAttribute('src'); video.load(); video.remove();
     };
-    const waitForFrame = () => {
-        callback = video.requestVideoFrameCallback((_now, metadata) => {
-            if (disposed || captured) return;
-            if (metadata.mediaTime + .001 >= target) capture(); else waitForFrame();
+    const draw = time => { if (time >= target - TAIL && time > drawn) { drawn = time; paint(); } };
+    // Standing at the end: that is the last frame. One that is told of a moment later still goes over it.
+    const last = () => { clearTimeout(again); paint(); again = setTimeout(end, LATE_MS); };
+    const follow = () => {
+        callback = video.requestVideoFrameCallback((_now, frame) => {
+            if (over) return;
+            draw(frame.mediaTime);
+            if (frame.mediaTime + .001 >= target) end(); else follow();
         });
+    };
+    const seek = () => { video.currentTime = Math.max(0, target - tries / 1000); };
+    // A busy machine may never deliver the frame: the same place is sought again, each time after a longer wait.
+    const wait = () => {
+        clearTimeout(again);
+        again = setTimeout(() => {
+            if (over) return;
+            if (++tries < TAIL_TRIES) { wait(); seek(); } else end();
+        }, 1000 * 1.5 ** tries);
     };
     video.onloadedmetadata = () => {
         if (!Number.isFinite(video.duration)) return;
         target = Math.max(0, video.duration - 1 / (record.geometry?.fps || 24));
-        if (video.requestVideoFrameCallback) waitForFrame();
-        video.currentTime = target;
+        if (video.requestVideoFrameCallback) follow();
+        wait(); seek();
     };
-    let retry = 0, attempts = 0;
     video.onseeked = () => {
+        const still = () => requestAnimationFrame(() => { if (!over && !video.seeking) last(); });
+        if (!video.requestVideoFrameCallback) return still();
         // A paused video may not present its newly decoded frame.
-        if (video.requestVideoFrameCallback) video.play().catch(() => requestAnimationFrame(capture));
-        else requestAnimationFrame(capture);
-        // A busy machine may never deliver that frame: seek to the same place again, a few times.
-        clearTimeout(retry);
-        retry = setTimeout(() => {
-            if (disposed || captured || ++attempts > 4) return;
-            video.currentTime = Math.max(0, target - attempts / 1000);
-        }, 1500);
+        video.play().catch(error => { if (!over && (error?.name === 'NotAllowedError' || tries === TAIL_TRIES - 1)) still(); });
     };
+    video.onended = last;      // also where the sound goes on long after the picture
     video.src = api.apiURL(extendVideoURL(record));
-    return () => { disposed = true; clearTimeout(retry); video.pause(); if (callback !== null) video.cancelVideoFrameCallback?.(callback);
-        video.onloadedmetadata = video.onseeked = null; video.removeAttribute('src'); video.load(); video.remove(); };
+    return end;
 }

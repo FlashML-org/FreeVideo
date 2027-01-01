@@ -50,7 +50,7 @@ FGroup {
                                        earlier: t("Older model files", "旧的模型文件"),
                                        partial: t("Unfinished downloads", "未完成的下载"), sources: t("Source files for step settings", "生成步数设置用的源文件"), needed: t("FreeVideo and shared parts", "FreeVideo 程序和共用部分"), downloads: t("Download cache", "下载缓存"), compiled: t("Compile cache", "编译缓存"), logs: t("Logs", "日志"),
                                        versions: t("Earlier versions", "旧版本程序"), temporary: t("Temporary files", "临时文件"),
-                                       replaced: t("Files replaced by a repair", "修复时换下的文件"), decoder: t("Original decoder, already converted", "已转换的解码器原件"), usual: t("Video model", "视频模型"), base: t("Video model", "视频模型")})
+                                       replaced: t("Files replaced by a repair", "修复时换下的文件"), decoder: t("Original decoder, already converted", "已转换的解码器原件"), usual: "MiniMax H3", part: t("Video model", "视频模型"), base: t("Video model", "视频模型")})
     // A level: ours by its name here, a person's own in quotation marks.
     readonly property var marks: ({de: ["„", "“"], es: ['"', '"'], "pt-BR": ['"', '"'], fr: ["«\u00a0", "\u00a0»"], ru: ["«", "»"], uk: ["«", "»"], "zh-Hant": ["「", "」"]})
     function levelName(level) { var pair = marks[uiLanguage] || ["“", "”"]; return levelWords[level.id] || (level.name ? pair[0] + level.name + pair[1] : "") }
@@ -60,10 +60,12 @@ FGroup {
     function aboutOf(row) {
         if (row.place) return {name: row.name, place: row.place, own: true}
         if (others || !row.id) return null
-        var key = row.kind === "usual" ? "video" : row.kind === "prompt" ? "prompt" : row.kind !== "image" ? "" : row.id === "image-qwen" ? "qwen" : row.id === "image-moss" ? "" : "h3"
+        var key = row.kind === "usual" ? "video" : row.kind === "prompt" ? "prompt" : row.kind === "part" ? "video:" + row.id : row.kind !== "image" ? "" : row.id === "image-qwen" ? "qwen" : row.id === "image-moss" ? "" : "h3"
         var found = key ? win.modelRow(key) : null
         return found && found.state === "installed" && found.place ? found : null
     }
+    // One that runs in a process of its own has its page, where it can be moved.
+    function pageOf(row) { return !others && row.kind === "part" ? win.modelRow("video:" + row.id) : null }
     function nameOf(row) { return row.name || row.kind === "image" && (aboutOf(row) || {}).name || kindWords[row.kind] || t("Model", "模型") }
     // Said at the foot of the page when one is off the disk.
     function goneWords(row) {
@@ -99,6 +101,8 @@ FGroup {
                  : row.reason === "changed" ? t("Not deleted: the files were changed and may be your own", "未删除：文件被改动过，可能是自己的文件")
                  : row.reason === "linked" ? t("Also used by another FreeVideo on this computer", "这台电脑上的另一份 FreeVideo 也在使用") : t("Could not delete", "未能删除")
         if (others && row.why !== "elsewhere") return otherLines[row.kind] || ""
+        var model = pageOf(row)
+        if (model && (model.said || model.moves || model.waiting)) return model.said || (model.moves ? win.movesWords(model) : t("Queued", "排队中"))
         if (row.why === "away") return t("This disk is not connected", "这块硬盘没有连接")
         if (row.why === "needed") return t("Needed to generate", "生成时需要")
         if (row.why === "elsewhere") return row.place ? t("In another folder: {place}", "在另一个文件夹里：{place}", {place: row.place}) : t("In another folder", "在另一个文件夹里")
@@ -126,6 +130,7 @@ FGroup {
         var back = !levels.length ? "" : levels.length > 3 ? t("{n} levels will switch back to the recommended acceleration", "{n} 档会换回推荐的加速", {n: levels.length})
                                      : t("{names} will switch back to the recommended acceleration", "{names} 会换回推荐的加速", {names: levels.join(t(", ", "、"))}).replace(/([”」\u4e00-\u9fff])\s(?=[\u4e00-\u9fff])/, "$1")
         if (along && back && levels.length > 3) back = back[0].toLowerCase() + back.slice(1)       // it goes on with the sentence
+        if (row.now) return [again, t("Videos will then be made with MiniMax H3.", "之后会用 MiniMax H3 生成。")].filter(Boolean).join(uiLanguage.startsWith("zh") ? "。" : ". ")
         if (!levels.length && !pieces.length) return again || lineOf(row)
         var first = [along, back].filter(Boolean).join(t("; ", "；"))
         return again ? first + t("; using it again needs a new download", "，再用时需要重新下载") : first
@@ -178,7 +183,8 @@ FGroup {
             readonly property bool below: sure && width - files.keyRoom - files.keepRoom - files.sizeRoom - 48 < 260
             onTextRoomChanged: Qt.callLater(files.measure)
             Layout.fillWidth: true; implicitHeight: resting ? files.rowHeight : below ? files.rowHeight + ask.contentHeight + 4 : Math.max(files.rowHeight, files.tall(line.visible ? line.contentHeight : 0))
-            opacity: row.why === "away" ? 0.55 : 1
+            readonly property var page: files.pageOf(row)
+            opacity: row.why === "away" && !page ? 0.55 : 1
             FDivider { width: parent.width }
             // Pointing elsewhere, or Esc, takes the question back; so does leaving it with the keyboard.
             onActiveFocusChanged: if (!activeFocus && one.sure) files.asking = ""
@@ -188,13 +194,15 @@ FGroup {
                 width: parent.width; y: 1; height: (one.below ? files.rowHeight : one.height) - 1; spacing: 16
                 ColumnLayout {
                     Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
-                    FText { objectName: "modelFileName-" + one.modelData; text: files.nameOf(one.row); font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.NoWrap; elide: Text.ElideRight; maximumLineCount: 1 }
+                    FText { objectName: "modelFileName-" + one.modelData; text: files.nameOf(one.row); font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.NoWrap; elide: Text.ElideRight; maximumLineCount: 1
+                            HoverHandler { enabled: !!one.page; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { enabled: !!one.page && !one.sure; onTapped: line.open() } }
                     FText { id: line; objectName: "modelFileLine-" + one.modelData; visible: text !== "" && !one.below; text: one.sure ? files.askOf(one.row) : files.lineOf(one.row); Layout.fillWidth: true
-                            color: lineOver.hovered && opens ? theme.text : theme.muted; font.pixelSize: theme.micro; elide: Text.ElideRight; maximumLineCount: 4
+                            color: one.page && !one.sure && one.row.state === "here" && win.saidInk(one.page) || (lineOver.hovered && opens ? theme.text : theme.muted); font.pixelSize: theme.micro; elide: Text.ElideRight; maximumLineCount: 4
                             // Of files that lie in a place of their own, the line opens that folder.
-                            readonly property bool opens: !one.sure && !!one.row.place
+                            readonly property bool opens: !one.sure && !!(one.row.place || one.page)
                             font.underline: opens && (lineOver.hovered || activeFocus); activeFocusOnTab: opens
-                            function open() { if (opens) backend.openModelFolder(one.row.place) }
+                            function open() { if (!opens) return; if (one.page) { win.modelConfirm = ""; win.modelOpen = one.page.key } else backend.openModelFolder(one.row.place) }
                             Keys.onReturnPressed: open()
                             Keys.onSpacePressed: open()
                             Accessible.role: opens ? Accessible.Button : Accessible.StaticText
@@ -240,7 +248,7 @@ FGroup {
                 // Where it stands in every row, also when this one grows.
                 Item {
                     Layout.preferredWidth: files.sizeRoom; Layout.fillHeight: true
-                    FText { objectName: "modelFileSize-" + one.modelData; width: parent.width; y: Math.round((files.rowHeight - 1 - height) / 2); text: one.row.within ? "" : gb(one.row.bytes || 0); font.pixelSize: theme.micro + 1; font.features: { "tnum": 1 }; wrapMode: Text.NoWrap; horizontalAlignment: Text.AlignRight }
+                    FText { objectName: "modelFileSize-" + one.modelData; width: parent.width; y: Math.round((files.rowHeight - 1 - height) / 2); text: one.row.within || one.row.why === "away" && !one.row.bytes ? "" : gb(one.row.bytes || 0); font.pixelSize: theme.micro + 1; font.features: { "tnum": 1 }; wrapMode: Text.NoWrap; horizontalAlignment: Text.AlignRight }
                 }
             }
         }

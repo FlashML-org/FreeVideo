@@ -5,8 +5,12 @@ transformer blocks it does not keep on the GPU. Reading them while idle warms
 the same OS pages without keeping another Torch process, private model copy or
 CUDA context. The OS can reclaim all warmed pages. This is not GPU residency.
 """
+from contextlib import contextmanager
+import ctypes
 import os
 from pathlib import Path
+import platform
+import sys
 import threading
 import time
 
@@ -16,6 +20,8 @@ from .system import system_memory
 
 GiB = 1 << 30
 CHUNK = 8 * 1024 * 1024
+# One read of the prefetch: what starts meanwhile and needs the same part of the file waits for no more than this, which is last in line.
+READ = 1024 * 1024
 
 
 MINIMUM_PARTIAL = 256 * 1024 * 1024
@@ -63,6 +69,10 @@ def startup_files(machine, habit):
     return [Path(machine['encoder_model_root']) / 'text_encoders' / machine['encoder']]
 
 
+# ioprio_set and ioprio_get have no function in the C library: their numbers by processor.
+IOPRIO = dict(x86_64=(251, 252), aarch64=(30, 31))
+
+
 def available_memory():
     memory = system_memory()
     group = cgroup_memory()
@@ -72,6 +82,36 @@ def available_memory():
         # that the kernel will reclaim other applications' pages in time.
         available = min(available, group['available_bytes'])
     return available, group.get('complete', True)
+
+
+@contextmanager
+def last_in_line(stream):
+    """The reads of this file by this thread wait for every other program's; alone on the disk they are as fast as before.
+
+    Only the reads, never the processor: this thread runs inside the page service, and one that holds the interpreter's
+    lock while it waits for a busy processor would hold up the page. That is why Windows' background mode, which lowers
+    both, is not used. A system or a disk driver without such an order reads as before. Gives whether the system took it."""
+    before, taken = None, False
+    try:
+        if sys.platform == 'win32':
+            import msvcrt
+            hint = ctypes.c_longlong(0)  # FILE_IO_PRIORITY_HINT_INFO, aligned on 8 bytes: IoPriorityHintVeryLow
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            taken = bool(kernel32.SetFileInformationByHandle(msvcrt.get_osfhandle(stream.fileno()), 12, ctypes.byref(hint), 4))
+        elif sys.platform.startswith('linux') and platform.machine() in IOPRIO:
+            call, (setter, getter) = ctypes.CDLL(None, use_errno=True).syscall, IOPRIO[platform.machine()]
+            now = call(getter, 1, 0)  # this thread
+            if now >= 0 and call(setter, 1, 0, 3 << 13) == 0:  # the idle class
+                before, taken = (call, setter, now), True
+    except (OSError, AttributeError, ValueError, ImportError):
+        pass
+    try:
+        yield taken
+    finally:
+        if before:
+            call, setter, now = before
+            call(setter, 1, 0, now)  # what this thread starts later must not inherit it
 
 
 def prefetch(path, selected, cancelled, *, busy=None, notify=None, availability=None):
@@ -84,23 +124,25 @@ def prefetch(path, selected, cancelled, *, busy=None, notify=None, availability=
     if not selected['enabled']:
         return result
     result['state'] = 'reading'
-    buffer = bytearray(CHUNK)
+    buffer = bytearray(min(READ, CHUNK))
     view = memoryview(buffer)
     last = 0.
     limit = selected.get('read_bytes', sum(item.stat().st_size for item in paths))
     for item in paths:
         initial = item.stat()
-        remaining = initial.st_size
-        with item.open('rb', buffering=0) as stream:
+        remaining, looked = initial.st_size, 0
+        with item.open('rb', buffering=0) as stream, last_in_line(stream):
             while remaining > 0 and result['done_bytes'] < limit:
                 if cancelled.is_set() or busy and busy():
                     result.update(state='cancelled', reason='A new request takes priority')
                     break
-                available, complete = availability()
-                if not complete or available < selected['system_reserve_bytes'] + CHUNK:
-                    result.update(state='released', reason='Live RAM pressure; warmed pages remain reclaimable')
-                    break
-                count = stream.readinto(view[:min(CHUNK, limit - result['done_bytes'])])
+                if result['done_bytes'] >= looked:  # the memory is looked at once for each CHUNK
+                    available, complete = availability()
+                    if not complete or available < selected['system_reserve_bytes'] + CHUNK:
+                        result.update(state='released', reason='Live RAM pressure; warmed pages remain reclaimable')
+                        break
+                    looked = result['done_bytes'] + CHUNK
+                count = stream.readinto(view[:min(len(view), limit - result['done_bytes'])])
                 if not count:
                     raise ValueError('A model file changed during prefetch')
                 remaining -= count

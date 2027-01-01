@@ -66,6 +66,13 @@ class QwenTextEncoder:
         if images and hasattr(self.model, "load_vision"):
             self.model.load_vision()
 
+    def asked_between(self, check):
+        """``check()`` before every layer of the reading, the pictures' and the words'."""
+        from .image_stream import asked_between
+        inner = self.model.model
+        visual = getattr(inner, "visual", None)
+        return asked_between([*getattr(visual, "blocks", ()), *getattr(inner, "language_model", inner).layers], check)
+
     @torch.no_grad()
     def encode_prompt(self, prompt, images=None):
         embeds, mask, _ = self.encode_prompt_with_image_mask(prompt, images)

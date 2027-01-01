@@ -32,7 +32,7 @@ ANSWER = 30.        # and an action
 SHEETS = 64         # views of which a page remembers what each level was
 PAGE = re.compile(r'[A-Za-z0-9_-]{1,64}\Z')
 # What changes what a level has: the level the page is on, or the one named first. Making a new one covers nothing.
-ON_PAGE = {'put', 'take', 'tune', 'adjust', 'undo', 'redo', 'use', 'saveThere', 'stop', 'takeBack', 'wearCode', 'takeFromCode', 'addLink', 'dropAdded'}
+ON_PAGE = {'put', 'take', 'tune', 'adjust', 'undo', 'redo', 'mend', 'use', 'saveThere', 'stop', 'takeBack', 'wearCode', 'takeFromCode', 'addLink', 'dropAdded'}
 NAMED = {'rename', 'restoreLevel', 'again', 'remove'}
 WRITES = ON_PAGE | NAMED | {'save', 'saveCode', 'restore', 'restoreAll', 'others'}
 PLACES = {'lookPlaces', 'choosePlace', 'saveThere', 'closePlaces'}
