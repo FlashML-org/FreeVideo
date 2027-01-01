@@ -414,6 +414,8 @@ CAPABILITIES_ZH = {
     ('POST', '/whitebox'): '发送你写好的白模场景代码，由用户打开的 FreeVideo 页面渲染成短视频并存入作品库；页面没打开返回 page_required',
     ('GET', '/whitebox/{id}'): '查看白模场景进度：waiting、rendering、ready（work 是作品库编号，放进 media.references 并加 early_steps）或 failed（error）',
     ('GET', '/editor/sources/content'): '下载剪辑项目的源素材或缩略图；使用 GET /projects/{id} 返回的素材标识',
+    ('POST', '/card-tasks/{id}/answer'): '回答画布上一张卡的提问（card_task，随等待返回）：有 answer_as 时按它的格式给 value，没有时给 text；答不了时给 declined，用一句话说明',
+    ('GET', '/card-tasks/{id}/pictures/{index}'): '取卡片提问附带的一张图',
     ('GET', '/inbox'): '等待当前工作会话中用户的消息或答复，最多 600 秒；again=true 表示暂时没有，再调一次',
     ('POST', '/drama/plan'): '预览多镜头影片的剧本和各镜头拍摄条数，不保存、不提交。'
         '多镜头影片可以逐镜选片；单条视频用一个 generate 任务',

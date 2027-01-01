@@ -22,9 +22,9 @@ from .. import plugin_dev
 
 TEXT = dict(type='string', maxLength=300)
 TOOLS = {
-    'freevideo_plugin_new': ('Start a plugin: a folder made from an example. kind page: a card kind, a command and settings on the page; kind node: one engine node and nothing on the page; skill (ways to word a prompt) and workflow (canvas examples): no code.',
+    'freevideo_plugin_new': ('Start a plugin: a folder made from an example. kind page: a card kind, a command and settings on the page; kind node: one engine node and nothing on the page; skill (ways to word a prompt) and workflow (canvas examples): no code; kind edit: a node that edits a video with FreeVideo\'s own video model (no graphics card needed to try it).',
                              dict(type='object', properties=dict(folder=TEXT, id=dict(type='string', maxLength=80, description='<owner>/<name>; the owner is the GitHub account that will publish it'),
-                                                     kind=dict(type='string', enum=['page', 'node', 'skill', 'workflow'], default='page'),
+                                                     kind=dict(type='string', enum=['page', 'node', 'skill', 'workflow', 'edit'], default='page'),
                                                      based_on=dict(type='string', maxLength=80, description='<owner>/<name> of an installed plugin to start from (a remix: its files and licence are copied, the new card credits its author)')),
                                   required=['folder'], additionalProperties=False)),
     'freevideo_plugin_check': ('Check a plugin folder in one pass (manifest, packages, load rules, page names, a smoke load); one short row per problem, each with a fix; [] means ready.',
@@ -41,9 +41,9 @@ TOOLS = {
     'freevideo_plugin_reload': ('Make FreeVideo read an installed plugin again without a restart.',
                                 dict(type='object', properties=dict(id=dict(type='string', maxLength=80)), required=['id'],
                                      additionalProperties=False)),
-    'freevideo_plugin_try': ('Run one node of a plugin folder once with sample inputs (where not given: four seconds of a talking toy rabbit at a potter\'s wheel, picture and sound; a picture given for a video input is made into a short video; an optional input not named beside others stays empty) and look at the result: its outputs, and for a picture or a video one picture to look at (a video as its first, middle and last frame side by side). The packages of its requirements.txt are fetched into a temporary folder; FreeVideo and its plugins are not changed. example true: a good result is also saved in the plugin folder as the node\'s example picture, and its place is given; where it ran on the samples, the example workflow that publishing needs is written too.',
+    'freevideo_plugin_try': ('Run one node of a plugin folder once with sample inputs (where not given: four seconds of a talking toy rabbit at a potter\'s wheel, picture and sound; a picture given for a video input is made into a short video; an optional input not named beside others stays empty) and look at the result: its outputs, and for a picture or a video one picture to look at (a video as its first, middle and last frame side by side). The packages of its requirements.txt are fetched into a temporary folder; FreeVideo and its plugins are not changed. example true: a good result is also saved in the plugin folder as the node\'s example picture, and its place is given; where it ran on the samples, the example workflow that publishing needs is written too. answer: for a node with `ask`, what the prompt model is taken to say (nobody is asked here; without it, context.answer is None).',
                              dict(type='object', properties=dict(folder=TEXT, node=dict(type='string', maxLength=60),
-                                                                 inputs=dict(type='object'), example=dict(type='boolean')), required=['folder'],
+                                                                 inputs=dict(type='object'), example=dict(type='boolean'), answer=dict(type=['object', 'array'])), required=['folder'],
                                   additionalProperties=False)),
     'freevideo_plugin_model_file': ('What plugin.json needs to know of a model\'s files, from an address: a file on Hugging Face, ModelScope, GitHub releases or elsewhere, or a Hugging Face repository. Gives the rows for "models" (file, url fixed to that version, sha256, bytes), the licence the site states and what to look out for. Only reads.',
                                     dict(type='object', properties=dict(url=dict(type='string', maxLength=500)), required=['url'], additionalProperties=False)),
@@ -116,7 +116,7 @@ def run(name, args, client=None):
         kept = answer.pop('kept', None) or {}
         if action == 'new' and 'error' not in answer:
             folder = Path(answer.get('folder') or folder)
-            kept = plugin_making.material(folder) if args.get('kind') == 'node' else {}
+            kept = plugin_making.material(folder) if args.get('kind') in ('node', 'edit') else {}
         return answer
     finally:
         # Things still to add (an icon, how to use it) are no fault of the plugin.
@@ -152,6 +152,8 @@ def _run(action, args, client):
         if 'error' not in answer:
             from ..plugin_port import guide
             answer['read_first'] = guide('plugin-make')
+            if args.get('kind') == 'edit':
+                answer['then_read'] = guide('plugin-video')
         if moved and 'error' not in answer:
             answer['note'] = ('the id is %s, not %s: a plugin is made under the signed-in GitHub account, or local before sign-in '
                               '(it moves to the account when it is published); use this id and the folder in the answer from now on' % (plugin_id, moved))
@@ -229,6 +231,8 @@ def _run(action, args, client):
             command += ['--inputs', json.dumps(args['inputs']), '--at', str(Path.cwd())]
         if args.get('example'):
             command += ['--example']
+        if args.get('answer'):
+            command += ['--answer', json.dumps(args['answer'])]
         from .. import plugin_making
         plugin_id = plugin_dev.raw_id(Path(args['folder']).expanduser())
         if plugin_id and plugin_dev.valid_id(plugin_id):
@@ -245,6 +249,8 @@ def _run(action, args, client):
                 answer.update(_reloaded(Path(args['folder']).expanduser(), client))
             if isinstance(answer.get('outputs'), dict):
                 answer['outputs'] = _set_apart(by, answer['outputs'], answer.get('folder'))
+            if isinstance(answer.get('asked'), dict):
+                answer['asked'] = _set_apart(by, answer['asked'], answer.get('folder'))
             answer = _clean(answer)
             if isinstance(answer.get('detail'), str):       # what its code said as it failed
                 answer['detail'] = _set_apart(by, answer['detail'], None)

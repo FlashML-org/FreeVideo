@@ -18,6 +18,9 @@ One job runs at a time, in order, so graphics-card nodes never run together; bef
 takes the engine's lease (engine.lock), the one a video and a picture take, and waits for it while the job stays
 queued. The models the node declares (plugin_models) are fetched before that, so nothing waits for a download. The node runs in a process of its own (plugin_node_run), so a plugin that crashes or runs out of memory leaves
 the queue and the engine alone: the job fails with one answer and the next one starts.
+
+A node that borrows the video model (video_model) runs without the card, and asks for what needs it over a pipe (plugin_video_desk): the
+card is taken for one drawing, or one function of its own, at a time.
 """
 import contextlib
 import hashlib
@@ -47,7 +50,7 @@ WORK = re.compile(r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}')
 IMAGE = re.compile(r'(?:freevideo-image/)?[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:png|jpg|jpeg)')
 KEPT = 50           # finished jobs the queue still answers for
 WAITING = 20        # jobs waiting at once
-HELD = 65536        # bytes of what a page says its job is for
+HELD = 65536        # bytes of what a page says its job is for, in UTF-8: the page counts three for a letter
 HELD_DAY = 86400    # seconds it is told to a page opened later
 NO_ROOM = 1 << 20      # bytes free, under which a disk is full
 SAID = 4000       # of what a failed run printed, its last bytes that go in the log
@@ -59,7 +62,7 @@ LISTEN = 5      # seconds between two looks at whether a running node said how f
 HELD_MOVE, HELD_COPY = 3, 30      # seconds in all a run's files are waited for while another program has one open: to move it, then to copy it
 QUIET = 10      # minutes without progress after which a run is said to stand still
 ERRORS = ('plugin_failed', 'host_failed', 'out_of_memory', 'ram_pressure', 'bad_value', 'not_found', 'stopped', 'plugin_off', 'plugin_paused', 'plugin_withdrawn', 'plugin_gone', 'plugin_here_only', 'plugin_use_here_first', 'plugin_model_here_first', 'no_sound', 'not_media',
-          'missing_input', 'wrong_kind', 'mask_size', 'too_many', 'too_many_pixels', REFUSED,
+          'missing_input', 'no_area', 'find_none', 'find_several', 'find_unanswered', 'find_no_model', 'agent_off', 'agent_away', 'agent_busy', 'agent_late', 'agent_declined', 'wrong_kind', 'mask_size', 'too_many', 'too_many_pixels', REFUSED,
           'no_space', 'download_failed', 'packages_offline', 'not_here', 'plugin_model_missing', 'plugin_packages')   # host_failed: the engine's own problem, not the plugin's
 PICTURES = ('.png', '.jpg', '.jpeg')
 ANIMATED = ('.gif', '.webp')      # a picture of the library too: it plays there
@@ -126,6 +129,13 @@ def _resolve(port, value):
     if not _takes(port['type'], path):
         raise ValueError('wrong_kind')
     return str(path)
+
+
+def _part(value):
+    """The file of a part in the edit view, which names it as it does for a redraw (comfy_continuation.resolve_continue_from)."""
+    from .comfy_continuation import resolve_continue_from
+    from .image_gen.service import get_service
+    return resolve_continue_from(value, _output_root(), get_service().input_directory())
 
 
 def _resolve_input(value, port):
@@ -209,7 +219,7 @@ def _move(job, source, target):
 
 def _write_json(path, value):
     temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+    temporary.write_text(json.dumps(value), encoding='utf-8')
     os.replace(temporary, path)
 
 
@@ -233,6 +243,14 @@ def _told(row, names=None):
     return out or None
 
 
+def _found(rows):
+    """Places found by words, as they were kept in the file of the jobs."""
+    from .plugin_finds import boxes
+    rows = rows if isinstance(rows, dict) else {}
+    return {name: dict(at=row['at'], boxes=boxes(row.get('boxes'))) for name, row in rows.items()
+            if NAME.fullmatch(name) and isinstance(row, dict) and type(row.get('at')) in (int, float) and boxes(row.get('boxes'))} or None
+
+
 def _end_process(process):
     """Ends a run's process and all it started, without waiting for it: killing the process alone would end only the one that
     watches over the plugin's."""
@@ -248,6 +266,29 @@ def _no_room(folder):
         return shutil.disk_usage(folder).free < NO_ROOM
     except OSError:
         return False
+
+
+GIVEN = 65536       # bytes of what an edit was asked with, kept in its work's record: it can be set up once more from there
+AGAIN = 999
+
+
+def _given(inputs):
+    """What an edit was asked with, as the page sent it; None where it is too long to keep or no plain data."""
+    try:
+        text = json.dumps(inputs, ensure_ascii=False, allow_nan=False)
+        return json.loads(text) if len(text.encode('utf-8', 'surrogatepass')) <= GIVEN else None
+    except (TypeError, ValueError):
+        return None
+
+
+def moved_on(node, values, again):
+    """The values of a run that makes the same thing another way: its seed moved on, round within what the input allows."""
+    port = next((row for row in node['inputs'] if row['name'] == 'seed' and row['type'] == 'number'), None)
+    seed = values.get('seed', (port or {}).get('default'))
+    if not again or port is None or type(seed) not in (int, float) or seed != int(seed):
+        return values
+    least, most = int(port.get('min', 0)), int(port.get('max', 2 ** 31 - 1))
+    return dict(values, seed=least + (int(seed) - least + again) % max(1, most - least + 1))
 
 
 class Queue:
@@ -278,6 +319,7 @@ class Queue:
             rows = json.loads(self._file().read_text(encoding='utf-8'))
         except (OSError, ValueError):
             rows = {}
+        from .plugin_ask import OWN, answers
         for identity, row in (rows.items() if isinstance(rows, dict) else ()):
             if not (JOB.fullmatch(identity) and isinstance(row, dict) and row.get('state') in ('queued', 'running', 'done', 'failed', 'stopped')):
                 continue
@@ -285,14 +327,14 @@ class Queue:
             self.jobs[identity] = dict(id=identity, state='failed' if state in ('queued', 'running') else state,
                                        outputs=row.get('outputs'),
                                        error='interrupted' if state in ('queued', 'running') else row.get('error'),
-                                       told=_told(row.get('told')), stop=threading.Event(), process=None, folder=None, plugin='', node='', gpu=False,
+                                       told=_told(row.get('told')), found=_found(row.get('found')), answer=answers(row.get('answer'), OWN), stop=threading.Event(), process=None, folder=None, plugin='', node='', gpu=False,
                                        held=row['held'] if isinstance(row.get('held'), dict) else None,
                                        at=row['at'] if isinstance(row.get('at'), (int, float)) else 0)
         shutil.rmtree(self._file().parent / '.running', ignore_errors=True)
 
     def _save(self):
         rows = {key: dict(state=job['state'], outputs=job['outputs'], error=job['error'],
-                          **(dict(told=job['told']) if job.get('told') else {}),
+                          **(dict(told=job['told']) if job.get('told') else {}), **(dict(answer=job['answer']) if job.get('answer') else {}), **(dict(found=job['found']) if job.get('found') else {}),
                           **(dict(held=job['held'], at=job['at']) if job.get('held') else {}))
                 for key, job in self.jobs.items() if job['state'] in ('queued', 'running', 'done', 'failed', 'stopped')}
         try:
@@ -301,13 +343,16 @@ class Queue:
         except OSError:
             pass
 
-    def submit(self, plugin_id, node_name, inputs, source=None, title=None, held=None, canvas=False, person=False, away=None, fetch=True):
+    def submit(self, plugin_id, node_name, inputs, source=None, title=None, held=None, canvas=False, person=False, away=None, fetch=True, again=0, answer=None, agent=None):
         """`title`: what the page calls the new work ("<the original's name> · <the node's>", in its language). `held`: what the
         job is for, as the page says it back to itself (held()); one too long to keep is not kept, and the job runs. `canvas`:
         it runs for a canvas card (agent/plugin_jobs alone says so), so its sounds are kept where the canvas plays them.
         `person`: the person asked for it on this computer; once it is made, this version has run here (plugin_host.ran_here).
         `away`: another device asked for it, with {input: file_mark} of the files it was let run with: asked again as it starts.
-        `fetch` False: a run an assistant or another device asked for, which ends instead of downloading a model or installing packages."""
+        `fetch` False: a run an assistant or another device asked for, which ends instead of downloading a model or installing packages.
+        `again`: how often the person asked for another way of the same thing, for a node that says it has one.
+        `answer`: the last run's answer with the person's own description in it (node `described`), in the first of two; nothing is asked then.
+        `agent`: {canvas, id, title} of the card the person's own agent is linked to: it is asked what the run asks (agent_ask)."""
         with self.lock:
             self._load()
         plugin_id = host.plugin_id(plugin_id)
@@ -321,13 +366,23 @@ class Queue:
             raise ValueError('bad_value')
         if held is not None and not isinstance(held, dict):
             raise ValueError('bad_value')
-        if held is not None and len(json.dumps(held).encode()) > HELD:
+        if held is not None and len(json.dumps(held, ensure_ascii=False).encode('utf-8', 'surrogatepass')) > HELD:
             held = None
-        files = gather(node, inputs)
+        if type(again) is not int or not 0 <= again <= AGAIN or again and not node.get('again'):
+            raise ValueError('bad_value')
+        if answer is not None:
+            from . import plugin_ask
+            answer = plugin_ask.own_answer(answer, node['described']) if node.get('described') else None
+            if answer is None:
+                raise ValueError('bad_value')
+        files = moved_on(node, gather(node, inputs, agent is not None), again)
         identity = 'p-' + uuid.uuid4().hex
         job = dict(id=identity, plugin=plugin_id, node=node_name, values=files, source=source, title=(title or '').strip()[:TITLE] or None, gpu=bool(node['gpu']),
                    state='queued', outputs=None, error=None, stop=threading.Event(), process=None, folder=None,
-                   created=self.clock(), held=held or None, at=time.time(), canvas=bool(canvas), person=bool(person), fetch=bool(fetch),
+                   created=self.clock(), held=held or None, at=time.time(), canvas=bool(canvas), person=bool(person), fetch=bool(fetch), again=again, answer=answer, own=answer is not None, described=bool(node.get('described')),
+                   agent=agent, given=_given(inputs) if node.get('kind') == 'video-edit' else None,
+                   films={files[port['name']]: inputs[port['name']][5:] for port in node['inputs'] if port['type'] == 'video' and isinstance(files.get(port['name']), str)
+                          and str(inputs.get(port['name'])).startswith('work:')} if node.get('video_model') is not None or node.get('ask') else {},
                    away=None if away is None else {name: (inputs.get(name), mark) for name, mark in away.items()})
         with self.lock:
             if len(self.pending) >= WAITING:
@@ -350,17 +405,30 @@ class Queue:
             if job is None:
                 raise LookupError(identity)
             view = dict(state=job['state'], progress=None)
+            if job.get('found'):
+                view['found'] = job['found']     # {input: {at, boxes}}: what the words were found to mean
             if job['state'] == 'queued':
                 # the running job is the first of the line: a waiting one is the place after it
                 view['position'] = self.pending.index(identity) + (0 if self._running() else 1)
-                if job.get('asking'):
+                if job.get('agent_asked'):
+                    view['agent'] = dict(job['agent_asked'])       # {name, state}: waiting, or working
+                if job.get('finding'):
+                    view['stage'] = 'find'       # the place to change, by what was written
+                elif job.get('asking'):
                     view['stage'] = 'words'      # its words are being put into English: a question of its own, before its turn on the card
             elif job['state'] == 'running':
                 view['progress'] = self._progress(job)
+                if job.get('take', 1) > 1:
+                    from .plugin_look import TAKES
+                    view.update(take=job['take'], takes=TAKES)   # made another way, as the assistant found the one before wanting
                 quiet = self._quiet(job)
                 if quiet:
                     view['quiet'] = quiet        # minutes without a sign of progress: the page says so, beside Stop
-                if job.get('preparing'):
+                if job.get('agent_asked'):
+                    view['agent'] = dict(job['agent_asked'])
+                if job.get('looking') or job.get('asking'):      # at what was made, or for a further take
+                    view.update(stage='look' if job.get('looking') else 'words', progress=None)
+                elif job.get('preparing'):
                     view['stage'] = 'packages'   # its packages may be installing (first use); the card is not taken yet
                 else:
                     stage = self._stage(job)
@@ -368,6 +436,10 @@ class Queue:
                         view['stage'] = stage    # "model": it is fetching its model (first use), and the tile says so; "given": a video is being made ready for it
             elif job['state'] == 'done':
                 view.update(progress=1.0, outputs=job['outputs'])
+                if job.get('looked'):
+                    view['looked'] = dict(job['looked'])     # {good, takes}: what the assistant said to the one that is kept
+                if job.get('question') or job.get('answer'):
+                    view['asked'] = dict(question=job.get('question'), answer=job.get('answer'))
                 if job.get('as_written'):
                     view['as_written'] = dict(job['as_written'])     # {input: why it is not in English}
                 files = self._files(job['outputs'])
@@ -553,6 +625,9 @@ class Queue:
                     self.pending.remove(job['id'])
 
     def _end(self, job, state, *, outputs=None, error=None, told=None):
+        best = job.pop('best', None)
+        if best is not None and state != 'done':      # a further take failed or was stopped: the one that is made stays
+            return self._finish(job, best)
         if state == 'stopped' and job.get('why'):
             state, error = 'failed', job['why']
         with self.lock:
@@ -569,23 +644,80 @@ class Queue:
             if self._not_away(job) or not self._models(job):
                 return
             self._english(job)
-            if job['gpu']:
-                if not self._packages(job):
-                    return
-                lease = self._lease(job)
-                if lease is None:
-                    return                       # stopped while it waited
-            if self._not_away(job):              # updated, turned off or a file changed meanwhile
+            # One that borrows the video model may use the card later on (context.on_card): what it needs is there before.
+            node = self._node(job['plugin'], job['node']) or {}
+            if (job['gpu'] or node.get('video_model') is not None) and not self._packages(job):
                 return
-            with self.lock:
-                if job['stop'].is_set():
+            if not self._find(job):
+                return
+            while True:
+                self._ask(job)      # the model has answered and is gone before the card is taken
+                if job['gpu']:
+                    lease = self._lease(job)
+                    if lease is None:
+                        return self._over(job)       # stopped while it waited
+                if self._not_away(job):              # updated, turned off or a file changed meanwhile
                     return
-                job.update(state='running', began=self.clock())
-                self._save()
-            self._execute(job)
+                with self.lock:
+                    stopped = job['stop'].is_set()
+                    if not stopped:
+                        job.update(state='running', began=job['began'] if job.get('take', 1) > 1 else self.clock())
+                        self._save()
+                if stopped:
+                    return self._over(job)
+                take = self._execute(job)
+                if lease is not None:
+                    lease.close()                    # nobody needs the card while it is looked at
+                    lease = None
+                    job['card'] = False
+                if take is None or not self._another(job, take):
+                    return
         finally:
             if lease is not None:
                 lease.close()
+
+    def _over(self, job):
+        """Stopped before its process began: one that waited has ended already (stop), one between two takes ends here."""
+        if job['state'] == 'running':
+            self._end(job, 'stopped', error='stopped')
+
+    def _looks(self, job, node):
+        return bool(job.get('agent') is not None and node and node.get('look') and not job.get('own'))      # words the person wrote are made as they are
+
+    def _another(self, job, take):
+        """What was made, looked at by the assistant (plugin_look): True when it is to be made another way, else it has ended."""
+        from . import plugin_look
+        said = None
+        with self.lock:
+            job['looking'] = True
+        try:
+            agent = self._asker(job)
+            if job.get('agent_asked'):       # it, and never the model on this computer: that one is not good enough at this
+                from .image_gen.service import get_service
+                said = plugin_look.judged(take['out'], agent, get_service().input_directory(), job['id'])
+        except Exception as error:   # noqa: BLE001 - not looked at, or the question taken back: the film is made
+            log.info('What plugin %s made was not looked at (%s)', job['plugin'], type(error).__name__)
+        finally:
+            with self.lock:
+                job.update(looking=False, agent_asked=None)
+        number = job.get('take', 1)
+        if said is None:        # nobody can say: the last one was made the way the one before called for
+            job.pop('best', None)
+            self._finish(job, take)
+            return False
+        take['looked'], best = dict(said, takes=number), job.get('best')
+        if best is None or said['good'] or said['score'] > best['looked']['score']:
+            best = take
+        best['looked']['takes'] = number
+        if said['good'] or number >= plugin_look.TAKES or job['stop'].is_set():
+            job.pop('best', None)
+            self._finish(job, best)
+            return False
+        node = take['node']
+        with self.lock:
+            job.update(best=best, take=number + 1, again=job.get('again', 0) + 1, values=moved_on(node, job['values'], 1),
+                       answer=None, question=None)
+        return True
 
     @staticmethod
     def _not_here(job, code):
@@ -606,11 +738,15 @@ class Queue:
 
     def _models(self, job):
         """Fetches what the node's declared models still lack, the job running as "model" meanwhile; False when it ended here."""
-        from . import plugin_download, plugin_models as models, plugin_row_actions
+        from . import follow_model, plugin_download, plugin_models as models, plugin_row_actions
         loaded = host._loaded.get(job['plugin'])
         wanted = models.for_node(loaded.api.models, job['node']) if loaded is not None else []
         own = models.own(job['plugin'], job['node'])
-        if not wanted and own is None:
+        # What FreeVideo keeps itself: (what a run would download, what fetches it).
+        kept = [(lambda: models.own_about(job['plugin'], job['node']), own)] if own is not None else []
+        if follow_model.wanted((self._node(job['plugin'], job['node']) or {}).get('inputs') or (), job['values'], job.get('agent') is not None):
+            kept.append((follow_model.about, follow_model.ensure))
+        if not wanted and not kept:
             return True
         folder = Path(_output_root() if self.root is None else self.root) / FILES / '.running' / job['id']
         target = folder / 'out' / 'progress.json'
@@ -630,12 +766,12 @@ class Queue:
             self.fetching.add(job['id'])
         try:
             models.ensure(job['plugin'], wanted, progress=progress, stopped=job['stop'].is_set, **({} if job.get('fetch', True) else dict(fetch=False)))
-            if own is not None:
+            for about, ensure in kept:
                 if not job.get('fetch', True):
-                    about = models.own_about(job['plugin'], job['node'])
-                    if about is None or models.would_fetch(about):       # not known is not here
-                        raise plugin_download.NotAllowed(models.would_fetch(about))
-                own(progress, job['stop'].is_set)
+                    told_of = about()
+                    if told_of is None or models.would_fetch(told_of):       # not known is not here
+                        raise plugin_download.NotAllowed(models.would_fetch(told_of))
+                ensure(progress, job['stop'].is_set)
         except models.Stopped:
             self._end(job, 'stopped', error='stopped')
             return False
@@ -688,8 +824,84 @@ class Queue:
         finally:
             job['asking'] = False
 
-    def _lease(self, job):
-        """The engine's lease for a node that uses the card, waited for while the job stays queued; None when it was stopped."""
+    def _asker(self, job):
+        """What answers the questions of a run: the person's own agent where one is linked to its card and connected, else the prompt model
+        on this computer. None without either. Both are asked alike: ask(text, pictures, schema=, max_tokens=)."""
+        from . import plugin_english
+        if job.get('agent') is not None:
+            from . import agent_ask
+            about = agent_ask.connected()
+
+            def said(state):
+                job['agent_asked'] = dict(name=about['name'], state=state)
+            ask = agent_ask.ask(job['agent'], job['stop'].is_set, said=said) if about else None
+            if ask is not None:
+                said('waiting')
+                return ask
+        return plugin_english.local_ask(job['plugin'], job['stop'].is_set)
+
+    def _find(self, job):
+        """What nobody pointed at on the video, found by the words (plugin_finds); False when the run ends here."""
+        from . import plugin_finds
+        from .agent.builtin_director import QuestionCancelled
+        node, agent = self._node(job['plugin'], job['node']), job.get('agent') is not None
+        if node is None or job['stop'].is_set() or not plugin_finds.ports(node, job['values'], agent):
+            return True
+        job['finding'] = True
+        try:
+            from .image_gen.service import get_service
+            ask = self._asker(job)
+            agents = bool(job.get('agent_asked'))
+            # An agent that is linked and not there: the model here looks only where the author's input says so.
+            ask = ask if agents or plugin_finds.ports(node, job['values']) else None
+            found, given, code, told = plugin_finds.look(node, job['values'], ask, get_service().input_directory(), job['id'], agent=agents or agent and ask is None)
+            if agents and code:
+                told = dict(told, agent=job['agent_asked']['name'])
+        except QuestionCancelled:
+            if not job['stop'].is_set():
+                self._end(job, 'stopped', error='stopped')
+            return False
+        finally:
+            job.update(finding=False, agent_asked=None)
+        with self.lock:
+            job.update(found=found, values={**job['values'], **given})
+        if code and not job['stop'].is_set():
+            self._end(job, 'failed', error=code, told=told)
+        return not code
+
+    def _ask(self, job):
+        """The node's one question to the prompt model on this computer (plugin_ask); whatever goes wrong, the run goes on without."""
+        from . import plugin_ask
+        node = self._node(job['plugin'], job['node'])
+        if node is None or not node.get('ask') or job.get('answer') or job['stop'].is_set():
+            return
+        job['asking'], out = True, self._run_folder(job) / 'ask'
+        try:
+            model = self._asker(job)
+            if model is None:       # not installed: neither fetched nor missed
+                return
+            out.mkdir(exist_ok=True)
+            from .plugin_node_run import PROMPTS
+            (out / 'inputs.json').write_text(json.dumps(job['values']), encoding='utf-8')
+            (out / PROMPTS).write_text(json.dumps(self._prompts(job)), encoding='utf-8')
+            (out / plugin_ask.REPLY).write_text(json.dumps(dict(again=job.get('again', 0))), encoding='utf-8')
+            python, folder = self._interpreter()
+            self._node_process(job, python, folder, out, '--inputs', str(out / 'inputs.json'), '--ask', *self._own())
+            question = plugin_ask.read(out / 'out')
+            if question is None or job['stop'].is_set():
+                return
+            from .image_gen.service import get_service
+            job['question'] = [one['text'] for one in question] if isinstance(question, list) else question['text']
+            job['answer'] = plugin_ask.put(question, out / 'out', model, get_service().input_directory(), job['id'])
+        except Exception as error:   # noqa: BLE001 - the node runs without an answer
+            log.warning('Plugin %s: its question could not be asked (%s)', job['plugin'], type(error).__name__)
+        finally:
+            job.update(asking=False, agent_asked=None, process=None)
+            shutil.rmtree(job['folder'] if job['stop'].is_set() and not job.get('best') else out, ignore_errors=True)
+
+    def _lease(self, job, stopped=lambda: False):
+        """The engine's lease for a node that uses the card, waited for while the job stays queued; None when it was stopped, or
+        when `stopped()` says that nobody waits for it any more."""
         from .locking import runtime_lock
         from contextlib import ExitStack
         job['card'] = True      # it has the card's next turn from here on (on_card)
@@ -699,7 +911,7 @@ class Queue:
         except Exception:   # noqa: BLE001
             pass
         path = _lease_path()
-        while not job['stop'].is_set():
+        while not job['stop'].is_set() and not stopped():
             stack = ExitStack()
             try:
                 stack.enter_context(runtime_lock(path, inherit=False))
@@ -734,23 +946,68 @@ class Queue:
         node, interface = self._node(job['plugin'], job['node']), loaded.api.interface if loaded is not None else 1
         out, started = self._run_folder(job), host.as_it_is(job['plugin'])
         (out / 'inputs.json').write_text(json.dumps({**job['values'], **job.get('english', {})}), encoding='utf-8')
-        process, kills = self._node_process(job, python, folder, out, '--inputs', str(out / 'inputs.json'), *self._own())
+        looks = self._looks(job, node)
+        if job.get('answer') is not None or job.get('again') or looks:
+            from .plugin_ask import REPLY
+            (out / REPLY).write_text(json.dumps(dict(answer=job.get('answer'), again=job.get('again', 0), **(dict(own=True) if job.get('own') else {}),
+                                                     **(dict(look=True) if looks else {}))), encoding='utf-8')
+        if node and node.get('video_model') is not None:
+            from .plugin_node_run import PROMPTS
+            (out / PROMPTS).write_text(json.dumps(self._prompts(job)), encoding='utf-8')
+            process, kills = self._video_process(job, python, folder, out, '--inputs', str(out / 'inputs.json'), '--video', *self._own())
+        else:
+            process, kills = self._node_process(job, python, folder, out, '--inputs', str(out / 'inputs.json'), *self._own())
         if job['stop'].is_set():
             return self._end(job, 'stopped', error='stopped')
         result = self._result(out)
         if 'outputs' not in result or process.returncode != 0:
             return self._failed(job, result, process.returncode, kills, out)
+        take = dict(outputs=result['outputs'], out=out / 'out', node=node, interface=interface, started=started,
+                    told={key: job.get(key) for key in ('again', 'answer', 'question', 'drawn', 'values')})
+        if not looks:
+            return self._finish(job, take)
+        # Out of the way of a further take, which is made in the same place.
+        aside, media = out / ('take-%d' % job.get('take', 1)), {port['name'] for port in node['outputs'] if port['type'] in host.MEDIA_TYPES}
+
+        def moved(path):
+            return str(aside / Path(path).resolve().relative_to((out / 'out').resolve()))
         try:
-            outputs = self._keep(job, result['outputs'], out / 'out', node, interface)
+            outputs = {name: value if name not in media or value is None else list(map(moved, value)) if isinstance(value, list) else moved(value)
+                       for name, value in result['outputs'].items()}
+            _while_held(job, HELD_MOVE, os.rename, out / 'out', aside)
+        except (OSError, ValueError, _Stopped):      # a scanner holds it: this one stays, not looked at
+            return self._finish(job, take)
+        take.update(out=aside, outputs=outputs)
+        return take
+
+    def _finish(self, job, take):
+        """What a run made goes where it stays, and the job is done."""
+        job.update(take['told'], looked=take.get('looked'))
+        if job['stop'].is_set():      # the person wants no more of it made; what is made they have
+            job['stop'], job['why'] = threading.Event(), None
+        out = Path(job['folder'])
+        try:
+            outputs = self._keep(job, take['outputs'], take['out'], take['node'], take['interface'])
         except _Stopped:
             return self._end(job, 'stopped', error='stopped')
-        except (OSError, ValueError) as error:
+        except Exception as error:   # noqa: BLE001 - _end comes here too: what is not caught would end the queue's thread, not the job
             return self._end(job, 'failed', error='no_space' if ran_out(error) else 'plugin_failed')
         shutil.rmtree(out, ignore_errors=True)
         job['folder'] = str(out) if out.exists() else None      # tried again (_trim)
         self._end(job, 'done', outputs=outputs)
         if job.get('person'):
-            host.ran_here(job['plugin'], job['node'], started)
+            host.ran_here(job['plugin'], job['node'], take['started'])
+
+    def _prompts(self, job):
+        """{file: the words it was made from} of the films of the library this run was given; one that nobody knows is left out."""
+        from .comfy_library import prompt_text
+        found = {}
+        for path, identity in (job.get('films') or {}).items():
+            try:
+                found[str(path)] = prompt_text(_output_root() if self.root is None else self.root, identity) or ''
+            except Exception as error:   # noqa: BLE001 - a run goes on without
+                log.info('The words of a video are not known (%s)', type(error).__name__)
+        return found
 
     def _own(self):
         """--own for FreeVideo's output and input folders, as they are written and as they resolve: what lies in them a node may be given
@@ -777,7 +1034,7 @@ class Queue:
         if not job.get('fetch', True):
             from .plugin_download import NO_FETCH
             environment[NO_FETCH] = '1'
-        if '--prepare' in arguments:     # no lease is held: a video may have the card, so the import sees none
+        if '--prepare' in arguments or '--ask' in arguments:     # no lease is held: a video may have the card, so the import sees none
             environment.update(CUDA_VISIBLE_DEVICES='-1', HIP_VISIBLE_DEVICES='-1')
         command = [python, '-m', 'freevideo_engine.plugin_node_run', '--plugin', job['plugin'], '--node', job['node'],
                    *arguments, '--out', str(out / 'out')]
@@ -798,6 +1055,68 @@ class Queue:
             except subprocess.TimeoutExpired:
                 self._listen(job, out)
         job.pop('still', None)
+        return process, kills
+
+    def _video_process(self, job, python, folder, out, *arguments):
+        """_node_process for a node that borrows the video model: what it asks for is done here, in between."""
+        from . import plugin_video_desk as desks
+        from .plugin_node_run import _progress_writer
+
+        def begin(command, env, said, **ends):
+            if not job.get('fetch', True):
+                from .plugin_download import NO_FETCH
+                env[NO_FETCH] = '1'
+            return processes.popen(command, cwd=str(folder), env=env, supervise=True, start_new_session=True, **ends)
+
+        def lease(stopped):
+            held = self._lease(job, stopped)
+            if held is None:
+                job['card'] = False
+            else:
+                held.callback(job.update, card=False)      # FreeVideo's own tasks take their turns again
+            return held
+
+        def with_card(call, mark, module, *more):
+            before = oom_kills()
+            with open(out / 'said.txt', 'ab') as said:
+                process = begin([python, '-m', 'freevideo_engine.' + module, '--call', str(call), *more],
+                                desks.environment(folder, card=True, mark=mark), said, stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT)
+            return process, lambda code: self._memory(code, before, out / 'said.txt')
+
+        def start(call, mark):
+            return with_card(call, mark, 'plugin_card_run', '--plugin', job['plugin'], '--out', str(out / 'out'))
+
+        def follow(call, mark):      # FreeVideo's own code alone: nothing of the plugin is read in it
+            return with_card(call, mark, 'plugin_follow_run')
+        files = [one for value in job['values'].values() for one in (value if isinstance(value, list) else [value]) if isinstance(one, str) and os.path.isabs(one)]
+        desk = desks.Desk(out, files, engine=desks.engine(), stopped=job['stop'].is_set, lease=lease, start=start, follow=follow,
+                          progress=_progress_writer(out / 'out', stage='plugin_video'))
+        kills = oom_kills()
+        with open(out / 'said.txt', 'ab') as said:      # at its end, always: a function on the card writes there too
+            process = begin([python, '-m', 'freevideo_engine.plugin_node_run', '--plugin', job['plugin'], '--node', job['node'], *arguments, '--out', str(out / 'out')],
+                            desks.environment(folder), said, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said)
+        with self.lock:
+            job['process'] = process
+            late = job['stop'].is_set()
+        if late:
+            _end_process(process)
+        desk.attach(process)
+        try:
+            while desk.turn(LISTEN):
+                self._listen(job, out)
+        except desks.Broken as error:
+            log.warning('Plugin %s: %s', job['plugin'], error)
+            _end_process(process)
+        finally:
+            while True:      # it says no more; its result is still being written, or it is being ended
+                try:
+                    process.wait(LISTEN)
+                    break
+                except subprocess.TimeoutExpired:
+                    self._listen(job, out)
+            desk.close()
+        job.pop('still', None)
+        job['drawn'] = desk.settings      # what the video model was asked last: said of the video this run gives (_add)
         return process, kills
 
     @staticmethod
@@ -979,7 +1298,11 @@ class Queue:
             from .monitoring import save
             save(folder / 'video.request.json', dict(
                 success=True, geometry=geometry, request_seconds=round(max(0.0, self.clock() - job['began']), 3),   # how long it took, not how long it is
-                video={}, plugin_node=dict(self._record(job), **({'title': job['title']} if job.get('title') else {}))), plain_paths=False)
+                video={}, **(dict(settings=job['drawn']) if job.get('drawn') else {}), plugin_node=dict(
+                    self._record(job), **({'title': job['title']} if job.get('title') else {}),
+                    **(dict(given=job['given'], **(dict(again=job['again']) if job.get('again') else {}),
+                            **(dict(answer=job['answer'], **(dict(own=True) if job.get('own') else {})) if job.get('described') and job.get('answer') else {}))
+                       if job.get('given') else {}))), plain_paths=False)
             return 'work:' + identity
         if port['type'] in ('image', 'mask') and suffix in PICTURES or port['type'] in ('image', 'mask', 'file') and suffix in (*PICTURES, *ANIMATED) and _opens(path):
             from .image_gen.service import get_service

@@ -665,10 +665,12 @@ class BesideInstallTest(Installed):
         # A request, a video and their reports have a field of that name too: which model a video is made with. Those are read by
         # these names (`literal`: a workflow's node, `settings`: a card on the canvas, `video`: the shot a prompt card writes for); whatever else is asked for it counts as the record.
         videos = {'bridge', 'inputs', 'item', 'literal', 'model', 'report', 'request', 'result', 'said', 'settings', 'spec', 'state', 'summary', 'value', 'values', 'video', "row['spec']"}
+        # A plugin's node says in a field of that name that it borrows the video model: read in the plugin files only, by these names.
+        plugins = {'node', 'declared', 'keywords'}
         package, asks = Path(beside_install.__file__).parent, []
         for path in sorted(package.rglob('*.py')):
             for name in re.findall(r"""(row\['spec'\]|[\w)\]]+)(?:\.get\(['"]video_model['"]\)|\[['"]video_model['"]\])""", path.read_text(encoding='utf-8')):
-                if name not in videos:
+                if name not in videos and not (name in plugins and path.name.startswith('plugin_')):
                     asks.append((path.name, name))
         self.assertEqual(asks, [('base_model.py', 'machine')])
 

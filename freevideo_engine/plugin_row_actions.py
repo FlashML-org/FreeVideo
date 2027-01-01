@@ -33,6 +33,7 @@ STAGING = '.staging'
 LATEST = '.latest_versions.json'
 LATEST_EVERY = 6 * 3600
 RETRY_AFTER = 30 * 60
+LOOK_EVERY = 60                 # seconds: the plugins page asks as it opens (look_now)
 PENDING = '.delete_at_start.json'
 EARLIER = 'previous_source'     # in the state: where the version in .previous came from, when not from where this one did
 DOWNLOADED = '.downloads_to_delete.json'      # plugins whose downloaded models were in use when they were uninstalled
@@ -854,6 +855,13 @@ def _update(plugin_id, *, busy=lambda: False, allowed=frozenset(), wanted=None):
             raise Failed('made_here')       # the person's own work, which may be ahead of the list: uninstalled first, then installed
         try:
             entries = plugin_install.index([plugin_id])
+            source = _source_of(plugin_id)
+            if source.get('kind') == 'github' and wanted is None and plugin_id not in entries:
+                from . import plugin_github
+                answer = plugin_github.update(plugin_id, folder, current, source, allowed=allowed, busy=busy)
+                if answer['ok']:
+                    _find_out(lambda value: (value.get('addresses') or {}).pop(plugin_id, None))
+                return answer
             entry, row = plugin_install._chosen(entries, plugin_id)
             newest = row['version']
             if wanted is not None:
@@ -919,7 +927,7 @@ def _restore_previous(plugin_id, *, busy=lambda: False):
                 raise Failed('no_previous') from None
             if manifest['id'] != plugin_id:
                 raise Failed('no_previous')
-            was_running = _runs(plugin_id)
+            was_running, source = _runs(plugin_id), _source_of(plugin_id)
             fresh = plugin_host.root() / STAGING / (_folder(plugin_id) + '.restore-%d' % time.time_ns())
             fresh.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -941,7 +949,10 @@ def _restore_previous(plugin_id, *, busy=lambda: False):
         from . import plugin_registry
         was, now_is = (plugin_registry.semver(m['version']) if m else None for m in (current, manifest))
         older = was is not None and now_is is not None and now_is < was
-        _keep_left(plugin_id, current['version'] if older else None)
+        if source.get('kind') == 'github' and current:      # its repository's, which may have said no new number
+            _keep_left(plugin_id, _said(manifest['version'], dict(version=current['version'], commit=source.get('commit')), _source_of(plugin_id)))
+        else:
+            _keep_left(plugin_id, current['version'] if older else None)
         return dict(ok=True, version=manifest['version'], previous_version=previous_version(plugin_id),
                     **_after(plugin_id, manifest, was_running, busy))
 
@@ -1001,9 +1012,37 @@ def _remember_latest(found, *, at=None):
     _find_out(change)
 
 
-def update_version(plugin_id, installed):
-    """The registry's newer version than `installed`, as last found out; else None."""
+def _source_of(plugin_id):
+    """What is on record of where the version here came from; {} for nothing."""
+    entry = plugin_host.read_state().get(plugin_id)
+    source = entry.get('source') if isinstance(entry, dict) else None
+    return source if isinstance(source, dict) else {}
+
+
+def _said(installed, found, source):
+    """How the page names what an author's repository has now ({commit, version}: plugin_github.newest) beside the version here: its
+    number, or that with the commit where the author sent something without a new number. None where it is not newer: an older number, or
+    a repository with more in it than the plugin whose plugin.json says the same."""
     from . import plugin_registry
+    version, commit = found.get('version'), found.get('commit')
+    if not isinstance(commit, str) or commit == source.get('commit'):
+        return None
+    here, there = (plugin_registry.semver(one) if isinstance(one, str) else None for one in (installed, version))
+    if here is not None and there is not None and here != there:
+        return version if there > here else None
+    if version is not None and version != installed:
+        return version
+    return None if source.get('folder') else '%s (%s)' % (installed, commit[:7])
+
+
+def update_version(plugin_id, installed):
+    """A newer version than `installed` in the registry, or in the repository it was installed from, as last found out; else None."""
+    from . import plugin_registry, plugin_stop
+    found = (_found_out().get('addresses') or {}).get(plugin_id)
+    if isinstance(found, dict):
+        source = _source_of(plugin_id)
+        if source.get('kind') == 'github' and plugin_stop.github_open():
+            return _said(installed, found, source)
     newest = latest().get(plugin_id)
     try:
         if newest and installed and plugin_registry.semver(newest) > plugin_registry.semver(installed):
@@ -1016,9 +1055,44 @@ def update_version(plugin_id, installed):
 _refreshing = threading.Event()
 
 
-def refresh_latest(ids, *, force=False):
-    """On a thread of its own, at most every LATEST_EVERY seconds: ask the signed index for the newest version of each
-    installed plugin of the person's. Any failure is silent (the list then shows no update)."""
+def _look_at_addresses(ids, listed):
+    """{id: {commit, version}} of those that came from an address and are not in the plugin list, each asked of its own repository. One
+    that gives no answer is left out: what was known of it stays."""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import plugin_dev, plugin_github, plugin_install, plugin_stop
+    asked = {}
+    for plugin_id in ids if plugin_stop.github_open() else ():
+        source, folder = _source_of(plugin_id), plugin_host.folder_of(plugin_id)
+        if source.get('kind') == 'github' and plugin_id not in listed and folder is not None and not plugin_dev.made_here(folder):
+            asked[plugin_id] = source
+
+    def look(source):
+        try:
+            return plugin_github.newest(source)
+        except plugin_install.Refused:
+            return None
+    if not asked:
+        return {}
+    with ThreadPoolExecutor(6, thread_name_prefix='plugin-addresses') as pool:
+        return {plugin_id: found for plugin_id, found in zip(asked, pool.map(look, asked.values())) if found}
+
+
+def look_now(ids):
+    """The plugins page was opened: what is newer now, asked at once unless that was done a moment ago. Whether something else is known than before."""
+    def known():
+        value = _found_out()
+        return value.get('versions'), value.get('addresses')
+    before = known()
+    thread = refresh_latest(ids, every=LOOK_EVERY)
+    if thread is not None:
+        thread.join(40)
+    return known() != before
+
+
+def refresh_latest(ids, *, force=False, every=None):
+    """On a thread of its own, at most every LATEST_EVERY seconds (`every`: another number, after a failure too): ask the signed index for
+    the newest version of each installed plugin of the person's, and the repository of each that was installed from its address. Any
+    failure is silent (the list then shows no update)."""
     try:
         data = json.loads(_latest_path().read_text(encoding='utf-8'))
         age = time.time() - data.get('at', 0)
@@ -1026,12 +1100,13 @@ def refresh_latest(ids, *, force=False):
     except (OSError, ValueError, AttributeError):
         age, failed_ago = LATEST_EVERY + 1, LATEST_EVERY + 1
     # A failed ask (offline, no index) is tried again only after RETRY_AFTER; a good one after LATEST_EVERY.
-    if (not force and (age < LATEST_EVERY or failed_ago < RETRY_AFTER)) or not ids or _refreshing.is_set():
+    if (not force and (age < (every or LATEST_EVERY) or failed_ago < (every or RETRY_AFTER))) or not ids or _refreshing.is_set():
         return None
     _refreshing.set()
     home = plugin_host.root()   # written only into the plugins folder it was asked for (it can change: tests)
 
     def work():
+        entries = {}
         try:
             from . import plugin_install
             entries = plugin_install.index(list(ids))
@@ -1047,6 +1122,12 @@ def refresh_latest(ids, *, force=False):
         except Exception:   # noqa: BLE001 - no index, no network: no update shown, asked again later
             if plugin_host.root() == home:
                 _note_failed_ask()
+        try:
+            there = _look_at_addresses(ids, entries)
+            if there and plugin_host.root() == home:
+                _find_out(lambda value: value.update(addresses={**{i: v for i, v in (value.get('addresses') or {}).items() if i in ids}, **there}))
+        except Exception:   # noqa: BLE001 - as above
+            pass
         finally:
             _refreshing.clear()
     thread = threading.Thread(target=work, name='plugin-latest', daemon=True)

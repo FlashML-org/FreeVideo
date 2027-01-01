@@ -53,7 +53,13 @@ def install(transformer, policy, chunk=0, *, cpu_outputs=False, projection_chunk
                 q = turned(q, attn.norm_q.weight, attn.norm_q.eps, *rotary_emb)
                 k = turned(k, attn.norm_k.weight, attn.norm_k.eps, *rotary_emb)
                 sparse = getattr(policy, 'sparse', None)
-                if sparse is not None and sparse.wants(attn._freevideo_layer):
+                emphasis = getattr(policy, 'emphasis', None)
+                if emphasis is not None:
+                    # What the sparse attention leaves out would count as not looked at: this layer is computed whole.
+                    from .emphasis import dense
+                    ask = dense(lambda rows, kept, values: policy.dense(q[rows], k if kept is None else k[kept], values, size ** -.5), len(k))
+                    attended = emphasis(policy.dense(q, k, v, size ** -.5), v, ask).flatten(1)
+                elif sparse is not None and sparse.wants(attn._freevideo_layer):
                     attended = sparse(q, k, v, attn._freevideo_layer, start).flatten(1)
                 else:
                     attended = policy.dense(q, k, v, size ** -.5).flatten(1)

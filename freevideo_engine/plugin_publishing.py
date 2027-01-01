@@ -40,6 +40,20 @@ from . import plugin_fonts, plugin_git, plugin_github_login, plugin_media, plugi
 REGISTRY = 'FlashML-org/FreeVideo-plugins'
 REPOSITORY = re.compile(r'(?!.*\.(?:git|wiki)$)[A-Za-z0-9._-]{1,100}', re.I)      # what GitHub takes for one
 EXAMPLE_PICTURE = 'readme/example.jpg'       # of the README FreeVideo writes
+# The end of the README FreeVideo writes for a plugin that has none: {0} is the repository's address, {1} the last step, there only with a workflow.
+USE = """
+## Use with FreeVideo
+
+1. Install FreeVideo for [Windows, macOS, or Linux](https://github.com/FlashML-org/FreeVideo#getting-started).
+2. Open **Plugins** in FreeVideo, press **Install** at the top right, paste `{0}`, and press **Install**.
+{1}
+## 在 FreeVideo 中使用
+
+1. 安装 FreeVideo：[Windows、macOS、Linux](https://github.com/FlashML-org/FreeVideo/blob/main/README.zh-CN.md)。
+2. 打开 FreeVideo 的**插件**页，点击右上角的**安装**，粘贴 `{0}`，再点击**安装**。
+{2}"""
+USE_WORKFLOW = ("3. Open **Canvas**. Under **Workflows** on the left, click the workflow below the plugin's name, put in your own video or image, and press **Generate**.\n",
+                '3. 打开**无限画布**，在左侧**工作流**中找到插件名下面的工作流，点击放到画布上，换成自己的视频或图片，再点击**生成**。\n')
 REPOSITORY_NAME = 'FreeVideo-'      # a plugin's own repository begins with it, so that a search for plugins finds it
 API = 'https://api.github.com'
 GITHUB = 'https://github.com'
@@ -637,9 +651,8 @@ class Publisher:
                 files[EXAMPLE_PICTURE] = picture
                 written.add(EXAMPLE_PICTURE)
             shown = next((path for path in (EXAMPLE_PICTURE, fields['example'].get('poster'), 'preview.webp', 'preview.png') if path in files), None)
-            files['README.md'] = ('# %s\n\n%s\n\n%sA FreeVideo plugin.%s\n' % (
-                fields['name'], fields['sentence'] or '', '![](%s)\n\n' % urllib.parse.quote(shown) if shown else '',
-                '' if only else ' Install it from FreeVideo: ' + plugin_share.link(plugin_id))).encode()
+            files['README.md'] = ('# %s\n\n%s\n\n%sA FreeVideo plugin.\n' % (
+                fields['name'], fields['sentence'] or '', '![](%s)\n\n' % urllib.parse.quote(shown) if shown else '')).encode()
             written.add('README.md')
         wrong, fonts = plugin_fonts.problems(files, fields['fonts'], words=plugin_privacy.this_computer(), emails=plugin_git.own_emails())
         if wrong:
@@ -679,6 +692,9 @@ class Publisher:
         if wrong:
             raise Problem('bad_skills', 'A writing style of this plugin cannot be published: %s.' % '; '.join('%s: %s' % one[:2] for one in wrong[:5]))
         name = self._repository_name(self._github(token), login, plugin_id, record, repository if only else None) if account else None
+        if name and 'README.md' in written:       # the repository has its name only now, and nothing of its address is taken for a person's
+            steps = USE_WORKFLOW if plugin_workflows.declared(folder) else ('', '')
+            scan['files']['README.md'] += USE.format('%s/%s/%s' % (GITHUB, author, name), *steps).encode()
         preview = dict(
             card='plugin_publish', id=plugin_id, name=fields['name'], sentence=fields['sentence'],
             highlights=fields['highlights'] or [], usage=fields['usage'],

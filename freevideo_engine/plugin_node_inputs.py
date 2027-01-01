@@ -2,7 +2,7 @@
 file against its kind and the limits (plugin_host.LIMITS). A refusal says which input and which item."""
 from pathlib import Path
 
-from . import plugin_host as host
+from . import plugin_edit, plugin_finds, plugin_host as host
 from .canvas_objects import INPUT_KINDS
 
 
@@ -47,16 +47,17 @@ def _look(path):
         raise Refused('too_many_pixels' if too_large else 'not_media', limit=host.LIMITS['pixels'] if too_large else None) from None
 
 
-def gather(node, inputs):
+def gather(node, inputs, agent=False):
     """{input: value} for plugin_node_run: a file's path, a list of them, None for an optional input left empty, or the
-    setting's value. `inputs` is what was sent, {input: reference or list of references or value}."""
+    setting's value. `inputs` is what was sent, {input: reference or list of references or value}. `agent`: one is linked, and finds what
+    was not chosen on a video."""
     from . import plugin_node_queue as queue
     inputs = inputs if isinstance(inputs, dict) else {}
     ports = node['inputs']
-    settings = {port['name']: inputs.get(port['name'], port.get('default')) for port in ports if port['type'] not in host.MATERIAL}
+    settings = {port['name']: inputs.get(port['name'], port.get('default')) for port in ports if port['type'] not in host.MATERIAL + host.PICKS}
     hidden = host.unseen(ports, settings)
     settings = host.settled(ports, settings)
-    values = {}
+    values, whole = {}, plugin_edit.edited(node.get('kind'), ports) if node.get('kind') == 'video-edit' else None
 
     def one(port, value, index):
         name = port['name']
@@ -73,6 +74,26 @@ def gather(node, inputs):
 
     for port in ports:
         name, kind = port['name'], port['type']
+        if kind in host.PICKS or plugin_edit.painted(port) and not isinstance(inputs.get(name), str):     # chosen on the video
+            try:
+                values[name] = plugin_edit.read(port, inputs.get(name))
+            except ValueError:
+                raise Refused('bad_value', name) from None
+            if values[name] is None and kind != 'range' and not port.get('optional') and not str(settings.get(plugin_finds.words_of(node, port, agent)) or '').strip():
+                raise Refused('no_area', name)
+            continue
+        if plugin_edit.painted(port):       # a mask another node made of a video
+            port = dict(port, type='video')
+        if name == whole and isinstance(inputs.get(name), dict):       # a part of a video in the edit view
+            try:
+                values[name] = plugin_edit.part(inputs[name], queue._part)
+            except ValueError:
+                raise Refused('bad_value', name) from None
+            try:
+                _look(Path(values[name]['part']))
+            except Refused as refused:
+                raise Refused(refused.code, name, None, refused.limit) from None
+            continue
         if kind not in host.MATERIAL:
             value = settings.get(name)
             if kind == 'file' and name in hidden:      # not asked for with what is chosen: the plugin is given None
@@ -101,9 +122,11 @@ def gather(node, inputs):
         else:
             values[name] = one(port, value, None)
     for port in ports:      # a mask is painted on a picture: without that picture there is none, and it is as large
-        if port['type'] == 'mask' and values[port['name']] is not None:
+        if port['type'] in ('mask',) + host.PICKS and values[port['name']] is not None:
             if values.get(port['of']) is None:
                 raise Refused('missing_input', port['of'])
+            if port['type'] != 'mask' or plugin_edit.painted(port):
+                continue        # it is as large by how it is made; one that was linked is looked at as the run begins
             try:
                 mask, image = shown(values[port['name']]), shown(values[port['of']])
             except Exception:   # noqa: BLE001 - gone since it was measured

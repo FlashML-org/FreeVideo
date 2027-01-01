@@ -79,10 +79,10 @@ What you say never contains tokens, paths, commands, repository or branch names,
 
 ## What the checks found
 
-The check of the plugin list gives a code for each thing to change, sometimes with a file. Put it right and publish again; files put right in the repository are looked at again without a new request.
+The check of the plugin list gives a code for each thing to change, sometimes with a file. Put it right and publish again, which sends a new request.
 
-A request that is refused is closed, and files put right later are not looked at by themselves: publish again, which sends a new request. It comes without a code. Two reasons are the plugin's own: the owner in its id is not the account the repository belongs to, or it is too large (see "Limits"; the 50 MB count the whole repository, also when the plugin is in a folder of it).
-- `not_a_plugin`: there is no plugin.json that can be read, its id is not `<owner>/<name>` in lowercase letters, digits and single dashes, or the plugin holds a link. Correct it; a link is replaced by the file itself. The list does not know yet which plugin a first request with this code is about, so it needs a new request.
+A request that is refused comes without a code. Two reasons are the plugin's own: the owner in its id is not the account the repository belongs to, or it is too large (see "Limits"; the 50 MB count the whole repository, also when the plugin is in a folder of it).
+- `not_a_plugin`: there is no plugin.json that can be read, its id is not `<owner>/<name>` in lowercase letters, digits and single dashes, or the plugin holds a link. Correct it; a link is replaced by the file itself.
 - `bad_version`: the listed version is so high that no version made from the date can follow it. Write a higher one in `version`.
 - `id_changed`: the id is another one than the listed plugin has. Put the listed id back; a plugin with a new id is published as a new plugin.
 - `bad_needs`: `needs` is not written as `"needs": {"<owner>/<name>": ">=1.0.0"}` with at most 8 plugins, or names this plugin itself.
@@ -114,10 +114,9 @@ A request that is refused is closed, and files put right later are not looked at
 
 ## Updating a published plugin
 
-An update is a new commit on the main branch of the same repository, whether FreeVideo sends it or you push it yourself. No new request is needed: the plugin list looks for new commits every 30 minutes. Only a change in the plugin's own files counts.
+An update is a new commit on the main branch of the same repository, whether FreeVideo sends it or you push it yourself. No new request is needed. People who have the plugin see "Update" on its card. Only a change in the plugin's own files counts.
 - Version: the one in plugin.json when it is three numbers and higher than the listed one, else the date and a number, like 2026.1224.1. That version is written into the plugin people install.
 - What changed: the first line of the commit's message, at most 500 characters. FreeVideo writes there what you say on the page. "Update" and the messages GitHub writes by itself are not shown.
-- A person looks at every update. People who have the plugin get it one day after it was accepted.
 - When the check finds something, the listed version stays as it is until it is put right.
 
 ## Withdrawing a plugin
@@ -161,7 +160,7 @@ If the user agrees:
 
 ## Permissions and network access
 
-`permissions` in plugin.json lists what the plugin does: `network` (uses the internet), `files` (reads or writes files outside its own folder), `commands` (runs other programs); `[]` when none. Fill it in truthfully. People see it before they install the plugin. A plugin that declares `network` or `commands`, and the first plugin of an account, is in the list two days after it was accepted; until then its share link installs it.
+`permissions` in plugin.json lists what the plugin does: `network` (uses the internet), `files` (reads or writes files outside its own folder), `commands` (runs other programs); `[]` when none. Fill it in truthfully. People see it before they install the plugin.
 
 A plugin that declares `network` lists every host it connects to in `domains`: full host names in lowercase, at most 32, such as `["api.example.org"]`. A wildcard (`*.example.org`) is refused: write out each host, including the ones a download is sent on to (a release file is often served from another host). The check of the plugin list looks for hosts that are missing. The hosts of `models` and of requirements.txt are listed too, although FreeVideo does the downloading. A file from Hugging Face may also come from `hf-mirror.com`: list both. For these downloads the hosts of the addresses you give, and that one, are enough: the ones they are sent on to need not be listed.
 

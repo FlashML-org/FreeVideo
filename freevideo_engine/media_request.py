@@ -273,7 +273,9 @@ def reference_stages(media):
              if 'early_steps' not in row or step < row['early_steps']])) for step in boundaries]
 
 
-def cache_key(prompt, media, canvas, first_pass=None):
+def cache_key(prompt, media, canvas, first_pass=None, second=None):
+    if second is not None:      # both prompts are encoded into one file (generate: region['state']['was'])
+        return 'two prompts:' + json.dumps([cache_key(prompt, media, canvas, first_pass), second], ensure_ascii=False)
     # LoRA affects the denoiser, not the encoder. Paths do not identify content.
     if not any(media.get(k) for k in ('first', 'last', 'references')):
         return prompt

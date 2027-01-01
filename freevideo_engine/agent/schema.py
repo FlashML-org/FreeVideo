@@ -842,7 +842,7 @@ def contracts(*, local=False, plugins=None):
             ('/chat/delete', 'POST', obj({'session': SESSION, 'stop': {'type': 'boolean'}}, ('session',))),
             ('/chat/rename', 'POST', obj({'session': SESSION, 'title': {'type': 'string'}}, ('session', 'title'))),
             ('/chat', 'POST', chat_request()),
-            ('/files/asked', 'GET', None),
+            ('/files/asked', 'GET', None), ('/card-tasks', 'GET', None),
             ('/files/asked', 'POST', obj({'id': ASKED_FILE, 'allow': {'type': 'boolean'}}, ('id', 'allow'))),
             ('/chat/abandon', 'POST', obj({'session': SESSION})), ('/chat/stop', 'POST', obj({'session': SESSION}, ('session',))),
             ('/chat/confirm', 'POST', obj({'id': CONFIRM_ID, 'approve': {'type': 'boolean'},
@@ -869,6 +869,7 @@ def contracts(*, local=False, plugins=None):
     routes['GET', '/freevideo/agent/files/asked/{id}/{part}'] = route(
         'What the person at this computer is shown of a file an assistant asks for, using the page cookie.',
         path=obj({'id': ASKED_FILE, 'part': enum(('picture', 'sound'))}, ('id', 'part')), auth=False, local=True, page_cookie=True)
+    routes['GET', '/freevideo/agent/card-tasks']['page_cookie'] = True
     routes['GET', '/freevideo/agent/files/asked']['page_cookie'] = True     # a page's reading says that somebody looks
     routes['GET', '/freevideo/agent/chat']['query'] = obj({'after': number(0, integer=True), 'session': SESSION})
     routes['GET', '/freevideo/agent/chat/video']['query'] = obj({'id': string(43, pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}$'),
@@ -899,6 +900,9 @@ def contracts(*, local=False, plugins=None):
             extra.update(body=session_schema(name), optional_body=name in ('stop', 'resume'),
                          **({'status': 201} if name in ('create', 'post') else {}))
         routes[method, suffix] = route(summary, **extra)
+    routes['POST', '/card-tasks/{id}/answer'] = route(CARD_ANSWER, body=obj(CARD_ANSWERS), path=obj({'id': CARD_TASK}, ('id',)))
+    routes['GET', '/card-tasks/{id}/pictures/{index}'] = route('A picture of a question a card asks you (card_task).',
+        path=obj({'id': CARD_TASK, 'index': string(1, pattern='^[0-7]$')}, ('id', 'index')))
     routes['GET', '/confirmations'] = route('Read which agent operations wait for the user\'s approval.',
                                             auth=False, page_or_token=True)
     routes['PUT', '/confirmations'] = route('Only the page user may change which operations need approval.',
@@ -1355,6 +1359,9 @@ SESSION_OPERATIONS = {
     'resume': ('POST', '/sessions/{id}/resume', 'Only the page user may continue a work conversation.'),
     'stage': ('POST', '/sessions/{id}/stage', 'Say which stage of the answer you are working on; the page shows its own words for it. Clears when you speak or start a task.'),
 }
+CARD_TASK = string(25, pattern=r'^q[0-9a-f]{24}$')
+CARD_ANSWER = 'Answer the question of a card (card_task, from freevideo_wait): value in the form of answer_as, else text; declined: why you cannot.'
+CARD_ANSWERS = dict(text=string(8000), value={'type': 'object'}, place={'type': 'object'}, declined=string(300))
 SESSION_TOOLS = dict(create='freevideo_session_create', list='freevideo_sessions',
                      events='freevideo_session_events', post='freevideo_session_post', stage='freevideo_report_stage')
 
@@ -2072,7 +2079,7 @@ def openapi():
             content_type, response_schema = 'image/jpeg', {'type': 'string', 'format': 'binary'}
         elif suffix == '/editor/sources/content':
             content_type, response_schema = 'application/octet-stream', {'type': 'string', 'format': 'binary'}
-        elif suffix.endswith('/file') or suffix.endswith('/thumbnail'):
+        elif suffix.endswith(('/file', '/thumbnail', '/pictures/{index}')):
             content_type = 'video/mp4' if suffix.endswith('/file') else 'image/jpeg'
             response_schema = {'type': 'string', 'format': 'binary'}
         success = operation['responses'][str(contract.get('status', 200))]
@@ -2315,6 +2322,8 @@ def _tool_schema(name):
     from . import plugin_tools
     if name in plugin_tools.TOOLS:
         return plugin_tools.schema(name)
+    if name == 'freevideo_card_answer':
+        return obj(dict(CARD_ANSWERS, id=CARD_TASK), ('id',))
     if name == 'freevideo_session_post':
         message, plan = session_event(agent_only=True)['oneOf']
         return obj(dict(id=SESSION, type=enum(('message', 'plan')), text=message['properties']['text'], missing=message['properties']['missing'],

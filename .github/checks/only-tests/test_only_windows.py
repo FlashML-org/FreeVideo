@@ -31,6 +31,8 @@ class OnlyWindows(unittest.TestCase):
         def assert_private():
             subprocess.run(['icacls', str(token_path(self.root)), '/save', str(saved), '/q'], check=True, capture_output=True)
             dacl = saved.read_bytes().decode('utf-16').split('D:', 1)[1].split('S:', 1)[0]
+            if user.endswith('-500'):           # Windows writes the built-in administrator of the computer in two letters
+                dacl = dacl.replace(';LA)', ';' + user + ')')
             self.assertTrue(dacl.startswith('P'), dacl)
             self.assertEqual(sorted(re.findall(r'\(([^()]*)\)', dacl)), sorted('A;;FA;;;' + who for who in (user, 'SY', 'BA')))
         assert_private()

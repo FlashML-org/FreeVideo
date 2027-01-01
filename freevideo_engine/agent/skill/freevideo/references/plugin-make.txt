@@ -86,7 +86,7 @@ Every plugin has a picture of its own; one that looks like the others is a plugi
 The plugin's page shows a section "How to use" under its picture, in its author's words. It can be changed on the plugin's page and before publishing. In plugin.json:
 
 ```json
-"usage": {"text": "1. Right-click a video in Creations and choose \"Process with a plugin\".\n2. Choose Film grain and set the amount.\n3. The result appears beside the original.", "pictures": ["usage/grain.png"]}
+"usage": {"text": "1. Right-click a video in Creations and choose \"More edits\".\n2. Choose Film grain and set the amount.\n3. The result appears beside the original.", "pictures": ["usage/grain.png"]}
 ```
 - 2 to 4 numbered steps, one to a line. Each says where to click and what comes of it, with the names FreeVideo and the plugin really show. Names of keys, cards and settings stand in quotation marks (“ ” in Chinese, never 「」).
 - What belongs to no step (whose voice may be used, which languages it takes) goes under the last step, after an empty line.

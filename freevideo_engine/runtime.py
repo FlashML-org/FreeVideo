@@ -874,7 +874,10 @@ class Engine:
         refining = initial_latents is not None
         if video_mask is not None and (continuation is not None or refining):
             raise ValueError('Redrawing part of a clip cannot be combined with a continuation or a refinement')
-        if video_mask is not None and tuple(video_mask['video'].shape[-2:]) != (height // 16, width // 16):
+        from . import video_state
+        prepared = video_mask is not None and 'signal' in video_mask    # a state somebody else made
+        if video_mask is not None and tuple(video_mask['original'].shape[1:3] if prepared else
+                                            video_mask['video'].shape[-2:]) != (height // 16, width // 16):
             raise ValueError('The clip to redraw does not match the sampled picture size')
         if continuation is not None:
             from .continuation import validate_route
@@ -903,7 +906,8 @@ class Engine:
         # A plain first pass saves each completed step, and continues after the last one a stopped
         # attempt saved (step_resume). The other passes keep state a saved step does not hold.
         from .step_cache import plan as step_cache_plan
-        cache_plan = None if refining else step_cache_plan(self.config.get('step_cache'), self.steps)
+        step_cache_kind = None if video_state.changes_steps(video_mask) else self.config.get('step_cache')
+        cache_plan = None if refining else step_cache_plan(step_cache_kind, self.steps)
         # Text, or a first and/or last picture: those keyframe rows are pinned and never stepped. The reference
         # sampler's reference rows come first and are never stepped either; nor is a continuation's kept original sound.
         # The fastest mode keeps features of its last step only, so its earlier steps can be saved like any other's.
@@ -1256,6 +1260,8 @@ class Engine:
                         # Share the memo's CPU storage; another device-to-host
                         # copy here would double every stage's retained text.
                         stage['refined_text'] = next(reversed(self.refined_text_memo.values()))
+                if prepared:
+                    video_state.refine_words(self, video_mask)
                 refinement = self._prepare_refined_text(prompt)
             if active_steps == 1:
                 trigger_prefetch()
@@ -1265,6 +1271,7 @@ class Engine:
                     self.device_backend.make_offloader(
                     self.offload_layers, prefetch=self.prefetch, weight_source=self.stream_weight_source,
                     split=True) as offloader, (
+                    video_state.engine_sampling(self, video_mask, seed, canvas) if prepared else
                     mask_sampling(self.transformer, video_mask, seed, self.device_backend.device)
                     if video_mask is not None else sampling(
                     self.transformer, continuation, seed, self.device_backend.device,
@@ -1292,7 +1299,7 @@ class Engine:
                     disabled = ('residual_offload' if self.config.get('residual_offload') and self.config.get('step_cache') == 'fbcache' else
                                 'streamed_forward_unavailable' if not self.config.get('projection_chunk') else None)
                     # The whole pass's length, also when it goes on after saved steps: the cache decides by it.
-                    cache = begin_pass(self.transformer, self.steps, self.config.get('step_cache'),
+                    cache = begin_pass(self.transformer, self.steps, step_cache_kind,
                                        offloader=offloader if self.offload_layers else None, disabled_reason=disabled)
                     if first_steps:
                         step_state.cache = cache

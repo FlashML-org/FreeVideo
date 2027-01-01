@@ -30,7 +30,7 @@ END = '.freevideo.json'
 PICTURES = ('.png', '.jpg', '.jpeg', '.webp')
 # The kind of media an empty card of a workflow file waits for (flows/kept.ts emptied): a sound's is a media card that says so.
 WAITS = {'shot': 'video', 'image': 'image', 'media': 'audio'}
-OURS = ('shot', 'image', 'media', 'text', 'enhance', 'join', 'skill')
+OURS = ('shot', 'image', 'media', 'text', 'enhance', 'join', 'skill', 'agent')
 FORM = ('"workflows": [{"file": "workflows/one.freevideo.json", "label": {"en": "...", "zh": "..."}, "picture": "workflows/one.jpg", '
         '"media": {"c0": {"file": "workflows/street.mp4", "from": "who made it", "licence": "CC0-1.0"}}}]')
 
@@ -218,6 +218,7 @@ def _put(path, input_directory):
         shutil.rmtree(staging, ignore_errors=True)
 
 
+NO_PICTURE = 'no picture of what it makes'
 NONE = ('workflows', 'no example workflow', 'every plugin with a node comes with one people can put on the canvas and run: try each node with example true and no picture, video or sound in inputs, and FreeVideo writes it')
 
 
@@ -264,7 +265,7 @@ def problems(folder, plugin_id, nodes=None, measure=True):
             continue
         cards, links = content
         if 'picture' not in row and not _sounds(cards, links, nodes):
-            say('no picture of what it makes', 'a picture this workflow made, 16:9, %d pixels wide or more; only one that makes a sound has none' % PICTURE)
+            say(NO_PICTURE, 'a picture this workflow made, 16:9, %d pixels wide or more; only one that makes a sound has none' % PICTURE)
         media = row.get('media', {})
         if not isinstance(media, dict):
             say('media is not an object', FORM)
@@ -390,7 +391,7 @@ def _cards(say, plugin_id, cards, links, media, nodes, used, beside=()):
 
 
 def _node(say, key, name, settings, into, cards, links, nodes):
-    from . import plugin_host as host
+    from . import plugin_edit, plugin_host as host
     node = nodes.get(name)
     if node is None:
         say('card %s is the node %s, which this plugin does not have' % (key, name[:60]), 'its nodes: %s' % (', '.join(list(nodes)[:12]) or 'none'))
@@ -398,11 +399,12 @@ def _node(say, key, name, settings, into, cards, links, nodes):
     ports = {port['name']: port for port in node['inputs']}
     for field, value in (settings.get('fields') if isinstance(settings.get('fields'), dict) else {}).items():
         port = ports.get(field)
-        if port is None or port['type'] in host.MEDIA_TYPES:
+        chosen = port is not None and (port['type'] in host.PICKS or plugin_edit.painted(port))
+        if port is None or port['type'] in host.MEDIA_TYPES and not chosen:
             say('card %s: %s is no setting of the node %s' % (key, str(field)[:40], name), 'save the workflow again with this version of the plugin')
             continue
         try:
-            host._value(port, value)
+            plugin_edit.read(port, value) if chosen else host._value(port, value)
         except ValueError:
             say('card %s: %s cannot be %s' % (key, field, json.dumps(value, ensure_ascii=False)[:40]), 'save the workflow again with this version of the plugin')
     for use in sorted({link[0] for link in into} - {'reference'}):
@@ -411,7 +413,7 @@ def _node(say, key, name, settings, into, cards, links, nodes):
     for port in sorted(held - set(ports)):
         say('card %s: the node %s has no input %s' % (key, name, port[:40]), 'its inputs: %s' % ', '.join(ports))
     for port in ports.values():
-        if port['type'] in host.MATERIAL and not port.get('optional') and 'when' not in port and port['name'] not in held:
+        if port['type'] in host.MATERIAL and not (plugin_edit.painted(port) and port['name'] in (settings.get('fields') or {})) and not port.get('optional') and 'when' not in port and port['name'] not in held:
             say('card %s: nothing is linked to %s, and it cannot run without' % (key, port['name']), 'link a card to it, and save the workflow again')
     outputs = {port['name'] for port in node['outputs']} | {'out'}
     for _use, _from, port, *_ in (link for link in links if link[1] == key):

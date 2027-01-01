@@ -102,6 +102,13 @@ def data_identity(data):
     return digest.hexdigest()
 
 
+def shown_clean(region):
+    """Whether this request's kept part is shown to the model clean (Hold.clear): one that goes on from a state and does not
+    say what is there now. Its steps then need the tables of a video that goes on (continuation.ADALN_TASK)."""
+    state = (region or {}).get('state')
+    return state is not None and state.get('was') is None
+
+
 class Hold:
     def __init__(self, transformer, data, seed, device, *, video_offset=0, audio_offset=0):
         import torch
@@ -125,6 +132,9 @@ class Hold:
             self.audio_rows = self.audio.permute(0, 2, 1).reshape(-1, 32).contiguous()
         self.audio_noise = None
         self.current = None
+        # What is kept is shown to the model as it is, marked as clean like the pictures a video goes on from, and not
+        # under the noise of the step: from the first step on the model sees what it draws beside.
+        self.clear = bool(data.get('clear'))
         # Optional start for the redrawn cells: until the clean share reaches `start_from`, they follow this latent's
         # noised path, so the sampler only finishes them from there (a partial redraw of a pre-filled picture).
         start = data.get('start_video')
@@ -170,7 +180,14 @@ class Hold:
         self.take_noise(kwargs)   # the first call sees the sampler's own starting noise
         t = row_times[kwargs['video_indices'][self.video_offset]]
         keep = self.keep
-        video[window][keep] = self._noised(self.video_rows[keep], self.noise[keep], t, video.device)
+        if self.clear:
+            video[window][keep] = self.video_rows[keep]
+            row_times = row_times.clone()
+            row_times[kwargs['video_indices'][window][keep]] = CLEAN_T
+            kwargs['timestep'] = torch.unique(torch.cat((kwargs['timestep'], row_times, row_times.new_tensor([CLEAN_T]))), sorted=True)
+            kwargs['timestep_indices'] = torch.searchsorted(kwargs['timestep'], row_times)
+        else:
+            video[window][keep] = self._noised(self.video_rows[keep], self.noise[keep], t, video.device)
         if self.start_rows is not None and float(t) < self.start_from:
             redo = ~keep
             video[window][redo] = self._noised(self.start_rows[redo], self.noise[redo], t, video.device)

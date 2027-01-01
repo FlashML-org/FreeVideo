@@ -1,0 +1,1 @@
+export{Jr as watchModel}from"./cardparts-DclYf_jg.js";

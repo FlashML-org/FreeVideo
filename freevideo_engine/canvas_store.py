@@ -35,7 +35,8 @@ from .geometry import LONGEST_SIDE
 SCHEMA_VERSION = 1
 # 'skill' is a writing style for the prompt enhance cards it is linked into (settings.skill: the one of the user's list it is).
 # 'join' joins the videos linked into it ('clip' links, in their order) into one new video (video_concat).
-CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'skill', 'lora', 'enhance', 'join')
+# 'agent' shows the assistant that is connected; a node that asks one takes it from there (a 'reference' link). It makes nothing itself.
+CARD_TYPES = ('shot', 'image', 'cast', 'media', 'text', 'script', 'segment', 'skill', 'agent', 'lora', 'enhance', 'join')
 # A plugin's own kind of card, "<plugin>.<name>" (internal; app/src/plugins/api.ts cards.type): kept as it is, whether
 # or not the plugin is installed; nothing here runs it.
 PLUGIN_TYPE = re.compile(r'(?:[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/)?[a-z0-9][a-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
@@ -448,9 +449,11 @@ def _results(value, path, *, cards=None):
         if held is None or name in ('ran', 'running') and lenient:
             continue
         if name == 'ran':
-            if not isinstance(held, dict) or set(held) != {'job', 'at'} or not isinstance(held['job'], str) or not ID.match(held['job']):
-                raise _invalid(f'{path}/ran', 'the run {job, at}')
-            out[name] = dict(job=held['job'], at=_number(held['at'], f'{path}/ran/at', 0, 1e12))
+            tries = held.get('tries') if isinstance(held, dict) else None      # of a run whose result was looked at: made so often, and none was as asked
+            if not isinstance(held, dict) or set(held) - {'tries'} != {'job', 'at'} or not isinstance(held['job'], str) or not ID.match(held['job']) \
+                    or 'tries' in held and (type(tries) is not int or not 1 < tries <= 99):
+                raise _invalid(f'{path}/ran', 'the run {job, at, tries?}')
+            out[name] = dict(job=held['job'], at=_number(held['at'], f'{path}/ran/at', 0, 1e12), **(dict(tries=tries) if tries else {}))
             continue
         if name == 'running':
             if not isinstance(held, dict) or set(held) != {'jobs'} or not isinstance(held['jobs'], list) or not 0 < len(held['jobs']) <= RESULT_EACH \

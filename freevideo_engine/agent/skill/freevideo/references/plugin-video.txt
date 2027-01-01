@@ -1,0 +1,196 @@
+# Editing with FreeVideo's own video model
+
+For a plugin that takes something out of a video, moves it, changes how it looks or draws a part again. Your code says **where** the picture may change and **what it starts from**; FreeVideo draws. You are never given the model, and you have no memory, steps or quality settings to look after. Everything else about a plugin (plugin.json, icon, licence, publishing) is in plugin-make.md.
+
+## From an empty folder to a result
+
+1. `freevideo_plugin_new` with kind `edit` and your id. You get `engine.py`, `plugin.json` and an example workflow with a sample clip. It already works: the person marks a place in a video, writes what to draw there, and gets the video with that place drawn again.
+2. `freevideo_plugin_try` on the folder. This needs no graphics card and no model: a stand-in takes the place of the video model and paints the part you gave it in one colour. Look at the picture it gives: is the painted part the one you meant, and is everything else the original?
+3. `freevideo_plugin_check`. Each row says the place, what is wrong and what to write instead.
+4. `freevideo_plugin_install`, then open the example on the canvas and press Generate. Now the real model draws.
+
+Change `engine.py` and go back to 2. Before you publish, put a clip of your own in place of the sample, and a picture of a real result beside it (`fv plugin api workflow`): one painted by the stand-in shows nobody what your plugin does.
+
+## The whole of an edit
+
+```python
+def run(given, context):
+    video, span = context.video, given['span']
+    clip = video.open(given['clip'], first=span['first'], count=span['count'], seed=given['seed'])
+    area = clip.cells(given['where'])
+    made = video.generate(clip, area=area, prompt=given['prompt'], start=given['change'] / 100)
+    return {'video': made.save('video')}
+
+
+def register(api):
+    api.node('redraw_spot', label={'en': 'Redraw a spot', 'zh': '重绘一处'}, kind='video-edit', video_model=True, run=run,
+             inputs=[{'name': 'clip', 'type': 'video', 'label': {'en': 'Video', 'zh': '视频'}},
+                     {'name': 'where', 'type': 'mask', 'of': 'clip', 'label': {'en': 'Where', 'zh': '哪里'}},
+                     {'name': 'span', 'type': 'range', 'of': 'clip', 'optional': True, 'label': {'en': 'From when to when', 'zh': '哪一段'}},
+                     {'name': 'prompt', 'type': 'text', 'main': True, 'lines': 3, 'default': 'a wooden table by a window with a vase of yellow tulips on it',
+                      'placeholder': {'en': 'Describe the whole picture after the change, not only the marked spot', 'zh': '描述改好后的整个画面，不只写圈出的那一处'}, 'label': {'en': 'After the change', 'zh': '改好的画面'}},
+                     {'name': 'change', 'type': 'number', 'main': True, 'default': 100, 'min': 10, 'max': 100, 'step': 1, 'unit': '%',
+                      'label': {'en': 'Amount of change', 'zh': '改动多少'}},
+                     {'name': 'seed', 'type': 'number', 'default': 1, 'min': 0, 'max': 999999, 'step': 1, 'label': {'en': 'Seed', 'zh': '随机种子'}}],
+             outputs=[{'name': 'video', 'type': 'video', 'label': {'en': 'Video', 'zh': '视频'}}])
+```
+
+- `video_model=True` on the node is what gives `run` its `context.video`. Without it there is none.
+- `prompt` describes the whole picture as it should be afterwards, not the order you give: "an empty wooden table", not "remove the cup". Nor only the new thing: the model sees what is around the place from the first step and joins the new part to it, which goes better when the words name both.
+- Outside `area` the result is the original, picture and sound, whatever you did to `clip.signal` there. You need not put anything back.
+- `made.save` gives the whole video, also when you opened only three seconds of it: the same length, size, frame rate and sound, with your part in its place.
+
+## Where people find it
+
+You write no page and no control. `kind='video-edit'` puts the edit where people edit: in the editor, in the menu of a creation and on the canvas (`places=['clip-editor', 'work-menu', 'canvas']` names only some). FreeVideo draws the marking, the stretch of time, the settings, the progress and the comparison, all from your list of inputs:
+
+| Input | The person | `given` holds |
+|---|---|---|
+| `{'name': 'clip', 'type': 'video'}` | nothing: it is the video they are on | its path |
+| `{'name': 'where', 'type': 'mask', 'of': 'clip'}` | clicks or frames a thing, on one frame; FreeVideo follows it through the others | a path for `clip.cells` |
+| `{'name': 'what', 'type': 'move', 'of': 'clip'}` | marks a thing and drags it to its new place | `{'from': path, 'to': path, 'dx': 120, 'dy': -40}`, pixels to the right and down |
+| the same with `'stay': True` | marks a thing, and drags it only if it is to move | the same; `dx` and `dy` are 0 and `to` is `from` where it was left |
+| `{'name': 'span', 'type': 'range', 'of': 'clip', 'optional': True}` | sets a beginning and an end; left alone, it is all of it | `{'start', 'end'}` in seconds, `{'first', 'count'}` for `video.open` |
+| `text` with `lines`, `number`, `choice`, `boolean`, `image` with `optional` | the usual settings; at most three with `main` are seen at once | the value |
+
+One of `mask` or `move`, and one `range`, at most. Every other picture, video or sound must be `optional`. The result is as long and as large as the video that came in; a node that makes it longer or shorter has no `kind` and is a card on the canvas like any other.
+
+Add `{'name': 'agent', 'type': 'agent'}` and the card on the canvas has an input more, which the person may link an Agent card to: their own AI agent, such as Claude Code or Codex. With one linked, nobody has to mark anything: the agent looks at the video, finds what the text with `lines` is about (and, for a `move`, where it goes), and your node reads that place as if it had been marked. It also answers your `ask`, in place of the prompt model here. Your `run` is not given the input, and nothing else changes: without an agent the person marks as before.
+
+Name it with a verb and what it is done to, at most 24 letters or 8 Chinese characters: "Remove object", 去掉物体. Not "AI", "smart" or the name of a model.
+
+## Asking first
+
+A person marks a place and writes one sentence. Which way of editing that calls for, and how the whole picture reads afterwards, the prompt model on their computer can say. A node asks it once, before the run:
+
+```python
+def ask(given):
+    return {'system': 'Answer with JSON: {"way": "remove" | "replace" | "change", "after": the whole picture after the change, in English}.',
+            'text': 'The video was made from: %s\nThe person wrote: %s' % (given['clip'], given['prompt']),
+            'pictures': ['clip', 'where']}       # the frame they marked, and that frame with the place outlined
+
+def wanted(given, context):                      # call it first in `run`
+    said = context.answer or {}                  # None where there is no such model, or no usable answer
+    way = said.get('way') if said.get('way') in ('remove', 'replace', 'change') else 'change'
+    after = said.get('after')
+    return way, after if isinstance(after, str) and after.strip() else given['prompt']
+```
+
+- `api.node(…, ask=ask)`. FreeVideo asks, and the model is gone again before the video model starts. You bring no model and no key for this.
+- `given` names no file: a video is the words it was made from (`''` where they are not known), a marked place `True` or `False`, the rest as `run` gets it. `None` instead of a question asks nothing.
+- In the picture with the place, a point they clicked is a small circle and a box or a brushed area is its whole outline: say so in your rules, or the model takes the circle for a thing.
+- `system` up to 8 KB, `text` up to 4 KB, two pictures. The answer is one flat object of words, numbers and true or false, up to 4 KB; anything else is `None`.
+- `ask` may return a list of two questions, for something the model answers better when it is asked alone. `context.answer` is then a list as long, `None` for the one without a usable answer, and `None` itself where nothing was asked: `first, second = context.answer or (None, None)`. The limits hold for both together.
+- `again=True` on the node offers the person another way of the same edit beside the result. `context.again`, and `given['again']` in `ask`, count how often, from 0; an input named `seed` is moved on for you, so add no chance of your own. The earlier results stay.
+- `described='after'` on the node names the part of the answer that describes the whole picture once the edit is done. The person can read it under the settings and write their own; `run` then finds their words there, unchanged, beside the rest of the last answer, and nothing is asked. `context.described` is that text, or `None` where the person wrote none: hand it to `redraw` or `generate` as it is, and only where it is `None` put a description together from the answer. With two questions the name is looked for in the first answer.
+- The node runs in every case. Check the answer as you would a stranger's: one of the ways you know, or your own choice. Never use it as a file name or an address.
+- `fv plugin try` shows the question and its pictures; `--answer '{"way": "remove"}'` runs the node as if the model had said that. Try it without, too.
+
+## A clip
+
+`video.open(path)` takes the whole video; `first=` and `count=` take a part, in frames at 24 a second. `video.limits` says how long one can be; a longer one ends with `too_long`. `video.open(frames=array)` takes pictures you made yourself (`[frame, height, width, 3]`, 0 to 255).
+
+| | |
+|---|---|
+| `clip.signal` | the picture as the model sees it, `[time, height, width, channels]`, float32. Yours to change |
+| `clip.noise` | the noise of this seed, the same size. Yours to change; left alone, it is the usual one |
+| `clip.fresh_noise(n)` | other noise, the same again for the same seed and `n` |
+| `clip.cells(masks, grow=24, feather=16)` | masks as cells of `signal`: the path a `mask` input gave, one mask `[height, width]` for all frames, or one for each; white (or True) where it may change. `grow` and `feather` in pixels: a little wider with a soft edge, as when FreeVideo redraws a part itself; 0 for exactly that |
+| `clip.prompt` | the words this video was made from, `''` where they are not known. A prompt when the person wrote none, for moving or copying a thing; not for removing it: they name what is to go |
+| `clip.grid` | `frames`, `height`, `width` of what you opened; `cell` and `block` in pixels; `channels`; `time(i)`, the place in time of frame `i` |
+
+Several frames share one place in time, and not evenly: go through `cells` and `grid.time`, never divide by a number of your own. Do not write down sizes, channels or numbers of steps either: with another video model they are others, and your plugin goes on working.
+
+## Drawing
+
+`video.generate(clip, area=, prompt=, start=)` gives `made`.
+
+- `start` is how much noise it begins from. 1 draws the place from nothing; 0.9 keeps much of what is there. It is not the number of a step.
+- `redraw=`: when you put something into `clip.signal` yourself, give the whole change as `area` and only the part to be drawn as `redraw`. The rest of `area` is shown as you made it.
+- `made.save('video')` gives the file to return. `made.open()` gives a clip to go on from, for an edit in two passes. `made.started` says where it really began and of how many steps, `made.settings` what was used.
+- Call it as often as the edit needs. Only what you return is kept.
+
+Moving something: carry its picture and its noise to the new place, give the old place other noise, and let the model draw it all, starting late enough to keep what you put there.
+
+```python
+def move(given, context):
+    import numpy as np
+    video, what = context.video, given['what']
+    clip = video.open(given['clip'], seed=given['seed'])
+    old, new = clip.cells(what['from'], grow=0, feather=0), clip.cells(what['to'], grow=0, feather=0)
+    down, right = round(what['dy'] / clip.grid.cell), round(what['dx'] / clip.grid.cell)
+    signal, noise = (np.roll(one, (down, right), (1, 2)) for one in (clip.signal, clip.noise))
+    clip.noise[old] = clip.fresh_noise(1)[old]
+    clip.signal[new], clip.noise[new] = signal[new], noise[new]
+    made = video.generate(clip, area=old | new, prompt=given['prompt'], start=0.97)
+    return {'video': made.save('video')}
+```
+
+## Three more ways to steer
+
+Ask for what you use: `video_model=['words']`, or several. On a computer whose video model cannot do one of them the node is not shown, so ask for nothing you do not use.
+
+**`words`**: how much the picture looks at a word of the prompt. 1 is as it is, 0 not at all, 3 three times as much. `area` says where, `until` down to how much noise.
+
+```python
+def pull(clip, video, new, old):
+    return video.generate(clip, area=new | old, prompt='a red ball on the grass', start=0.97,
+                          words=[{'text': 'red ball', 'strength': 3, 'area': new}, {'text': 'red ball', 'strength': 0, 'area': old}])
+```
+
+**`was`**: changes how a thing looks and keeps its shape and its movement. `was` says what is there now, `prompt` what it should be. It takes about twice as long and does not go together with `redraw` or with changes to `clip.noise`.
+
+```python
+def colour(clip, video, area):
+    return video.generate(clip, area=area, prompt='a man in a green coat', was='a man in a red coat', start=0.9)
+```
+
+**`each`**: a function called after every step, to look at the picture so far and change it. It has 60 seconds each time. No graphics card and no `video.*` in it: the model is waiting for you with the card in its hands.
+
+```python
+def hold(clip, video, area, kept):
+    def after(step):
+        if step.left <= 0.8:                       # how much noise is left, from 1 down to 0
+            step.picture[kept] = clip.signal[kept]
+    return video.generate(clip, area=area, prompt='a garden in the snow', start=0.99, each=after)
+```
+
+## Your own model
+
+A plugin can find the place itself instead of asking for it. `run` has no graphics card; what needs one is a function of its own at the outermost level of the file, called with `context.on_card(function, ...)`. It runs in another process that ends when it is done, so the card is free again before FreeVideo draws. Give it paths, numbers, text or numpy arrays, and return the same. Declare the model's files in plugin.json (`fv plugin api model`).
+
+```python
+def find_and_draw(given, context):
+    video = context.video
+    clip = video.open(given['clip'], seed=given['seed'])
+    masks = context.on_card(find, given['clip'], given['what'], clip.grid.frames, clip.grid.height, clip.grid.width)
+    if not masks.any():
+        raise context.refuse({'en': 'Nothing like that is in the video.', 'zh': '视频里没有找到它。'}, at='what')
+    area = clip.cells(masks)
+    clip.noise[area] = clip.fresh_noise(1)[area]
+    made = video.generate(clip, area=area, prompt=given['prompt'], start=0.99)
+    return {'video': made.save('video')}
+
+
+def find(path, what, frames, height, width):
+    import numpy as np
+    masks = np.zeros((frames, height, width), bool)
+    masks[:, height // 4:height // 2, width // 4:width // 2] = True      # here: import torch, load your model, look for `what`
+    return masks
+```
+
+## When it does not work
+
+Raise `context.refuse(...)` when the person can put it right ("Nothing like that is in the video"). These come from FreeVideo and need no code of yours; the card says them in the person's language:
+
+| | |
+|---|---|
+| `no_area` | nothing was marked, or `area` has nothing in it |
+| `bad_state` | an array has another size than it had, or a value that is no number |
+| `too_long` | the clip is longer than `video.limits` |
+| `word_not_in_prompt` | a text in `words` does not stand in the prompt as written |
+| `bad_request` | two things that do not go together, such as `was` and `redraw` |
+| `video_model_not_here` | this computer has no video model that can do it. In a list such a node is not shown at all |
+| `step_too_long`, `step_failed`, `step_lost` | the function you gave as `each` took over 60 seconds, raised an error, or its process ended |
+
+Which steps and acceleration the person has chosen is not your concern: when a choice cannot be used here, FreeVideo takes one that can and says so in `made.settings`.

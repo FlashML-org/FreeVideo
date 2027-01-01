@@ -453,7 +453,7 @@ def _manifest_of(plugin_id, row, data):
     shutil.rmtree(work, ignore_errors=True)
     try:
         _unpack(data, work / _folder(plugin_id))
-        manifest = plugin_host.read_manifest(work / _folder(plugin_id))
+        manifest = plugin_host.read_manifest(work / _folder(plugin_id), ours=True)     # the signed list's
         does = _may_do(work / _folder(plugin_id), row)
         _fits(work / _folder(plugin_id))
     except (ValueError, FileNotFoundError):      # no plugin.json, or one that cannot be read
@@ -718,7 +718,7 @@ def _install(ids, busy, left, allow=None):
                 data = _checked_archive(plugin_id, row)   # checked again here: what was looked at is what goes in
                 shutil.rmtree(work, ignore_errors=True)
                 _unpack(data, work / folder)
-                manifest = plugin_host.read_manifest(work / folder)
+                manifest = plugin_host.read_manifest(work / folder, ours=True)
                 _same(manifest, plugin_id, row)
                 _fits(work / folder)
                 _as_shown(plugin_id, row['version'], _may_do(work / folder, row), allow, plugin_id in within)

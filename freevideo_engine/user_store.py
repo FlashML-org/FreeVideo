@@ -55,6 +55,8 @@ KEYS = {
     'freevideo.canvas.loop': 1 * KB,
     # The plugin cards whose other settings are unfolded (plugins/nodeBox.tsx): the last 60 cards' ids.
     'freevideo.canvas.nodeOpen': 16 * KB,
+    # What a plugin did last with a creation (app/src/plugins/moreEdits.ts): that node's name, first in "More edits" the next time.
+    'freevideo.app.last-edit': 1 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
     'freevideo.app.studio_draft': 256 * KB,
     # Which words of a prompt still say how a character looked who was changed for another (app/src/generate/oldLooks.ts): places alone.
