@@ -292,9 +292,11 @@ class Store:
                 break
             except sqlite3.Error as error:
                 self._note(error)
-                if not left or not damaged(error):
+                # While another program gives the file its new name, Windows lets SQLite open it for reading only: over in a moment.
+                moving = getattr(error, 'sqlite_errorcode', 0) & 0xff == sqlite3.SQLITE_READONLY
+                if not left or not (moving or damaged(error)):
                     raise
-                self._replace()
+                time.sleep(.1) if moving else self._replace()
         try:
             with closing(db):
                 try:
