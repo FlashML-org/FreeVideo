@@ -1,0 +1,108 @@
+name: launcher-end-many
+
+# The launcher's window is ended 200 times in the source of this pull request and 200 times in the one before it, and as often again under a
+# small debugger that says where one went down. Only where one of these files itself changes: it takes sixteen computers for a quarter of an hour.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/launcher-end-many.yml
+      - .github/checks/closing_many.py
+      - .github/checks/crash_seen.py
+      - .github/checks/damaged_race.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-end-many-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows-closing:
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [before, now]
+        how: [launcher_end, closing_many]
+        ways: [read, reading, restart, tray]
+    name: windows-closing (${{ matrix.source }}, ${{ matrix.how }}, ${{ matrix.ways }})
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2       # the commit before is the source without the change
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: The small debugger sees a program go down
+        if: matrix.how == 'closing_many'
+        shell: pwsh
+        run: |
+          python -B .github/checks/crash_seen.py --try
+          exit $LASTEXITCODE
+      - name: The window is ended fifty times
+        timeout-minutes: 30
+        shell: pwsh
+        env:
+          SOURCE: ${{ matrix.source }}
+          HOW: ${{ matrix.how }}
+          WAYS: ${{ matrix.ways }}
+        run: |
+          $tree = $env:GITHUB_WORKSPACE
+          if ($env:SOURCE -eq 'before') {
+            # A pull request is checked out as its merge; the first parent is main as it was.
+            $tree = "$env:RUNNER_TEMP/before"
+            git worktree add --detach $tree "HEAD^1"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          git -C $tree log -1 --format='the source is %H %s'
+          python -B ".github/checks/$env:HOW.py" $tree "$env:RUNNER_TEMP/walk" "$env:WAYS=50"
+          exit $LASTEXITCODE
+  windows-damaged-race:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: A file that another program holds for a moment is written all the same
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force tests | Out-Null
+          Copy-Item .github/checks/windows-tests/*.py tests
+          python -B -m unittest -v tests.test_held_once tests.test_unreadable_local_files tests.test_video_part_install
+          exit $LASTEXITCODE
+      - name: Three programs find the same damaged settings file, 300 times over
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          python -B .github/checks/damaged_race.py $env:GITHUB_WORKSPACE "$env:RUNNER_TEMP/race"
+          exit $LASTEXITCODE
