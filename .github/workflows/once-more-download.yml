@@ -1,0 +1,83 @@
+name: once-more-download
+
+# A download that is ended from outside and has to go on by itself, several times with the package of one packaging run and with the version
+# before it: nothing is built here. Only where one of these files itself changes.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/once-more-download.yml
+      - .github/checks/accel_window.py
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: once-more-download-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  PACKED_BY: '53134227807'
+
+jobs:
+  windows-download-goes-on:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [new-1, new-2, new-3, new-4, new-5, before-1, before-2, before-3]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+          run-id: ${{ env.PACKED_BY }}
+          github-token: ${{ github.token }}
+      - name: Begun, ended from outside, gone on with
+        shell: pwsh
+        run: |
+          function fetch($version) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$version" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$version/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          Write-Host 'THE PACKAGE:' (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B .github/checks/back_check.py describe $exe $build $rel/new
+          if ($LASTEXITCODE) { throw 'the new package was not described' }
+          fetch 'v0.8.2'
+          $which = if ($env:CASE -like 'new*') { 'new' } else { 'v0.8.2' }
+          python -B .github/checks/accel_window.py "$rel/$which" "$env:RUNNER_TEMP/walk" download
+          exit $LASTEXITCODE
+      - name: The pictures of every window
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-download-goes-on-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/walk/pictures
+          if-no-files-found: ignore
+          retention-days: 7
