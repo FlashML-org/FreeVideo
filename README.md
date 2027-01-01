@@ -19,13 +19,14 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## News
 
+- **2026-12-31** · **[v0.8.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.8.2): MAGI-2, a 482B-parameter video model, on as little as 8 GB of VRAM.**
 - **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5): one sentence, one short film.** Type “a puppy sees the sea for the first time” and watch AI work on the canvas: it writes the story, draws the reference image, makes every shot and joins them into a finished film. Keep talking to change an image or add a shot, and undo everything done for one sentence at once.
 - **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0): Infinite canvas and a newly optimized standalone FreeVideo model scheduler.**
-- **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0): a new interface.** The interface was redesigned, every running and queued video and picture can be managed from any page, and privacy protection is stronger.
 
 <details>
 <summary>Earlier news</summary>
 
+- **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0): a new interface.** The interface was redesigned, every running and queued video and picture can be managed from any page, and privacy protection is stronger.
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0): H3 Image.** Pictures up to 16 MP, made locally.
 - **2026-10-13** · **[v0.4.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.4.0): AI agents, minute-long videos and an editing view.** An AI agent such as Claude Code or Codex can make videos on its own, videos can run over a minute, and they can be edited on a timeline.
 - **2026-10-07** · **[v0.3.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.3.2): preview first.** A half-resolution preview comes first, and only the videos you keep are finished.
@@ -156,4 +157,4 @@ Special thanks to [**AIwood爱屋研究室**](https://space.bilibili.com/5039340
 
 ## License
 
-The code is released under the [Apache License 2.0](LICENSE). The model weights are licensed under the [MiniMax H3 Community License](freevideo_engine/licenses/MiniMax-H3-Community-License-Agreement.txt), which includes territorial and acceptable-use restrictions. The optional image models carry their own licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The code is released under the [Apache License 2.0](LICENSE). The MiniMax H3 weights are licensed under the [MiniMax H3 Community License](freevideo_engine/licenses/MiniMax-H3-Community-License-Agreement.txt), which includes territorial and acceptable-use restrictions; the MAGI-2 program and weights are under the [MAGI Model Community License Agreement](freevideo_engine/licenses/MAGI-Model-Community-License-Agreement.txt). The optional image models carry their own licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
