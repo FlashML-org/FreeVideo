@@ -8,8 +8,8 @@ kept     the same file, told where the files of an earlier start are (the three 
 folder   those same files in a folder that stays, with the program of a folder build beside them: nothing is unpacked
 
 All three are opened by Explorer's own call, in a stand-in installation. The release is the published one and is not changed. Afterwards:
-how long it takes to look at every one of the files, and to read them all for their fingerprints. Nothing here says good or bad but one
-thing: each way has to open FreeVideo each time."""
+how long it takes to look at every one of the files, and to read them all for their fingerprints. Nothing here says good or bad but
+this: each way opens FreeVideo each time, and the protection finds nothing in the folder and takes nothing from it."""
 import hashlib
 import json
 import os
@@ -95,6 +95,13 @@ def main():
         rows = files(kept)
         print('files: %d, %.0f MB; the program of the folder build: %.1f MB' % (len(rows), sum(path.stat().st_size for path in rows) / 1e6, made.stat().st_size / 1e6), flush=True)
 
+        try:                # a program in a folder that appears is looked at more closely than one file that is known
+            scan_windows_release.scan([folder / 'FreeVideo.exe'], work / 'scan/report.json')
+        except Exception as error:
+            bad.append('the protection of Windows on the program of the folder build: %s' % error)
+        said = json.loads((work / 'scan/report.json').read_text(encoding='utf-8'))
+        print('SCAN', json.dumps(said), *((work / 'scan' / name).read_text(encoding='utf-8', errors='replace')[-300:] for name in ('defender-scan-0.log',) if (work / 'scan' / name).is_file()), flush=True)
+
         def told():
             os.environ.update(dict(zip(TOLD, (str(program), str(kept), '0'))))
             try:
@@ -122,7 +129,11 @@ def main():
                 print('MIDDLE', title, name, {key: statistics.median(row[key] for row in seen if key in row) for key in keys}, flush=True)
         by_turns('unprotected')
         scan_windows_release.enable_realtime()
+        before = {row['id'] for row in scan_windows_release.threat_history()}
         by_turns('protected')
+        new = [row for row in scan_windows_release.threat_history() if row['id'] not in before]
+        if new or not (folder / 'FreeVideo.exe').is_file() or len(files(folder)) != len(rows) + 1:
+            bad.append('protected: a file of the folder has gone or was reported: ' + json.dumps(new)[:600])
         for turn in range(3):
             began = time.monotonic()
             sizes = sum(path.stat().st_size for path in files(folder))
