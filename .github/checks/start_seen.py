@@ -105,7 +105,21 @@ def taken_away(computer, work, home, program, front, small, icons):
     first_click.nothing_runs(computer)
     links = write()
     check('the desktop starts the small program, the Start menu FreeVideo.exe itself', (starts(links['desktop']), starts(links['menu'])) == (front, program), str({key: str(starts(link)) for key, link in links.items()}))
+    # As Windows does when a person pins the desktop's icon: a copy of it, in the folder of the pinned ones.
+    pinned = Path(os.environ['APPDATA']) / 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar/My films.lnk'
+    pinned.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(links['desktop'], pinned)
+    icons.append(str(pinned))
+    other = pinned.with_name('FreeVideo of another folder.lnk')
+    elsewhere = work / 'another folder/FreeVideo.exe'
+    elsewhere.parent.mkdir(exist_ok=True)
+    shutil.copy2(small, elsewhere)
+    desktop_shortcut.write_link(other, elsewhere, ['--mine'], elsewhere.parent, elsewhere)
+    icons.append(str(other))
+    untouched = other.read_bytes()
     opens(links['desktop'], 'real icon: it opens')
+    closed()
+    opens(str(pinned), 'pinned copy: it opens')
     closed()
     opens(links['menu'], 'real Start menu entry: it opens')
     closed()
@@ -119,38 +133,45 @@ def taken_away(computer, work, home, program, front, small, icons):
     picture(work, 'taken-away-desktop-icon')
     closed()
     opens(links['menu'], 'taken away: the Start menu opens FreeVideo')
-    links = write()         # what that opening does
+    links = write()         # what that opening does before its window, and then beside it
     check('taken away: the desktop icon starts FreeVideo.exe itself again', starts(links['desktop']) == program, str(starts(links['desktop'])))
+    check('and so does the pinned copy', start_program.mend(home, program, write) and starts(str(pinned)) == program, str(starts(str(pinned))))
+    check('a shortcut to another program is not touched', other.read_bytes() == untouched)
     with mock.patch.object(start_program, '_fetched', side_effect=AssertionError('brought again')):
         check('it is not brought again', not start_program.get(home))
-    start_program.tidy(home)
-    check('its folder goes, FreeVideo.exe stays', not front.parent.exists() and program.is_file())
     closed()
     opens(links['desktop'], 'taken away: the desktop icon opens FreeVideo')
     closed()
+    opens(str(pinned), 'taken away: the pinned copy opens FreeVideo')
+    closed()
 
     (home / start_program.HOME / start_program.TRIED).unlink()
-    front.parent.mkdir()
     shutil.copy2(small, front)
     check('once more: it may run', start_program.get(home))
     kept = version_cleanup.with_programs([program])
     check('cleaning up leaves it while it waits for the icon', front in [Path(path) for path in kept], str(kept))
     links = write()
+    shutil.copy2(links['desktop'], pinned)
     opens(links['desktop'], 'once more: the icon opens FreeVideo')
     written = threading.Event()
-    threading.Thread(target=start_program.watch, args=(home, lambda: (write(), written.set()), lambda seconds: time.sleep(1)), daemon=True).start()
+    watching = threading.Thread(target=start_program.watch, args=(home, program, lambda: (write(), written.set()), lambda seconds: time.sleep(1)), daemon=True)
+    watching.start()
     time.sleep(3)
     check('as long as it is there nothing is written', not written.is_set())
     front.rename(work / 'taken.exe')        # a program that runs cannot be deleted, it can be moved
     check('taken away while FreeVideo is open: the icon is written at once', written.wait(20) and starts(links['desktop']) == program, str(starts(links['desktop'])))
+    watching.join(20)
+    check('the pinned copy too, and then the look ends', starts(str(pinned)) == program and not watching.is_alive(), str(starts(str(pinned))))
     import psutil
     for process in psutil.process_iter(['exe']):
-        if process.info['exe'] and Path(process.info['exe']).parent in (front.parent, work) :
+        if process.info['exe'] and Path(process.info['exe']).parent in (front.parent, work):
             process.kill()
     time.sleep(3)
     check('and FreeVideo stays open when the small program is ended', bool(first_click.windows_now()))
     closed()
     opens(links['desktop'], 'after that: the desktop icon opens FreeVideo')
+    closed()
+    opens(str(pinned), 'after that: the pinned copy opens FreeVideo')
     closed()
 
 
@@ -252,8 +273,9 @@ def main():
         if scan.is_file():
             said = subprocess.run([str(scan), '-Scan', '-ScanType', '3', '-File', str(front), '-DisableRemediation'], capture_output=True, text=True, timeout=300)
             print('SCAN rc', said.returncode, ' '.join((said.stdout + said.stderr).split())[-400:], flush=True)
-            if 'found no threats' not in said.stdout:
-                print('NOTE the scan did not say that it found nothing', flush=True)
+            check('the protection of Windows says that it found nothing', 'found no threats' in said.stdout and not said.returncode)
+        else:
+            check('the protection of Windows is there to be asked', False)
     finally:
         computer.close()
         for path in icons:

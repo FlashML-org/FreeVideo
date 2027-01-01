@@ -72,13 +72,21 @@ def tell_windows(stage, path):
         for event, first, second in ((0x0001, stage, path),             # SHCNE_RENAMEITEM
                                      (0x0002, path, None),              # SHCNE_CREATE, when it never knew the first name
                                      (0x2000, path, None)):             # SHCNE_UPDATEITEM, when the same name starts another copy now
+            if stage == path and event != 0x2000: continue      # no new name: only what it starts is another
             call(event, here, plain_text(str(first)), second and plain_text(str(second)))
     except (OSError, AttributeError, ValueError):
         pass
 
 
-def write_link(path, target, arguments, working_directory, icon):
-    """Use IShellLinkW / IPersistFile, including Unicode and redirected desktops."""
+def start_instead(path, target):
+    """An icon or pinned copy that is there starts `target` from now on; its name, place, key and everything else stay as they are."""
+    write_link(path, target, None, Path(target).parent, target, there=True)
+    tell_windows(path, path)
+
+
+def write_link(path, target, arguments, working_directory, icon, there=False):
+    """Use IShellLinkW / IPersistFile, including Unicode and redirected desktops. `there`: that link is read first and only what it
+    starts is changed."""
     import ctypes as c
     class GUID(c.Structure):
         _fields_ = [('data', c.c_ubyte * 16)]
@@ -105,13 +113,16 @@ def write_link(path, target, arguments, working_directory, icon):
         cls = GUID('00021401-0000-0000-c000-000000000046')
         iid = GUID('000214f9-0000-0000-c000-000000000046')
         checked(ole.CoCreateInstance(c.byref(cls), None, 1, c.byref(iid), c.byref(link)))
-        method(link, 20, [c.c_wchar_p], str(target))
-        method(link, 11, [c.c_wchar_p], subprocess.list2cmdline(arguments))
-        method(link, 9, [c.c_wchar_p], str(working_directory))
-        method(link, 7, [c.c_wchar_p], 'FreeVideo')
-        method(link, 17, [c.c_wchar_p, c.c_int], str(icon), 0)
         persist_iid = GUID('0000010b-0000-0000-c000-000000000046')
         method(link, 0, [c.POINTER(GUID), c.POINTER(c.c_void_p)], c.byref(persist_iid), c.byref(persist))
+        if there:
+            method(persist, 5, [c.c_wchar_p, c.c_uint32], str(path), 2)  # Load, to be read and written
+        method(link, 20, [c.c_wchar_p], str(target))
+        method(link, 9, [c.c_wchar_p], str(working_directory))
+        method(link, 17, [c.c_wchar_p, c.c_int], str(icon), 0)
+        if not there:
+            method(link, 11, [c.c_wchar_p], subprocess.list2cmdline(arguments))
+            method(link, 7, [c.c_wchar_p], 'FreeVideo')
         method(persist, 6, [c.c_wchar_p, c.c_int], str(path), 1)
     finally:
         if persist: method(persist, 2, [])

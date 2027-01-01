@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from freevideo_engine import desktop_shortcut, start_program, startup_error, version_cleanup
+from freevideo_engine.long_paths import plain
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'scripts/start_window/start.c').read_text(encoding='utf-8')
@@ -139,8 +140,8 @@ class TakenAway(Case):
         self.assertEqual(start_program.front(self.program), self.program)
         with patch('freevideo_engine.launcher_update.fetch', side_effect=AssertionError('brought again')):
             self.assertFalse(start_program.ready(self.program))
-        self.assertFalse(self.small.parent.exists())
         self.assertEqual(start_program.front(self.program), self.program)
+        self.assertIsNone(start_program.beside(self.program))
         self.assertTrue(self.program.is_file())
 
     def test_one_that_may_not_run_is_never_behind_the_icon(self):
@@ -156,18 +157,84 @@ class TakenAway(Case):
             change()
             self.never_again()
 
+    def icons(self, *names):
+        """Icons that start the small program now, as Windows would tell of them; what is written to them is kept."""
+        self.links = {name: str(self.small) for name in names}
+
+        def instead(path, target):
+            if self.refused:
+                self.refused -= 1
+                raise PermissionError(13, 'the folder is being synchronized')
+            self.links[path] = str(target)
+        for change in (patch.object(version_cleanup, 'freevideo_links', side_effect=lambda strict=True: dict(self.links)),
+                       patch.object(desktop_shortcut, 'start_instead', side_effect=instead)):
+            change.start()
+            self.addCleanup(change.stop)
+    refused = 0
+
+    def again(self):
+        self.written = getattr(self, 'written', 0) + 1
+        if 'desktop' in self.links:
+            self.links['desktop'] = str(start_program.front(self.program))
+
     def test_gone_while_freevideo_is_open_the_icon_is_written_at_once(self):
         self.ran()
-        looks, written = [], []
+        self.icons('desktop', 'taskbar')
+        self.links['mine'] = str(self.root / 'another/FreeVideo.exe')
+        looks = []
 
         def wait(seconds):
             looks.append(seconds)
             if len(looks) == 3:
+                self.assertFalse(hasattr(self, 'written'))
                 self.small.unlink()
-        start_program.watch(self.home, lambda: written.append(start_program.front(self.program)), wait)
-        self.assertEqual((looks, written), ([start_program.LOOK] * 3, [self.program]))
-        start_program.watch(self.home, lambda: written.append('again'), wait)
-        self.assertEqual(len(written), 1)
+        start_program.watch(self.home, self.program, self.again, wait)
+        self.assertEqual(looks, [start_program.LOOK] * 3)
+        self.assertEqual((self.links, self.written), (dict(desktop=str(self.program), taskbar=str(self.program), mine=str(self.root / 'another/FreeVideo.exe')), 1))
+
+    def opened(self):
+        """What a start of FreeVideo.exe does beside its window."""
+        with patch.object(desktop_shortcut, 'launcher_target', return_value=(self.program, [], self.program)), \
+                patch('freevideo_engine.launcher_update.fetch', side_effect=AssertionError('brought again')):
+            start_program.later(None, None, self.again).join()
+
+    def test_gone_between_the_icon_and_the_first_look(self):
+        self.ran()
+        self.icons('desktop')
+        self.assertEqual(start_program.front(self.program), self.small)
+        self.small.unlink()
+        self.opened()
+        self.assertEqual((self.links, self.written), (dict(desktop=str(self.program)), 1))
+
+    def test_one_opening_mends_a_pinned_copy_even_of_an_earlier_small_program(self):
+        self.ran()
+        self.icons('taskbar')
+        start_program.NOTE.write_text(json.dumps(dict(sha256=sha(b'next'), bytes=4, tag='v2', name='start.exe')), encoding='utf-8')
+        start_program._note(self.home, 'gone')
+        self.assertEqual(start_program._tried(self.home), {sha(SMALL): 'ok', sha(b'next'): 'gone'})
+        self.opened()
+        self.assertEqual(self.links, dict(taskbar=str(self.small)))         # it is there and works
+        self.small.unlink()
+        start_program._begun.clear()
+        self.opened()
+        self.assertEqual(self.links, dict(taskbar=str(self.program)))
+
+    def test_an_icon_that_cannot_be_written_now_is_tried_again(self):
+        self.ran()
+        self.icons('taskbar')
+        self.small.unlink()
+        for self.refused, left in ((2, str(self.program)), (1000, str(self.small))):
+            self.links['taskbar'] = str(self.small)
+            start_program._note(self.home, 'ok')
+            looks = []
+            start_program.watch(self.home, self.program, self.again, looks.append)
+            self.assertEqual((self.links['taskbar'], len(looks)), (left, 2 if left == str(self.program) else start_program.TRIES - 1))
+
+    def test_only_the_very_file_is_started(self):
+        self.put(self.small, b'Z' * len(SMALL))
+        with patch.object(start_program, '_runs', side_effect=lambda small: self.assertEqual(Path(small).read_bytes(), SMALL) or True), self.fetched():
+            self.assertTrue(start_program.get(self.home))
+        self.assertEqual(self.small.read_bytes(), SMALL)
 
     def test_cleared_away_by_an_older_freevideo_it_may_come_again(self):
         self.ran()
@@ -259,13 +326,58 @@ class Kept(Case):
         self.assertEqual([path.exists() for path in (self.kept(), gone, new, old, other)], [True, False, True, False, True])
 
 
+class Links(Case):
+    """Nothing is removed through a link or a junction, nor anything this module did not make."""
+
+    def setUp(self):
+        super().setUp()
+        self.theirs = self.put(self.root / 'mine/0123456789abcdef/files.txt', b'x')
+
+    def link(self, target, path):
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(target), str(path))      # what a person who moved a folder has
+        else:
+            os.symlink(target, path)
+
+    def test_through_no_link_at_any_level(self):
+        self.link(self.theirs.parent.parent, self.home / 'opened')
+        start_program.tidy(self.home)
+        self.assertTrue(self.theirs.is_file())
+        (self.home / 'opened').unlink()
+        (self.home / 'opened').mkdir()
+        self.link(self.theirs.parent, self.home / 'opened/0123456789abcdef')
+        start_program.tidy(self.home)
+        self.assertTrue(self.theirs.is_file())
+        self.put(self.home / 'opened/fedcba9876543210/files.txt', b'')
+        os.rename(self.home / 'application', self.root / 'apps')
+        self.link(self.root / 'apps', self.home / 'application')
+        start_program.tidy(self.home)
+        self.assertTrue((self.home / 'opened/fedcba9876543210').is_dir())
+
+    def test_a_file_that_is_not_ours_keeps_its_folder(self):
+        film = self.put(self.home / 'opened/0123456789abcdef/film.mp4', b'x')
+        start_program.tidy(self.home)
+        self.assertTrue(film.is_file())
+        film.unlink()
+        start_program.tidy(self.home)
+        self.assertFalse(film.parent.exists())
+
+
 class Cleanup(Case):
+    def test_the_program_behind_an_icon_that_has_gone_is_used(self):
+        self.ran()
+        start_program.front(self.program)
+        self.small.unlink()
+        self.put(self.home / 'desktop-shortcut.json', json.dumps(dict(target=str(self.small))).encode())
+        self.assertEqual({Path(plain(path)) for path in version_cleanup.recorded_targets(self.home.parent)}, {self.program})
+
     def test_the_program_behind_an_icon_is_used_too(self):
         self.ran()
         start_program.front(self.program)
         old = self.put(self.home / 'application' / sha(b'old') / 'FreeVideo.exe', b'old')
         self.put(self.home / 'desktop-shortcut.json', json.dumps(dict(target=str(self.small))).encode())
-        targets = {Path(path) for path in version_cleanup.recorded_targets(self.home.parent)}
+        targets = {Path(plain(path)) for path in version_cleanup.recorded_targets(self.home.parent)}
         self.assertEqual(targets, {self.small, self.program})
         found = version_cleanup.applications(self.home / 'application', self.home.parent, {path.parent for path in targets})
         self.assertEqual([path.resolve() for path in found], [old.parent])
@@ -273,7 +385,7 @@ class Cleanup(Case):
     def test_one_that_waits_for_the_icon_stays(self):
         self.ran()
         self.put(self.home / 'desktop-shortcut.json', json.dumps(dict(target=str(self.program))).encode())
-        self.assertEqual({Path(path) for path in version_cleanup.recorded_targets(self.home.parent)}, {self.small, self.program})
+        self.assertEqual({Path(plain(path)) for path in version_cleanup.recorded_targets(self.home.parent)}, {self.small, self.program})
 
 
 class Source(unittest.TestCase):

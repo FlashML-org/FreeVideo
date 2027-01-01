@@ -36,6 +36,7 @@
 #define FV_FAILED (WM_APP + 3)      /* from this process: the program ended with the code in wParam */
 #define FV_END (WM_APP + 4)         /* from this process: close */
 #define SAID_FAILURE 1              /* WM_COPYDATA: what was found (full, rights, missing or nothing), the file about it, where to report it, one in a line */
+#define OWN_PAGES L"https://github.com/FlashML-org/FreeVideo/"
 #define SAID_NAME 2                 /* WM_COPYDATA: the name the open launcher answers on */
 #define SLOW_MS 15000
 #define TICK 1
@@ -564,6 +565,12 @@ static int ask_to_show(void)
     return got >= 2 && !strncmp(reply, "ok", 2);
 }
 
+/* Any program of this person can send the words below: only a page of FreeVideo's own is opened, and only a plain name is shown in a folder. */
+static int own_page(const wchar_t *address)
+{
+    return !wcsncmp(address, OWN_PAGES, sizeof(OWN_PAGES) / sizeof(wchar_t) - 1);
+}
+
 static void take_said(const COPYDATASTRUCT *said)
 {
     const wchar_t *text = (const wchar_t *)said->lpData;
@@ -582,6 +589,8 @@ static void take_said(const COPYDATASTRUCT *said)
             else if (n < 1023) into[which][n++] = text[i];
         }
         if (which < 3) into[which][n] = 0;
+        if (!own_page(my.address)) my.address[0] = 0;
+        if (wcschr(my.file, L'"')) my.file[0] = 0;
         my.cause = !wcscmp(found, L"full") ? FULL : !wcscmp(found, L"rights") ? RIGHTS : !wcscmp(found, L"missing") ? MISSING : OTHER;
         show_failure();
     }

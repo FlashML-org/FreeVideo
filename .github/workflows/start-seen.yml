@@ -43,6 +43,7 @@ jobs:
           python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
       - name: The small program is compiled here
+        id: made
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
@@ -52,9 +53,10 @@ jobs:
       - name: Its own cases
         shell: pwsh
         run: |
-          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_start_program.Icon test_start_program.Fetched test_start_program.Kept test_start_program.TakenAway test_start_program.Cleanup test_start_program.Source
+          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_start_program.Icon test_start_program.Fetched test_start_program.Kept test_start_program.TakenAway test_start_program.Links test_start_program.Cleanup test_start_program.Source
           exit $LASTEXITCODE
       - name: The icon is opened again and again
+        if: ${{ !cancelled() && steps.made.outcome == 'success' }}      # also when one of its cases is red
         shell: pwsh
         run: |
           $rel = "$env:RUNNER_TEMP/rel/$env:VERSION"
