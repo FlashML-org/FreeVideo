@@ -161,6 +161,10 @@ class DownloadTests(unittest.TestCase):
         alone = dict(image, sources=image['sources'][:1])
         self.assertEqual([name for name, _ in self.rows(alone)], ['modelscope'])
 
+    def environment(self):
+        """No inherited settings, and the launcher's folder a new one: with nothing set Windows names no home folder, and elsewhere it would be the one of this computer."""
+        return dict(bare_env(), FREEVIDEO_LAUNCHER_HOME=str(self.root / 'launcher'))
+
     def fetch(self, *others):
         """Downloads the file with curl from the person's address and then `others`. -> the source it came from."""
         first = self.rows()[0]
@@ -171,7 +175,7 @@ class DownloadTests(unittest.TestCase):
         return next(row['source'] for row in reversed(self.events) if row['action'] == 'verified')
 
     def test_its_file_is_checked_and_no_sign_in_is_sent(self):
-        with patch.dict(os.environ, bare_env(), clear=True), patch.object(network, 'RETRY_DELAYS', (0, 0)), \
+        with patch.dict(os.environ, self.environment(), clear=True), patch.object(network, 'RETRY_DELAYS', (0, 0)), \
                 site(self.data) as (mine, here), site(self.data) as (other, there):
             download_settings.preference(self.root, mirror=here)
             self.assertEqual(self.fetch(('official', there + '/w')), 'mirror')
@@ -181,7 +185,7 @@ class DownloadTests(unittest.TestCase):
             self.assertFalse(other.asked)
 
     def test_another_file_or_no_answer_goes_on_with_the_usual_sources(self):
-        with patch.dict(os.environ, bare_env(), clear=True), patch.object(network, 'RETRY_DELAYS', (0, 0)), site(self.data) as (_, there):
+        with patch.dict(os.environ, self.environment(), clear=True), patch.object(network, 'RETRY_DELAYS', (0, 0)), site(self.data) as (_, there):
             with site(bytes(len(self.data))) as (mine, here):
                 download_settings.preference(self.root, mirror=here)
                 self.assertEqual(self.fetch(('official', there + '/w')), 'official')
