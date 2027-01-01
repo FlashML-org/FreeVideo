@@ -19,6 +19,7 @@ it prints goes to one log of the installation, as it may outlive the folder of t
 folder is the part of it that belongs to that video."""
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -28,6 +29,7 @@ import uuid
 
 from . import disk_traffic, processes, video_models
 from .input_error import InputError
+from .long_paths import is_windows, plain
 from .monitoring import save
 
 STAGES = dict(load='Loading the model', encode='Reading the description', sample='Sampling', decode='Decoding the video', save='Saving the video')
@@ -398,9 +400,23 @@ def _command(model, root, machine, environment):
     weights = str(video_models.weights(comfy_bridge.engine_model_root(), model))
     known = {'{python}': machine['comfy_python'], '{weights}': weights}         # the installation's own Python, for a part without one
     words = [known.get(word) or (str(home / word) if (home / word).exists() else word) for word in said['command']]
-    # Its own environment: nothing of the engine's packages is put in its way.
-    environment = {key: value for key, value in environment.items() if key not in ('PYTHONPATH', 'PYTHONHOME')}
-    return words, home if home.is_dir() else Path(root), dict(environment, FREEVIDEO_PART_WEIGHTS=weights)
+    # Its own environment: nothing of the engine's packages is put in its way, and it may import what lies beside its program.
+    environment = {key: value for key, value in environment.items() if key not in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSAFEPATH')}
+    folder = home if home.is_dir() else Path(root)
+    # Triton on Windows cannot read the name of its folder there when it is not in plain letters, and ends (triton_compat.activate does it for the
+    # engine's own processes). Seen from the folder this process starts in, the name is plain wherever FreeVideo is installed.
+    kernels = plain(environment.get('TRITON_CACHE_DIR') or '')
+    if is_windows() and not kernels.isascii() and Path(plain(root)) in Path(kernels).parents:
+        try:
+            seen = os.path.relpath(kernels, plain(folder))
+        except ValueError:          # no way from one to the other: it stays as it was
+            seen = ''
+        if seen.isascii():
+            environment['TRITON_CACHE_DIR'] = seen or environment['TRITON_CACHE_DIR']
+    program = next((at for at, word in enumerate(words) if at and word.endswith('.py')), None)
+    if is_windows() and program is not None:        # first what every process of the engine does there, then the program (video_part_start)
+        words.insert(program, str(Path(__file__).with_name('video_part_start.py')))
+    return words, folder, dict(environment, FREEVIDEO_PART_WEIGHTS=weights)
 
 
 def wait_for(run_events, identity, *, label, part, tell, interrupted, cancelled):

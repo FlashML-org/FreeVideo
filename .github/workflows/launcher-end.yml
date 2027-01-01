@@ -9,6 +9,8 @@ on:
       - .github/checks/launcher_end.py
       - .github/checks/accel_window.py
       - .github/checks/updated_window.py
+      - .github/checks/error_line.py
+      - .github/checks/test_films_end.py
       - .github/checks/own_tests.py
       - .github/checks/accel_asked.py
 
@@ -143,6 +145,76 @@ jobs:
             ${{ runner.temp }}/updated/pictures
           if-no-files-found: ignore
           retention-days: 7
+  windows-error-line:
+    # A setup that can not start names the script and the line the error came from.
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [both]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Eight ways to fail, in Windows PowerShell 5.1 and PowerShell 7
+        shell: pwsh
+        run: |
+          python -B .github/checks/error_line.py $env:GITHUB_WORKSPACE $env:RUNNER_TEMP/walk
+          exit $LASTEXITCODE
+      - name: What each start printed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-error-line-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/walk/said
+          if-no-files-found: error
+          retention-days: 7
+  windows-films-end:
+    # A video that is made ends although one of its processes never exits, and nothing of it stays behind.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [both]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - name: Real processes that stay
+        shell: pwsh
+        run: |
+          python -m pip install --quiet @((Get-Content constraints/unified.txt) -match '^psutil==')
+          if ($LASTEXITCODE) { throw 'psutil was not installed' }
+          python -B .github/checks/unit_check.py $env:GITHUB_WORKSPACE test_films_end.Ends
+          exit $LASTEXITCODE
   windows-own-tests:
     # The source's own test files that are skipped everywhere but on a real Windows, with its limit on long paths and without.
     runs-on: windows-2025

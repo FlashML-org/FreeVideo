@@ -42,7 +42,8 @@ ALSO = (('test_card_room', 'card_room.py', ''), ('test_unreadable_local_files', 
         ('test_beside_download_cut', 'beside_places.py', ''), ('test_download_parts', 'download_parts.py', ''),
         ('test_engine_bytecode', 'engine_bytecode.py', ''), ('test_source_bytecode', 'source_bytecode.py', ''),
         ('test_model_shelf', 'model_shelf.py', 'def tidy_decoder('), ('test_stop_new_process', 'processes.py', 'NEW_SECONDS'),
-        ('test_plugin_node_run', 'plugin_node_run.py', ''))
+        ('test_plugin_node_run', 'plugin_node_run.py', ''), ('test_video_part_start', 'video_part.py', ''),
+        ('test_video_part_compiler', 'video_part.py', 'TRITON_CACHE_DIR'), ('test_video_part_orders', 'video_part.py', ''))
 # Single cases that only mean something on a real Windows, in files whose other cases run everywhere. In a run on another system such a file
 # is green without them, so they are named here, each by itself; those of tests.test_windows that other jobs name are not repeated.
 CASES = ('test_environment_aside.Aside.test_on_windows_with_a_python_of_the_environment_running', 'test_keep_awake.NativeTests',
