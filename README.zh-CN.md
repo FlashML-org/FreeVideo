@@ -19,13 +19,14 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## 更新动态
 
+- **2026-12-31** · **[v0.8.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.8.2)：接入 4820 亿（482B）参数的 MAGI-2，最低只需 8GB 显存。**
 - **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5)：说一句话，做成一部短片。** 输入“小狗第一次看见大海”，AI 就在画布上现场创作：写故事、画参考图、生成每个镜头，再拼接成片。接着说话就能改图、加镜头，一句话做的改动可以一次撤销。
 - **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0)：无限画布，全新优化的 FreeVideo 独立模型调度。**
-- **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0)：全新界面。** 界面重新设计，正在生成和排队的视频与图片在任何页面都可以查看和管理，隐私保护进一步加强。
 
 <details>
 <summary>更早的更新</summary>
 
+- **2026-11-16** · **[v0.6.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.6.0)：全新界面。** 界面重新设计，正在生成和排队的视频与图片在任何页面都可以查看和管理，隐私保护进一步加强。
 - **2026-11-10** · **[v0.5.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.5.0)：H3 Image 生图。** 可在本机生成最高 16 MP 的图片。
 - **2026-10-13** · **[v0.4.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.4.0)：AI Agent、分钟级长视频和剪辑视图。** Claude Code、Codex 等 AI Agent 可以自行生成视频，视频长度可超过一分钟，并可在时间线上剪辑。
 - **2026-10-07** · **[v0.3.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.3.2)：先出预览。** 先生成半分辨率预览，只有保留的视频才继续完成。
@@ -156,4 +157,4 @@ git clone https://github.com/FlashML-org/FreeVideo.git && cd FreeVideo
 
 ## 许可证
 
-代码以 [Apache License 2.0](LICENSE) 发布。模型权重适用 [MiniMax H3 社区许可证](freevideo_engine/licenses/MiniMax-H3-Community-License-Agreement.txt)，其中包含地域和使用范围的限制。可选下载的图像模型适用各自的许可证，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+代码以 [Apache License 2.0](LICENSE) 发布。MiniMax H3 的模型权重适用 [MiniMax H3 社区许可证](freevideo_engine/licenses/MiniMax-H3-Community-License-Agreement.txt)，其中包含地域和使用范围的限制；MAGI-2 的程序和权重适用 [MAGI 模型社区许可证](freevideo_engine/licenses/MAGI-Model-Community-License-Agreement.txt)。可选下载的图像模型适用各自的许可证，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

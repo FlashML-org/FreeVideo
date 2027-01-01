@@ -3,6 +3,7 @@
 ## Models
 
 - [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax: the base model.
+- [MAGI-2](https://huggingface.co/sand-ai/MAGI-2) by Sand.ai: a video model.
 - [VDN-H3](https://github.com/OpenVDN/vdn-minimax-h3) by [OpenVDN](https://github.com/OpenVDN): an 8-step model with the hybrid attention of [Video DeltaNet](https://arxiv.org/abs/2609.20744).
 - [pi-H3](https://huggingface.co/Lakonik/pi-H3) by Hansheng Chen and coauthors: the 2-step adapter of the fastest mode.
 - Accelerations for MiniMax H3 that can be chosen in the launcher: [lightx2v Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo) by lightx2v,
@@ -37,7 +38,9 @@ We also thank the following projects:
 [Hugging Face Transformers](https://github.com/huggingface/transformers),
 [SageAttention](https://github.com/thu-ml/SageAttention),
 the [MiniMax H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler),
-the text encoder weights prepared by [t8star](https://huggingface.co/t8star) and
+[MAGI-2](https://github.com/SandAI-org/MAGI-2) by Sand.ai and [ComfyUI-MAGI2-Mamad](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad) by mamad8c, which the MAGI-2 program is adapted from,
+the text encoder weights prepared by [t8star](https://huggingface.co/t8star),
+the MAGI-2 weights prepared by [Alissonerdx](https://huggingface.co/Alissonerdx) and
 [Qt for Python](https://doc.qt.io/qtforpython-6/).
 
 Licenses of third-party components are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
