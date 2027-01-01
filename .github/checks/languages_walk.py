@@ -41,6 +41,12 @@ def packed():
     return [*tags, 'zh-Hans']
 
 
+def translations(tag):
+    from freevideo_engine.i18n import language_file
+    said = language_file(tag)
+    return {other.strip() for own, other in said.items() if isinstance(other, str) and other.strip() != own.strip()}
+
+
 def window(tags):
     for name, value in (('windows_ux.browser_routes', []), ('graphics_card.cards', None), ('launcher_session.Session.auto_update_due', False),
                         ('launcher_session.Session.failed_start_update_due', False)):
@@ -138,6 +144,8 @@ def page():
                 with tab.expect_navigation(timeout=30000, wait_until='domcontentloaded'):
                     tab.click('.fvset-row .fvset-button[data-kind=fill]', timeout=15000)
                 tab.wait_for_function('tag => document.documentElement.lang === tag', arg=tag, timeout=30000)
+            words = translations('fr')
+            say(len(words) > 1000, 'the French of the package', len(words))
             first = views('english')
             say(tab.evaluate('document.documentElement.lang') == 'en', 'the page starts in English')
             choose('Français', 'fr')
@@ -148,7 +156,8 @@ def page():
             choose('English', 'en')
             again = views('english-again')
             # A hint for the first visit is not said twice, and a number may have moved on: what counts is that no French is left and the English is there.
-            left = {view: sorted(again[view] & (french[view] - first[view])) for view in VIEWS}
+            # A model's name is the same in both, and may be drawn a moment later than the page: French is what the package's French file has in other words than the English.
+            left = {view: sorted(again[view] & (french[view] - first[view]) & words) for view in VIEWS}
             gone = {view: sorted(first[view] - again[view]) for view in VIEWS}
             say(tab.evaluate('document.documentElement.lang') == 'en' and not any(left.values()), 'English is chosen again, and no French is left', left)
             say(all(len(gone[view]) <= max(3, len(first[view]) // 10) for view in VIEWS), 'and the words of before are there', gone)

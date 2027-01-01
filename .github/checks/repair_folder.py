@@ -37,6 +37,37 @@ def icacls(*arguments):
     return done.returncode == 0
 
 
+def plain_person():
+    """An administrator's process may hold rights that pass over every permission (backup, restore, taking ownership). A person's programs have them
+    switched off; here they are switched off too, for this process and what it starts. Prints what was on."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Luid(ctypes.Structure):
+        _fields_ = [('low', w.DWORD), ('high', w.LONG)]
+
+    class One(ctypes.Structure):
+        _pack_ = 4
+        _fields_ = [('luid', Luid), ('how', w.DWORD)]
+
+    class Privileges(ctypes.Structure):
+        _fields_ = [('count', w.DWORD), ('one', One)]
+    advapi, kernel = ctypes.WinDLL('advapi32', use_last_error=True), ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    advapi.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)]
+    advapi.LookupPrivilegeValueW.argtypes = [w.LPCWSTR, w.LPCWSTR, ctypes.POINTER(Luid)]
+    advapi.AdjustTokenPrivileges.argtypes = [w.HANDLE, w.BOOL, ctypes.c_void_p, w.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    token = w.HANDLE()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x28, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    for name in ('SeBackupPrivilege', 'SeRestorePrivilege', 'SeTakeOwnershipPrivilege'):
+        wanted, before, size = Privileges(1), Privileges(), w.DWORD()
+        if not advapi.LookupPrivilegeValueW(None, name, ctypes.byref(wanted.one.luid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        done = advapi.AdjustTokenPrivileges(token, False, ctypes.byref(wanted), ctypes.sizeof(before), ctypes.byref(before), ctypes.byref(size))
+        print('  ', name, 'was on, now off' if done and before.count else 'was off or is not held', ctypes.get_last_error(), flush=True)
+
+
 def lock(root, folder):
     """Nobody but the system may do anything with the folder; above it people may change things, but not delete what is in there by that alone."""
     if not WINDOWS:
@@ -65,6 +96,8 @@ def main():
     folder = vdn / dependencies['vdn']['diffusers_subdirectory']
     (folder / 'inside').mkdir(parents=True)
     (folder / 'inside' / 'kept.txt').write_text('kept', encoding='utf-8')
+    if WINDOWS:
+        plain_person()
     say(moved(folder) == '', 'before, the folder can be moved')
     say(lock(engine, folder), 'the folder is locked')
     say(moved(folder) != '', 'then it cannot be moved', moved(folder))

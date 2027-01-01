@@ -1,0 +1,152 @@
+name: once-more
+
+# Checks which looked for something where the new version no longer keeps it, or which the runner's account walked past, once more with
+# the package of one packaging run: nothing is built here. Only where one of these files itself changes.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/once-more.yml
+      - .github/checks/desktop_refused.py
+      - .github/checks/repair_folder.py
+      - .github/checks/languages_walk.py
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: once-more-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  PACKED_BY: '53124512477'
+  PACKAGE: '718EDFCFEC204979EA23F4F934068F8A0932C55E00B79F959D25063233F93516'
+
+jobs:
+  windows-desktop-refused:
+    # Windows lets no icon onto the desktop, or another program has the icon open; what is said, and what is kept. Its log is read before the release: anything but VERDICT: PASS is red.
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [refused-en, refused-zh, older-en, held-en, read-en, copies-en]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+          run-id: ${{ env.PACKED_BY }}
+          github-token: ${{ github.token }}
+      - name: Opened, refused, allowed again
+        shell: pwsh
+        run: |
+          function fetch($version) {
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/rel/$version" | Out-Null
+            foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+              curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/rel/$version/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$version/$name"
+              if ($LASTEXITCODE) { throw "$version $name was not downloaded" }
+            }
+          }
+          $rel = Join-Path $env:RUNNER_TEMP 'rel'
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $env:PACKAGE) { throw 'this is another package' }
+          $build = (Get-ChildItem new -Recurse -Filter launcher-build.json).FullName
+          python -B .github/checks/back_check.py describe $exe $build $rel/new
+          if ($LASTEXITCODE) { throw 'the new package was not described' }
+          fetch 'v0.8.2'
+          $case, $language = $env:CASE -split '-'
+          python -B .github/checks/desktop_refused.py $case $language $env:RUNNER_TEMP/walk "$rel/v0.8.2" "$rel/new"
+          exit $LASTEXITCODE
+      - name: The pictures of every window
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-desktop-refused-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/walk/screens
+            ${{ runner.temp }}/walk/logs
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-again:
+    # A folder nobody may move, the installer's own line about it and its key; and every language in the window and on the page, and back.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt playwright==1.55.0
+          exit $LASTEXITCODE
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+          run-id: ${{ env.PACKED_BY }}
+          github-token: ${{ github.token }}
+      - name: The source inside the package
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $env:PACKAGE) { throw 'this is another package' }
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of the new version was not read' }
+          whoami /priv
+      - name: A folder that cannot be moved, and Fix and retry
+        shell: pwsh
+        run: |
+          $red = 0
+          foreach ($language in 'en', 'zh') {
+            python -B .github/checks/repair_folder.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/repair-$language $language
+            if ($LASTEXITCODE) { $red = 1 }
+          }
+          exit $red
+      - name: Every language, and back
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $env:FV_CHROMIUM = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+          python -B .github/checks/languages_walk.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/languages
+          exit $LASTEXITCODE
+      - name: The pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-again
+          path: |
+            ${{ runner.temp }}/repair-*/*.png
+            ${{ runner.temp }}/languages/*.png
+          if-no-files-found: ignore
+          retention-days: 7
