@@ -7,6 +7,7 @@ on:
       - .github/workflows/start-seen.yml
       - .github/checks/start_seen.py
       - .github/checks/open_ways.py
+      - .github/checks/opening_pieces.py
       - scripts/start_window.py
       - scripts/start_window/**
       - freevideo_engine/start_program.*
@@ -80,7 +81,7 @@ jobs:
   ways:
     # Where the seconds of an opening go: FreeVideo.exe as it is, with the files of an earlier start, and as a folder that stays.
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8

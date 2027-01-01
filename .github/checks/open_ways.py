@@ -8,7 +8,8 @@ kept     the same file, told where the files of an earlier start are (the three 
 folder   those same files in a folder that stays, with the program of a folder build beside them: nothing is unpacked
 
 All three are opened by Explorer's own call, in a stand-in installation. The release is the published one and is not changed. Afterwards:
-how long it takes to look at every one of the files, and to read them all for their fingerprints. Nothing here says good or bad but
+how long it takes to look at every one of the files, and to read them all for their fingerprints; how a folder ends that lacks a library;
+and what FreeVideo's own code does before its window (opening_pieces.py). While it is open the first time, its files get second names. Nothing here says good or bad but
 this: each way opens FreeVideo each time, and the protection finds nothing in the folder and takes nothing from it."""
 import hashlib
 import json
@@ -16,6 +17,7 @@ import os
 from pathlib import Path
 import shutil
 import statistics
+import subprocess
 import sys
 import time
 
@@ -66,6 +68,67 @@ def files(folder):
     return sorted(path for path in folder.rglob('*') if path.is_file())
 
 
+def second_names(there, to):
+    """A second name for each file while FreeVideo has them open: which of them that works for."""
+    done, failed = 0, []
+    for path in files(there):
+        target = to / path.relative_to(there)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(path, target)
+            done += 1
+        except OSError as error:
+            failed.append('%s: %s' % (path.name, error))
+    return dict(made=done, failed=len(failed), first=failed[:2])
+
+
+def same_as(one, other):
+    return sum((other / path.relative_to(one)).read_bytes() == path.read_bytes() for path in files(one))
+
+
+def spoiled(computer, folder, work):
+    """How a folder that lacks one library, or has one with other content of the same size, ends: what is seen, and whether it runs on."""
+    for number, (name, how) in enumerate((('python312.dll', 'gone'), ('Qt6Gui.dll', 'gone'), ('Qt6Gui.dll', 'other content'))):
+        copy = work / ('spoiled %d' % number)
+        shutil.copytree(folder, copy)
+        path = next(path for path in files(copy) if path.name.lower() == name.lower())
+        size = path.stat().st_size
+        path.unlink()
+        if how != 'gone':
+            path.write_bytes(bytes(size))
+        computer.icon(str(copy / 'FreeVideo.exe'))()
+        began, seen = time.monotonic(), []
+        while time.monotonic() - began < 40:
+            now = dict(windows=len(first_click.windows_now()), boxes=first_click.boxes(), runs=len(computer.launchers()))
+            if not seen or seen[-1][1] != now:
+                seen.append((round(time.monotonic() - began, 1), now))
+            time.sleep(.2)
+        print('SPOILED', name, how, json.dumps(seen), flush=True)
+        computer.close()
+        time.sleep(3)
+
+
+def pieces(computer, kept, program, work):
+    """Where the seconds of FreeVideo's own code go: as it is installed here, and for a person without anything."""
+    new = dict(computer.env)
+    for key, name in dict(FREEVIDEO_LAUNCHER_HOME='home', FREEVIDEO_DOCUMENTS_HOME='documents', LOCALAPPDATA='local', TEMP='temp', TMP='temp', USERPROFILE='person').items():
+        new[key] = str(work / 'nobody' / name)
+        Path(new[key]).mkdir(parents=True, exist_ok=True)
+    for title, env in (('installed', computer.env), ('nothing installed', new)):
+        for more in ((), (), ('profile',)):
+            print('PIECES', title, *more, flush=True)
+            out = work / 'pieces.txt'
+            try:
+                with out.open('w', encoding='utf-8') as file:       # a file: what it starts would keep a pipe open
+                    code = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(Path(__file__).with_name('opening_pieces.py')), str(kept), 'program=%s' % program, *more],
+                                          env=env, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, timeout=150).returncode
+            except subprocess.TimeoutExpired:
+                code = 'not within 150 s'
+            print(out.read_text(encoding='utf-8', errors='replace')[-30000:], 'ended with', code, flush=True)
+            computer.close()
+            time.sleep(3)
+
+
 def main():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('this changes the protection of Windows and ends programs: it runs only on a computer of GitHub that is thrown away afterwards')
@@ -90,7 +153,11 @@ def main():
         kept, folder = work / 'kept/_MEI00000000', work / 'folder'
         shutil.copytree(there, kept)
         shutil.copytree(there, folder / '_internal')
+        second = second_names(there, work / 'second')
         first_click.nothing_runs(computer)
+        time.sleep(3)
+        print('second names: %s; after FreeVideo ended its own folder is %s and %d of the second names still read as before' % (
+            second, 'there' if there.exists() else 'gone', same_as(work / 'second', kept)), flush=True)
         shutil.copy2(made, folder / 'FreeVideo.exe')
         rows = files(kept)
         print('files: %d, %.0f MB; the program of the folder build: %.1f MB' % (len(rows), sum(path.stat().st_size for path in rows) / 1e6, made.stat().st_size / 1e6), flush=True)
@@ -141,6 +208,8 @@ def main():
             for path in files(folder):
                 hashlib.sha256(path.read_bytes()).digest()
             print('protected: every file looked at in %.2f s, read for its fingerprint in %.2f s (%.0f MB)' % (looked, time.monotonic() - began - looked, sizes / 1e6), flush=True)
+        first_click.aside(spoiled, computer, folder, work)
+        first_click.aside(pieces, computer, kept, program, work)
     finally:
         computer.close()
         for icon in icons:
