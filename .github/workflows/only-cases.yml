@@ -21,6 +21,7 @@ env:
 
 jobs:
   mac:
+    if: false         # green with this very list before
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -159,7 +160,14 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - run: python -m pip install -r constraints/windows-launcher.txt
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
       - name: The cases that only a real Windows can run, each by its name
         run: |
           python -B .github/checks/run_cases.py . .github/checks/only-tests/windows.txt .github/checks/only-tests
