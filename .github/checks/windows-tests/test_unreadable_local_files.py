@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from freevideo_engine import compatibility, installed_files, launcher_update, resource_history
+from freevideo_engine import compatibility, installed_files, launcher_update, resource_history, shared_file
 from freevideo_engine.compatibility import Store, check_installation
 from freevideo_engine.launcher_session import Session
 from freevideo_engine.launcher_settings import Store as Settings
@@ -249,6 +249,28 @@ class CompatibilityFileTests(Files):
                 self.assertEqual(worker.returncode, 0, error.decode(errors='replace'))
             self.assertEqual(len(list(root.glob('compatibility.sqlite3.damaged-*'))), 1)
             self.assertEqual(Store(root).status(IDENTITY)['level'], 3)
+
+    def test_a_file_another_process_only_looks_at_is_set_aside_a_moment_later(self):
+        rename = Path.rename
+        for refused in ('compatibility.sqlite3', 'compatibility.sqlite3-journal'):
+            root, left = self.installation('looked-at-' + refused[-7:]), [2]
+            path = root / 'compatibility.sqlite3'
+            KINDS['garbage'](path)
+            path.with_name(path.name + '-journal').write_bytes(b'what was there before')
+
+            def looked_at(this, target):
+                if this.name == refused and left[0]:
+                    left[0] -= 1
+                    raise PermissionError(13, 'in use')
+                return rename(this, target)
+            with self.subTest(refused=refused), patch.object(Path, 'rename', looked_at), patch.object(shared_file, 'windows', lambda: True):
+                if refused == path.name:
+                    self.assertEqual(Store(root).set(IDENTITY, 3, True)['level'], 3)
+                    self.assertEqual(Store(root).status(IDENTITY)['level'], 3)
+                else:               # SQLite itself may take the journal away first
+                    self.assertTrue(compatibility.set_aside(path, lambda _: True))
+                self.assertEqual(left, [0])
+                self.assertEqual(len([one for one in root.glob('compatibility.sqlite3.damaged-*') if not one.name.endswith('-journal')]), 1)
 
     def test_a_file_that_cannot_be_renamed_keeps_its_journal(self):
         root = self.installation()
