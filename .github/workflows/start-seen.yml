@@ -3,6 +3,7 @@ name: start-seen
 # FreeVideo's icon with the small program behind it, on a real Windows desktop. Only where one of these files itself changes.
 on:
   pull_request:
+    types: [labeled]
     paths:
       - .github/workflows/start-seen.yml
       - .github/checks/start_seen.py

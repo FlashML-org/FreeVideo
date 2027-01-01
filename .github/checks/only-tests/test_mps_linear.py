@@ -86,8 +86,14 @@ class MPSProjectionTests(unittest.TestCase):
 
     @unittest.skipUnless(torch.backends.mps.is_available(), 'Native MPS required')
     def test_projection_mps(self):
+        import gc
         from freevideo_engine.backends import get_backend
-        get_backend('mps').configure_budget(2**30, reserve_bytes=2 * 2**30)
+        # The cases before it leave their reduction workspace behind in this process (test_frame_mean_mps).
+        gc.collect()
+        backend = get_backend('mps')
+        backend.empty_cache()
+        print(dict(operation='row_projection', held_bytes=torch.mps.current_allocated_memory(), driver_bytes=torch.mps.driver_allocated_memory()), flush=True)
+        backend.configure_budget(2 * 2**30, reserve_bytes=2 * 2**30)
         self.compare_projection('mps')
 
     def test_projection_guards(self):

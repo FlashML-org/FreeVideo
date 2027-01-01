@@ -52,6 +52,9 @@ class Said(unittest.TextTestResult):
 def inside(source, names):
     sys.path.insert(0, source)
     os.chdir(source)
+    if sys.platform == 'darwin' and os.environ.get('FREEVIDEO_VDN_ROOT'):           # where the program itself puts its model code (macos_vdn.activate)
+        from freevideo_engine.macos_vdn import prepare
+        sys.path.insert(0, str(prepare(Path(os.environ['FREEVIDEO_VDN_ROOT']), Path(os.environ['CASES_SAID']).parent)))
     unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=Said).run(unittest.defaultTestLoader.loadTestsFromNames(['tests.' + name for name in names]))
 
 

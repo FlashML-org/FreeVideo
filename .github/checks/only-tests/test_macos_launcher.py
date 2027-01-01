@@ -15,31 +15,44 @@ from freevideo_engine.comfy_setup import SetupRunner
 class MacLauncherTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'Native Mac socket lifecycle')
     def test_native_port_check_reopens_time_wait_but_rejects_listener(self):
+        """A port something listens on is passed over for the next one; a port whose last connection has only just ended is taken again."""
         import socket
-        from freevideo_engine.comfy_launcher_runtime import Controller
+        from freevideo_engine.comfy_launcher_runtime import Controller, bind_check
         source = Path(__file__).resolve().parents[1]
         controller = Controller(source)
+
+        class PortChosen(Exception):
+            pass
+
+        def opened_at():
+            controller.selection = dict(ready=True, root=folder, engine=folder, source=str(source), python=None,
+                                        url='http://127.0.0.1:%d' % address[1])
+            # The Python of the page comes after the port: nothing is prepared or started by this test.
+            with self.assertRaises(PortChosen):
+                controller._connect()
+            return int(controller.selection['url'].rpartition(':')[2])
         with tempfile.TemporaryDirectory() as folder, socket.socket() as server:
             server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             server.bind(('127.0.0.1', 0)); server.listen()
             address = server.getsockname()
-            controller.selection = dict(ready=True, root=folder, engine=folder,
-                source=str(source), python=None, url='http://127.0.0.1:%d' % address[1])
-            with patch.object(controller, 'ensure_shortcut'), \
+            with patch.object(controller, 'ensure_shortcut'), patch.object(controller, '_page_python', side_effect=PortChosen), \
                     patch('freevideo_engine.comfy_launcher_runtime.server_info', return_value={'status': 'offline'}):
-                with self.assertRaisesRegex(ValueError, 'port is in use'):
-                    controller._connect()
+                with self.assertRaises(OSError):
+                    bind_check(*address)
+                self.assertGreater(opened_at(), address[1])
                 with socket.socket() as client:
+                    client.settimeout(20); server.settimeout(20)
                     client.connect(address)
-                    accepted, _ = server.accept()
+                    while True:             # the launcher looked whether something answers here: its connections come first
+                        accepted, peer = server.accept()
+                        if peer == client.getsockname():
+                            break
+                        accepted.close()
                     accepted.shutdown(socket.SHUT_WR)
                     client.recv(1)
                     accepted.close()
                 server.close()
-                # Reaching the next validation means TIME_WAIT passed the
-                # bind check; no server/environment is created by this test.
-                with self.assertRaisesRegex(ValueError, 'could not prepare its files \\(missing\\)'):
-                    controller._connect()
+                self.assertEqual(opened_at(), address[1])
 
     def setUp(self):
         self.current = dict(schema=1, repository=updates.REPOSITORY, channel=updates.MAC_CHANNEL,
