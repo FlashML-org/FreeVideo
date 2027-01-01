@@ -24,6 +24,7 @@ import time
 from . import canvas_cast, canvas_prompts, canvas_store
 from .canvas_box import card_box, card_size
 from .canvas_store import CanvasError
+from .video_request import new_card
 
 GAP = 40
 BESIDE = 120                         # room to the card a new one stands right of: a link between them runs level (links/geometry.ts)
@@ -251,6 +252,8 @@ def merged(now, settings, kind=None):
                 value.pop(noted, None)
     if kind != 'shot':
         return value
+    if settings.get('quality') is not None and 'by_model' not in settings:
+        value.pop('by_model', None)         # a quality named here is that of the video whichever model makes it (video_request.BY_MODEL)
     aspect, size = settings.get('aspect'), canvas_store._size(now or {})
     named = isinstance(aspect, str) and canvas_store.FRAME.fullmatch(aspect)
     if named and size and not {'width', 'height', 'megapixels'} & settings.keys():
@@ -273,6 +276,8 @@ def merged_settings(document, operations):
         kind, identity = (operation.get('op'), operation.get('id')) if isinstance(operation, dict) else (None, None)
         card = operation.get('card') if kind == 'add' else None
         if isinstance(card, dict) and isinstance(card.get('id'), str):
+            card = new_card(card)
+            operation = dict(operation, card=card)
             now[card['id']], types[card['id']] = card.get('settings'), card.get('type')
         fields = operation.get('set') if kind == 'update' and isinstance(identity, str) else None
         if isinstance(fields, dict) and isinstance(fields.get('settings'), dict):
@@ -644,7 +649,7 @@ class CanvasOps:
                     value['rect'] = place_before(document, card_size(value), into[0])
                 else:
                     value['rect'] = free_place(document, card_size(value), anchor)
-            operations = [dict(op='add', card=value)]
+            operations = [dict(op='add', card=new_card(value))]
             for index, link in enumerate(links):
                 operations.append(dict(op='link', link=numbered(self._link(document, link, link_ids[index], f'/links/{index}', new=identity), index)))
             if group is not None:
@@ -682,7 +687,7 @@ class CanvasOps:
                 value = dict(row['card'], id=ids[row['key']])
                 rows.append((value['id'], value, [(ids.get(link['from'], link['from']), link.get('use')) for link in links]))
                 there[value['id']] = dict(value, type=value.get('type'))
-                adding.append(dict(op='add', card=value))
+                adding.append(dict(op='add', card=new_card(value)))
                 for index, (link, (source, _), number) in enumerate(zip(links, rows[-1][2], numbers_of(links))):
                     linking.append((f'/cards/{at}/links/{index}', self._link(
                         placed, dict(link, **{'from': source, 'to': value['id'], 'order': number}),

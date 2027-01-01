@@ -21,6 +21,8 @@ Under /freevideo/levels, for this computer's page and the devices the user let i
 - POST   /{id}/restore    the last of these taken back
 - POST   /{id}/again      one that was given up after it failed for two videos in a row is tried again
 - PUT    /order           {ids}: the saved ones in this order
+- POST   /model           {model}: videos are made with this video model from now on; the levels are then that model's own
+All of them are about the video model in use (chosen_video_model), which `video_model` of the list names where it is not the usual one.
 Every write answers with the list. It carries X-FreeVideo-Canvas: 1. An error is {error: {code}}.
 """
 import copy
@@ -33,6 +35,7 @@ from collections import OrderedDict
 
 from . import accel_sets, level_changes, level_choices
 from .accel_again import ONCE
+from .chosen_video_model import OWN, choose, current
 
 BUILT_IN = ('fast', 'light', 'medium', 'high', 'max')
 FIELDS = ('acceleration', 'first', 'second', 'size', 'cache')
@@ -43,6 +46,24 @@ KEPT_DAYS = 30          # a deleted one can be put back
 GONE = 50
 HEADER = 'X-FreeVideo-Canvas'
 PREFIX = '/freevideo/levels'
+
+
+def offered(data, family=OWN):
+    """The levels that come with a model: the five of the usual one, and those of another that it has a row for in recommended.json.
+    One more there is one more on every page."""
+    if family == OWN:
+        return BUILT_IN
+    there = {row['when'].get('tier') for row in data['rows']}
+    return tuple(name for name in BUILT_IN if name in there)
+
+
+def level_of(data, family, identity):
+    """`identity`, or where the model has none of that name of those that come with one, the next below it that it has, else its first.
+    A person's own is given back as it is."""
+    names = offered(data, family)
+    if identity in names or identity not in BUILT_IN or not names:
+        return identity
+    return next((name for name in reversed(names) if BUILT_IN.index(name) < BUILT_IN.index(identity)), names[0])
 
 
 class LevelError(Exception):
@@ -60,6 +81,7 @@ class Levels:
         from .accel_bench import Bench
         self.sets, self.data, self.machine, self.rows, self.page = sets, data, machine, rows, page
         self.bench, self.known, self.files = Bench(data, machine), known, files
+        self.family = sets.family
 
     # ---- a stack and its five fields ---------------------------------------------------------------------------
     def _row(self, piece):
@@ -275,6 +297,7 @@ class Levels:
         # A download that goes on is no other list.
         seen = hashlib.sha256(json.dumps([{name: row[name] for name in row if name != 'missing'} for row in rows], sort_keys=True, default=str).encode()).hexdigest()[:12]
         return dict(rev='%x-%x-%s' % (*(self.sets.stamp() or (0, 0)), seen), levels=rows, unsaved=unsaved, **({} if self.known else dict(unknown=True)),
+                    **({} if self.family == OWN else dict(video_model=self.family)),
                     moved={at: one for at, one in kept['moved'].items() if any(row['id'] == one for row in rows)} if isinstance(kept.get('moved'), dict) else {})
 
     # ---- what a person does ------------------------------------------------------------------------------------
@@ -544,13 +567,14 @@ class _Held(accel_sets.Sets):
         return None
 
 
-def here(root, held=False):
-    """The levels of an installation, on the computer it is on; `held`: the five as we made them, without the file."""
+def here(root, held=False, family=OWN):
+    """The levels of an installation, on the computer it is on; `held`: the five as we made them, without the file. `family`: of
+    which video model. The usual one's are what is asked for wherever nothing else is said, also while another one is in use."""
     from . import accel_use
     from .accel_page import any_machine
     from .schemes import resolve
-    sets, page = (_Held if held else accel_sets.Sets)(root), accel_use.shown()
-    data = accel_use._data(sets.read())
+    sets, page = (_Held if held else accel_sets.Sets)(root, family), accel_use.shown()
+    data = accel_use._data(sets.read(), family)
     if not page:
         from .schemes.read import eight_first
         data = eight_first(data)
@@ -602,13 +626,15 @@ def _folder(root):
     return root() if callable(root) else root
 
 
-def numbers(root, identity):
+def numbers(root, identity, family=None):
     """What a request says for a level: {id, at, request} with everything written out (accel_page.as_request), so that a later change
     of the level changes nothing that waits. None: one of the five as we made it, or one that cannot be had here, which is made so.
-    LevelError: there is no such level, or a saved one cannot be made on this computer."""
+    LevelError: there is no such level, or a saved one cannot be made on this computer. `family`: a level of that video model, not of the
+    one in use."""
     folder = _folder(root)
-    kept = _read(accel_sets.Sets(folder))
-    if identity in BUILT_IN and identity not in kept['levels'] and identity not in kept['waiting']:
+    family = family or current(folder, installed=True)
+    kept = _read(accel_sets.Sets(folder, family))
+    if family == OWN and identity in BUILT_IN and identity not in kept['levels'] and identity not in kept['waiting']:
         return None                     # nearly always: nothing else is read
     if identity.startswith(ONCE):       # as an earlier video was made, of no level (accel_again)
         with _seen_lock:
@@ -616,14 +642,16 @@ def numbers(root, identity):
         if said is None:
             raise LevelError(404, 'absent')
         return dict(id=identity, at=identity, request=said)
-    return _asked(here(folder).listing()['levels'], identity)
+    known = here(folder, family=family)
+    return _asked(known.listing()['levels'], level_of(known.bench.data, family, identity), family)
 
 
-def _asked(rows, identity):
+def _asked(rows, identity, family=OWN):
     row = next((row for row in rows if row['id'] == identity), None)
     if row is None and identity not in BUILT_IN:
         raise LevelError(404, 'absent')
-    if row is not None and row['usable'] and (row['own'] or row['changed']):
+    # What a level of another model than the usual one is made with is always written out: nothing else says it.
+    if row is not None and row['usable'] and (row['own'] or row['changed'] or family != OWN):
         return dict(id=identity, at=row['at'], request=row['request'])
     if row is not None and row['own']:
         raise LevelError(409, 'not_here')
@@ -640,6 +668,36 @@ def _why_not(row, why=None):
     return dict(name=(row.get('piece_name') or (lacks[0] if lacks else ''))[:200], why=said)
 
 
+def video_model(root):
+    """The video model the levels are of now (chosen_video_model.current), also while its files are still to come."""
+    return current(_folder(root))
+
+
+def video_steps(root, identity, family, steps=None):
+    """(steps, options) of a level of this video model, for a request that names the model and not its steps; None: it has no such
+    level, or it cannot be read now. A saved level is that model's own only; for one of the five that the model has not, it is made at
+    the next below (level_of). `steps`: a number of the request's own, made the way of the first of the five that has as many or more, so
+    that few steps are never made the way that needs many."""
+    try:
+        known = here(_folder(root), family=family)
+        identity = level_of(known.bench.data, family, identity)
+        found = known.listing()['levels']
+        said = next((row['request'] for row in found if row['id'] == identity), None)
+        if steps is not None and (said is None or said['base_steps'] != steps):
+            five = sorted((row['request'] for row in found if row['id'] in BUILT_IN and row['request']), key=lambda one: one['base_steps'])
+            near = next((one for one in five if one['base_steps'] >= steps), five[-1] if five else None)
+            said = near and dict(near, base_steps=steps)
+    except Exception as error:          # noqa: BLE001 - the video is made with the steps its model is usually made with
+        logging.warning('[FreeVideo] The steps of a quality level could not be read (%s).', type(error).__name__)
+        return None
+    return (said['base_steps'], dict(said.get('video_options') or {})) if said and said.get('video_model', OWN) == family else None
+
+
+def video_levels(root, family):
+    """[{id, steps}] of the levels this video model has now, in the order they are shown."""
+    return [dict(id=row['id'], steps=(row['request'] or {}).get('base_steps')) for row in here(_folder(root), family=family).listing()['levels']]
+
+
 def not_used(root, identity, why=None, parts=False):
     """{name, why} of the acceleration a person put on this level, for a video that is made without it; None: the level is as we made
     it. `why` (NOT_USED) is worked out here: with files gone, or on a computer that cannot use it, that is the reason whatever was
@@ -653,7 +711,7 @@ def not_used(root, identity, why=None, parts=False):
             return said and dict(name=said['name'], why=said['why'])
         if identity.startswith(ONCE):   # as an earlier video was made: no level has its name
             return dict(name='', why=why or 'asked')
-        levels = here(_folder(root))
+        levels = here(_folder(root), family=current(_folder(root)))
         row = next((row for row in levels.listing()['levels'] if row['id'] == identity), None)
         if row is None:
             return None if identity in BUILT_IN else dict(name='', why='deleted')
@@ -703,10 +761,14 @@ def kept(root, at):
     if said:
         return dict(at=at, request=said)
     folder = _folder(root)
-    said = _read(accel_sets.Sets(folder))
-    if not at or not said['levels'] and not said['sets']:
-        return None
-    return next((dict(at=at, request=row['request']) for row in here(folder).listing()['levels'] if row['at'] == at and row['request']), None)
+    for family in dict.fromkeys((OWN, current(folder))) if at else ():
+        said = _read(accel_sets.Sets(folder, family))
+        if family == OWN and not said['levels'] and not said['sets']:
+            continue
+        found = next((dict(at=at, request=row['request']) for row in here(folder, family=family).listing()['levels'] if row['at'] == at and row['request']), None)
+        if found:
+            return found
+    return None
 
 
 def not_used_at(root, at, why):
@@ -719,9 +781,12 @@ def not_used_at(root, at, why):
     return identity and not_used(root, identity, why)
 
 
-def changed(root):
-    """Which of the five are not as we made them now; none where that cannot be read."""
+def changed(root, family=None):
+    """Which of the five are not as we made them for the usual model: all of them while another one is in use. None where that
+    cannot be read. `family`: of that video model, whichever is in use."""
     try:
+        if (family or current(_folder(root), installed=True)) != OWN:
+            return set(BUILT_IN)
         return set(_read(accel_sets.Sets(_folder(root)))['levels']) & set(BUILT_IN)
     except (OSError, ValueError):
         return set()
@@ -732,8 +797,9 @@ def ready(root, asked=False):
     from . import accel_use
     try:
         folder = _folder(root)
-        kept = _read(accel_sets.Sets(folder))
-        if accel_use.shown() and (asked or kept['levels'] or kept['waiting']):
+        family = current(folder)
+        kept = _read(accel_sets.Sets(folder, family))
+        if accel_use.shown() and (asked or family != OWN or kept['levels'] or kept['waiting']):
             accel_use.machine(folder, accel_use.ANSWER)
     except Exception as error:          # noqa: BLE001 - it is made all the same, as what is known then says
         logging.warning('[FreeVideo] A video is made before the computer was looked at (%s).', type(error).__name__)
@@ -764,14 +830,26 @@ def register_routes(server, web, root):
         try:
             admit(request, write)
             body = await _read_json(request, 64 * 1024) if write and request.can_read_body else {}
+            values = request.query
+            wanted = None if write else values.get('video_model')
+
+            def asked_of():
+                """The model whose levels are read where the page names one: a canvas has cards of several."""
+                if not wanted or wanted == OWN:
+                    return wanted
+                from . import video_models
+                if video_models.find(wanted) is None:
+                    raise LevelError(404, 'absent')
+                return wanted
 
             def run():
                 try:
-                    levels = here(root())       # it may wait until the computer was looked at: with no lock held
+                    family = asked_of() or current(root())
+                    levels = here(root(), family=family)       # it may wait until the computer was looked at: with no lock held
                 except OSError:
                     if write:
                         raise
-                    return dict(here(root(), held=True).listing(), unread=True)
+                    return dict(here(root(), held=True, family=family).listing(), unread=True)
                 if not write:
                     return work(levels, body)
                 with _lock:
@@ -810,6 +888,18 @@ def register_routes(server, web, root):
     @server.routes.put(PREFIX + '/order')
     async def level_order(request):
         return await answered(request, lambda levels, body: levels.order(body.get('ids')))
+
+    @server.routes.post(PREFIX + '/model')
+    async def level_model(request):
+        def work(_levels, body):
+            if set(body) != {'model'} or not isinstance(body['model'], str):
+                raise LevelError(400, 'invalid_request')
+            try:
+                family = choose(root(), body['model'])
+            except ValueError:
+                raise LevelError(404, 'absent') from None
+            return here(root(), family=family).listing()
+        return await answered(request, work)
 
     @server.routes.patch(PREFIX + '/{id}')
     async def level_change(request):

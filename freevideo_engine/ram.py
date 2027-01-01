@@ -121,6 +121,8 @@ class ProcessMemory:
         self.pss_complete = True
         self.process_io = {}
         self.peak_tree_read = self.peak_tree_write = 0
+        self.earlier_io = None      # what the tree had read and written before this observation, where its root is older than that
+        self.started = time.clock_gettime(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else None
         # smaps_rollup kept per (pid, start tick) for pss_reuse_seconds: (monotonic time, VmRSS then, the rollup).
         self.rollups = {}
         self.last_tree = None
@@ -171,6 +173,7 @@ class ProcessMemory:
                       and live_available < self.full_available - PSS_REREAD_GROWTH_BYTES))
         self.last_tree = ordered
         tree_read = tree_write = 0
+        root_started = None
         incomplete = []
         self.estimated = False
         # /proc/PID/io includes waited-for children. Read parents before live
@@ -188,6 +191,8 @@ class ProcessMemory:
                 if fields[0] != 'Z':
                     tree_read += io['read_bytes']
                     tree_write += io['write_bytes']
+                if pid == root_pid:
+                    root_started = int(start_tick) / os.sysconf('SC_CLK_TCK')
             except (OSError, ValueError, KeyError, IndexError):
                 pass
             try:
@@ -233,6 +238,9 @@ class ProcessMemory:
         reclaimable = self.last_cgroup.get('reclaimable_available_bytes', group_available)
         inference_available = min(available, reclaimable) if reclaimable is not None else available
         self.peak_rss = max(self.peak_rss, rss)
+        if self.earlier_io is None and root_started is not None:
+            # A worker that is kept has read for earlier videos too. One started for this observation began with nothing.
+            self.earlier_io = (tree_read, tree_write) if self.started is not None and root_started < self.started - .1 else (0, 0)
         self.peak_tree_read = max(self.peak_tree_read, tree_read)
         self.peak_tree_write = max(self.peak_tree_write, tree_write)
         # Peaks record read figures only, never an estimate between reads.
@@ -294,6 +302,7 @@ class ProcessMemory:
                 'ram_observation_samples': self.samples,
                 'process_tree_disk_read_bytes': self.peak_tree_read,
                 'process_tree_disk_write_bytes': self.peak_tree_write,
+                'process_tree_earlier_disk_bytes': self.earlier_io,
                 'process_tree_io_version': 2,
                 'process_tree_io_scope': 'Maximum sampled live-tree sum, parents before children. Waited-child I/O rolls into the parent; exited PIDs are not added again. Sampling can miss I/O at exit; this is not cgroup disk accounting.',
                 'ram_observation_scope': 'Sampled worker and descendants; RSS sums may double-count shared pages, PSS apportions resident shared pages; unmapped file cache excluded. System MemAvailable is not process attribution.'}

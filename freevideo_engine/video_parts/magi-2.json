@@ -1,0 +1,142 @@
+{
+ "version": "1",
+ "repo": "FreeVideoAI/FreeVideo-MAGI-2",
+ "revision": "d50525fd87f195399e9dd7303e60a809bca566e2",
+ "modelscope": {
+  "repo": "FreeVideoAI/FreeVideo-MAGI-2",
+  "revision": "a0cbee3e1af69e365e038eba3f79a9793ca1bfd9"
+ },
+ "program": "magi2-program.tar.gz",
+ "weights": "magi2_qtip_2bit_layers5-34",
+ "command": [
+  "{python}",
+  "-B",
+  "-u",
+  "{program}/serve.py",
+  "--models",
+  "{weights}"
+ ],
+ "needs": {
+  "torch": "2.13",
+  "transformers": "5.15",
+  "tokenizers": "0.23",
+  "safetensors": "0.8",
+  "numpy": "2",
+  "av": "17.1",
+  "psutil": "7",
+  "pillow": "11"
+ },
+ "files": [
+  {
+   "file": "magi2-program.tar.gz",
+   "bytes": 4095840,
+   "sha256": "d65377c965c1ecc7f379b863d5e4f56cea4d186914d75da767b4cf405c95a63b",
+   "remote_file": "program/magi2-program.tar.gz"
+  },
+  {
+   "file": "ear_vae.pyt",
+   "remote_file": "decoders/ear_vae.pyt",
+   "bytes": 591453838,
+   "sha256": "0362dc7e96566869747dbe079b0a6d71c090b0a3a5d5077779e7be17c096d9d5"
+  },
+  {
+   "file": "wan2.2_vae.safetensors",
+   "remote_file": "decoders/wan2.2_vae.safetensors",
+   "bytes": 1409400960,
+   "sha256": "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"
+  },
+  {
+   "file": "magi2_dmd2_v3_4-6step_WIP_g0042.safetensors",
+   "remote_file": "lora/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors",
+   "bytes": 113280072,
+   "sha256": "585b6825aece1ddd41f399cbbce8c6ce0b1e72c09ab2717adb2a31f92e521091"
+  },
+  {
+   "file": "qwen3.5_27b_w4a8_int.safetensors",
+   "remote_file": "text-encoder/qwen3.5_27b_w4a8_int.safetensors",
+   "bytes": 18253926187,
+   "sha256": "418b9f9d3cf36605cb4c2b25449d2e8dc68c3f8ea404d7acbf0622a75dd9c9cb"
+  },
+  {
+   "file": "magi2_qtip_2bit_layers5-34.safetensors",
+   "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors",
+   "bytes": 137270249776,
+   "sha256": "e155e68a04a1683cb73a6c7dcd629455b75e83236aa424300a63cef105cb9bdb",
+   "slices": [
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-01",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-01",
+     "bytes": 14999879680,
+     "sha256": "30c7bd5fafa105d849302145240a9fd503d2fb3c15b907cdf8805641830cb558"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-02",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-02",
+     "bytes": 14999879680,
+     "sha256": "5c19b5514a5496501a5f2d150f3433955f03815cb9bc8faa0eef2e682018f6c8"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-03",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-03",
+     "bytes": 14999879680,
+     "sha256": "2a7e92ab2f214641079c386e873d92452ebf5126ed9a8260e3bf0e4990e244e8"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-04",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-04",
+     "bytes": 14999879680,
+     "sha256": "955f4107f7df83cad154198fa0166b958574e2bf7aa860cabad41d25cff413c0"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-05",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-05",
+     "bytes": 14999879680,
+     "sha256": "1f6484453fe18f044955ddd9b9f8a27a5f8f0ac85ea6a96dbf2db230d5456688"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-06",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-06",
+     "bytes": 14999879680,
+     "sha256": "592f9126188fbcf716c15338ce8732eccdd626dfc9a49bc1f0cbc21737fc9351"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-07",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-07",
+     "bytes": 14999879680,
+     "sha256": "d36b048f4dd6f8a9a56b0655c116e7e150c504e32916e16ae2ff521edff0b8ff"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-08",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-08",
+     "bytes": 14999879680,
+     "sha256": "bcf10d07e7d6ab8f459d1bb581fb9dac2e37c0701a0c09f29bb7a2fb1a089730"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-09",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-09",
+     "bytes": 14999879680,
+     "sha256": "77ea4d07c07231d70d612d9db4d9f3da36084e97253cffcb97d62eb76461d9fc"
+    },
+    {
+     "file": "magi2_qtip_2bit_layers5-34.safetensors.part-10",
+     "remote_file": "qtip-2/magi2_qtip_2bit_layers5-34.safetensors.part-10",
+     "bytes": 2271332656,
+     "sha256": "8de58488e199902af98c08bb7023199b5633ac002d0f802323cef199d04275c9"
+    }
+   ]
+  },
+  {
+   "file": "silero-vad/model.onnx",
+   "remote_file": "onnx/model.onnx",
+   "bytes": 2243022,
+   "sha256": "a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808",
+   "repo": "onnx-community/silero-vad",
+   "revision": "e71cae966052b992a7eca6b17738916ce0eca4ec",
+   "modelscope": {
+    "repo": "onnx-community/silero-vad",
+    "revision": "2f080fcc38651e65b738157ad84c3c980beb08cc",
+    "file": "onnx/model.onnx"
+   }
+  }
+ ]
+}

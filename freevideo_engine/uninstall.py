@@ -43,7 +43,7 @@ ENGINE = {
               'lora-fingerprints.json', 'check-receipt.json', 'portable-verified.json', 'prompt-vlm-report.json', 'prompt-vlm-check-counts.json', 'dubbing-report.json',
               'video-warm.json', 'video-warm-fast.log', 'video-warm-fast-request.json', 'video-warm-fast-result.json'),
     SETTINGS: ('user-data', 'canvas', 'skills', 'accel.json', 'added-loras.json', 'lora-triggers.json', 'encoder-paths.yaml', 'download-settings.json', 'optimization.json',
-               'resource-settings.json', 'output-settings.json', 'preview-settings.json', 'prompt-english.json', 'awake-settings.json', 'image-model.json', 'comfy-launcher.json', 'comfy-launcher.previous.json'),
+               'resource-settings.json', 'output-settings.json', 'preview-settings.json', 'prompt-english.json', 'awake-settings.json', 'image-model.json', 'video-model.json', 'comfy-launcher.json', 'comfy-launcher.previous.json'),
     WORKS: ('chains', 'continuations', 'library-tags.json'),
     BOTH: ('private-store',),
 }

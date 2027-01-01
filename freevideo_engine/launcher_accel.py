@@ -12,10 +12,12 @@ import threading
 import time
 
 from . import level_changes
+from .accel_sets import not_shown, trace
 from .portable import unopened
 
 POLL = 1.           # seconds between two looks at a download
 FRESH = 60.         # an answer younger than this is not asked for again
+AGAIN = 2., 5., 15., 30.    # seconds until a page that could not be made is tried again by itself; the last one from there on
 LOOK = 3.           # and at whether a video is being made, which asks ComfyUI
 
 
@@ -126,12 +128,16 @@ def installed_page(folder):
 
     base = engine_model_root(environ=dict(FREEVIDEO_HOME=str(folder)))
     store = Store(folder, default_providers(base, folder))
-    data = read.load()
-    return Page(folder, queue=store, version=__version__, data=data, links=Links(folder, store, lambda: loras(folder)) if takes_loras(data) else None,
+    from .chosen_video_model import current
+    data, family = read.load(), current(folder)
+    page = Page(folder, queue=store, version=__version__, data=data, links=Links(folder, store, lambda: loras(folder)) if takes_loras(data) else None,
                 wake=lambda: model_downloader.ensure_running(folder, base),
                 keep=lambda rows: keep_running(store, base, rows),
                 # The least any download leaves free; one that leaves more says so itself.
                 room=lambda: disk_space.free_bytes(base) - fast_pack.RESERVE, places=beside_places.Places(folder), words=words)
+    if family != read.OWN:
+        page.turn(family)
+    return page
 
 
 # What is only shown. Once the page is closed nobody looks at it, and it is not worked out any more.
@@ -174,7 +180,7 @@ ABOUT = dict(options=1, look=2, code=1)         # how many of the first argument
 class Worker:
     """One thread that owns a Page. `changed(view)`, `answered(kind, about, value)` are called on it."""
 
-    def __init__(self, page, ask_facts, changed, answered, making=None, queued=None):
+    def __init__(self, page, ask_facts, changed, answered, making=None, queued=None, note=None):
         self.make_page, self.ask_facts, self.changed, self.answered = page, ask_facts, changed, answered
         self.making = making            # whether a video is being made now
         self.queued = queued            # whether others wait behind it
@@ -182,6 +188,8 @@ class Worker:
         self.sent, self.acts = 0, 0    # changes asked for on the page, and those that `view` has
         self.telling, self.full, self.whole = threading.Lock(), None, True
         self.places, self.listed = {}, (None, {})     # which of its places a list is for; what the lists were made of, and they
+        self.failure = None             # why the page cannot be shown now
+        self.note = note                # accel_sets.not_shown of the installation: what a report says of it
         self.telling_marks, self.under_way, self.marked = threading.Lock(), 0, False
         self.early = False              # something was changed before it was known what computer this is; it is kept once that is known
         self.thread = threading.Thread(target=self._run, name='freevideo-acceleration', daemon=True)
@@ -241,18 +249,8 @@ class Worker:
                     pass
 
     def _work(self):
-        try:
-            self.page = self.make_page()
-        except Exception as error:      # noqa: BLE001 - the page says it cannot be opened; the launcher goes on
-            logging.exception('[FreeVideo] The acceleration page could not be opened')
-            if not self.ended:
-                self.changed(dict(ready=False, failure=type(error).__name__))
+        if not self._open():
             return
-        self.page.later = self._later
-        if self.ended and self.jobs.qsize() <= 1:       # closed again already, and nothing was changed
-            return
-        self._ask()
-        self._show()
         last = False                    # everything asked for before the page was closed is done
         while not last or self.early and not self._known():
             try:
@@ -263,8 +261,91 @@ class Worker:
                 job = ('poll', ())
             if job is None:
                 last = True
+            elif job[0] == 'check' and self.shut() and not self.ended:      # asked for on a page that cannot be drawn
+                if not self._open(asked=True):
+                    return
             elif not self.ended or job[0] not in SHOWN:
                 self._one(job)
+
+    def _open(self, asked=False):
+        """Make the page and show it; False when it was closed before there was one. One that cannot be made says so, and is tried
+        again: by itself after a while, as a file may only have been held for a moment, and at once when that is asked for."""
+        waits = 0
+        while True:
+            if asked:
+                self._say(dict(ready=False, failure=None))
+            try:
+                self.page = self.make_page()
+                break
+            except Exception as error:      # noqa: BLE001 - the page says it cannot be opened; the launcher goes on
+                if self.ended:
+                    return False
+                self._failed(error, 'opened')
+            asked = self._waited(AGAIN[min(waits, len(AGAIN) - 1)])
+            if asked is None:
+                return False
+            waits += 1
+        self.page.later = self._later
+        if self.ended and self.jobs.qsize() <= 1:       # closed again already, and nothing was changed
+            return False
+        self._ask()
+        self._show()
+        return True
+
+    def _waited(self, seconds):
+        """Whether another try was asked for (`check`) before the seconds were over; None: the page was closed. There is no page that
+        could do anything else that is asked."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            try:
+                job = self.jobs.get(timeout=left)
+            except queue.Empty:
+                break
+            if job is None:
+                return None
+            if job[0] == 'check':
+                return True
+            self.acts += job[0] in CHANGES
+            self._done(job[0])
+            self._not_there(job)
+        return False
+
+    def _not_there(self, job):
+        """Answer what was asked while there is no page."""
+        if len(job) > 2 and not self.ended:
+            self.answered(job[2], job[3], None)
+
+    def shut(self):
+        """Whether nothing can be shown."""
+        return self.page is None or self.failure is not None and self.full is None
+
+    def _failed(self, error, what):
+        """The page cannot be shown: that is said, with why for a report. What was drawn before stays as it is; it is drawn again as
+        soon as it can be. The log has it once, however often it is tried."""
+        from . import accel_sets
+        why = accel_sets.trace(error)
+        if why != self.failure:
+            logging.error('[FreeVideo] The acceleration page could not be %s', what, exc_info=error)
+            self.failure = why
+            self._jot(error)
+        if self.full is None or what == 'opened':
+            self._say(dict(ready=False, failure=why['error'], at=why['at']))
+
+    def _jot(self, error):
+        try:
+            if self.note is not None:
+                self.note(error)
+        except Exception:               # noqa: BLE001 - a note that cannot be written changes nothing
+            logging.debug('[FreeVideo] It could not be noted that the acceleration page was not shown', exc_info=True)
+
+    def _say(self, view):
+        said = json.dumps(view, sort_keys=True)
+        with self.telling:
+            self.whole = True
+            if said != self.last:
+                self.last, self.full = said, view if view.get('ready') else None
+                if not self.ended:
+                    self.changed(view)
 
     def _known(self):
         return getattr(self.page, 'known', True) or getattr(self.page, 'unread', False)
@@ -294,7 +375,7 @@ class Worker:
             busy = self._asked(self.making)
             behind = busy and self._asked(self.queued)
             value, self.busy, self.behind = value or (busy, behind) != (self.busy, self.behind), busy, behind
-        if (name != 'poll' or value) and (self.jobs.empty() or asked):      # while a slider moves, only the last change is drawn
+        if (name != 'poll' or value or self.failure is not None) and (self.jobs.empty() or asked):      # while a slider moves, only the last change is drawn
             self._show(name in CHANGES)
         if asked and not self.ended:
             self.answered(asked[0], asked[1], value)
@@ -341,15 +422,13 @@ class Worker:
             view = self.page.view()
             view = dict(view, acts=self.acts, making=self.busy, queued=self.behind, lists=self._lists(view))
         except Exception as error:      # noqa: BLE001
-            logging.exception('[FreeVideo] The acceleration page could not be drawn')
-            view = dict(ready=False, failure=type(error).__name__)
-        said = json.dumps(view, sort_keys=True)
-        with self.telling:
-            self.whole = True
-            if said != self.last:
-                self.last, self.full = said, view if view.get('ready') else None
-                if not self.ended:
-                    self.changed(view)
+            return self._failed(error, 'drawn')
+        self._say(view)
+        if self.failure is not None or not self.shown_once:
+            self.failure, self.shown_once = None, True
+            self._jot(None)
+
+    shown_once = False
 
     def _lists(self, view):
         """The choices of every kind, that go with this very view: they are drawn together. How far a download is changes none of
@@ -475,6 +554,12 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
             self.run('check')
 
         @Slot()
+        def reopen(self):
+            """The page could not be opened, or takes too long to: once more, from the start."""
+            self.close()
+            self.open()
+
+        @Slot()
         def end(self):
             """The window ends, once what was changed last is kept."""
             self.close()
@@ -492,9 +577,13 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
                 except ValueError:          # no installation is chosen yet
                     self._take(dict(ready=False, failure='NoInstallation'))
                     return
+                except Exception as error:  # noqa: BLE001 - such as a disk that does not answer
+                    logging.exception('[FreeVideo] The folder of the acceleration page could not be found')
+                    self._take(dict(ready=False, failure=trace(error)['error'], at=trace(error)['at']))
+                    return
                 self.worker = Worker(page or (lambda: installed_page(where)),
                                      lambda say, stop: self._listen(where, say),
-                                     self.arrived.emit, self.answer.emit, making, queued)
+                                     self.arrived.emit, self.answer.emit, making, queued, lambda error: not_shown(where, error))
                 self.worker.mark = level_changes.Mark(where)
 
         @Slot()

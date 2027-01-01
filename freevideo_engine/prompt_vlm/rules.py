@@ -13,6 +13,7 @@ from ..music_request import NOTE, asks_for_no_music, no_music, writes_own_music
 from . import names, skills
 from .. import reference_words
 from .. import timed_prompt
+from .. import video_models
 from ..timed_prompt import language  # the tag timed lines get, so both paths agree
 
 BASE_FIELDS = ('integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music')
@@ -32,12 +33,50 @@ def request(value):
         raise ValueError('invalid_request')
     chosen = skills.checked(value['skills']) if value.get('skills') else []
     result = dict(checked(value), **({'skills': chosen} if chosen else {}))
+    if value.get('target', 'video') == 'video':
+        result.update(video_words(value))
     variation = value.get('variation')
     if variation is None:
         return result
     if type(variation) is not int or not 0 <= variation < VARIATIONS:
         raise ValueError('invalid_request')
     return dict(result, variation=variation)
+
+
+def sends_words_as_typed(value):
+    """Whether a rewrite gives the words back: with reference material, MAGI-2's own enhancer does not rewrite either,
+    and a rewrite that cannot see the material describes it wrongly over the user's words."""
+    if not isinstance(value, dict) or value.get('target', 'video') != 'video' or not isinstance(value.get('text'), str):
+        return False
+    name = value.get('video_model')
+    model = video_models.find(name) if isinstance(name, str) else None
+    if model is None or model['words'] != 'magi2':
+        return False
+    if model['id'] == 'magi-2' and not video_models.MAGI2_ENHANCE:
+        return True
+    media = value.get('media')
+    return bool(LABEL.search(value['text'])) or isinstance(media, list) and any(
+        isinstance(row, dict) and row.get('role') == 'reference' for row in media)
+
+
+def video_words(value):
+    """Which video model the rewrite is for: only MAGI-2 adds anything to the request (magi2.py)."""
+    if 'video_model' not in value and value.get('words') == 'magi2':
+        # request() applied to its own output, which no longer names the model.
+        return {key: value[key] for key in ('words', 'ratio') if key in value}
+    name = value.get('video_model')
+    if name is not None and not isinstance(name, str):
+        raise ValueError('invalid_request')
+    model = video_models.find(name)
+    if model is None:
+        raise ValueError('invalid_request')
+    if model['words'] != 'magi2':
+        return {}
+    width, height = value.get('width'), value.get('height')
+    if not all(type(side) is int and side > 0 for side in (width, height)):
+        return dict(words='magi2')
+    common = math.gcd(width, height)
+    return dict(words='magi2', ratio='%d:%d' % (width // common, height // common))
 
 
 def checked(value):
@@ -334,6 +373,11 @@ def count_checks(counts, action, state, day=None):
 
 
 def validate_output(text, value):
+    if value.get('words') == 'magi2':
+        # Not the H3 format: the worker checked the model's answer (magi2.parse) before rendering this text.
+        if not isinstance(text, str) or not text.strip():
+            raise InvalidOutput('type_or_length', text, value)
+        return text
     if not isinstance(text, str) or not 100 <= len(text.strip()) <= 20000:
         raise InvalidOutput('type_or_length', text, value)
     text = text.strip()

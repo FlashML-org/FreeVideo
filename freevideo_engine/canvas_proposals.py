@@ -28,6 +28,7 @@ import time
 
 from . import canvas_prompts, canvas_store
 from .canvas_store import CanvasError
+from .video_request import new_card
 
 EXPIRE_SECONDS = 24 * 3600
 MAX_ITEMS = 64
@@ -181,7 +182,7 @@ def patches_to_operations(document, patches):
                 operations.append(dict(op='restore', id=patch['id']))
                 current = document['trash'][patch['id']]['card']
             else:
-                operations.append(dict(op='add', card=deepcopy(wanted)))
+                operations.append(dict(op='add', card=new_card(deepcopy(wanted))))
                 continue
         if wanted is not None and current is not None:
             # A file's own size is only ever set, never taken away: a proposal that leaves it out keeps it.

@@ -9,7 +9,7 @@ export function startWhiteboxWorker({api, render = null, setTimer = setInterval,
     const load = () => render || import('./whitebox_render.js').then(module => module.renderWhitebox);
     async function work(scene) {
         try {
-            const result = await (await load())(scene.code, {});
+            const result = await (await load())(scene.code, scene.frames ? {frames: scene.frames, seconds: scene.seconds} : {});
             // With its path: another device has no page session, and this route answers it without one (agent_session.js).
             const path = `/freevideo/agent/whitebox/${scene.id}/video`;
             const response = await api.fetchApi(path, {method: 'POST', credentials: 'same-origin',

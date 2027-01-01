@@ -63,15 +63,14 @@ export function capabilityContext(node, state) {
     });
     const audio = refs.some((r, i) => r.kind === 'audio' || positive(rows[i].audio_seconds));
     let visual = refs.some(r => r.kind !== 'audio');
-    if (refs.length) {
-        // Next to references each keyframe is a still guide of the canvas size; the server counts one canvas grid for
-        // each on every size it lists. referenceItems names only the references then, so the keyframes are read from
-        // the panel and its sockets.
-        const mediaNode = upstream(node, 'media'), socket = name => mediaNode?.inputs?.some(i => i.name === name && i.link != null);
-        const used = role => assets.some(r => r.enabled !== false && r.role === role) || socket(role);
-        const middle = assets.filter(r => r.enabled !== false && r.role === 'middle').length;
-        for (let n = Number(used('first')) + Number(used('last')) + (used('first') && used('last') ? middle : 0); n > 0; n--)
-            rows.push({kind: 'image', guide: true});
+    const mediaNode = upstream(node, 'media'), socket = name => mediaNode?.inputs?.some(i => i.name === name && i.link != null);
+    const used = role => assets.some(r => r.enabled !== false && r.role === role) || socket(role);
+    const middle = assets.filter(r => r.enabled !== false && r.role === 'middle').length;
+    if (refs.length || (middle && !(used('first') && used('last')))) {
+        // Next to references, or with a middle one that is not between two ends, each keyframe is a still guide of the
+        // canvas size; the server counts one canvas grid for each on every size it lists. referenceItems names only the
+        // references then, so the keyframes are read from the panel and its sockets.
+        for (let n = Number(used('first')) + Number(used('last')) + middle; n > 0; n--) rows.push({kind: 'image', guide: true});
         // The engine counts a still guide as a picture: a sound reference with keyframes is an audio-video request.
         visual ||= rows.some(r => r.guide);
     }

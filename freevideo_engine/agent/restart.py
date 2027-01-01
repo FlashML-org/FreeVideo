@@ -111,7 +111,7 @@ def video_again(row):
     take or a character card's picture (their owner decides), nor one past the limit."""
     parent = row.get('parent') or {}
     count = row.get('restarts', 0)
-    return (row.get('kind') == 'generate' and not row['spec'].get('refine_from') and row.get('status') == 'interrupted'
+    return (row.get('kind') == 'generate' and not (row['spec'].get('refine_from') or row['spec'].get('video_model')) and row.get('status') == 'interrupted'
             and (row.get('error') or {}).get('code') == 'interrupted'
             and row.get('cancelled_by') != 'user' and not row.get('cancel_requested')
             and not parent.get('production') and not parent.get('cast')

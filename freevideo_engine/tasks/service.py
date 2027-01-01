@@ -156,7 +156,7 @@ class Tasks:
     def _planner(self, row):
         """The planner's own time for a video its timing table knows, or None."""
         spec = row.get('spec') or {}
-        if row.get('kind') != 'generate' or spec.get('refine_from') or spec.get('upscale_from') or 'upscale_to' in spec:
+        if row.get('kind') != 'generate' or spec.get('refine_from') or spec.get('video_model') or spec.get('upscale_from') or 'upscale_to' in spec:
             return None
         if row.get('_planner') is not None:
             return row['_planner']
@@ -244,26 +244,28 @@ class Tasks:
             return None
         return before
 
+    def _earlier(self, row, rows):
+        """(the job's group, how many succeeded runs of it began since this FreeVideo started and before the job).
+        A job that never began (cancelled first) counts as starting now: all of them are before it."""
+        group = estimates.shape(row)[0]
+        started = row.get('started_at')
+        if type(started) not in (int, float):
+            started = float('inf')
+        return group, sum(1 for other in rows
+                          if other is not row and other['status'] == 'succeeded'
+                          and type(other.get('started_at')) in (int, float)
+                          and self.born <= other['started_at'] < started and estimates.shape(other)[0] == group)
+
     def _first(self, row, rows):
         """Whether a job that just started is one of the first runs of its group (tasks/estimate.py shape, warming())
         since this FreeVideo started: they load and warm up its model (a picture model took 85, 51, 35, then 21 s),
         so their times say little about the next ones."""
-        group = estimates.shape(row)[0]
-        started = row.get('started_at')
-        earlier = sum(1 for other in rows
-                      if other is not row and other['status'] == 'succeeded' and type(other.get('started_at')) in (int, float)
-                      and other['started_at'] >= self.born and other['started_at'] < started
-                      and estimates.shape(other)[0] == group)
+        group, earlier = self._earlier(row, rows)
         return earlier < estimates.warming(group)
 
     def _warmup(self, row, rows):
         """Its place among the first runs of its group since this FreeVideo started (1 for the very first), or 0."""
-        group = estimates.shape(row)[0]
-        started = row.get('started_at')
-        earlier = sum(1 for other in rows
-                      if other is not row and other['status'] == 'succeeded' and type(other.get('started_at')) in (int, float)
-                      and other['started_at'] >= self.born and other['started_at'] < started
-                      and estimates.shape(other)[0] == group)
+        group, earlier = self._earlier(row, rows)
         return earlier + 1 if earlier < estimates.warming(group) else 0
 
     def lineup(self):

@@ -134,10 +134,16 @@ export function modelText(shown, rewrite) {
         .map(([name, body]) => `${name}: ${body}`).join('\n\n');
 }
 
+// The form another video model reads: headed parts (# ...), which the engine's own sections never are. It is sent as it was
+// written, and an edit of the short text ends it: only the engine's own sections can take an edit in.
+export const headed = model => /^#+ /.test(model ?? '');
+
 // The prompt widget's text for the request: text the box shows in short (a rewrite, or H3 text put in the box from
 // elsewhere) goes back in the model's sections while the widget still holds what the box last recorded.
-export function requestText(text, versions) {
+// `other`: the text is for another video model. A form is only for the model it was written for: any other gets the words shown.
+export function requestText(text, versions, other = false) {
     const side = versions?.selected === 'rewritten' ? 'rewritten' : 'original';
     const model = side === 'rewritten' ? versions?.model : versions?.originalModel;
-    return model && versions[side] === text ? modelText(text, model) : text;
+    if (!model || versions[side] !== text) return text;
+    return headed(model) !== other ? text : other ? model : modelText(text, model);
 }

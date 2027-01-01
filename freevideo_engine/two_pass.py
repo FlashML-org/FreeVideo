@@ -145,6 +145,24 @@ def sampling_canvas(canvas, *, staged=False, media=None, conditioned=False):
 SCALES = (2, 1.5, 1.2)
 
 
+# Replace person at the sizes of half a megapixel (960x544, and the other shapes offered at it): a half-size first pass smears a
+# moving hand, left a dark patch on the clothes in one film and draws the person larger than the video has them. Eight steps
+# at the whole size do none of that, in about the same time and in the same memory: the second pass is of that size as well.
+# At 1344x768 it is the other way round: one pass took other clothes than the picture's in two films of three.
+WHOLE_PERSON_PIXELS = 576 * 1024
+
+
+def whole_person(width, height, references, loras, *, base_steps=8, refine_steps=3, step_cache=None, scale=2):
+    """Whether a request in two passes replaces a person at a size where that is made in one pass instead: Light's own numbers
+    only, so any that a person chose stay."""
+    if width * height > WHOLE_PERSON_PIXELS or (base_steps, refine_steps, scale) != (8, 3, 2) or step_cache not in (None, 'none'):
+        return False
+    if not any(isinstance(row, dict) and row.get('guide') is True for row in references or ()):
+        return False
+    from .swap_lora import present
+    return present([row.get('path') or row.get('name') for row in loras or () if isinstance(row, dict)])
+
+
 def first_canvas(target, scale):
     """The first-pass canvas and its lift for a factor below 2: multiples of 32 whose
     lift by `scale` is also a multiple of 32 and covers the target (center-cropped)."""

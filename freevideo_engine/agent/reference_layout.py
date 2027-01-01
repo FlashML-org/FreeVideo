@@ -42,19 +42,39 @@ def _row(port, item):
     return row
 
 
+STILL = dict(kind='image', guide=True)
+
+
 def layout(port, spec):
-    """(task, rows) of a request with references, or None where a file cannot be read yet (one another job makes): the planner then
-    counts one picture, as before, so nothing is refused for a length nobody has read."""
+    """(task, rows) of a request with references or with frames that become still guides. None for any other, which the planner
+    counts by its task, and where a file cannot be read yet (one another job makes): the planner then counts one picture, as
+    before, so nothing is refused for a length nobody has read."""
+    from ..continuation import references_supported
+    from ..media_request import lone_middle
     media = spec.get('media') or {}
+    stills = [STILL] * (sum(media.get(role) is not None for role in ('first', 'last')) + len(media.get('middle') or []))
     if not media.get('references'):
-        return None
+        guides = references_supported() and media.get('middle') and (spec.get('continue_from') or lone_middle(media))
+        return ('ref2va', stills) if guides else None
     files = getattr(port, 'port', port)     # a submit asks through a source of its own that has the planner only (jobs._Submitting)
     try:
         rows = [_row(files, item) for item in media['references']]
     except Exception:  # noqa: BLE001 - a file that cannot be read is named by the request's own checks
         return None
-    rows += [dict(kind='image', guide=True)] * (sum(media.get(role) is not None for role in ('first', 'last')) + len(media.get('middle') or []))
+    rows += stills
     visual = any(row['kind'] != 'audio' for row in rows)
     audio = any(row['kind'] == 'audio' or 'audio_seconds' in row for row in rows)
     rows.sort(key=lambda row: sorted((key, str(value)) for key, value in row.items()))
     return 'ref2va_av' if visual and audio else 'ref2va' if visual else 'ref2va_audio', rows
+
+
+def parted(spec):
+    """(task, rows) of the fullest part of a new video in parts with middle frames between a first and a last one, None for any
+    other: keyframes in one video, they become still guides in its parts, none of which has both ends (part_assets)."""
+    from ..continuation import references_supported
+    from ..media_request import lone_middle
+    media = spec.get('media') or {}
+    if (not media.get('middle') or media.get('references') or spec.get('continue_from') or lone_middle(media)
+            or not references_supported()):
+        return None
+    return 'ref2va', [STILL] * (1 + len(media['middle']))

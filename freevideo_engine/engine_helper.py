@@ -196,6 +196,8 @@ def call(job, *arguments):
 
 def main():
     answers, sys.stdout = sys.stdout, sys.stderr   # a library's print must not read as an answer
+    from . import engine_helper     # the jobs ask that module, not this one, which is __main__
+    engine_helper.needed = lambda: False    # this is the helper: without PyTorch a job fails, and starts no helper of its own
     for line in sys.stdin:
         try:
             asked = json.loads(line)

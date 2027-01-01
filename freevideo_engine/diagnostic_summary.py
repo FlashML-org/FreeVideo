@@ -52,6 +52,11 @@ def summary_report(report):
                   ('complete', 'reused', 'retrying', 'running') else 'incomplete',
                   version=__version__, hardware={}, config={}, geometry={}, memory={}, stages=[], steps=[], errors=[])
     result['precompile'] = diagnostic.precompile(summary.get('precompile'))
+    model = summary.get('video_model')
+    if isinstance(model, dict) and _label(model.get('id')):
+        # Another model than the built-in one drew it: which, and where it stopped. All it said is in the report itself.
+        result['video_model'] = {key: model[key] for key in ('id', 'version', 'failed_stage', 'failure') if _label(model.get(key))}
+        result['video_model'].update(_measurements(model, ('steps',)))
     page = report.get('app_page')
     if isinstance(page, dict) and page.get('state') == 'fallback':
         # /app/ had no page to show and said so: one line, so a reader does not miss it.
@@ -139,7 +144,7 @@ def summary_report(report):
     if rows := speedups(summary.get('speedups')):
         result['speedups'] = rows
     for row in (summary.get('stages') or [])[:16]:
-        if row.get('stage') in ('text_encoding','engine_start','model_load','sampling','latent_save','decode_save','other_or_unmeasured','installation'):
+        if row.get('stage') in ('text_encoding','earlier_attempts','engine_start','model_load','sampling','latent_save','decode_save','other_or_unmeasured','installation'):
             result['stages'].append(dict(stage=row['stage'], **_measurements(row, ('seconds',))))
             for flag in ('reused_from_attempt', 'reused_from_preview'):
                 if type(row.get(flag)) is bool:

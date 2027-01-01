@@ -1,0 +1,1 @@
+import{Iu as e,Jh as t,Km as n,dg as r}from"./opening-Dvhzr0Ib.js";import{Mr as i,Nr as a}from"./cardparts-D4RjfHr-.js";var o=t();function s({card:t,lost:s}){let{busy:c,choose:l}=a(r(),t.id,s);return(0,o.jsx)(i,{name:s.name||e(t.type),line:n(`File not found`,`找不到原文件`),act:t.locked?void 0:l,label:c?n(`Uploading`,`正在上传`):n(`Choose again`,`重新选择`)})}export{s as default};

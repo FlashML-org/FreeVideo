@@ -3,6 +3,7 @@
 The fields
 ----------
 specs/<model>.json: schema, id, kind, license, run.adapter, groups, stages, slots, compute, original.
+    family: the video model the person chooses it by (video_models); not there: MiniMax H3's. One is read at a time (load).
     groups.<name>.files.<precision>: where the program lists those files, [{catalog, group | variant | repo, under}].
     A slot: id, name, required (one piece must stand there), many (several may), fallback (piece ids tried in order when a
     required slot is left empty), by ([{name, ready}]: what a piece may be limited to; ready false = kept for later),
@@ -53,7 +54,7 @@ CODES = range(1, 128)
 # Codes of pieces that were taken out. A share code must never come to mean another piece, so none is given out again.
 RETIRED_CODES = (12, 13)
 TYPES = ('int', 'number', 'bool', 'choice')
-SPEC = ({'schema', 'id', 'kind', 'license', 'run', 'groups', 'stages', 'slots', 'compute', 'original'}, set())
+SPEC = ({'schema', 'id', 'kind', 'license', 'run', 'groups', 'stages', 'slots', 'compute', 'original'}, {'family', 'makers'})    # makers: whose it is, as component_licenses.makers says it
 SLOT = ({'id', 'name', 'required', 'many', 'fallback', 'by', 'params'}, set())
 PIECE = ({'id', 'version', 'slots', 'layer', 'bind', 'picture', 'saves', 'show'},
          {'value', 'where', 'params', 'rules', 'needs', 'excludes', 'suits', 'idle', 'needs_machine', 'needs_kernel', 'installed_not_offered', 'followed_by', 'fits', 'state',
@@ -290,8 +291,33 @@ def of_file(data, sha256):
                  and str((piece.get('source') or {}).get('sha256')).startswith(sha256)), None) if sha256 else None
 
 
-def load(root=ROOT):
-    """{specs: {id: spec}, pieces: {id: piece}, rows: [...], order: [ids of loras.json]}; Invalid with every problem found."""
+OWN = 'h3'          # the family of everything that names none
+
+
+def families(root=ROOT):
+    """The families there are specs of, the usual one first."""
+    found = {json.loads(path.read_text(encoding='utf-8')).get('family', OWN) for path in (Path(root) / 'specs').glob('*.json')}
+    return sorted(found, key=lambda name: (name != OWN, name))
+
+
+def of_family(data, family):
+    """Only what a model of this family can have: one of another never comes up as a choice, an estimate or a start of it."""
+    specs = {name: spec for name, spec in data['specs'].items() if spec.get('family', OWN) == family}
+    rows = [row for row in data['rows'] if row['when']['model'] in specs]
+    # A piece that names no model goes with the usual family; with another one where that one names the piece.
+    named = {identity for spec in specs.values() for identity in (*spec['original'], *(i for slot in spec['slots'] for i in slot['fallback']))} \
+        | {identity for row in rows for ids in row['stack'].values() for identity in ids}
+
+    def belongs(identity, piece):
+        model = piece.get('value', {}).get('spec') if 'model' in piece['slots'] else None
+        fits = [model] if model else piece.get('fits', {}).get('model')
+        return bool(set(fits) & set(specs)) if fits is not None else family == OWN or identity in named
+    return dict(data, specs=specs, rows=rows, pieces={identity: piece for identity, piece in data['pieces'].items() if belongs(identity, piece)})
+
+
+def load(root=ROOT, family=OWN):
+    """{specs: {id: spec}, pieces: {id: piece}, rows: [...], order: [ids of loras.json]} of one family (None: of all);
+    Invalid with every problem found in any of them."""
     root, problems = Path(root), []
     specs, pieces = {}, {}
     for path in sorted((root / 'specs').glob('*.json')):
@@ -321,7 +347,8 @@ def load(root=ROOT):
         _agree(specs, pieces, rows, problems)
     if problems:
         raise Invalid(problems)
-    return published(dict(specs=specs, pieces=pieces, rows=rows, order=[row['id'] for row in loras(root)]))
+    data = published(dict(specs=specs, pieces=pieces, rows=rows, order=[row['id'] for row in loras(root)]))
+    return data if family is None else of_family(data, family)
 
 
 def packages():

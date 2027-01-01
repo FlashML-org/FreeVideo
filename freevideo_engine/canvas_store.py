@@ -1022,13 +1022,20 @@ def _size(settings):
     return size if all(isinstance(side, (int, float)) and not isinstance(side, bool) and side > 0 for side in size) else None
 
 
+def _usual(settings):
+    """How large a video is when nobody chose a size, in 1024 x 1024 pixels: by the shot's own video model."""
+    from .video_models import find
+    model = find(settings.get('video_model')) if isinstance(settings.get('video_model'), str) else None
+    return ((model or {}).get('size') or {}).get('usual', 0.98)
+
+
 def _pixels(settings):
     """The pixels the settings ask for, in 1024 x 1024: one of the panel's sizes when it is near one."""
     size = _size(settings)
     asked = settings.get('megapixels')
-    asked = asked if isinstance(asked, (int, float)) and not isinstance(asked, bool) and 0 < asked <= 16 else 0.98
+    asked = asked if isinstance(asked, (int, float)) and not isinstance(asked, bool) and 0 < asked <= 16 else _usual(settings)
     pixels = size[0] * size[1] / 1024 ** 2 if size else asked
-    tier = min(SIZE_TIERS, key=lambda known: abs(known - pixels))
+    tier = min((_usual(settings), *SIZE_TIERS), key=lambda known: abs(known - pixels))
     return tier if abs(tier - pixels) < 0.06 * tier else pixels
 
 
@@ -1051,7 +1058,7 @@ def in_frame(settings, aspect):
     """The settings a shot has with that frame named and no size: the pixels it asks for stay (page: core/aspect.ts sizeIn)."""
     width, height = (int(side) for side in aspect.split(':'))
     kept, sized = {key: value for key, value in settings.items() if key not in ('width', 'height', 'megapixels')}, _sized(settings, width / height)
-    usual = sized == _sized({}, width / height)          # the usual size: the frame's name alone says it
+    usual = sized == _sized(dict(video_model=settings.get('video_model')), width / height)          # the usual size: the frame's name alone says it
     return dict(kept, aspect=aspect, **({} if usual else sized))
 
 
@@ -1122,7 +1129,7 @@ def _followed(change, card, links, measure):
         return dict(kept, **(old if same else _sized(settings, _named_shape((old['width'], old['height'])))))
     named = before if FRAME.fullmatch(before) else None
     a, b = (int(side) for side in (named or DEFAULT_FRAME).split(':'))
-    if _sized(settings, a / b) == _sized({}, a / b):     # the usual size: the frame's name alone says it
+    if _sized(settings, a / b) == _sized(dict(video_model=settings.get('video_model')), a / b):     # the usual size: the frame's name alone says it
         return dict(kept, **(dict(aspect=named) if named else {}))
     return dict(kept, **_sized(settings, a / b), **({} if named else dict(aspect_free=True)))
 

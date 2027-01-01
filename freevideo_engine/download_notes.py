@@ -20,7 +20,7 @@ MOST_BYTES, KEPT_LINES = 256 * 1024, 200       # over so many bytes, the last so
 SMALL = 2**20               # a smaller file says nothing about a speed: noted only when a source did not give it
 REPORTED = 40
 ENDS = ('whole', 'left', 'stopped')
-CATALOGUES = ('beside_models', 'prepared_models', 'model_files', 'dependencies', 'image_gen/image_models', 'fast_pack', 'subtitle_pack',
+CATALOGUES = ('beside_models', 'prepared_models', 'model_files', 'dependencies', 'image_gen/image_models', 'fast_pack', 'video_parts/magi-2', 'subtitle_pack',
               'frame_upscale_model', 'depth_reference_model', 'rife_interp_model', 'torch_downloads', 'large_packages', 'uv_downloads',
               'prebuilt_wheels', 'bootstrap_versions', 'gcc_linux', 'git_linux', 'git_macos', 'curl_windows', 'model_code',
               'dubbing/cosyvoice3_pack', 'prompt_vlm/model')

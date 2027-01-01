@@ -40,7 +40,12 @@ Item {
         .filter(function(group) { return kindWords[group.id] !== undefined })
         .sort(function(a, b) { return kindOrder.indexOf(a.id) - kindOrder.indexOf(b.id) })
     // Every kind keeps its tab: what the chosen model has no place for is greyed there, and no tab moves.
-    readonly property var tabKinds: !kinds.length ? [] : kindOrder.map(function(id) { for (var i = 0; i < kinds.length; i++) if (kinds[i].id === id) return {id: id, there: true}; return {id: id, there: false} })
+    readonly property var tabKinds: !kinds.length ? [] : kindOrder.map(function(id) { for (var i = 0; i < kinds.length; i++) if (kinds[i].id === id) return {id: id, there: true}; return {id: id, there: false} }).filter(function(kind) { return kind.there || !another })
+    // Another video model than the usual one: what it has not at all is not drawn, where the usual one's is grey until its steps allow it.
+    readonly property bool another: !!view.family && view.family !== "h3"
+    // The one way of sampling of another video model: nothing is to be told apart, so its steps go without a name. By the row, not by
+    // the model alone: a change is drawn before the other model's lists are here.
+    readonly property string unnamed: another && view.lists && (view.lists.sampler || []).length === 1 ? view.lists.sampler[0].id : ""
     onKindsChanged: if (kinds.length && !kindOf(tab)) choose("sampler")
     function kindOf(slot) { for (var i = 0; i < kinds.length; i++) if (kinds[i].slots.indexOf(slot) >= 0) return kinds[i]; return null }
     property string tab: "attention_global"
@@ -56,7 +61,7 @@ Item {
         var seen = {}, rows = stack.map(function(row) {
             seen[row.id] = (seen[row.id] || 0) + 1
             var kind = kindOf(row.slots[0])
-            return Object.assign({key: row.id + (seen[row.id] > 1 ? "#" + seen[row.id] : ""), spot: row.slots[0] + (seen[" " + row.slots[0]] = (seen[" " + row.slots[0]] || 0) + 1), kind: kind ? kind.id : "", title: page.small || !roomy(titleOf(row)) ? shortOf(row) : titleOf(row), note: placeOf(row), busy: busyOf(row), lost: isLost(row.id)}, row)
+            return Object.assign({key: row.id + (seen[row.id] > 1 ? "#" + seen[row.id] : ""), spot: row.slots[0] + (seen[" " + row.slots[0]] = (seen[" " + row.slots[0]] || 0) + 1), kind: kind ? kind.id : "", title: page.small || !roomy(titleOf(row)) && row.name !== "Original" ? shortOf(row) : titleOf(row), note: placeOf(row), busy: busyOf(row), lost: isLost(row.id)}, row)
         })
         function rank(row) { var i = kindOrder.indexOf(row.kind); return i < 0 ? kindOrder.length : i }
         rows.sort(function(a, b) { return rank(a) - rank(b) })
@@ -134,15 +139,20 @@ Item {
     }
     function shortOf(row) {
         var first = setting(row, "steps")
+        if (unnamed === row.id && first !== undefined) return stepsOf(row)
         return (row.name || "") + (first === undefined ? "" : " " + (twice(row) ? first + " + " + setting(row, "refine_steps") : first))
     }
     // The counts of the first pass that this maker makes a second one after: `view.second`, as the engine has them.
     readonly property string secondWords: { var at = ready && view.second ? view.second : []; return !at.length ? t("No second pass", "不支持二采") : at.length > 2 ? t("Needs a first pass of at least {n} steps", "一采至少 {n} 步时可用", {n: at[0]}) : t("Only with a first pass of {n} steps", "仅一采 {n} 步时可用", {n: at.join(t(" or ", " 或 "))}) }
     FontMetrics { id: labelFont; font.family: backend.fontFamily; font.pixelSize: 18; font.weight: Font.Bold }
-    function roomy(words) { return labelFont.advanceWidth(words) <= 150 }        // beside the pyramid, clear of the list
+    function roomy(words) { return labelFont.advanceWidth(words) <= 150 }        // beside the pyramid, clear of the list; one without a maker says "steps" at any length
     // The makers' names stay as they write them; the one way of sampling without a maker has a name in every language.
-    function called(name) { return name === "Original" ? t("Original", "原版") : name }
-    function titleOf(row) { var steps = stepsOf(row); return (called(row.name) || t("Unknown", "认不出的配件")) + (steps ? " " + steps : "") }
+    function called(name) {
+        var bits = /^([\d.]+)-bit$/.exec(name || "")
+        return name === "Original" ? t("Original", "原版") : bits ? t("{n}-bit", "{n} 位", {n: bits[1]}) : name
+    }
+    function sizeOf(bytes) { return bytes < 1e11 ? win.gb(bytes) : Math.round(bytes / 1e9) + "\u00a0GB" }       // a whole model is told in whole GB
+    function titleOf(row) { var steps = stepsOf(row); return unnamed === row.id && steps ? steps : (called(row.name) || t("Unknown", "认不出的配件")) + (steps ? " " + steps : "") }
     function placeOf(row) {
         if (row.places.length < 2 || row.slots.length === row.places.length) return ""
         return row.slots[0] === "attention_window" ? t("Local", "局部") : row.slots[0] === "attention_global" ? t("Global", "全局") : ""
@@ -168,6 +178,7 @@ Item {
         switch (line.words) {
         case "scheme.precision.int8": return timed ? t("Works on every card", "所有显卡可用") : t("Fast, works on every card", "快，所有显卡可用")
         case "scheme.precision.fp8": return t("Close to full precision", "接近原始精度")
+        case "scheme.model.reads": return t("Generating reads a lot from the disk. Reading hardly affects how long an SSD lasts.", "生成时会大量读取硬盘。读取几乎不影响固态硬盘的寿命。")
         case "scheme.precision.bf16": return t("Full precision, steadiest picture", "原始精度，画面最稳")
         case "scheme.attention.sage2": return timed ? "" : t("The fastest", "最快")
         case "scheme.attention.torch-flash": return timed ? t("Works almost everywhere", "兼容性最好") : t("Works almost everywhere, a little slower", "兼容性最好，慢一些")
@@ -185,7 +196,7 @@ Item {
     readonly property string maker: { for (var i = 0; i < layers.length; i++) if (layers[i].kind === "sampler") return called(layers[i].name) || ""; return "" }      // whose steps are on
     readonly property var model: { for (var i = 0; i < layers.length; i++) if (layers[i].kind === "model") return layers[i]; return null }
     // The one line about the chosen piece, below the list. With one precision there is nothing to tell apart.
-    function sayOf(row) { return row.kind === "precision" && rowsOf("precision").length === 1 ? "" : lineOf(row.line) }
+    function sayOf(row) { return row.kind === "precision" && rowsOf("precision").length === 1 || row.kind === "model" && (!fetched(row.bytes) || coming(row.id) && loading.state !== "failed") ? "" : lineOf(row.line) }
     // What choosing it fetches, the model it needs with it: the newer figures are the pyramid's. What is made here from files of
     // this computer counts as a byte short until then (model_providers.Beside): no size is said of that, and it is not a download.
     function fetched(bytes) { return bytes < 8 ? 0 : bytes }
@@ -284,6 +295,7 @@ Item {
     }
     // Beside others with other steps, how long a video takes with it says more than by how much it is faster: by this computer's own videos made with it, else nothing.
     function lasts(row) {
+        if (row.family && row.bytes > 0) return t("Download needed · {total} GB", "需下载 · {total} GB", {total: (row.bytes / 1e9).toFixed(row.bytes < 1e11 ? 1 : 0)})
         if (!view.measured || row.seconds === undefined || row.seconds === null) return ""
         var time = span(Math.max(1, row.seconds))
         return row.sure === true ? time : t("about {time}", "约 {time}", {time: time})
@@ -338,14 +350,15 @@ Item {
         function name(id) { return nameOfSet(sets.filter(function(row) { return row.id === id })[0] || {id: id}) }
         function names(ids) { return together(ids.map(name)) }
         var out = alone.kept_out.filter(function(row) { return (row.name || "") === (alone.kept_out[0].name || "") }), changed = alone.changed || [], broke = alone.broke || [], lost = alone.became[0], piece = called(alone.name) || "", said = []
+        var ours = sets.filter(function(row) { return !row.own }).map(function(row) { return row.id })
         // Counts and caches go only to the levels that are made the same way.
-        var some = (alone.kind === "steps" || alone.kind === "step_cache") && ["fast", "light", "medium", "high", "max"].some(function(id) { return id !== alone.level && changed.indexOf(id) < 0 })
+        var some = (alone.kind === "steps" || alone.kind === "step_cache") && ours.some(function(id) { return id !== alone.level && changed.indexOf(id) < 0 })
         if (alone.done) {
             if (out.length) { var left = {level: names(out.map(function(row) { return row.level })), piece: called(out[0].name) || piece}
                 said.push(out.length > 1 ? t("{level} were not changed; they cannot use {piece}", "{level}没有换，不能用 {piece}", left) : t("{level} was not changed; it cannot use {piece}", "{level}没有换，不能用 {piece}", left)) }
             if (alone.waits.length) said.push(waitWords(alone, names(alone.waits)))
             else if (broke.length) said.push(broke.length > 1 ? t("{level} were not changed; the download did not finish", "{level}没有换，下载未完成", {level: names(broke)}) : t("{level} was not changed; the download did not finish", "{level}没有换，下载未完成", {level: names(broke)}))
-            else if (!out.length && !some) said.push(t("All five levels were changed", "五档都换了"))
+            else if (!out.length && !some) said.push(ours.length === 5 ? t("All five levels were changed", "五档都换了") : t("All levels were changed", "各档都换了"))
             else if (!out.length && changed.length) said.push(changed.length > 1 ? t("{level} were changed too; the others keep their steps", "{level}也换了，其余的步数不变", {level: names(changed)}) : t("{level} was changed too; the others keep their steps", "{level}也换了，其余的步数不变", {level: names(changed)}))
         }
         var all = !said.length || !out.length && !alone.waits.length && !broke.length
@@ -773,6 +786,7 @@ Item {
     // The sets, and undo and more.
     RowLayout {
         id: head
+        visible: !wait.visible || !wait.speaks
         anchors.left: parent.left; anchors.leftMargin: page.small ? 20 : 36; anchors.right: wardrobe.left; anchors.rightMargin: packed ? 4 : folded ? 8 : 20
         anchors.top: parent.top; anchors.topMargin: 24; spacing: folded || packed ? 0 : 4; height: 36
         // The names stand closer first, "Restore default" is its mark, and then the person's own levels have a row of their own.
@@ -934,6 +948,13 @@ Item {
                 }
             }
         }
+    }
+
+    AccelWait {
+        id: wait
+        anchors.fill: parent; visible: page.installed && !page.ready
+        absent: page.view.failure === "NoInstallation"; failure: page.view.failure && !absent ? page.view.failure : ""; at: page.view.at || ""
+        onAgain: accel.reopen()
     }
 
     AccelStage {
@@ -1139,8 +1160,8 @@ Item {
                         // Every maker's steps have the same three lines: what one has no choice in is grey, so that nothing comes, goes or moves.
                         readonly property var rows: {
                             if (!page.chosen) return []
-                            var row = page.chosen, own = row.params.filter(function(p) { return p.ready && p.name !== "two_pass" })
-                            if (row.kind !== "sampler") return own
+                            var row = page.chosen, own = row.params.filter(function(p) { return p.ready && p.type !== "bool" && p.name !== "two_pass" })      // a yes or no goes with the level
+                            if (row.kind !== "sampler" || page.another) return own
                             var named = function(name) { return own.filter(function(p) { return p.name === name })[0] }, first = named("steps"), sizes = named("upscale")
                             if (!first) return own.filter(function(p) { return p !== sizes || page.twice(row) })
                             return [first, named("refine_steps") || {name: "refine_steps", type: "int", value: 0, min: 0, max: 0, still: true},
@@ -1203,7 +1224,7 @@ Item {
                                     columns: size && countFont.advanceWidth(words.upscale) + columnSpacing + picks.implicitWidth > across ? 1 : 99; rowSpacing: 4
                                     required property int index
                                     readonly property var modelData: tune.rows[index] || ({name: "", type: "", value: 0, min: 0, max: 0, choices: []})
-                                    readonly property var words: ({steps: t("First pass", "一采"), refine_steps: t("Second pass", "二采"), strength: t("Strength", "强度"), upscale: t("First-pass size", "一采尺寸")})
+                                    readonly property var words: ({steps: page.another ? page.kindWords.sampler : t("First pass", "一采"), refine_steps: t("Second pass", "二采"), strength: t("Strength", "强度"), upscale: t("First-pass size", "一采尺寸")})
                                     // No steps in the second pass is one pass.
                                     readonly property bool second: modelData.name === "refine_steps"
                                     readonly property bool twice: second && page.twice(page.chosen)
@@ -1426,8 +1447,11 @@ Item {
         if (apply.state === "paused") return t("The {size} already downloaded is kept", "已下载的 {size} 会保留", {size: win.gb(loading ? loading.done : 0)})
         if (loading && loading.state === "downloading") {
             var left = loading.speed > 0 ? Math.max(1, Math.ceil((loading.bytes - loading.done) / loading.speed / 60)) : 0
+            var time = left ? t("about {n} min left", "剩余约 {n} 分钟", {n: left}) : ""
+            // A whole model: how long it takes is what one wants to know, on one line.
+            if (time && !apply.instead && layers.some(function(row) { return row.kind === "model" && coming(row.id) })) return time
             var words = apply.instead ? insteadWords : t("This level stays as it is until the download ends, then it changes by itself", "下载期间这一档照旧，完成后自动更换")
-            return left ? words + " · " + t("about {n} min left", "剩余约 {n} 分钟", {n: left}) : words
+            return time ? words + " · " + time : words
         }
         if (apply.instead) return insteadWords
         if (apply.state === "download" && apply.shared > 0) return apply.shared >= apply.bytes ? t("Files every video needs, downloaded only once", "生成视频必需的文件，只需下载一次") : t("Includes {size} of files every video needs, downloaded only once", "其中 {size} 是生成视频必需的文件，只需下载一次", {size: win.gb(apply.shared)})
@@ -1452,7 +1476,7 @@ Item {
     onMakingChanged: if (!making) waiting = false
     readonly property bool troubled: ready && !!loading && (loading.state === "failed" || loading.reason === "disk_space" || loading.reason === "offline") || apply.short > 0 || apply.state === "away"
     function diskName(name) { return /^[A-Z]:$/.test(name) ? t("Drive {letter}", "{letter} 盘", {letter: name[0]}) : name }      // a drive of Windows without a name of its own
-    readonly property string fetchWords: !fetched(apply.bytes) ? t("Use this acceleration", "使用这个加速") : apply.same && !(apply.shared > 0) ? t("Download again · {size}", "重新下载 · {size}", {size: win.gb(apply.bytes)}) : t("Download and use · {size}", "下载并使用 · {size}", {size: win.gb(apply.bytes)})
+    readonly property string fetchWords: !fetched(apply.bytes) ? t("Use this acceleration", "使用这个加速") : apply.same && !(apply.shared > 0) ? t("Download again · {size}", "重新下载 · {size}", {size: sizeOf(apply.bytes)}) : t("Download and use · {size}", "下载并使用 · {size}", {size: sizeOf(apply.bytes)})
     readonly property string keyWords: !installed ? t("Install", "安装") : !ready ? "" : ({same: waiting ? t("Changes after this video", "当前视频完成后更换") : t("In use", "使用中"), ready: t("Use this acceleration", "使用这个加速"), lost: t("Add again", "重新添加"),
         download: fetchWords, paused: t("Continue download", "继续下载"), failed: t("Continue download", "继续下载"),
         downloading: loading && loading.reason === "offline" ? t("{n}% downloaded", "已下载 {n}%", {n: percent}) : t("Downloading {n}%", "下载中 {n}%", {n: percent}), cannot: t("Not available", "无法使用"), away: t("Not available", "无法使用"), changing: t("Changing…", "正在更换…")})[apply.state] || ""
@@ -1601,6 +1625,7 @@ Item {
         background: Sheet { MouseArea { anchors.fill: parent; onPressed: forceActiveFocus() } }      // a press beside the field is done with it too
         onAboutToHide: length.finish(true)
         readonly property var ask: page.ready ? page.view.ask : ({seconds: 5, ratio: "16:9", pixels: .98})
+        readonly property var asks: page.ready && page.view.asks || [.5, .75, .98, 1.5, 2]          // those the video model has
         contentItem: ColumnLayout {
             spacing: 14
             RowLayout {
@@ -1628,11 +1653,13 @@ Item {
                     onTypingChanged: if (typing) lasts.end = ""
                 }
             }
-            FText { text: t("Size", "清晰度"); color: page.quietInk }
+            FText { visible: sizes.visible; text: t("Size", "清晰度"); color: page.quietInk }
             RowLayout {
+                id: sizes
+                visible: asking.asks.length > 1
                 spacing: 6; Layout.fillWidth: true
                 Repeater {
-                    model: [.5, .75, .98, 1.5, 2]
+                    model: asking.asks
                     Button {
                         id: pixels
                         required property real modelData

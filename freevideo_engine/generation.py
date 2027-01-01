@@ -145,6 +145,14 @@ def chosen_model(prompt, node_id):
     return (model, lora) if model else ('', '')
 
 
+def own_video_model(inputs):
+    """Whether a request is for a video model that runs in a process of its own (video_part)."""
+    if not inputs.get('video_model'):
+        return False
+    from .video_models import row
+    return row(inputs['video_model'])['part'] is not None
+
+
 def chosen_sparse(prompt, node_id):
     """False where a request's graph leaves the sparse attention of its model out (SPARSE_KEY), else None."""
     node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
@@ -186,11 +194,12 @@ def validate_inputs(text, width, height, seconds, seed, continue_from='', frames
                 upscale_factor=upscale_option(upscale_factor).get('upscale_factor', 2))
             preview = False
         if options.get('continue_from'):
-            # A continued part turns on two passes and takes keyframes as pictures; only NVIDIA keeps its preview (execute).
-            from .continuation import previews_supported
-            two_pass, preview = True, preview is True and previews_supported()
-            base_steps, refine_steps = part_steps(base_steps, refine_steps, step_cache)[:2]
-            options.update(two_pass=True, preview=preview, refine_from=refine_from or None,
+            # A continued part turns on two passes, but where one pass will do, and takes keyframes as pictures; only NVIDIA keeps its preview (execute).
+            from .continuation import every_level, previews_supported
+            if two_pass or not every_level():
+                two_pass, base_steps, refine_steps = True, *part_steps(base_steps, refine_steps, step_cache)[:2]
+            preview = two_pass and preview is True and previews_supported()
+            options.update(two_pass=two_pass, preview=preview, refine_from=refine_from or None,
                            media=dict(first=False, last=False, conditioning_info=False))
         comfy_bridge.validate_request(text, width, height, seconds, seed, **options,
                                       allow_empty_prompt=allow_empty_prompt is True)
@@ -246,11 +255,12 @@ FIELDS = ('text', 'width', 'height', 'seconds', 'seed', 'first', 'last', 'refere
           'continue_from', 'frames', 'first_frame_reference', 'voice_reference', 'hide_tail', 'step_cache',
           'upscale_factor', 'allow_empty_prompt', 'chain', 'upscale_from', 'upscale_to', 'fast_mode',
           'shown_estimate', 'not_rewritten', 'requested_level', 'region_edit', 'attention', 'chosen_set',
-          'model', 'model_lora', 'model_sparse', 'not_used')
+          'model', 'model_lora', 'model_sparse', 'not_used', 'video_model', 'video_options', 'fps')
 # Inputs added after parts were first saved for the engine: a request without one reads its default.
 LATER = {'upscale_from': '', 'upscale_to': '', 'fast_mode': 'none', 'shown_estimate': None, 'not_rewritten': False,
          'requested_level': None, 'region_edit': '', 'attention': '', 'chosen_set': '',
-         'model': '', 'model_lora': '', 'model_sparse': None, 'not_used': None}
+         'model': '', 'model_lora': '', 'model_sparse': None, 'not_used': None, 'video_model': '',
+         'video_options': None, 'fps': None}
 
 
 NO_REDRAW_ON_MAC = 'Redrawing an area is not available on Mac yet'
@@ -310,6 +320,9 @@ def run(inputs, host):
     if setup_under_way.wait(comfy_bridge.installation_root(), cancelled=lambda: host.cancel_requested(), publish=lambda row: host.publish(row)) and host.cancel_requested():
         host.publish({'label': 'Generation cancelled', 'phase': 'cancelled', 'overall': {'status': 'cancelled'}})
         raise InterruptProcessingException('Cancelled')
+    if own_video_model(inputs):
+        from .video_part import run as made_by_its_own
+        return made_by_its_own(inputs, host)
     # What was asked for, for the video's record: taken before a film's own model takes the place of the chosen one (settle),
     # and it stays so when the video is made without it.
     asked = accel_use.queued(inputs.get('requested_level'), inputs.get('attention') or '', inputs.get('chosen_set') or '')
@@ -324,7 +337,7 @@ def run(inputs, host):
      voice_reference, hide_tail, step_cache, upscale_factor, allow_empty_prompt, chain, upscale_from,
      upscale_to, fast_mode, shown_estimate,
      not_rewritten, requested_level, region_edit, attention, chosen_set, model,
-     model_lora, model_sparse, not_used_of) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
+     model_lora, model_sparse, not_used_of, *_) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
     requested_level, attention, chosen_set = accel_use.queued(requested_level, attention, chosen_set)
     from .comfy_continuation import optional_text
     upscale_from = optional_text(upscale_from)
@@ -357,11 +370,13 @@ def run(inputs, host):
             if not image_model_ready():
                 raise ValueError(NEEDS_IMAGE_MODEL)
     options = request_options(continue_from, node_frames(frames))
+    notes = []
     if options.get('continue_from') and chain is None and voice_reference is not True:
         # Continued on its own; a chain has already chosen for each of its parts (ComfyHost.continued).
-        from .continued_voice import request_voice
+        from .continued_voice import request_voice, sounds_left
+        given = media
         text, media, voice_reference = request_voice(text, media)
-    notes = []
+        notes += sounds_left(given, media)
     if detailed_instead:
         from .work_upscale import FRAME_ROUTE
         notes.append(FRAME_ROUTE[detailed_instead][0])
@@ -374,21 +389,28 @@ def run(inputs, host):
             upscale_factor=upscale_option(upscale_factor).get('upscale_factor', 2),
             parts=chain.get('count', 1) if chain is not None else 1)
     in_parts = options.get('continue_from') or chain is not None and chain.get('count', 1) > 1
+    if options.get('continue_from') and not two_pass and not (model or made_for) and (chain is None or chain.get('count', 1) == 1):
+        from .continuation import every_level
+        in_parts = not every_level() or accel_use.only_with_its_model(comfy_bridge.installation_root(), inputs)
     if in_parts:
         base_steps, refine_steps, step_cache, note = part_steps(base_steps, refine_steps, step_cache, made_for, second)
         if note:
             two_pass = True
             notes.append(note)
-    if (options.get('continue_from') or in_parts and model) and not two_pass:
+    if in_parts and (options.get('continue_from') or model) and not two_pass:
         # With an acceleration LoRA the first part too: the next one goes on from its small first pass, and all look alike.
         two_pass = True
         notes.append('Extending a video needs "Faster second pass", so it is on for this part.')
-    from .two_pass import level_steps
+    from .two_pass import level_steps, whole_person
+    if two_pass and not (preview or in_parts or refine_from or upscale_from or model or fast_mode_option(fast_mode)) and whole_person(
+            width, height, media.get('references') if isinstance(media, dict) else None, loras, base_steps=base_steps, refine_steps=refine_steps,
+            step_cache=step_cache_option(step_cache).get('step_cache'), scale=upscale_option(upscale_factor).get('upscale_factor', 2)):
+        two_pass = False
     any_first = bool(two_pass) and level_steps(None, base_steps) is not None and accel_use.any_first_pass(requested_level, model)
     made_for = level_steps(made_for, base_steps, any_first)
     if options.get('continue_from') and preview:
         from .continuation import previews_supported
-        if not previews_supported():
+        if not two_pass or not previews_supported():
             preview = False
             notes.append('An extended part is made in full, without stopping at the preview.')
     from .two_pass import validate_steps

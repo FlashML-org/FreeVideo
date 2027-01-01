@@ -55,6 +55,9 @@ def shape(row):
             return ('upscale', spec.get('upscale_to') or ''), (), None
         if spec.get('refine_from'):
             return ('refine',), (), None
+        if spec.get('video_model'):
+            width, height, frames = (_number(spec.get(key)) for key in ('width', 'height', 'frames'))
+            return ('generate', spec['video_model'], spec.get('base_steps')), (width, height, frames), width * height * frames if width and height and frames else None
         group = ('generate', spec.get('quality'), bool(spec.get('two_pass')), bool(spec.get('preview')))
         if spec.get('level'):       # what the person made of it, by its steps and its model
             group += tuple(spec.get(name) for name in ('base_steps', 'refine_steps', 'upscale_factor', 'step_cache', 'model_set'))

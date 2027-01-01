@@ -10,8 +10,9 @@ once, and small ones beside it. A package lists every file with its SHA-256 and 
              those are here, the weight files of the base are not fetched: a layer is read from the whole file and the change
              (weight_own, model_folder.share), and nothing of the installation's own model is written, moved or noted in its
              folder. Anywhere else, and for each file that is another one, the base's own is fetched
-Sampling tables few requests use are not in a package: the request that needs one fetches it (sampling_assets). Those of an
-acceleration LoRA's usual eight steps are in the base for a video without reference sound: once installed it needs no network.
+Sampling tables few requests use are not in a package: the request that needs one fetches it (sampling_assets). Those of the
+usual eight steps are in the base for a video without reference sound, and those an acceleration LoRA is made for come with it
+(method_tables): once installed it needs no network.
 
 The folder of a package is named by what the engine reads of it, so a later publication that adds a package, or changes a
 text, leaves the weights that are there where they are. One that no longer brings files it once did, with the others as they

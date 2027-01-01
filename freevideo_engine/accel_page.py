@@ -8,10 +8,12 @@ Every method is called from one thread and may take a moment; `view()` is what t
 """
 import json
 import logging
+import math
 import time
 
-from . import accel_code, accel_link, accel_sets, component_licenses, level_choices, levels
+from . import accel_code, accel_link, accel_sets, component_licenses, level_choices, levels, video_models
 from .accel_bench import SETS, Bench
+from . import chosen_video_model as video_model
 from .chosen_model import OWN
 from .model_providers import Beside, SharedFiles
 from .schemes import read, resolve
@@ -141,6 +143,35 @@ class Seconds:
         return None, False, False
 
 
+class OtherSeconds(Seconds):
+    """The same for another video model, from its own videos here (accel_facts.runs_of_others) with as many steps: whatever is asked
+    for can be made, and before the first one nobody knows how long it takes. A larger size than the model has (`about`: its row
+    in video_models) is made at its largest."""
+
+    def __init__(self, machine, records, about):
+        super().__init__(machine, records)
+        self.about = about
+
+    def _work_out(self, plan, ask):
+        from .video_models import within
+        size, found = self._size(ask), []
+        width, height = within(self.about, size['width'], size['height'], plan['sampler']['steps'])
+        size = dict(width=width, height=height)
+        work = size['width'] * size['height'] * ask['seconds']
+        for row in self.records:            # the newest first
+            ratio = work / row['work'] if row['steps'] == plan['sampler']['steps'] else 0
+            if .2 < ratio < 5:
+                found.append((abs(math.log(ratio)), row['seconds'] * ratio))
+        if not found:
+            return None, False, True
+        near = min(off for off, _ in found)
+        same = [seconds for off, seconds in found if off <= near + .03][:5]
+        return sorted(same)[len(same) // 2], near < .05, True
+
+    def _whole(self, plan, ask):
+        return None, False
+
+
 def here(wanted, rows):
     """Whether all that a stack waited for (accel_sets.want) is on this computer, by the `rows` of the download queue."""
     state = {row['id']: row['state'] for row in rows}
@@ -195,11 +226,16 @@ def as_request(data, stack, machine):
     if len(models) > 1 or models and quick:
         return None                     # one video has one model, and Fast is made for the installation's own
     model = next(iter(models), None)
+    family = resolve.spec_of(data, stack).get('family', read.OWN)
     return dict(two_pass=bool(sampler.get('two_pass')), base_steps=sampler['steps'], refine_steps=sampler.get('refine_steps', 3),
                 upscale_factor='%g' % sampler.get('upscale', 2), step_cache=name('step_cache') or 'none',
-                fast_mode='fast2' if quick else 'none', attention=asked,
+                fast_mode='fast2' if quick else 'none', attention=asked if family == read.OWN else '',
                 **(dict(model=model, model_lora=next((_lora(piece) for piece in pieces if accel_link.SLOT in piece['slots']), ''),
-                        model_sparse=any(SPARSE in piece['slots'] for piece in pieces)) if model else {}))
+                        model_sparse=any(SPARSE in piece['slots'] for piece in pieces)) if model else {}),
+                # Another video model: which of its pieces are on is all its own program has to know, and whether the level is made with the
+                # model's own LoRA for few steps: said by the level, never guessed from the number of steps.
+                **(dict(video_model=family, video_options={slot.split('/')[0]: row['id'].split('/')[-1] for slot, row in used.items()
+                                                                         if slot.split('/')[0] != 'model'} | ({'lora': True} if sampler.get('lora') else {})) if family != read.OWN else {}))
 
 
 def _lora(piece):
@@ -227,16 +263,20 @@ class Page:
     still take on its disk; `links`: an accel_link.Links, None where a piece cannot be added with a link; `places`: a
     beside_places.Places, None where all is saved in the installation; `words(english, chinese, **more)`: the window's language."""
 
-    def __init__(self, folder, data=None, queue=None, wake=None, version=None, clock=time.monotonic, room=None, links=None, keep=None, places=None, words=None):
+    def __init__(self, folder, data=None, queue=None, wake=None, version=None, clock=time.monotonic, room=None, links=None, keep=None, places=None, words=None, family=None):
+        self.made = dict(queue=queue, wake=wake, version=version, clock=clock, room=room, keep=keep, places=places, words=words)
+        self.folder, self.family = folder, family or read.OWN
+        if self.family == read.OWN:
+            self.own = dict(data=data, links=links)         # what only the usual model has, for when it is chosen again
         self.places, self.where, self.asks = places, None, 0
         self.room, self.links, self.link, self.looks = room, links, None, 0
         self.keep_running, self.cancelled = keep, {}        # keep: starts the downloader again where it ended (model_routes.keep_running)
         self.wishes = None              # [(row of the shown code, whether it is ticked)], the last one said last
         self.clock = clock
-        self.data = dict(data or read.load())
+        self.data = dict(data or (read.load() if self.family == read.OWN else read.load(family=self.family)))
         self.data['pieces'] = dict(self.data['pieces'])
         self.offered = read.loras()     # whose they are and under which licence, also where a package takes the place of the maker's file
-        self.sets, self.queue, self.wake, self.version = accel_sets.Sets(folder), queue, wake, version
+        self.sets, self.queue, self.wake, self.version = accel_sets.Sets(folder, self.family), queue, wake, version
         self.words = words or (lambda english, _chinese, **more: english.format(**more))
         self.bench = self.machine = self.seconds = self.shown = self.removed = self.removed_from = None
         self.level, self.benches = 'light', {}                  # the level on the page; {level: its bench}
@@ -255,6 +295,121 @@ class Page:
         self._start()
         if last:
             self._estimate(dict(machine=last.get('estimate'), records=[]))
+
+    # ---- another video model -----------------------------------------------------------------------------------
+    own = dict(data=None, links=None)
+
+    def turn(self, family):
+        """Go over to the page of another video model: its own pieces, levels and downloads. What is known of the computer stays."""
+        known = {name: self.__dict__[name] for name in ('machine', 'known', 'told', 'heard', 'unread', 'asked', 'failure') if name in self.__dict__}
+        said, level = self.computer, self._level_in(family)
+        self.left = {**self.left, self.family: self.level}
+        self.__init__(self.folder, **self.made, family=family, **(self.own if family == read.OWN else {}))
+        self.__dict__.update(known)
+        self.level = level
+        self._start()
+        if said:
+            self._estimate(said)
+
+    left = {}               # {family: the level its page was on}, for coming back to it
+
+    def _level_in(self, family):
+        """The level another model is looked at on: the one its page was left on, else the same as here, or where it has no such one what
+        levels.level_of says."""
+        data = self.own['data'] if family == read.OWN and self.own['data'] else read.load() if family == read.OWN else video_model.data_of(family)
+        return self.left.get(family) or levels.level_of(data, family, self.level if self.level in levels.BUILT_IN else 'light')
+
+    def _usual(self):
+        return levels.level_of(self.data, self.family, 'light')
+
+    def choose_model(self, family):
+        """Look at the page of this model, and make videos with it from now on, on every page. One whose files are still to come is
+        only looked at until its download is asked for (use)."""
+        row = next((row for row in self._models() if row['family'] == family), None)
+        if row is None:
+            return False
+        if not row['bytes'] and not self._model_is(family):
+            return False
+        if family != self.family:
+            self.turn(family)
+        return True
+
+    def _model_is(self, family):
+        try:
+            video_model.choose(self.folder, family)
+        except OSError:
+            self._tell('not_saved')
+            return False
+        self.model_seen = family
+        return True
+
+    model_seen = None       # the model in use as this page saw it last: another one since was chosen on another page
+
+    def _of(self, family):
+        """(the pieces, a bench, the stack) of another model, on the level that is looked at here."""
+        sets = accel_sets.Sets(self.folder, family)
+        key = family, sets.stamp(), self._level_in(family), json.dumps(self.machine, sort_keys=True)
+        if key != self._other[0]:
+            data = self.own['data'] if family == read.OWN and self.own['data'] else read.load() if family == read.OWN else video_model.data_of(family)
+            rows = level_choices.choices(data, usable=lambda identity: resolve.usable(data, identity, self.machine))
+            known, level = levels.Levels(sets, data, self.machine, rows), self._level_in(family)
+            try:
+                kept = levels.whole(sets.read())
+            except OSError:
+                kept = levels.whole(dict(sets=[]))
+            waited = kept['waiting'].get(level)
+            stack = waited['stack'] if waited else next((row['stack'] for row in kept['sets'] if row['uid'] == level), None)
+            ours = levels.level_of(data, family, level if level in levels.BUILT_IN else 'light')
+            self._other = key, (data, known.bench, stack or (known.built_in(kept, ours) or ([],))[0])
+        return self._other[1]
+
+    _other = None, None
+
+    def _models(self):
+        """The video models this computer can run and has or can fetch, as options() lists the pieces of a kind."""
+        found = []
+        if self.rows is None:
+            self._rows()
+        for family in video_model.usable(self.machine):
+            on = family == self.family
+            if not on and family != read.OWN and not video_model.here(self.folder, family) and not any(row['kind'] == family for row in self.table):
+                continue
+            data, bench, stack = (self.data, self.bench, self.bench.stack) if on else self._of(family)
+            identity = next((entry['id'] for entry in stack if entry['slot'] == 'model'), video_model.piece_of(family))
+            piece = data['pieces'][identity]
+            rows = {} if on else rows_of(data, self.table)
+            lacks = {entry['id']: max(0, rows[entry['id']]['bytes'] - rows[entry['id']]['have_bytes']) for entry in stack
+                     if entry['id'] in rows and rows[entry['id']]['state'] != 'ready'}
+            found.append(dict(id=identity, own=False, name=piece['show']['name'], line=piece['show']['line'], picture=piece['picture'], steps=None, with_model=None,
+                              recommended=family == read.OWN, here=['model'] if on else [], places=['model'], can=True, why=None, against=None, lacks=None,
+                              delta=None, seconds=self._own_time(data, bench, stack) if family == read.OWN and not on and not lacks else None, goes=bench.goes(stack), left_out=[], bytes=sum(lacks.values()), used=on,
+                              instead=None, family=family, sure=False, first_use=False))
+        return found
+
+    def _own_time(self, data, bench, stack):
+        """What a video takes with the usual model, said beside it while another one is looked at."""
+        said = self.computer
+        if not said or not said['machine'] or bench.resolved(stack)['state'] == 'cannot_run':
+            return None
+        plan = dict(bench.plan(stack), request=as_request(data, stack, self.machine))
+        return plan['request'] and Seconds(said['machine'], said['records'], self.version, said.get('models'))(plan, self.kept['ask'])
+
+    walked = dict(undo=(), redo=())         # the models there were before this one, and those undo went back from
+
+    def _walk_model(self, name):
+        """undo or redo where the last thing done was going over to another model."""
+        there, other = self.walked[name], 'redo' if name == 'undo' else 'undo'
+        walked = {name: there[:-1], other: (*self.walked[other], self.family)}
+        if not self.choose_model(there[-1]):
+            return False
+        self.walked = walked
+        return True
+
+    def _walks_model(self, name):
+        bench = self.bench
+        return bool(self.walked[name]) and bench is not None and not (bench.past if name == 'undo' else bench.later)
+
+    computer = None         # what estimate_facts said last, for the page of another model
 
     # ---- what is kept ------------------------------------------------------------------------------------------
     def _read(self):
@@ -317,8 +472,10 @@ class Page:
                 pass                    # it is asked again anyway
 
     def _estimate(self, said):
+        self.computer = said
         if said['machine']:
-            self.seconds = Seconds(said['machine'], said['records'], self.version, said.get('models'))
+            self.seconds = Seconds(said['machine'], said['records'], self.version, said.get('models')) if self.family == read.OWN \
+                else OtherSeconds(said['machine'], (said.get('others') or {}).get(self.family) or [], video_models.row(self.family))
 
     def _start(self):
         """The levels on this computer. What was chosen for one and is not its own yet stays."""
@@ -330,8 +487,8 @@ class Page:
                 bench.stack, bench.past, bench.later, bench.origin = old.stack, old.past, old.later, old.origin
         self.bench = self._open(self.level)
         if self.bench is None:
-            self.level = 'light'
-            self.bench = self._open('light') or self.benches.setdefault('light', self._bench(None, 'light'))
+            self.level = level = self._usual()
+            self.bench = self._open(level) or self.benches.setdefault(level, self._bench(None, level))
 
     def _bench(self, stack, level):
         bench = Bench(self.data, self.machine, using=stack, seconds=self._time, missing=self._missing, request=lambda stack: as_request(self.data, stack, self.machine),
@@ -423,10 +580,12 @@ class Page:
         if self.queue is None:
             return {}
         try:
-            rows = self.queue.table()['models']
+            self.table = self.queue.table()['models']
         except OSError:
             return {}
-        return rows_of(self.data, rows)
+        return rows_of(self.data, self.table)
+
+    table = ()              # every row of the queue as it was read last, also those of another model
 
     def _wants(self, stack):
         """The rows a stack names: those of its pieces, and what every video needs for one with a model that is installed beside."""
@@ -445,7 +604,23 @@ class Page:
         # One that was added has no row until it is to be used.
         added = {entry['id']: self.data['pieces'][entry['id']].get('source') for entry in stack
                  if entry['id'] not in rows and entry['id'] in self.data['pieces'] and not accel_link.local(self.data['pieces'][entry['id']])}
-        return dict(lacks, **{identity: source['bytes'] for identity, source in added.items() if source})
+        return dict(lacks, **{identity: source['bytes'] + self._tables(source) for identity, source in added.items() if source})
+
+    def _tables(self, source):
+        """What the first videos with such a file need beside it: fetched with it (method_tables). It is asked for with every
+        stack that is weighed, hundreds of times for one view: the disk is asked once for each file, as long as `rows` stands."""
+        from . import method_tables
+        folder = getattr((getattr(self.queue, 'providers', None) or {}).get('lora'), 'folder', None)
+        if not folder:
+            return 0
+        if self.rows is None or self.tabled[0] is not self.rows:
+            self.tabled = self.rows, {}
+        known, sha256 = self.tabled[1], source.get('sha256')
+        if sha256 not in known:
+            known[sha256] = method_tables.lacking(folder, method_tables.of_file(sha256))
+        return known[sha256]
+
+    tabled = None, {}       # (the rows it was asked with, {sha256 of a file: what its tables still lack})
 
     rows = None         # the queue as this view reads it, once for all of its figures
     lost = frozenset()  # the added pieces that were a file of this computer and whose file is not there now
@@ -534,15 +709,27 @@ class Page:
         """An action on the stack itself: put, take, tune, adjust, undo, redo."""
         if name not in ('put', 'take', 'tune', 'adjust', 'undo', 'redo'):
             raise ValueError(name)
+        if name == 'put' and arguments[0] == 'model' and self.bench is not None:
+            other = next((row['family'] for row in self._models() if row['id'] == arguments[1]), None)
+            if other and other != self.family:
+                walked = dict(undo=(*self.walked['undo'], self.family), redo=())
+                if not self.choose_model(other):
+                    return False
+                self.walked = walked
+                return True
         if name == 'undo' and self._just_removed():
             return self.restore()       # the last thing done was deleting a set
         if name == 'undo' and self._taken_back():
             return self._put_back_others()
+        if name in ('undo', 'redo') and self._walks_model(name):
+            return self._walk_model(name)
         if name in ('tune', 'adjust') and self.bench is not None:
             name, arguments = self._with_second(name, arguments)
         walks = name in ('undo', 'redo')
         was = None if walks or self.bench is None else dict(level=self.level, was=self.bench.stack, written=self.levels.written(levels.whole(self.kept), self.level))
         done = self.bench is not None and self._change(lambda: getattr(self.bench, name)(*arguments), whole=walks)
+        if done and was:
+            self.walked = dict(self.walked, redo=())
         if done and was and self.bench.stack is not was['was']:
             self.turned = dict(was, stack=self.bench.stack)
         if done and not self.kept.get('hinted'):
@@ -856,9 +1043,9 @@ class Page:
     def options(self, slot, planned=False, places=None):
         self.rows = self._rows()
         try:
+            if slot == 'model':         # which weights of one are read goes with the acceleration, and is not a choice
+                return self._models() if self.bench is not None else []
             found = self.bench.options(slot, planned, places) if self.bench is not None and slot in self.bench.slots else []
-            if slot == 'model':         # there is one: which weights of it are read goes with the acceleration, and is not a choice
-                found = [row for row in found if row['here']]
             if slot == levels.CACHE:    # what no level is offered with is shown only where it is on
                 found = [row for row in found if row['here'] or row['id'].split('/')[-1] in self._caches()]
             if not self.known:          # which weights are installed is not known yet: those of another precision would be listed and then go
@@ -946,7 +1133,7 @@ class Page:
         self._give_up(waited)
         self.benches.pop(uid, None)
         if self.level == uid:
-            self.wear('light')
+            self.wear(self._usual())
         self.removed, self.removed_from = (self._put_back, uid), self.bench.stack
         return True
 
@@ -1021,7 +1208,18 @@ class Page:
             self.removed = self.removed_from = None
         return kept
 
+    def _asked(self):
+        """(what the time is worked out for, the sizes there are to choose from): of another model those it has, where a larger one
+        that was chosen is its largest."""
+        ask = self.kept['ask']
+        if self.family == read.OWN:
+            return ask, list(accel_sets.PIXELS)
+        sizes = video_models.sizes_of(video_models.row(self.family), accel_sets.PIXELS, self.bench.plan(self.bench.timed())['sampler'].get('steps'))
+        return dict(ask, pixels=ask['pixels'] if ask['pixels'] in sizes else max(sizes)), sizes
+
     def ask(self, seconds, ratio, pixels):
+        if self.bench is not None and pixels == self._asked()[0]['pixels']:
+            pixels = self.kept['ask']['pixels']         # only the length was changed: the size that was chosen is there again where the steps have it
         return self._keep(self.sets.ask, seconds=seconds, ratio=ratio, pixels=pixels)[1]
 
     # ---- a link ------------------------------------------------------------------------------------------------
@@ -1195,7 +1393,9 @@ class Page:
         return made['id']
 
     def _links_work(self):
-        """Whether this computer can use the model an added LoRA goes with."""
+        """Whether this computer can use the model an added LoRA goes with. There is none that goes with another video model."""
+        if self.family != read.OWN:
+            return False
         model = accel_link.base(self.data)
         return model is None or resolve.usable(self.data, model['id'], self.bench.machine) is None
 
@@ -1314,15 +1514,37 @@ class Page:
         """Look at a code that is still being written: only a whole one is shown, and nothing is said of any other."""
         self.close_code()
         try:
+            self._to_code(text)
             found = accel_code.scan(self.data, text)
         except accel_code.Bad:
             return False
         return self._show_code(found)
 
+    code_from = None        # the model whose page this was before a code of another one was looked at
+
+    def _to_code(self, text):
+        """Look at the page of the video model a code is for, if that is another one of the list. Videos go on being made with the one in use."""
+        if self.bench is None or not accel_code.scan(self.data, text)['newer']:
+            return
+        for row in self._models():
+            if row['family'] != self.family and not accel_code.scan(self._of(row['family'])[0], text)['newer']:
+                before = self.family
+                self.turn(row['family'])
+                self.code_from = before
+                return
+
+    def _code_used(self):
+        """What was looked at is put on: videos are made with its model from now on, or once that is downloaded and asked for (use)."""
+        before, self.code_from = self.code_from, None
+        if before:
+            self.walked = dict(undo=(*self.walked['undo'], before), redo=())
+            self.choose_model(self.family)
+        return True
+
     def _show_code(self, found):
         """What a code said, on the page. A piece of it that is in a repository is looked at there just as a pasted link is:
         what a code says of it is only where it is."""
-        self.close_code()
+        self._close_code()
         if not found['stack'] or self.bench is None:
             return False
         beside, found['beside'] = found['beside'], []
@@ -1469,6 +1691,7 @@ class Page:
         """Look at a code: nothing is changed or fetched."""
         self.close_code()
         try:
+            self._to_code(text)
             found = accel_code.scan(self.data, text)
         except accel_code.Bad as error:
             self._tell('code_' + error.reason)
@@ -1490,12 +1713,12 @@ class Page:
             self.bench.join(self.shown['stack'], self.wishes, said)
             self._change(lambda: self.bench.wear(made, origin=(None, '')))
             self.bench.said['items'] = [dict(code='some_worn', n=len(chosen))] + said
-            return True
+            return self._code_used()
         self._change(lambda: self.bench.wear(self.shown['stack'], origin=(None, self.shown['name'])))
         self.bench.said['items'] = [dict(code='code_worn', name=self.shown['name'])]
         if self.shown['newer']:             # said under the code too, but the key may be pressed before that is read
             self.bench.said['items'].append(dict(code='left_newer', n=self.shown['newer']))
-        return True
+        return self._code_used()
 
     def save_code(self, name=None):
         if self.shown is None or self.shown['asked'] or not self._keep_taken(self.shown['stack']):
@@ -1510,9 +1733,15 @@ class Page:
         row = rows[index]
         if not self._keep_taken([row]):
             return False
-        return self._change(lambda: self.bench.put(row['slots'][0], row['id'], row['slots'], row['settings']))
+        return self._change(lambda: self.bench.put(row['slots'][0], row['id'], row['slots'], row['settings'])) and self._code_used()
 
     def close_code(self):
+        self._close_code()
+        if self.code_from:              # nothing of it was put on
+            before, self.code_from = self.code_from, None
+            self.turn(before)
+
+    def _close_code(self):
         self._let_go()
         self.shown = self.wishes = None
 
@@ -1634,6 +1863,8 @@ class Page:
             return False
         if view['short']:
             return False                # worked out again just now: the disk has no room, and nothing is begun
+        if self.family != video_model.current(self.folder) and not self._model_is(self.family):
+            return False
         stack = self.bench.stack
         if view['state'] == 'ready':
             return self._put_on()       # it could not be written down when it was chosen
@@ -1722,6 +1953,11 @@ class Page:
 
     def poll(self):
         """Whether anything changed: a level has what it waited for once the last file is here."""
+        if self.bench is not None and (chosen := video_model.current(self.folder)) != self.model_seen:
+            self.model_seen, seen = chosen, self.model_seen
+            if seen is not None and chosen != self.family:
+                self.turn(chosen)
+                return True
         found = self.bench is not None and self._look_files()       # a file of this computer went away or came back
         given_up = self._followed() or found or self.bench is not None and self.checking() != self.said_checking \
             or self.bench is not None and (self.said_away or self.places is not None and self.places.any()) and self._away() != self.said_away     # a disk came or went
@@ -1792,7 +2028,8 @@ class Page:
                     bench.stack, bench.origin = [dict(entry) for entry in now], (self._took(level), '')     # nothing was being chosen here
                 bench.using = [dict(entry) for entry in now]
         if self.level not in self.benches:
-            self.level, self.bench = 'light', self._open('light')
+            self.level = self._usual()
+            self.bench = self._open(self.level)
         gone = set(self.kept.get('given_up') or ()) - set(old.get('given_up') or ())
         lost = [row for row in self.levels.listing(levels.whole(self.kept))['levels'] if row['at'] in gone] if gone else []
         if lost:
@@ -1814,6 +2051,8 @@ class Page:
     def _first_use(self, estimate, stack):
         """Whether a set without a time has one after its first video. One with a piece no time is kept for has not; and where the
         videos made here could not be read, nobody knows."""
+        if self.family != read.OWN:        # what is offered of another model can be made, and says its time once it was
+            return estimate['seconds'] is None and self.heard and self.seconds is not None
         return estimate['seconds'] is None and not estimate['left_out'] and not self.bench.lost(stack) and self.heard and self.seconds is not None \
             and self.bench.resolved(stack)['state'] != 'cannot_run' and self.seconds.fits(self.bench.plan(stack), self.kept['ask'])
 
@@ -1842,7 +2081,7 @@ class Page:
         try:
             view = self.bench.view()
             sets = [dict(id=name, own=False, can=bool(stack), **(dict(why=None, lacks=None) if stack else self.bench._why_not(name)))
-                    for name in levels.BUILT_IN for stack in [self._stack_of(name)]]
+                    for name in levels.offered(self.data, self.family) for stack in [self._stack_of(name)]]
             sets += [dict(id=row['uid'], name=row['name'], own=True, can=True, why=None) for row in self.kept['sets']]
             given_up = self.kept.get('given_up') if isinstance(self.kept.get('given_up'), list) else []
             for row in sets:
@@ -1869,12 +2108,14 @@ class Page:
             for row in view['layers']:
                 row['idle'] = self._idle(row['id'])
             self._sized(view['layers'])
+            asked, sizes = self._asked()
             self.drawn = view['layers']
             self.said_checking = self.checking()
-            view.update(ready=True, known=self.known, checking=self.said_checking, failure=self.failure if not self.known else None, sets=sets, ask=self.kept['ask'], loading=self._loading(), code=shown,
+            view.update(ready=True, known=self.known, checking=self.said_checking, failure=self.failure if not self.known else None, sets=sets, ask=asked, asks=sizes, loading=self._loading(), code=shown,
                         can_restore=self.removed is not None, problem=self.problem)
             first, maker = self._first(), self.levels._row(self.levels.values(self.bench.stack)['piece'])
             view['alone'] = self._alone()
+            view['family'] = self.family
             view['level'], view['second'] = self.level, [one['steps'] for one in maker['first'] if len(one['second']) > 1] if maker else []
             view['seconds'] = first.get('second', [])
             # For a maker that makes no second pass: its line of sizes stands there all the same, grey.
@@ -1887,9 +2128,11 @@ class Page:
                 view['cache_steps'], view['groups'] = least if len(kept) < len(view['groups']) else None, kept
                 view['cache_waits'] = dict(steps=first['steps'] < (least or 0), second=self.levels.values(self.bench.stack)['second'] > 0)     # what is in its way
             view['lost'] = sorted(self.lost)
-            view['makers'] = component_licenses.makers(row for row in self.offered if self._shows(row['id']))
+            view['makers'] = [row for spec in self.data['specs'].values() for row in spec.get('makers', ())] + component_licenses.makers(
+                row for row in self.offered if self._shows(row['id']))
             view['apply'] = self._apply(view)
-            view['can_undo'] = view['can_undo'] or self._just_removed() or self._taken_back()
+            view['can_undo'] = view['can_undo'] or self._just_removed() or self._taken_back() or self._walks_model('undo')
+            view['can_redo'] = view['can_redo'] or self._walks_model('redo')
             view['differs'] = self.differs()
             view['goes'] = self._goes()
             view['hint'] = not self.kept.get('hinted')
@@ -1936,8 +2179,11 @@ class Page:
         bench = self.bench
         ours = bench.ready_made(self.level) if self.level in levels.BUILT_IN else None
         back = [] if self._just_removed() else self.turned['before'].get(self.level, bench.stack) if self._taken_back() else bench.past[-1][0] if bench.past else []
-        return dict(undo=bench.goes(back) if back else [],
-                    redo=bench.goes(bench.later[-1][0]) if bench.later else [], restore=bench.goes(ours) if ours else [],
+        def other(name):
+            _, its, stack = self._of(self.walked[name][-1])
+            return its.goes(stack)
+        return dict(undo=other('undo') if not self._just_removed() and not self._taken_back() and self._walks_model('undo') else bench.goes(back) if back else [],
+                    redo=other('redo') if self._walks_model('redo') else bench.goes(bench.later[-1][0]) if bench.later else [], restore=bench.goes(ours) if ours else [],
                     levels={identity: bench.goes(stack) for identity in [*levels.BUILT_IN, *(row['uid'] for row in self.kept['sets'])]
                             for stack in [self._looked_at(identity)] if stack})
 

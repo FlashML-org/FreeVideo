@@ -136,8 +136,10 @@ def preferred_format(hardware):
     int8 where it is the faster arithmetic: GeForce Ada and Blackwell cards run
     FP8 with FP32 accumulation at half rate but int8 at full rate, and Ampere
     has no FP8 tensor cores at all. Workstation and datacenter Ada/Blackwell
-    cards run FP8 at full rate and keep it (int8 measured 5% slower on an RTX
-    PRO 6000). Returns None to keep the GPU's FP8 granularity.
+    cards run FP8 at full rate and keep it (on an RTX PRO 6000 a whole video took
+    11% longer with int8, 6% with 24 GB of its memory). Returns None to keep the
+    GPU's FP8 granularity. Not asked where MiniMax H3 is here with another model
+    (bootstrap.int8_from_the_base): int8 is then a fraction of the download.
     """
     architecture = hardware.architecture
     if architecture == 'ampere':

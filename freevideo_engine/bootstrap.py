@@ -708,15 +708,20 @@ def first_download_bytes(root):
     from . import prepared_model
     from .long_paths import io_path
     root = Path(root)
-    # Where the check looks too: a place for the models chosen as this was installed is in its record.
     saved = read_machine(root)
+    capability = measured_capability(root)
+    fp8 = saved.get('prepared_format') == 'fp8' and not int8_from_the_base(root, saved, capability)
+    return bytes_left(root, saved, capability if fp8 else (0, 0), None if fp8 else 'int8_convrot')
+
+
+def bytes_left(root, saved, capability, scale):
+    """What is still to download of a video model of this kind (prepared_model.select): the files not at their place with their size."""
+    from . import one_base, prepared_model, whole_from_base
+    from .long_paths import io_path
+    # Where the check looks too: a place for the models chosen as this was installed is in its record.
     model_dir = Path(saved.get('model_root') or root / 'models' / 'vdn').expanduser()
     encoder_dir = Path(saved.get('encoder_model_root') or root / 'models' / 'encoder').expanduser()
-    if saved.get('prepared_format') == 'fp8':
-        prepared = prepared_model.select(capability=measured_capability(root), root=root)
-    else:
-        prepared = prepared_model.select(capability=(0, 0), root=root, scale_granularity='int8_convrot')
-    from . import one_base, whole_from_base
+    prepared = prepared_model.select(capability=capability, root=root, scale_granularity=scale)
     left, rows = 0, installation_model_files(prepared, None, True, model_dir)
     for row in whole_from_base.fetched(root, prepared, rows) + one_base.along(root, prepared, rows):
         try:
@@ -725,6 +730,25 @@ def first_download_bytes(root):
             there = False
         left += 0 if there else row['bytes']
     return left
+
+
+def int8_from_the_base(root, saved, capability):
+    """Whether an installation that has only a model beside takes the int8 weights where its card would take FP8: MiniMax H3 is here
+    with that model, and most of the int8 weights are made from it, a fraction of the download (whole_from_base). The FP8 ones are
+    somewhat faster on such a card (prepared_model.preferred_format) and stay the choice of a new installation, of one that has them, of one where
+    they were asked for by name, and where less of them is still to come. Only on a card whose int8 kernels were seen to run."""
+    from . import prepared_model, whole_from_base
+    from .long_paths import io_path
+    if not none_installed(saved) or saved.get('cache') or saved.get('prepared_format_asked') or capability is None:
+        return False
+    if read_state(Path(root) / 'kernel-capabilities.json').get('int8_ready') is not True:
+        return False
+    int8 = prepared_model.select(capability=capability, root=root, scale_granularity='int8_convrot')
+    rows = prepared_model.files(int8)
+    # Weights that are at their place already were made here: setup was stopped, or a file of theirs was lost, before that was written down.
+    begun = any(row['file'].endswith('.safetensors') and io_path(Path(int8['directory']) / row['file']).is_file() for row in rows)
+    return (begun or bool(whole_from_base.instead(root, int8, rows))) and (
+        bytes_left(root, saved, capability, 'int8_convrot') < bytes_left(root, saved, capability, None))
 
 
 def resolve_prepared_format(requested, saved, hardware):
@@ -1085,6 +1109,12 @@ def plan(args, *, local_progress=None, stage=None):
             # An explicitly named cache keeps its own format.
             prepared_format = ('int8_convrot' if cache_compatible(args.cache, hardware.capability, scale_granularity='int8_convrot')
                                else 'fp8')
+        if (prepared_format == 'fp8' and getattr(args, 'prepared_format', 'auto') in (None, 'auto') and getattr(args, 'only', 'all') not in WITHOUT_OWN_MODEL
+                and getattr(args, 'model_source', 'prepared') == 'prepared' and not getattr(args, 'cache', None) and not getattr(args, 'rebuild_cache', False)
+                and int8_from_the_base(root, saved, hardware.capability)):
+            from .install_tuning import discover_prepared
+            if discover_prepared(getattr(args, 'reuse_models', None), hardware.capability) is None:     # FP8 weights that are here are used
+                prepared_format = 'int8_convrot'
         if prepared_format == 'int8_convrot':
             cache_format['scale_granularity'] = 'int8_convrot'
     if uv_folder_problem(root, layout, system):
@@ -1400,6 +1430,8 @@ def plan(args, *, local_progress=None, stage=None):
             'model_dir': str(model_dir), 'encoder_dir': str(encoder_dir),
             'reuse_cache': str(reuse_cache) if reuse_cache else None,
             'prepared_model': prepared, 'sampling_caches': sampling_caches,
+            # Named by the person, this time or before: nothing but another name changes it.
+            **({'prepared_format_asked': True} if getattr(args, 'prepared_format', 'auto') not in (None, 'auto') or saved.get('prepared_format_asked') else {}),
             'prepared_format': prepared_format, 'model_scale_granularity': cache_format.get('scale_granularity'),
             'model_source': 'prepared' if prepared else 'existing' if reuse_cache else 'source',
             'model_source_reason': ('Pinned slim model, matching the existing GPU precision policy' if prepared else
@@ -3295,6 +3327,7 @@ class Installer:
             'vram_gib': self.plan.get('vram_gib'), 'ram_gib': self.plan.get('ram_gib'),
             'model_revision': self.spec['models']['vdn_revision'],
             'prepared_format': self.plan.get('prepared_format', 'fp8'),
+            **({'prepared_format_asked': True} if self.plan.get('prepared_format_asked') else {}),
             # Only when the optional SageAttention was left out: which step failed, and its log.
             **({'sage': self.state['sage']} if self.state.get('sage') else {}),
             'setup_run': str(self.run_dir), 'ready': True, **own_record(self.root, cache), **installed_beside(self.root)}

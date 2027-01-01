@@ -18,7 +18,8 @@ def digest(path):
     return value.hexdigest()
 
 
-def read(path):
+def read(path, *, continues=False):
+    """continues: the video goes on from another, so its frames are stills at places of their own, never its keyframe layout."""
     if path is None:
         return {}
     path = Path(path).resolve()
@@ -47,9 +48,10 @@ def read(path):
             result[anchor] = file_info(value[anchor])
     middle = value.get('middle')
     if middle:
-        # Still keyframes between the first and last frame, each at an in-clip frame number of its own: that is the only
-        # end to how many there can be.
-        if not (value.get('first') and value.get('last')):
+        # Still keyframes, each at an in-clip frame number of its own: that is the only end to how many there can
+        # be. The Mac engine has them between a first and a last frame only.
+        import sys
+        if sys.platform == 'darwin' and not continues and not (value.get('first') and value.get('last')):
             raise ValueError('Middle keyframes need both a first and a last frame')
         if not isinstance(middle, list):
             raise ValueError('Invalid middle')
@@ -128,7 +130,8 @@ def read(path):
             result[field].append(row)
     from .original_audio import original
     original(result)
-    if result['references'] and any(result.get(k) for k in ('first', 'last')):
+    if result['references'] and any(result.get(k) for k in ('first', 'last')) or continues and any(
+            result.get(k) for k in ('first', 'last', 'middle')) or lone_middle(result):
         keyframes_as_guides(result)
     guides = [row for row in result['references'] if row.get('guide') and row['kind'] == 'video']
     if len(guides) > 1:
@@ -143,8 +146,13 @@ def read(path):
     return result
 
 
+def lone_middle(media):
+    """Whether middle frames come without a first or a last one, which the keyframe layout puts them between."""
+    return bool(media.get('middle')) and not (media.get('first') and media.get('last'))
+
+
 def keyframes_as_guides(result):
-    """First, last and middle frames next to references become still guides at their frame.
+    """First, last and middle frames next to references, and middle ones without both ends, become still guides at their frame.
 
     A reference request has no keyframe anchors; like the native AddGuide node, each keyframe is
     packed as a one-frame guide on the generated clip's own time origin, after the references.
@@ -185,7 +193,7 @@ def validate_middle(media, frames):
 def task_for(media):
     if media.get('conditioning_info'):
         return media['conditioning_info']['task']
-    if any(row.get('early_steps') != 0 for row in media.get('references', [])):
+    if any(row.get('early_steps') != 0 for row in media.get('references', [])) or lone_middle(media):
         return 'ref2va'
     if media.get('first') and media.get('last'):
         return 'fl2va'

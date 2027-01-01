@@ -68,10 +68,8 @@ class StepState:
         # A step cache whose state goes with every saved step; `with_cache` is (kind, threshold, steps) of the
         # pass's cache or None, set before loading: a saved step continues only a pass with the same cache.
         self.cache, self.with_cache = None, None
-        # A continuation's prefix (continuation.Prefix) when the pass continues an earlier part, and how many
-        # never-stepped reference rows come before the generated video rows in the sampler's input.
+        # A continuation's prefix (continuation.Prefix) when the pass continues an earlier part.
         self.prefix = None
-        self.reference_rows = 0
         # The held clip (video_mask.Hold) when the pass redraws a region of it.
         self.hold = None
         # The pass's sound is fixed (written in, never stepped): only the video rows are saved and put back.
@@ -220,9 +218,8 @@ class StepState:
             video = self._rows['video'].detach().to('cpu', copy=True)
             if self.prefix is not None:
                 # As the next step starts: the step callback puts the known frames back after each update.
-                # The saved rows are the generated ones: the prefix's offset counts the reference rows before them.
-                start = self.prefix.video_offset - self.reference_rows
-                video[start:start + self.prefix.video_rows.shape[0]] = self.prefix.video_rows.to('cpu')
+                # The saved rows are the generated ones, which begin with those frames whatever references came before.
+                video[:self.prefix.video_rows.shape[0]] = self.prefix.video_rows.to('cpu')
             if self.fixed_audio:
                 extra['fixed_audio'] = True
             else:

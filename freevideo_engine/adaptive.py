@@ -961,7 +961,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     narrowed = False   # four heads where eight were planned by the count: one try of its own
     sampled_again = beside = False   # numbers that went wrong: one try of its own, `beside` the portable route's
     from .resource_history import settle
-    index = -1
+    index, first_started = -1, None
     while True:
         index += 1
         if index > max_retries + rescue + recompiled + alone + narrowed + beside + (portable and not profile.get('portable')):
@@ -982,8 +982,13 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
         row = dict(id=attempt, profile=copy.deepcopy(current), state='started', decision=evidence)
         report['resource_attempts'].append(row)
         report['profile'] = current
-        persist()
         started, asleep = time.perf_counter(), slept.total()
+        if first_started is None:
+            first_started = started
+        else:
+            # The attempts before this one, with the stops and waits after them: the engine's own timers know only this one.
+            report['earlier_attempts_seconds'] = started - first_started
+        persist()
         try:
             metrics, telemetry = launch(current, attempt)
             observation = validate(metrics, telemetry, current)

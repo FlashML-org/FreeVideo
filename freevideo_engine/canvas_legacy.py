@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import accel_again, restore
+from . import accel_again, restore, video_request
 from .canvas_box import card_size
 from .canvas_store import COORDINATE, MAX_SAMPLE, NATURAL_MAX   # the largest range end and card.natural side the store keeps
 from .agent import spec_comfy
@@ -183,7 +183,7 @@ def video_draft(answer, *, ref, name, size_of=None, size=None, made=None):
     title = Path(name).name[:200]
     if answer.get('state') == 'ready' and isinstance(answer.get('request'), dict):
         picture = answer.get('source') == 'png'
-        settings = accel_again.on_card(card_settings(answer['request']), made or {})
+        settings = video_request.as_card(accel_again.on_card(card_settings(answer['request']), made or {}), answer['request'])
         card = dict(id='s1', type='shot', title=title, rect=dict(x=0, y=0, **card_size(dict(type='shot', settings=settings))),
                     settings=settings,
                     legacy=dict(source='png' if picture else 'mp4', file=title, from_comfy_version=answer.get('version'),

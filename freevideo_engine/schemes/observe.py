@@ -131,7 +131,7 @@ def observe(*, engine, sampling, precision, tier, fast, step_cache, loras, machi
         if chosen[key] == expected[key]:
             continue
         kernel = _first_choice(data, scheme, tier, key).get('needs_kernel') if key.startswith('attention_') else None
-        if kernel is not None and kernel not in machine.get('kernels', ()):
+        if kernel is not None and kernel not in (machine.get('kernels') or ()):
             why = 'kernel'
         elif key == 'step_cache' and chosen[key] is None:
             why = 'memory' if asked else 'request'      # the planner took off what was asked for, or nobody asked

@@ -3,6 +3,7 @@
 The video is a rough stand-in for the real shot (boxes, camera, motion). A confirmed one is then used as a
 reference video that only guides the first steps (early_steps), so the final video keeps its layout and camera."""
 import json
+import math
 import os
 import secrets
 import shutil
@@ -12,17 +13,19 @@ import uuid
 from pathlib import Path
 
 from . import media
+from .reference_layout import MOST_SECONDS
 from .jobs import JobError
 from .. import shared_file
 
 ID = r'^wb[0-9a-f]{10}$'
 MAX_CODE = 64 * 1024
 MAX_VIDEO_BYTES = 64 * 1024 * 1024
-MAX_SECONDS = 12
-MIN_SECONDS = 1
+MAX_SECONDS, MIN_SECONDS = MOST_SECONDS, 1      # a longer reference is not read by the engine
+SECONDS = 5            # when none is said, and of the ready scenes
 KEPT = 20
 PAGE_FRESH = 15.       # A page that asked for work this recently is open.
-RENDER_LEASE = 150.    # A claimed scene nobody finished goes back to the queue once, then fails.
+RENDER_LEASE = 150.    # A claimed scene nobody finished goes back to the queue once, then fails. Longer for one of more than 124 frames:
+LEASE_FRAME = .5       # so much more for each (web/whitebox_render.js gives a frame .4 s).
 EARLY_STEPS = 3       # For an 8-step first pass; other lengths scale by 3/8 (20 steps -> 8).
 FOLLOW_RATIO = 3 / 8
 SCENE_PROMPT = """You are a 3D blocking programmer. From one shot description, write a Three.js scene that builds a white model with as few shapes as possible: only boxes, cylinders, spheres, cones and planes, with no textures, no external files and no text. It is a composition and motion reference for a video model, not a finished picture: shapes must be recognisable, with plausible positions, scale and motion paths.
@@ -31,7 +34,7 @@ Shot description: {SHOT}
 
 Output rules (follow strictly):
 1. Output only one ES module that exports `export function build(THREE)` and returns `{ scene, camera, update }`.
-2. `update(t)`: t is in seconds, 0 to 5.0. Every object and the camera depend only on t (a pure function: no Date, no Math.random, no accumulated state). The whole action in the description must finish within 5 seconds, and the camera and the main subject stay visible throughout.
+2. `update(t)`: t is in seconds, 0 to {SECONDS} (the length of the shot, 1 to 15; 5 when it is not known). Every object and the camera depend only on t (a pure function: no Date, no Math.random, no accumulated state). The whole action in the description must finish within that time, and the camera and the main subject stay visible throughout.
 3. Right-handed, y up, metres, true scale (a person about 1.7 m, a cat about 0.3 m, a room about 3 m high).
 4. Camera: `PerspectiveCamera(fov, 960/544, 0.1, 200)`; set its position and `lookAt` inside `update` on every frame; move it with smooth interpolation (smoothstep or a spline): no jitter, no jumps.
 5. Materials: always `new THREE.MeshStandardMaterial({ color, roughness: 1 })`, one simple colour per object that differs from its neighbours (a striking colour for the subject; grey, beige or light blue for the background). Set `mesh.name`; the subject's name starts with `hero`.
@@ -55,6 +58,11 @@ def _remux(source, target):
                 continue
             packet.stream = stream
             outgoing.mux(packet)
+
+
+def frames_of(seconds):
+    """The frames of a scene that long, on the grid of the videos made from it."""
+    return max(39, 17 * math.ceil((24 * seconds - 5) / 17) + 5)
 
 
 class Whitebox:
@@ -94,7 +102,7 @@ class Whitebox:
 
     def _expire(self, record):
         """A claim the page never finished: back to waiting once, then failed."""
-        if record['status'] == 'rendering' and self.clock() - record['claimed_at'] > RENDER_LEASE:
+        if record['status'] == 'rendering' and self.clock() - record['claimed_at'] > RENDER_LEASE + LEASE_FRAME * max(0, frames_of(record.get('length') or SECONDS) - 124):
             if record['attempts'] < 2:
                 record['status'] = 'waiting'
             else:
@@ -137,7 +145,7 @@ class Whitebox:
         return record
 
     # Agent ---------------------------------------------------------------------------------------------
-    def create(self, code, summary, session=None, notice=None, *, owner=None, most=None):
+    def create(self, code, summary, session=None, notice=None, *, seconds=SECONDS, owner=None, most=None):
         """owner: the other device it is made for, {device, address}, None for this computer. most: how many of that device's
         may be in the making (half as many from one address: devices let in by the same link are one)."""
         if not isinstance(code, str) or not code.strip() or len(code.encode('utf-8')) > MAX_CODE:
@@ -154,7 +162,7 @@ class Whitebox:
                     raise JobError('device_waits', 'Too many scenes of this device are being made')
             record = dict(id='wb' + secrets.token_hex(5), status='waiting', code=code, summary=str(summary or '')[:500],
                           session=session, created_at=self.clock(), claimed_at=None, attempts=0, work=None,
-                          seconds=None, error=None, notice=notice, **({'owner': owner} if owner else {}))
+                          length=seconds, seconds=None, error=None, notice=notice, **({'owner': owner} if owner else {}))
             self.records[record['id']] = record
             self._save(record)
             return self.view(record)
@@ -198,7 +206,8 @@ class Whitebox:
                 if record['status'] == 'waiting' and self._of(record, owner):
                     record.update(status='rendering', claimed_at=self.clock(), attempts=record['attempts'] + 1)
                     self._save(record)
-                    return dict(id=record['id'], code=record['code'], summary=record['summary'])
+                    seconds = record.get('length') or SECONDS
+                    return dict(id=record['id'], code=record['code'], summary=record['summary'], frames=frames_of(seconds), seconds=seconds)
             return None
 
     def fail(self, identity, message, owner=None):
@@ -226,7 +235,7 @@ class Whitebox:
         except (OSError, ValueError, SyntaxError):
             raise JobError('invalid_media', 'The rendered video cannot be decoded') from None
         # The page records with whatever its browser can encode (H.264, VP9, mp4 or webm): content decides, not the name.
-        if info['kind'] != 'video' or suffix not in ('.mp4', '.webm') or not MIN_SECONDS <= info['seconds'] <= MAX_SECONDS:
+        if info['kind'] != 'video' or suffix not in ('.mp4', '.webm') or not MIN_SECONDS <= info['seconds'] <= MAX_SECONDS + 1:
             raise JobError('invalid_media', 'The rendered video must last %d to %d seconds' % (MIN_SECONDS, MAX_SECONDS))
         day = time.strftime('%Y-%m-%d')
         folder = self.root / 'FreeVideo' / day / uuid.uuid4().hex

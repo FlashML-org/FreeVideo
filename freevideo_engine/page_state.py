@@ -75,10 +75,56 @@ KEPT_BY = 'page_service'
 
 def asked_for(extra):
     """What a run keeps in workflow.json of the request it was made for: the task store's record (its job, name, client,
-    and the words its person wrote when others were sent), or {} for a request without one."""
+    and the words its person wrote when others were sent) and the names its person gave the references (media_names), or
+    {} for a request with neither."""
     info = extra.get('extra_pnginfo') if isinstance(extra, dict) else None
-    agent = info.get('freevideo_agent') if isinstance(info, dict) else None
-    return dict(freevideo_agent=deepcopy(agent), kept_by=KEPT_BY) if isinstance(agent, dict) and agent else {}
+    info = info if isinstance(info, dict) else {}
+    agent, names = info.get('freevideo_agent'), media_names(info.get('workflow'))
+    kept = dict(freevideo_agent=deepcopy(agent)) if isinstance(agent, dict) and agent else {}
+    if names:
+        kept['media_names'] = names
+    return dict(kept, kept_by=KEPT_BY) if kept else {}
+
+
+NAME_MAX, NAMES_MAX = 40, 64   # characters of a name (app/src/studio/media/refName.ts), references of a request
+
+
+def named(rows):
+    """The references of a media list by [dict(file, label)] in their order: every place of a file that has a name in one of them."""
+    refs = [dict(file=row['file'], label=row['label'][:NAME_MAX] if isinstance(row.get('label'), str) and row['label'].strip() else '')
+            for row in rows if isinstance(row, dict) and row.get('role') == 'reference' and row.get('enabled', True) is not False
+            and isinstance(row.get('file'), str)]
+    files = {row['file'] for row in refs if row['label']}
+    return [row for row in refs if row['file'] in files][:NAMES_MAX]
+
+
+def media_names(workflow):
+    """What the panel's own workflow says its references are called. The engine is never given these names, so a video made
+    with them would come back without them (comfy_library.saved_media)."""
+    nodes = workflow.get('nodes') if isinstance(workflow, dict) else None
+    for node in nodes if isinstance(nodes, list) else ():
+        values = node.get('widgets_values') if isinstance(node, dict) and node.get('type') == 'FreeVideoMedia' else None
+        if isinstance(values, list) and values and isinstance(values[0], str):
+            try:
+                rows = json.loads(values[0])
+            except ValueError:
+                continue
+            if isinstance(rows, list) and (found := named(rows)):
+                return found
+    return []
+
+
+def name_again(rows, names):
+    """The rows read back from the engine's request, each reference with the name it had. Of one file used twice, the names
+    go by their order."""
+    left = named([dict(row, role='reference') for row in names if isinstance(row, dict)]) if isinstance(names, list) else []
+    for row in rows:
+        at = next((each for each in left if row.get('role') == 'reference' and each['file'] == row.get('file')), None)
+        if at:
+            left.remove(at)
+            if at['label']:
+                row['label'] = at['label']
+    return rows
 
 
 # How many parts of a canvas shot's prompt went in as written, by why (their English failed, came too late or was

@@ -13,6 +13,12 @@ from .system import windows
 
 HANDLE_ENV = 'FREEVIDEO_RUNTIME_LOCK_HANDLE'
 CREATE_SUSPENDED = 0x4
+# Windows: how long a new process is taken to be still loading its first libraries. A stop signal that reaches it then can end it
+# in the middle of that, for which Windows has an error window of its own (0xc0000142). Each start is two of them, the host and
+# the command it starts, tenths of a second one after the other. A few seconds cover both and cost nothing that was made: before a
+# worker has put its own handler in place, which comes after its imports, the signal ends it on the spot as well. From a cold
+# disk it can take longer than this: a caller that is told when its process is up says so (stop's `at_work`).
+NEW_SECONDS = 3.
 _spawn_lock = threading.Lock()
 
 
@@ -71,6 +77,7 @@ def start_note(process):
 
 class WindowsPopen(subprocess.Popen):
     start_note = ''
+    began = None        # time.monotonic() when it was let run
 
     def __init__(self, command, *, pass_fds=(), env=None, **kwargs):
         import ctypes
@@ -133,6 +140,7 @@ class WindowsPopen(subprocess.Popen):
                     self.start_note = ' '.join(notes)
                 else:
                     checked(lib.SetEvent(gate))
+                self.began = time.monotonic()
         except BaseException:
             if getattr(self, '_child_created', False):
                 super().kill()
@@ -159,6 +167,14 @@ class WindowsPopen(subprocess.Popen):
 
     def terminate(self):
         self.kill()
+
+    def end_all(self, timeout=5):
+        """End everything in the job, and return once nothing of it runs: what it held open is free then."""
+        self.job.kill()
+        until = time.monotonic() + timeout
+        while (self.job.used() or (0, 0))[1] and time.monotonic() < until:
+            time.sleep(.01)
+        self.wait(timeout=timeout)
 
 
 # Windows, for a process that goes on after the one that starts it: a process group of its own, out of the starter's job, and
@@ -279,13 +295,23 @@ def end_left(pid, created, grace=2.):
     return not still_runs(pid, created)
 
 
-def stop(process, grace=10):
+def _new(process):
+    began = getattr(process, 'began', None)
+    return isinstance(began, float) and time.monotonic() - began < NEW_SECONDS
+
+
+def stop(process, grace=10, *, at_work=None):
+    """Ask it to end, and end it after `grace` seconds. On Windows one that was only just started is ended at once with
+    everything it started, without the signal (NEW_SECONDS). `at_work`: whether it has come up, where the caller knows."""
     if hasattr(process, 'stop_request'):
         return process.stop_request(grace=grace)
     if sys.platform == 'darwin':
         from .macos_process_host import stop as stop_native
         return stop_native(process, grace=grace)
     if process.poll() is not None:
+        return
+    if windows() and (_new(process) if at_work is None else not at_work):
+        process.end_all()
         return
     try:
         if windows():

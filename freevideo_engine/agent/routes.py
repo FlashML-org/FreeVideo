@@ -362,10 +362,16 @@ def capabilities(port, jobs):
 
 
 def plan(port, value, jobs=None):
-    from ..two_pass import plan as sampling_plan, sampling_canvas
+    from ..two_pass import plan as sampling_plan, sampling_canvas, whole_person
     from ..geometry import geometry
+    from .. import comfy_bridge, video_request
+    value, note = video_request.with_chosen(value, comfy_bridge.installation_root())
     spec = specs.normalize(value, port=port)
-    result = dict(spec={k: v for k, v in spec.items() if k != 'depends_on'}, warnings=[])
+    result = dict(spec={k: v for k, v in spec.items() if k != 'depends_on'}, warnings=[note] if note else [])
+    if spec.get('video_model'):         # one run of that model's own numbers: no plan of H3's is made for it
+        result.update(geometry={key: spec[key] for key in ('width', 'height', 'frames', 'fps')} | dict(seconds=spec['output_seconds']),
+                      sampling=dict(two_pass=False, total_steps=spec['base_steps'], first_pass=None, second_pass=None))
+        return result
     if spec['kind'] != 'generate' or spec.get('refine_from'):
         return result
     from .jobs import (continuation_problems, cut_problems, middle_problems, original_audio_problems, part_prompt_problems,
@@ -388,10 +394,18 @@ def plan(port, value, jobs=None):
             from .jobs import continuation_unavailable
             raise continuation_unavailable()
     canvas = geometry(spec['width'], spec['height'], seconds=spec['seconds'])
+    from ..chain_plan import plan as chain_plan
+    from .length import single_frame_limit
+    parts = chain_plan(spec['seconds'], max_frames=single_frame_limit(spec),
+                       continued=bool(spec.get('continue_from')), **specs.plan_options(spec))
     # What the job will sample, decided as the generation decides it: a preview keeps the requested canvas and its
     # level's first pass; a small size is rendered larger; the factor is the one the job's graph carries.
     sampled, _ = sampling_canvas(canvas, staged=spec['preview'])
-    passes = sampling_plan(sampled, spec['two_pass'], spec['task'], base_steps=spec['base_steps'],
+    media = spec.get('media') or {}
+    whole = spec['two_pass'] and not (spec['preview'] or spec.get('continue_from') or spec.get('model_set') or len(parts['blocks']) > 1) and whole_person(
+        spec['width'], spec['height'], media.get('references'), spec.get('loras'), base_steps=spec['base_steps'],
+        refine_steps=spec['refine_steps'], step_cache=spec.get('step_cache'), scale=specs.upscale_factor(spec))
+    passes = sampling_plan(sampled, spec['two_pass'] and not whole, spec['task'], base_steps=spec['base_steps'],
                            refine_steps=spec['refine_steps'], staged=spec['preview'], scale=specs.upscale_factor(spec),
                            made_for=spec['base_steps'] if spec.get('model_set') else None)
     result['geometry'] = {k: canvas[k] for k in ('width', 'height', 'frames', 'seconds', 'fps', 'latent_frames')}
@@ -406,13 +420,13 @@ def plan(port, value, jobs=None):
         result['warnings'].append('Reference generation is experimental')
     if spec['width'] * spec['height'] > 2 * 1024 ** 2:
         result['warnings'].append('Above 2 MP takes much longer and needs more memory')
-    from ..chain_plan import plan as chain_plan
-    from .length import single_frame_limit
-    result['chain_plan'] = chain_plan(spec['seconds'], max_frames=single_frame_limit(spec),
-                                     continued=bool(spec.get('continue_from')), **specs.plan_options(spec))
+    result['chain_plan'] = parts
     from ..media_encoding import REFERENCE_FRAMES
-    # One run uses no more of a reference video than this; in a video made in parts the later parts take pictures only.
+    # One run uses no more of a reference video than this; in a video made in parts the Mac's later parts take pictures only.
+    from ..continuation import references_supported
     if spec.get('continue_from') or not specs.reference_videos(spec):
+        pass
+    elif len(result['chain_plan']['blocks']) > 1 and references_supported():
         pass
     elif len(result['chain_plan']['blocks']) > 1:
         result['warnings'].append('Only the first part follows the reference video')
@@ -495,6 +509,7 @@ def library(port, jobs, *, limit=24, before=None, query=None, project=None):
         items.append(dict(id=item['id'], created_at=item['created_at'], video=library_view(port, item['video']),
                           width=geometry.get('width'), height=geometry.get('height'), seconds=geometry.get('seconds'),
                           preview=item.get('preview'), request_seconds=item.get('request_seconds'),
+                          **({'video_model': item['video_model']} if item.get('video_model') else {}),
                           prompt=prompt[:600] + ('…' if len(prompt) > 600 else ''),
                           job=dict(id=agent['id'], label=agent['spec'].get('label'),
                                    project=agent['spec'].get('project')) if agent else None,
@@ -1419,10 +1434,11 @@ def register():
         """The prompt a job is made from, in full: its own, or the text of the enhancement it takes it from (once there)."""
         prompt = row['spec'].get('prompt')
         if isinstance(prompt, dict) and isinstance(prompt.get('from_job'), str):
-            other, then = known.get(prompt['from_job']) or {}, prompt.get('then')
+            from ..canvas_words import written_for
+            other = known.get(prompt['from_job']) or {}
             prompt = (other.get('result') or {}).get('text') if other.get('kind') == 'enhance' else None
-            if isinstance(prompt, str) and prompt.strip() and isinstance(then, str) and then.strip():
-                prompt += '\n' + then
+            if isinstance(prompt, str) and prompt.strip():
+                prompt = written_for(row['spec'], prompt)
         return prompt.strip() if isinstance(prompt, str) and prompt.strip() else None
 
     def chat_card(row, known):
@@ -2323,8 +2339,8 @@ def register():
     @routes.get(PREFIX + '/guide')
     @guarded
     async def guide(request):
-        from .guide import GUIDE
-        return reply(GUIDE)
+        from .guide import guide as said
+        return reply(said())
 
     @routes.get(PREFIX + '/schema')
     @guarded
@@ -2901,6 +2917,7 @@ def register():
                         seed=report.get('seed'), geometry={k: v for k, v in (summary.get('geometry') or {}).items()
                                                            if k in ('width', 'height', 'frames', 'seconds', 'fps')},
                         sampling_plan=summary.get('sampling_plan'), preview=summary.get('preview'),
+                        **({'video_model': summary['video_model']} if summary.get('video_model') else {}),
                         request_seconds=summary.get('request_seconds'), sample_seconds=summary.get('sample_seconds'))
         return reply(await asyncio.to_thread(read))
 
@@ -3403,7 +3420,7 @@ def register():
             if not scenes.page_open(dict(owner=who)):
                 raise JobError('page_required', 'No FreeVideo page is open to render the scene')
             return reply(await asyncio.to_thread(scenes.create, value['code'], value.get('summary'),
-                                                 request.get('agent_session'), owner=who), 201)
+                                                 request.get('agent_session'), seconds=value.get('seconds') or 5, owner=who), 201)
         return guarded(handler)
 
     for operation, (method, suffix, _) in contract.WHITEBOX_OPERATIONS.items():

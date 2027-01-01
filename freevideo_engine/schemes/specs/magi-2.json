@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "id": "magi-2",
+  "family": "magi-2",
+  "kind": "video+audio",
+  "license": {
+    "key": "magi-2",
+    "consent": true
+  },
+  "makers": [
+    {
+      "name": "MAGI-2",
+      "ids": ["model/magi-2"],
+      "origins": ["SandAI-org/MAGI-2 · bb7cae9e"],
+      "licenses": [["MAGI Model Community License Agreement", "MAGI 模型社区许可协议"]],
+      "url": "https://github.com/SandAI-org/MAGI-2/blob/bb7cae9e853ea0e598c585470ec6cc4bbeffaffe/LICENSE"
+    },
+    {
+      "name": "Alissonerdx",
+      "ids": ["precision/magi-2-mix"],
+      "origins": ["Alissonerdx/MAGI-2-ComfyUI"],
+      "licenses": [["MAGI Model Community License Agreement", "MAGI 模型社区许可协议"]],
+      "url": "https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI"
+    }
+  ],
+  "run": {
+    "adapter": "freevideo_engine.video_part:VideoPart"
+  },
+  "groups": {},
+  "stages": [
+    {
+      "id": "encode"
+    },
+    {
+      "id": "pass1"
+    },
+    {
+      "id": "decode_video"
+    },
+    {
+      "id": "decode_audio"
+    },
+    {
+      "id": "save"
+    }
+  ],
+  "slots": [
+    {
+      "id": "model",
+      "name": "Model",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "model/magi-2"
+      ],
+      "by": [],
+      "params": {}
+    },
+    {
+      "id": "precision",
+      "name": "Precision",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "precision/magi-2-mix"
+      ],
+      "by": [],
+      "params": {}
+    },
+    {
+      "id": "sampler",
+      "name": "Steps",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "sampler/magi-2"
+      ],
+      "by": [],
+      "params": {}
+    },
+    {
+      "id": "attention_global",
+      "name": "Attention",
+      "required": true,
+      "many": false,
+      "fallback": [
+        "attention/torch-flash"
+      ],
+      "by": [],
+      "params": {}
+    }
+  ],
+  "compute": [],
+  "original": [
+    "model/magi-2",
+    "precision/magi-2-mix",
+    "sampler/magi-2",
+    "attention/torch-flash"
+  ]
+}

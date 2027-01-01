@@ -23,7 +23,7 @@ import time
 
 ENV = 'FREEVIDEO_CARD_HOLDERS'
 # The names a holder can have. `other` is a process of ours that no service named (dubbing, an upscale, a check).
-NAMES = ('video', 'image', 'prompt', 'music', 'stems', 'compile', 'other')
+NAMES = ('video', 'image', 'prompt', 'music', 'stems', 'compile', 'part', 'other')
 # What a process takes on the card beside its models (other_usage.CONTEXT_BYTES), where it was not read.
 CONTEXT_BYTES = 2**29
 # Two readings that differ by less are the same: the desktop alone moves that much between them.

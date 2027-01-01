@@ -138,7 +138,15 @@ class PromptQueue:
             raise Refused(str(error), {node: self._node_error(prompt, node, str(error))}) from None
         except ValueError as error:
             raise Refused(str(error), {node: self._node_error(prompt, node, str(error), getattr(error, 'input_name', ''))}) from None
-        checked = generation.validate_inputs(**{key: values[key] for key in (
+        if values.get('video_model'):
+            from . import video_part
+            try:
+                own = generation.own_video_model(values)
+                if own:
+                    video_part.check(values['video_model'], values)
+            except ValueError as error:
+                raise Refused(str(error), {node: self._node_error(prompt, node, str(error), getattr(error, 'input_name', ''))}) from None
+        checked = values.get('video_model') and own or generation.validate_inputs(**{key: values[key] for key in (
             'text', 'width', 'height', 'seconds', 'seed', 'continue_from', 'frames', 'two_pass', 'preview',
             'refine_from', 'base_steps', 'refine_steps', 'step_cache', 'upscale_factor', 'allow_empty_prompt',
             'upscale_from', 'upscale_to', 'fast_mode') if key in values})

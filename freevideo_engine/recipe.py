@@ -21,7 +21,7 @@ import json
 import logging
 import threading
 
-from . import project_export as pe, project_file as pf
+from . import project_export as pe, project_file as pf, video_request
 
 NAME = pe.RECIPE_NAME
 LOCAL_NAME = 'recipe.local.json'
@@ -82,11 +82,17 @@ def task_request(spec, *, work_of=None, text_of=None):
         return dict(v=1, kind='refine', params=params), notes
     prompt = spec.get('prompt')
     if isinstance(prompt, dict):
-        written, then = text_of(prompt.get('from_job')) if text_of else None, prompt.get('then')
-        prompt = written + '\n' + then if isinstance(written, str) and isinstance(then, str) and then.strip() else written
+        from .canvas_words import written_for
+        written = text_of(prompt.get('from_job')) if text_of else None
+        prompt = written_for(spec, written) if isinstance(written, str) else written
     if not isinstance(prompt, str):
         raise Unresolved('the prompt')
     params = dict(prompt=prompt, width=spec['width'], height=spec['height'], seconds=spec['seconds'], seed=spec['seed'])
+    if video_request.named(spec):       # another model: its level and its steps, and none of the ways that are H3's
+        params.update(video_model=spec['video_model'], quality=spec.get('quality') or 'light', sampling=dict(base_steps=spec['base_steps']))
+        media = _stand_alone(spec.get('media') or {}, work_of, notes, '/media')
+        params.update({**({'media': media} if media else {}), **{key: copy.deepcopy(spec[key]) for key in ('label', 'project', 'allow_empty_prompt', 'fps') if spec.get(key) not in (None, False)}})
+        return dict(v=1, kind='video', params=params), notes
     # The level by its name when the plan is that level's own; any other plan by its steps.
     plan = dict(two_pass=spec['two_pass'], base_steps=spec['base_steps'], refine_steps=spec['refine_steps'])
     try:

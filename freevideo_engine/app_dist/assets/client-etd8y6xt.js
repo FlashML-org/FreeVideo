@@ -1,1 +1,0 @@
-import{Gh as e}from"./opening-QK5Jf1q8.js";export default e();

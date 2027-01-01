@@ -357,7 +357,7 @@ class Beside(Provider):
         return [dict(row) for row in self.looked[2]]
 
     def _look(self, offered):
-        from . import beside_install
+        from . import beside_install, method_tables
         spec = self.spec or beside_install.catalog()
         try:
             machine = json.loads(io_path(self.root / 'machine.json').read_text(encoding='utf-8'))
@@ -372,27 +372,33 @@ class Beside(Provider):
             entry = (machine.get('models') or {}).get(model) or {}
             named = 'cache' in entry if package == 'base' else package in (entry.get('loras') or {}) or bool(
                 spec['models'][model]['packages'][package].get('sparse') and entry.get('sparse'))
-            found.append(dict(id=self.row_id(model, package), kind=self.kind, bytes=total, 
+            here = bool(named and both['ready'])
+            # What its first videos need comes with it. Of one that is here it is no part: it stays when that is deleted.
+            more = 0 if here else method_tables.lacking(self.root, method_tables.of_package(package))
+            found.append(dict(id=self.row_id(model, package), kind=self.kind, bytes=total + more,
                               # One that is here and is not named has something left to do, however little.
                               have_bytes=min(max(0, total - left), total if named and both['ready'] else total - 1),
                               folder=both['folder'], away=both['away'], fresh=both['fresh_bytes'] - (0 if package == 'base' else base[model]['fresh_bytes']),
-                              ready=bool(named and both['ready']),
+                              ready=here,
                               unsupported='platform' if mac else None, needs=[] if package == 'base' else [self.row_id(model, 'base')]))
         return found
 
     def run(self, row_id, progress, check):
         """Told in the bytes the page named before it began: the installer counts all files of the base, those already here and
         those made here too, and a small package would begin at 99 of 100."""
-        from . import beside_install
+        from . import beside_install, method_tables
         wanted, first, last = next(row['bytes'] - row['have_bytes'] for row in self.rows() if row['id'] == row_id), [], [0]
+        model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
+        tables = method_tables.of_package(package)
+        after = min(wanted, method_tables.lacking(self.root, tables))
 
         def told(done, total):
             first[:] = first or [done]
-            last[0] = round(wanted * (done - first[0]) / (total - first[0])) if total > first[0] else wanted
+            last[0] = round((wanted - after) * (done - first[0]) / (total - first[0])) if total > first[0] else wanted - after
             progress(last[0], wanted)
-        model, package = next(pair for pair in beside_install.offered(self.spec) if self.row_id(*pair) == row_id)
         try:
             beside_install.install(self.root, model, [] if package == 'base' else [package], progress=told, check=check, spec=self.spec, **self.more)
+            method_tables.fetch(self.root, tables, lambda done: progress(min(wanted, wanted - after + done), wanted), check)
         except Cancelled:
             beside_install.give_up(self.root, model, package, spec=self.spec)
             raise
@@ -534,6 +540,11 @@ def beside_provider(base, engine_root=None):
     return Beside(engine_root)
 
 
+def video_part_providers(base, engine_root=None):
+    from . import video_part_pack
+    return video_part_pack.providers(base, engine_root)
+
+
 def default_providers(base, engine_root=None):
     providers = []
     for make in (fast_provider, swap_provider, subtitle_providers, music_provider, image_provider, prompt_provider, dubbing_provider, lora_provider,
@@ -542,4 +553,8 @@ def default_providers(base, engine_root=None):
             providers.append(make(base, engine_root))
         except Exception:
             continue                      # a kind whose installer cannot load here is simply not in the table
+    try:
+        providers += video_part_providers(base, engine_root)
+    except Exception:
+        pass
     return providers

@@ -1,8 +1,8 @@
 import {createEncoder, renderError} from './whitebox_encode.js';
 
 const THREE_URL = new URL('./vendor/three/three.module.min.js', import.meta.url);
-// Total budget grows with the frame count and stays under the server's 150 s lease.
-const deadlineMs = frames => Math.min(140000, 10000 + 400 * frames);
+// Total budget grows with the frame count and stays under the server's lease (agent/whitebox.py).
+const deadlineMs = frames => 10000 + 400 * frames;
 let threeSource;
 function loadThree() {
     if (!threeSource) threeSource = fetch(THREE_URL).then(response => {
@@ -64,10 +64,10 @@ function sceneWorker() {
                 state.camera.updateProjectionMatrix();
             }
             port.onmessage = async event => {
-                const {type, index, fps} = event.data;
+                const {type, index, fps, seconds} = event.data;
                 if (type !== 'frame') return;
                 try {
-                    await state.update(Math.min(index / fps, 5.0));
+                    await state.update(Math.min(index / fps, seconds));
                     render(state.scene, state.camera);
                     if (renderer.getContext().isContextLost()) throw new Error('WebGL context lost');
                     const bitmap = snapshot();
@@ -129,13 +129,14 @@ function sandboxDocument() {
 
 /**
  * Render an untrusted Three.js ES module entirely in the current browser.
+ * Time in the scene stops at `seconds`; the frames after it stand still.
  * onProgress receives {frames, total, progress}; signal cancels with AbortError.
  * Errors expose code: scene_error | scene_timeout | encode_unsupported.
- * Rendering and encoding have a total deadline of 10 s plus 0.4 s per frame (at most 140 s).
+ * Rendering and encoding have a total deadline of 10 s plus 0.4 s per frame.
  * Only compressed video samples and the first PNG are retained.
  */
 export async function renderWhitebox(sceneCode, {
-    width = 960, height = 544, frames = 124, fps = 24, onProgress, signal,
+    width = 960, height = 544, frames = 124, fps = 24, seconds = Math.max(1, Math.floor(frames / fps)), onProgress, signal,
 } = {}) {
     if (signal?.aborted) throw new DOMException('Whitebox render aborted', 'AbortError');
     if (typeof sceneCode !== 'string' || !sceneCode.trim()) throw renderError('scene_error', 'Empty scene module');
@@ -205,7 +206,7 @@ export async function renderWhitebox(sceneCode, {
             let nonBlack = false;
             const requestFrame = index => {
                 const response = receive();
-                port.postMessage({type: 'frame', index, fps});
+                port.postMessage({type: 'frame', index, fps, seconds});
                 return response;
             };
             let nextFrame = requestFrame(0);

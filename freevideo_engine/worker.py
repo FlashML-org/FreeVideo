@@ -100,13 +100,12 @@ def generate(request, resident=None):
         if continuation is not None:
             from .continuation import (validate_route, summary, ADALN_TASK, ANCHOR_ADALN_TASK, UNSUPPORTED_DEVICE,
                                        validate_audio_context, AUDIO_CONTEXT_DEFAULT)
-            # A plan that fell back to one pass on a small canvas still has
-            # the two-pass flag set and keeps its continuation; an explicit
-            # single-pass request does not.
             validate_route(task=request['engine_options'].get('task', 't2va'),
                            anchor=bool(continuation.get('anchor')),
-                           **(dict(sound=True, media=dict(references=[continuation['sound']]))
-                              if continuation.get('sound') else {}),
+                           # A sound is planned (the voice) or found by the encoder (a reference video's own).
+                           **(dict(sound=True, media=dict(references=[dict(kind='audio')]))
+                              if original_audio is None and not continuation.get('anchor')
+                              and (continuation.get('sound') or request['engine_options'].get('task') == 'ref2va_audio') else {}),
                            two_pass=bool(request.get('sampling_plan', {}).get('requested')),
                            preview=request.get('preview', False), refine_from=request.get('resume_first_pass'),
                            original_audio=original_audio is not None and 'segment' in original_audio)
@@ -311,14 +310,15 @@ def generate(request, resident=None):
             metrics['conditioning_info'] = actual
         canvas = request.get('geometry', {})
         artifacts = Path(request['artifacts']) if request.get('artifacts') else None
-        # A two-pass request that runs as one pass (small canvases) continues
-        # too: its first and final canvases are the same one, so one tail
-        # serves both stages. An explicit single-pass request keeps nothing.
+        # A request that runs as one pass continues too: its first and final
+        # canvases are the same one, so one tail serves both stages. The fastest
+        # mode, a redrawn area and a new sound keep nothing.
         # Whatever media conditioned the request, the sampler returns only the
         # generated picture and sound rows, so the tail is the same. A clip used
         # as is continues only as a part of its own chain.
         plan_flags = request.get('sampling_plan') or {}
-        continuable = (bool(plan_flags.get('enabled') or plan_flags.get('requested'))
+        continuable = (bool(plan_flags) and redo_sound is None and region is None
+                       and not request['engine_options'].get('fast_tier')
                        and (original_audio is None or 'segment' in original_audio)
                        and not request.get('preview'))
         first_tail = continuation_data = None

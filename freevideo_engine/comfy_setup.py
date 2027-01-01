@@ -714,6 +714,8 @@ class Setup:
 
     def _close_resident_worker(self):
         from .resident_process import OWNER
+        from .video_part import PART
+        PART.quit()
         OWNER.close()
 
     @plain_errors

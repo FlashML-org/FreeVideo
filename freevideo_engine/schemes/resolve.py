@@ -97,7 +97,7 @@ def usable(data, piece_id, machine):
         return 'unknown'
     if piece.get('state') == 'planned':
         return 'planned'
-    if 'needs_kernel' in piece and piece['needs_kernel'] not in machine.get('kernels', ()):
+    if 'needs_kernel' in piece and piece['needs_kernel'] not in (machine.get('kernels') or ()):
         return 'kernel'
     need = piece.get('needs_machine', {})
     for name in sorted(need, key='installed'.__ne__):

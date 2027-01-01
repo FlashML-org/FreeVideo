@@ -1404,6 +1404,9 @@ def sources(root, keys):
                 media.update(preview_width=media['width'], preview_height=media['height'], name=metadata['name'])
                 if metadata.get('original_size'):
                     media.update(width=metadata['width'], height=metadata['height'])
+            if media['has_video'] and abs(media['fps'] - FPS) > .01:
+                # An edit counts in frames of its own rate; a video of another one is read by its times (editor_export).
+                media.update(frames=max(1, math.floor(media['frames'] * FPS / media['fps'] + 1e-6)), fps=FPS)
             address = (_view(relative) if relative else '/freevideo/editor/media?' +
                        urlencode(dict(id=source['id'], file='preview')))
             cover = None

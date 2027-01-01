@@ -22,6 +22,7 @@ import re
 import time
 
 from . import accel_use, device_rights, launcher_accel, level_changes, levels
+from .accel_sets import not_shown
 
 PREFIX = '/freevideo/accel/v1'
 MOST = 8            # pages at once
@@ -72,7 +73,7 @@ def _levels(page):
 class Tab(launcher_accel.Worker):
     """The Page of one web page, and what that was shown. `told()` is called on the page's thread when there is a new view."""
 
-    def __init__(self, page, ask_facts, numbers, told, making, queued):
+    def __init__(self, page, ask_facts, numbers, told, making, queued, note=None):
         self.numbers, self.told, self.n, self.shown, self.value = numbers, told, 0, None, None
         self.sheets = {}            # n -> (the level the page was on, {level: name})
         self.turned = 0             # the last n at which an own action put the page on another level
@@ -80,7 +81,11 @@ class Tab(launcher_accel.Worker):
         self.heard = time.monotonic()
         self.writing = 0            # changes that were asked for and are not answered yet
         self.held = False           # something chosen is no level's yet: it is not known what computer this is
-        super().__init__(page, ask_facts, self._drawn, self._value, making, queued)
+        super().__init__(page, ask_facts, self._drawn, self._value, making, queued, note)
+
+    def _not_there(self, job):
+        if job[0] == 'web':
+            job[1][3](503, 'unavailable')
 
     def _drawn(self, view):
         has = self._has()
@@ -203,7 +208,8 @@ class Hub:
             folder = self.root
             tab = self.tabs[identity] = Tab(self.page or (lambda: launcher_accel.installed_page(folder())),
                                             lambda say, stop: self._listen(say), self.numbers,
-                                            lambda: self._wake(loop, identity), self.making, self.queued)
+                                            lambda: self._wake(loop, identity), self.making, self.queued,
+                                            lambda error: not_shown(folder(), error))
             self._sweep(loop)
         tab.heard = time.monotonic()
         return tab
@@ -316,9 +322,10 @@ def register_routes(server, web, root, page=None, ask_facts=None):
         tab = hub.tab(identity)
         await hub.newer(identity, tab, int(after))
         tab.heard = time.monotonic()
-        if not tab.n:
+        if not tab.n and (hub.ended or hub.tabs.get(identity) is not tab):
             return error(503, 'unavailable')
-        return reply(dict(n=tab.n, **_seen(request, tab.shown)))
+        # One that takes longer than an answer may: still being opened, and asked for again with after=0.
+        return reply(dict(n=tab.n, **_seen(request, tab.shown or dict(ready=False, failure=None))))
 
     async def do(request):
         from .user_store import _read_json
@@ -338,6 +345,9 @@ def register_routes(server, web, root, page=None, ask_facts=None):
         except BaseException:
             tab.writing -= write
             raise
+        if name == 'check' and tab.shut():       # "Try again" of a page that is not there
+            tab.do('check')
+            return reply(dict(n=tab.n, value=True, **_seen(request, dict(ready=False, failure=None))))
         if tab.page is None:            # not there yet, or it could not be opened
             tab.writing -= write
             return error(503, 'unavailable')

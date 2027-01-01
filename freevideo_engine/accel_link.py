@@ -4,6 +4,7 @@ nothing is downloaded by looking. Codes and names only: the page says them in wo
 
 A LoRA that makes a video in fewer steps is one more way of sampling, with the steps its name says.
 """
+import logging
 from pathlib import Path
 import re
 
@@ -211,12 +212,17 @@ class Links:
         return accel_file.look(path, int8_layers())
 
     def sweep(self):
-        """What a launcher that ended in the middle of an add left in the LoRA folder."""
+        """What a launcher that ended in the middle of an add left in the LoRA folder. On a thread of its own: the folder can be on a
+        slow disk, or on one that is asleep, and nothing on the page waits for this."""
+        import threading
         from . import lora_add
-        try:
-            lora_add.sweep(self.loras())
-        except OSError:
-            pass
+
+        def work():
+            try:
+                lora_add.sweep(self.loras())
+            except Exception:           # noqa: BLE001 - it is looked for again the next time
+                logging.debug('[FreeVideo] The LoRA folder was not swept', exc_info=True)
+        threading.Thread(target=work, name='freevideo-acceleration-sweep', daemon=True).start()
 
     def place(self, found, adding):
         """{file, folder}: its name in the LoRA folder, and which that was. `adding`: an accel_file.Adding, to give it up."""
@@ -233,7 +239,7 @@ class Links:
         from .long_paths import io_path
         try:
             return io_path(path_of(kept, self.loras)).stat().st_size == kept['piece']['source']['bytes']
-        except (KeyError, OSError, TypeError):
+        except Exception:               # noqa: BLE001 - whatever its folder answers, a file that cannot be found is not there
             return False
 
     def start(self, kept):

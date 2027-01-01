@@ -53,6 +53,15 @@ RIFE = row('frame-interpolation', ('RIFE frame interpolation code and weights', 
            'https://github.com/hzwer/Practical-RIFE/blob/bbfd2ea90910789a860ea3e2b32a240cd577b75e/LICENSE')
 
 
+MAGI = row('magi-2', ('MAGI-2 model and program', 'MAGI-2 模型和程序'),
+           ('MAGI Model Community License Agreement', 'MAGI 模型社区许可协议'),
+           'https://github.com/SandAI-org/MAGI-2/blob/bb7cae9e853ea0e598c585470ec6cc4bbeffaffe/LICENSE')
+
+
+def magi_license():
+    return local(MAGI, HERE / 'licenses/MAGI-Model-Community-License-Agreement.txt')
+
+
 def depth_license():
     return local(DEPTH, HERE / 'licenses/Depth-Anything-V2-Apache-2.0.txt')
 

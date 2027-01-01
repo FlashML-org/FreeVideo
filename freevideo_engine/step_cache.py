@@ -98,6 +98,10 @@ class StepCache:
         self.prev_out = None
         self.rate = None
         self.accumulated = 0.
+        # (video, audio) rows this pass makes when it continues another video (continuation.Prefix); None: all rows.
+        # The previous video's rows are written back before every step: counted in, they make a step look more like
+        # the one before than the new picture is, and more steps are reused.
+        self.made = None
 
     # ---- shared ------------------------------------------------------------------------------------
     def forget(self):
@@ -115,7 +119,11 @@ class StepCache:
     def begin(self, video_indices, audio_indices):
         """Called at the start of every transformer forward (one per step)."""
         self.step += 1
-        self.indices = (video_indices, audio_indices)
+        self.indices = self._judged(video_indices, audio_indices)
+
+    def _judged(self, video, audio):
+        """The rows the decision reads."""
+        return (video, audio) if self.made is None else (video[self.made[0]], audio[self.made[1]])
 
     def stats(self):
         full = self.steps - len(self.hits)
@@ -139,7 +147,10 @@ class StepCache:
         audio, video = (now - then for now, then in zip(self._samples(after), self.before))
         self.before = None
         hit, scores = False, None
-        if self.previous is not None and (self.previous[0].shape != audio.shape or self.previous[1].shape != video.shape):
+        # The whole sequence is compared too: where another video goes on, the rows judged are the new ones only (made),
+        # and their number stays the same when an early reference ends.
+        if self.previous is not None and (self.previous[0].shape != audio.shape or self.previous[1].shape != video.shape
+                                          or self.tail is not None and self.tail.shape != after.shape):
             self.forget()
         if self.previous is not None and self.tail is not None and self.in_window() and self.consecutive < 2:
             scores = (_relative(audio, self.previous[0]), _relative(video, self.previous[1]))
@@ -162,6 +173,10 @@ class StepCache:
         self.anchor = None
 
     # ---- model level: easycache-av --------------------------------------------------------
+    def _another_length(self, video_in, audio_in):
+        """Whether the whole sequence has another length than the step kept, whichever rows of it are judged (made)."""
+        return self.prev_diff is not None and any(kept.shape[0] != now.shape[0] for kept, now in zip(self.prev_diff, (video_in, audio_in)))
+
     def skip_forward(self, video_in, audio_in, sigmas):
         """Cached (video, audio) velocities for this step, or None to run the model."""
         return self._easycache(video_in, audio_in)
@@ -169,9 +184,10 @@ class StepCache:
     def record_forward(self, video_in, audio_in, sigmas, video_out, audio_out):
         stride = (slice(None), slice(None, None, STRIDE))
         # Copies: float32 latents make .float() a view, and the sampler updates them in place.
-        current_in = (_copy(video_in[stride]), _copy(audio_in[stride]))
-        current_out = (_copy(video_out[stride]), _copy(audio_out[stride]))
-        if self.prev_input is not None and any(a.shape != b.shape for a, b in zip(self.prev_input, current_in)):
+        current_in = tuple(_copy(rows[stride]) for rows in self._judged(video_in, audio_in))
+        current_out = tuple(_copy(rows[stride]) for rows in self._judged(video_out, audio_out))
+        if self.prev_input is not None and (any(a.shape != b.shape for a, b in zip(self.prev_input, current_in))
+                                            or self._another_length(video_in, audio_in)):
             self.forget()
         if self.prev_input is not None and self.prev_out is not None:
             rates = []
@@ -187,12 +203,14 @@ class StepCache:
 
     def _easycache(self, video_in, audio_in):
         reuse = False
-        if self.prev_input is not None and (self.prev_input[0].shape[0] != video_in.shape[0]
-                                            or self.prev_input[1].shape[0] != audio_in.shape[0]):
+        video, audio = self._judged(video_in, audio_in)
+        if self.prev_input is not None and (self.prev_input[0].shape[0] != video.shape[0]
+                                            or self.prev_input[1].shape[0] != audio.shape[0]
+                                            or self._another_length(video_in, audio_in)):
             self.forget()
         if self.rate is not None and self.prev_diff is not None and self.in_window():
             stride = (slice(None), slice(None, None, STRIDE))
-            current = (video_in[stride].float(), audio_in[stride].float())
+            current = (video[stride].float(), audio[stride].float())
             predicted = [self.rate[i] * float((current[i] - self.prev_input[i]).abs().mean()) / max(self.prev_norm[i], 1e-8)
                          for i in range(2)]
             estimate = max(predicted)

@@ -57,7 +57,7 @@ def graph_inputs(graph, node, folders):
         if not _link(value, graph):
             inputs[name] = value
         elif name == 'media':
-            inputs[name] = _media(graph, value[0], folders)
+            inputs[name] = _media(graph, value[0], folders, generation.own_video_model(row['inputs']))
         elif name == 'loras':
             inputs[name] = _loras(graph, value[0], folders)
         else:
@@ -68,7 +68,7 @@ def graph_inputs(graph, node, folders):
     return inputs
 
 
-def _media(graph, key, folders):
+def _media(graph, key, folders, own_model=False):
     row = graph[key]
     if row.get('class_type') != 'FreeVideoMedia':
         raise NeedsComfyUI('a %s connected to the media' % row.get('class_type'))
@@ -80,7 +80,7 @@ def _media(graph, key, folders):
         raise NeedsComfyUI('the media inputs %s' % ', '.join(sorted(set(values) - {'assets', 'audio_use'})))
     from ..comfy_assets import connect_assets, resolve_assets
     from ..original_audio import audio_use_option
-    return connect_assets(resolve_assets(values.get('assets', '[]'), folders.get_input_directory()),
+    return connect_assets(resolve_assets(values.get('assets', '[]'), folders.get_input_directory(), sound_asked=own_model),
                           audio_use=audio_use_option(values.get('audio_use')))
 
 
