@@ -25,6 +25,7 @@ import first_click
 import kept_start
 
 from freevideo_engine import desktop_shortcut, start_program, version_cleanup
+from scripts import scan_windows_release
 
 LONGEST, bad = 90, []
 
@@ -199,6 +200,36 @@ def taken_away(computer, work, home, program, front, small, icons):
     closed()
 
 
+def protection_says(work, small, expected):
+    """What Microsoft Defender says of the file compiled here: asked as for a release, with signatures of these days. A scan that did not
+    take place is not a good answer.
+
+    These computers leave out their whole drives. A custom scan with -DisableRemediation looks there all the same ("File exclusions are
+    ignored": Microsoft, command-line arguments of Defender Antivirus). So that this need not be believed, the harmless file every such
+    program knows as a test lies beside it, and has to be found first."""
+    known = work / 'known.txt'
+    known.write_bytes(b'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR' + b'-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+
+    def asked(path, name):
+        report = work / name / 'report.json'
+        try:
+            scan_windows_release.scan([path], report)
+        except Exception as error:
+            print('SCAN', name, error, flush=True)
+        said = json.loads(report.read_text(encoding='utf-8'))
+        log = report.parent / 'defender-scan-0.log'
+        words = ' '.join(log.read_text(encoding='utf-8', errors='replace').replace('\0', '').split()) if log.is_file() else ''
+        print('SCAN', name, json.dumps(said), words[-400:], flush=True)
+        return said, words
+    said, words = asked(known, 'scan-known')
+    check('the protection of Windows finds the test file here', said['files'][0].get('exit_code') == 2 and 'EICAR' in words.upper(), words[-200:])
+    there = small.is_file() and back_check.sha(small) == expected
+    check('the small program is there to be looked at, the very one', there)
+    said, words = asked(small, 'scan-small')
+    check('the protection of Windows says that it found nothing', there and said['status'] == 'clean' and said['files'][0]['sha256'] == expected
+          and 'found no threats' in words, words[-200:])
+
+
 def main():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('this puts icons on the desktop and ends programs: it runs only on a computer of GitHub that is thrown away afterwards')
@@ -293,13 +324,7 @@ def main():
         picture(work, 'no-program')
         (work / 'FreeVideo.exe').rename(program)
         taken_away(computer, work, home, program, front, small, icons)
-        scan = Path(os.environ['ProgramFiles']) / 'Windows Defender/MpCmdRun.exe'
-        if scan.is_file():
-            said = subprocess.run([str(scan), '-Scan', '-ScanType', '3', '-File', str(front), '-DisableRemediation'], capture_output=True, text=True, timeout=300)
-            print('SCAN rc', said.returncode, ' '.join((said.stdout + said.stderr).split())[-400:], flush=True)
-            check('the protection of Windows says that it found nothing', 'found no threats' in said.stdout and not said.returncode)
-        else:
-            check('the protection of Windows is there to be asked', False)
+        protection_says(work, small, row['sha256'])
     finally:
         computer.close()
         for path in icons:
