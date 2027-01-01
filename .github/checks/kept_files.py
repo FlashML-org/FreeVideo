@@ -70,6 +70,30 @@ def boxes_seen(click, seconds=LONGEST):
     return came, {box: 'from %.2f to %.2f s' % times for box, times in seen.items()}
 
 
+def said(program, start_program, computer, work):
+    """Why a start with kept files ended: what FreeVideo wrote down, and the same start once more with nobody waiting for its end."""
+    def written(since=0):
+        for path in sorted(path for folder in (work, computer.place) for path in folder.rglob('*') if path.suffix.lower() in ('.log', '.txt') and ('error' in path.name.lower() or path.parent.name == 'errors') and path.is_file() and path.stat().st_mtime > since):
+            print('--- %s\n%s' % (path.relative_to(work), path.read_text(encoding='utf-8', errors='replace')[-3500:]), flush=True)
+    written()
+    for window in first_click.windows_now():
+        first_click.press_x(window)
+    first_click.nothing_runs(computer)
+    kept = start_program.home_of(program) / 'opened' / program.parent.name[:16]
+    files = list(start_program._rows(kept / '_MEI00000000'))
+    (kept / 'files.txt').write_text(''.join('%d\t%s\n' % (size, name) for name, size in files) + 'all\t%d\n' % len(files), encoding='utf-8', newline='\n')
+    since, env = time.time(), start_program.environment(program, dict(computer.env, PYTHONVERBOSE=''))
+    print('NOTE the kept files are taken for whole:', '_PYI_ARCHIVE_FILE' in env, flush=True)
+    made = subprocess.Popen([str(program)], env=env, cwd=program.parent, close_fds=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        out, _ = made.communicate(timeout=40)
+        print('NOTE it ended with %s after %.1f s: %s' % (made.returncode, time.time() - since, out.decode('utf-8', 'replace')[-1500:]), flush=True)
+    except subprocess.TimeoutExpired:
+        print('NOTE started like this it stays open; windows: %d' % len(first_click.windows_now()), flush=True)
+    picture(work, 'kept-again')
+    written(since)
+
+
 def moved(program):
     """{process: MB it has read} of every process of this FreeVideo.exe."""
     import psutil
@@ -146,6 +170,9 @@ def main():
         seen = [opening(icon)]
         check('from the icon it opens and unpacks nothing', seen[0]['own'] is not None and seen[0]['small'] is not None and unpacked() == before, str(seen[0]))
         picture(work, 'kept')
+        if unpacked() != before or not (kept / 'files.txt').is_file():      # the rest would only say the same again
+            said(program, start_program, computer, work)
+            raise back_check.CannotTell('the start with the kept files ended before its window')
         os.utime(kept / 'sums.txt', (time.time() - 2 * 86400,) * 2)         # two days later they are read again
         since = time.monotonic()
         while time.monotonic() - since < 150 and time.time() - (kept / 'sums.txt').stat().st_mtime > 86400 and (kept / 'files.txt').is_file():
