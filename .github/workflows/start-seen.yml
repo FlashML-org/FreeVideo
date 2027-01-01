@@ -1,0 +1,75 @@
+name: start-seen
+
+# FreeVideo's icon with the small program behind it, on a real Windows desktop. Only where one of these files itself changes.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/start-seen.yml
+      - .github/checks/start_seen.py
+      - scripts/start_window.py
+      - scripts/start_window/**
+      - freevideo_engine/start_program.*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: start-seen-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      VERSION: v0.9.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher, of the page's own Python, and the compiler
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt ziglang==0.17.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: The small program is compiled here
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -B scripts/start_window.py --out $env:RUNNER_TEMP/FreeVideo-start.exe
+          exit $LASTEXITCODE
+      - name: Its own cases
+        shell: pwsh
+        run: |
+          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_start_program.Icon test_start_program.Fetched test_start_program.Kept test_start_program.TakenAway test_start_program.Cleanup test_start_program.Source
+          exit $LASTEXITCODE
+      - name: The icon is opened again and again
+        shell: pwsh
+        run: |
+          $rel = "$env:RUNNER_TEMP/rel/$env:VERSION"
+          New-Item -ItemType Directory -Force $rel | Out-Null
+          foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+            curl.exe -fsSL --retry 3 -o "$rel/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$env:VERSION/$name"
+            if ($LASTEXITCODE) { throw "$name was not downloaded" }
+          }
+          python -B .github/checks/start_seen.py $env:RUNNER_TEMP/walk $rel $env:RUNNER_TEMP/FreeVideo-start.exe
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: start-seen
+          path: |
+            ${{ runner.temp }}/walk/pictures
+            ${{ runner.temp }}/FreeVideo-start.exe
+          retention-days: 3

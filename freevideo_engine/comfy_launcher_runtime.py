@@ -1898,8 +1898,18 @@ class Controller:
 
     def _make_shortcut(self, selection, **asked):
         from .desktop_shortcut import create_after_install
-        return create_after_install(selection['engine'], selection['source'],
+        made = create_after_install(selection['engine'], selection['source'],
                                     portable_root=getattr(self, 'shortcut_root', None), **asked)
+        if not getattr(self, 'shortcut_root', None) and made.get('status') in ('created', 'present'):
+            from . import start_program
+            start_program.later(selection['engine'], selection['source'], lambda: self._icon_again(selection))
+        return made
+
+    def _icon_again(self, selection):
+        """What the icon starts has gone: it starts FreeVideo.exe itself again."""
+        from .desktop_shortcut import create_after_install
+        with self._shortcut_lock:
+            create_after_install(selection['engine'], selection['source'])
 
     def check_shortcut(self):
         """The window is there and no task runs: look after the icon a restore left for later, beside the window. A task that

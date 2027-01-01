@@ -82,10 +82,30 @@ def message(path, name=''):
     return 'FreeVideo 未能启动。\nFreeVideo could not start.\n\n' + where + '\n\n' + report + ISSUES + ('\n\n' + name if name else '')
 
 
+def in_start_window(path, name, folder):
+    """Whether the small window of this start says it, with its two keys (start_window.py)."""
+    try:
+        from urllib.parse import urlencode
+        from . import start_window
+        return start_window.failed(start_window.cause(sys.exc_info()[1], folder), path, ISSUES + '?' + urlencode(dict(title='FreeVideo could not start' + (': ' + name if name else ''))))
+    except Exception:
+        return False
+
+
+def unpack_again():
+    """Where this start used files an earlier one unpacked, the next one unpacks its own."""
+    try:
+        from . import start_program
+        start_program.forget()
+    except Exception:
+        pass
+
+
 def report(folder, detail=None):
     """Save the current exception's traceback and tell the person; returns the file it was saved to. FreeVideo.exe /S runs
     without a person: a message would hold it for ever, its exit code and the saved file say it."""
     name = name_of(sys.exc_info()[1])
+    unpack_again()
     show = not any(word.lower() == '/s' for word in sys.argv[1:])
     detail = detail if detail is not None else traceback.format_exc()
     path = save(detail, folder)
@@ -93,7 +113,7 @@ def report(folder, detail=None):
     if sys.stderr is not None:
         # A console shows the whole traceback; the short text comes last, where the person looks.
         sys.stderr.write(detail + '\n' + text + '\n')
-    elif show and sys.platform == 'win32':
+    elif show and sys.platform == 'win32' and not in_start_window(path, name, folder):
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, text, TITLE, 0x10)
     return path

@@ -335,6 +335,14 @@ def downloads(parent, root, keep):
     return rows
 
 
+def with_programs(targets):
+    """These, and what belongs to each (start_program.py): the FreeVideo.exe behind the small program an icon starts, and the small
+    program that waits for the icon."""
+    from .start_program import behind, beside
+    targets = list(targets)
+    return targets + [program for path in targets for program in (behind(path), beside(path)) if program and program != path]
+
+
 def recorded_targets(engine):
     """The launchers this installation's record says its shortcuts start: the desktop's, and the Start menu's, which is the only
     one where Windows did not allow the desktop. Only those that are there; empty when none is, or without a record that can
@@ -343,7 +351,7 @@ def recorded_targets(engine):
         record = json.loads((io_path(engine) / 'launcher' / 'desktop-shortcut.json').read_text(encoding='utf-8'))
         rows = [record, record.get('start_menu')]
         targets = [io_path(row['target']) for row in rows if isinstance(row, dict) and isinstance(row.get('target'), str) and row['target']]
-        return [path for path in targets if path.exists()]
+        return [io_path(path) for path in with_programs(path for path in targets if path.exists())]
     except (OSError, ValueError, TypeError, AttributeError):
         return []
 
@@ -530,7 +538,7 @@ def shortcut_targets():
         pass  # No Dock preferences yet.
     except Exception:
         return None
-    return {path for path in map(resolved, found) if path}
+    return {path for path in map(resolved, with_programs(found)) if path}
 
 
 def other_accounts_possible(engine):

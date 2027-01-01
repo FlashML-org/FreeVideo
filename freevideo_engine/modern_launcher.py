@@ -99,6 +99,9 @@ def _ask_version(old, new, write):
         language = interface_language(Store(launcher_root()).read().get('language'), default_language)
         words = write(lambda en, cn, **sizes: tr(en, cn, language, dict(sizes, old=old, new=new)))
 
+        from . import start_window
+        start_window.opened()       # the question comes instead of the small window of this start
+
         class Older(QObject):
             result = None
 
@@ -586,6 +589,12 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     icon = launcher_icon()
     app.setWindowIcon(icon)
 
+    def remember_language():
+        from . import start_window
+        from .desktop_runtime import launcher_root
+        if sys.platform == 'win32' and show:
+            start_window.remember(io_path(launcher_root()), session.ui_language())
+
     class Bridge(QObject):
         changed = Signal()
         downloadsChanged = Signal()
@@ -664,6 +673,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
                 value = session.snapshot()
                 if self.read_catalog(value):
                     self.catalogChanged.emit()   # before the state: a new language never shows with the old file
+                    remember_language()
                 fonts = fonts_for(value.get('ui_language'))
                 if fonts != self.font_value:
                     self.font_value = fonts
@@ -1371,6 +1381,10 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     window = engine.rootObjects()[0]
     window.setIcon(icon)
     bridge.instance = serve_instance(app, session, bridge, instance) if instance else None
+    if bridge.instance is not None:
+        from . import start_window
+        start_window.answers_on(instance)
+    remember_language()
     _opened()
     # Clicking the Dock icon (or any activation) of a launcher running in the background brings the window back.
     if sys.platform == 'darwin':
@@ -1392,6 +1406,10 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     window.setPosition(available.x()+(available.width()-width)//2, available.y()+(available.height()-height)//2)
     window.setVisible(show)
     if show:
+        from . import start_window
+        if start_window.take():     # the small window of this start goes when this one is drawn, and not before
+            drawn = window.frameSwapped.connect(lambda: (window.frameSwapped.disconnect(drawn), start_window.opened()), Qt.QueuedConnection)
+            QTimer.singleShot(3000, start_window.opened)
         if forward:
             # Seconds have passed since the click: a window that only appears can be behind the ones used meanwhile.
             window.raise_()
@@ -1565,7 +1583,9 @@ def follow(app, run, parent, every=500):
 
 
 def main(session=None):
+    from . import start_window
     from .link_scheme import only_link_argv
+    start_window.take()         # before any other program is started
     sys.argv[:] = only_link_argv(sys.argv)
     from .installed_entry import protect
     # The process hosts below start other programs (ComfyUI, install steps) with the environment the launcher gave them;

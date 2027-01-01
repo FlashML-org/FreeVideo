@@ -1,0 +1,270 @@
+"""FreeVideo's icon with the small program behind it, on a real desktop. (Windows)
+
+    python start_seen.py <new work folder> <folder of a release: FreeVideo.exe and update-windows.json> <the small program>
+
+The release is the published one and is not changed. Its icon is opened as Explorer does it: FreeVideo.exe itself, then the small program
+without kept files, then with them. Each time: seconds to the small window and to FreeVideo's own, and whether the small one has gone.
+Then: two double clicks, a click while it is open, a kept file that is missing, one that is there and wrong, and no FreeVideo.exe at all.
+Last the real icons, written by this source, and the small program taken away as a protection program does it: between two openings and
+while FreeVideo is open. The Start menu has to open FreeVideo each time, and the desktop's icon as soon as FreeVideo looked at it.
+A picture of each, and what the protection that comes with Windows says of the small program."""
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import back_check
+import first_click
+import kept_start
+
+from freevideo_engine import desktop_shortcut, start_program, version_cleanup
+
+LONGEST, bad = 90, []
+
+
+def small_windows():
+    import ctypes
+    from ctypes import wintypes
+    user, found = ctypes.WinDLL('user32'), []
+    user.FindWindowExW.restype, user.FindWindowExW.argtypes = wintypes.HWND, [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    at = None
+    while True:
+        at = user.FindWindowExW(None, at, 'FreeVideoStart', None)
+        if not at:
+            return found
+        if user.IsWindowVisible(at):
+            found.append(at)
+
+
+def picture(work, name):
+    from PIL import ImageGrab
+    (work / 'pictures').mkdir(exist_ok=True)
+    first_click.aside(lambda: ImageGrab.grab().save(work / 'pictures' / (name + '.png')))
+
+
+def check(text, good, said=''):
+    print('PASS' if good else 'FAIL', text, said, flush=True)
+    if not good:
+        bad.append(text)
+
+
+def opening(click, work=None, name='', until=LONGEST):
+    """{small, own, both, gone}: seconds to the small window and to FreeVideo's own, and how long the small one stayed after that."""
+    began, row = time.monotonic(), dict(small=None, own=None, gone=None)
+    click()
+    while time.monotonic() - began < until:
+        now = time.monotonic() - began
+        small, own = small_windows(), first_click.windows_now()
+        if small and row['small'] is None:
+            row['small'] = round(now, 2)
+            if name:
+                time.sleep(.3)
+                picture(work, name)
+        if own and row['own'] is None:
+            row['own'] = round(now, 2)
+        if row['own'] is not None and not small:
+            row['gone'] = round(now - row['own'], 2)
+            break
+        if row['own'] is not None and now - row['own'] > 10:
+            break
+        time.sleep(.01)
+    return row
+
+
+def taken_away(computer, work, home, program, front, small, icons):
+    engine = home.parent
+
+    def write():
+        """The icons as FreeVideo writes them each time it opens: {desktop, menu}, and what each starts."""
+        with mock.patch.object(desktop_shortcut, 'launcher_target', return_value=(program, [], program)):
+            made = desktop_shortcut.create(engine, Path(__file__).resolve().parents[2])
+        links = dict(desktop=made['path'], menu=made['start_menu']['path'])
+        icons.extend(link for link in links.values() if link not in icons)
+        return links
+
+    def starts(link):
+        return Path(desktop_shortcut.read_link_targets([link])[link])
+
+    def opens(link, name):
+        row = opening(computer.icon(link))
+        check(name, row['own'] is not None, str(row))
+        picture(work, name.replace(' ', '-').replace(':', ''))
+        return row
+
+    def closed():
+        first_click.nothing_runs(computer)
+        time.sleep(3)
+    first_click.nothing_runs(computer)
+    links = write()
+    check('the desktop starts the small program, the Start menu FreeVideo.exe itself', (starts(links['desktop']), starts(links['menu'])) == (front, program), str({key: str(starts(link)) for key, link in links.items()}))
+    opens(links['desktop'], 'real icon: it opens')
+    closed()
+    opens(links['menu'], 'real Start menu entry: it opens')
+    closed()
+
+    front.unlink()
+    try:
+        row = opening(computer.icon(links['desktop']), until=15)
+        print('NOTE taken away while FreeVideo was closed, and the desktop icon clicked first:', row, flush=True)
+    except OSError as error:
+        print('NOTE taken away while FreeVideo was closed, and the desktop icon clicked first: Windows says', error, flush=True)
+    picture(work, 'taken-away-desktop-icon')
+    closed()
+    opens(links['menu'], 'taken away: the Start menu opens FreeVideo')
+    links = write()         # what that opening does
+    check('taken away: the desktop icon starts FreeVideo.exe itself again', starts(links['desktop']) == program, str(starts(links['desktop'])))
+    with mock.patch.object(start_program, '_fetched', side_effect=AssertionError('brought again')):
+        check('it is not brought again', not start_program.get(home))
+    start_program.tidy(home)
+    check('its folder goes, FreeVideo.exe stays', not front.parent.exists() and program.is_file())
+    closed()
+    opens(links['desktop'], 'taken away: the desktop icon opens FreeVideo')
+    closed()
+
+    (home / start_program.HOME / start_program.TRIED).unlink()
+    front.parent.mkdir()
+    shutil.copy2(small, front)
+    check('once more: it may run', start_program.get(home))
+    kept = version_cleanup.with_programs([program])
+    check('cleaning up leaves it while it waits for the icon', front in [Path(path) for path in kept], str(kept))
+    links = write()
+    opens(links['desktop'], 'once more: the icon opens FreeVideo')
+    written = threading.Event()
+    threading.Thread(target=start_program.watch, args=(home, lambda: (write(), written.set()), lambda seconds: time.sleep(1)), daemon=True).start()
+    time.sleep(3)
+    check('as long as it is there nothing is written', not written.is_set())
+    front.rename(work / 'taken.exe')        # a program that runs cannot be deleted, it can be moved
+    check('taken away while FreeVideo is open: the icon is written at once', written.wait(20) and starts(links['desktop']) == program, str(starts(links['desktop'])))
+    import psutil
+    for process in psutil.process_iter(['exe']):
+        if process.info['exe'] and Path(process.info['exe']).parent in (front.parent, work) :
+            process.kill()
+    time.sleep(3)
+    check('and FreeVideo stays open when the small program is ended', bool(first_click.windows_now()))
+    closed()
+    opens(links['desktop'], 'after that: the desktop icon opens FreeVideo')
+    closed()
+
+
+def main():
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise SystemExit('this puts icons on the desktop and ends programs: it runs only on a computer of GitHub that is thrown away afterwards')
+    work, folder, small = (Path(value).resolve() for value in sys.argv[1:4])
+    work.mkdir(parents=True)
+    print(first_click.aside(first_click.protection), '; processors:', os.cpu_count(), flush=True)
+    version, place = back_check.Version(folder, work), work / 'computer'
+    place.mkdir()
+    computer, icons, rows = back_check.Computer(place), [], dict(itself=[], small=[], kept=[])
+    os.environ.update({key: value for key, value in computer.env.items() if key.startswith(('FREEVIDEO_', 'TEMP', 'TMP', 'LOCALAPPDATA', 'QT_'))})
+    home = computer.place / 'FreeVideo-engine/launcher'
+    try:
+        made = computer.code(version, back_check.INSTALL, version.update, computer.place, back_check.free_port())
+        if made.returncode:
+            raise back_check.CannotTell('the stand-in installation was not made: ' + made.stderr[-1500:])
+        icons = json.loads(made.stdout.splitlines()[-1])
+        program = home / 'application' / back_check.sha(version.launcher) / 'FreeVideo.exe'
+        if not program.is_file():
+            program.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(version.launcher, program)
+        row = start_program.given()
+        print('NOTE the small program compiled here is', 'the one this source takes' if back_check.sha(small) == row['sha256'] else 'another one than this source takes:', back_check.sha(small), flush=True)
+        row = dict(row, sha256=back_check.sha(small), bytes=small.stat().st_size)
+        (work / 'note.json').write_text(json.dumps(row), encoding='utf-8')
+        start_program.NOTE = work / 'note.json'
+        front = home / 'application' / row['sha256'] / 'FreeVideo.exe'
+        front.parent.mkdir(parents=True)
+        shutil.copy2(small, front)
+        check('nobody tried it yet: the icon starts FreeVideo.exe itself', start_program.front(program) == program)
+        began = time.monotonic()
+        check('asked whether it may run it ends at once and shows nothing', start_program.get(home) and not small_windows(), '%.1f s' % (time.monotonic() - began))
+        check('the icon starts it', start_program.front(program) == front)
+        itself, icon = computer.icon(str(program)), computer.icon(str(front))
+
+        def round_of(name, click, times):
+            for turn in range(times):
+                rows[name].append(opening(click, work, '%s-%d' % (name, turn) if name != 'itself' and not turn else ''))
+                print(name, turn, rows[name][-1], flush=True)
+                time.sleep(3)
+                if not rows[name][-1]['own']:
+                    picture(work, '%s-%d-none' % (name, turn))
+                if name == 'small' and not turn:
+                    began = time.monotonic()
+                    unpacked = kept_start.unpacked(computer)
+                    sys.frozen, executable, sys.executable = True, sys.executable, str(program)
+                    try:
+                        check('the unpacked files are kept', start_program.keep(program, unpacked), '%.1f s' % (time.monotonic() - began))
+                    finally:
+                        del sys.frozen
+                        sys.executable = executable
+                    (home / 'opened' / program.parent.name[:16] / 'files.txt').rename(work / 'files.txt')
+                first_click.nothing_runs(computer)
+                time.sleep(3)
+        round_of('itself', itself, 4)
+        round_of('small', icon, 4)
+        listed = home / 'opened' / program.parent.name[:16] / 'files.txt'
+        shutil.copyfile(work / 'files.txt', listed)
+        round_of('kept', icon, 5)
+        for name in ('small', 'kept'):
+            check(name + ': the small window within half a second, each time', all(one['small'] is not None and one['small'] <= .5 for one in rows[name]))
+            check(name + ': then FreeVideo, and the small one goes', all(one['own'] is not None and one['gone'] is not None for one in rows[name]))
+
+        icon(), time.sleep(.4), icon()
+        opening(lambda: None)
+        time.sleep(8)
+        check('two double clicks: one window', len(set(first_click.windows_now().values())) == 1 and not small_windows(), str(first_click.windows_now()))
+        before = first_click.windows_now()
+        icon()
+        time.sleep(8)
+        check('a click while it is open: the same window', set(first_click.windows_now().values()) == set(before.values()) and not small_windows(), str(first_click.windows_now()))
+        picture(work, 'clicked-while-open')
+        first_click.nothing_runs(computer)
+
+        kept = listed.with_name(start_program.KEPT)
+        away = kept / 'base_library.zip'
+        away.rename(work / 'away.zip')
+        found = opening(icon)
+        check('a kept file is missing: it unpacks itself and opens', found['own'] is not None, str(found))
+        first_click.nothing_runs(computer)
+        whole = (work / 'away.zip').read_bytes()
+        away.write_bytes(bytes(len(whole)))
+        found = opening(icon)
+        check('a kept file is wrong: it opens all the same', found['own'] is not None, str(found))
+        check('and those files are not used again', not listed.exists())
+        picture(work, 'after-a-wrong-file')
+        first_click.nothing_runs(computer)
+
+        program.rename(work / 'FreeVideo.exe')
+        icon()
+        time.sleep(4)
+        check('no FreeVideo.exe: the small window says so', len(small_windows()) == 1 and not first_click.windows_now())
+        picture(work, 'no-program')
+        (work / 'FreeVideo.exe').rename(program)
+        taken_away(computer, work, home, program, front, small, icons)
+        scan = Path(os.environ['ProgramFiles']) / 'Windows Defender/MpCmdRun.exe'
+        if scan.is_file():
+            said = subprocess.run([str(scan), '-Scan', '-ScanType', '3', '-File', str(front), '-DisableRemediation'], capture_output=True, text=True, timeout=300)
+            print('SCAN rc', said.returncode, ' '.join((said.stdout + said.stderr).split())[-400:], flush=True)
+            if 'found no threats' not in said.stdout:
+                print('NOTE the scan did not say that it found nothing', flush=True)
+    finally:
+        computer.close()
+        for path in icons:
+            Path(path).unlink(missing_ok=True)
+    for name, found in rows.items():
+        for what in ('small', 'own'):
+            seen = [one[what] for one in found if one[what] is not None]
+            print('MIDDLE', name, what, statistics.median(seen) if seen else None, 's of', [one[what] for one in found], flush=True)
+    print('VERDICT:', 'GREEN' if not bad else 'RED ' + '; '.join(bad), flush=True)
+    raise SystemExit(bool(bad))
+
+
+if __name__ == '__main__':
+    main()

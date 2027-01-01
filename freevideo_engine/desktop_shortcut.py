@@ -593,6 +593,10 @@ def create(engine, source, portable_root=None, *, asked=False):
                 _register_links(named, [], current)
                 return dict(status='present', path=str(path), target=str(named))
     target, arguments, icon = launcher_target(engine, source, portable_root)
+    shown = target, icon
+    if not arguments:
+        from .start_program import front
+        shown = (front(target),) * 2        # shows a window at once and opens that one. The Start menu and links never depend on it
     _register_links(target, arguments, current)
     # Each place on its own: a refused desktop must not cost the Start menu entry.
     try:
@@ -606,7 +610,7 @@ def create(engine, source, portable_root=None, *, asked=False):
             save(receipt, result)
         return dict(status='refused', say=_to_say.get(str(engine), ''), target=str(target), start_menu=menu)
     try:
-        desktop = _place(desktop_directory(), recorded, target, arguments, icon)
+        desktop = _place(desktop_directory(), recorded, shown[0], arguments, shown[1])
     except OSError as error:
         en, zh = _failure(error, ready)
         # With no Start menu entry either, the desktop is still tried at every start.
