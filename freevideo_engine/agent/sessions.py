@@ -230,7 +230,7 @@ class Sessions:
                                 found[4][row['seq']] = (row['mid'], True)
                                 continue
                             if isinstance(row, dict) and 'guide' in row:
-                                _check(schema.obj(dict(place, guide=schema.PLUGIN_GUIDE), ('seq', 'mid', 'guide')), row)
+                                _check(schema.obj(dict(place, guide=schema.PLUGIN_GUIDE_KEPT), ('seq', 'mid', 'guide')), row)
                                 found[8][row['seq']] = (row['mid'], row['guide'])
                                 continue
                             if isinstance(row, dict) and 'here' in row:
@@ -843,7 +843,7 @@ class Sessions:
             if guide is not None:
                 if kind != 'message' or by != 'user' or not isinstance(event.get('mid'), str):
                     raise _invalid('/guide', 'only on a message the user sends from the page (with its message id)')
-                _check(schema.PLUGIN_GUIDE, guide)
+                _check(schema.PLUGIN_GUIDE_KEPT, guide)
             answered = kind == 'confirm' and by == 'user' and event['state'] != 'asked'
             if origin is not None and (answered or named):
                 _check(schema.ORIGIN, origin)

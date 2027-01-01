@@ -647,7 +647,7 @@ def run(inputs, host):
                 raise PartFailed(model['label'], 'start', str(error)) from error
             printed, disk = PART.said() if kept else 0, (PART.disk() or (0, 0)) if kept else (0, 0)
             shown.reading = StepRead(PART, video_models.first_read(root, model), kept)
-            state.update(status='running', pid=PART.process.pid, kept=kept)
+            state.update(status='running', pid=PART.process.pid, kept=kept, started_at=round(time.time(), 3), log_from=printed)
             save(folder / 'comfy-request.json', state)
             events = Events(folder / 'events.jsonl')
             PART.tell(dict(do='make', id=identity, events=str(events.path), out=str(output), prompt=named(inputs['text'], assets), width=canvas['width'],

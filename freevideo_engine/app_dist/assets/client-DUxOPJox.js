@@ -1,0 +1,1 @@
+import{wv as e}from"./opening-BORraeZF.js";export default e();

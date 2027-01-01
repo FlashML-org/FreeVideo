@@ -393,9 +393,11 @@ class Setup:
         return dict(write(root, value.get('ten_bit'), value.get('image_copy')), available=available())
 
     def downloads(self, root=None):
-        from . import proxy
+        from . import download_mirror, proxy
         from .download_settings import read
-        return dict(preferences=read(Path(root or installation_root(self.source))/'download-settings.json'),
+        root = Path(root or installation_root(self.source))
+        preferences = read(root/'download-settings.json')
+        return dict(preferences=preferences, mirror_said=download_mirror.last(root) if download_mirror.address(preferences) else '',
                     proxy_address=proxy.shown(), probe=self.download_probe.snapshot(), hf_token_set=bool(getattr(self.runner, 'token', '')))
 
     def download_token(self, value):
@@ -421,7 +423,11 @@ class Setup:
                     proxy.choose(value['proxy_address'])
                 except ValueError:
                     return dict(self.downloads(root), proxy_address_wrong=True)      # nothing is saved; the page has its own words for it
-            self.download_probe.select(root,value.get('source'),proxy_mode=value.get('proxy_mode'))
+            from .download_mirror import Refused
+            try:
+                self.download_probe.select(root,value.get('source'),proxy_mode=value.get('proxy_mode'),mirror=value.get('mirror'))
+            except Refused as error:
+                return dict(self.downloads(root), mirror_wrong=error.reason)         # as with the proxy's address
         return self.downloads(root)
 
     def compatibility_settings(self, value, action):

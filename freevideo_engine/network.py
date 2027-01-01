@@ -178,6 +178,14 @@ def model_family(row, spec=None):
 
 
 def model_url(row, name, env=None, *, spec=None):
+    if name == 'mirror':
+        from .download_mirror import VARIABLE, moved
+        official = (next((s['url'] for s in row['sources'] if s['id'] in ('official', 'hf-mirror')), '') if row.get('family') == 'image'
+                    else model_url(row, 'official', env, spec=spec))
+        url = moved((os.environ if env is None else env).get(VARIABLE), official)
+        if url is None:
+            raise ValueError('There is no address of your own for this file')
+        return url
     if row.get('family') == 'image':
         return next(s['url'] for s in row['sources'] if s['id'] == name)
     if name == 'modelscope':
@@ -207,7 +215,8 @@ def model_urls(network, row, env=None, *, spec=None):
         available = {s['id'] for s in row['sources']}
         names = [n for n in names if n in available]
         names += [s['id'] for s in row['sources'] if s['id'] not in names]
-    return [(name, model_url(row, name, env, spec=spec)) for name in names]
+    from .download_mirror import first
+    return first(network, row, [(name, model_url(row, name, env, spec=spec)) for name in names])
 
 
 def curl_config(url, headers=()):
@@ -1465,8 +1474,9 @@ def awake(network, candidates):
     The one the person chose is always asked, and first: they may choose another while a download waits."""
     if not network.get('keep_going'):
         return candidates
+    from .download_mirror import chosen as wanted
     from .download_settings import current
-    chosen, now = current(network).get('source'), time.monotonic()
+    chosen, now = wanted(current(network)), time.monotonic()
     candidates = sorted(candidates, key=lambda row: row[0] != chosen)
     if network.get('ask_all') or not any((name, _host(url)) in _gave for name, url in candidates):
         return candidates
@@ -2354,7 +2364,8 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         # redirects; without it the samples' own redirects are not checked, so none are taken.
                         if ((not validate_url or network.get('resolve_url')) and cycle == 0 and size and alternatives_ahead
                                 and compare['checks'] < SWITCH_MAX_CHECKS
-                                and not network.get('manual_source_switch')):
+                                # An address of the person's own is not left for speed; FreeVideo's own updates have a source of the same name.
+                                and not network.get('manual_source_switch') and not (name == 'mirror' and network.get('download_settings_path'))):
                             faster = _faster_source(compare, now, started, offset, done, size, alternatives_ahead,
                                                     timeout, env, network, category, headers_for)
                             if faster is not None:

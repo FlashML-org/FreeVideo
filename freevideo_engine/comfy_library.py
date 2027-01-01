@@ -1466,6 +1466,16 @@ def large_cover(output_directory, identity, *, known=None):
     return tag, None if known == tag else _first_frame(path, (LARGE_COVER, LARGE_COVER))
 
 
+def last_cover(output_directory, identity, *, known=None):
+    """(tag, JPEG) of a saved video's last frame, made in memory as the larger cover is: the picture a shot that starts from it begins with."""
+    from .canvas_objects import last_frame_poster
+    path = _video(output_directory, identity)
+    _report(path)
+    info = path.stat()
+    tag = '"last-%x-%x"' % (info.st_size, info.st_mtime_ns)
+    return tag, None if known == tag else last_frame_poster(path)
+
+
 def thumbnail(output_directory, identity, *, cached=False):
     """The JPEG thumbnail of a saved video: its first frame, made once and kept beside it. ``cached`` returns None
     instead of decoding."""
@@ -4081,10 +4091,11 @@ def register():
     async def preview(request):
         output, identity = folder_paths.get_output_directory(), request.query.get('id')
         try:
-            if request.query.get('edge') == str(LARGE_COVER) and not request.query.get('deleted'):
-                # A canvas card shown large.
+            last = request.query.get('at') == 'last'
+            if (last or request.query.get('edge') == str(LARGE_COVER)) and not request.query.get('deleted'):
+                # What a shot that starts from this video begins with; or a canvas card shown large.
                 async with thumbnails:
-                    tag, data = await asyncio.to_thread(large_cover, output, identity, known=request.headers.get('If-None-Match'))
+                    tag, data = await asyncio.to_thread(last_cover if last else large_cover, output, identity, known=request.headers.get('If-None-Match'))
                 headers = {'Cache-Control': 'private, no-cache', 'ETag': tag}
                 return web.Response(status=304, headers=headers) if data is None else web.Response(body=data, content_type='image/jpeg', headers=headers)
             if request.query.get('deleted'):

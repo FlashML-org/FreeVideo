@@ -1,1 +1,0 @@
-export{No as goTo,Po as placeWord}from"./opening-Bipvpcz2.js";

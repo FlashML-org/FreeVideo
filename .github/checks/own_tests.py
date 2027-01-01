@@ -15,7 +15,8 @@ import unittest
 from unittest import mock
 
 MAY_SKIP = ('The system accepts long paths, so the released importer works here.', 'Released source unavailable: ',
-            'GetShortPathNameW ', 'FV parent has no distinct 8.3 spelling')
+            'GetShortPathNameW ', 'FV parent has no distinct 8.3 spelling',
+            'needs the engine environment')
 
 # Cases about folders of Linux, about a folder of another person's, and those that stand in for what is real on Windows, by their names:
 # a Windows case of the same file is not among them.
@@ -44,7 +45,15 @@ ALSO = (('test_card_room', 'card_room.py', ''), ('test_unreadable_local_files', 
         ('test_engine_bytecode', 'engine_bytecode.py', ''), ('test_source_bytecode', 'source_bytecode.py', ''),
         ('test_model_shelf', 'model_shelf.py', 'def tidy_decoder('), ('test_stop_new_process', 'processes.py', 'NEW_SECONDS'),
         ('test_plugin_node_run', 'plugin_node_run.py', ''), ('test_video_part_start', 'video_part.py', ''),
-        ('test_video_part_compiler', 'video_part.py', 'TRITON_CACHE_DIR'), ('test_video_part_orders', 'video_part.py', ''))
+        ('test_video_part_compiler', 'video_part.py', 'TRITON_CACHE_DIR'), ('test_video_part_orders', 'video_part.py', ''),
+        # The memory of the card, shared by every model, and a model or a mirror address of the person's own: none of these needs a card.
+        ('test_room', 'room/budget.py', ''), ('test_room_pace', 'room/pace.py', ''), ('test_held_budget', 'room/budget.py', ''),
+        ('test_card_wait', 'card_wait.py', ''), ('test_download_mirror', 'download_mirror.py', ''),
+        ('test_download_recovery', 'provider_resume.py', ''),
+        # Every quality level of every video model, with the kernels that PyTorch has on Windows.
+        ('test_levels_windows_kernels', 'levels.py', ''),
+        # The installation's own model deleted: a long path, a file that is open, folders of a person's own behind a junction.
+        ('test_windows_own_model', 'own_model_removal.py', ''), ('test_package_model_removal', 'package_model_removal.py', ''))
 # Single cases that only mean something on a real Windows, in files whose other cases run everywhere. In a run on another system such a file
 # is green without them, so they are named here, each by itself; those of tests.test_windows that other jobs name are not repeated.
 CASES = ('test_environment_aside.Aside.test_on_windows_with_a_python_of_the_environment_running', 'test_keep_awake.NativeTests',

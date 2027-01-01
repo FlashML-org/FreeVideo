@@ -40,13 +40,14 @@ def rows():
 
 
 def chosen(identity):
-    """{plugin, version, title, text} as it is kept with the message, or None when no plugin that is on has it."""
+    """As it is kept with the message, the names in each language for the page; None when no plugin that is on has it."""
     for row in rows():
         if row['id'] == identity:
-            return dict(plugin=row['plugin']['name'], version=row['version'], title=row['names']['en'], text=row['text'])
+            return dict(plugin=row['plugin']['name'], version=row['version'], title=row['names']['en'], text=row['text'], names=row['names'],
+                        plugins=dict({tag: words['name'] for tag, words in row['plugin']['i18n'].items()}, en=row['plugin']['name']))
     return None
 
 
 def told(guide, whole):
     """What the assistant reads of it: the text with the last message of the person alone."""
-    return dict(guide, note=NOTE) if whole else {key: guide[key] for key in ('plugin', 'version', 'title')}
+    return dict({key: guide[key] for key in ('plugin', 'version', 'title', 'text')}, note=NOTE) if whole else {key: guide[key] for key in ('plugin', 'version', 'title')}

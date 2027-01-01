@@ -1,1 +1,0 @@
-import{A_ as e,Vd as t,f_ as n,ug as r}from"./opening-Bipvpcz2.js";import{Nr as i,Pr as a}from"./cardparts-CorL8CBP.js";var o=n();function s({card:n,lost:s}){let{busy:c,choose:l}=a(e(),n.id,s);return(0,o.jsx)(i,{name:s.name||t(n.type),line:r(`File not found`,`找不到原文件`),act:n.locked?void 0:l,label:c?r(`Uploading`,`正在上传`):r(`Choose again`,`重新选择`)})}export{s as default};

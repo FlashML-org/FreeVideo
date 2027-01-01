@@ -1839,7 +1839,13 @@ class Page:
     @staticmethod
     def _to_write(row, goes_on):
         """What is still written of a row; `goes_on`: of a download that was begun and stopped."""
-        return (max(0, (row['total'] or row['bytes']) - row['done']) if goes_on else max(0, row['bytes'] - row['have_bytes'])) + row.get('made', 0)
+        return (max(0, Page._counted(row) - row['done']) if goes_on else max(0, row['bytes'] - row['have_bytes'])) + row.get('made', 0)
+
+    @staticmethod
+    def _counted(row):
+        """What the download of a row is counted in: as the one that fetches it says, and while it waits for its turn what it lacks.
+        Not its whole size: of a package whose files are here nothing comes, and the count would end far below its end."""
+        return row['total'] or max(0, row['bytes'] - row['have_bytes'])
 
     def _where(self):
         """The places with whether what the stack lacks fits there: `enough`, by the free space the installer asks for."""
@@ -2322,7 +2328,7 @@ class Page:
             if not short and self.room and not self._lacking([dict(row, made=0) for row in rows], True, sum(self._to_write(dict(row, made=0), True) for row in rows)):
                 reason = None           # there is room again: it only has to be asked for once more
         return dict(ids=[identity for identity, row in self.rows.items() if row['id'] in wanted['rows']], state='failed' if failed else 'paused' if paused else 'downloading', reason=reason,
-                    bytes=sum(row['total'] or row['bytes'] for row in rows), done=sum(row['done'] for row in rows),
+                    bytes=sum(self._counted(row) for row in rows), done=sum(row['done'] for row in rows),
                     speed=sum(row['speed'] for row in rows),
                     ours=any(row['id'] in wanted['ours'] for row in rows),      # one asked for elsewhere is not stopped here
                     short=short)

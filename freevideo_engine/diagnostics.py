@@ -136,6 +136,8 @@ class Redactor:
         self.files = set()
         self.loras = set()
         self.names = set()
+        from . import download_mirror
+        self.addresses = download_mirror.hidden()       # of a person's own source of models
         self.known = set()   # what a person called things, as written (lower case, spaces joined)
 
     NAME_LABEL = '<NAME REMOVED>'
@@ -388,6 +390,8 @@ class Redactor:
             value = self._hide_name(value, name, engine)
         for secret in sorted(self.secrets, key=len, reverse=True):
             value = value.replace(secret, '<REDACTED>')
+        for pattern, label in self.addresses:
+            value = pattern.sub(label, value)
         for source, target in self.replacements:
             value = value.replace(source, target)
         # The error for a LoRA that cannot be found names the file in the app; a report keeps the reason only

@@ -586,7 +586,7 @@ class LogProgress:
                 self.model_backend = ''
                 self.download_source = event['source']
                 self.model_source = {'modelscope': 'ModelScope', 'official': 'Hugging Face',
-                                     'hf-mirror': 'HF Mirror', 'user': 'Custom source'}.get(event['source'], 'Model source')
+                                     'hf-mirror': 'HF Mirror', 'user': 'Custom source', 'mirror': 'Custom source'}.get(event['source'], 'Model source')
                 update(done=0, total=0, scope='connecting-' + self.model_source, unit='bytes',
                               detail='Connecting to ' + self.model_source + ' · ' + event['file'])
             elif kind == 'network' and event.get('action') == 'backend':

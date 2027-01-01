@@ -9,7 +9,7 @@ was written and read shortly before, which a person's file after a restart was n
 
 On each computer both versions are opened, an odd turn the new one first, an even turn the last release:
   first        the first double click
-  again        after it was ended
+  again        after it was ended; then closed by its own X: when the window has gone, and when the last process has
   twice        a second double click three seconds after the first: one window in the end
   closed       closed by its own X, and double-clicked again 0.3, 1 and 2 seconds later
   updated      (the last release's computer) the new version came as a whole package: the desktop icon, which still names the old file
@@ -18,6 +18,7 @@ Every line says the seconds from the click to the window, and whether that windo
 The last line is VERDICT: PASS, NOTHING OPENED (after some click no window of the new version came within OPENS seconds, or not one
 window was there in the end) or CANNOT TELL (something of the check itself did not work). Only the new version decides, what it does after the
 last release's file was updated to it included. When the last release alone opened nothing, that is said and is no red: it is out already.
+At the end the last release asks the real servers three times whether there is a newer version, in the way its key does.
 How long it took decides nothing either: the numbers are for reading."""
 import ctypes
 import json
@@ -205,6 +206,52 @@ class Walk:
         return False
 
 
+def closes(walk):
+    """Its own X, and the seconds until its window has gone and until no process of it is left. It decides nothing."""
+    now = windows_now()
+    if not now:
+        return
+    time.sleep(5)       # it settles
+    began, seconds = time.monotonic(), []
+    press_x(next(iter(now)))
+    while time.monotonic() - began < 60 and len(seconds) < 2:
+        if not seconds and not set(windows_now()) & set(now):
+            seconds.append(time.monotonic() - began)
+        if seconds and not aside(names_left):
+            seconds.append(time.monotonic() - began)
+        time.sleep(.02)
+    said = ['%.2f' % value for value in seconds] + ['not in a minute'] * 2
+    print('CLOSED %s: window gone after %s s, last process after %s s' % (walk.name, *said[:2]), flush=True)
+
+
+def names_left():
+    import psutil
+    return [process.info['name'] for process in psutil.process_iter(['name']) if (process.info['name'] or '').lower().startswith('freevideo')]
+
+
+ASKS = '''
+import json, sys, time
+from freevideo_engine import launcher_update as updates
+row = json.loads(open(sys.argv[1], encoding='utf-8').read())
+current = {key: value for key, value in row.items() if key != 'asset'}
+for turn in range(3):
+    began = time.monotonic()
+    found = updates.check(current)
+    print('ASKED for a newer version: %.2f s, %s' % (time.monotonic() - began, found['product_version'] if found else 'none'), flush=True)
+'''
+
+
+def asks(version, work):
+    """How long the question for a newer version takes, with the source of this repository. It decides nothing."""
+    source, home = Path(__file__).resolve().parents[2], work / 'asks'
+    env = dict(os.environ, PYTHONPATH=str(source), PYTHONDONTWRITEBYTECODE='1', FREEVIDEO_LAUNCHER_HOME=str(home), FREEVIDEO_DOCUMENTS_HOME=str(home))
+    try:
+        done = subprocess.run([sys.executable, '-B', '-c', ASKS, str(version.update)], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', timeout=180)
+        print(done.stdout.strip() or 'ASKED: ' + done.stderr[-800:], flush=True)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print('ASKED: not known, %r' % error, flush=True)
+
+
 def nothing_runs(computer):
     computer.close()
     if windows_now():
@@ -245,7 +292,8 @@ def walked(version, work, update, icons):
     def by_hand():
         opens('first')
         nothing_runs(computer)
-        opens('again')
+        if opens('again'):
+            closes(walk)
         nothing_runs(computer)
 
         began = time.monotonic()
@@ -347,6 +395,8 @@ def main():
     (work / 'rows.json').write_text(json.dumps(dict(turn=turn, rows=rows, verdict=verdict), indent=1), encoding='utf-8')
     print('ROWS ' + json.dumps(rows), flush=True)
     aside(own_numbers, work)
+    if isinstance(last, back_check.Version):
+        asks(last, work)
     print('VERDICT: ' + verdict, flush=True)
     return 0 if verdict == 'PASS' else 1 if verdict == 'NOTHING OPENED' else 2
 

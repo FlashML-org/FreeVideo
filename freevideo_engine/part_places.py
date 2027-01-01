@@ -67,16 +67,25 @@ def stamp(root):
         return None
 
 
+def changing(root):
+    """Held while a folder is made and written down, and while one that is not used any more is taken away: one at a time."""
+    return runtime_lock(Path(root) / LOCK, inherit=False, wait_seconds=10)
+
+
 def _change(root, part, change, last_=None):
+    with changing(root):
+        return _changed(root, part, change, last_)
+
+
+def _changed(root, part, change, last_=None):
     from .monitoring import save
-    with runtime_lock(Path(root) / LOCK, inherit=False, wait_seconds=10):
-        rows = read(root)
-        row = rows.get(part) or dict(at=None, to=[], left=[])
-        answer = change(row)
-        row['left'] = [place for number, place in enumerate(row['left']) if place not in (row['at'], *row['to'], *row['left'][:number])]
-        rows[part] = row
-        save(Path(root) / FILE, dict(version=1, parts=rows, last=last(root) if last_ is None else last_), durable=True)
-        return answer
+    rows = read(root)
+    row = rows.get(part) or dict(at=None, to=[], left=[])
+    answer = change(row)
+    row['left'] = [place for number, place in enumerate(row['left']) if place not in (row['at'], *row['to'], *row['left'][:number])]
+    rows[part] = row
+    save(Path(root) / FILE, dict(version=1, parts=rows, last=last(root) if last_ is None else last_), durable=True)
+    return answer
 
 
 def known(root):
@@ -145,9 +154,6 @@ def choose(root, part, path, own, there):
     """This model's files go to the folder `path` ('': the models folder). `there(folder)`: whether any of them is in this folder. Nothing of them: they are
     downloaded to the new place. Else they are brought there by the next run of the download, and are used where they are until then. Chosen again where they are: they stay. OSError: nothing can be
     saved there."""
-    made = str(beside_places.make(root, path, known=[each['path'] for each in known(root)])) if path else None
-    place = dict(path=made, name=_disk(made), id=beside_places.mark(made)) if made else None
-
     def change(row):
         row.pop('dropped', None)
         row['left'] += row['to']
@@ -160,7 +166,10 @@ def choose(root, part, path, own, there):
             row['at'] = place
         else:
             row['to'] = [place]
-    _change(root, part, change, made or '')
+    with changing(root):
+        made = str(beside_places.make(root, path, known=[each['path'] for each in known(root)])) if path else None
+        place = dict(path=made, name=_disk(made), id=beside_places.mark(made)) if made else None
+        _changed(root, part, change, made or '')
 
 
 def _same(one, other):

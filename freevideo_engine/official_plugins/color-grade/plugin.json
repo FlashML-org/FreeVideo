@@ -1,7 +1,7 @@
 {
   "id": "color-grade",
   "name": "Color looks",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "author": "FreeVideo",
   "description": "Eight color looks for images and video, or your own.",
@@ -133,5 +133,7 @@
     }
   },
   "licence": "Apache-2.0",
-  "permissions": []
+  "permissions": [
+    "files"
+  ]
 }
