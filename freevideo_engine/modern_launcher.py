@@ -1498,7 +1498,7 @@ def main(session=None):
         app.processEvents()
         bridge.take_down()
     if silent:
-        raise SystemExit(ended[0] if ended else run.fail('the window was closed'))
+        unattended.end(ended[0] if ended else run.fail('the window was closed'))
 
 
 if __name__ == '__main__':
