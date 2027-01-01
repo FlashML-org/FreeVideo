@@ -1,0 +1,142 @@
+"""Three ways to open FreeVideo, by turns, with where the seconds go: first as these computers are, then with the protection of Windows
+turned on as a person has it. (Windows)
+
+    python open_ways.py <new work folder> <folder of a release: FreeVideo.exe and update-windows.json> <FreeVideo.exe of a folder build>
+
+usual    FreeVideo.exe as it is: it unpacks itself each time
+kept     the same file, told where the files of an earlier start are (the three variables its own first process hands to the second one)
+folder   those same files in a folder that stays, with the program of a folder build beside them: nothing is unpacked
+
+All three are opened by Explorer's own call, in a stand-in installation. The release is the published one and is not changed. Afterwards:
+how long it takes to look at every one of the files, and to read them all for their fingerprints. Nothing here says good or bad but one
+thing: each way has to open FreeVideo each time."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+import sys
+import time
+
+import back_check
+import first_click
+from start_seen import LONGEST, STEPS
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts import scan_windows_release          # noqa: E402
+
+TURNS = 5
+TOLD = ('_PYI_ARCHIVE_FILE', '_PYI_APPLICATION_HOME_DIR', '_PYI_PARENT_PROCESS_LEVEL')
+
+
+def looked_into(click):
+    """{process 1, 2; each library; window; what processor and disk did for them until then}, in seconds since the click."""
+    import psutil
+    began, clock, row, runs = time.time(), time.monotonic(), {}, []
+    click()
+    while time.monotonic() - clock < LONGEST:
+        if STEPS[-1] not in row:
+            for process in psutil.process_iter(['name']):
+                if (process.info['name'] or '').lower() == 'freevideo.exe' and process not in runs:
+                    runs.append(process)
+            for process in runs:
+                try:
+                    have = {Path(one.path).name.lower() for one in process.memory_maps()}
+                except (psutil.Error, OSError):
+                    continue
+                for name in STEPS:
+                    if name in have:
+                        row.setdefault(name, round(time.monotonic() - clock, 2))
+        if first_click.windows_now():
+            row['window'] = round(time.monotonic() - clock, 2)
+            break
+        time.sleep(.03)
+    for number, process in enumerate(sorted(runs, key=lambda one: one.pid in first_click.windows_now().values()), 1):
+        try:
+            used, moved = process.cpu_times(), process.io_counters()
+            row['process %d' % number] = dict(began=round(process.create_time() - began, 2), processor=round(used.user + used.system, 2),
+                                              read_mb=moved.read_bytes >> 20, written_mb=moved.write_bytes >> 20)
+        except (psutil.Error, OSError):
+            pass
+    return row
+
+
+def files(folder):
+    return sorted(path for path in folder.rglob('*') if path.is_file())
+
+
+def main():
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise SystemExit('this changes the protection of Windows and ends programs: it runs only on a computer of GitHub that is thrown away afterwards')
+    work, release, made = (Path(value).resolve() for value in sys.argv[1:4])
+    work.mkdir(parents=True)
+    version, place = back_check.Version(release, work), work / 'computer'
+    place.mkdir()
+    computer, icons, bad = back_check.Computer(place), [], []
+    try:
+        done = computer.code(version, back_check.INSTALL, version.update, computer.place, back_check.free_port())
+        if done.returncode:
+            raise back_check.CannotTell('the stand-in installation was not made: ' + done.stderr[-1500:])
+        icons = json.loads(done.stdout.splitlines()[-1])
+        program = computer.place / 'FreeVideo-engine/launcher/application' / back_check.sha(version.launcher) / 'FreeVideo.exe'
+        if not program.is_file():
+            program.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(version.launcher, program)
+        usual = computer.icon(str(program))
+        print('first of all', json.dumps(looked_into(usual)), flush=True)
+        time.sleep(5)
+        there = sorted(Path(computer.env['TMP']).glob('_MEI*'), key=lambda path: path.stat().st_ctime)[-1]
+        kept, folder = work / 'kept/_MEI00000000', work / 'folder'
+        shutil.copytree(there, kept)
+        shutil.copytree(there, folder / '_internal')
+        first_click.nothing_runs(computer)
+        shutil.copy2(made, folder / 'FreeVideo.exe')
+        rows = files(kept)
+        print('files: %d, %.0f MB; the program of the folder build: %.1f MB' % (len(rows), sum(path.stat().st_size for path in rows) / 1e6, made.stat().st_size / 1e6), flush=True)
+
+        def told():
+            os.environ.update(dict(zip(TOLD, (str(program), str(kept), '0'))))
+            try:
+                usual()
+            finally:
+                for name in TOLD:
+                    os.environ.pop(name, None)
+        ways = dict(usual=usual, kept=told, folder=computer.icon(str(folder / 'FreeVideo.exe')))
+
+        def by_turns(title):
+            found = {name: [] for name in ways}
+            print(title, first_click.aside(first_click.protection), flush=True)
+            for turn in range(TURNS):
+                order = list(ways)
+                for name in order[turn % 3:] + order[:turn % 3]:
+                    found[name].append(looked_into(ways[name]))
+                    print('WHERE', title, name, turn, json.dumps(found[name][-1]), flush=True)
+                    time.sleep(3)
+                    first_click.nothing_runs(computer)
+                    time.sleep(3)
+            for name, seen in found.items():
+                if any('window' not in row for row in seen):
+                    bad.append('%s, %s: no window' % (title, name))
+                keys = [key for key in (*STEPS, 'window') if any(key in row for row in seen)]
+                print('MIDDLE', title, name, {key: statistics.median(row[key] for row in seen if key in row) for key in keys}, flush=True)
+        by_turns('unprotected')
+        scan_windows_release.enable_realtime()
+        by_turns('protected')
+        for turn in range(3):
+            began = time.monotonic()
+            sizes = sum(path.stat().st_size for path in files(folder))
+            looked = time.monotonic() - began
+            for path in files(folder):
+                hashlib.sha256(path.read_bytes()).digest()
+            print('protected: every file looked at in %.2f s, read for its fingerprint in %.2f s (%.0f MB)' % (looked, time.monotonic() - began - looked, sizes / 1e6), flush=True)
+    finally:
+        computer.close()
+        for icon in icons:
+            Path(icon).unlink(missing_ok=True)
+    print('VERDICT:', 'READ' if not bad else 'RED ' + '; '.join(bad), flush=True)
+    raise SystemExit(bool(bad))
+
+
+if __name__ == '__main__':
+    main()
