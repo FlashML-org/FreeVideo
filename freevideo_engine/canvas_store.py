@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 
-from . import canvas_origin, canvas_prompts
+from . import canvas_origin, canvas_prompts, shared_file
 from .geometry import LONGEST_SIDE
 
 SCHEMA_VERSION = 1
@@ -1515,7 +1515,7 @@ class CanvasStore:
                 stream.write(json.dumps(record, ensure_ascii=False, indent=1))
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            shared_file.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
         self.held[identity] = set(texts)

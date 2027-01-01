@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 
-from . import execution_paths
+from . import execution_paths, shared_file
 from .monitoring import save
 from . import engine_binding, installed_files, kept_records, one_service, package_updates, page_environment, uv_restore
 
@@ -242,7 +242,7 @@ def token(root, renew=False):
     path = folder(root) / TOKEN
     if not renew:
         try:
-            value = path.read_text(encoding='utf-8').strip()
+            value = shared_file.read_text(path).strip()        # one that is only held for a moment is no reason for a new one
             if len(value) >= 32:
                 return value
         except OSError:
@@ -253,7 +253,7 @@ def token(root, renew=False):
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
         stream.write(value + '\n')
-    os.replace(temporary, path)
+    shared_file.replace(temporary, path)
     return value
 
 

@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import old_draft
+from . import old_draft, shared_file
 from .long_paths import io_path
 
 KB, MB = 1024, 1024 * 1024
@@ -234,7 +234,7 @@ def _load(path):
         else:
             logging.warning('[FreeVideo] A user-data file did not hold a whole record; it was set aside as %s.', path.name + DAMAGED)
             with suppress(FileNotFoundError):
-                os.replace(path, _aside(path))
+                shared_file.replace(path, _aside(path))
         return None
     return record
 

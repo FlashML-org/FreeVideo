@@ -13,6 +13,7 @@ import re
 import secrets
 import time
 
+from . import shared_file
 from .long_paths import io_path
 from .schemes.read import OWN
 
@@ -151,7 +152,7 @@ class Sets:
     def read(self):
         """{schema, using, sets, ask}. OSError when the file is there and cannot be read now."""
         try:
-            value = json.loads(io_path(self.path).read_text(encoding='utf-8'))
+            value = json.loads(shared_file.read_text(io_path(self.path), tries=3))
         except FileNotFoundError:
             value = {}
         except ValueError:
@@ -226,7 +227,7 @@ class Sets:
         number = 1
         while os.path.lexists(io_path(self.path.with_name('accel-unreadable-%d.json' % number))):
             number += 1
-        os.replace(io_path(self.path), io_path(self.path.with_name('accel-unreadable-%d.json' % number)))
+        shared_file.replace(io_path(self.path), io_path(self.path.with_name('accel-unreadable-%d.json' % number)))
 
     # --- what the computer said last -------------------------------------------------------------------------------------
     def remembered(self):

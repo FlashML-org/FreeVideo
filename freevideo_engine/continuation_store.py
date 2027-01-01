@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import uuid
 
+from . import shared_file
+
 # Normal 1344x768 records are under 2 MiB. Larger requested canvases keep the
 # same seven frames; the safety bound must not reduce their resolution.
 MAX_BYTES = 64 * 1024 * 1024
@@ -70,7 +72,7 @@ def write(path, data):
         save_file(tensors, str(temporary), metadata={TAG: json.dumps(metadata, sort_keys=True)})
         if temporary.stat().st_size > MAX_BYTES:
             raise ValueError('Continuation data exceeds the storage limit')
-        os.replace(temporary, path)
+        shared_file.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

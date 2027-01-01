@@ -82,7 +82,7 @@ def image_reference(port, relative):
         part = target.with_name('%s.%s.part' % (target.name, uuid.uuid4().hex[:8]))
         try:
             shutil.copyfile(source, part)
-            os.replace(part, target)
+            shared_file.replace(part, target)
         finally:
             part.unlink(missing_ok=True)
         return name
@@ -1625,7 +1625,7 @@ class Jobs:
                 stream.write(json.dumps(dict(jobs=rows), allow_nan=False))
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            shared_file.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
 

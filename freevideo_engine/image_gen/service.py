@@ -1122,7 +1122,7 @@ class Service:
             temporary = directory / ('.%s.%s.partial' % (source.name, uuid.uuid4().hex[:8]))
             try:
                 shutil.copyfile(source, temporary)
-                os.replace(temporary, target)
+                shared_file.replace(temporary, target)
             finally:
                 temporary.unlink(missing_ok=True)
         except Exception:

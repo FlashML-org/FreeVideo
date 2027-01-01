@@ -18,6 +18,7 @@ import re
 import stat
 import time
 from pathlib import Path
+from . import shared_file
 from .picture_open import open_picture
 
 # The history's own names (image_gen.service.HISTORY_NAME and LEGACY_NAME).
@@ -186,7 +187,7 @@ def picture_thumbnail(input_directory, file, edge=EDGE):
             with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
                                    | getattr(os, 'O_BINARY', 0), 0o600), 'wb') as stream:
                 stream.write(data)
-            os.replace(temporary, saved)
+            shared_file.replace(temporary, saved)
         finally:
             if os.path.lexists(temporary):
                 os.unlink(temporary)

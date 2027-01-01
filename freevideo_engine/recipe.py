@@ -21,7 +21,7 @@ import json
 import logging
 import threading
 
-from . import project_export as pe, project_file as pf, video_request
+from . import project_export as pe, project_file as pf, shared_file, video_request
 
 NAME = pe.RECIPE_NAME
 LOCAL_NAME = 'recipe.local.json'
@@ -372,7 +372,7 @@ def _write_beside(folder, files):
                     stream.write(text)
                     stream.flush()
                     os.fsync(stream.fileno())
-                os.replace(temporary, folder / name)
+                shared_file.replace(temporary, folder / name)
             except BaseException:
                 temporary.unlink(missing_ok=True)
                 raise

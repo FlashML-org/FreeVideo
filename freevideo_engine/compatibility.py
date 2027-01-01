@@ -286,13 +286,15 @@ class Store:
 
     @contextmanager
     def transaction(self):
-        try:
-            db = self._begin()
-        except sqlite3.Error as error:
-            self._note(error)
-            if not damaged(error) or self._replace() is None:
-                raise
-            db = self._begin()
+        for left in (2, 1, 0):      # a damaged file that others look at too may be refused its new name for longer: what is set here is kept
+            try:
+                db = self._begin()
+                break
+            except sqlite3.Error as error:
+                self._note(error)
+                if not left or not damaged(error):
+                    raise
+                self._replace()
         try:
             with closing(db):
                 try:

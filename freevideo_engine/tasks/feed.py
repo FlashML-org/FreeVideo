@@ -31,6 +31,7 @@ import uuid
 
 from ..locking import SOUND_TASKS
 from ..run_still import TOLD
+from .. import shared_file
 from . import comfy_waiting, estimate as estimates, model
 from .service import canvas_of, card_of, comfy_prompt, stopping
 
@@ -200,7 +201,7 @@ class Feed:
         if self.path is None:
             return {}
         try:
-            value = json.loads(self.path.read_text(encoding='utf-8'))
+            value = json.loads(shared_file.read_text(self.path))
         except (OSError, ValueError):
             return {}
         return value if isinstance(value, dict) else {}
@@ -216,7 +217,7 @@ class Feed:
                 stream.write(json.dumps(value))
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
+            shared_file.replace(temporary, self.path)
         except OSError:
             # The pause still holds in this process; only a restart would forget it.
             _LOG.warning('Could not save whether the queue is paused', exc_info=True)

@@ -15,6 +15,7 @@ import shutil
 import stat
 import time
 
+from . import shared_file
 from .private_store import HEX32, UUID, REPARSE_POINT
 
 # Paths as records write them: relative or absolute, with forward or (escaped) back slashes.
@@ -323,7 +324,7 @@ def scrub_draft(user_root=None, input_root=None, store_folder=None):
                 with open(path, 'rb') as stream:
                     unchanged = stream.read() == raw
                 if unchanged:
-                    os.replace(temporary, path)
+                    shared_file.replace(temporary, path)
                     removed += len(rows) - len(kept)
                     break
                 os.unlink(temporary)
