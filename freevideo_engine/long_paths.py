@@ -557,6 +557,8 @@ def file_lists_removed(text):
 
 
 def bare_names_removed(text):
+    if '.' not in text:         # no name without its kind: the pattern, slow to build, is not asked
+        return text
     return bare_media_name().sub(lambda m: media_name(m.group('stem') + m.group('ext')) if m.group('ext') else m.group(0), text)
 
 

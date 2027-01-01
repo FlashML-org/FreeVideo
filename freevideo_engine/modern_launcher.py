@@ -416,7 +416,42 @@ def serve_instance(app, session, bridge, name):
     return server
 
 
-def create_ui(session, *, show=True, instance=None, forward=True):
+def window_ahead():
+    """Have Qt compile the window's files from now on, on a thread of its own, while Python still loads what the window shows.
+    Windows keeps nothing of it from one start to the next. Returns what create_ui goes on with."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
+    from PySide6.QtWidgets import QApplication
+    from .windows_ux import taskbar_identity
+    taskbar_identity()
+    _named(QApplication.instance() or QApplication([sys.argv[0]]))
+    _window_style()
+    engine = QQmlApplicationEngine()
+    # The modules themselves are loaded on this thread, and Qt's own would wait for it at each of them.
+    modules = QQmlComponent(engine)
+    modules.setData(MODULES, QUrl())
+    return [engine, modules, QQmlComponent(engine, file_url(Path(__file__).parent / 'launcher/Main.qml'), QQmlComponent.CompilationMode.Asynchronous)]
+
+
+MODULES = b'import QtQuick\nimport QtQuick.Controls\nimport QtQuick.Controls.Basic\nimport QtQuick.Layouts\nimport QtQuick.Shapes\nItem {}'
+
+
+def _named(app):
+    """Before the first file of the window is loaded: Qt keeps what it compiled in a folder of this name, and looks for it there."""
+    app.setApplicationName('FreeVideo')
+    app.setOrganizationName('FreeVideo')
+
+
+def _window_style():
+    """What has to be settled before the first of Qt's own controls is loaded."""
+    from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+    from PySide6.QtQuickControls2 import QQuickStyle
+    # The launcher must not consume the GPU used for video generation.
+    QQuickWindow.setGraphicsApi(QSGRendererInterface.Software)
+    QQuickStyle.setStyle('Basic')
+
+
+def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     from .launcher_session import log_error
     from .windows_ux import taskbar_identity
     taskbar_identity()
@@ -424,14 +459,10 @@ def create_ui(session, *, show=True, instance=None, forward=True):
     from PySide6.QtGui import QFont
     from PySide6.QtWidgets import QApplication, QFileDialog
     from PySide6.QtQml import QQmlApplicationEngine
-    from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
-    from PySide6.QtQuickControls2 import QQuickStyle
-    # The launcher must not consume the GPU used for video generation.
-    QQuickWindow.setGraphicsApi(QSGRendererInterface.Software)
-    QQuickStyle.setStyle('Basic')
+    if ahead is None:
+        _window_style()
     app = QApplication.instance() or QApplication([sys.argv[0]])
-    app.setApplicationName('FreeVideo')
-    app.setOrganizationName('FreeVideo')
+    _named(app)
     system_light = app.styleHints().colorScheme() == Qt.ColorScheme.Light
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     font = QFont()
@@ -1121,7 +1152,7 @@ def create_ui(session, *, show=True, instance=None, forward=True):
             return True
 
     from .model_guidance import cloud_models, runtime_links
-    engine = QQmlApplicationEngine()
+    engine = ahead.pop(0) if ahead else QQmlApplicationEngine()
     bridge = Bridge()
     engine.rootContext().setContextProperty('backend', bridge)
     engine.rootContext().setContextProperty('initialState', bridge.value)
@@ -1137,6 +1168,8 @@ def create_ui(session, *, show=True, instance=None, forward=True):
     bridge.shelf.gone.connect(lambda row: bridge.invoke(session.upgrade.room_again, session.engine_root()))      # what did not fit may fit now
     engine.rootContext().setContextProperty('shelf', bridge.shelf)
     engine.load(file_url(Path(__file__).parent / 'launcher/Main.qml'))
+    if ahead:
+        ahead.clear()       # the engine has them by now, and they go before it does
     if not engine.rootObjects():
         bridge.timer.stop()
         raise RuntimeError('FreeVideo desktop layout could not be loaded')
@@ -1444,6 +1477,7 @@ def main(session=None):
         # The hand-over counts for minutes; a start this soon after it is the update's own, a later one a person's again.
         restarted = replacing and handed_over(identity, launcher_root(), seconds=60)
         launcher_opens.note(after_update=restarted, beside=instance.endswith(BESIDE))
+    ahead = None if smoke or silent else window_ahead()
     from .launcher_session import Session
     from .launcher_settings import Store
     if session is None:
@@ -1459,7 +1493,7 @@ def main(session=None):
                 session.close()
                 raise SystemExit(unattended.REFUSED) from None
             session.error = str(error)
-    app, engine, window, bridge = create_ui(session, instance=instance, **(dict(forward=False) if restarted or silent else {}))
+    app, engine, window, bridge = create_ui(session, instance=instance, ahead=ahead, **(dict(forward=False) if restarted or silent else {}))
     if silent:
         run = unattended.Unattended(session)
         ended = follow(app, run, bridge)

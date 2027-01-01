@@ -355,8 +355,9 @@ class PortableIOTests(PortableFixture, unittest.TestCase):
         self.enterContext(patch.object(sys, 'argv', ['FreeVideo.exe']))
         self.enterContext(patch.object(sys, 'frozen', False, create=True))
         ui = self.enterContext(patch.object(modern_launcher, 'create_ui', return_value=(Mock(), Mock(), Mock(), Mock())))
+        ahead = self.enterContext(patch.object(modern_launcher, 'window_ahead')).return_value
         modern_launcher.main(session)
-        ui.assert_called_once_with(session, instance=None)
+        ui.assert_called_once_with(session, instance=None, ahead=ahead)
         forward.assert_not_called()
         client.assert_not_called()
 
