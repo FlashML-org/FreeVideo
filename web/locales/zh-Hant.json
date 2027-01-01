@@ -2868,7 +2868,7 @@
 "Downloads": "下載",
 "Downloads all the models needed.": "連網下載所需的全部模型。",
 "Downloads and installation go on in the background; closing Settings does not stop them. Where videos can already be made, you can keep generating while the video model downloads; it is then installed once the video being generated is done, and \"Generate video\" waits in the queue until the installation has finished. The first installation of FreeVideo can be stopped with \"Cancel\" in the launcher; the files already downloaded are kept, and \"Continue install\" goes on from there.": "下載和安裝在背景進行，關閉設定不會中斷。已經能生成影片時，下載影片模型期間可以繼續生成；下載完成後，等正在生成的影片做完再安裝，這時點一下「生成影片」會排隊，安裝完成後自動開始。第一次安裝 FreeVideo 時，可以在啟動器裡點一下「取消」停下；已下載的檔案會保留，再點一下「繼續安裝」接著裝。",
-"Downloads and setup: what was downloaded is kept when the connection drops; when the install location cannot be written to, you can choose another folder right there; the Models page is up to date right after a model package is imported.": "下載和安裝：斷網後繼續下載時，已下載的部分會保留；安裝位置無法寫入時，可以直接換一個資料夾；匯入模型包後，模型頁會馬上更新。",
+"Downloads and setup: downloads continue by themselves when the connection is back; when the install location cannot be written to, you can choose another folder right there; the Models page is up to date right after a model package is imported.": "下載和安裝：斷網恢復後會自動接著下載；安裝位置無法寫入時，可以直接換一個資料夾；匯入模型包後，模型頁會馬上更新。",
 "Downloads before generating: dubbing model {size}": "生成前會先下載：配音模型 {size}",
 "Downloads before generating: music model {size}": "生成前會先下載：配樂模型 {size}",
 "Downloads before generating: {items}{wait}": "生成前會先下載：{items}{wait}",

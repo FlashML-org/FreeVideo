@@ -233,6 +233,7 @@ elif step == 'goes-on':
     until(lambda: (value('loading') or {}).get('state') == 'downloading', 'the download that was begun'); picture('seen-again')
     said['line'] = text('accelLine')
     (engine / 'end-it').touch()
+    faulthandler.dump_traceback_later(140, file=open(engine / 'stacks.txt', 'w', encoding='utf-8'))        # where each thread is, should it not come
     until(lambda: not value('loading') and in_use() and (levels is None or FASTEST in state()['layers']), 'it in use when all is here', 150); picture('arrived'); cut_off('arrived')
     said['state'] = state(); said['follows'] = levels is not None
 if step in ('first', 'mac'):
@@ -453,6 +454,51 @@ class House(Desk):
         return len(ended)
 
 
+class Followed:
+    """What there is of the download every two seconds, and all that is left of it where it did not come to its end."""
+    def __init__(self, house, host):
+        self.house, self.host, self.rows, self.over = house, host, [], threading.Event()
+        self.start = time.monotonic()
+        threading.Thread(target=self.follow, daemon=True).start()
+
+    def row(self):
+        file = next((path.stat().st_size for path in self.house.models.rglob('*.partial')), None)
+        try:
+            queue = json.loads((self.house.engine / 'model-queue.json').read_text(encoding='utf-8'))
+            states = {name: (kept.get('state'), kept.get('done'), kept.get('reason')) for name, kept in queue['rows'].items()}
+        except (OSError, ValueError, KeyError) as error:
+            states = type(error).__name__
+        return dict(downloaders=[one.pid for one in self.house.downloaders()], asked=len(self.host.asked), slow=self.host.slow, partial=file, rows=states)
+
+    def follow(self):
+        while not self.over.wait(2):
+            try:
+                row = self.row()
+            except Exception as error:      # noqa: BLE001 - only looked at
+                row = dict(not_read=repr(error)[:200])
+            if not self.rows or row != self.rows[-1][1]:
+                self.rows.append((round(time.monotonic() - self.start, 1), row))
+
+    def tell(self, noted):
+        import psutil
+        print('FOLLOWED: ended', noted, flush=True)
+        for row in [*self.rows[:12], *self.rows[12:][-60:]]:
+            print('  ', json.dumps(row, ensure_ascii=False))
+        print('  all that was asked:', self.host.asked, 'sent:', self.host.sent)
+        for one in psutil.process_iter(['pid', 'ppid', 'name', 'status', 'cmdline']):
+            if one.info['name'] and one.info['name'].lower().startswith(('curl', 'python')):
+                print('   process:', {name: one.info[name] for name in ('pid', 'ppid', 'name', 'status')}, ' '.join(one.info['cmdline'] or [])[-260:])
+        for name in ('model-queue.json', 'model-downloader.log', 'stacks.txt'):
+            try:
+                text = (self.house.engine / name).read_text(encoding='utf-8', errors='replace')
+            except OSError as error:
+                text = repr(error)
+            print('   ---', name, '---\n' + text[-9000:])
+        for path in sorted(self.house.engine.glob('*')):
+            print('  ', path.name, path.stat().st_size, round(time.time() - path.stat().st_mtime, 1), 's old')
+        sys.stdout.flush()
+
+
 SIZES = ('1', 'zh'), ('1.25', 'en'), ('1.5', 'de')
 
 
@@ -505,6 +551,7 @@ def download(version, work, host):
             time.sleep(.1)
         (house.engine / 'half').touch()
     threading.Thread(target=half, daemon=True).start()
+    followed, noted = Followed(house, host), {}
     try:
         first = house.window('fetch')
         say(first['state']['apply'] == 'downloading' and not first['now'], 'the file is fetched, and until it is here videos are made as before', first)
@@ -514,7 +561,6 @@ def download(version, work, host):
             say(False, 'the window is closed and one process goes on fetching', '%d run' % len(house.downloaders()))
         else:
             say(host.sent[WEIGHT] > at + 2**20, 'the window is closed and the download goes on', at, host.sent[WEIGHT])
-        noted = {}
 
         def end():
             while not (house.engine / 'end-it').exists():
@@ -535,7 +581,11 @@ def download(version, work, host):
         there = next(iter(house.models.rglob(Path(WEIGHT).name)), None)
         say(there is not None and there.read_bytes() == FILES[WEIGHT], 'the file is whole')
         say(not list(house.models.rglob('*.partial*')), 'nothing half is left beside it')
+    except SystemExit:
+        followed.tell(noted)
+        raise
     finally:
+        followed.over.set()
         house.end_downloaders()
 
 
@@ -564,7 +614,8 @@ def main():
     apple = sys.argv[1:2] == ['mac']
     if apple:
         del sys.argv[1]
-    if len(sys.argv) != 3:
+    only = sys.argv[3:] == ['download']
+    if len(sys.argv) != 3 + only:
         raise SystemExit(__doc__)
     work = Path(sys.argv[2]).resolve()
     if work.exists() and any(work.iterdir()):
@@ -576,6 +627,11 @@ def main():
             mac(Path(sys.argv[1]).resolve(), work, host.address)
         else:
             version = sys.argv[1] if isinstance(sys.argv[1], Version) else Version(Path(sys.argv[1]).resolve(), work)
+            if only:                # the download alone, which opens the page by itself
+                OPEN[0] = True
+                download(version, work, host)
+                print('VERDICT:', 'FAIL' if bad else 'PASS', flush=True)
+                return bool(bad)
             house = House(work / '电脑 先看', version, host.address)
             house.env.pop(SWITCH, None)
             first = house.window('first')
