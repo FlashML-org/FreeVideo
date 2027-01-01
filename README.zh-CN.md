@@ -19,6 +19,7 @@ https://github.com/user-attachments/assets/ecda7d0d-7fbe-4e0c-8c29-8f3315bafc15
 
 ## 更新动态
 
+- **2027-01-01** · **[v0.9.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.9.0)：可以同时对比任意多个视频或图片。** 作品较多时，打开页面更快；视频模型可以在“模型”页下载和管理。
 - **2026-12-31** · **[v0.8.2](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.8.2)：接入 4820 亿（482B）参数的 MAGI-2，最低只需 8GB 显存。**
 - **2026-12-21** · **[v0.7.5](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.5)：说一句话，做成一部短片。** 输入“小狗第一次看见大海”，AI 就在画布上现场创作：写故事、画参考图、生成每个镜头，再拼接成片。接着说话就能改图、加镜头，一句话做的改动可以一次撤销。
 - **2026-12-18** · **[v0.7.0](https://github.com/FlashML-org/FreeVideo/releases/tag/v0.7.0)：无限画布，全新优化的 FreeVideo 独立模型调度。**
