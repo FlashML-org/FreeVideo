@@ -1,10 +1,11 @@
 """What the acceleration page keeps: the stack videos are made with, the sets a person saved and what the estimate is asked for.
 
 One small file in the installation, `accel.json`, written whole under a lock and flushed to the disk. A file that is not
-readable JSON is set aside under another name before a new one is written, never overwritten; one that another program holds
-is an error for the caller to say. What a newer FreeVideo added to it is kept. Another video model than the usual one has a
+readable JSON is set aside under another name before a new one is written, never overwritten, and what was saved last is read
+from the copy beside it, `accel.json.kept`; one that another program holds is an error for the caller to say. What a newer FreeVideo added to it is kept. Another video model than the usual one has a
 file of its own beside it, `accel-<model>.json`: its levels are no levels of the usual one.
 """
+from contextlib import suppress
 import functools
 import json
 import os
@@ -18,6 +19,7 @@ from .long_paths import io_path
 from .schemes.read import OWN
 
 FILE = 'accel.json'
+KEPT = '.kept'      # what was saved last once more, for a file that is damaged later
 FACTS = 'accel-computer.json'        # the computer as it was last read: thrown away without loss
 NOT_OPENED = 'accel-not-opened.json'     # that the page could not be shown, for a report
 NOT_KEPT = 'accel-not-kept.json'     # that a change could not be written down, for a report
@@ -150,15 +152,17 @@ class Sets:
         return runtime_lock(self.path.with_name(FILE + '.lock'), inherit=False, wait_seconds=5)
 
     def read(self):
-        """{schema, using, sets, ask}. OSError when the file is there and cannot be read now."""
+        """{schema, using, sets, ask}. OSError when the file is there and cannot be read now. `damaged`: it is no record, and there is
+        no copy of it; `from_copy`: it is none, and this is the copy."""
         try:
             value = json.loads(shared_file.read_text(io_path(self.path), tries=3))
         except FileNotFoundError:
             value = {}
         except ValueError:
             value = None
-        damaged = not isinstance(value, dict)
-        value = {} if damaged else value
+        copy = None if isinstance(value, dict) else self._copy()
+        damaged = not isinstance(value, dict) and copy is None
+        value = {} if damaged else value if copy is None else dict(copy, from_copy=True)
         rows, seen = [], set()
         for row in value.get('sets') if isinstance(value.get('sets'), list) else []:
             if isinstance(row, dict) and isinstance(row.get('uid'), str) and row['uid'] not in seen and _stack(row.get('stack')):
@@ -179,6 +183,14 @@ class Sets:
         return dict(value, schema=value.get('schema', SCHEMA), using=dict(using, stack=stack) if stack else None, sets=rows[:SETS],
                     ask=asked(value.get('ask')), **(dict(damaged=True) if damaged else {}))
 
+    def _copy(self):
+        """What was saved last, or None."""
+        try:
+            value = json.loads(io_path(self.path.with_name(self.path.name + KEPT)).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
     def stamp(self):
         """Changes whenever the file does; None when there is none."""
         try:
@@ -196,8 +208,12 @@ class Sets:
                 if value.pop('damaged', False):
                     self._set_aside()
                     value['set_aside'] = True      # said on the page until it is closed there (told)
+                elif value.pop('from_copy', False):
+                    self._set_aside()              # nothing is lost: nothing is said
                 answer = change(value)
                 save(self.path, value, plain_paths=False, durable=True)
+                with suppress(OSError):
+                    save(self.path.with_name(self.path.name + KEPT), value, plain_paths=False, durable=True)
         except OSError as error:
             self._lost(error)
             raise
