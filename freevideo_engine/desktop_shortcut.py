@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 
 from .monitoring import save
@@ -36,6 +37,44 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(chunk)
     return value.hexdigest()
+
+
+PROGRAMS_READ = 'programs-read.json'      # in the installation's launcher folder
+READ_AGAIN = 7 * 24 * 3600          # seconds after which a program is read whole once more, whatever it looks like
+_programs = {}                      # what this process read: one look at the icons asks twice for each
+
+
+def program_digest(engine, path, keep=True):
+    """digest() of a whole FreeVideo program, which every start needs of the one that runs and of the copy the icon opens: one that is still
+    the file it was is not read again for a week. Raises, like digest, where it cannot be read now. `keep`: may be written down."""
+    def looks():
+        held = Path(path).stat()
+        return [held.st_size, held.st_mtime_ns, held.st_ino]
+    record, name, seen, now = io_path(engine) / 'launcher' / PROGRAMS_READ, os.path.normcase(plain(path)), looks(), time.time()
+    try:
+        rows = json.loads(record.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        rows = {}
+    rows = rows if isinstance(rows, dict) else {}
+
+    def holds(row):
+        return (isinstance(row, dict) and row.get('looks') == seen and isinstance(row.get('sha256'), str) and len(row['sha256']) == 64
+                and isinstance(row.get('at'), (int, float)) and 0 <= now - row['at'] < READ_AGAIN)
+    row = next((row for row in (rows.get(name), _programs.get(name)) if holds(row)), None)
+    if row is None:
+        row = dict(looks=seen, sha256=digest(path), at=now)
+        if looks() != seen:
+            return row['sha256']        # written meanwhile
+        _programs[name] = row
+    else:
+        with Path(path).open('rb') as stream:
+            stream.read(1)
+    if keep and rows.get(name) != row:
+        try:
+            save(record, dict({other: kept for other, kept in rows.items() if os.path.exists(io_path(other))}, **{name: row}))
+        except OSError:
+            pass            # read whole again next time
+    return row['sha256']
 
 
 def _shell_folder(csidl, what):
@@ -202,10 +241,10 @@ def copies_folder(engine, fingerprint):
     return Path(os.path.abspath(launcher_root())) / 'application'
 
 
-def _complete(root, fingerprint, folder):
+def _complete(engine, root, fingerprint, folder, keep):
     """A launcher copy the shortcut can start; one this account cannot read is not."""
     try:
-        return (digest(root / 'FreeVideo.exe') == fingerprint
+        return (program_digest(engine, root / 'FreeVideo.exe', keep) == fingerprint
                 and (not folder or (root / '_internal').is_dir()))
     except OSError:
         return False
@@ -225,10 +264,10 @@ def launcher_target(engine, source, portable_root=None, *, prepare=True):
             from .launcher_update import current_build
             identity = current_build() or {}
             folder = identity.get('packaging') == 'onedir'
-            fingerprint = digest(executable)
+            fingerprint = program_digest(engine, executable, prepare)
             parent = io_path(copies_folder(engine, fingerprint))
             for root in [parent / fingerprint, *sorted(parent.glob(fingerprint + '-*'))]:
-                if _complete(root, fingerprint, folder):
+                if _complete(engine, root, fingerprint, folder, prepare):
                     target = Path(plain(root / 'FreeVideo.exe'))
                     return target, [], target
             if not prepare:
@@ -439,11 +478,11 @@ def linux_desktop_directory():
 
 def appimage_target(engine, appimage):
     """A copy of the AppImage for the menu entry, wherever the download itself later goes."""
-    fingerprint = digest(appimage)
+    fingerprint = program_digest(engine, appimage)
     parent = copies_folder(engine, fingerprint)
     for root in [parent / fingerprint, *sorted(parent.glob(fingerprint + '-*'))]:
         try:
-            if digest(root / APPIMAGE_NAME) == fingerprint and os.access(root / APPIMAGE_NAME, os.X_OK):
+            if program_digest(engine, root / APPIMAGE_NAME) == fingerprint and os.access(root / APPIMAGE_NAME, os.X_OK):
                 return root / APPIMAGE_NAME
         except OSError:
             continue

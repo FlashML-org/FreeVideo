@@ -1,14 +1,18 @@
-"""What FreeVideo's icon on the desktop starts: a small program that shows a window at once. (Windows)
+"""What FreeVideo's icon starts, and the files FreeVideo.exe does not unpack a second time. (Windows)
 
-FreeVideo.exe unpacks itself each time it is opened and shows nothing meanwhile. The icon therefore starts a small program
-(scripts/start_window/start.c) that shows a window at once and opens FreeVideo.exe as a double click does. It lies where every
-FreeVideo.exe behind an icon lies, in a folder named by its fingerprint, so every FreeVideo, an older one too, takes the icon for its own
-and clears the program away once no icon starts it:
+FreeVideo.exe unpacks itself each time it is opened and shows nothing meanwhile. The icon on the desktop therefore starts a small program
+(scripts/start_window/start.c) that shows a window at once and opens FreeVideo.exe with the files an earlier start unpacked. It lies
+where every FreeVideo.exe behind an icon lies, in a folder named by its fingerprint, so every FreeVideo, an older one too, takes the
+icon for its own and clears the program away once no icon starts it:
 
     launcher/application/<fingerprint of FreeVideo.exe>/FreeVideo.exe
     launcher/application/<fingerprint of the small program>/FreeVideo.exe
     launcher/opened/program.txt                      which of them it opens
     launcher/opened/tried.txt                        "<fingerprint of a small program> ok", "gone" or "away", one in a line
+    launcher/opened/<first 16 of that>/files.txt     what was kept, written last; without it nothing was
+    launcher/opened/<first 16 of that>/sums.txt      the fingerprint of each of them; its time says when they were last compared
+    launcher/opened/<first 16 of that>/_MEI00000000/ the files: second names of the ones that were unpacked. Once that start
+                                                     has cleared its own away they take the room of one unpacked FreeVideo.exe, 240 MB
 
 Without the small program (no network, a read-only disk) the icon starts FreeVideo.exe itself, as before. Nothing here may stop a start,
 and an icon whose program was taken away starts nothing. So the entry in the Start menu and freevideo:// links always start FreeVideo.exe
@@ -16,24 +20,36 @@ itself; the small program is started once to see that it may run, and the icon t
 opens; while FreeVideo is open it is looked at again and again. Where it has gone, every icon that starts it, a pinned copy too, is made to
 start FreeVideo.exe itself again, and that small program is not brought a second time.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import threading
 import time
 import uuid
+import zlib
 
 from .long_paths import io_path, plain
 from .system import windows
 
-EXE, HOME, NAME, COMES, TRIED = 'FreeVideo.exe', 'opened', 'program.txt', 'program.part', 'tried.txt'
+EXE, HOME, NAME, LIST, KEPT, TRIED, SUMS = 'FreeVideo.exe', 'opened', 'program.txt', 'files.txt', '_MEI00000000', 'tried.txt', 'sums.txt'
 NOTE = Path(__file__).with_name('start_program.json')       # {sha256, bytes, tag, name}: the one this FreeVideo takes (scripts/start_window.py)
 FOLDER = re.compile(r'[0-9a-f]{64}(-[0-9a-f]{8})?')
+SHORT = re.compile(r'([0-9a-f]{16})(\.[0-9a-f]{32})?')
 _begun = []
 ASKS, TRIAL, LOOK, TRIES = '/check', 30, 30, 20     # the word at which it ends at once; seconds it has for that; seconds between two looks at it; times an icon is tried
+COOKIE, LINKS = b'MEI\014\013\012\013\016', '_freevideo-data-links.json'          # how the archive in FreeVideo.exe begins its last part, and its list of files that are there twice
+SPARE = 2 << 30             # left free on the drive they are kept on: with less nothing is kept, and what was kept goes
+LONGEST = 260               # FreeVideo.exe and Windows' own loader find no file whose whole name is as long as this
+AGAIN, CALM = 86400, 60     # seconds until the kept files are compared again, and that FreeVideo is open before they are made or compared
+WAITS = 'FREEVIDEO_START_WAITS'         # set by the small program: it starts FreeVideo.exe the usual way when this start ends without a window
+FIRST = {'_PYI_ARCHIVE_FILE', '_PYI_APPLICATION_HOME_DIR', '_PYI_PARENT_PROCESS_LEVEL'}         # what the program's first process tells its second one
+_shown = []
 
 
 def given():
@@ -191,23 +207,23 @@ def _fetched(home, row):
     from . import launcher_update as update
     from .desktop_runtime import launcher_root
     from .desktop_shortcut import digest
-    part, place = io_path(home) / HOME / COMES, io_path(home) / 'application' / row['sha256']
+    stage = io_path(home) / HOME / (row['sha256'][:16] + '.' + uuid.uuid4().hex)        # tidy() clears one that was left
     sources = dict(github=update.asset_url(row['tag'], row['name']), mirror=update.mirror_url('releases/' + row['tag'] + '/' + row['name']))
     try:
-        part.parent.mkdir(parents=True, exist_ok=True)
-        part.unlink(missing_ok=True)
-        update.fetch([(name, sources[name]) for name in update.source_order()], part, row['sha256'], row['bytes'],
+        stage.mkdir(parents=True)
+        update.fetch([(name, sources[name]) for name in update.source_order()], stage / EXE, row['sha256'], row['bytes'],
                      lambda *_, **__: None, launcher_root(), 'start-program', cancelled=lambda: None)
-        if digest(part) == row['sha256']:
-            place.mkdir(parents=True, exist_ok=True)
-            os.replace(part, place / EXE)       # also in place of another one under its name, which nobody starts
+        if digest(stage / EXE) != row['sha256']:
+            return False
+        place = io_path(home) / 'application' / row['sha256']
+        if place.is_dir():              # with another one under its name, which nobody starts, or without one: this one takes its place
+            os.replace(stage / EXE, place / EXE)
+        else:
+            stage.rename(place)
     except Exception as error:          # whatever it was: the icon goes on starting FreeVideo.exe itself
         _log(error)
     finally:
-        try:
-            part.unlink(missing_ok=True)
-        except OSError:
-            pass
+        shutil.rmtree(stage, ignore_errors=True)
     return starter(home) is not None
 
 
@@ -217,6 +233,314 @@ def _log(error):
         log_error('The program behind the icon: %s: %s' % (type(error).__name__, error))
     except Exception:
         pass
+
+
+def _unpacked():
+    """The folder this FreeVideo.exe unpacked itself to just now; None when it uses files that were kept."""
+    place = getattr(sys, '_MEIPASS', None)
+    if not windows() or not getattr(sys, 'frozen', False) or not place or not Path(place).name.startswith('_MEI') or Path(place).name == KEPT:
+        return None
+    return Path(place)
+
+
+def _rows(folder):
+    """(name, bytes) of every file below it."""
+    folder = os.fspath(folder)
+    for parent, folders, names in os.walk(folder, onerror=_raise):
+        if any(os.path.islink(path) or os.path.isjunction(path) for path in (os.path.join(parent, name) for name in folders)):
+            raise OSError('a link among the files of FreeVideo')
+        for name in names:
+            path = os.path.join(parent, name)
+            yield os.path.relpath(path, folder), os.stat(path).st_size
+
+
+def contents(program):
+    """What FreeVideo.exe itself says it unpacks: {name: (bytes, fingerprint)}, read from its own archive. What lies in a folder is no
+    measure for that: where a security program had taken a file away, the folder would pass for whole ever after."""
+    found = {}
+    with io_path(program).open('rb') as stream:
+        end = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, end - (64 << 10)))         # a signature may stand behind it
+        tail = stream.read()
+        at = tail.rfind(COOKIE)
+        if at < 0:
+            raise ValueError('FreeVideo.exe has no archive')
+        _, length, listed, size, _, _ = struct.unpack_from('!8sIIII64s', tail, at)
+        start = end - len(tail) + at + 88 - length
+        stream.seek(start + listed)
+        table, place, links = stream.read(size), 0, ()
+        while place < size:
+            row, offset, packed, size_of, compressed, kind = struct.unpack_from('!IIIIBc', table, place)
+            name = table[place + 18:place + row].rstrip(b'\0').decode('utf-8').replace('/', '\\')
+            place += row
+            if kind not in b'bxZ':          # the rest is read from the program and never lies in the folder
+                continue
+            stream.seek(start + offset)
+            data = stream.read(packed)
+            data = zlib.decompress(data) if compressed else data
+            if len(data) != size_of:
+                raise ValueError('FreeVideo.exe is not whole')
+            found[name] = (size_of, hashlib.sha256(data).hexdigest())
+            if name == LINKS:
+                links = json.loads(data)
+        for row in links:           # files that are there twice are stored once (scripts/pyi_rth_bundle_data.py)
+            found[row['path'].replace('/', '\\')] = found[row['source'].replace('/', '\\')]
+    return found
+
+
+def _raise(error):
+    raise error
+
+
+def keep(program, unpacked=None):
+    """Keep what this start unpacked for the next ones; whether it is kept now. `program`: the FreeVideo.exe the small program opens,
+    which has to be the very one that runs."""
+    unpacked = unpacked or _unpacked()
+    home = home_of(program)
+    if unpacked is None or home is None or starter(home) is None:
+        return False
+    from .desktop_shortcut import digest
+    name = Path(program).parent.name
+    place = io_path(home) / HOME / name[:16]
+    try:
+        if complete(place):
+            return True
+    except PermissionError:         # another person of this computer keeps them: that one's stay
+        return False
+    if digest(sys.executable) != name[:64]:
+        return False
+    stage = place.with_name(name[:16] + '.' + uuid.uuid4().hex)
+    try:
+        whole = contents(sys.executable)
+        rows = sorted((name.replace('\\', os.sep), size) for name, (size, _) in whole.items())
+        if _too_long(place, rows):
+            return False
+        (stage / KEPT).mkdir(parents=True)
+        if shutil.disk_usage(stage).free - sum(size for _, size in rows) < SPARE:           # second names take it too, once the first ones have gone
+            return False
+        for relative, size in rows:
+            old, new = io_path(unpacked) / relative, stage / KEPT / relative
+            new.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(old, new)
+            except OSError:             # another drive, or one without second names
+                shutil.copyfile(old, new)
+                with new.open('rb+') as stream:
+                    os.fsync(stream.fileno())
+        if sorted(_rows(stage / KEPT)) != rows:
+            return False
+        if any(digest(stage / KEPT / name.replace('\\', os.sep)) != known for name, (_, known) in whole.items()):
+            return False
+        (stage / SUMS).write_text(''.join('%s\t%s\n' % (known, name) for name, (_, known) in sorted(whole.items())), encoding='utf-8', newline='\n')
+        (stage / LIST).write_text(''.join('%d\t%s\n' % (size, relative.replace(os.sep, '\\')) for relative, size in rows) + 'all\t%d\n' % len(rows), encoding='utf-8', newline='\n')
+        if complete(place):             # another FreeVideo was quicker, and somebody may use those
+            return True
+        if place.exists():              # what an earlier one left without its list
+            _remove(place)
+        stage.rename(place)
+        return True
+    except (OSError, ValueError) as error:
+        _log(error)
+        return False
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def used():
+    """The folder of the kept files this start uses, or None: it unpacked its own."""
+    place = getattr(sys, '_MEIPASS', None)
+    return io_path(place).parent if place and Path(place).name == KEPT and Path(place).parent.parent.name == HOME else None
+
+
+def shown():
+    """The window is there: what goes wrong from now on is no failure to open."""
+    _shown.append(True)
+    os.environ.pop(WAITS, None)         # nothing FreeVideo starts is to know of it
+
+
+def forget():
+    """This start used kept files and did not get as far as its window: the next one unpacks its own."""
+    place = used()
+    if place is not None and not _shown:
+        try:
+            (place / LIST).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def open_anew(popen=subprocess.Popen):
+    """After forget(): has this start failed with kept files, FreeVideo opens with its own after all, from the same click. Whether that
+    is under way: then nothing is said, and this process ends with an exit code that is not 0."""
+    place = used()
+    if place is None or _shown or (place / LIST).exists():
+        return False
+    if os.environ.get(WAITS) == '1':
+        return True
+    try:
+        popen([sys.executable, *sys.argv[1:]], env=_its_own(os.environ), stdin=subprocess.DEVNULL, close_fds=True)
+        return True
+    except OSError as error:
+        _log(error)
+        return False
+
+
+def _its_own(env):
+    return dict({name: value for name, value in env.items() if name.upper() not in FIRST and name.upper() != WAITS}, PYINSTALLER_RESET_ENVIRONMENT='1')
+
+
+def environment(program, env):
+    """`env` for opening `program` again without the small program: with its kept files where they are whole, else it unpacks its own."""
+    started, program = str(program), Path(plain(program))          # it compares the first with its own path, as it was started
+    home = home_of(program) if windows() else None
+    place = io_path(home) / HOME / program.parent.name[:16] if home else None
+    try:
+        if place is None or _administrator() or not complete(place):
+            return _its_own(env)
+    except PermissionError:
+        return _its_own(env)
+    env = {name: value for name, value in _its_own(env).items() if name.upper() != 'PYINSTALLER_RESET_ENVIRONMENT'}
+    return dict(env, _PYI_ARCHIVE_FILE=started, _PYI_APPLICATION_HOME_DIR=plain(place / KEPT), _PYI_PARENT_PROCESS_LEVEL='0')
+
+
+def _administrator():
+    """Such a program takes those files from its own first process alone."""
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return True
+
+
+def _too_long(place, rows):
+    return any(len(plain(place / KEPT / name)) >= LONGEST for name, _ in rows)
+
+
+def complete(place):
+    """Whether what was kept is there, each file with its size, and no other file with it: as the small program looks at it. Raises
+    PermissionError where it is another person's: second names keep the rights of the folder they were unpacked to."""
+    try:
+        *lines, last = (place / LIST).read_text(encoding='utf-8').splitlines()
+        rows = sorted((name.replace('\\', os.sep), int(size)) for size, name in (line.split('\t') for line in lines))
+        if not rows or last != 'all\t%d' % len(rows) or _too_long(place, rows) or sorted(_rows(place / KEPT)) != rows:
+            return False
+        with (place / KEPT / rows[0][0]).open('rb'):
+            return True
+    except PermissionError:
+        raise
+    except (OSError, ValueError):
+        return False
+
+
+def compare(home):
+    """Read every kept file and compare its fingerprint, once a day at the most. What differs is not used again: the next start unpacks
+    its own files and keeps those."""
+    from .desktop_shortcut import digest
+    for place in _places(home):
+        try:
+            if not (place / LIST).is_file():
+                continue
+            if shutil.disk_usage(place).free < SPARE:
+                _give_back(place)
+                continue
+            if 0 <= time.time() - (place / SUMS).stat().st_mtime < AGAIN:
+                continue
+            sums = dict(reversed(line.split('\t')) for line in (place / SUMS).read_text(encoding='utf-8').splitlines())
+            good = complete(place) and set(sums) == {name.replace(os.sep, '\\') for name, _ in _rows(place / KEPT)} and all(
+                digest(place / KEPT / name.replace('\\', os.sep)) == value for name, value in sums.items())
+            if good:
+                os.utime(place / SUMS)
+        except (OSError, ValueError) as error:
+            _log(error)
+            good = isinstance(error, PermissionError)       # held by another program just now: it is looked at another day
+        if not good:
+            try:
+                (place / LIST).unlink(missing_ok=True)
+            except OSError as error:
+                _log(error)
+
+
+def _give_back(place):
+    """The drive is nearly full: the room of the kept files is worth more. Those this very FreeVideo uses go at a later opening (tidy)."""
+    try:
+        (place / LIST).unlink(missing_ok=True)
+    except OSError as error:
+        return _log(error)
+    if used() != place:
+        _remove(place)
+
+
+def _places(home):
+    """The folders of kept files, in the installation itself."""
+    from .installation_cleanup import local_path
+    home = io_path(home)
+    try:
+        if local_path(home.parent, home / HOME):
+            return [place for place in sorted((home / HOME).iterdir()) if SHORT.fullmatch(place.name) and local_path(home, place) and place.is_dir()]
+    except OSError:
+        pass
+    return []
+
+
+def _remove(place):
+    """Only what this module makes, in the installation itself: not through a link or junction, and not with anything else beside it (the
+    folder of the files itself is FreeVideo's alone and goes with all that is in it). And only when no program uses it: Windows lets nobody
+    write to a library that is loaded, and FreeVideo has Python's loaded from its first moment to its last."""
+    from .installation_cleanup import local_path
+    try:
+        if not local_path(place.parent.parent.parent, place) or {path.name for path in place.iterdir()} - {LIST, KEPT, SUMS, EXE}:
+            return False
+        for library in (place / KEPT).glob('python*.dll'):
+            with library.open('r+b'):
+                pass
+        gone = place.with_name(place.name[:16] + '.' + uuid.uuid4().hex)
+        place.rename(gone)
+    except OSError:
+        return False
+    shutil.rmtree(gone, ignore_errors=True)
+    return True
+
+
+def tidy(home):
+    """Remove what was kept of a FreeVideo.exe that has gone, what a start that was ended left half done, and what is not used any more."""
+    from .installation_cleanup import local_path
+    home = io_path(home)
+    try:
+        if not all(local_path(home.parent, home / name) for name in (HOME, 'application')):
+            return
+        programs = {path.name[:16] for path in (home / 'application').iterdir() if FOLDER.fullmatch(path.name) and (path / EXE).is_file()}
+        places = sorted((home / HOME).iterdir())
+    except OSError:
+        return
+    for place in places:
+        named = SHORT.fullmatch(place.name)
+        if named and place.is_dir() and place != used() and (named[1] not in programs or (named[2] or not (place / LIST).exists()) and _old(place)):
+            _remove(place)
+
+
+def _old(place):
+    try:
+        return time.time() - place.stat().st_mtime > 86400
+    except OSError:
+        return False
+
+
+def ready(program):
+    """After the window is there: the small program. Whether the icon may start it, from the next time FreeVideo opens."""
+    home = home_of(program)
+    if home is None or not windows():
+        return False
+    good = get(home)
+    tidy(home)
+    return good
+
+
+def settle(program):
+    """Once FreeVideo has read its own files and is calm: what was unpacked is kept, and what was kept is read again. Both read the disk."""
+    try:
+        keep(program)
+        compare(home_of(program))
+    except Exception as error:
+        _log(error)
 
 
 def _hang(home):
@@ -288,8 +612,11 @@ def later(engine, source, again):
             if arguments or not Path(program).is_file() or home_of(program) is None:
                 return
             try:
-                get(home_of(program))
+                ready(program)
             finally:                    # whatever it was: no icon is left that starts nothing
+                calm = threading.Timer(CALM, settle, (program,))
+                calm.daemon = True          # it holds no FreeVideo open that is being closed
+                calm.start()
                 watch(home_of(program), program, again)
         except Exception as error:
             _log(error)

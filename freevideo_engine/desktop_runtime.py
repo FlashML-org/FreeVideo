@@ -115,7 +115,7 @@ def compare_source(bundled, installed):
     Read source only: neither editable metadata nor an old receipt is proof
     that the running launcher and the selected engine contain the same code.
     """
-    bundled, installed = resolved(bundled), resolved(installed)
+    bundled, installed = _instead(resolved(bundled)), resolved(installed)
     if bundled == installed:
         return True
     try:
@@ -255,8 +255,131 @@ def _publish_stage(stage, target, complete):
         raise held from None
 
 
+# In the launcher's folder: which package's source was last found whole, file by file, and in which folder.
+WHOLE = 'source-whole.json'
+# A copy of this launcher's own that turned out not to be what its package holds, and the one written in its place: what was opened with
+# the first goes on naming it, and is given the second.
+_anew = {}
+
+
+def _instead(source):
+    return _anew.get(source, source)
+
+
+def _write_anew(source):
+    """Writes the package's source beside a copy of it that is not whole. Raises OSError."""
+    fresh = _write_source(io_path(sys._MEIPASS) / 'engine-source', None)
+    _note_whole(fresh)
+    _anew[resolved(source)] = resolved(fresh)
+    return io_path(fresh)
+
+
+def _package():
+    """What names this package and no other: its launcher-build.json (with the time it was built); None when it has none."""
+    try:
+        return hashlib.sha256((io_path(sys._MEIPASS) / 'launcher-build.json').read_bytes()).hexdigest()
+    except (OSError, AttributeError):
+        return None
+
+
+def _listing(root):
+    """{name: bytes} of every file below a folder, as its folders say it: no file is opened. Raises OSError."""
+    found, folders = {}, [('', str(root))]
+    while folders:
+        prefix, folder = folders.pop()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name != '__pycache__':
+                        folders.append((prefix + entry.name + '/', entry.path))
+                else:
+                    found[prefix + entry.name] = entry.stat().st_size
+    return found
+
+
+def source_known_whole(bundle, parent):
+    """The folder this package's source was last found whole in, while it still looks it: its record is the one it was written with, and
+    every file of that is there as long as the package's, with no module beside them. None: look at every byte (materialize_source).
+
+    For the launcher's window, which would wait while two copies of some thousand files are read, each looked at by the computer's
+    protection first. look_again reads them once the window is there, and the page's own code is read before it starts (source_damaged)."""
+    try:
+        said = json.loads((io_path(launcher_root()) / WHOLE).read_text(encoding='utf-8'))
+        package, name = _package(), said['folder']
+        if package is None or said['package'] != package or not isinstance(name, str) or Path(name).name != name or not DEPLOYED.fullmatch(name):
+            return None
+        target = parent / name
+        return target if _looks_whole(target, _listing(bundle)) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _looks_whole(target, sizes):
+    """The record of a source folder when it is the one the folder is named by, and every file of it is there, as long as in `sizes`, with
+    no module beside them; else None. No file but the record is opened. Raises what reading a record raises."""
+    rows = _read_record(target)
+    if hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:16] != _deployed_identity(target):
+        return None
+    there = _listing(target)
+    if any(name not in there or there[name] != sizes.get(name) for name in rows):
+        return None
+    if any(name.startswith('freevideo_engine/') and name.endswith('.py') and name not in rows for name in there):
+        return None
+    return rows
+
+
+def seems_matching(bundled, installed):
+    """matching_source for the launcher's window, which does not wait for two whole copies to be read: source folders of one record that both
+    look whole are taken for the same. Anything else is read. The start of FreeVideo reads both in any case (_connect_pages)."""
+    try:
+        ours, theirs = io_path(resolved(bundled)), io_path(resolved(installed))
+        if ours != theirs and _deployed_identity(ours) is not None and _deployed_identity(ours) == _deployed_identity(theirs):
+            sizes = _listing(ours)
+            rows = _looks_whole(ours, sizes)
+            if rows is not None and rows == _looks_whole(theirs, sizes):
+                return True
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return matching_source(bundled, installed)
+
+
+def _note_whole(folder):
+    """folder: None when it is not whole, so that the next start reads every byte and writes what is not right anew."""
+    try:
+        place, package = io_path(launcher_root()) / WHOLE, _package()
+        if folder is None or package is None:
+            place.unlink(missing_ok=True)
+        else:
+            save(place, dict(package=package, folder=Path(plain(folder)).name))
+    except OSError:
+        pass            # the next start takes the time again
+
+
+def look_again(source):
+    """Every byte of the source this launcher works with, for after its window is there; one that is not whole is written anew. Whether it
+    is whole; None: not to be said."""
+    if not getattr(sys, 'frozen', False) or _deployed_identity(source) is None:
+        return None
+    target = io_path(source)
+    try:
+        rows = _read_record(target)
+        whole = all(hashlib.sha256((target / name).read_bytes()).hexdigest() == digest for name, digest in rows.items())
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        whole = False
+    except OSError:
+        return None         # held by another program for a moment: nothing is known
+    if not whole:
+        _note_whole(None)
+        try:
+            _write_anew(source)
+        except OSError:
+            pass            # no room, or no right to write: the next start tries again, and says so
+    return whole
+
+
 def materialize_source(bundle=None, destination=None):
     """A one-file executable's temporary extraction must never back an editable install."""
+    own = bundle is None and destination is None
     if bundle is None:
         from .top_level_modules import update_modules
         active = update_modules()[2].ACTIVE
@@ -265,8 +388,23 @@ def materialize_source(bundle=None, destination=None):
     if bundle is None and not getattr(sys, 'frozen', False):
         return Path(plain(resolved(__file__).parents[1]))
     bundle = io_path(bundle or Path(sys._MEIPASS) / 'engine-source')
+    if own and (known := source_known_whole(bundle, io_path(launcher_root() / 'source'))):
+        return Path(plain(known))
+    target = _write_source(bundle, destination)
+    if own:
+        _note_whole(target)
+    return target
+
+
+def _write_source(bundle, destination):
+    bundle = io_path(_instead(resolved(bundle)))
     rows = {p.relative_to(bundle).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_files(bundle)}
     identity = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:16]
+    if (destination is not None and getattr(sys, 'frozen', False) and _deployed_identity(resolved(bundle)) not in (None, identity)
+            and resolved(bundle).parent == resolved(launcher_root() / 'source')):
+        # The launcher's own copy was only looked at before its window (source_known_whole) and is not what the package holds: an
+        # installation is never written from it, where it would pass for whole ever after.
+        return _write_source(_write_anew(bundle), destination)
     parent = io_path(destination or launcher_root() / 'source')
     target = parent / (__version__ + '-' + identity)
 

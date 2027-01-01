@@ -92,6 +92,16 @@ def in_start_window(path, name, folder):
         return False
 
 
+def unpack_again():
+    """Where this start used files an earlier one unpacked, FreeVideo is opened with its own instead; whether it is."""
+    try:
+        from . import start_program
+        start_program.forget()
+        return start_program.open_anew()
+    except Exception:
+        return False
+
+
 def report(folder, detail=None):
     """Save the current exception's traceback and tell the person; returns the file it was saved to. FreeVideo.exe /S runs
     without a person: a message would hold it for ever, its exit code and the saved file say it."""
@@ -100,6 +110,8 @@ def report(folder, detail=None):
     detail = detail if detail is not None else traceback.format_exc()
     path = save(detail, folder)
     text = message(path, name)
+    if show and unpack_again():
+        return path
     if sys.stderr is not None:
         # A console shows the whole traceback; the short text comes last, where the person looks.
         sys.stderr.write(detail + '\n' + text + '\n')

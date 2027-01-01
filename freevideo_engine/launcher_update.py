@@ -1275,8 +1275,9 @@ def launch_download(candidate, root, *, token='', popen=None):
         save(Path(root) / 'updates' / 'active.json', dict(approved=True, candidate=candidate), durable=True)
         return process
     from .linux_bundle import child_environment
-    # PYINSTALLER_RESET_ENVIRONMENT: opened again from the same file, it unpacks its own files (relaunch_self).
-    env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)), PYINSTALLER_RESET_ENVIRONMENT='1')
+    # PYINSTALLER_RESET_ENVIRONMENT: opened again from the same file, it unpacks its own files (relaunch_self), or takes the kept ones (start_program.environment).
+    from .start_program import environment
+    env = environment(path, dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root))))
     if token:
         env['GITHUB_TOKEN'] = token  # Session only; never stored in a receipt or command.
     kwargs = dict(cwd=path.parent, env=env, close_fds=True)
@@ -1632,8 +1633,9 @@ def relaunch_self(root, reason, *, popen=None):
     from .linux_bundle import child_environment
     env = dict(child_environment(env), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)))
     # A onefile launcher started with its parent's PyInstaller variables would take that parent's unpacked files.
-    env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    from .start_program import environment
     executable = Path(sys.executable)
+    env = environment(executable, env)
     kwargs = dict(cwd=executable.parent, env=env, close_fds=True)
     if os.name == 'nt':
         kwargs['creationflags'] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP

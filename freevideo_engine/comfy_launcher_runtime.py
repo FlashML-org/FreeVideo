@@ -1306,8 +1306,8 @@ class Controller:
             self.selection = dict(root=found['files'], source=str(source), engine=str(engine),
                 python=kept_python(found['files'], engine, record.get('python') or values.get('python'), machine),
                 url=url, ready=True, lan_access=lan, lan_port=record.get('lan_port'), **(dict(lan_host=lan_host) if lan_host else {}))
-            from .desktop_runtime import matching_source
-            self.state = dict(status='ready', engine_update_available=not matching_source(self.source, source),
+            from .desktop_runtime import seems_matching
+            self.state = dict(status='ready', engine_update_available=not seems_matching(self.source, source),
                               selection=dict(self.selection))
             self.restore_terminal(engine)
             from .linux_bundle import appimage

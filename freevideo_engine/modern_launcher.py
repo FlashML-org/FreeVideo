@@ -453,6 +453,17 @@ def after_first_picture(window, do):
     QTimer.singleShot(3000, window, now)
 
 
+LOOK_AGAIN_SECONDS = 20        # after the first picture: FreeVideo may be starting then, and reads from the same disk
+
+
+def look_at_source(app, session):
+    """The source whose looks were enough for the window is read byte by byte beside it (desktop_runtime.look_again)."""
+    from PySide6.QtCore import QTimer
+    from .desktop_runtime import look_again
+    QTimer.singleShot(LOOK_AGAIN_SECONDS * 1000, app, lambda: threading.Thread(
+        target=look_again, args=(session.source,), name='freevideo-source', daemon=True).start())
+
+
 def open_brought_plugin(app, session):
     """A new installation's first start opens the plugin the person downloaded FreeVideo for (link_scheme)."""
     from . import link_scheme
@@ -1414,7 +1425,8 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             # Seconds have passed since the click: a window that only appears can be behind the ones used meanwhile.
             window.raise_()
             window.requestActivate()
-        from . import launcher_opens
+        from . import launcher_opens, start_program
+        start_program.shown()
         QTimer.singleShot(0, lambda: launcher_opens.note(result='window'))
         QTimer.singleShot(1500, window, lambda: launcher_opens.note(front=window.isActive()))
         from . import window_cache
@@ -1720,6 +1732,8 @@ def main(session=None):
         ended = follow(app, run, bridge)
     elif not smoke:
         watch_opened_links(app, session)
+        if frozen:
+            after_first_picture(window, lambda: look_at_source(app, session))
         if link:
             session.open_link(link)
         else:

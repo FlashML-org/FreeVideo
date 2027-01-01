@@ -3,6 +3,7 @@ name: only-cases
 # The cases that only a Mac or a real Windows can run, with the packages of one run. Only where one of these files itself changes.
 on:
   pull_request:
+    types: [labeled]
     paths:
       - .github/workflows/only-cases.yml
       - .github/checks/run_cases.py
