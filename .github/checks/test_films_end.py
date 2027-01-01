@@ -107,12 +107,12 @@ class Ends(unittest.TestCase):
             os.close(descriptor)
         return said.getvalue(), telemetry, time.monotonic() - started
 
-    def ended(self, deaf):
+    def ended(self, deaf, grace=processes.NEW_SECONDS + .5):       # by then it is no longer one that was only just started
         report = self.root / 'video.engine.json'
         request = self.told('video', deaf=deaf, says={str(report): dict(success=True, phase='complete')})
-        said, telemetry, seconds = self.child(request, 1., metrics=report)
+        said, telemetry, seconds = self.child(request, grace, metrics=report)
         print('deaf' if deaf else 'listens', 'ended after %.1f s' % seconds, telemetry.get('worker_stop_error', ''), flush=True)
-        self.assertGreaterEqual(telemetry['worker_unresponsive_after_success_seconds'], 1.)
+        self.assertGreaterEqual(telemetry['worker_unresponsive_after_success_seconds'], grace)
         self.assertNotIn('worker_exit', telemetry)
         self.assertNotIn('worker_stop_error', telemetry)
         self.assertIn('worker_ended_after_success', said)
@@ -125,7 +125,11 @@ class Ends(unittest.TestCase):
         self.ended(False)
 
     def test_one_that_takes_no_notice_is_ended_too(self):
-        self.assertGreater(self.ended(True), 9)             # it was asked first, and given its ten seconds
+        self.assertGreater(self.ended(True), processes.NEW_SECONDS + 9)       # it was asked first, and given its ten seconds
+
+    def test_one_that_was_only_just_started_is_ended_at_once_on_windows(self):
+        seconds = self.ended(True, 1.)
+        self.assertLess(seconds, 6) if os.name == 'nt' else self.assertGreater(seconds, 9)
 
     def test_one_that_needs_a_moment_is_left_to_it(self):
         report = self.root / 'video.engine.json'

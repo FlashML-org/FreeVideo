@@ -11,15 +11,17 @@ and in PowerShell 7. Where the failure is, is found in the text of the copy; tha
   command    a command that fails (Get-Item of a file that is not there), planted in the same place
   function   a call that fails, planted in a function of freevideo_engine\\windows_bootstrap.ps1: that file and line, not the caller's
   damaged    nothing planted: freevideo_engine\\bootstrap_versions.json is cut short, and the line that reads it is named
-  passed-on  nothing planted: curl.exe is a file Windows can not start. windows_bootstrap.ps1 catches that, notes it and passes it on;
-             the line that started curl is the one to name, not the one that passed it on
+  passed-on  a program Windows can not start is given to Invoke-FreeVideoBootstrapCommand. windows_bootstrap.ps1 catches that, notes it
+             and passes it on; the line that started the program is the one to name, not the one that passed it on
+  curl       nothing planted: curl.exe is such a file. Setup does not stop: it says that it downloads with Windows itself, and its
+             download tool is there and runs
   sentence   setup refuses by a sentence of its own: no script and no line behind it
   unreadable windows_bootstrap.ps1 has a mistake of grammar. Told as a NOTE only, never judged: which of the two files should be named
              was not decided
 
-Needs: the source, a Python 3.9 or later on PATH, powershell.exe and pwsh.exe. No packages, no graphics card, no administrator, no
-network (every case ends before its first download). Downloads: none. Limits: 120 s a start, 16 starts; usually 2 to 4 minutes, give the
-job 15.
+Needs: the source, a Python 3.9 or later on PATH, powershell.exe and pwsh.exe. No packages, no graphics card, no administrator. Only
+curl needs the network: setup's download tool, twice. Limits: 120 s a start, 300 s for curl, 18 starts; usually 2 to 4 minutes, give
+the job 15.
 Can not show: the launcher's own card for the same error; an error in a script that is signed and then changed; how the red line looks
 (there is no window here, so there are no pictures: what each start printed is kept in <work folder>/said instead).
 
@@ -36,6 +38,7 @@ SAID = 'FreeVideo could not start: '
 AFTER = 'Existing files are retained.'                  # the line behind it
 AT = re.compile(r' \(([^()\r\n]+\.ps1), line (\d+)\)\s*$')
 LIMIT = 120
+INSTEAD = 'curl.exe does not start here: downloading with Windows itself'
 KNOWN = '$env:FREEVIDEO_BOOTSTRAP_ROOT = $bootstrapRoot'      # planted behind it: from there on setup knows where its log is
 bad, told = [], 0
 
@@ -131,13 +134,23 @@ def damaged(tree, work):
     return ENTRY, only(tree / ENTRY, "bootstrap_versions.json') -Raw"), {'FREEVIDEO_FORCE_BOOTSTRAP': '1'}
 
 
+def no_program(tree, name):
+    path = tree.parent / name / (name + '.exe')
+    path.parent.mkdir()
+    path.write_bytes(b'this is no program\r\n' * 40)
+    return path
+
+
 def passed_on(tree, work):
-    curl = tree.parent / 'curl' / 'curl.exe'
-    curl.parent.mkdir()
-    curl.write_bytes(b'this is no program\r\n' * 40)
-    path = tree / SHARED
-    return path.name, only(path, '& $Executable @Arguments', 'function Invoke-FreeVideoBootstrapCommand '), {
-        'FREEVIDEO_FORCE_BOOTSTRAP': '1', 'FREEVIDEO_CURL': str(curl)}
+    tool, path = no_program(tree, 'tool'), tree / SHARED
+    plant(tree / ENTRY, only(tree / ENTRY, KNOWN), "    Invoke-FreeVideoBootstrapCommand -Executable '%s' -Arguments @('--version') -LogPath '%s' -Label 'planted' | Out-Null" % (
+        tool, tool.with_suffix('.log')))
+    return path.name, only(path, '& $Executable @Arguments', 'function Invoke-FreeVideoBootstrapCommand '), {}
+
+
+def curl(tree, work):
+    only(tree / SHARED, INSTEAD)
+    return None, None, {'FREEVIDEO_FORCE_BOOTSTRAP': '1', 'FREEVIDEO_CURL': str(no_program(tree, 'curl'))}
 
 
 def sentence(tree, work):
@@ -151,7 +164,7 @@ def unreadable(tree, work):
     return path.name, line, {}
 
 
-CASES = dict(control=control, call=call, command=command, function=function, damaged=damaged, **{'passed-on': passed_on},
+CASES = dict(control=control, call=call, command=command, function=function, damaged=damaged, **{'passed-on': passed_on}, curl=curl,
              sentence=sentence, unreadable=unreadable)
 
 
@@ -162,11 +175,11 @@ def needed(source):
     return lambda folder, names: everywhere(folder, names) | (top & set(names) if Path(folder) == source else set())
 
 
-def start(program, tree, settings, home):
+def start(program, tree, settings, home, limit=LIMIT):
     env = plain_environment(FREEVIDEO_HOME=str(home), **settings)
     command = [program, '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(tree / 'setup.ps1'), '--help']
     try:
-        done = subprocess.run(command, env=env, cwd=str(home.parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LIMIT)
+        done = subprocess.run(command, env=env, cwd=str(home.parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
     except subprocess.TimeoutExpired as error:
         return None, (error.stdout or b'').decode('utf-8', 'replace')
     return done.returncode, re.sub(r'\x1b\[[0-9;]*m', '', done.stdout.decode('utf-8', 'replace'))
@@ -178,16 +191,24 @@ def one(name, shell, program, source, work):
     home.mkdir(parents=True)
     shutil.copytree(source, tree, ignore=needed(source))
     file, line, settings = CASES[name](tree, folder)
-    code, text = start(program, tree, settings, home)
+    limit = 300 if name == 'curl' else LIMIT
+    code, text = start(program, tree, settings, home, limit)
     (work / 'said' / ('%s %s.txt' % (name, shell))).write_text('exit code %s\n%s' % (code, text), encoding='utf-8')
     how = '%s, PowerShell %s' % (name, shell)
     if code is None:
-        check(how + ': it ends within %d s' % LIMIT, False, text)
+        check(how + ': it ends within %d s' % limit, False, text)
         return
     log = home / '.freevideo/bootstrap/bootstrap.log'
     said = text.partition(SAID)[2].partition(AFTER)[0].strip() if SAID in text else None
     if name == 'control':
         check(how + ': setup starts, exit code 0, and no error is said', code == 0 and said is None and 'usage' in text.lower(), code, text)
+        return
+    if name == 'curl':
+        check(how + ': setup goes on, exit code 0, and no error is said', code == 0 and said is None and 'usage' in text.lower(), code, text)
+        check(how + ': it says that it downloads with Windows itself', INSTEAD in text, text)
+        tools = [path for path in home.rglob('uv.exe') if path.stat().st_size > 2**20]
+        runs = [subprocess.run([str(path), '--version'], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60) for path in tools]
+        check(how + ': the download tool is there and runs', bool(runs) and all(run.returncode == 0 and run.stdout.startswith('uv ') for run in runs), tools, [run.stdout + run.stderr for run in runs])
         return
     found = AT.search(said or '')
     named = (found[1], int(found[2])) if found else None

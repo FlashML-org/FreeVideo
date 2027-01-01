@@ -50,7 +50,11 @@ for page in ('launcher', 'setup', 'navModels', 'navAccel', 'navTerminal', 'setti
         end = time.monotonic() + 20
         while time.monotonic() < end and not any(one.objectName().startswith('accelLayer_') for one in every()): pump(1)
         pump(10)
-        said['speed'] = sorted({one.objectName().partition('_')[0] for one in every() if one.objectName().startswith('accel')})
+        names = lambda: {one.objectName().partition('_')[0] for one in every() if one.objectName().startswith('accel')}
+        found = names()
+        if 'accelMore' in found and 'accelUndo' not in found:       # a narrow page has its undo in the menu of that key
+            click('accelMore'); picture('updated-menu'); found |= names(); QTest.keyClick(window, Qt.Key_Escape); pump(4)
+        said['speed'] = sorted(found)
     picture('updated-' + page)
     said['pages'].append(page)
     if undrawn(): said['undrawn'][page] = undrawn()
@@ -103,7 +107,8 @@ def main(now, before, work):
     say(not said['missing'], 'every page and picture that a page names is found (%d)' % len(said['named']), said['missing'])
     say(said['wordmark'], 'the wordmark is drawn')
     say(not said['undrawn'], 'no picture in sight is without its file', said['undrawn'])
-    say({'accelUndo', 'accelMore', 'accelLayer'} <= set(said['speed']), 'the Speed page is there, with its keys and its pyramid', said['speed'])
+    there = set(said['speed'])
+    say({'accelMore', 'accelLayer'} <= there and there & {'accelUndo', 'accelUndoRow'}, 'the Speed page is there, with its keys and its pyramid', said['speed'])
     say(len(said['pages']) == 6 and not said['wrong'], 'all six pages were opened, and none has a fault of its own', said['pages'], said['wrong'])
     if WINDOWS:
         said = look('0.8.1', before, work)

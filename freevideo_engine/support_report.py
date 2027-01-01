@@ -677,7 +677,11 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if made_by(request, bridge):
             try:
                 from .comfy_bridge import installation
-                machine = mapping(installation()[1].get('hardware'))
+                from .feedback import setup_hardware
+                machine = installation()[1]         # names the card alone: what the computer is stands in the plan of the setup run
+                machine = mapping(machine.get('hardware')) or setup_hardware(machine)
+                # How much was free when setup ran says nothing of this video.
+                machine = {key: value for key, value in machine.items() if key not in ('vram_free', 'ram_available')}
             except Exception:
                 machine = {}            # a computer that cannot be read leaves the rest of the report
             fill(summary, request, bridge, machine)
