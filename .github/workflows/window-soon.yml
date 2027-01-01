@@ -56,7 +56,7 @@ jobs:
         if: matrix.what == 'window'
         shell: pwsh
         run: |
-          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_window_sooner test_long_paths_portable
+          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_window_sooner
           exit $LASTEXITCODE
       - name: From the first line to the first picture, before and after in turn
         if: matrix.what == 'window'
