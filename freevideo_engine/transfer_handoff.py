@@ -48,7 +48,7 @@ def merge_prefix(source, target):
 def migrate(row, path, candidates, *, allow_restart=False, part_bytes=PART):
     """Called only after the old worker tree has stopped and its log is closed."""
     from .model_transfer import stage_directory, verify
-    from .provider_resume import ms_completed
+    from .provider_resume import keep_beginning, ms_completed
     path=Path(path)
     stage=stage_directory('manual',row,path)
     target=stage/row['file']
@@ -56,6 +56,7 @@ def migrate(row, path, candidates, *, allow_restart=False, part_bytes=PART):
     for name in dict.fromkeys(['manual']+[name for name,_ in candidates]):
         directory=stage_directory(name,row,path)
         item=directory/row['file']
+        keep_beginning(directory,row)
         for unknown in directory.rglob('*.incomplete') if directory.exists() else ():
             regular(unknown,directory)
             if any(marker in str(unknown.relative_to(directory)) for marker in
@@ -74,8 +75,8 @@ def migrate(row, path, candidates, *, allow_restart=False, part_bytes=PART):
             network.retain_partial(unknown,'restart-approved')
         if item.is_file():
             regular(item,directory);completed.append(item)
-        for suffix in ('.partial','.parallel_tmp'):
-            prefix=item.with_suffix(item.suffix+suffix)
+        named=directory/(row.get('remote_file') or row['file'])      # where a repository that keeps it under another name writes
+        for prefix in dict.fromkeys(each.with_suffix(each.suffix+suffix) for each in (item,named) for suffix in ('.partial','.parallel_tmp')):
             if prefix.is_file():
                 regular(prefix,directory);prefixes.append(prefix)
         for piece in item.parent.glob(item.name+'_*') if item.parent.exists() else ():

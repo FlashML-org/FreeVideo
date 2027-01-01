@@ -1,7 +1,7 @@
 {
   "id": "landscape-to-portrait",
   "name": "Landscape to vertical",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "kinds": [
     "node"
@@ -107,5 +107,7 @@
     }
   },
   "licence": "Apache-2.0",
-  "permissions": []
+  "permissions": [
+    "files"
+  ]
 }

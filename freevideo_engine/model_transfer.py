@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import model_places, network, processes
+from . import download_mirror, model_places, network, processes
 from .monitoring import save
 from .system import system_memory
 from .storage import fingerprint
@@ -107,12 +107,16 @@ def policy(ram_budget, build_peak=0):
                 scope='Native buffer limits plus sampled process guard; not a kernel RAM cap')
 
 
-def worker_environment(source, directory, selected, environ=None):
+def worker_environment(source, directory, selected, environ=None, mirror=''):
+    from .download_mirror import VARIABLE as MIRROR
     env = network.proxy_environment(environ)
     # These settings are owned by setup and read by SDKs at import time.
     for key in list(env):
         if key.startswith('HF_XET_') or key in ('HF_HUB_ENABLE_HF_TRANSFER', 'HF_HUB_OFFLINE', 'HF_HUB_DISABLE_XET'):
             env.pop(key)
+    env.pop(MIRROR, None)
+    if source == 'mirror':
+        env[MIRROR] = mirror        # not in the request: that file is kept with the log
     if source not in ('official', 'user'):
         for key in ('HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HF_TOKEN_PATH'):
             env.pop(key, None)
@@ -480,7 +484,7 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
                    proxy_route=networking.get('active_route', network.route_order(networking, network.model_family(row), source)[0]),
                    require_xet=plan.get('model_downloader') == 'xet',
                    allow_model_restart=plan.get('allow_model_restart', False))
-    if plan.get('manual_ranges'):
+    if plan.get('manual_ranges') or source == 'mirror':     # an address of the person's own: plain requests for parts of the file, no provider's API
         request['manual_ranges']=True
     save(report / 'request.json', request)
     state = dict(phase='connect', last_activity=time.monotonic(), done_bytes=0, transfer_bytes=0)
@@ -524,7 +528,7 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
     try:
         process = processes.popen([sys.executable, '-m', 'freevideo_engine.model_transfer', '--worker', str(report / 'request.json')],
             env=worker_environment(source, stage, selected,
-                network.route_environment(networking, network.model_family(row), source, route=request['proxy_route'])),
+                network.route_environment(networking, network.model_family(row), source, route=request['proxy_route']), download_mirror.of(networking)),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding='utf-8', errors='replace', start_new_session=True, pass_fds=processes.descriptors(), supervise=True)
         reader = threading.Thread(target=read_output, daemon=True)
@@ -537,7 +541,7 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
         moving = None
         alternatives = []
         if (row['bytes'] >= 128 * MiB and not networking.get('manual_source_switch') and not request['require_xet']
-                and not plan.get('manual_ranges')):
+                and not plan.get('manual_ranges') and source != download_mirror.KEY):
             family = network.model_family(row)
             alternatives = [(name, url, network.route_order(networking, family, name)[0])
                             for name, url in network.model_urls(networking, row) if name != source]
@@ -722,11 +726,13 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
     waits = network.Reconnecting(networking, network.model_family(row), Path(path).name) if networking.get('keep_going') else None
     row = model_places.current(networking, row)
     retained_manual=retained_payload(stage_directory('manual',row,path),row)
-    if not space_saver and (active.get('source') not in (None,'auto') or retained_manual):
+    if not space_saver and (download_mirror.chosen(active) not in (None,'auto') or retained_manual):
         candidates=network.model_urls(networking,row)
         # On a rerun, honor the user's last explicit switch rather than the
         # normal affinity ordering intended for automatic recovery.
-        selected_source=active['source']
+        selected_source=download_mirror.chosen(active)
+        if selected_source==download_mirror.KEY!=candidates[0][0]:
+            selected_source=active['source']        # not for this file
         if selected_source=='auto' and retained_manual:
             receipt=stage_directory('manual',row,path)/'manual-source.json'
             previous=json.loads(receipt.read_text()) if receipt.is_file() else {}
@@ -764,7 +770,7 @@ def download(row, path, plan, progress_callback, headers_for, *, transfer_comple
                     active=switch.value
                     candidates=network.model_urls(networking,row)
                     selected=active['source']
-                    if selected=='auto':selected=candidates[0][0]
+                    if selected=='auto' or candidates[0][0]==download_mirror.KEY and not switch.value.get('automatic'):selected=candidates[0][0]
                     if selected not in [name for name,_ in candidates]:
                         raise RuntimeError('The selected source has no compatible file for '+row['file']+'. Current download stopped; all fragments retained.')
                     networking.update(manual_source_switch=True,manual_source=selected)
@@ -967,6 +973,9 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
                     return
                 except RuntimeError as error:
                     reason = str(error)
+                    if not require_xet:
+                        from .provider_resume import keep_beginning
+                        keep_beginning(stage, row)      # its worker has ended: what it wrote is gone on with
                     retained = retained_payload(stage, row)
                     resource_failure = reason in ('memory-guard', 'low-live-memory-use-streaming')
                     unresumable = reason == 'ResumeUnavailable' or (stage / 'model.xet.incomplete').exists()

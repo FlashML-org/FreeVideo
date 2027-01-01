@@ -3,16 +3,50 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
+import time
 
 from . import network
 from .download_cache import discard_read_cache
-from .file_ops import publish
+from .file_ops import in_use, publish
 
 BLOCK = 4 * 2**20
+KEEP_ATTEMPTS = 8       # about three seconds in all
 
 
 class ResumeUnavailable(RuntimeError):
     pass
+
+
+def keep_beginning(stage, row):
+    """What Hugging Face's own client (Xet) had written when it was interrupted becomes the beginning of the file that every
+    source can go on from (`<file>.partial`). Call it only after that client's process has ended. Returns the bytes kept, 0
+    where there is nothing of that kind or the system does not let the file be renamed: then it stays where it was, whole.
+
+    hf-xet writes one file in order, so those bytes are the file's first ones: compared byte by byte with the finished file
+    for 1.6.1a0 (constraints/engine.txt), broken off at two places. Compare again when that version changes. The digest of the
+    whole file is checked at the end in any case, so a beginning that is not one costs a download, never a wrong model.
+    """
+    stage = Path(stage)
+    written = stage / 'model.xet.incomplete'
+    target = stage / (row.get('remote_file') or row['file'])
+    partial = target.with_suffix(target.suffix + '.partial')
+    for attempt in range(KEEP_ATTEMPTS):
+        try:
+            size = written.stat().st_size if written.is_file() and not written.is_symlink() else 0
+            if not 0 < size < row['bytes']:      # nothing, or a whole one: that one is checked where it lies
+                return 0
+            if partial.is_file() and partial.stat().st_size >= size:
+                written.unlink()
+                return partial.stat().st_size
+            partial.parent.mkdir(parents=True, exist_ok=True)
+            written.replace(partial)             # over a shorter one in one step: refused, both are still there
+            return size
+        except OSError as error:
+            # A virus scanner or an indexer can have the file open for a moment after its writer ended.
+            if not in_use(error) or attempt + 1 == KEEP_ATTEMPTS:
+                return 0
+            time.sleep(.1 * (attempt + 1))
+    return 0
 
 
 def ms_completed(target, total, part_size):
@@ -151,7 +185,7 @@ def ms_parallel(module, url, target, file_size, headers, cookies, progress_callb
 def hf_download(request, module, progress, *, incomplete_path, destination_path, url_to_download,
                 headers, expected_size, filename, force_download, etag, xet_file_data, tqdm_class=None,
                 backend_callback=None):
-    """Keep HTTP prefixes; never pretend an Xet output is a resumable prefix.
+    """Keep what is there: an HTTP prefix, and what an interrupted Xet transfer wrote (keep_beginning), which HTTP goes on from.
 
     Hub 1.30 creates a fresh UUID temporary file and unlinks it on exceptions.
     FreeVideo owns the installation lease, so it can retain a stable file here.
@@ -168,6 +202,8 @@ def hf_download(request, module, progress, *, incomplete_path, destination_path,
             if not request.get('allow_model_restart'):
                 raise ResumeUnavailable('Older SDK partial has no reliable resume metadata; explicit restart required')
             network.retain_partial(old, 'restart-approved')
+    if not request.get('require_xet'):
+        keep_beginning(stage, row)
     http_partial = destination.with_suffix(destination.suffix + '.partial')
     continuing_http = http_partial.is_file() and http_partial.stat().st_size > 0
     if xet_file_data is not None and module.is_xet_available() and not continuing_http:

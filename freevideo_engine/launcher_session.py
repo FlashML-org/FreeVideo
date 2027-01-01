@@ -944,6 +944,16 @@ class Session:
             if proxy.chosen() != before:
                 self._engine_write(lambda root: self.probe.select(root))        # a download under way takes the new way
             return
+        if key == 'mirror_address':
+            # Asked before the usual sources for model files; empty for none.
+            from .download_mirror import Refused
+            try:
+                self._engine_write(lambda root: self.probe.select(root, mirror=str(value)))
+            except Refused as error:
+                raise ValueError(self.t('The address cannot contain a user name, a password, "?" or "#"', '地址中不能有用户名、密码、“?”或“#”')
+                                 if error.reason == 'more_than_an_address' else
+                                 self.t('Enter an address that begins with https://', '请填写 https:// 开头的地址')) from None
+            return
         if key == 'lan_every':
             # Every address instead of the one: what typing 0.0.0.0 does.
             return self.edit('url', 'http://0.0.0.0:%d' % (urlsplit(local_url(self.form['url'])).port or 80))
@@ -5735,6 +5745,8 @@ class Session:
         except (OSError, ValueError):
             preferences = dict(source='auto', proxy_mode='auto')
         source = preferences['source']
+        from . import download_mirror
+        mirror = download_mirror.address(preferences)
         plan = row.get('plan', {})
         from .model_repair import review_lines
         replace_models = self.both(lambda zh: review_lines(self.importer.state.get('replace_models', []) if offline_review else
@@ -5977,6 +5989,7 @@ class Session:
             elapsed=duration(time.monotonic()-self.started) if self.started and busy else '', summary=' · '.join(estimate),
             failure=failure, switch_failed=self.switch_failed(), card_unfit=self.card_unfit(failure, str(raw_error or '')), card_fits=self._card == 'fits', report_opened=self.report_opened[0] if self.report_cooling(self.report_opened[0]) else '',
             source=source, source_name=self.both(lambda zh: source_name(source, zh)), proxy_mode=preferences['proxy_mode'], proxy_address=self.proxy_address(),
+            mirror_address=mirror, mirror_said=download_mirror.last(self.engine_root()) if mirror else '',
             probe=probe, speeds=speeds, token_set=bool(self.token),
             log=self.t(*ACTION_COPY['first_use_log']) if first_use else self.tail.text,
             logs=[] if first_use else [dict(label=log_name(n, language), path=str(p)) for n, p in self.controller.terminal_sources()],

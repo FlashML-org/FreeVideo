@@ -94,6 +94,54 @@ def _tree(root_pid):
     return ordered
 
 
+def _resident(directory, rss):
+    """What one process holds by its RSS alone, never less than its PSS. Linux says from 4.5 on how much of it is files, as a
+    mapped model is: those pages can be had back and are kept apart. Without that all of it counts as the process's own."""
+    status = ProcessMemory.kilobytes(directory / 'status')
+    if not {'RssAnon', 'RssFile', 'RssShmem'} <= status.keys():
+        return dict(Rss=rss, Pss=rss)
+    own = status['RssAnon'] + status['RssShmem']
+    return dict(Rss=own + status['RssFile'], Pss=own + status['RssFile'], Pss_File=status['RssFile'], Pss_Dirty=own)
+
+
+def _rollup_of(directory, rss):
+    """One process's smaps_rollup. A kernel without that file (before 4.14, and gVisor, which containers in the cloud run on) has
+    smaps, the same figures mapping by mapping: they are added up here. Where that is missing too, RSS counts (see _resident)."""
+    try:
+        return ProcessMemory.kilobytes(directory / 'smaps_rollup')
+    except FileNotFoundError:
+        if not directory.exists():
+            raise
+    total = dict.fromkeys(('Rss', 'Pss', 'Pss_File', 'Pss_Dirty'), 0)
+    here = dict.fromkeys(('Rss', 'Pss', 'Shared_Dirty', 'Private_Dirty'), 0)
+    def add(of_file):
+        # What was written to is no file page for the kernel: a changed private page, or a file that is itself in memory (tmpfs).
+        dirty = min(here['Pss'], here['Shared_Dirty'] + here['Private_Dirty'])
+        for name, size in (('Rss', here['Rss']), ('Pss', here['Pss']), ('Pss_Dirty', dirty), ('Pss_File', here['Pss'] - dirty if of_file else 0)):
+            total[name] += size
+        here.update(dict.fromkeys(here, 0))
+    try:
+        with open(directory / 'smaps', encoding='utf-8', errors='replace') as lines:
+            of_file = False
+            for line in lines:
+                name, _, value = line.partition(':')
+                if ' ' in name:              # "7f00-7f01 r--p 0000 08:01 1234   /models/a": a mapping begins
+                    add(of_file)
+                    place = line.split(None, 5)
+                    path = place[5].strip() if len(place) > 5 else ''
+                    of_file = path.startswith('/') and not path.startswith(('/dev/', '/memfd:', '/SYSV')) and place[4] != '0'
+                elif name in here:
+                    here[name] += int(value.split()[0]) * 1024
+            add(of_file)
+    except FileNotFoundError:
+        if not directory.exists():
+            raise
+        return _resident(directory, rss)
+    if not total['Rss'] and rss:             # the mappings are listed without what they hold
+        return _resident(directory, rss)
+    return total
+
+
 class ProcessMemory:
     """Sample worker/descendant RSS and PSS without pretending to enforce RAM.
 
@@ -272,14 +320,14 @@ class ProcessMemory:
         try:
             key = (pid, (directory / 'stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()[19])
         except (OSError, IndexError):
-            return self.kilobytes(directory / 'smaps_rollup')
+            return _rollup_of(directory, rss)
         now, kept = time.monotonic(), self.rollups.get(key)
         if (reuse_seconds and kept is not None and not reread and now - kept[0] < reuse_seconds
                 and rss - kept[1] < PSS_REREAD_GROWTH_BYTES):
             grown = max(0, rss - kept[1])
             self.estimated = True
             return dict(kept[2], Rss=rss, Pss=kept[2]['Pss'] + grown)
-        rollup = self.kilobytes(directory / 'smaps_rollup')
+        rollup = _rollup_of(directory, rss)
         self.rollups = {name: row for name, row in self.rollups.items() if name[0] != pid}
         self.rollups[key] = (now, rss, rollup)
         return rollup

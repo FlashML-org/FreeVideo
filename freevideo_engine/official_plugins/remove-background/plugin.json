@@ -1,7 +1,7 @@
 {
   "id": "remove-background",
   "name": "Remove background",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "kinds": [
     "node"
@@ -108,9 +108,11 @@
   "icon": "icon.svg",
   "licence": "MIT",
   "permissions": [
+    "files",
     "network"
   ],
   "domains": [
+    "hf-mirror.com",
     "huggingface.co",
     "modelscope.cn"
   ]

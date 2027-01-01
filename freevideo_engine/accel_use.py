@@ -620,7 +620,7 @@ def _of_model(inputs, root, prompt, node):
         said = (said['base_steps'], said.get('video_options') or {}) if said and said.get('video_model') == family else None
         own = inputs.get('base_steps')          # steps of the request's own are made the way that is for so many
         if said is None or own and own != said[0]:
-            said = levels.video_steps(root, requested_level(prompt, node) or 'light', family, own or None)
+            said = next(filter(None, (levels.video_steps(root, name, family, own or None) for name in (requested_level(prompt, node) or 'light', 'light'))), None)
     except Exception:                       # noqa: BLE001 - made with the steps its model is usually made with
         logging.exception('[FreeVideo] The quality level of a video could not be read')
     if said is None:

@@ -315,7 +315,7 @@ def press(store, base, pack, action):
     """What a person asks of a model that is downloaded apart, on a page or in the launcher. `install`: begun, or gone on with, also bringing
     it to another place; `stay`: it is not brought there after all; `tidy`: what could not be deleted where it was before is tried again."""
     from . import model_routes
-    row = next(row for row in store.table()['models'] if row['id'] == pack.kind)
+    row = next(row for row in store.table([pack.kind])['models'] if row['id'] == pack.kind)
     if action == 'tidy':
         pack.tidy()
     elif action == 'stay':

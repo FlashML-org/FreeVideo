@@ -114,6 +114,8 @@ class Store:
         if provider.kind not in KINDS and not provider.video_model:
             raise ValueError('Unknown model kind: ' + str(provider.kind))
         self.providers[provider.kind] = provider
+        if provider.video_model:
+            self.kinds[provider.kind] = provider.kind           # its one row has the same name
 
     # --- the file -----------------------------------------------------------------------------------------------
     def lock(self):
@@ -225,7 +227,7 @@ class Store:
     def act(self, row_id, action):
         if action not in ACTIONS:
             raise ModelError('unknown_action')
-        row = next((r for r in self.table()['models'] if r['id'] == row_id), None)
+        row = next((r for r in self.table([row_id])['models'] if r['id'] == row_id), None)     # of its kind alone: a pause waits for no other's files
         if row is None:
             raise ModelError('unknown_model')
         if action == 'delete' and row['reused']:

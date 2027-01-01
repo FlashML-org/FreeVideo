@@ -718,7 +718,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
                 try:
                     session.edit(key, value)
                 except ValueError as exc:
-                    if key not in ('token', 'url', 'destination', 'engine', 'proxy_address'):
+                    if key not in ('token', 'url', 'destination', 'engine', 'proxy_address', 'mirror_address'):
                         raise
                     session.field_error = dict(key=key, message=str(exc))
             self.invoke(edit_field)

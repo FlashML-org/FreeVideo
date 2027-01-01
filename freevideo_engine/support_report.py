@@ -16,7 +16,7 @@ from .slow_cause import weight_wait
 from .speedups import used
 from .diagnostics import Redactor, is_link, read_bounded
 from .diagnostic_resources import decode_ahead, kernel_receipt
-from .video_report import fill, made_by
+from .video_report import fill, log_tail, made_by
 from .monitoring import save
 
 AGENT_VIDEO_STALL_SECONDS = 180
@@ -675,16 +675,19 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
         if start:
             summary['engine_start'] = start
         if made_by(request, bridge):
+            gpu = None
             try:
                 from .comfy_bridge import installation
                 from .feedback import setup_hardware
                 machine = installation()[1]         # names the card alone: what the computer is stands in the plan of the setup run
+                gpu = machine.get('gpu_uuid')
                 machine = mapping(machine.get('hardware')) or setup_hardware(machine)
                 # How much was free when setup ran says nothing of this video.
                 machine = {key: value for key, value in machine.items() if key not in ('vram_free', 'ram_available')}
             except Exception:
                 machine = {}            # a computer that cannot be read leaves the rest of the report
-            fill(summary, request, bridge, machine)
+            running = live and not restarted and bridge.get('status') in ('starting', 'running')
+            fill(summary, request, bridge, machine, output.parent, running, gpu)
         try:
             from .comfy_bridge import installation_root
             from .desktop_runtime import launcher_root
@@ -854,6 +857,10 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             if path.is_file() and not is_link(path):
                 raw, _ = read_bounded(path, 8192)
                 payload['log_tails']['generate.log'] = redactor.text(raw.decode('utf-8', errors='replace'), engine=True)
+        if include_logs and made_by(request, bridge):
+            said = log_tail(output, bridge, live and not restarted, 8192)
+            if said:
+                payload['log_tails']['video-part.log'] = redactor.text(said.decode('utf-8', errors='replace'), engine=True)
         def clean(value, key=''):
             if isinstance(value, dict):
                 return {k:clean(v, k) for k,v in value.items()}

@@ -198,6 +198,40 @@ def placed(root, folder, known=()):
     raise FileExistsError(str(base))
 
 
+def unmade(root, place):
+    """Takes away a folder of ours that nothing is saved in any more: only what says whose it is may be in it, and that it is this installation's.
+    Whatever else is in it stays, with the folder. Whether it went. Never raises."""
+    from . import part_places
+    from .locking import runtime_lock
+    try:
+        # A folder is made before it is written down, for these models and for those beside the installation's own: not between the two.
+        with runtime_lock(Path(root) / 'beside-download.lock', inherit=False), part_places.changing(root):
+            return _unmade(root, Path(place))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _unmade(root, place):
+    from . import part_places
+    from .installation_cleanup import local_path
+    if not place.name.startswith(FOLDER) or not local_path(place.parent, place) or os.listdir(io_path(place)) != [OWNER] or not local_path(place, place / OWNER):
+        return False
+    said = json.loads(io_path(place / OWNER).read_text(encoding='utf-8'))
+    if not os.path.samefile(io_path(said['root']), io_path(root)):
+        return False
+    for used in (*others(root), *(each['path'] for each in part_places.known(root))):
+        if os.path.isdir(io_path(used)) and os.path.samefile(io_path(used), io_path(place)):
+            return False
+    os.unlink(io_path(place / OWNER))
+    try:
+        os.rmdir(io_path(place))
+    except OSError:                 # something was saved in it just now: it is ours as before
+        from .monitoring import save
+        save(place / OWNER, said, durable=True)
+        return False
+    return True
+
+
 # ---- which places there are ------------------------------------------------------------------------------------------
 def here(root):
     """[{path, name, here, own_disk, free, problem}]: one row for each disk, where new models are saved now first. `path`: the

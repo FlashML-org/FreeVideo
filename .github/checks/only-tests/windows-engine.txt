@@ -1,0 +1,2 @@
+# A case that only a real Windows can run and that needs what an installation has.
+test_encoder_checkpoint.EncoderCheckpointTensorTests.test_readonly_mapping_does_not_charge_checkpoint_size_to_windows_commit

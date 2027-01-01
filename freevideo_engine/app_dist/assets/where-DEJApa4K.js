@@ -1,0 +1,1 @@
+export{jo as goTo,Mo as placeWord}from"./opening-BORraeZF.js";

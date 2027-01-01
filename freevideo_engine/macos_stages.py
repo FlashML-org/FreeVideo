@@ -254,6 +254,7 @@ def reuse_preview(value, artifacts, result):
 
 
 def run(value):
+    from .macos_memory import without_taking
     output, artifacts = Path(value['output']), Path(value['artifacts'])
     sampling = value['sampling']
     path = output.with_suffix('.engine.json')
@@ -354,6 +355,7 @@ def run(value):
                         metal, tries = METAL_FAILURE in str(failed.get('error_message', '')), tries + 1
                         if tries >= SAMPLING_PROCESSES:
                             raise
+                        value = dict(value, resources=without_taking(value['resources']))     # from here on as if nothing was taken
                         if lean:
                             # Nothing takes less memory, so a pass that ran out of it ends here. A Metal failure need not
                             # be memory: that gets its one process using Torch attention.
@@ -624,8 +626,9 @@ def worker(value):
     from .macos_bootstrap import require_native
     require_native()
     import torch
+    from .macos_memory import settled
     torch.set_num_threads(2)
-    resource, sampling = value['resources'], value['sampling']
+    resource, sampling = settled(value['resources']), value['sampling']
     artifacts, phase = Path(value['artifacts']), value['phase']
     result = dict(success=False, device_backend='mps', phase=phase)
     if phase == 'decode':

@@ -159,6 +159,8 @@ CHAT_CONTEXT = obj(dict(canvas=CANVAS_ID, cards=array(CANVAS_ID, 0, 256), propos
                                'conversation is about something else than their videos, and is kept apart from the others.')
 PLUGIN_GUIDE = obj(dict(plugin=string(200), version=string(80), title=string(200), text=dict(type='string'), note=dict(type='string')), ('plugin', 'version', 'title'),
                    description='Words of somebody else the user picked for this message; `note` says what they are. The text is there while it is the last one.')
+WORDS_BY_LANGUAGE = dict(type='object', additionalProperties=string(200))
+PLUGIN_GUIDE_KEPT = obj(dict(PLUGIN_GUIDE['properties'], names=WORDS_BY_LANGUAGE, plugins=WORDS_BY_LANGUAGE), ('plugin', 'version', 'title', 'text'))
 CONFIRM_ID = string(12, pattern=r'^cf[0-9a-f]{10}$')
 ASKED_FILE = string(32, pattern=r'^[0-9a-f]{32}$')
 CHAT_ATTACHMENT = obj(dict(name=CHAT_ATTACHMENT_NAME, original_name=string(255),

@@ -98,6 +98,7 @@ MANIFEST_DOMAIN = b'FreeVideo update manifest v1\x00'
 MIRROR_CHANNELS = CHANNELS
 RETRY_SECONDS = 60
 MAX_RETRY_SECONDS = 15 * 60
+OFTEN = 30     # so many tries of a download that lost its connection come RETRY_SECONDS apart, then MAX_RETRY_SECONDS
 # No answer may postpone the next attempt beyond the service's own hourly window.
 MAX_SERVER_WAIT_SECONDS = 3600
 # Every released launcher stops reading update metadata at this size.
@@ -840,7 +841,7 @@ def overtaken(client, row):
 def withdrawn(candidate, token='', *, seconds=STILL_OFFERED_SECONDS):
     """Whether the version seen earlier has been taken back: a source that offered it now offers an older one, and no
     source that answers offers it or a newer one. No answer in `seconds` (no network, a busy service, a file that is
-    missing or damaged) is not a withdrawal: a downloaded and verified update is installed as before."""
+    missing or damaged) is not a withdrawal: a downloaded and verified update is installed as before. None where nobody answered."""
     channel, track = candidate.get('channel', CHANNEL), build_track(candidate)
     if track != 'stable':
         return False
@@ -867,6 +868,8 @@ def withdrawn(candidate, token='', *, seconds=STILL_OFFERED_SECONDS):
             pass
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    if not answers:
+        return None
     if any(_same_build(answer, candidate) or not newer(candidate, answer) for answer in answers.values()):
         return False
     return any(name in answers for name in _offered_by(candidate))
@@ -1688,6 +1691,7 @@ class UpdateClient:
         self.cancelled = threading.Event()
         self.retry = None
         self.failures = 0
+        self.asked_at = None   # when the download under way was last told that its version is still offered
         self.asking = False, False      # of the download under way: whether to ask if it is still offered, whether nobody asked for it
         # The swap of an earlier run put the old app back: say so once, and
         # leave the release page as the way to update this time.
@@ -1755,7 +1759,7 @@ class UpdateClient:
         self.retry = None
         self.operation = operation
         if not _retry:
-            self.failures = 0
+            self.failures, self.asked_at = 0, None
             self.asking = operation == 'download' and not chosen, operation == 'download' and background
         ask, unasked = self.asking
         quiet = background and operation == 'check'
@@ -1824,13 +1828,18 @@ class UpdateClient:
                         self.state = dict(status='downloading', candidate=selected, progress=value,
                                           **({'stage': stage} if stage else {}))
                     # A version seen or downloaded earlier may have been taken back since.
-                    if ask and withdrawn(selected, self.token):
+                    # Asked again only now and then: one that waits for its connection tries every minute.
+                    ask_now = ask and (self.asked_at is None or not 0 <= time.time() - self.asked_at < MAX_RETRY_SECONDS)
+                    gone = withdrawn(selected, self.token) if ask_now else False
+                    if ask_now:         # a question without the network is not asked: it may have been taken back meanwhile
+                        self.asked_at = None if gone is None else time.time()
+                    if gone:
                         self._forget(selected)
                         if unasked:
                             self.state = dict(status='available' if self.available else 'current', candidate=self.available)
                             return
                         raise UpdateUnavailable('withdrawn')
-                    offered_at = time.time()
+                    offered_at = self.asked_at or time.time()
                     if self.cancelled.is_set():
                         raise InterruptedError('Update stopped before activation')
                     with only_download(selected, self.root, progress=progress, cancel=self.cancelled):
@@ -1863,8 +1872,11 @@ class UpdateClient:
                 # It goes on by itself until it is there or the person says Later: what was fetched is kept, and the wait
                 # grows to MAX_RETRY_SECONDS. What waiting cannot change is left to the person.
                 if not stopped and row['error_code'] not in ('invalid', 'disk', 'withdrawn', 'threat', *(() if operation == 'check' else ('write',))):
-                    delay = max(min(MAX_RETRY_SECONDS, RETRY_SECONDS * 2**min(self.failures - 1, 4)),
-                                retry_after(error))
+                    # A download whose connection is gone waits for the network: with longer waits it stood still for minutes
+                    # after the network was back. Not every minute for ever: each try keeps the computer awake.
+                    waits_for_network = operation == 'download' and row['error_code'] == 'connection'
+                    longer = (0 if self.failures <= OFTEN else 4) if waits_for_network else min(self.failures - 1, 4)
+                    delay = max(min(MAX_RETRY_SECONDS, RETRY_SECONDS * 2**longer), retry_after(error))
                     row['retry_at'] = time.time() + delay
                     row['retry_operation'] = operation
                     self.retry = (operation, selected, row['retry_at'])
