@@ -93,6 +93,14 @@ def taken_away(computer, work, home, program, front, small, icons):
     def starts(link):
         return Path(desktop_shortcut.read_link_targets([link])[link])
 
+    def picture_of(link, new=''):
+        """The picture a shortcut has, as Windows itself says it; with `new` it is given that one first."""
+        ask = ("$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ASKED_LINK); "
+               "if ($env:NEW_PICTURE) { $link.IconLocation = $env:NEW_PICTURE; $link.Save() }; $link.IconLocation")
+        said = subprocess.run(['powershell.exe', '-NoProfile', '-Command', ask], env=dict(os.environ, ASKED_LINK=str(link), NEW_PICTURE=new),
+                              capture_output=True, text=True, timeout=60)
+        return said.stdout.strip().lower()
+
     def opens(link, name):
         row = opening(computer.icon(link))
         check(name, row['own'] is not None, str(row))
@@ -110,6 +118,11 @@ def taken_away(computer, work, home, program, front, small, icons):
     pinned.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(links['desktop'], pinned)
     icons.append(str(pinned))
+    painted = pinned.with_name('FreeVideo with my picture.lnk')
+    shutil.copy2(links['desktop'], painted)
+    icons.append(str(painted))
+    own_picture = picture_of(painted, r'%SystemRoot%\System32\shell32.dll,3')
+    check('a pinned copy is given another picture', 'shell32.dll' in own_picture, own_picture)
     other = pinned.with_name('FreeVideo of another folder.lnk')
     elsewhere = work / 'another folder/FreeVideo.exe'
     elsewhere.parent.mkdir(exist_ok=True)
@@ -136,6 +149,8 @@ def taken_away(computer, work, home, program, front, small, icons):
     links = write()         # what that opening does before its window, and then beside it
     check('taken away: the desktop icon starts FreeVideo.exe itself again', starts(links['desktop']) == program, str(starts(links['desktop'])))
     check('and so does the pinned copy', start_program.mend(home, program, write) and starts(str(pinned)) == program, str(starts(str(pinned))))
+    check('its picture is the one of FreeVideo.exe', str(program).lower() in picture_of(pinned), picture_of(pinned))
+    check('one with a picture of its own starts it too and keeps the picture', starts(str(painted)) == program and picture_of(painted) == own_picture, picture_of(painted))
     check('a shortcut to another program is not touched', other.read_bytes() == untouched)
     with mock.patch.object(start_program, '_fetched', side_effect=AssertionError('brought again')):
         check('it is not brought again', not start_program.get(home))
@@ -150,6 +165,15 @@ def taken_away(computer, work, home, program, front, small, icons):
     check('once more: it may run', start_program.get(home))
     kept = version_cleanup.with_programs([program])
     check('cleaning up leaves it while it waits for the icon', front in [Path(path) for path in kept], str(kept))
+    links = write()
+    shutil.copy2(links['desktop'], pinned)
+    shutil.copytree(front.parent, work / 'its folder')
+    shutil.rmtree(front.parent)
+    check('gone with its folder: noticed', start_program.missing(home))
+    check('gone with its folder: every icon starts FreeVideo.exe itself', start_program.mend(home, program, write)
+          and starts(links['desktop']) == starts(str(pinned)) == program, str(starts(str(pinned))))
+    shutil.copytree(work / 'its folder', front.parent)
+    check('brought again after that: it may run', start_program.get(home))
     links = write()
     shutil.copy2(links['desktop'], pinned)
     opens(links['desktop'], 'once more: the icon opens FreeVideo')

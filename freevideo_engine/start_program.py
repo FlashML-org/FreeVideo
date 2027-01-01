@@ -8,7 +8,7 @@ icon for its own and clears the program away once no icon starts it:
     launcher/application/<fingerprint of FreeVideo.exe>/FreeVideo.exe
     launcher/application/<fingerprint of the small program>/FreeVideo.exe
     launcher/opened/program.txt                      which of them it opens
-    launcher/opened/tried.txt                        "<fingerprint of a small program> ok", or "gone", one in a line
+    launcher/opened/tried.txt                        "<fingerprint of a small program> ok", "gone" or "away", one in a line
     launcher/opened/<first 16 of that>/files.txt     what was kept, written last; without it nothing was
     launcher/opened/<first 16 of that>/_MEI00000000/ the files: second names of the ones that were unpacked, which take no room of their own
 
@@ -93,24 +93,25 @@ def _write(path, text):
 
 
 def _tried(home):
-    """{fingerprint: 'ok' or 'gone'} of every small program that was ever tried here."""
+    """{fingerprint: 'ok', 'gone' or 'away'} of every small program that was ever tried here."""
     try:
         rows = [line.split() for line in (io_path(home) / HOME / TRIED).read_text(encoding='utf-8').splitlines()]
-        return {row[0]: row[1] for row in rows if len(row) == 2 and FOLDER.fullmatch(row[0]) and row[1] in ('ok', 'gone')}
+        return {row[0]: row[1] for row in rows if len(row) == 2 and FOLDER.fullmatch(row[0]) and row[1] in ('ok', 'gone', 'away')}
     except (OSError, ValueError):
         return {}
 
 
 def tried(home):
-    """'ok' once the small program of this FreeVideo ran here, 'gone' where it was taken away or may not run, else ''."""
+    """'ok' once the small program of this FreeVideo ran here, 'gone' where it was taken away or may not run, 'away' where its folder went
+    too, else ''. Only 'gone' keeps it from being brought again."""
     row = given()
     return _tried(home).get(row['sha256'], '') if row else ''
 
 
 def _note(home, said):
-    """`said` of the small program of this FreeVideo; '' as if it was never here."""
+    """`said` of the small program of this FreeVideo."""
     rows = dict(_tried(home), **{given()['sha256']: said})
-    _write(Path(home) / HOME / TRIED, ''.join('%s %s\n' % row for row in rows.items() if row[1]))
+    _write(Path(home) / HOME / TRIED, ''.join('%s %s\n' % row for row in rows.items()))
 
 
 def missing(home):
@@ -123,7 +124,7 @@ def missing(home):
             return False
         time.sleep(pause)
     try:
-        _note(home, 'gone' if (io_path(home) / 'application' / given()['sha256']).is_dir() else '')
+        _note(home, 'gone' if (io_path(home) / 'application' / given()['sha256']).is_dir() else 'away')
     except (OSError, ValueError) as error:
         _log(error)
     return True
@@ -181,7 +182,7 @@ def get(home):
         return False
     if not starter(home, whole=True) and not _fetched(home, row):
         return False
-    if not tried(home):                 # only the very file is started, and it is still that one afterwards
+    if tried(home) != 'ok':             # only the very file is started, and it is still that one afterwards
         small = starter(home, whole=True)
         ran = small is not None and _runs(small) and starter(home, whole=True) is not None
         try:
@@ -354,8 +355,8 @@ def ready(program):
 def _hang(home):
     """The small programs that ran here and are not there any more as they were: what starts one of them starts nothing."""
     from .desktop_shortcut import digest
-    found = []
-    for name in _tried(home):
+    found, row = [], given()
+    for name in {**_tried(home), **({row['sha256']: ''} if row else {})}:        # this one also where the list itself has gone
         path = io_path(home) / 'application' / name / EXE
         try:
             if digest(path) == name[:64]:
@@ -376,13 +377,13 @@ def mend(home, program, again):
     from .version_cleanup import freevideo_links
 
     def left():
-        return [path for path, target in freevideo_links(strict=False).items() if os.path.normcase(plain(target)) in gone]
+        return {path: target for path, target in freevideo_links(strict=False).items() if os.path.normcase(plain(target)) in gone}
     if not left():
         return True
     again()
-    for path in left():
+    for path, target in left().items():
         try:
-            start_instead(path, program)
+            start_instead(path, target, program)
         except OSError as error:
             _log(error)
     return not left()
@@ -396,7 +397,12 @@ def watch(home, program, again, wait=time.sleep):
         if missing(home):
             left = TRIES
         if left:
-            left = 0 if mend(home, program, again) else left - 1
+            try:
+                done = mend(home, program, again)
+            except Exception as error:      # the desktop is away just now, or Windows does not say what an icon starts
+                _log(error)
+                done = False
+            left = 0 if done else left - 1
         if not left and tried(home) != 'ok':
             return
         wait(LOOK)

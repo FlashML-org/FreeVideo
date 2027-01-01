@@ -78,15 +78,21 @@ def tell_windows(stage, path):
         pass
 
 
-def start_instead(path, target):
-    """An icon or pinned copy that is there starts `target` from now on; its name, place, key and everything else stay as they are."""
-    write_link(path, target, None, Path(target).parent, target, there=True)
+def start_instead(path, before, target):
+    """An icon or pinned copy that starts `before` starts `target` from now on. Its name, place, key and everything else stay as they are,
+    and a picture the person gave it too."""
+    write_link(path, target, None, Path(target).parent, target, before=before)
     tell_windows(path, path)
 
 
-def write_link(path, target, arguments, working_directory, icon, there=False):
-    """Use IShellLinkW / IPersistFile, including Unicode and redirected desktops. `there`: that link is read first and only what it
-    starts is changed."""
+def same_file_name(one, other):
+    """Two ways Windows may write one path: with the variables of the system in it, in another case, with the long prefix."""
+    return os.path.normcase(plain_text(os.path.expandvars(str(one)))) == os.path.normcase(plain_text(os.path.expandvars(str(other))))
+
+
+def write_link(path, target, arguments, working_directory, icon, before=None):
+    """Use IShellLinkW / IPersistFile, including Unicode and redirected desktops. `before`: the link is there and starts that; it is
+    read first, and only what it starts is changed."""
     import ctypes as c
     class GUID(c.Structure):
         _fields_ = [('data', c.c_ubyte * 16)]
@@ -115,12 +121,17 @@ def write_link(path, target, arguments, working_directory, icon, there=False):
         checked(ole.CoCreateInstance(c.byref(cls), None, 1, c.byref(iid), c.byref(link)))
         persist_iid = GUID('0000010b-0000-0000-c000-000000000046')
         method(link, 0, [c.POINTER(GUID), c.POINTER(c.c_void_p)], c.byref(persist_iid), c.byref(persist))
-        if there:
+        picture = True
+        if before is not None:
             method(persist, 5, [c.c_wchar_p, c.c_uint32], str(path), 2)  # Load, to be read and written
+            shown, number = c.create_unicode_buffer(32768), c.c_int()
+            method(link, 16, [c.c_wchar_p, c.c_int, c.POINTER(c.c_int)], shown, len(shown), c.byref(number))
+            picture = not shown.value or same_file_name(shown.value, before)
         method(link, 20, [c.c_wchar_p], str(target))
         method(link, 9, [c.c_wchar_p], str(working_directory))
-        method(link, 17, [c.c_wchar_p, c.c_int], str(icon), 0)
-        if not there:
+        if picture:
+            method(link, 17, [c.c_wchar_p, c.c_int], str(icon), 0)
+        if before is None:
             method(link, 11, [c.c_wchar_p], subprocess.list2cmdline(arguments))
             method(link, 7, [c.c_wchar_p], 'FreeVideo')
         method(persist, 6, [c.c_wchar_p, c.c_int], str(path), 1)

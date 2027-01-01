@@ -161,7 +161,8 @@ class TakenAway(Case):
         """Icons that start the small program now, as Windows would tell of them; what is written to them is kept."""
         self.links = {name: str(self.small) for name in names}
 
-        def instead(path, target):
+        def instead(path, before, target):
+            self.assertEqual(before, self.links[path])
             if self.refused:
                 self.refused -= 1
                 raise PermissionError(13, 'the folder is being synchronized')
@@ -218,6 +219,40 @@ class TakenAway(Case):
         start_program._begun.clear()
         self.opened()
         self.assertEqual(self.links, dict(taskbar=str(self.program)))
+
+    def test_gone_with_its_folder_or_with_all_that_was_kept(self):
+        for lost in (self.small.parent, self.home / 'opened'):
+            with self.subTest(lost=lost.name):
+                self.put(self.small, SMALL)
+                self.ran()
+                self.icons('desktop', 'taskbar')
+                shutil.rmtree(lost)
+                self.small.unlink(missing_ok=True)
+                with patch.object(start_program, '_fetched', return_value=False):
+                    start_program.ready(self.program)
+                    start_program.watch(self.home, self.program, self.again, lambda seconds: self.fail('looked again'))
+                self.assertEqual(self.links, dict(desktop=str(self.program), taskbar=str(self.program)))
+
+    def test_one_look_that_fails_is_not_the_last(self):
+        self.ran()
+        self.icons('taskbar')
+        self.small.unlink()
+        answers = [ValueError('The folder could not be read'), OSError(5, 'COM')]
+
+        def links(strict=True):
+            if answers:
+                raise answers.pop(0)
+            return dict(self.links)
+        looks = []
+        with patch.object(version_cleanup, 'freevideo_links', side_effect=links):
+            start_program.watch(self.home, self.program, self.again, looks.append)
+        self.assertEqual((self.links, len(looks)), (dict(taskbar=str(self.program)), 2))
+
+    def test_the_same_path_however_windows_writes_it(self):
+        self.assertTrue(desktop_shortcut.same_file_name(self.small, str(self.small)))
+        with patch.dict(os.environ, FV_TRIAL=str(self.small.parent)):
+            self.assertTrue(desktop_shortcut.same_file_name(os.path.join('$FV_TRIAL', self.small.name), self.small))
+        self.assertFalse(desktop_shortcut.same_file_name(self.program, self.small))
 
     def test_an_icon_that_cannot_be_written_now_is_tried_again(self):
         self.ran()
