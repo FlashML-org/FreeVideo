@@ -441,6 +441,8 @@ def main():
             print('ANSWERS', turn, json.dumps(said), 'read by then:', json.dumps(moved(program)), flush=True)
             first_click.nothing_runs(computer)
             time.sleep(3)
+        check('after all of this the protection took neither the kept files nor the small program', start_program.complete(kept) and front.is_file())      # five takes them away itself
+
         # five: a version that was downloaded, at its first start, as the one before it opens it; the protection has not seen its files
         fetched, first = home / 'updates' / digest(program) / program.name, {}
         fetched.parent.mkdir(parents=True)
@@ -466,7 +468,7 @@ def main():
         print('MIDDLE an update opens:', {key: statistics.median(rows) for key, rows in first.items()}, 's of', first, '(True: unpacked beforehand)', flush=True)
         check('an update: unpacked beforehand it opens no slower', statistics.median(first[True]) <= statistics.median(first[False]))
         new = [row for row in scan_windows_release.threat_history() if row['id'] not in reported]
-        check('the protection took nothing and reported nothing', not new and start_program.complete(kept) and front.is_file(), str(new)[:600])
+        check('the protection reported nothing and the small program is still there', not new and front.is_file(), str(new)[:600])
     finally:
         computer.close()
         for path in icons:
