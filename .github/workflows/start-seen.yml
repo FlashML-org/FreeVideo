@@ -11,6 +11,7 @@ on:
       - .github/checks/update_first.py
       - .github/checks/start_whole.py
       - .github/checks/people_ways.py
+      - .github/checks/small_way.py
       - scripts/start_window.py
       - scripts/start_window/**
       - freevideo_engine/start_program.*
@@ -263,6 +264,95 @@ jobs:
         with:
           name: people-ways
           path: ${{ runner.temp }}/people/pictures
+          retention-days: 3
+  small:
+    # The latest release takes this version as a small update, which leaves FreeVideo.exe as it is; then its icon is clicked five times.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      VERSION: v0.9.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher, of the page's own Python, and the compiler
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt ziglang==0.17.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: The small program is compiled here
+        id: made
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -B scripts/start_window.py --out $env:RUNNER_TEMP/FreeVideo-start.exe
+          exit $LASTEXITCODE
+      # pefile clears the whole memory of a program of unreachable objects each time a library is closed, and PyInstaller closes one for every library
+      # that another one names: 17 minutes of an 18-minute build. PyInstaller turns that off itself, but only after its analysis. Done for this Python
+      # and not in the build script, which counts into what an update needs. It changes no answer, and where it fails the build is only slow.
+      - name: Reading Qt's libraries without clearing the whole memory each time
+        shell: pwsh
+        run: |
+          @'
+          import sysconfig
+          from pathlib import Path
+          line = "import gc, types, pefile; pefile.gc = types.ModuleType('gc'); pefile.gc.__dict__.update(vars(gc), collect=lambda *args, **kwargs: 0)"
+          Path(sysconfig.get_path('purelib'), 'quick_pefile.pth').write_text(line + '\n', encoding='utf-8')
+          '@ | python -B -
+          python -B -c "import gc, pefile; raise SystemExit(pefile.gc is gc or pefile.gc.collect() != 0)"
+          if ($LASTEXITCODE) { Write-Output '::warning::The build goes on the slow way.' }
+          exit 0
+      - name: FreeVideo.exe of this source
+        shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP/before.json" "https://github.com/FlashML-org/FreeVideo/releases/download/$env:VERSION/update-windows.json"
+          if ($LASTEXITCODE) { throw 'the update file was not downloaded' }
+          python -B .github/checks/small_way.py --next "$env:RUNNER_TEMP/before.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/build_windows.py --out build/windows
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $rel = "$env:RUNNER_TEMP/rel/new"
+          New-Item -ItemType Directory -Force $rel | Out-Null
+          Copy-Item build/windows/dist/FreeVideo.exe $rel
+          @'
+          import hashlib, json, sys
+          from pathlib import Path
+          before, built, folder = map(Path, sys.argv[1:])
+          value, now, data = json.loads(before.read_text(encoding='utf-8')), json.loads(built.read_text(encoding='utf-8')), (folder / 'FreeVideo.exe').read_bytes()
+          value.update({key: now[key] for key in value if key in now and key != 'asset'})
+          value['asset'].update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+          (folder / 'update-windows.json').write_text(json.dumps(value), encoding='utf-8')
+          print({key: value[key] for key in ('product_version', 'revision', 'version', 'built_at')}, value['asset'])
+          '@ | Set-Content "$env:RUNNER_TEMP/note.py" -Encoding utf8NoBOM
+          python -B "$env:RUNNER_TEMP/note.py" "$env:RUNNER_TEMP/before.json" build/windows/dist/launcher-build.json $rel
+          exit $LASTEXITCODE
+      - name: It is clicked five times after the small update
+        shell: pwsh
+        run: |
+          $rel = "$env:RUNNER_TEMP/rel/before"
+          New-Item -ItemType Directory -Force $rel | Out-Null
+          foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+            curl.exe -fsSL --retry 3 -o "$rel/$name" "https://github.com/FlashML-org/FreeVideo/releases/download/$env:VERSION/$name"
+            if ($LASTEXITCODE) { throw "$name was not downloaded" }
+          }
+          python -B .github/checks/small_way.py $env:RUNNER_TEMP/small $rel $env:RUNNER_TEMP/rel/new $env:RUNNER_TEMP/FreeVideo-start.exe
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: small-way
+          path: ${{ runner.temp }}/small/pictures
           retention-days: 3
   whole:
     # From the double click to a page a person can type in, this source and the latest release by turns on one computer, on three computers.
