@@ -208,6 +208,8 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 | 3050 | 8&nbsp;GB | 32&nbsp;GB | 960×544 | 7.3&nbsp;s | Light | 0.7.15 | 608&nbsp;s | 0.7.15 | GPU&nbsp;shared²⁷ |
 | 4060 | 8&nbsp;GB | 32&nbsp;GB | 1344×768 | 15.8&nbsp;s | Medium | 0.8.0 | 1401&nbsp;s | 0.8.0 | Already&nbsp;optimal |
 | 3060 | 12&nbsp;GB | 32&nbsp;GB | 1920×1088 | 10.1&nbsp;s | Light | 0.7.15 | 2585&nbsp;s | 0.7.15 | Already&nbsp;optimal |
+| 3070 | 8&nbsp;GB | 32&nbsp;GB | 768×1344 | 10.1&nbsp;s | Light | 0.7.8 | 1212&nbsp;s | 0.7.8 | Drive-limited²⁸ |
+| 3070 | 8&nbsp;GB | 32&nbsp;GB | 960×544 | 5.2&nbsp;s | Fast | 0.9.1 | 113&nbsp;s | 0.9.1 | Already&nbsp;optimal |
 
 - Time: end to end, from submission until the video is saved.
 - After: the estimated time, derived from the report's stage times and from complete planned runs on our test machines (RTX 3090 and RTX 5060 Ti on Windows, RTX PRO 6000 on Linux) under the reporting machine's VRAM and RAM limits, not from reruns on that machine.
@@ -239,3 +241,4 @@ Thanks to the community members who sent diagnostic reports. FreeVideo already r
 - ²⁵ GPU shared: other programs were using about 12% of the graphics card on average during the run. With the card free, the same request is estimated at about 420 s.
 - ²⁶ GPU shared: other programs were using 8–14% of the graphics card during steps 4 to 16. With the card free, the same request is estimated at about 1700 s.
 - ²⁷ GPU shared: other programs were using about 12–20% of the graphics card during most steps of the first pass. With the card free, the same request is estimated at about 555 s.
+- ²⁸ Drive-limited: the drive holding the model files reads at about 130 MB/s; reading them took about 350 s of the 1212 s. With the model files on a faster drive, the same request is estimated at about 900–950 s.
