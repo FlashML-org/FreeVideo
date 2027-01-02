@@ -717,6 +717,13 @@ class Source(unittest.TestCase):
         pinned = re.search(r'^pyinstaller==(\S+)', (ROOT / 'constraints/windows-launcher.txt').read_text(encoding='utf-8'), re.M | re.I)[1]
         self.assertIn('PyInstaller ' + pinned, SOURCE)       # another one: read its pyi_main.c again and open the real program
 
+    def test_how_it_was_begun_itself_is_not_handed_on(self):
+        """What Windows says of a process that has named itself for the taskbar, its small window does, breaks the next one that names itself."""
+        body = re.sub(r'/\*.*?\*/', '', SOURCE[SOURCE.index('static int start('):SOURCE.index('int WINAPI wWinMain')], flags=re.S)
+        self.assertEqual(re.findall(r'GetStartupInfoW\(&(\w+)\)', body), ['mine'])
+        self.assertEqual(re.findall(r'how\.(\w+) = ([^;]+);', body), [('cb', 'sizeof(how)'), ('dwFlags', 'mine.dwFlags & STARTF_USESHOWWINDOW'), ('wShowWindow', 'mine.wShowWindow')])
+        self.assertLess(body.index('ZeroMemory(&how'), body.index('how.cb'))
+
 
 if __name__ == '__main__':
     unittest.main()

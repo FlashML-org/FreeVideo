@@ -218,15 +218,19 @@ static int start(int with_kept, DWORD *code)
 {
     size_t room = wcslen(program) + wcslen(arguments()) + 8;
     wchar_t *line = malloc(room * sizeof(wchar_t));
-    STARTUPINFOW how;
+    STARTUPINFOW mine, how;
     PROCESS_INFORMATION made;
     BOOL began;
     if (!line) return 0;
     _snwprintf_s(line, room, _TRUNCATE, L"\"%ls\" %ls", program, arguments());
-    GetStartupInfoW(&how);
-    how.lpReserved = NULL; how.cbReserved2 = 0; how.lpReserved2 = NULL;
-    how.dwFlags &= ~(DWORD)(STARTF_USESTDHANDLES | STARTF_TITLEISLINKNAME);
-    how.lpTitle = NULL;
+    /* Of how this start itself was begun only the way its window is to be shown is handed on. Once the small window has named itself for
+       the taskbar, Windows says of this process that its title is that name: a program begun with that and no title has its memory spoiled
+       as soon as it names itself too, as FreeVideo does. */
+    GetStartupInfoW(&mine);
+    ZeroMemory(&how, sizeof(how));
+    how.cb = sizeof(how);
+    how.dwFlags = mine.dwFlags & STARTF_USESHOWWINDOW;
+    how.wShowWindow = mine.wShowWindow;
     SetEnvironmentVariableW(L"_PYI_ARCHIVE_FILE", with_kept ? program : NULL);
     SetEnvironmentVariableW(L"_PYI_APPLICATION_HOME_DIR", with_kept ? kept : NULL);
     SetEnvironmentVariableW(L"_PYI_PARENT_PROCESS_LEVEL", with_kept ? L"0" : NULL);
