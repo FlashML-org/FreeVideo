@@ -11,7 +11,11 @@ browser has FreeVideo's name, `drawn` the page drew something, `typed` a click i
 minute every wait above 0.3 s: of the page (`frame`), of a letter typed (`letter`) and of the page service (`service`), with the programs that
 worked or read from the drive meanwhile.
 
-What stands in: the graphics card is one that is said to be there. So loading onto a card is not in any number here, and no video model is there.
+FreeVideo reads the file its first video needs ahead, once it was started. So each is opened twice more with a file of 9 GB in that one's place, first
+after Windows let go of it: `model forgotten` and `model again`. READ AHEAD is what FreeVideo itself wrote down of it.
+
+What stands in: the graphics card is one that is said to be there, and that file holds nothing. So loading onto a card is not in any number here: no
+waits in these numbers do not say that there are none on a computer with a card.
 The clicks and letters come from the browser's own interface for tools, not from a mouse. The last line is VERDICT: MEASURED or CANNOT TELL."""
 import asyncio
 import json
@@ -26,6 +30,7 @@ import urllib.request
 
 WAIT = .3           # seconds; a person notices
 WATCH = 60          # seconds after the first letter
+MODEL = 9 * 2**30   # bytes
 UNTIL = 180         # seconds for the whole way
 PORT = 9333
 CARD = 'GPU-00000000-0000-0000-0000-000000000000'
@@ -296,6 +301,7 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL):
         row['waits'] = [dict(of=kind, at=round(at - began, 1), seconds=round(seconds, 2), **(dict(said=said) if said else {}), **work.during(at, at + seconds))
                         for kind, at, seconds, said in sorted(waits, key=lambda each: each[1])]
         row['letters'] = state['letters']
+        row['drive_mb_while_watched'] = work.during(time.time() - watch - 1, time.time())['drive_mb']
         return row
     finally:
         work.close()
@@ -384,6 +390,8 @@ def main():
         machine, more = offline_first.ask(python, offline_first.START, source, runtime)
         if not machine:
             raise back_check.CannotTell('the environment does not start: %s %s' % (text, more))
+        ahead = work / 'models/text_encoders/words.safetensors'
+        machine.update(encoder=ahead.name, encoder_model_root=str(ahead.parents[1]))
         (work / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
         # As back_check installs it, with this environment's Python and what its own start wrote down.
         install = back_check.INSTALL.replace("machine = dict.fromkeys(", "python, known = sys.argv[7], json.loads(Path(sys.argv[8]).read_text(encoding='utf-8'))\nmachine = dict.fromkeys(", 1).replace(
@@ -409,13 +417,29 @@ def main():
                 target, kept = front, home / 'opened' / program.parent.name[:16] / 'files.txt'
             icon = computer.icon(str(target))
             try:
-                for how in ('first', 'files forgotten', 'again'):
-                    if how == 'files forgotten':
+                for how in ('first', 'files forgotten', 'again', 'model forgotten', 'model again'):
+                    if how == 'model forgotten':
+                        ahead.parent.mkdir(parents=True, exist_ok=True)
+                        part, began = os.urandom(2**22), time.monotonic()
+                        with ahead.open('wb') as file:
+                            for _ in range(MODEL // len(part)):
+                                file.write(part)
+                            file.flush()
+                            os.fsync(file.fileno())
+                        print('NOTE a file of %d GB was written in %.0f s' % (MODEL // 2**30, time.monotonic() - began), flush=True)
+                    if how.endswith('forgotten'):
                         print('NOTE Windows let go of its files:', forget_files(), flush=True)
                     row = followed(browser, icon, seen, watch=20 if how == 'first' else WATCH)
                     rows.append((name, how, row))
                     told(name, how, row)
                     picture(work, '%s-%s' % (name, how.replace(' ', '-')))
+                    report = computer.place / 'FreeVideo-engine/startup-prewarm.json'
+                    if report.is_file():
+                        value = json.loads(report.read_text(encoding='utf-8'))
+                        print('READ AHEAD', name, how, json.dumps({key: value[key] for key in ('state', 'reason', 'read_bytes', 'done_bytes', 'elapsed_seconds', 'seconds', 'bytes_per_second') if key in value}), flush=True)
+                        report.unlink()
+                    elif how.startswith('model'):
+                        print('READ AHEAD', name, how, 'nothing written down: not begun, or not at its end', flush=True)
                     end = time.monotonic() + 120
                     while how == 'first' and kept and not kept.is_file() and time.monotonic() < end:
                         time.sleep(1)
@@ -427,6 +451,7 @@ def main():
                         raise back_check.CannotTell('the page of %s was not there to type in: %s' % (name, row))
             finally:
                 computer.close()
+                ahead.unlink(missing_ok=True)
     except (back_check.CannotTell, subprocess.SubprocessError, RuntimeError, StopIteration) as error:
         print('NOTE', str(error)[-3000:], flush=True)
         for log in [path for path in work.rglob('*.log') if path.stat().st_size][:12]:
