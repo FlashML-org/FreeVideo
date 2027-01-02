@@ -101,7 +101,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation]
     runs-on: windows-2025
-    timeout-minutes: 60
+    # The launcher is built twice here, which takes from a quarter of an hour to an hour by the machine.
+    timeout-minutes: 120
     permissions:
       contents: read
       id-token: write
@@ -165,12 +166,26 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+      # Both layouts need the same analysis of what the launcher imports, a quarter of an hour or more: the second build takes the first one's.
       - name: Build Windows launcher
         run: |
-          python scripts/build_windows.py --onefolder --out build/windows-folder
+          python scripts/build_windows.py --onefolder --out build/windows-folder --workpath build/windows-work
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/build_windows.py --out build/windows-exe
+          python scripts/build_windows.py --out build/windows-exe --workpath build/windows-work
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The first token lasts an hour and the login behind it cannot renew it. On a slow machine the build takes about that long, so both are made anew.
+      - name: Azure login again (OIDC)
+        if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Fetch the signing token again
+        if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
+        run: |
+          az account get-access-token --scope https://codesigning.azure.net/.default --output none
+          if ($LASTEXITCODE -ne 0) { throw 'Could not get a codesigning.azure.net token' }
       - name: Sign Windows launchers
         if: github.event_name == 'workflow_dispatch' && inputs.stage && github.repository == 'FlashML-org/FreeVideo'
         uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
@@ -8241,9 +8256,8 @@ jobs:
             ${{ runner.temp }}/freevideo-smoke/smoke.json
           if-no-files-found: ignore
           retention-days: 1
-  macos-install:
-    # A stage run's check on a Mac: earlier official apps update to this run's app, the desktop shortcut, and a first installation
-    # of the environment. No graphics memory for a video here. Its log is read before the release; the packages do not wait for it.
+  macos-earlier-apps:
+    # Every earlier official app updates to this run's app by its own updater and opens it.
     if: github.event_name == 'workflow_dispatch' && inputs.stage
     needs: [installation, macos]
     runs-on: macos-15
@@ -8301,6 +8315,28 @@ jobs:
             rm -rf "$W"
           done
           [ $bad = 0 ] && echo "all passed" || exit 1
+  macos-install:
+    # A stage run's check on a Mac: the desktop shortcut, and a first installation
+    # of the environment. No graphics memory for a video here. Its log is read before the release; the packages do not wait for it.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    needs: [installation, macos]
+    runs-on: macos-15
+    # Nothing that happens here, a download included, may end the run as failed: its packages could not be taken then.
+    continue-on-error: true
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - run: python -m pip install -r constraints/macos-launcher.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macos-launcher
+          path: new
       - name: This run's app and its code
         if: ${{ !cancelled() }}
         run: |

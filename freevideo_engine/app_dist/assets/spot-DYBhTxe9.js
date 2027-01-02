@@ -1,1 +1,0 @@
-export{fd as freeSpot}from"./opening-Dqo84jFd.js";

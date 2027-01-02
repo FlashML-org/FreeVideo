@@ -1,0 +1,1 @@
+export{xd as freeSpot}from"./opening-D54Jx1mz.js";

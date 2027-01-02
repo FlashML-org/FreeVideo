@@ -1,1 +1,0 @@
-.fv-library-compared{padding:56px var(--fv-sp-24,24px) var(--fv-sp-24,24px);background:var(--fv-bg,#0b0f14);outline:none;display:flex;position:fixed;inset:0}.fv-library-compared>.fv-cmp{flex:1;min-height:0}@media (max-width:680px){.fv-library-compared{padding:12px 12px calc(12px + env(safe-area-inset-bottom))}}

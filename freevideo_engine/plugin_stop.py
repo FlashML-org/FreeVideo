@@ -9,7 +9,8 @@ comes back by itself when the index no longer stops it.
 
 Only what plugin_registry.refresh verified counts (the snapshot is signed; an older serial is never accepted), so
 nothing unsigned can stop or start a plugin. When the index cannot be read or does not verify, the last verified
-answer stays as it was, the switch included: being offline never stops a plugin, and never lifts a stop either.
+answer stays as it was, the switch included: being offline never stops a plugin, and never lifts a stop either. Where it
+was never read, nothing it could say is known, and plugins work as if it let them: a place that cannot reach it has them too.
 
 The index is read on a thread of its own a little after the server comes up, then every CHECK_EVERY seconds (an hour) (a failed
 read is tried again after RETRY_AFTER); installs read it too (plugin_install.index), which keeps the switch current.
@@ -61,10 +62,25 @@ def _write(name, value):
         pass
 
 
+def said():
+    """What the index said last, as the signed bytes kept here show it again (plugin_registry.kept: a file changed here shows
+    nothing): those of plugin_install, else the same ones kept beside the takedowns. None where it was never read. {} where
+    something is kept and none of it verifies: what it said was something, so nothing is opened by damage to a file."""
+    from . import plugin_install
+    value = plugin_install._state()
+    if value.get('signed'):
+        return value
+    beside = known()
+    if beside is not None:
+        return beside['said']
+    root = plugin_host.root()
+    # A read that failed leaves only when it was tried.
+    return {} if os.path.lexists(root / plugin_install.STATE) or os.path.lexists(root / STOPS) and set(_read(STOPS)) != {'tried'} else None
+
+
 def switch():
     """The stop switch as last verified: {all_third_party, plugins} (NO_STOP before any)."""
-    from . import plugin_install
-    value = plugin_install._state().get('stop')   # only as signed (plugin_registry.kept)
+    value = (said() or {}).get('stop')
     if not (isinstance(value, dict) and type(value.get('all_third_party')) is bool and isinstance(value.get('plugins'), list)):
         return NO_STOP
     return dict(all_third_party=value['all_third_party'], plugins=[p for p in value['plugins'] if isinstance(p, str)])
@@ -127,7 +143,7 @@ def known():
     """The takedowns as signed: the entry shards kept with the last read, checked again against its snapshot, which is
     checked again from its root chain (plugin_registry.kept, kept_entries). Nothing else in the file is believed: a
     plugin that takes its own takedown out of it is not let back in. {takedowns, shards (paths), files (the
-    snapshot's)}, or None when nothing verifiable is kept."""
+    snapshot's), said (the whole of it)}, or None when nothing verifiable is kept."""
     from . import plugin_registry
     value = _read(STOPS)
     if _known[0] is value:
@@ -139,7 +155,7 @@ def known():
         shards = signed.get('shards') if isinstance(signed.get('shards'), dict) else {}
         good = set()
         entries = plugin_registry.kept_entries(checked['snapshot'], shards, good)
-        result = dict(takedowns=plugin_registry.takedowns(entries), shards=good, files=set(checked['snapshot']['files']))
+        result = dict(takedowns=plugin_registry.takedowns(entries), shards=good, files=set(checked['snapshot']['files']), said=checked)
     _known[:] = [value, result]
     return result
 
@@ -189,15 +205,14 @@ def too_early():
 
 def opened():
     """Whether plugins are open to people here: FREEVIDEO_PLUGINS when set, else the index's signed `open` as last
-    verified (plugin_registry.kept: a file changed here counts as nothing read); never read = not open. Never before the
-    first version with plugins (too_early)."""
+    verified; open where it was never read (said). Never before the first version with plugins (too_early)."""
     force = forced()
     if force is not None:
         return force
     if too_early():
         return False
-    from . import plugin_install
-    return plugin_install._state().get('open') is True
+    last = said()
+    return last is None or last.get('open') is True
 
 
 def unasked():
@@ -207,13 +222,13 @@ def unasked():
 
 def github_open():
     """Whether a plugin may be installed straight from a GitHub address (not through the plugin list): the index's
-    signed `github` as last verified (plugin_registry.kept), never read or not said = closed. FREEVIDEO_PLUGIN_GITHUB
-    ('1' / '0') decides instead in development and tests."""
+    signed `github` as last verified, and where it was never read (said). FREEVIDEO_PLUGIN_GITHUB ('1' / '0') decides instead
+    in development and tests."""
     value = os.environ.get('FREEVIDEO_PLUGIN_GITHUB')
     if value in ('0', '1'):
         return value == '1'
-    from . import plugin_install
-    return plugin_install._state().get('github') is True
+    last = said()
+    return last is None or last.get('github') is True
 
 
 _following = []   # [plugins open, held()] as the running engine last followed them, once follow() was called

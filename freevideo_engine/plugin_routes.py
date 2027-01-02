@@ -57,7 +57,7 @@ API = 1
 
 def enabled():
     """Whether plugins are open here now: FREEVIDEO_PLUGINS ('1' or '0') when set, else the index's signed `open` as last
-    verified. Anything that fails counts as closed."""
+    verified, open where it was never read. Anything that fails counts as closed."""
     try:
         from .plugin_stop import opened
         now = opened()
@@ -117,7 +117,7 @@ def facts():
     from .plugin_restart import state
     # restart: a plugin whose engine part ran is off and its threads run until a restart (plugin_restart.state).
     from .plugin_stop import github_open
-    # github: whether a plugin may be installed straight from a GitHub address (the signed list says; closed unless it does).
+    # github: whether a plugin may be installed straight from a GitHub address (the signed list says; yes where it was never read).
     from .plugin_making import first
     being = first()
     value = dict(api=API, enabled=True, installed=[dict(row, being_made=True) if row['id'] == being else row for row in listing()], index_ready=index_ready(), paused=paused(), restart=state(), github=github_open())
