@@ -70,6 +70,7 @@ int main(int count, char **words) {
 # Runs in the page before anything of its own.
 LOOKS = '''(() => {
   if (window.top !== window || window.__fv) return;
+  performance.setResourceTimingBufferSize(3000);
   const seen = window.__fv = {origin: performance.timeOrigin, typed: null, letters: 0, gaps: [], long: []};
   let last = performance.now();
   const frame = () => { const now = performance.now(); if (now - last > 300) seen.gaps.push([last, now - last]); last = now; requestAnimationFrame(frame); };
@@ -77,6 +78,9 @@ LOOKS = '''(() => {
   addEventListener('input', event => { seen.letters++; if (seen.typed === null) seen.typed = performance.now(); }, true);
   try { new PerformanceObserver(list => { for (const row of list.getEntries()) if (row.duration > 300) seen.long.push([row.startTime, row.duration]); }).observe({type: 'longtask', buffered: true}); } catch (error) {}
 })()'''
+# Each thing the page asked for, in seconds since the page began: asked, sent, first answer, all of it. A page has six connections to one address
+# at most, so one that is sent long after it was asked waited for others. Only the path is kept.
+ASKED = '''performance.getEntriesByType('resource').map(each => [new URL(each.name).pathname, ...[each.startTime, each.requestStart, each.responseStart, each.responseEnd].map(at => Math.round(at) / 1000)])'''
 FIELD = '''(() => {
   const field = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable="plaintext-only"]')].find(each => { const box = each.getBoundingClientRect(); return box.width > 80 && box.height > 15 && box.top >= 0 && box.top < innerHeight; });
   if (!field) return null;
@@ -387,6 +391,7 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
         row['waits'] = [dict(of=kind, at=round(at - began, 1), seconds=round(seconds, 2), **(dict(said=said) if said else {}), **work.during(at, at + seconds))
                         for kind, at, seconds, said in sorted(waits, key=lambda each: each[1])]
         row['letters'] = state['letters']
+        row['requests'], row['page_began'] = browser.value(session, ASKED), round(state['origin'] / 1000 - began, 2)
         row['drive_mb_while_watched'] = work.during(time.time() - watch - 1, time.time())['drive_mb']
         return row
     finally:
@@ -394,7 +399,10 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
 
 
 def told(name, how, row):
-    print('OPENING', json.dumps(dict(version=name, how=how, **{key: value for key, value in row.items() if key != 'waits'}), ensure_ascii=False), flush=True)
+    print('OPENING', json.dumps(dict(version=name, how=how, **{key: value for key, value in row.items() if key not in ('waits', 'requests')}), ensure_ascii=False), flush=True)
+    for path, asked_at, sent, first, done in sorted(row.get('requests') or (), key=lambda each: each[1] - each[4])[:20]:          # the longest; all of them are in the .json
+        if done - asked_at > WAIT:
+            print('REQUEST', name, how, json.dumps(dict(path=path, at=round(row['page_began'] + asked_at, 2), not_sent_for=round(max(sent - asked_at, 0), 2), no_answer_for=round(max(first - sent, 0), 2), arriving=round(max(done - first, 0), 2))), flush=True)
     for wait in row.get('waits') or ():
         print('WAIT', name, how, json.dumps(wait, ensure_ascii=False), flush=True)
     if row['waits'] is not None:
@@ -523,6 +531,8 @@ def main():
                     rows.append((name, how, row))
                     told(name, how, row)
                     picture(work, '%s-%s' % (name, how.replace(' ', '-')))
+                    (work / 'pictures').mkdir(exist_ok=True)
+                    (work / 'pictures' / ('%s-%s.json' % (name, how.replace(' ', '-')))).write_text(json.dumps(row), encoding='utf-8')
                     report = computer.place / 'FreeVideo-engine/startup-prewarm.json'
                     if report.is_file():
                         value = json.loads(report.read_text(encoding='utf-8'))
