@@ -70,28 +70,82 @@ def boxes_seen(click, seconds=LONGEST):
     return came, {box: 'from %.2f to %.2f s' % times for box, times in seen.items()}
 
 
-def said(program, start_program, computer, work):
-    """Why a start with kept files ended: what FreeVideo wrote down, and the same start once more with nobody waiting for its end."""
-    def written(since=0):
-        for path in sorted(path for folder in (work, computer.place) for path in folder.rglob('*') if path.suffix.lower() in ('.log', '.txt') and ('error' in path.name.lower() or path.parent.name == 'errors') and path.is_file() and path.stat().st_mtime > since):
-            print('--- %s\n%s' % (path.relative_to(work), path.read_text(encoding='utf-8', errors='replace')[-3500:]), flush=True)
+def texts(window):
+    """What stands in a message box."""
+    from ctypes import wintypes
+    user, found = ctypes.WinDLL('user32', use_last_error=True), []
+    called = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def each(part, _):
+        text = ctypes.create_unicode_buffer(2000)
+        user.GetWindowTextW(part, text, 2000)
+        found.append(text.value)
+        return True
+    user.EnumChildWindows.argtypes = [wintypes.HWND, called, wintypes.LPARAM]
+    user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.EnumChildWindows(window, called(each), 0)
+    return [text for text in found if text]
+
+
+def watched(title, click, work, seconds=30):
+    """One opening: every window that comes and goes, and how the process that was started ends."""
+    out = (work / 'said.txt').open('w+b')
+    began, made, rows, before, end = time.monotonic(), click(out), [], None, None
+    while time.monotonic() - began < seconds:
+        now = sorted((kind, name) for _, _, kind, name in first_click.seen())
+        if now != before:
+            boxes = [texts(window) for window, _, kind, _ in first_click.seen() if kind == '#32770']
+            rows.append((round(time.monotonic() - began, 2), now, *boxes))
+            before = now
+            if any(kind.startswith('Qt') for kind, _ in now):
+                picture(work, 'why-' + title.split()[0])
+        if made is not None and made.poll() is not None:
+            end = (made.returncode & 0xffffffff, round(time.monotonic() - began, 2))
+            break
+        time.sleep(.01)
+    out.seek(0)
+    print('WHY', title, json.dumps(dict(ended=end, windows=rows, wrote=out.read().decode('utf-8', 'replace')[-2500:])), flush=True)
+    out.close()
+
+
+def why(program, front, start_program, computer, work, icon):
+    """Why a start with kept files ended before its window: what FreeVideo wrote down, and the same files once more in several ways."""
+    shown = set()
+
+    def written():
+        for path in sorted(path for folder in (work, computer.place) for path in folder.rglob('*') if path.suffix.lower() in ('.log', '.txt') and ('error' in path.name.lower() or path.parent.name == 'errors')
+                           and 'engine-source' not in path.parts and '_MEI00000000' not in path.parts):
+            text = path.read_text(encoding='utf-8', errors='replace')
+            if (path, text) not in shown:
+                shown.add((path, text))
+                print('--- %s\n%s' % (path.relative_to(work), text[-4000:]), flush=True)
     written()
     for window in first_click.windows_now():
         first_click.press_x(window)
     first_click.nothing_runs(computer)
     kept = start_program.home_of(program) / 'opened' / program.parent.name[:16]
-    files = list(start_program._rows(kept / '_MEI00000000'))
-    (kept / 'files.txt').write_text(''.join('%d\t%s\n' % (size, name) for name, size in files) + 'all\t%d\n' % len(files), encoding='utf-8', newline='\n')
-    since, env = time.time(), start_program.environment(program, dict(computer.env, PYTHONVERBOSE=''))
-    print('NOTE the kept files are taken for whole:', '_PYI_ARCHIVE_FILE' in env, flush=True)
-    made = subprocess.Popen([str(program)], env=env, cwd=program.parent, close_fds=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    try:
-        out, _ = made.communicate(timeout=40)
-        print('NOTE it ended with %s after %.1f s: %s' % (made.returncode, time.time() - since, out.decode('utf-8', 'replace')[-1500:]), flush=True)
-    except subprocess.TimeoutExpired:
-        print('NOTE started like this it stays open; windows: %d' % len(first_click.windows_now()), flush=True)
-    picture(work, 'kept-again')
-    written(since)
+    rows = list(start_program._rows(kept / '_MEI00000000'))
+    listed = ''.join('%d\t%s\n' % (size, name) for name, size in rows) + 'all\t%d\n' % len(rows)
+    copied, short = work / 'copied/_MEI00000000', Path(os.environ['SystemDrive'] + '/') / 'k/_MEI00000000'
+    for folder in (copied, short):
+        shutil.copytree(kept / '_MEI00000000', folder)
+
+    def straight(folder, **more):
+        env = {name: value for name, value in computer.env.items() if name.upper() not in start_program.FIRST and name.upper() != 'PYINSTALLER_RESET_ENVIRONMENT'}
+        env.update(_PYI_ARCHIVE_FILE=str(program), _PYI_APPLICATION_HOME_DIR=str(folder), _PYI_PARENT_PROCESS_LEVEL='0', **more)
+        return lambda out: subprocess.Popen([str(program)], env=env, cwd=program.parent, close_fds=True, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    for title, click in (('straight, the kept files', straight(kept / '_MEI00000000')),
+                         ('waited-for, the kept files', straight(kept / '_MEI00000000', FREEVIDEO_START_WAITS='1')),
+                         ('copied files in this folder', straight(copied)),
+                         ('short folder, copied files', straight(short)),
+                         ('small program, started here', lambda out: subprocess.Popen([str(front)], env=computer.env, cwd=front.parent, close_fds=True, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)),
+                         ('icon, the small program', lambda out: icon())):
+        (kept / 'files.txt').write_text(listed, encoding='utf-8', newline='\n')
+        watched(title, click, work, 30 if 'small' not in title else 15)
+        print('     its list is still there:', (kept / 'files.txt').is_file(), flush=True)
+        written()
+        first_click.nothing_runs(computer)
+        time.sleep(1)
 
 
 def moved(program):
@@ -171,7 +225,7 @@ def main():
         check('from the icon it opens and unpacks nothing', seen[0]['own'] is not None and seen[0]['small'] is not None and unpacked() == before, str(seen[0]))
         picture(work, 'kept')
         if unpacked() != before or not (kept / 'files.txt').is_file():      # the rest would only say the same again
-            said(program, start_program, computer, work)
+            why(program, front, start_program, computer, work, icon)
             raise back_check.CannotTell('the start with the kept files ended before its window')
         os.utime(kept / 'sums.txt', (time.time() - 2 * 86400,) * 2)         # two days later they are read again
         since = time.monotonic()
