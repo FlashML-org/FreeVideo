@@ -318,6 +318,9 @@ def answers(port):
         return False
 
 
+LOOKED = {'pressed after %d s' % seconds: seconds for seconds in (1, 3, 6)}         # a person looks at the window first; the page service loads meanwhile
+
+
 def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touched=True, press=press_launch, port=None, hold=0):
     """One opening. `seen()` gives the names of what is on the screen now: 'window', 'own', 'page'."""
     work = Work()
@@ -631,7 +634,7 @@ def main():
             last = ('compiled, protected', 'compiled, protected again', 'protected', 'protected again') if name == versions[-1][0] else ()
             guarded, deployed = False, Path(json.loads((home.parent / 'machine.json').read_text(encoding='utf-8'))['source'])
             try:
-                for how in ('first', 'files forgotten', 'again', 'model forgotten', 'model again', 'model untouched', 'compiled', 'compiled, looked at first', *last):
+                for how in ('first', 'files forgotten', 'again', *LOOKED, 'model forgotten', 'model again', 'model untouched', 'compiled', 'compiled, looked at first', *last):
                     if how == 'compiled':          # what Python would otherwise make of FreeVideo's own source anew at each start
                         note = max((home / 'comfy-runs').glob('*/steps.txt'), key=lambda path: path.stat().st_mtime)
                         print('NOTE compiled before:', len(list(deployed.rglob('*.pyc'))), 'of', len(list((deployed / 'freevideo_engine').rglob('*.py'))), flush=True)
@@ -658,7 +661,7 @@ def main():
                         print('NOTE a file of %d GB was written in %.0f s' % (MODEL // 2**30, time.monotonic() - began), flush=True)
                     if how.endswith(('forgotten', 'untouched')):
                         print('NOTE Windows let go of its files:', forget_files(), flush=True)
-                    row = followed(browser, icon, seen, watch=20 if how == 'first' else 8 if how.startswith(('compiled', 'protected')) else WATCH, model=how.startswith('model'), touched=how != 'model untouched', port=port, hold=6 if how.endswith('looked at first') else 0)
+                    row = followed(browser, icon, seen, watch=20 if how == 'first' else 8 if how.startswith(('compiled', 'protected')) or how in LOOKED else WATCH, model=how.startswith('model'), touched=how != 'model untouched', port=port, hold=6 if how.endswith('looked at first') else LOOKED.get(how, 0))
                     rows.append((name, how, row))
                     told(name, how, row)
                     print('SERVICE', name, how, json.dumps(service_steps(home, row)), flush=True)

@@ -32,5 +32,7 @@ else:
     _temporary_environment()
     from .library_path import isolate as _isolate_libraries
     _isolate_libraries()
+    from .library_index import install as _models_listed_once
+    _models_listed_once()
 if _build_version.is_file():
     __version__ = _build_version.read_text(encoding='utf-8').strip()

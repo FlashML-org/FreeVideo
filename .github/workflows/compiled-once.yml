@@ -6,9 +6,11 @@ on:
     paths:
       - .github/workflows/compiled-once.yml
       - .github/checks/compiled_once.py
+      - .github/checks/loaded_first.py
       - .github/checks/mac_encoder_bits.py
       - freevideo_engine/engine_bytecode.py
       - freevideo_engine/source_bytecode.py
+      - freevideo_engine/library_index.py
       - freevideo_engine/service_ready.py
       - freevideo_engine/launcher_code.py
       - freevideo_engine/loopback.py
@@ -47,13 +49,40 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: |
-          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_engine_bytecode test_source_bytecode.CompileTests test_source_bytecode.NowTests test_service_ready test_launcher_code test_loopback_refused
+          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_engine_bytecode test_source_bytecode.CompileTests test_source_bytecode.NowTests test_service_ready test_launcher_code test_loopback_refused test_library_index test_launcher_opens
           exit $LASTEXITCODE
       - name: What each process compiles itself, before and after
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           python -B .github/checks/compiled_once.py $env:RUNNER_TEMP/once (Get-Command uv).Source
+          exit $LASTEXITCODE
+  first:
+    # The first load of the text and picture processes, old and new on the same computer, in both orders.
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The page's packages and uv
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install uv -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: Loaded for the first time, as it was and compiled ahead
+        shell: pwsh
+        run: |
+          python -B .github/checks/loaded_first.py $env:RUNNER_TEMP/first (Get-Command uv).Source
           exit $LASTEXITCODE
   mac:
     runs-on: macos-15

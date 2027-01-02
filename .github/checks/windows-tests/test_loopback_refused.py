@@ -67,7 +67,12 @@ class RefusedTests(unittest.TestCase):
     def windows(self, quick):
         """connect() as on Windows, where the system takes a word about asking again (`quick`) or, when it is an older one, does not."""
         self.enterContext(patch.object(loopback, 'os', types.SimpleNamespace(name='nt')))
-        self.enterContext(patch.object(loopback, '_say_at_once', return_value=quick))
+        say = loopback._say_at_once         # said on a real Windows too, or each question here takes it two seconds
+
+        def said(connection):
+            say(connection)
+            return quick
+        self.enterContext(patch.object(loopback, '_say_at_once', said))
 
     def test_a_service_that_refuses_one_for_a_moment_is_asked_again(self):
         self.windows(True)

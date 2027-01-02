@@ -91,7 +91,7 @@ class CompileTests(Case):
         source_bytecode.main(folder)
         path = folder / 'freevideo_engine/one.py'
         before = path.stat()
-        path.write_text("VALUE = 'new'\n", encoding='utf-8')
+        path.write_bytes(b"VALUE = 'new'\n")
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assertEqual((path.stat().st_size, path.stat().st_mtime_ns), (before.st_size, before.st_mtime_ns))
         self.assertEqual(self.value(folder), 'new')

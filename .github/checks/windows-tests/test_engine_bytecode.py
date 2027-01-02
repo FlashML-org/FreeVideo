@@ -34,7 +34,7 @@ class Base(unittest.TestCase):
         return path
 
     def run_main(self, *arguments):
-        with patch('freevideo_engine.precompile.lower_priority'):
+        with patch('freevideo_engine.precompile.lower_priority', os.getpid):       # on Windows it is sent to other processes, which a mock cannot be
             return engine_bytecode.main(str(self.root), *arguments)
 
     def value(self, name='lib_a', *, verbose=False):

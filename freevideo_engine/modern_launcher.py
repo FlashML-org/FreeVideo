@@ -1383,7 +1383,10 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     bridge.shelf = shelf(bridge, session.engine_root)
     bridge.shelf.gone.connect(lambda row: bridge.invoke(session.upgrade.room_again, session.engine_root()))      # what did not fit may fit now
     engine.rootContext().setContextProperty('shelf', bridge.shelf)
+    from . import launcher_opens
+    launcher_opens.step('told')
     engine.load(file_url(Path(__file__).parent / 'launcher/Main.qml'))
+    launcher_opens.step('laid_out')
     if ahead:
         ahead.clear()       # the engine has them by now, and they go before it does
     if not engine.rootObjects():
@@ -1711,12 +1714,16 @@ def main(session=None):
         # The hand-over counts for minutes; a start this soon after it is the update's own, a later one a person's again.
         restarted = replacing and handed_over(identity, launcher_root(), seconds=60)
         launcher_opens.note(after_update=restarted, beside=instance.endswith(BESIDE))
+    launcher_opens.step('alone')
     ahead = None if smoke or silent else window_ahead()
+    launcher_opens.step('qt')
     from .launcher_session import Session
     from .launcher_settings import Store
+    launcher_opens.step('modules')
     if session is None:
         session = Session(smoke=smoke, unattended=silent, store=Store(launcher_root(),
             documents=launcher_root() / 'smoke-documents' if smoke else None))
+    launcher_opens.step('session')
     if wanted and wanted['folder']:
         try:
             unattended.place(session, wanted['folder'])

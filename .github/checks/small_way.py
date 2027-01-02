@@ -88,7 +88,7 @@ def walk(work, earlier, folder, small):
         while person.noted_at() == noted and time.monotonic() < end:
             time.sleep(.2)
         last, programs = person.ledger().get('last'), sorted({Path(row['exe']).parent.name[:12] for row in person.table().values()})
-        row = dict(window=said['own'], until_its_own_code=began_after(), small_window=said['small'], unpacked=len(unpacked() - before), icon_starts='the small program' if what.parent.name == known else 'FreeVideo.exe', runs=programs)
+        row = dict(window=said['own'], until_its_own_code=began_after(), steps=steps(), small_window=said['small'], unpacked=len(unpacked() - before), icon_starts='the small program' if what.parent.name == known else 'FreeVideo.exe', runs=programs)
         print('CLICK', wanted.name, how, json.dumps(row), flush=True)
         picture(work, '%s %s' % (wanted.name, how))
         check('%s, %s: that version opens' % (wanted.name, how), said['own'] is not None and last == wanted.revision, '%s, it opened %s' % (said, name_of([base, newer], last)))
@@ -99,6 +99,14 @@ def walk(work, earlier, folder, small):
         try:
             rows = [json.loads(line) for line in (person.home / 'opens.jsonl').read_text(encoding='utf-8').splitlines()]
             return [row['program'] for row in rows if 'program' in row][-1]
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def steps():
+        """When each part of the way to the window was over, in seconds from the click, as the launcher noted it itself."""
+        try:
+            rows = [json.loads(line) for line in (person.home / 'opens.jsonl').read_text(encoding='utf-8').splitlines()]
+            return [row['steps'] for row in rows if 'steps' in row][-1]
         except (OSError, ValueError, IndexError):
             return None
 

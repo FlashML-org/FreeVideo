@@ -18,7 +18,7 @@ import shutil
 import sys
 import time
 
-from . import processes, source_bytecode
+from . import library_index, processes, source_bytecode
 from .long_paths import io_path, plain
 from .runtime_alias import is_junction
 
@@ -159,6 +159,7 @@ def main(root, processes_=1):
     else:
         others = [compile_all(modules(root))]
     made, size, failed = (sum(column) for column in zip(*others))
+    library_index.write(root)
     write(root, dict(python=value['python'], written=time.time(), tried=now, tries=value.get('tries', 0) + 1 if value.get('tried') == now else 1, made=made, bytes=size,
                      seconds=round(time.monotonic() - began, 1), **({} if failed else {'done': now})))
     return int(failed > 0)

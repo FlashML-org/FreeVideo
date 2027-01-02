@@ -52,8 +52,8 @@ def started(python, code, *arguments):
     return where, [line for text in plain for line in text.splitlines() if line.startswith('LOADED')]
 
 
-def main():
-    work, uv = Path(sys.argv[1]).resolve(), sys.argv[2]
+def installed(work, uv, environments=('pages', 'unified')):
+    """The folder FreeVideo-engine with its own Python and these environments; None where that failed."""
     work.mkdir(parents=True)
     if os.name == 'nt':
         import first_click
@@ -61,23 +61,34 @@ def main():
         scan_windows_release.enable_realtime()
         print('NOTE', first_click.protection(), flush=True)
     from freevideo_engine import page_environment
-    from freevideo_engine.desktop_runtime import materialize_source
     root = work / 'my FreeVideo' / 'FreeVideo-engine'
     env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(root / 'python'), UV_CACHE_DIR=str(work / 'cache'), UV_LINK_MODE='hardlink', UV_PYTHON_PREFERENCE='only-managed', PYTHONUTF8='1')
     env.pop('PYTHONPATH', None)
     run(uv, 'python', 'install', '--no-bin', '3.12', env=env)
-    pythons = {}
     limits = HERE / 'constraints' / ('windows-unified.txt' if os.name == 'nt' else 'unified.txt')
     wanted = [line for line in limits.read_text(encoding='utf-8').splitlines() if re.match(r'(transformers|accelerate|peft|safetensors|huggingface-hub|omegaconf|pyyaml|einops|numpy|pillow|av|psutil|scipy|sentencepiece)==', line)]
     for name, rows in (('pages', page_environment.packages()), ('unified', ['torch==2.13.0', 'torchvision==0.28.0', 'diffusers', *wanted])):
+        if name not in environments:
+            continue
         folder = root / 'envs' / name
         run(uv, 'venv', '--seed', '--python', '3.12', folder, env=env)
-        pythons[name] = folder / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        python = folder / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
         more = [] if name == 'pages' else ['--extra-index-url', 'https://download.pytorch.org/whl/cpu', '--index-strategy', 'unsafe-best-match']
-        done, seconds = run(uv, 'pip', 'install', '--python', pythons[name], *rows, *more, env=env)
+        done, seconds = run(uv, 'pip', 'install', '--python', python, *rows, *more, env=env)
         print('NOTE', name, 'installed in', seconds, 's', flush=True)
         if done.returncode:
-            return ['the packages of %s were not installed' % name]
+            return None
+    return root
+
+
+def main():
+    from freevideo_engine.desktop_runtime import materialize_source
+    root = installed(Path(sys.argv[1]).resolve(), sys.argv[2])
+    if root is None:
+        return ['the packages were not installed']
+    pythons = {name: root / 'envs' / name / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python') for name in ('pages', 'unified')}
+    env = dict(os.environ, PYTHONUTF8='1')
+    env.pop('PYTHONPATH', None)
     source = Path(materialize_source(HERE, root / 'launcher' / 'source'))
     count = lambda: sum(1 for folder in ('envs', 'python') for path in (root / folder).rglob('*.pyc'))
     print('NOTE compiled files an installation comes with:', count(), flush=True)

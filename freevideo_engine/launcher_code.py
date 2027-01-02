@@ -17,8 +17,10 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 import uuid
 
+BEGAN = time.time()         # the first line of FreeVideo's own code; the executable, Python and the check of the source come before it (launcher_opens)
 PACKAGE = 'freevideo_engine.'
 FOLDER, KEPT = 'source-compiled', 3        # one for the version that runs, the one before it and the one that comes
 CALM = 10., 120.        # seconds after the window: what it took to open, and what was opened in it after that

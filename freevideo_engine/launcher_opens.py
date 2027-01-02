@@ -2,6 +2,7 @@
 
 A start that shows nothing leaves no error behind, so every opening is noted as it goes along: one line when the program
 begins, one when it knows what it will do, one when its window is there. A start with only the first line showed no window.
+The line of the window says with it when each part of the way was over, in seconds from the click (`steps`).
 The diagnostic report carries the last ones. No path, name or address is noted, and a note that cannot be written costs nothing."""
 import json
 import os
@@ -42,6 +43,15 @@ def _asked_at():
         return None
 
 
+def _started_at():
+    """When this process, which shows the window, was started; 0 where it is not known."""
+    try:
+        from .win32 import process_start_tick
+        return (process_start_tick(os.getpid()) - EPOCH) / 10**7
+    except (OSError, AttributeError, TypeError, ValueError):
+        return 0
+
+
 def _write(root, row):
     path = io_path(root) / FILE
     try:
@@ -75,10 +85,22 @@ def begin(root, version=None):
     if asked is None or asked > now:
         asked = None
     _opening.clear()
-    _opening.update(root=root, id=uuid.uuid4().hex[:8], since=now if asked is None else asked)
+    _opening.update(root=root, id=uuid.uuid4().hex[:8], since=now if asked is None else asked, steps={})
+    if asked is not None:
+        from . import launcher_code
+        step('process', _started_at())
+        step('code', launcher_code.BEGAN)
+    step('begun', now)
     _shorten(root)
     _write(root, dict(id=_opening['id'], at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(_opening['since'])), version=version,
                       counted_from='program' if asked is None else 'click', program=round(now - _opening['since'], 1)))
+
+
+def step(name, at=None):
+    """A part of the way to the window is over, now or `at` that time (0: not known)."""
+    at = time.time() if at is None else at
+    if _opening and at:
+        _opening['steps'][name] = round(max(0, at - _opening['since']), 2)
 
 
 def note(**said):
@@ -88,6 +110,7 @@ def note(**said):
         return
     if 'result' in said:
         said['seconds'] = round(max(0, time.time() - _opening['since']), 1)
+        said['steps'] = dict(_opening['steps'])
     _write(_opening['root'], dict(id=_opening['id'], **said))
 
 

@@ -33,8 +33,9 @@ def wait():
         raise SystemExit(0)
     told = json.loads(line)
     os.environ.update(told['env'])
+    binary = getattr(os, 'O_BINARY', 0)          # Windows ends the lines a second time otherwise: an empty one after each
     for path, flags, numbers in ((os.devnull, os.O_RDONLY, (0,)), (told['log'], os.O_WRONLY | os.O_APPEND | os.O_CREAT, (1, 2))):
-        opened = os.open(path, flags)
+        opened = os.open(path, flags | binary)
         for number in numbers:          # what it starts later inherits these
             os.dup2(opened, number)
         os.close(opened)
