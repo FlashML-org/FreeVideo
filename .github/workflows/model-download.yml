@@ -1,0 +1,96 @@
+name: model-download
+
+# The whole video model is downloaded on a real Windows as the page has it downloaded, side by side: by the packages of one run twice, by the release before, and from another source. A check only, never merged.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/model-download.yml
+
+permissions:
+  actions: read         # the package of another run of this repository
+  contents: read
+
+concurrency:
+  group: model-download-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  download:
+    name: download (${{ matrix.case }})
+    runs-on: windows-2025
+    timeout-minutes: ${{ matrix.limit }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: new-1
+            minutes: 45
+            limit: 90
+          - case: new-2
+            minutes: 45
+            limit: 90
+          - case: earlier
+            minutes: 45
+            limit: 90
+          - case: new-other-source
+            source: modelscope
+            minutes: 120
+            limit: 165
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+      CASE: ${{ matrix.case }}
+      CHECK_SOURCE: ${{ matrix.source }}
+      CHECK_FETCH_MINUTES: ${{ matrix.minutes }}
+      NEW: 0516b80eb240e064ddf2876b537921ca65a68458f4f8bbc1b4fc95b8d9670ede
+      EARLIER: f7d835821882657637e9cb8dc170dec8dc512f99f9cc9fc34e4b281ecd5c7257
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the launcher and of the page's own Python
+        shell: pwsh
+        run: |
+          python -m pip install -r constraints/windows-launcher.txt
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - if: ${{ matrix.case != 'earlier' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-launcher
+          path: new
+          run-id: 53315522670
+          github-token: ${{ github.token }}
+      - name: Installed, and the whole model downloaded
+        shell: pwsh
+        run: |
+          if ($env:CASE -eq 'earlier') {
+            $exe, $known = "$env:RUNNER_TEMP/earlier.exe", $env:EARLIER
+            curl.exe -fsSL --retry 5 --retry-all-errors --max-time 600 -o $exe "https://github.com/FlashML-org/FreeVideo/releases/download/v0.9.2/FreeVideo.exe"
+            if ($LASTEXITCODE) { throw 'the release before was not downloaded' }
+          } else {
+            $exe, $known = (Get-ChildItem new -Recurse -Filter FreeVideo.exe).FullName, $env:NEW
+          }
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $known) { throw 'this is another package' }
+          python -B -c "import sys; sys.path.insert(0, '.github/checks'); from pathlib import Path; from back_check import unpack; unpack(sys.argv[1], Path(sys.argv[2]))" $exe $env:RUNNER_TEMP/bundle
+          if ($LASTEXITCODE) { throw 'the source of this version was not read' }
+          New-Item -ItemType Directory $env:RUNNER_TEMP/whole | Out-Null
+          python -B .github/checks/whole_install.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/whole chinese
+          if ($LASTEXITCODE) { throw 'FreeVideo was not installed' }
+          Remove-Item Env:FREEVIDEO_PAGE_ENVIRONMENT       # its page runs in the environment a person's computer has for it
+          python -B .github/checks/chosen_accel.py $env:RUNNER_TEMP/bundle/engine-source $env:RUNNER_TEMP/whole $env:RUNNER_TEMP/chosen
+          exit $LASTEXITCODE
+      - name: What was written down on the way
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: model-download-${{ matrix.case }}
+          path: ${{ runner.temp }}/chosen/kept
+          if-no-files-found: warn
+          retention-days: 3
