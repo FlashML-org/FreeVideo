@@ -43,32 +43,39 @@ def answers(window):
 
 
 def watch(home, temporary, seen):
+    """When each thing happened as Windows itself has it, for a window that is slow to answer holds up this loop."""
     import first_click
     import psutil
     from freevideo_engine import start_program
-    place, longest, folders = None, 0., set()
+    place, asked, folders = None, [], set()
     while 'window' not in seen and not seen.get('over'):
         time.sleep(.05)
-        now = time.monotonic()
         windows = first_click.windows_now()
         if place is None:
             folders = set(temporary.glob('_MEI*'))
             place = next(iter((home / 'updates').glob('*/FreeVideo.exe')), None)
             if place is None:
                 continue
-            seen['fetched'] = now
+            seen['fetched'] = time.time()
+        if 'begun' not in seen:
+            for number in windows:
+                at = time.time()
+                asked.append((at, answers(number)))
         if 'unpacked' not in seen:
-            if 'begun' not in seen:
-                longest = max([longest] + [answers(number) for number in windows])
-            if (home / start_program.HOME / place.parent.name[:16] / start_program.LIST).is_file():
-                seen.update(unpacked=time.monotonic(), longest=round(longest, 2))
-        for process in psutil.process_iter(['exe']):
+            try:
+                seen['unpacked'] = (home / start_program.HOME / place.parent.name[:16] / start_program.LIST).stat().st_mtime
+            except OSError:
+                pass
+        for process in psutil.process_iter(['exe', 'create_time']):
             if process.info['exe'] and os.path.normcase(process.info['exe']) == os.path.normcase(place):
-                seen.setdefault('begun', now)
+                seen['begun'] = min(seen.get('begun', process.info['create_time']), process.info['create_time'])
                 if process.pid in windows.values():
-                    seen['window'] = now
+                    seen['window'] = time.time()
         if 'begun' in seen:
             seen['own'] = sorted(path.name for path in set(temporary.glob('_MEI*')) - folders)
+            # Until the new one is started, and apart from that the answer during which it was: then the old window compares the file and closes.
+            seen['longest'] = round(max([took for at, took in asked if at + took <= seen['begun']] or [5.]), 2)
+            seen['longest_at_the_start'] = round(max([took for at, took in asked if at + took > seen['begun']] or [0.]), 2)
 
 
 def main():
