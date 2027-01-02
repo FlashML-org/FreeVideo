@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,24 @@ class ListTests(unittest.TestCase):
         self.write('models/c/modeling_c.py', '"C"\n')
         count, found = self.asked()
         self.assertEqual(count, 6)
+        self.compiled()
+        self.assertEqual(self.asked(), (0, found))
+
+    def test_the_same_version_installed_anew_is_looked_through_again(self):
+        record = self.package.with_name('transformers-5.15.0.dist-info')
+        record.mkdir()
+        self.compiled()
+        self.assertEqual(self.asked()[0], 0)
+        facts = self.package.joinpath('models/__init__.py').stat()
+        shutil.rmtree(self.package / 'models/b')            # not all of it came this time
+        count, found = self.asked()
+        self.assertEqual((count, 'modeling_b' in found), (2, False))
+        self.write('models/b/modeling_b.py', '"Another"\n')        # and now it did, with the same names, sizes and times of what is looked at first
+        self.assertEqual((self.package.joinpath('models/__init__.py').stat().st_size, self.package.joinpath('models/__init__.py').stat().st_mtime_ns), (facts.st_size, facts.st_mtime_ns))
+        self.assertEqual(self.asked()[0], 0, 'as it was written')
+        os.utime(record, (1_700_000_000,) * 2)
+        count, found = self.asked()
+        self.assertEqual((count, 'Another' in found), (4, True))
         self.compiled()
         self.assertEqual(self.asked(), (0, found))
 

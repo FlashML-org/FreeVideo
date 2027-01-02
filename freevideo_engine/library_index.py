@@ -27,8 +27,14 @@ def _place(folder):
 
 
 def _of(folder):
-    facts = (folder / '__init__.py').stat()
-    return [FORM, str(sys.modules['transformers'].__version__), facts.st_size, facts.st_mtime_ns]
+    """What the list belongs to. The same version can be installed anew, whole or not: its record in the environment is another one then, and
+    which models are there is one look at one folder."""
+    version, facts = str(sys.modules['transformers'].__version__), (folder / '__init__.py').stat()
+    try:
+        installed = (folder.parents[1] / ('transformers-%s.dist-info' % version)).stat().st_mtime_ns
+    except OSError:
+        installed = 0
+    return [FORM, version, facts.st_size, facts.st_mtime_ns, installed, sorted(name for name in os.listdir(folder) if name != '__pycache__')]
 
 
 def _read(folder):
@@ -92,9 +98,8 @@ def write(root):
         looks = getattr(getattr(importlib.import_module(MODULE), LOOKS), 'looks', None)
         if looks is None:
             return False
-        if _read(folder) is None:
-            data = marshal.dumps([_of(folder), looks(folder)])
-            source_bytecode.put(_place(folder), hashlib.sha256(data).digest() + data, kept=False)
+        data = marshal.dumps([_of(folder), looks(folder)])          # anew each time: this runs when a package came or changed
+        source_bytecode.put(_place(folder), hashlib.sha256(data).digest() + data, kept=False)
         return _read(folder) is not None
     except Exception:       # noqa: BLE001 - no transformers here, another one than we know, or a folder that cannot be written: nothing is lost
         return False
