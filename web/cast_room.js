@@ -210,8 +210,8 @@ export function createCastRoom({api, t, viewURL: outputURL}) {
         voiceBox.replaceChildren();
         if (card.voice?.clip?.file || card.voice?.clip?.url) {
             voiceBox.append(el('div', t('Voice', '声音'), 'fv-cast-voice-label'));
-            const audio = el('audio'); audio.preload = 'none';
-            audio.src = card.voice.clip.url ? api.apiURL(card.voice.clip.url) : inputURL(card.voice.clip.file);
+            const audio = el('audio'); audio.preload = 'metadata';
+            audio.src = card.voice.clip.file ? inputURL(card.voice.clip.file) : api.apiURL(card.voice.clip.url);
             voiceBox.append(audio); attachPlayer(audio, voiceBox, {t, volume: true, speed: true});
         }
     }
