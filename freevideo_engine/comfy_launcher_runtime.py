@@ -5,6 +5,7 @@ Only our node entry point and our template are installed in the selected ComfyUI
 An existing server is never stopped by this launcher.
 """
 import errno
+import functools
 import hashlib
 import ipaddress
 import re
@@ -37,7 +38,7 @@ from .app_entry import base_url, page_url
 from .portable import follow_list
 from .bootstrap import INSTALL_WAIT
 from . import engine_binding, engine_bytecode, engine_install, installed_files, kept_records, package_updates, page_environment, processes, lan_password
-from . import source_bytecode, start_steps, uv_restore
+from . import service_ready, source_bytecode, start_steps, uv_restore
 
 PROTOCOL = 1
 TEMPLATE = 'FreeVideo-All-in-One.json'
@@ -55,6 +56,7 @@ START_WAIT_LIMIT_SECONDS = 600
 # Each start of the page service carries a one-time token; its handshake (/freevideo/launcher) returns it, so the launcher
 # knows the answer is this start's and not another program's at the same address.
 START_TOKEN_ENV = 'FREEVIDEO_START_TOKEN'
+UNSAID_SECONDS = 15, 5      # a service that can write down that it is open and did not is asked at its address: after the first, then each second one
 # Answers that are not this start's for this long (another program answers at the address, or something on the computer
 # breaks local connections): the service moves once to a free port; if that does not help either, the start ends.
 WRONG_ANSWER_SECONDS = 30
@@ -289,10 +291,16 @@ def matches_listener(info, url):
     return wanted in hosts or ('::' if ':' in wanted else '0.0.0.0') in hosts
 
 
+@functools.cache
+def _own():
+    """Made once: each one reads the certificates of the system, which an address of this computer needs none of."""
+    return build_opener(ProxyHandler({}))
+
+
 def get_json(url, timeout=2):
     # Proxy settings must never send loopback requests to an external proxy.
     try:
-        with build_opener(ProxyHandler({})).open(Request(loopback_url(url), headers={'Accept': 'application/json'}), timeout=timeout) as reply:
+        with _own().open(Request(loopback_url(url), headers={'Accept': 'application/json'}), timeout=timeout) as reply:
             value = reply.read(2 * 1024 * 1024 + 1)
             if len(value) > 2 * 1024 * 1024:
                 raise ValueError('ComfyUI response is too large')
@@ -1024,6 +1032,7 @@ class Controller:
         self._shortcut_thread = self._shortcut_found = self._shortcut_from = None
         self.access_polled = 0
         self._server_lock = threading.RLock()
+        self._ready_service = None      # one that loads while nothing was pressed yet (service_ahead)
         self._closed = False
         self.server_log = None
         self.sections = []
@@ -1346,6 +1355,11 @@ class Controller:
             pass
         self.state = dict(self.state, core_repair_needed=False)
 
+    @staticmethod
+    def _core_marked(engine):
+        from . import plugin_host
+        return io_path(plugin_host.root(home=engine) / plugin_host.CORE_REPAIR_MARK).is_file()
+
     def _repair_marked_core(self, values):
         """A plugin was stopped because it changed the core libraries (plugin_host leaves a mark): this start runs the
         repair the Repair button runs (without connecting), removes the mark and logs it; the caller connects, and a
@@ -1353,6 +1367,8 @@ class Controller:
         one that cannot finish leaves the mark for the next start and the start goes on as it was."""
         from . import plugin_host
         log = logging.getLogger(__name__)
+        if self._core_marked(self.selection['engine']):
+            self.end_service_ahead()
         mark = plugin_host.root(home=self.selection['engine']) / plugin_host.CORE_REPAIR_MARK   # where its engine writes it
         try:
             if not io_path(mark).is_file():
@@ -1442,6 +1458,10 @@ class Controller:
         if poll is not None:
             # A link check in flight finishes first, so it cannot overwrite this task's state.
             poll.join()
+        with self._server_lock:
+            self.state = dict(self.state, status='running')     # none is started from here on (service_ahead)
+        if operation not in ('connect', 'launch'):
+            self.end_service_ahead()
         self.cancelled.clear()
         self.stop_reason = 'stop'
         self.state = dict(self.state, status='running', action=operation, error=None, exception=None, denied=None, silent_exit=None, broken_code=None,
@@ -1554,6 +1574,7 @@ class Controller:
                 self._give_up_restart()         # as Stop does: a mark could not be removed when its restart was over
             self.tell_exit()
         finally:
+            self.end_service_ahead()
             self.stop_owned_server(grace=3)
 
     def _wait_setup(self):
@@ -2053,6 +2074,66 @@ class Controller:
         self.engine_python_told = True
         raise RuntimeError("FreeVideo could not start.\nEnvironment: engine\nNo Python at '%s'" % gone)
 
+    def _service_start(self, selected, python, parsed, view):
+        """(command, environment, a key log left out) of the page service, the same at every start with these settings."""
+        env = (self.child_environment() if self.child_environment is not None else
+               isolated_environment(selected['engine'], selected['source']))
+        from .installed_entry import SAFE_PATH
+        env.pop(SAFE_PATH, None)
+        env['PYTHONPATH'] = str(selected['source'])
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        env.update(PYTHONUNBUFFERED='1', PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+        from .proxy import bypass_local
+        if not loopback_host(parsed.hostname):
+            env = bypass_local(env, parsed.hostname)
+        from .engine_exit import SESSION_ENV
+        env[SESSION_ENV] = self.launcher_session
+        from .proxy_identity import ENV as HOP
+        self.hop_secret = env.get(HOP) or self.hop_secret
+        env[HOP] = self.hop_secret
+        from .launcher_bridge import ENV as BRIDGE
+        env.pop(BRIDGE, None)
+        if self.update_bridge:
+            env[BRIDGE] = str(self.update_bridge)
+        command = page_service_command(dict(selected, python=python, install_python=selected.get('python')), parsed.hostname, parsed.port or 80)
+        env.update(page_service_install_environment(dict(selected, install_python=selected.get('python'))))
+        from .comfy_environment import configure_pages, drop_unwritable_ssl_keylog
+        env = configure_pages(env)   # several cards: a worker per card under this process
+        ignored_keylog = drop_unwritable_ssl_keylog(env)
+        return command, launch_view.environment_view(env, view), ignored_keylog
+
+    def service_ahead(self):
+        """The window is there and nothing runs: the page service loads meanwhile, and waits for the key (service_ready). Only for an
+        installation that is whole and has nothing left to do at its next start; anything else, and any failure, leaves it to the start."""
+        selected, python = dict(self.selection or {}), None
+        try:
+            if (self._ready_service is not None or self._closed or self.state.get('status') != 'ready' or self.owns_server() or not selected.get('ready')
+                    or not service_ready.written_by(selected['source']) or package_updates.pending_at_start(selected['engine'])
+                    or self.state.get('core_repair_needed') or self._core_marked(selected['engine'])):
+                return False
+            if not self.own_page_environment or os.environ.get(page_environment.ENV) == 'off':
+                python = selected.get('python')
+            else:
+                python = page_environment.python(selected['engine'], current=True)
+            view = launch_view.for_engine(selected['engine'])
+            if not python or not io_path(python).is_file() or view.used:
+                return False
+            command, env, _ = self._service_start(selected, python, urlsplit(selected['url']), view)
+            with self._server_lock:
+                if self._closed or self.state.get('status') != 'ready' or self._ready_service is not None:
+                    return False
+                self._ready_service = service_ready.Ready(command, selected['source'], env)
+            return True
+        except Exception as error:      # noqa: BLE001 - only the start is no quicker
+            logging.getLogger(__name__).info('[FreeVideo] The page service was not loaded ahead: %s', error)
+            return False
+
+    def end_service_ahead(self):
+        """Before anything of the installation is changed, and when the launcher closes."""
+        ready, self._ready_service = self._ready_service, None
+        if ready is not None:
+            ready.end()
+
     def _page_python(self, selected):
         """The Python the page service runs in: FreeVideo's own page environment, made or repaired now when needed (never
         a Python of the person's own). Without a network it waits for one and goes on, unless an environment an earlier
@@ -2070,6 +2151,7 @@ class Controller:
         def stopped():
             if self._closed or self.cancelled.is_set():
                 raise StartStopped('FreeVideo startup cancelled')
+        self.end_service_ahead()
         waited = time.monotonic()
         while True:
             self.stage('open', label=PAGE_PREPARING)
@@ -2249,6 +2331,7 @@ class Controller:
             # An update that was offline or stopped midway left packages behind. Nothing of this installation runs here: what
             # held the address before a move may be an earlier FreeVideo of it that cannot be asked, so that start replaces
             # none, and only puts back what stopped midway.
+            self.end_service_ahead()
             self.stage('open', label=package_updates.LABEL)
             package_updates.update_at_start(selected['engine'], cancelled=self.cancelled.is_set, waiting=waiting,
                                             restore=lambda root, system: uv_restore.restore(root, system))
@@ -2264,37 +2347,13 @@ class Controller:
         self.server_log = Path(plain(directory / 'comfy.log'))
         save(Path(selected['engine']) / 'launcher/comfy-console.json',
              dict(log=str(self.server_log.relative_to(Path(selected['engine']) / 'launcher'))))
-        env = (self.child_environment() if self.child_environment is not None else
-               isolated_environment(selected['engine'], selected['source']))
-        from .installed_entry import SAFE_PATH
-        env.pop(SAFE_PATH, None)
-        env['PYTHONPATH'] = str(selected['source'])
-        env['PYTHONDONTWRITEBYTECODE'] = '1'
-        env.update(PYTHONUNBUFFERED='1', PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
-        from .proxy import bypass_local
-        if not loopback_host(parsed.hostname):
-            env = bypass_local(env, parsed.hostname)
-        env['FREEVIDEO_COMFY_LOG'] = str(self.server_log)
-        token = env[START_TOKEN_ENV] = secrets.token_hex(8)
+        command, env, ignored_keylog = self._service_start(selected, python, parsed, view)
+        token = secrets.token_hex(8)
         from . import service_note
-        env[service_note.ENV] = plain(directory)
-        from .engine_exit import SESSION_ENV
-        env[SESSION_ENV] = self.launcher_session
-        from .proxy_identity import ENV as HOP
-        self.hop_secret = env.get(HOP) or self.hop_secret
-        env[HOP] = self.hop_secret
-        from .launcher_bridge import ENV as BRIDGE
-        env.pop(BRIDGE, None)
-        if self.update_bridge:
-            env[BRIDGE] = str(self.update_bridge)
-        command = page_service_command(dict(selected, python=python, install_python=selected.get('python')), parsed.hostname, parsed.port or 80)
-        env.update(page_service_install_environment(dict(selected, install_python=selected.get('python'))))
+        # What only this start has; all else a service that waits was started with already (service_ready).
+        own = {'FREEVIDEO_COMFY_LOG': str(self.server_log), START_TOKEN_ENV: token, service_note.ENV: plain(directory)}
         context = dict(environment='freevideo-managed' if managed else 'existing-comfyui', custom_nodes='none',
                        host='freevideo-pages')
-        from .comfy_environment import configure_pages, drop_unwritable_ssl_keylog
-        env = configure_pages(env)   # several cards: a worker per card under this process
-        ignored_keylog = drop_unwritable_ssl_keylog(env)
-        env = launch_view.environment_view(env, view)
         from .windows_ux import external_python
         with self._server_lock, external_python(), io_path(self.server_log).open('wb') as log:
             if self._closed or self.cancelled.is_set():
@@ -2308,10 +2367,14 @@ class Controller:
             # Keep durable embedded output, but own the whole tree: Windows
             # Job / Linux supervisor also reclaim independently grouped model
             # workers when the launcher dies without running Python cleanup.
-            server = processes.popen(command, cwd=selected['source'], env=env, stdin=subprocess.DEVNULL,
-                stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
+            ready, self._ready_service = self._ready_service, None
+            server = ready and ready.take(command, selected['source'], env, more=own, log=plain(self.server_log))
+            context['loaded_ahead'] = server is not None
+            if server is None:
+                server = processes.popen(command, cwd=selected['source'], env=dict(env, **own), stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
             self.server = server
-            service_note.started(directory, token, urlsplit(url).port or 80, lambda: server.poll() is None)
+            note = service_note.started(directory, token, urlsplit(url).port or 80, lambda: server.poll() is None)
             self.unanswered_start = None
             # When it was started, so a crash record of Windows can be matched to this run (crash_event).
             self.server_started_at = time.time()
@@ -2334,6 +2397,7 @@ class Controller:
         # service that writes down when it is open has only not opened yet: another port would change nothing for it.
         wrong_since = None
         says_open = service_note.written_by(selected['source'])
+        ask_at = waiting_since + UNSAID_SECONDS[0]
         notes_steps = start_steps.written_by(selected['source'])
         still = start_steps.Still(directory, server) if notes_steps and not again else None
 
@@ -2389,6 +2453,11 @@ class Controller:
                 if server.returncode != 0 and own_code_broken(self._last_output(directory / 'comfy.log')):
                     raise BrokenCodeExit(message)
                 raise RuntimeError(message)
+            if says_open and now < ask_at and note.info() is None:
+                # It writes down that it is open the moment it is. Asking an address where nothing listens yet takes Windows seconds.
+                self.cancelled.wait(.05)
+                continue
+            ask_at = now + UNSAID_SECONDS[1]
             info = server_info(url)
             check = start_check(info, selected['root'], selected['engine'], selected['source'], token)
             checks[check] = checks.get(check, 0) + 1

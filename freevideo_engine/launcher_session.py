@@ -41,6 +41,7 @@ from .runtime_alias import checked_real_path
 # Background launcher release checks while the window stays open.
 CHECK_SECONDS = 30 * 60
 MODEL_FILE_MISSING = r'Missing or incomplete bundled file: models/|Bundled model file has incorrect size: '     # how a start of an offline installation ends (portable.verify)
+AHEAD_SECONDS = 2           # from a quiet window to the page service being loaded ahead (Session._service_ahead)
 SETTLE_SECONDS = 60
 # A dismissed update stays closed until the launcher is opened again (the state is in memory only);
 # a newer release reminds at once.
@@ -281,6 +282,7 @@ class Session:
     clients_polled = queue_polled = foreign_polled = receipt_polled = beside_polled = resume_until = resume_polled = bridge_polled = 0.
     beside_seen = None
     bridge_pending = False
+    _ahead_at = None        # when the page service begins to load beside the window (_service_ahead)
     update_moved = False   # Update was pressed in a Mac app that was moved while it runs: the window says what to do
     bridge_written = (0., None)
     update_checked = 0.
@@ -4865,6 +4867,19 @@ class Session:
         except OSError:
             pass
 
+    def _service_ahead(self):
+        """The window is there and the person has not pressed anything: the page service loads meanwhile (Controller.service_ahead).
+        Once for as long as nothing else happens, and not in the first moments, which are the window's."""
+        if self.smoke or self.controller.state.get('status') != 'ready':
+            self._ahead_at = None
+            return
+        now = time.monotonic()
+        if self._ahead_at is None:
+            self._ahead_at = now + AHEAD_SECONDS
+        elif self._ahead_at and now >= self._ahead_at:
+            self._ahead_at = 0
+            threading.Thread(target=self.controller.service_ahead, name='freevideo-service-ahead', daemon=True).start()
+
     def _tick_parts(self):
         self._look_at_connection()
         self._retry_after_driver()
@@ -4872,6 +4887,7 @@ class Session:
         if isinstance(self.controller, Controller) and not self.controller.busy:
             self.controller.check_server_exit()
             self.controller.check_shortcut()
+            self._service_ahead()
             # Read from the state: the look at the network links may have been the first to notice.
             ended = self.controller.state.get('engine_exit')
             if ended and ended is not self.exit_handled:
