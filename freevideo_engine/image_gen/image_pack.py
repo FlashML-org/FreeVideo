@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from .. import disk_space, download_parts, model_repair, network, provision, shared_file
 from ..keep_awake import awake_for
 from ..locking import runtime_lock, windows_open_error
+from ..file_ops import in_use
 from ..monitoring import save
 from ..failure_details import (DISK_DROPS, Redactor, disk_code, error_name, image_pack_busy_lock, image_pack_error_code, image_pack_write_details,
                                redacted_launcher_error)
@@ -1164,7 +1165,8 @@ def _transfer(plan, row, path, progress, check, background=None, diagnostic=None
         except ConnectionError as error:
             raise PackError('offline') from error
         except OSError as error:
-            if getattr(error, 'winerror', None) not in DISK_DROPS or not waited():
+            # Held by another program, for longer than who opens it waits: the other files of the model are not given up for that.
+            if getattr(error, 'winerror', None) not in DISK_DROPS and not in_use(error) or not waited():
                 raise
         except RuntimeError as error:
             offline = failures and all(reason in OFFLINE_TRANSFER_REASONS and
@@ -1250,7 +1252,7 @@ def _download_write_failure(path, size, error):
     """curl stopped because it could not write the download (exit 23), which names no cause. A full disk is said as
     one; otherwise FreeVideo writes the same place itself, and what the system answers is the reason on the card. The
     chain keeps curl's failure under that answer for the report. The second value: whether the disk only dropped out for a
-    moment (it says so, or can be written again already)."""
+    moment (it says so, or can be written again already), or another program holds the file."""
     partial = path.with_suffix(path.suffix + '.partial')
     try:
         have = partial.stat().st_size if partial.is_file() else 0
@@ -1268,7 +1270,7 @@ def _download_write_failure(path, size, error):
     if answer is not None:
         answer.__cause__ = error
     failure.__cause__ = answer or error
-    return failure, not left if answer is None else getattr(answer, 'winerror', None) in DISK_DROPS
+    return failure, not left if answer is None else getattr(answer, 'winerror', None) in (*DISK_DROPS, 32, 33)
 
 
 def _swap_record(folder, path, approved=None):

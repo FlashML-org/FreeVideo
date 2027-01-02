@@ -17,6 +17,7 @@ import shutil
 import threading
 
 from .long_paths import io_path, is_windows, plain
+from .shared_file import patiently
 
 FROM_BYTES = 100 * 10**6        # smaller files are over before several connections help
 PART_BYTES = 16 * 2**20
@@ -76,7 +77,9 @@ def join(partial, coming=None):
         if start > have or coming and count != coming.get(start, count):
             break
         if start + count > have:
-            with path.open('rb') as source, partial.open('ab') as output:
+            # Each part was written a moment ago: an antivirus that looks at it, or at the file it goes into, may refuse both for
+            # as long. There are a thousand parts in a large model, and one refusal would end the whole download.
+            with patiently(lambda: path.open('rb')) as source, patiently(lambda: partial.open('ab')) as output:
                 source.seek(have - start)
                 shutil.copyfileobj(source, output, 4 * 2**20)
                 output.flush()

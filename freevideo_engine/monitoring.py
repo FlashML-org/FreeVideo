@@ -76,13 +76,14 @@ def replace_bytes(path, data, *, temporary):
     shared_file.replace(temporary, path)
 
 
-def on_disk(*paths):
+def on_disk(*paths, tries=shared_file.TRIES):
     """Return once these files, all in one folder, would be there after a power loss: until then a file just written, and its
-    name, may be in the computer's memory only. Raises OSError when the disk does not say so."""
+    name, may be in the computer's memory only. Raises OSError when the disk does not say so. `tries`: of shared_file, for a large file,
+    which an antivirus looks at for longer."""
     from .shared_file import patiently
     for path in paths:
         # Windows does this only for a file opened for writing, which an antivirus looking at a new file refuses for a moment.
-        with patiently(lambda: open(io_path(path), 'r+b' if windows() else 'rb')) as stream:
+        with patiently(lambda: open(io_path(path), 'r+b' if windows() else 'rb'), tries=tries) as stream:
             _to_disk(stream.fileno())
     if paths and not windows():                          # Windows keeps the name with the file
         folder = os.open(io_path(paths[0]).parent, os.O_RDONLY)
