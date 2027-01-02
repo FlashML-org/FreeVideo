@@ -1,0 +1,1 @@
+export{Tc as afterDrop}from"./opening-BSoAKmYN.js";

@@ -14,11 +14,11 @@ LANG = sys.argv[3] if len(sys.argv) > 3 else 'zh'
 KEY = "() => (document.querySelector('.fvs-generate .fvs-key-label')?.textContent ?? '').replace(/\\u2060/g, '').trim()"
 FOOT = "() => (document.querySelector('.fvs-foot')?.textContent ?? '').replace(/\\u2060/g, '')"
 WORDS = dict(
-    zh=dict(size=r'(?<!约 )(?<![\d.])\d+\.\d GB，下载即同意各模型的许可证', then='装好后下载视频模型，然后生成这段视频', soon='下载完成后生成这段视频', both='下载并生成',
+    zh=dict(size=r'(?<!约 )(?<![\d.])\d+\.\d GB，下载即同意各模型的许可证', then='装好后下载视频模型，然后生成这段视频', soon='下载完成后自动生成。可以关闭此网页', both='下载并生成',
             editing='下载已完成，停止修改后自动开始。', wordless='下载已完成，写好提示词后自动开始。', cancel='取消',
             make='生成视频', retry='重试', again='重试安装', disk='磁盘空间不足', first='清晨码头上的一盏灯。', last='港口上空的一只红风筝。'),
     en=dict(size=r"(?<!About )(?<![\d.])\d+\.\d GB\. Downloading accepts each model.s license", then='The video model downloads after installation, then this video is made.',
-            soon='This video is made when the download finishes.', both='Download and generate',
+            soon='Generates on its own once the download finishes. You can close this page', both='Download and generate',
             editing='The download has finished. Starts when you stop editing.', wordless='The download has finished. Starts once a prompt is written.', cancel='Cancel', make='Generate video', retry='Retry',
             again='Retry installation', disk='The disk is full', first='A lantern on a quiet pier.', last='A red kite over the harbour.'))[LANG]
 bad, reached = [], []

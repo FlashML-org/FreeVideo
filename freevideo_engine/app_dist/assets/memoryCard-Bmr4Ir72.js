@@ -1,0 +1,1 @@
+export{el as cleanMemory}from"./creation-xfn1e_j5.js";

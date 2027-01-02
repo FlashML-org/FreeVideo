@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
-from freevideo_engine import accel_known, beside_install, chosen_model, model_folder, sampling_assets
+from freevideo_engine import accel_known, beside_install, chosen_model, model_folder, monitoring, sampling_assets, shared_file
 from freevideo_engine.image_gen.image_pack import PackError
 from freevideo_engine.locking import runtime_lock
 
@@ -124,6 +124,20 @@ class BesideInstallTest(Installed):
             for name in 'abc':
                 fetch(folder, dict(file=name), Path(folder) / name, lambda: None, lambda done: None)
         self.assertEqual((first, len(plans)), (['official', 'modelscope', 'modelscope'], 1))
+
+    def test_an_antivirus_that_looks_at_a_large_new_file_for_long_does_not_end_the_download(self):
+        """Windows lets nobody open it for writing meanwhile, which is how it is brought to the disk."""
+        refused = []
+
+        def opened(path, mode='r', *args, **kwargs):
+            if mode == 'r+b' and Path(path).name == '00.safetensors' and len(refused) < 2 * shared_file.TRIES:
+                refused.append(path)
+                raise PermissionError(errno.EACCES, 'Permission denied', str(path))
+            return open(path, mode, *args, **kwargs)
+        with mock.patch.object(shared_file, 'windows', return_value=True), mock.patch.object(monitoring, 'windows', return_value=True), \
+                mock.patch.object(shared_file, 'WAIT_SECONDS', .001), mock.patch.object(monitoring, 'open', opened, create=True):
+            self.install()
+        self.assertEqual((len(refused), self.look()['ready']), (2 * shared_file.TRIES, True))
 
     def test_the_base_once_and_each_lora_small_beside_it(self):
         entry = self.install()

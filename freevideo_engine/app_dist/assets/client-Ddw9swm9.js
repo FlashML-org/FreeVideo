@@ -1,0 +1,1 @@
+import{Ly as e}from"./opening-BSoAKmYN.js";export default e();

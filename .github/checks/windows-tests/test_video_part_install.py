@@ -289,6 +289,9 @@ class InstallTests(unittest.TestCase):
             newer.fetch, began = lambda *_: time.sleep(3), time.monotonic()
             self.assertFalse(self.bring(newer))
             self.assertLess(time.monotonic() - began, 2)
+        for one in threading.enumerate():           # it still holds the lock: Windows cannot take the folder away meanwhile
+            if one.name == 'freevideo-part-program':
+                one.join(5)
 
     def test_one_that_does_not_start_gives_way_to_the_one_before(self):
         self.install()

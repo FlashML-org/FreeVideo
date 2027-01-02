@@ -1,1 +1,0 @@
-export{l as videoFromPicture}from"./creation-2AyqQjqr.js";
