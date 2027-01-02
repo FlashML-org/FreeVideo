@@ -6,8 +6,11 @@ Each version is installed on a computer of its own (the real package, the publis
 times: the first time, once more after Windows let go of all files it kept in memory (near to a start after the computer was switched on, not the
 same), and at once again. The browser is Edge and was open before, as most people have one open; what Windows runs for a link names it.
 
-Told for each opening, in seconds from the click: `window` something of FreeVideo is on the screen, `own` its own window, `page` a window of the
-browser has FreeVideo's name, `drawn` the page drew something, `typed` a click into the field for the words and a letter arrived there. Then for a
+FreeVideo's own window does not open the page by itself: a person presses Launch FreeVideo in it. That is done here with the mouse, as soon as the key
+can be pressed. Told for each opening, in seconds from the double click: `window` something of FreeVideo is on the screen, `own` its own window,
+`pressed` that key, `answers` the page service takes connections, `address_open` the browser was given the address, `page` a window of the browser has
+FreeVideo's name, `drawn` the page drew something, `typed` a click into the field for the words and a letter arrived there; `from_the_press` is the
+time from the key to that letter. Then for a
 minute every wait above 0.3 s: of the page (`frame`), of a letter typed (`letter`) and of the page service (`service`), with the programs that
 worked or read from the drive meanwhile.
 
@@ -18,12 +21,14 @@ told every two seconds that somebody types, as its own page tells it.
 
 What stands in: the graphics card is one that is said to be there, and that file holds nothing. So loading onto a card is not in any number here: no
 waits in these numbers do not say that there are none on a computer with a card.
-The clicks and letters come from the browser's own interface for tools, not from a mouse. The last line is VERDICT: MEASURED or CANNOT TELL."""
+The clicks and letters in the page come from the browser's own interface for tools, not from a mouse. The last line is VERDICT: MEASURED or CANNOT TELL."""
 import asyncio
+import ctypes
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -257,17 +262,53 @@ class Service:
         self.thread.join(70)
 
 
-def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touched=True):
+def press_launch():
+    """The mouse on the key at the lower right of FreeVideo's own window, if it is there to be pressed: in full colour, and nothing over it."""
+    import first_click
+    user, gdi = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')
+    user.GetDC.restype, user.GetDC.argtypes, user.ReleaseDC.argtypes = ctypes.c_void_p, [ctypes.c_void_p], [ctypes.c_void_p, ctypes.c_void_p]
+    gdi.GetPixel.restype, gdi.GetPixel.argtypes = ctypes.c_uint32, [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    user.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    for window in first_click.windows_now():
+        edges = (ctypes.c_long * 4)()
+        if not user.GetWindowRect(window, edges):
+            continue
+        screen = user.GetDC(None)
+        try:
+            colours = [gdi.GetPixel(screen, edges[2] - 104 + aside, edges[3] - 48) for aside in (-50, 0, 50)]
+        finally:
+            user.ReleaseDC(None, screen)
+        if all(colour != 0xffffffff and (colour >> 16 & 255) - (colour & 255) > 140 for colour in colours):
+            user.SetCursorPos(edges[2] - 104, edges[3] - 33)
+            for what in (2, 4):          # the left button goes down and up
+                user.mouse_event(what, 0, 0, 0, 0)
+            return True
+    return False
+
+
+def answers(port):
+    try:
+        socket.create_connection(('127.0.0.1', port), .2).close()
+        return True
+    except OSError:
+        return False
+
+
+def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touched=True, press=press_launch, port=None):
     """One opening. `seen()` gives the names of what is on the screen now: 'window', 'own', 'page'."""
     work = Work()
     try:
-        began, clock, row, session, tried = time.time(), time.monotonic(), dict(window=None, own=None, page=None, drawn=None, typed=None), None, 0
+        began, clock, row, session, tried = time.time(), time.monotonic(), dict(window=None, own=None, pressed=None, answers=None, page=None, drawn=None, typed=None), None, 0
         click()
         passed, notes, covered, there = (lambda: round(time.monotonic() - clock, 2)), [], None, False
         while passed() < until:
             for name in seen():
                 if row.get(name) is None:
                     row[name] = passed()
+            if row['pressed'] is None and press():
+                row['pressed'] = passed()
+            if port and row['pressed'] is not None and row['answers'] is None and answers(port):
+                row['answers'] = passed()
             if session is None:
                 found = browser.page_of_freevideo()
                 if found:
@@ -289,6 +330,7 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
                     state = browser.value(session, 'window.__fv')
                     if state and state['typed'] is not None:
                         row['typed'] = round(state['origin'] / 1000 + state['typed'] / 1000 - began, 2)
+                        row['from_the_press'] = None if row['pressed'] is None else round(row['typed'] - row['pressed'], 2)
                         drawn = browser.value(session, DRAWN)
                         row['drawn'] = None if drawn is None else round((state['origin'] + drawn) / 1000 - began, 2)
                         break
@@ -426,9 +468,9 @@ def main():
         for name, folder in versions:
             version, place = back_check.Version(folder, work / (name + '-files')), work / name
             place.mkdir()
-            computer = back_check.Computer(place)
+            computer, port = back_check.Computer(place), back_check.free_port()
             computer.env.pop('CUDA_VISIBLE_DEVICES', None)
-            made = computer.code(version, install, version.update, computer.place, back_check.free_port(), python, work / 'machine.json')
+            made = computer.code(version, install, version.update, computer.place, port, python, work / 'machine.json')
             if made.returncode:
                 raise back_check.CannotTell('the installation was not made: ' + made.stderr[-1500:])
             home, icon = computer.place / 'FreeVideo-engine/launcher', None
@@ -456,7 +498,7 @@ def main():
                         print('NOTE a file of %d GB was written in %.0f s' % (MODEL // 2**30, time.monotonic() - began), flush=True)
                     if how.endswith(('forgotten', 'untouched')):
                         print('NOTE Windows let go of its files:', forget_files(), flush=True)
-                    row = followed(browser, icon, seen, watch=20 if how == 'first' else WATCH, model=how.startswith('model'), touched=how != 'model untouched')
+                    row = followed(browser, icon, seen, watch=20 if how == 'first' else WATCH, model=how.startswith('model'), touched=how != 'model untouched', port=port)
                     rows.append((name, how, row))
                     told(name, how, row)
                     picture(work, '%s-%s' % (name, how.replace(' ', '-')))
@@ -481,7 +523,7 @@ def main():
                 ahead.unlink(missing_ok=True)
     except (back_check.CannotTell, subprocess.SubprocessError, RuntimeError, StopIteration) as error:
         print('NOTE', str(error)[-3000:], flush=True)
-        for log in [path for path in work.rglob('*.log') if path.stat().st_size][:12]:
+        for log in sorted((path for path in work.rglob('*.log') if work / 'browser' not in path.parents and path.stat().st_size), key=lambda path: -path.stat().st_mtime)[:12]:
             print('NOTE the end of', log.name, log.read_text(encoding='utf-8', errors='replace')[-1200:], flush=True)
         picture(work, 'ended')
         print('VERDICT: CANNOT TELL')
