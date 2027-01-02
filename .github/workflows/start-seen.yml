@@ -7,6 +7,7 @@ on:
       - .github/workflows/start-seen.yml
       - .github/checks/start_seen.py
       - .github/checks/kept_files.py
+      - .github/checks/threads_ready.py
       - scripts/start_window.py
       - scripts/start_window/**
       - freevideo_engine/start_program.*
@@ -114,6 +115,12 @@ jobs:
         shell: pwsh
         run: |
           python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_start_program.Kept test_start_program.Source
+          exit $LASTEXITCODE
+      - name: A thread begun while a library is being loaded, and one that runs already
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          python -B .github/checks/threads_ready.py $env:RUNNER_TEMP/threads
           exit $LASTEXITCODE
       - name: FreeVideo.exe of this source
         if: ${{ !cancelled() }}

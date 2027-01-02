@@ -192,11 +192,11 @@ static const wchar_t *arguments(void)
     return at;
 }
 
-/* A message box of the program: FreeVideo's own windows are of another kind. */
+/* A message box of the program, from before it is to be seen: FreeVideo's own windows are of another kind. */
 static BOOL CALLBACK is_box(HWND window, LPARAM found)
 {
     wchar_t kind[32];
-    if (!IsWindowVisible(window) || !GetClassNameW(window, kind, 32) || wcscmp(kind, L"#32770")) return TRUE;
+    if (!GetClassNameW(window, kind, 32) || wcscmp(kind, L"#32770")) return TRUE;
     *(int *)found = 1;
     return FALSE;
 }
@@ -205,7 +205,7 @@ static BOOL CALLBACK is_box(HWND window, LPARAM found)
    stays: nobody is to see that, the next start unpacks its own files. */
 static void wait_kept(const PROCESS_INFORMATION *made)
 {
-    while (WaitForSingleObject(made->hProcess, 200) == WAIT_TIMEOUT) {
+    while (WaitForSingleObject(made->hProcess, 10) == WAIT_TIMEOUT) {
         int found = 0;
         if (!fv_start_waits()) break;
         EnumThreadWindows(made->dwThreadId, is_box, (LPARAM)&found);
@@ -221,6 +221,8 @@ static int start(int with_kept, DWORD *code)
     STARTUPINFOW mine, how;
     PROCESS_INFORMATION made;
     BOOL began;
+    int again = with_kept && fv_start_waits();      /* should it fail, it is started once more from here */
+    UINT errors = 0;
     if (!line) return 0;
     _snwprintf_s(line, room, _TRUNCATE, L"\"%ls\" %ls", program, arguments());
     /* Of how this start itself was begun only the way its window is to be shown is handed on. Once the small window has named itself for
@@ -235,10 +237,14 @@ static int start(int with_kept, DWORD *code)
     SetEnvironmentVariableW(L"_PYI_APPLICATION_HOME_DIR", with_kept ? kept : NULL);
     SetEnvironmentVariableW(L"_PYI_PARENT_PROCESS_LEVEL", with_kept ? L"0" : NULL);
     SetEnvironmentVariableW(L"PYINSTALLER_RESET_ENVIRONMENT", with_kept ? NULL : L"1");
-    SetEnvironmentVariableW(L"FREEVIDEO_START_WAITS", with_kept && fv_start_waits() ? L"1" : NULL);     /* start_program.open_anew */
+    SetEnvironmentVariableW(L"FREEVIDEO_START_WAITS", again ? L"1" : NULL);     /* start_program.open_anew */
     AllowSetForegroundWindow(ASFW_ANY);
+    /* Of a library that is no library any more Windows itself says so in a box, which is none of the program's and keeps it waiting.
+       Begun like this the program is told in place of the person, until its window is there (start_program.shown). */
+    if (again) { errors = SetErrorMode(SEM_FAILCRITICALERRORS); SetErrorMode(errors | SEM_FAILCRITICALERRORS); }
     began = CreateProcessW(program, line, NULL, NULL, FALSE, 0, NULL, NULL, &how, &made);
     *code = began ? 0 : GetLastError();
+    if (again) SetErrorMode(errors);
     free(line);
     if (!began) return 0;
     if (with_kept) wait_kept(&made);

@@ -724,6 +724,39 @@ class Source(unittest.TestCase):
         self.assertEqual(re.findall(r'how\.(\w+) = ([^;]+);', body), [('cb', 'sizeof(how)'), ('dwFlags', 'mine.dwFlags & STARTF_USESHOWWINDOW'), ('wShowWindow', 'mine.wShowWindow')])
         self.assertLess(body.index('ZeroMemory(&how'), body.index('how.cb'))
 
+    def test_windows_says_nothing_of_a_spoiled_library_where_the_program_is_started_once_more(self):
+        """Its box is none of the program's: it would stay, and the program wait behind it, while nobody looks for it."""
+        body = re.sub(r'/\*.*?\*/', '', SOURCE[SOURCE.index('static int start('):SOURCE.index('int WINAPI wWinMain')], flags=re.S)
+        self.assertIn('int again = with_kept && fv_start_waits();', body)
+        before, after = body.split('CreateProcessW(')
+        self.assertRegex(before, r'if \(again\) \{[^}]*SetErrorMode\(errors \| SEM_FAILCRITICALERRORS\);')
+        self.assertIn('if (again) SetErrorMode(errors);', after)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows alone has it')
+    def test_windows_speaks_again_once_the_window_is_there(self):
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        before = kernel.GetErrorMode()
+        self.addCleanup(kernel.SetErrorMode, before)
+        for waits, left in (('1', 0), (None, 1)):        # begun by someone else, what that one said of it stays
+            with self.subTest(waits=waits), patch.object(start_program, '_shown', []), patch.dict(os.environ):
+                os.environ.pop(start_program.WAITS, None)
+                if waits:
+                    os.environ[start_program.WAITS] = waits
+                kernel.SetErrorMode(before | 1)
+                start_program.shown()
+                self.assertEqual(kernel.GetErrorMode() & 1, left)
+
+    def test_only_rights_that_were_asked_for_make_an_administrators_start(self):
+        import ctypes
+        from types import SimpleNamespace
+        for kind, told, expected in ((1, 1, False), (2, 1, True), (3, 1, False), (1, 0, True)):          # never asked, asked and given, not given, unknown
+            def information(token, what, value, size, needed):
+                value._obj.value = kind
+                return told
+            with self.subTest(kind=kind, told=told), patch.object(ctypes, 'windll', SimpleNamespace(advapi32=SimpleNamespace(GetTokenInformation=information)), create=True):
+                self.assertIs(start_program._administrator(), expected)
+
 
 if __name__ == '__main__':
     unittest.main()

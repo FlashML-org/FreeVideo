@@ -355,7 +355,18 @@ def used():
 def shown():
     """The window is there: what goes wrong from now on is no failure to open."""
     _shown.append(True)
-    os.environ.pop(WAITS, None)         # nothing FreeVideo starts is to know of it
+    if os.environ.pop(WAITS, None) == '1':          # nothing FreeVideo starts is to know of it
+        _windows_speaks_again()
+
+
+def _windows_speaks_again():
+    """The small program had Windows tell FreeVideo alone, and not the person, of a library that cannot be loaded (start.c)."""
+    try:
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.SetErrorMode(kernel.GetErrorMode() & ~1)        # SEM_FAILCRITICALERRORS
+    except (AttributeError, OSError):
+        pass
 
 
 def forget():
@@ -403,10 +414,13 @@ def environment(program, env):
 
 
 def _administrator():
-    """Such a program takes those files from its own first process alone."""
+    """A program for which an administrator's rights were asked takes those files from its own first process alone. Told apart as the
+    small program does it (start.c): an administrator for whom Windows never asks is as anyone else."""
     try:
         import ctypes
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        kind, size = ctypes.c_uint32(), ctypes.c_uint32()
+        told = ctypes.windll.advapi32.GetTokenInformation(ctypes.c_void_p(-4), 18, ctypes.byref(kind), 4, ctypes.byref(size))     # this process's own; TokenElevationType
+        return not told or kind.value == 2          # TokenElevationTypeFull
     except (AttributeError, OSError):
         return True
 
