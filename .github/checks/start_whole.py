@@ -30,6 +30,7 @@ import threading
 import time
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 WAIT = .3           # seconds; a person notices
 WATCH = 60          # seconds after the first letter
 MODEL = 9 * 2**30   # bytes
@@ -356,6 +357,12 @@ def edge(folder):
     return subprocess.Popen([str(program), *flags, 'about:blank'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
 
 
+def installs(back_check):
+    """As back_check installs it, with this environment's Python and what its own start wrote down."""
+    return back_check.INSTALL.replace("machine = dict.fromkeys(", "python, known = sys.argv[7], json.loads(Path(sys.argv[8]).read_text(encoding='utf-8'))\nmachine = dict.fromkeys(", 1).replace(
+            "machine.update(ready=True,", "machine = dict({key: value for key, value in known.items() if not key.startswith('portable')}, comfy_root=str(files), source=str(deployed))\nmachine.update(ready=True,", 1)
+
+
 def main():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('this changes what Windows opens a link with, and ends programs: it runs only on a computer of GitHub that is thrown away afterwards')
@@ -415,9 +422,7 @@ def main():
         ahead = work / 'models/text_encoders/words.safetensors'
         machine.update(encoder=ahead.name, encoder_model_root=str(ahead.parents[1]))
         (work / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
-        # As back_check installs it, with this environment's Python and what its own start wrote down.
-        install = back_check.INSTALL.replace("machine = dict.fromkeys(", "python, known = sys.argv[7], json.loads(Path(sys.argv[8]).read_text(encoding='utf-8'))\nmachine = dict.fromkeys(", 1).replace(
-            "machine.update(ready=True,", "machine = dict(known, comfy_root=str(files))\nmachine.update(ready=True,", 1)
+        install = installs(back_check)
         for name, folder in versions:
             version, place = back_check.Version(folder, work / (name + '-files')), work / name
             place.mkdir()
