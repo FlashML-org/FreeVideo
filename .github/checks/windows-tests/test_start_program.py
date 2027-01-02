@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -64,6 +65,21 @@ class Case(unittest.TestCase):
                        patch.object(sys, '_MEIPASS', str(self.unpacked), create=True), patch.object(sys, 'executable', str(self.download))):
             change.start()
             self.addCleanup(change.stop)
+        started, made_up = subprocess.Popen, []
+        self.addCleanup(lambda: self.assertEqual(made_up, [], 'a made-up FreeVideo.exe was started'))         # said at the end: FreeVideo goes on after an error here
+
+        def start(command, *arguments, **options):
+            if 'FreeVideo' in str(command):         # it is made up, and Windows may ask about it in a box that nobody answers
+                made_up.append(str(command))
+                raise OSError('not started')
+            return started(command, *arguments, **options)
+        for change in (patch.object(subprocess, 'Popen', start), patch.object(start_program.open_anew, '__defaults__', (start,))):
+            change.start()
+            self.addCleanup(change.stop)
+        if sys.platform == 'win32':         # shown() changes it for the whole process
+            import ctypes
+            kernel = ctypes.windll.kernel32
+            self.addCleanup(kernel.SetErrorMode, kernel.GetErrorMode())
 
     def put(self, path, data):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -523,8 +539,11 @@ class Kept(Case):
         start_program.keep(self.program)
         startup_error.unpack_again()        # this one unpacked its own
         self.assertTrue((self.kept() / 'files.txt').is_file())
-        with patch.object(sys, '_MEIPASS', str(self.kept() / '_MEI00000000')):
-            startup_error.unpack_again()
+        with patch.object(sys, '_MEIPASS', str(self.kept() / '_MEI00000000')), patch.object(start_program.subprocess, 'Popen') as popen, \
+                patch.object(start_program.open_anew, '__defaults__', (popen,)):
+            self.assertTrue(startup_error.unpack_again())
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][0], str(self.download))
         self.assertFalse((self.kept() / 'files.txt').exists())
         self.assertTrue(start_program.keep(self.program))       # and that one keeps them anew
         self.assertEqual(len(list((self.home / 'opened').iterdir())), 1)

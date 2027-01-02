@@ -54,6 +54,7 @@ jobs:
           python -B scripts/start_window.py --out $env:RUNNER_TEMP/FreeVideo-start.exe
           exit $LASTEXITCODE
       - name: Its own cases
+        timeout-minutes: 10
         shell: pwsh
         run: |
           python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_start_program.Icon test_start_program.Fetched test_start_program.TakenAway test_start_program.Cleanup test_start_program.Source
@@ -113,6 +114,7 @@ jobs:
           python -B scripts/start_window.py --out $env:RUNNER_TEMP/FreeVideo-start.exe
           exit $LASTEXITCODE
       - name: Its own cases
+        timeout-minutes: 10
         shell: pwsh
         run: |
           python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_start_program.Kept test_start_program.Source
