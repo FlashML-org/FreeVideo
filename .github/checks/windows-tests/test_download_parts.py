@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from freevideo_engine import download_parts, network
+from freevideo_engine import download_parts, network, shared_file
 from freevideo_engine.long_paths import io_path, plain as network_plain
 from tests.test_network import bare_env
 
@@ -384,6 +384,22 @@ class SeveralConnections(unittest.TestCase):
             self.assertEqual(self.left(), ['model.safetensors.partial'])
             self.fetch(('modelscope', url + '/good'))
         self.assertEqual(self.path.read_bytes(), self.data)
+
+    def test_a_program_that_looks_at_each_new_part_holds_nothing_up_for_good(self):
+        """Windows: what was written a moment ago is refused while an antivirus looks at it, be it the part or the file it goes into."""
+        refused, usual = set(), Path.open
+
+        def opened(path, mode='r', *args, **kwargs):
+            key = path.name, mode
+            if (mode == 'rb' and '.at' in path.name or mode == 'ab') and key not in refused:
+                refused.add(key)
+                raise PermissionError(errno.EACCES, 'Permission denied', str(path))
+            return usual(path, mode, *args, **kwargs)
+        with patch.object(shared_file, 'windows', return_value=True), patch.object(shared_file, 'WAIT_SECONDS', .01), patch.object(Path, 'open', opened), \
+                site(self.data) as (_, url):
+            self.fetch(('modelscope', url + '/good'))
+        self.assertGreater(len(refused), 2)
+        self.assertEqual((self.path.read_bytes() == self.data, self.left()), (True, ['model.safetensors']))
 
     def test_two_large_files_at_once_share_the_connections(self):
         with site(self.data, pause=.02) as (server, url):
