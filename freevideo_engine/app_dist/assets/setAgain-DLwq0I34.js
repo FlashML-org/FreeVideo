@@ -1,1 +1,0 @@
-export{n as sayGone}from"./shared-D9i9h033.js";

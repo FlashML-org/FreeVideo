@@ -1,1 +1,0 @@
-import"./opening-DpIkTnRV.js";export{a as opened}from"./kinds-CsdK89F0.js";

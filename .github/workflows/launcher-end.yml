@@ -245,6 +245,11 @@ jobs:
           python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
           python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
+      - name: What the model SDKs read with, for the cases that need it
+        shell: pwsh
+        run: |
+          python -m pip install requests modelscope-hub -c constraints/engine.txt
+          exit $LASTEXITCODE
       - name: The files, and nothing skipped that should run
         shell: pwsh
         run: |

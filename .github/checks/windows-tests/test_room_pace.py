@@ -459,7 +459,8 @@ class GuardTest(unittest.TestCase):
 
     def test_a_guard_is_the_threads_own(self):
         from unittest import mock
-        with mock.patch.object(pace.budget, 'held', lambda device=None: False), pace.guard() as outer:      # a processor test: no torch here
+        with mock.patch.object(pace.budget, 'held', lambda device=None: False), mock.patch.object(pace.budget, 'read', lambda device=None: None), \
+                pace.guard() as outer:      # a processor test: no torch here
             with pace.guard() as inner:
                 pace.beat('sample', 1)
             self.assertEqual((inner.last is None, outer.last), (False, None))

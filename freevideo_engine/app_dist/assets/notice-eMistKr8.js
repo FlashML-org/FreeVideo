@@ -1,1 +1,0 @@
-export{F_ as currentNotice,I_ as dismissNotice,L_ as notify,R_ as onNotice}from"./opening-DpIkTnRV.js";

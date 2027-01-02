@@ -1,1 +1,0 @@
-export{Zd as freeSpot}from"./opening-DpIkTnRV.js";
