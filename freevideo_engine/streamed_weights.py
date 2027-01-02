@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from .around_cache import REFUSED, SECTOR, held, open_file, read_at, supported
+from .room.disk import REFUSED, SECTOR, held, open_file, read_at, supported
 
 
 _TORCH_DTYPES = {'BOOL': 'bool', 'U8': 'uint8', 'I8': 'int8', 'I16': 'int16',

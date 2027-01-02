@@ -185,6 +185,17 @@ class QwenImage21TextProjection(nn.Module):
         return self.out_layer(hidden_states)
 
 
+# Rows (latent patches and words) the feed-forward works on at a time on a CUDA card. It is three times as wide as the model and
+# holds up to three such tensors at once: 2.3 GiB for a 4 MP picture from four others, most of what a step needs beside its weights.
+# Every slice is the same arithmetic on the same rows (int8 activations carry one scale per row), so the result does not change.
+# A multiple of the rows a LoRA's branch takes at a time (qwen_lora._CHUNK): those are floating-point products, cut where they were.
+ROW_SLICE = 8192
+
+
+def _in_slices(hidden_states):
+    return hidden_states.is_cuda and hidden_states.shape[-2] > ROW_SLICE
+
+
 class QwenImage21SwiGLUFeedForward(nn.Module):
     def __init__(self, hidden_size: int, mlp_hidden_size: int):
         super().__init__()
@@ -194,6 +205,18 @@ class QwenImage21SwiGLUFeedForward(nn.Module):
         self.activation_fn = nn.SiLU()
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        if not _in_slices(hidden_states):
+            return self._rows(hidden_states)
+        out = None
+        for start in range(0, hidden_states.shape[-2], ROW_SLICE):
+            part = self._rows(hidden_states[..., start:start + ROW_SLICE, :])
+            if out is None:
+                out = part.new_empty(hidden_states.shape[:-1] + part.shape[-1:])
+            out[..., start:start + part.shape[-2], :] = part
+            del part
+        return out
+
+    def _rows(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.out(self.activation_fn(self.gate_layer(hidden_states)) * self.proj(hidden_states))
 
 

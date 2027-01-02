@@ -10,22 +10,25 @@ is shown. Nothing in it is run: each field is checked and only the ones the page
 When the stop switch stops every third-party plugin, the list is empty, index_ready is false (the page says the
 list is coming soon) and `paused` says why.
 
-Pictures: the newest version's picture is a file in its repository at that version's commit. The pictures of the
-first PREVIEWS_AT_MOST plugins (the newest first) are fetched from raw.githubusercontent.com at that commit (a commit names its
-files' contents), at most PREVIEW_BYTES each, kept only when they are a PNG, JPEG or WebP, and served from this
-computer (`preview` is that local address; null until it is here). The icons of the first ICONS_AT_MOST come the same way,
-small square PNGs only (`icon_url`, there once the icon is here).
+Pictures: the newest version's picture and its icon (a small square PNG) are files in its repository at that version's commit (a commit
+names its files' contents). Each is fetched from raw.githubusercontent.com when the page shows it (picture_now, icon_now), kept only when
+it is what it says, and served from this computer at `preview` and `icon_url`. The icons of the newest FIRST_ICONS come with the list, so
+that the first screen has them. What was not shown for longest goes.
 
-avatar: GitHub's static picture of the author's account (avatars.githubusercontent.com/u/<id>?v=4), or for FreeVideo's
-own account the copy inside FreeVideo (OFFICIAL_AVATAR, served from this computer), or null.
+avatar: the picture of the author's account, served from this computer (plugin_faces; for FreeVideo's own account the copy inside
+FreeVideo, OFFICIAL_AVATAR), or null. login: that account. icon_url is the avatar for a plugin that brings no icon of its own.
 """
 import base64
 import binascii
 import calendar
+import contextlib
+import hashlib
 import json
 import os
 import re
+import threading
 import time
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -35,13 +38,17 @@ from . import plugin_host, plugin_install
 CATALOG = '.catalog.json'          # {serial, at, plugins: {id: summary row}}
 SIGNED = '.catalog_signed.json'    # {signed: {roots, snapshot}, summary: base64}: the same list as it was signed (codes())
 PREVIEWS = '.catalog_previews'     # <folder>-<commit>.<png|jpg|webp>
-PREVIEWS_AT_MOST = 24
-ICONS_AT_MOST = 100      # small ones (plugin_registry.png_icon); the rest show their first letter
+FIRST_ICONS = 24
+KEPT_AT_MOST = 600       # icons, and the pictures of those whose page was opened
+MISSED_SECONDS = 600     # one that did not come is asked for again after this long
+SHOWN_SECONDS = 4        # the page waits for one
+SILENT_SECONDS = 60      # GitHub did not answer: what the page shows is not asked for meanwhile, as its few connections would all wait
+AT_ONCE = 6              # that the page shows, fetched together
 PREVIEW_BYTES = 2_000_000
 FRESH_DAYS = 14
 FETCH_SECONDS = 10
 PICTURE_SECONDS = 30     # one picture, to its last byte
-PICTURES_SECONDS = 120   # all the pictures of one read together: the next read of the stops waits behind them
+PICTURES_SECONDS = 60    # all the icons of one read together: the next read of the stops waits behind them
 GITHUB_REPO = re.compile(r'https://github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/((?!\.\.?$)[A-Za-z0-9._-]{1,100})')
 PREVIEW_PATH = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}\.(?:png|jpg|jpeg|webp)', re.I)
 HEX40 = re.compile(r'[0-9a-f]{40}')
@@ -129,6 +136,7 @@ def keep(fetch, snapshot, signed=None):
     _write(_path(), dict(serial=snapshot['serial'], at=int(time.time()), plugins=plugins))
     if signed and SUMMARY in read:
         _write(plugin_host.root() / SIGNED, dict(signed=signed, summary=base64.b64encode(read[SUMMARY]).decode('ascii')))
+    _told(_kept() or {})        # so that the page need not wait for it
     return plugins
 
 
@@ -172,13 +180,51 @@ def stands_in():
     return {i: tuple(one for one in row['stands_in'] if isinstance(one, str)) for i, row in _signed().items() if isinstance(row.get('stands_in'), list)}
 
 
+_lists = {}      # {path: (the file's stamp, its plugins, [what _told made of them])}
+_telling = threading.Lock()
+
+
 def _kept():
+    """The plugins of the list kept here, or None. Read again only when the file changed; not to be changed by who asks."""
+    path = _path()
     try:
-        value = json.loads(_path().read_text(encoding='utf-8'))
+        info = os.stat(path)
+        stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+        known = _lists.get(str(path))
+        if known is None or known[0] != stamp:
+            value = json.loads(path.read_text(encoding='utf-8'))
+            plugins = value.get('plugins') if isinstance(value, dict) else None
+            known = _lists[str(path)] = (stamp, plugins if isinstance(plugins, dict) else None, [])
     except (OSError, ValueError):
         return None
-    plugins = value.get('plugins') if isinstance(value, dict) else None
-    return plugins if isinstance(plugins, dict) else None
+    return known[1]
+
+
+def _told(plugins):
+    """{id: what the page is told of it that the list alone decides}: made once for a list, however often the page is opened."""
+    known = _lists.get(str(_path()))
+    made = known[2] if known is not None and known[1] is plugins else []
+    with _telling:          # asked for twice at once: made once, and given only whole
+        if not made:
+            made.append({i: told for i, row in plugins.items() if (told := _told_of(i, row, plugins))})
+        return made[0]
+
+
+def _told_of(plugin_id, row, plugins):
+    from . import plugin_faces, plugin_registry
+    name = _text(row.get('name'), 80) if isinstance(row, dict) and isinstance(plugin_id, str) and plugin_registry.ID.fullmatch(plugin_id) else None
+    if name is None:
+        return None
+    repository = row.get('repository')
+    return dict(
+        id=plugin_id, name=name, author=_text(row.get('author'), 39) or plugin_id.split('/', 1)[0], said=_text(row.get('sentence'), 200) or '',
+        **listed_words(row.get('i18n')), **plugin_faces.of_row(row), updated=_updated(row) or None,
+        kind=row.get('kind') if row.get('kind') in KINDS else None, does=[p for p in PERMISSIONS if p in (row.get('permissions') or [])],
+        licence=_licence(row.get('licence')), restricted=row.get('restricted') is True,
+        preview='/freevideo/plugins/catalog/%s/preview' % plugin_id if _picture(plugin_id, row) else None,
+        **_icon_address(plugin_id, row), version=_newest(row),
+        report_url=repository + '/issues' if isinstance(repository, str) and GITHUB_REPO.fullmatch(repository) else None,
+        **_detail(plugin_id, row, plugins), **_brings(row))
 
 
 # FreeVideo's own picture ships with FreeVideo, so the official plugins show it offline and before the
@@ -190,13 +236,6 @@ OFFICIAL_AVATAR_FILE = Path(__file__).resolve().parent / 'assets' / 'flashml-org
 def ids():
     """The ids in the plugin list as last read here; empty before the first read."""
     return set(_kept() or ())
-
-
-def _avatar(value):
-    from . import plugin_registry
-    if value == plugin_registry.AVATAR % plugin_registry.OFFICIAL_ACCOUNT['id']:
-        return OFFICIAL_AVATAR
-    return value if isinstance(value, str) and plugin_registry.AVATAR_RE.fullmatch(value) else None
 
 
 def _updated(row):
@@ -267,51 +306,92 @@ def _download(address):
     return data if len(data) <= PREVIEW_BYTES else None
 
 
-def fetch_pictures(plugins=None, *, download=None):
-    """The icons of the first ICONS_AT_MOST plugins, the newest first, and the pictures of the first PREVIEWS_AT_MOST, fetched when not here yet; the others removed.
-    A picture that fails is left out (no picture shown) and tried again at the next read of the index."""
-    plugins = _kept() if plugins is None else plugins
+_coming, _locks, _missed, _places = threading.Lock(), {}, {}, threading.BoundedSemaphore(AT_ONCE)
+_silent = {}     # {missed: how many in a row had no answer, until: when the pictures' host is asked again, monotonic}
+
+
+def _come(stem, address, *, seconds=None, download=None):
+    """The file of a picture kept here, fetched first where it is not: once for all who ask for it together. None when it does not come."""
+    path = _local_picture(stem)
+    if path:
+        with contextlib.suppress(OSError):
+            if time.time() - path.stat().st_mtime > 86400:
+                os.utime(path)      # shown lately
+        return path
+    with _coming:
+        one = _locks.setdefault(stem, threading.Lock())
+    with one:
+        path = _local_picture(stem)
+        if path or time.monotonic() - _missed.get(stem, -MISSED_SECONDS) < MISSED_SECONDS:
+            return path
+        with _places:
+            if time.monotonic() < _silent.get('until', 0):
+                return None
+            try:
+                data = plugin_install._within(seconds or SHOWN_SECONDS, lambda _until: (download or _download)(address))
+            except urllib.error.HTTPError:      # it answered: this one is not there
+                data = None
+            except Exception:   # noqa: BLE001 - offline, cut short: no picture this time, and none of the others for a while
+                _silent['missed'] = _silent.get('missed', 0) + 1
+                if _silent['missed'] > 1:       # one alone may be that picture's own trouble
+                    _silent['until'] = time.monotonic() + SILENT_SECONDS
+                _missed[stem] = time.monotonic()
+                return None
+            _silent.clear()
+        if not _keep_picture(stem, data or b''):
+            _missed[stem] = time.monotonic()
+    return _local_picture(stem)
+
+
+def _keep_picture(stem, data):
     from .plugin_registry import png_icon
-    download = download or _download
-    if not plugins:
-        return 0
+    kind = _kind_of(data)
+    if kind is None or stem.endswith('.icon') and not png_icon(data):
+        return False
     folder = plugin_host.root() / PREVIEWS
-    icons, pictures = {}, {}
-    for plugin_id, row in sorted(plugins.items(), key=lambda item: _updated(item[1]) if isinstance(item[1], dict) else '', reverse=True):
-        for find, most, kept in ((_icon, ICONS_AT_MOST, icons), (_picture, PREVIEWS_AT_MOST, pictures)):
-            found = find(plugin_id, row) if isinstance(row, dict) and len(kept) < most else None
-            if found:
-                kept[found[1]] = found[0]
-    wanted = {**icons, **pictures}
-    fetched, began = 0, time.monotonic()
-    for stem, address in wanted.items():
-        if _local_picture(stem):
-            continue
-        left = began + PICTURES_SECONDS * (.5 if stem in icons else 1) - time.monotonic()      # the icons leave half of it to the pictures
-        if left <= 0:   # the rest come with the next reads
-            continue
-        try:
-            data = plugin_install._within(min(left, PICTURE_SECONDS), lambda _until, address=address: download(address))
-        except Exception:   # noqa: BLE001 - offline, not found, cut short: no picture this time
-            continue
-        kind = _kind_of(data or b'')
-        if kind is None or stem in icons and not png_icon(data):
-            continue
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            temporary = folder / ('%s.tmp' % stem)
-            temporary.write_bytes(data)
-            os.replace(temporary, folder / ('%s.%s' % (stem, kind)))
-            fetched += 1
-        except OSError:
-            continue
     try:
-        for path in folder.iterdir():
-            if path.stem not in wanted or path.suffix == '.tmp':
-                path.unlink()
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / ('%s.tmp' % stem)
+        temporary.write_bytes(data)
+        os.replace(temporary, folder / ('%s.%s' % (stem, kind)))
+        here = sorted(((one.stat().st_mtime, one) for one in folder.iterdir()), key=lambda row: row[0], reverse=True)
+        for _, one in here[KEPT_AT_MOST:]:
+            one.unlink(missing_ok=True)
+        return True
     except OSError:
-        pass
-    return fetched
+        return False
+
+
+def fetch_pictures(plugins=None, *, download=None):
+    """The icons of the newest plugins, which the first screen of the list shows, where they are not here yet: how many came."""
+    plugins = _kept() if plugins is None else plugins
+    rows = [(i, row) for i, row in (plugins or {}).items() if isinstance(row, dict)]
+    came, began = 0, time.monotonic()
+    for plugin_id, row in sorted(rows, key=lambda item: _updated(item[1]), reverse=True)[:FIRST_ICONS]:
+        found, left = _icon(plugin_id, row), began + PICTURES_SECONDS - time.monotonic()
+        if left <= 0:   # the page asks for the rest as it shows them
+            break
+        if found and not _local_picture(found[1]):
+            came += _come(found[1], found[0], seconds=min(left, PICTURE_SECONDS), download=download) is not None
+    return came
+
+
+def picture_now(plugin_id):
+    """(file, content type) of a listed plugin's picture, fetched when it is not here; or None."""
+    row = (_kept() or {}).get(plugin_id)
+    found = None if _official_picture(plugin_id) or not isinstance(row, dict) else _picture(plugin_id, row)
+    if found:
+        _come(found[1], found[0], seconds=FETCH_SECONDS)        # a larger file, and one alone: its plugin's page is open
+    return picture(plugin_id, row)
+
+
+def icon_now(plugin_id):
+    """The file of a listed plugin's icon, fetched when it is not here; or None."""
+    row = (_kept() or {}).get(plugin_id)
+    found = _icon(plugin_id, row) if isinstance(row, dict) else None
+    if found:
+        _come(found[1], found[0])
+    return icon(plugin_id, row)
 
 
 def picture(plugin_id, row=None):
@@ -335,8 +415,12 @@ def icon(plugin_id, row=None):
 
 
 def _icon_address(plugin_id, row):
-    """Where the page gets it, another address for another version; {} while it is not here."""
-    return dict(icon_url='/freevideo/plugins/catalog/%s/icon?v=%s' % (plugin_id, row['icon']['commit'][:12])) if icon(plugin_id, row) else {}
+    """Where the page gets it, another address for another version. The author's picture where it brings none, {} without one."""
+    if not _icon(plugin_id, row):
+        from . import plugin_faces
+        face = plugin_faces.of_row(row)['avatar']
+        return dict(icon_url=face) if face else {}
+    return dict(icon_url='/freevideo/plugins/catalog/%s/icon?v=%s' % (plugin_id, row['icon']['commit'][:12]))
 
 
 PREVIEW_MOST = 512 * 1024
@@ -428,10 +512,17 @@ def plugin_registry_folder(path):
     return bool(plugin_registry.FOLDER_RE.fullmatch(path))
 
 
+def _readme_of(plugin_id, row):
+    """Where its README is read, unless its repository is known to have none."""
+    from . import plugin_readme
+    place = plugin_readme.of_row(row)
+    return dict(readme='/freevideo/plugins/catalog/%s/readme' % plugin_id) if place is None and row.get('repository') or not plugin_readme.has_none(place) else {}
+
+
 def _detail(plugin_id, row, plugins):
     """The detail page's fields this list has (each optional, a block without one is not shown)."""
     from . import plugin_registry, plugin_share, plugin_usage
-    out = dict(share_url=plugin_share.link(plugin_id) + '/')
+    out = {}
     repository = row.get('repository')
     if isinstance(repository, str) and GITHUB_REPO.fullmatch(repository):
         out['source'] = repository
@@ -440,6 +531,9 @@ def _detail(plugin_id, row, plugins):
                 and isinstance(folder.get('path'), str) and len(folder['path']) <= 200
                 and plugin_registry_folder(folder['path'])):
             out['source'] = '%s/tree/%s/%s' % (repository, folder['commit'], folder['path'])
+    share = plugin_share.shared(plugin_id, out.get('source'))
+    if share:
+        out['share_url'] = share
     published = row.get('published')
     if isinstance(published, str) and STAMP.fullmatch(published):
         out['published'] = published
@@ -508,8 +602,10 @@ def about(ids):
     """{index_ready, plugins: [{id, name, i18n?, state, freevideo?}]} of the plugins named, for the cards of a canvas that uses them: what the
     signed list as last read here says, never the network. name: None where the list has none. state: 'installed',
     'can_install', 'needs_freevideo' (`freevideo`: the version it needs, or a later one), 'not_compatible' (no update of FreeVideo helps),
-    'paused' or 'withdrawn' (the stop switch), 'not_listed'; None while the list was never read (index_ready is false then)."""
-    from . import plugin_install, plugin_registry, plugin_stop
+    'paused' or 'withdrawn' (the stop switch), 'not_listed'; None while the list was never read (index_ready is false then).
+    gone: true for one uninstalled here; `url` too where it came from a GitHub address that the list does not have."""
+    from . import plugin_github, plugin_install, plugin_registry, plugin_row_actions, plugin_stop
+    uninstalled = plugin_row_actions.gone()
     kept = _kept() if plugin_stop.index_ready() else None
     installed = {m['id'] for _, m, _ in plugin_host.here() if m is not None and not plugin_host.is_available(m['id'])}
     try:
@@ -535,6 +631,13 @@ def about(ids):
                     needs = _newer_freevideo(row, freevideo_version) if here == 'incompatible' else None
                     state = 'needs_freevideo' if needs else 'not_compatible'
                     said.update(dict(freevideo=needs) if needs else {})
+        was = uninstalled.get(plugin_id) if state != 'installed' else None
+        if was:
+            said.update(name=said['name'] or _text(was.get('name'), 80), gone=True)
+            if row is None and state in ('not_listed', None):
+                with contextlib.suppress(plugin_github.Refused):
+                    plugin_github.parse(was.get('url'))
+                    said['url'] = was['url']
         out.append(dict(said, state=state))
     return dict(index_ready=kept is not None, plugins=out)
 
@@ -563,26 +666,43 @@ def catalog(*, now=None):
     except Exception:   # noqa: BLE001 - a build without a product version (a source checkout): every range fits
         freevideo_version = None
     entries = []
-    for plugin_id, row in plugins.items():
-        if not (isinstance(row, dict) and isinstance(plugin_id, str) and plugin_registry.ID.fullmatch(plugin_id)) \
-                or plugin_id in stopped:
+    for plugin_id, told in _told(plugins).items():
+        if plugin_id in stopped:
             continue
-        name = _text(row.get('name'), 80)
-        if name is None:
-            continue
-        owner = plugin_id.split('/', 1)[0]
-        repository = row.get('repository')
-        report = repository + '/issues' if isinstance(repository, str) and GITHUB_REPO.fullmatch(repository) else None
-        found = picture(plugin_id, row)
-        entries.append(dict(
-            id=plugin_id, name=name, author=_text(row.get('author'), 39) or owner, said=_text(row.get('sentence'), 200) or '', **listed_words(row.get('i18n')),
-            avatar=_avatar(row.get('avatar')),
-            updated=_updated(row) or None, fresh=_fresh(row, now), kind=row.get('kind') if row.get('kind') in KINDS else None,
-            does=[p for p in PERMISSIONS if p in (row.get('permissions') or [])],
-            licence=_licence(row.get('licence')), restricted=row.get('restricted') is True,
-            preview='/freevideo/plugins/catalog/%s/preview' % plugin_id if found else None,
-            **_icon_address(plugin_id, row), version=_newest(row), report_url=report, **_stands(_here(plugin_id, row, installed, freevideo_version)),
-            **_detail(plugin_id, row, plugins), **_brings(row)))
+        row = plugins[plugin_id]
+        entries.append(dict(told, fresh=_fresh(row, now), **_readme_of(plugin_id, row), **_stands(_here(plugin_id, row, installed, freevideo_version)),
+                            **(dict(preview='/freevideo/plugins/catalog/%s/preview' % plugin_id) if plugin_id.startswith('freevideo/') and _official_picture(plugin_id) else {})))
     entries.sort(key=lambda e: e['id'])
     entries.sort(key=lambda e: e['updated'] or '', reverse=True)
     return dict(index_ready=True, paused=False, entries=entries)
+
+
+_sent = {}      # the plugins folder -> (what the answer was made of, its bytes, their ETag)
+_sending = threading.Lock()
+SENT_SECONDS = 600      # what goes by the clock (`fresh`) is looked at again after so long
+
+
+def sent():
+    """(the bytes of `catalog`'s answer, their ETag): with thousands of plugins it takes half a second to put together, and is the same
+    each time the page is opened until the list, the stop switch, what is installed or what is known of a README changes. None while
+    there is no list to show."""
+    from . import plugin_readme, plugin_registry, plugin_stop
+    plugins = _kept()
+    if not plugins or plugin_stop.paused() or not plugin_stop.index_ready():
+        return None
+    try:
+        version = plugin_registry.current_product_version()
+    except Exception:   # noqa: BLE001 - as in catalog
+        version = None
+    place = str(_path())
+    of = (_lists[place][0], frozenset(plugin_stop.switch()['plugins']), frozenset(m['id'] for _, m, _ in plugin_host.here() if m is not None),
+          version, plugin_readme.how_many_have_none(), int(time.time() // SENT_SECONDS))
+    with _sending:
+        known = _sent.get(place)
+        if known is None or known[0] != (of, plugin_host.engine_packages_said()):
+            value = catalog()
+            if not value['entries']:
+                return None
+            data = json.dumps(value).encode('utf-8')
+            known = _sent[place] = ((of, plugin_host.engine_packages_said()), data, '"%s"' % hashlib.sha256(data).hexdigest()[:32])
+        return known[1:]

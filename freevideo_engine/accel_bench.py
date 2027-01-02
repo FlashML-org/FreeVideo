@@ -10,6 +10,7 @@ import copy
 import json
 import time
 
+from .plugin_pieces import RULE
 from .accel_known import for_references
 from .schemes import read, resolve
 
@@ -23,7 +24,7 @@ ATTENTION = {'attention_global', 'attention_window'}
 
 # Why a piece of a stack cannot be used here, as hitches() says it: whoever shows it has words for every one of them. What is turned
 # off by the person, and what stands behind another one in its place, is in nobody's way.
-REASONS = ('card_50', 'machine', 'kernel', 'not_installed', 'not_offered', 'misplaced', 'against', 'lost_needs', 'needs', 'needed', 'params', 'second_steps', 'unknown', 'unreadable')
+REASONS = ('card_50', 'machine', 'kernel', 'not_installed', 'not_offered', 'misplaced', 'against', 'lost_needs', 'needs', 'needed', 'params', 'second_steps', 'unknown', 'unreadable', 'plugin_off', 'plugin_stopped', 'plugin_removed', 'failed')
 QUIET = ('off', 'covered')
 SETTINGS = ('params', 'second_steps')       # the piece itself can be used: only how it is set cannot
 
@@ -109,6 +110,8 @@ class Bench:
         """Slots that take the same pieces belong together, such as the two places attention is worked out in."""
         found, slots = [], self.slots
         for slot in slots:
+            if slot == RULE:        # a line beside the steps and no list of the page (Page._samplers)
+                continue
             pieces = {i for i, piece in self.data['pieces'].items() if slot in piece['slots'] and piece.get('state') != 'planned'}
             group = next((group for group in found if group['pieces'] & pieces), None)
             if group is None:
@@ -363,15 +366,20 @@ class Bench:
             cache = next((identity for slot, identity in used if slot == 'step_cache'), None)
             if any(note['id'] == cache and note['code'] == 'no_effect' for note in got['notes']):
                 cache = None                # with so few steps it skips none: as fast as without it
-            self._plans[key] = dict(sampler=got['sampler'], step_cache=cache.split('/')[-1] if cache else None, fast=quick,
-                                    request=self.request(stack) if self.request else {})
+            self._plans[key] = dict(sampler=got['sampler'], step_cache=cache and (self.data['pieces'][cache].get('brought') or {}).get('name', cache.split('/')[-1]), fast=quick,
+                                    request=self._timed_request(stack))
         return self._plans[key]
+
+    def _timed_request(self, stack):
+        """The request of a stack without what changes no time: how the steps are taken."""
+        asked = self.request(stack) if self.request else {}
+        return {name: value for name, value in asked.items() if name != RULE} if asked and RULE in asked else asked
 
     def estimate(self, stack):
         """{seconds, left_out}. `left_out`: places where the stack has what no time is kept for; there is no figure then, as it
         would be another stack's."""
         slots, used = self.slots_of(stack), {slot for slot, _ in self._used(stack)}
-        left = [name for name in slots if name in used and name not in TIMED]
+        left = [name for name in slots if name in used and name not in TIMED and name != RULE]           # as many steps, each as long
         known = self.seconds is not None and self.resolved(stack)['state'] != 'cannot_run' and not left and self.plan(stack)['request'] is not None
         return dict(seconds=self.seconds(self.plan(stack)) if known else None, left_out=left)
 

@@ -15,7 +15,11 @@ On each computer both versions are opened, an odd turn the new one first, an eve
   updated      (the last release's computer) the new version came as a whole package: the desktop icon, which still names the old file
 Every line says the seconds from the click to the window, and whether that window was in front.
 
-The last line is VERDICT: PASS, NOTHING OPENED (after some click no window of the new version came within OPENS seconds, or not one
+On the first computer the new version is opened three more times, and its window is asked for 25 seconds whether it answers. A window that
+does not is the one of which people say that it hangs. Twice longer than SILENT without an answer is red, and then the line of the program
+is looked for that its window's thread stood at (py-spy, in one opening more). Once is only said: these computers are busy with themselves too.
+
+The last line is VERDICT: PASS, DID NOT ANSWER (see above), NOTHING OPENED (after some click no window of the new version came within OPENS seconds, or not one
 window was there in the end) or CANNOT TELL (something of the check itself did not work). Only the new version decides, what it does after the
 last release's file was updated to it included. When the last release alone opened nothing, that is said and is no red: it is out already.
 At the end the last release asks the real servers three times whether there is a newer version, in the way its key does.
@@ -27,12 +31,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 
 import back_check
 import real_update
 
 OPENS = 150
+SILENT = .3
 CannotTell = back_check.CannotTell
 
 
@@ -156,6 +162,56 @@ def press_x(number):
         raise CannotTell('its window did not take the X')
 
 
+def longest_silence(click, seconds=25):
+    """(seconds from the click to the window, the longest time it then gave no answer, when that was); None where no window came."""
+    from ctypes import wintypes
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.SendMessageTimeoutW.argtypes = wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)
+    user.IsWindow.argtypes = (wintypes.HWND,)
+    began, window = time.monotonic(), None
+    click()
+    while window is None and time.monotonic() - began < OPENS:
+        window = next(iter(windows_now()), None)
+        time.sleep(.01)
+    if window is None:
+        return None
+    shown, longest, at, since = time.monotonic(), 0., 0., None
+    while time.monotonic() - shown < seconds:
+        asked = time.monotonic()
+        if not user.IsWindow(window):       # another one in its place, or none for the moment: that is no silence
+            window, since = next(iter(windows_now()), window), None
+            time.sleep(.05)
+            continue
+        said = bool(user.SendMessageTimeoutW(window, 0, 0, 0, 0, 200, ctypes.byref(ctypes.c_size_t())))
+        since = asked if since is None else since
+        if time.monotonic() - since > longest:
+            longest, at = time.monotonic() - since, since - shown
+        if said:
+            since = None
+            time.sleep(.02)
+    return shown - began, longest, at
+
+
+def stood_at(click, work, seconds=25):
+    """Where the window's thread stood in one opening more, the most often first. It decides nothing."""
+    from collections import Counter
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'py-spy==0.4.1'], check=True, timeout=120)
+    click()
+    end = time.monotonic() + OPENS
+    while not windows_now() and time.monotonic() < end:
+        time.sleep(.01)
+    out, count = work / 'stood-at.txt', Counter()
+    subprocess.run([str(Path(sysconfig.get_path('scripts')) / 'py-spy.exe'),
+                    'record', '--pid', str(next(iter(windows_now().values()))), '--duration', str(seconds), '--rate', '50', '--threads', '--nonblocking', '--format', 'raw', '--output', str(out)],
+                   check=True, timeout=seconds + 60)
+    for line in out.read_text(encoding='utf-8', errors='replace').splitlines():
+        stack, _, times = line.rpartition(' ')
+        if 'MainThread' in stack or 'modern_launcher' in stack:
+            count[' < '.join(reversed(stack.split(';')[-6:]))] += int(times)
+    for stack, times in count.most_common(12):
+        print('    STOOD %.2f s at %s' % (times / 50, stack[:400]), flush=True)
+
+
 class Walk:
     def __init__(self, evidence, name):
         self.evidence, self.name, self.rows = evidence, name, []
@@ -258,20 +314,20 @@ def nothing_runs(computer):
         raise CannotTell('a window of before is still there')
 
 
-def side(version, work, update=None):
+def side(version, work, update=None, ask=False):
     """One version on a computer of its own; the rows. `update`: the version that comes afterwards as a whole package.
 
     The desktop and the Start menu are the real ones, which both versions share: an icon of the newer version left there is kept
     by the older one, as it should be, and the older one then makes none of its own."""
     icons = []
     try:
-        return walked(version, work, update, icons)
+        return walked(version, work, update, icons, ask)
     finally:
         for icon in icons:
             Path(icon).unlink(missing_ok=True)
 
 
-def walked(version, work, update, icons):
+def walked(version, work, update, icons, ask=False):
     work.mkdir()
     computer = back_check.Computer(work)
     here = work / 'Downloads'
@@ -327,6 +383,19 @@ def walked(version, work, update, icons):
             # The last release is out already: what cannot be told of it decides nothing. Its update to the new version still does.
             print('%s: the rest was not measured (the last release: it decides nothing here): %s' % (version.name, error), flush=True)
         nothing_runs(computer)
+        if ask:
+            found = []
+            for turn in range(3):
+                found.append(longest_silence(click))
+                print('ANSWERS %s: %s' % (version.name, 'no window' if found[-1] is None else 'window after %.1f s; the longest without an answer %.2f s, %.1f s after it came' % found[-1]), flush=True)
+                nothing_runs(computer)
+            if None in found:
+                raise CannotTell('no window came that could be asked')
+            long = [one[1] for one in found if one[1] > SILENT]
+            walk.rows.append(dict(version=version.name, how='answers', seconds=round(max(one[1] for one in found), 2), front=None, silent=len(long) > 1))
+            if long:
+                aside(stood_at, click, work)
+                nothing_runs(computer)
         if update is not None:
             back_check.take(computer, version, update)
             walk.name = '%s to %s' % (version.name, update.name)
@@ -380,13 +449,13 @@ def main():
     rows, verdict = [], 'CANNOT TELL'
     try:
         last, new = back_check.Version(last, work), back_check.Version(new, work)
-        sides = [lambda: side(new, work / 'new'), lambda: side(last, work / 'last', new)]
+        sides = [lambda: side(new, work / 'new', ask=turn == 1), lambda: side(last, work / 'last', new)]
         for each in sides if turn % 2 else reversed(sides):
             rows += each()
         silent = [row for row in rows if row['seconds'] is None]
         for row in silent:
             print('nothing opened: %s, %s%s' % (row['version'], row['how'], ' (the last release: it decides nothing here)' if row['version'] == last.name else ''), flush=True)
-        verdict = 'NOTHING OPENED' if any(row['version'] != last.name for row in silent) else 'PASS'
+        verdict = ('NOTHING OPENED' if any(row['version'] != last.name for row in silent) else 'DID NOT ANSWER' if any(row.get('silent') for row in rows) else 'PASS')
     except CannotTell as error:
         print('STOPPED', error, flush=True)
     except Exception:
@@ -398,7 +467,7 @@ def main():
     if isinstance(last, back_check.Version):
         asks(last, work)
     print('VERDICT: ' + verdict, flush=True)
-    return 0 if verdict == 'PASS' else 1 if verdict == 'NOTHING OPENED' else 2
+    return 0 if verdict == 'PASS' else 1 if verdict in ('NOTHING OPENED', 'DID NOT ANSWER') else 2
 
 
 if __name__ == '__main__':

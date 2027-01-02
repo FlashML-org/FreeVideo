@@ -7,20 +7,23 @@
 // a height (QWEN_SIDES).
 import { createFrameChip } from './glass/frame_picker.js';
 import { el, t, tip } from './image_view_ui.js';
+import { PICTURE_MODELS } from './picture_models.js';
 
 export const SNAP = 32;
 export const MP = 1e6;
 export const H3 = 'minimax-h3-image', QWEN = 'qwen-image-2.1-turbo', MOSS = 'moss-image-sft';
-export const RANGES = Object.freeze({
-    [H3]: Object.freeze({minArea: 2048 * 2048, maxArea: 5632 * 4224, minSide: 256, maxSide: 65472, step: .5 * MP,
-        presets: Object.freeze({standard: 2048 * 2048, high: 4096 * 4096})}),
-    [QWEN]: Object.freeze({minArea: 0, maxArea: 4096 * 4096, minSide: 256, maxSide: 16800, anyShape: 2400 * 1792, longSide: [4704, 4096], step: .1 * MP,
-        presets: Object.freeze({standard: 1024 * 1024, high: 1280 * 1280})}),
-    [MOSS]: Object.freeze({minArea: 0, maxArea: 2816 * 2112, minSide: 256, maxSide: 23232, step: .1 * MP,
-        presets: Object.freeze({standard: 1024 * 1024, high: 2048 * 2048})}),
-});
+const SIDE = 256;
+// Of a model with sizes of its own names those are the two quick points, else its usual size and one with sides a quarter longer.
+// One that starts at some size is set in larger steps.
+const rangeFrom = ({usual, least, most, tiers, over, side}) => Object.freeze({minArea: least, maxArea: most, minSide: SIDE,
+    maxSide: Math.min(side, Math.floor((over ? over.area : most) / SIDE / SNAP) * SNAP), step: (least ? .5 : .1) * MP,
+    ...(over ? {anyShape: over.area, longSide: [over.width, over.height]} : {}),
+    presets: Object.freeze({standard: tiers?.standard ?? usual, high: tiers?.high ?? Math.min(most, usual * 1.5625)})});
+export const RANGES = Object.freeze(Object.fromEntries(PICTURE_MODELS.map(model => [model.id, rangeFrom(model.size)])));
+const NAMED = new Set(PICTURE_MODELS.filter(model => model.size.tiers).map(model => model.id));
 export const RATIOS = Object.freeze(['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3']);
-const rangeOf = model => RANGES[model] || RANGES[QWEN];
+const USUAL = (PICTURE_MODELS.find(model => model.first_for.includes('any')) ?? PICTURE_MODELS[0]).id;
+const rangeOf = model => RANGES[model] || RANGES[USUAL];
 
 // A shape as width over height: '16:9', {width, height}, or a number.
 export function ratioValue(ratio) {
@@ -50,7 +53,7 @@ export function sizeFor(model, ratio, area) {
     const range = rangeOf(model), r = ratioValue(ratio), limits = areaRange(model, r);
     const target = Math.min(limits.max, Math.max(limits.min, Number(area) || range.presets.standard));
     // The quick points of H3 Image and MOSS-Image do not round past the high one's own 16 and 4 MP.
-    if ((model === H3 || model === MOSS) && target <= range.presets.high) limits.max = Math.min(limits.max, range.presets.high);
+    if (NAMED.has(model) && target <= range.presets.high) limits.max = Math.min(limits.max, range.presets.high);
     const w0 = Math.sqrt(target * r), h0 = w0 / r;
     let width = clampSide(snap(w0), range), height = clampSide(snap(h0), range);
     // Rounding may step outside the area limits; go the other way on the side that moved most.

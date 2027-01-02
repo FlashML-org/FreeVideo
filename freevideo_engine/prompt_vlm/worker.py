@@ -1,4 +1,5 @@
 """One rewrite or ask job per process: model, CUDA context and private commit die together."""
+import contextlib
 import json
 import math
 import os
@@ -140,7 +141,8 @@ def gpu_snapshot(stats):
     torch = sys.modules.get('torch')
     if torch is not None and torch.cuda.is_initialized():
         try:
-            free, total = torch.cuda.mem_get_info()
+            from .. import room
+            free, total = room.says(torch=torch)
             memory = torch.cuda.memory_stats()
             stats.update(gpu_peak_allocated_bytes=torch.cuda.max_memory_allocated(),
                          gpu_peak_reserved_bytes=torch.cuda.max_memory_reserved(),
@@ -488,14 +490,17 @@ def load_model(folder, torch, stats, checkpoint):
     vision_bytes = 0
     skip_vision = False
     if torch.cuda.is_available():
-        from .. import gpu_budget
-        free, total = torch.cuda.mem_get_info()
-        stats.update(gpu_name=torch.cuda.get_device_name(), gpu_free_before_load_bytes=free, gpu_total_bytes=total,
+        from .. import room as account
+        # On Windows this process's part of the card: what other programs hold is left out of it already.
+        reading = account.share(keep=0)
+        reading = account.left() if reading is None else reading
+        stats.update(gpu_name=torch.cuda.get_device_name(), gpu_free_before_load_bytes=reading,
+                     gpu_total_bytes=torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory,
                      gpu_compute_capability=list(torch.cuda.get_device_capability()),
                      gpu_capability='%d.%d' % torch.cuda.get_device_capability())
-        reading = free
-        admission = gpu_budget.configure(torch, free, reserve_bytes=256 * 2**20)
-        free = min(free, admission.get('effective_allocator_limit_bytes') or free)
+        limit = account.hold(keep=256 * 2**20)
+        enforced = limit is not None
+        free = min(reading, limit) if enforced else reading
         tokens = reserved_tokens(stats)
         answer = stats.get('answer_tokens', OUTPUT_TOKENS)
         video = (stats.get('video_vram_bytes', 0), bool(stats.get('video_frames')))
@@ -504,17 +509,20 @@ def load_model(folder, torch, stats, checkpoint):
         # Plan against what is left after the CUDA context and kernels, which the allocator's
         # limit does not cover; the Windows limit already leaves the 256 MiB growth reserve.
         extra = min(max(0, int(stats.get('extra_vram_reserve_bytes') or 0)), 4 * 2**30)
-        margin = NON_ALLOCATOR_VRAM - (256 * 2**20 if admission.get('enforced') else 0) + extra
+        margin = NON_ALLOCATOR_VRAM - (256 * 2**20 if enforced else 0) + extra
         plan = place(free)
         spare = place(free - margin) if free > margin else None
+        while spare is None and extra > 2**30:          # so much is not to be had: as much as there is a plan for
+            extra, margin = extra - 2**30, margin - 2**30
+            spare = place(free - margin) if free > margin else None
         # Only a placement that keeps every layer on the GPU is planned with the margin, and only while
         # the margin does not push the layers out to host memory (about 1 token/s); cards that already
         # stream layers keep their plan. After a run that ran out of memory the margin is kept regardless.
         if spare and (extra or plan and plan['keep'] is None and spare['keep'] is None):
             plan, free_plan = spare, free - margin
-            stats['gpu_non_allocator_reserve_bytes'] = margin + (256 * 2**20 if admission.get('enforced') else 0)
-            if admission.get('enforced') and margin > 0:
-                gpu_budget.configure(torch, reading, reserve_bytes=NON_ALLOCATOR_VRAM + extra)
+            stats['gpu_non_allocator_reserve_bytes'] = margin + (256 * 2**20 if enforced else 0)
+            if enforced and margin > 0:
+                account.hold(keep=NON_ALLOCATOR_VRAM + extra)
         else:
             free_plan = free
             stats['gpu_non_allocator_reserve_bytes'] = 0
@@ -625,6 +633,7 @@ VARIED = dict(do_sample=True, temperature=.5, top_p=.8, top_k=20)
 def generate(torch, model, inputs, max_new_tokens, started, on_token, stop=None, variation=None):
     """Greedy decoding, or with `variation` another wording, the same for the same number; on_token(timing) sees first-output and decode speed, and stop(ids) may end it early."""
     from transformers import StoppingCriteria, StoppingCriteriaList
+    from .. import room as account
     prompt = inputs.input_ids.shape[-1]
     timing = {}
     class Progress(StoppingCriteria):
@@ -645,10 +654,14 @@ def generate(torch, model, inputs, max_new_tokens, started, on_token, stop=None,
             timing.update(output_tokens=tokens, decode_seconds=now - self.first,
                           decode_tokens_per_second=(tokens - 1) / (now - self.first) if now > self.first else None)
             on_token(timing)
+            try:
+                account.beat('prompt', tokens, 'token')
+            except account.pace.Stopped as error:       # the service makes it once more, with more left over
+                raise torch.cuda.OutOfMemoryError('CUDA out of memory: %s' % error) from error
             return bool(stop is not None and tokens % 16 == 0 and stop(input_ids[0, prompt:]))
     if variation is not None:
         torch.manual_seed(variation)
-    with torch.inference_mode():
+    with torch.inference_mode(), account.pace.guard() if inputs.input_ids.is_cuda else contextlib.nullcontext():
         output = model.generate(**inputs, max_new_tokens=max_new_tokens, use_cache=True,
                                 **(dict(do_sample=False) if variation is None else VARIED),
                                 stopping_criteria=StoppingCriteriaList([Progress()]))
@@ -886,11 +899,13 @@ def validate_rewrite(text, value, stats, retried=False):
 
 
 def own_words(text, value, stats):
-    """The rewrite, or the user's own text when even the corrected one names something else than they did."""
-    from .names import one_longmao
-    from .rules import InvalidOutput, described, lost_facts
+    """The rewrite, or the user's own text when even the corrected one names something else than they did. What only a card's
+    definition names (the lemon printed on a can) is in its picture: a rewrite without it is kept."""
+    from .names import one_longmao, simple
+    from .rules import InvalidOutput, described, lost_facts, story
     text = one_longmao(described(value['text']), text)
-    if not any(row['kind'] == 'subject' for row in lost_facts(text, value['text'])):
+    asked = simple(story(value['text']))
+    if not any(row['kind'] == 'subject' and row['word'] in asked for row in lost_facts(text, value['text'])):
         return text
     stats.setdefault('output_rejections', []).append(dict(InvalidOutput('subject_lost', text, value).details, retried=bool(stats.get('facts_retry'))))
     stats['subject_kept_original'] = True

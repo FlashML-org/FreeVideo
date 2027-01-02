@@ -1,0 +1,383 @@
+{
+ "schema": 1,
+ "id": "moss-image-sft",
+ "label": "MOSS-Image",
+ "kind": "image",
+ "sound": false,
+ "license": {
+  "name": "Apache License 2.0",
+  "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/blob/main/LICENSE",
+  "consent": false,
+  "words": "Apache 2.0"
+ },
+ "files": [
+  {
+   "file": "moss-image/LICENSE",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 11358,
+   "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+   "remote_file": "LICENSE",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/model_index.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 412,
+   "sha256": "ca80b1f562a506e0eb24afb1acb464fb583163e3c240c04e4bc69fea090db173",
+   "remote_file": "model_index.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/pipeline_moss_image.py",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 25060,
+   "sha256": "1dac1aca9feb1bfdfc727a401e4b67d61a505d3190706d1b7d2d784f88678b31",
+   "remote_file": "pipeline_moss_image.py",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/scheduler/scheduler_config.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 494,
+   "sha256": "707322832cc507dfb8c51c0e0cd04d44ee2d30a9b036b6f3c47d6c17aa71adf0",
+   "remote_file": "scheduler/scheduler_config.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/text_encoder/config.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 2813,
+   "sha256": "b31ee18a242bcfcccbe740f825f6b1d3ae231b0655eeecb5de3e98d504b7d68c",
+   "remote_file": "text_encoder/config.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/text_encoder/model-00001-of-00004.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 4973910744,
+   "sha256": "abfaa3d3a8612508c85ee8f6da9c734b862f10298b903765c4ad384177c32b0b",
+   "remote_file": "text_encoder/model-00001-of-00004.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/text_encoder/model-00002-of-00004.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 4988364288,
+   "sha256": "9112637fa6bf4d07bafd6ae268852b18d3d0c1242f4ee901c5579006e5bd4894",
+   "remote_file": "text_encoder/model-00002-of-00004.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/text_encoder/model-00003-of-00004.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 4954202112,
+   "sha256": "956f1ef51d0cfe610b0d22987c0b7821c36e3ce228abceccef523518bcf079dc",
+   "remote_file": "text_encoder/model-00003-of-00004.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/text_encoder/model-00004-of-00004.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 1869001848,
+   "sha256": "9e21d20e8adde88c3e0b65d4a0d251f143d98ee9d52db36b4348361091e4e208",
+   "remote_file": "text_encoder/model-00004-of-00004.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/text_encoder/model.safetensors.index.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 64641,
+   "sha256": "0af6fa3fa36ba8dcbb6b7ad0325a36c5b1b69862a9a1f1486b1b80385bd8f5ee",
+   "remote_file": "text_encoder/model.safetensors.index.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/tokenizer/chat_template.jinja",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 7756,
+   "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+   "remote_file": "tokenizer/chat_template.jinja",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/tokenizer/tokenizer.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 19989325,
+   "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+   "remote_file": "tokenizer/tokenizer.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/tokenizer/tokenizer_config.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 1123,
+   "sha256": "bee8eba30f0eb4af73c0fe2cd06d0f89b657d7819941c438157ec42f7c80ea87",
+   "remote_file": "tokenizer/tokenizer_config.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/transformer/config.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 240,
+   "sha256": "3291c3a1c7adc22b8182a0de25ca8ec97474d72715ce84adbab09cc0be24f666",
+   "remote_file": "transformer/config.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 4991978016,
+   "sha256": "e40d3444940a0b0fd7cd45ba7959a5bd3d5efd7ddf87aae5ce4d87ce8aa03d01",
+   "remote_file": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 4983137016,
+   "sha256": "d106da790ec2924ffd8af04b4ffa8f8de281a974b58e55649c3ec596dc8ef033",
+   "remote_file": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 189549184,
+   "sha256": "11f637ab17c7093344a6110a1e87ffda8e56558dc55183d8e790222cfcdcf52d",
+   "remote_file": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/transformer/diffusion_pytorch_model.safetensors.index.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 40298,
+   "sha256": "b609327fc75dbe5080e7e095d8b727d74d728b4f98e8b047133b0082cfa2fb03",
+   "remote_file": "transformer/diffusion_pytorch_model.safetensors.index.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/vae/config.json",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 838,
+   "sha256": "cc77f3f0ce0357039c71018dc19edaa4fcceb0c2f7488fdc2b9c0580d6baafa1",
+   "remote_file": "vae/config.json",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "moss-image/vae/diffusion_pytorch_model.safetensors",
+   "repo": "OpenMOSS-Team/MOSS-Image-SFT",
+   "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+   "bytes": 249521372,
+   "sha256": "c3bdf94dc67ec69b30ea9fe1fa8340085679cae64d019f7c7e4a9921f1a7f17a",
+   "remote_file": "vae/diffusion_pytorch_model.safetensors",
+   "modelscope": {
+    "repo": "openmoss/MOSS-Image-SFT",
+    "revision": "master"
+   }
+  }
+ ],
+ "parts": {
+  "text": {
+   "own": "freevideo_engine.image_gen.moss_pipeline:_encode",
+   "weights": [
+    "moss-image/text_encoder/model-00001-of-00004.safetensors",
+    "moss-image/text_encoder/model-00002-of-00004.safetensors",
+    "moss-image/text_encoder/model-00003-of-00004.safetensors",
+    "moss-image/text_encoder/model-00004-of-00004.safetensors"
+   ]
+  },
+  "model": {
+   "own": "freevideo_engine.image_gen.moss_pipeline:_build_dit",
+   "weights": [
+    "moss-image/transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+    "moss-image/transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+    "moss-image/transformer/diffusion_pytorch_model-00003-of-00003.safetensors"
+   ]
+  },
+  "decode": {
+   "class": "diffusers:AutoencoderKLFlux2",
+   "config": {
+    "act_fn": "silu",
+    "batch_norm_eps": 0.0001,
+    "batch_norm_momentum": 0.1,
+    "block_out_channels": [
+     128,
+     256,
+     512,
+     512
+    ],
+    "decoder_block_out_channels": [
+     96,
+     192,
+     384,
+     384
+    ],
+    "down_block_types": [
+     "DownEncoderBlock2D",
+     "DownEncoderBlock2D",
+     "DownEncoderBlock2D",
+     "DownEncoderBlock2D"
+    ],
+    "force_upcast": true,
+    "in_channels": 3,
+    "latent_channels": 32,
+    "layers_per_block": 2,
+    "mid_block_add_attention": true,
+    "norm_num_groups": 32,
+    "out_channels": 3,
+    "patch_size": [
+     2,
+     2
+    ],
+    "sample_size": 1024,
+    "up_block_types": [
+     "UpDecoderBlock2D",
+     "UpDecoderBlock2D",
+     "UpDecoderBlock2D",
+     "UpDecoderBlock2D"
+    ],
+    "use_post_quant_conv": true,
+    "use_quant_conv": true
+   },
+   "weights": [
+    "moss-image/vae/diffusion_pytorch_model.safetensors"
+   ],
+   "stored": "plain",
+   "dtype": "fp32",
+   "blocks": []
+  }
+ },
+ "names": [],
+ "sampling": {
+  "method": "flow-euler",
+  "steps": {
+   "usual": 50,
+   "least": 50,
+   "most": 50
+  },
+  "shift": 5.0,
+  "guidance": 3.0,
+  "negative": "each-layer",
+  "skip": [
+   22
+  ]
+ },
+ "does": {
+  "side": {
+   "multiple": 16,
+   "min": 256,
+   "max": 65472
+  },
+  "size": {
+   "usual": 1.048576,
+   "most": 5.947392,
+   "tiers": {
+    "standard": 1.048576,
+    "high": 4.194304
+   }
+  },
+  "takes": {
+   "references": 0
+  },
+  "ways": [
+   "loras",
+   "layout"
+  ]
+ },
+ "words": "qwen",
+ "needs": {
+  "vendor": [
+   "nvidia",
+   "amd"
+  ]
+ },
+ "room": [],
+ "feed": null,
+ "page": {
+  "place": 3,
+  "use": {
+   "en": "From a text prompt only; no reference images",
+   "zh": "只用文字，不带参考图"
+  },
+  "no_card": {
+   "en": "MOSS-Image needs an NVIDIA graphics card, which this computer does not have. Choose another model",
+   "zh": "MOSS-Image 需要 NVIDIA 显卡，这台电脑没有。请选别的模型"
+  }
+ }
+}

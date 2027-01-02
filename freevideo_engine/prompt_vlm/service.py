@@ -17,9 +17,6 @@ from . import assets, rules, skills
 from .. import known_reasons
 from ..disk_space import ran_out
 
-# How long a rewrite that does not fit waits for other programs to free the
-# GPU (the page names them) before it fails; the user can cancel meanwhile.
-GPU_WAIT_SECONDS = 300
 WORKER_SECONDS = 600      # one run of the model may take this long, the computer's sleep not counted
 # For the memory of what was let go to come back (Windows returns it a moment after the exit): at most, and without any more of it.
 RAM_WAIT_SECONDS, RAM_QUIET_SECONDS = 20, 4
@@ -555,21 +552,17 @@ class Service:
                 # told of as short of resources.
                 after_own(self.check)
             STEWARD.make_room('setup' if action == 'install' else 'vlm')
-            with self.lease(root, machine, action) as (descriptor, machine):
-                self.check()
-                if action == 'install':
+            if action == 'install':
+                with self.lease(root, machine, action):
+                    self.check()
                     # The launcher's background download writes the same partial files under this lock.
                     with runtime_lock(Path(root) / 'prompt-vlm-install.lock', inherit=False):
                         assets.install(root, self.progress, self.check)
                     self.check()
                     self.progress(dict(phase='complete'))
-                else:
-                    with tempfile.TemporaryDirectory(prefix='freevideo-prompt-', ignore_cleanup_errors=True) as frames:
-                        if action == 'reverse':
-                            self.reverse_frames(value, frames)
-                        else:
-                            self.video_frames(value, frames)
-                        self.infer(root, machine, descriptor, value, wait=action in ('rewrite', 'reverse'))
+            else:
+                with tempfile.TemporaryDirectory(prefix='freevideo-prompt-', ignore_cleanup_errors=True) as frames:
+                    self.answer(root, machine, action, value, frames)
         except InterruptedError:
             self.progress(dict(phase='cancelled'))
         except BlockingIOError:
@@ -606,7 +599,7 @@ class Service:
             # `context` (a request past the input limit) holds whole numbers only.
             report = {key: item for key, item in self.state.items()
                       if key in ('phase', 'error', 'exception', 'error_details', 'oom_source', 'timings', 'diagnostics',
-                                 'resources', 'cleanup', 'worker_returncode', 'output_rejection', 'context', 'gpu_wait', 'ram_wait',
+                                 'resources', 'cleanup', 'worker_returncode', 'output_rejection', 'context', 'gpu_wait', 'ram_wait', 'waited_for_card',
                                  'check_counts')}
             try:
                 spec = assets.catalog()
@@ -645,16 +638,76 @@ class Service:
                 save(path, updated)
             return updated
 
-    def infer(self, root, machine, descriptor, value, *, wait=False):
-        """Run the worker; when the model does not fit the GPU, name the programs
-        holding it and, for a rewrite, wait for them to free enough and run again."""
-        until = time.monotonic() + GPU_WAIT_SECONDS
-        waited = dict(waits=0, seconds=0., freed=0)
-        extra_reserve = 0
-        self.release_readings = None
-        exclusive = room_made = False
-        if machine.get('device_backend') == 'mps':
-            self.make_room_on_mac()
+    def answer(self, root, machine, action, value, frames):
+        """One job with the model, from the lease on: where the card has no room for it, the lease is given back, so that
+        what needs less goes on, and it is made again by itself once there is room (card_wait)."""
+        kept, card = {}, machine
+        while True:
+            try:
+                with self.lease(root, machine, action) as (descriptor, card):
+                    self.check()
+                    if not kept:
+                        if action == 'reverse':
+                            self.reverse_frames(value, frames)
+                        else:
+                            self.video_frames(value, frames)
+                    short = self.infer(root, card, descriptor, kept.pop('value', value), kept)
+            except BlockingIOError:
+                if 'wait' not in kept:
+                    raise
+                # A video of ours took the card as it was free: this one comes after it.
+                self.progress(dict(phase='waiting_gpu'))
+                self.stop.wait(2)
+                self.check()
+                continue
+            if short is None or not self.wait_for_card(card, short, kept):
+                return
+            self.give_card()
+
+    def wait_for_card(self, machine, short, kept):
+        """True once it is worth another run; False where that would not help, and the page is told. `short` is infer()'s."""
+        from ..card_wait import AGAIN, CANCELLED, Wait
+        outcome = None
+        if machine.get('device_backend') != 'mps':      # a Mac's graphics memory is its system memory: make_ram
+            wait = kept.setdefault('wait', Wait(machine.get('gpu_uuid'), 'prompt'))
+            waited = []
+            def said(seconds):
+                waited.append(seconds)
+                self.progress(dict(phase='waiting_gpu'))
+            outcome = wait.again(need=short['need'], stopped=self.stop.is_set, said=said)
+            self.progress(dict(waited_for_card=wait.record()))
+            if outcome == CANCELLED:
+                raise InterruptedError('cancelled')
+            if outcome == AGAIN and not waited:
+                # Nobody else holds the card: it is our own plan that was too much for it. The next one keeps less there; where
+                # not even the least had a place, it is tried once more, in case somebody had just left, and then said.
+                if short['placed']:
+                    kept['extra'] = min(kept.get('extra', 0) + EXTRA_VRAM_RESERVE, 4 * 2**30)
+                else:
+                    kept['alone'] = kept.get('alone', 0) + 1
+            if outcome == AGAIN and kept.get('alone', 0) <= 1:
+                self.again()
+                return True
+        failure = dict(short['said'], phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine))
+        # How much more the model needed than it could use: the page says when closing the listed programs cannot free it.
+        if short['short'] is not None:
+            failure['gpu_short_bytes'] = short['short']
+        self.progress(failure)
+        return False
+
+    def infer(self, root, machine, descriptor, value, kept):
+        """Run the worker until it is settled (None) or there is no room on the card for the least it takes: then what
+        wait_for_card asks for. `kept`: what one job knows of the runs it made before, filled here."""
+        first = not kept
+        kept.setdefault('reruns', 0)
+        room_made = kept.get('room_made', False)
+        exclusive = kept.get('exclusive', False)
+        if kept.get('extra'):
+            value = dict(value, _extra_vram_reserve_bytes=kept['extra'])
+        if first:
+            self.release_readings = None
+            if machine.get('device_backend') == 'mps':
+                self.make_room_on_mac()
         while True:
             # A claimed idle worker has no inherited lease. Keep the parent's lease
             # through bounded cleanup, including failures before request submission.
@@ -673,7 +726,7 @@ class Service:
                 enough = False if room_made else self.make_ram()
                 if enough is None:
                     return
-                room_made = True
+                room_made = kept['room_made'] = True
                 if not enough:
                     # Still less than the figure, with nothing of ours left to end: it is tried, and stopped only when
                     # the computer's memory really runs out (RAM_FLOOR).
@@ -686,47 +739,36 @@ class Service:
                     record('vlm', 'prompt_model', 'out_of_memory')
                 return
             stats = self.state.get('diagnostics') or {}
-            if type(stats.get('gpu_free_before_load_bytes')) is int and not stats.get('placement_refused') and \
-                    type(stats.get('gpu_free_needed_bytes')) is not int and not extra_reserve and not self.stop.is_set():
+            placed = type(stats.get('gpu_free_before_load_bytes')) is int and not stats.get('placement_refused') and \
+                type(stats.get('gpu_free_needed_bytes')) is not int
+            if placed and not kept.get('extra') and not self.stop.is_set():
                 # The model was placed and then ran out of memory (graphics memory outside the
                 # allocator, or a program that grew): run again once with more left over.
-                extra_reserve = EXTRA_VRAM_RESERVE
-                value = dict(value, _extra_vram_reserve_bytes=extra_reserve)
-                waited['oom_reruns'] = waited.get('oom_reruns', 0) + 1
-                self.progress(dict(gpu_wait=dict(waited)))
+                kept['extra'] = EXTRA_VRAM_RESERVE
+                value = dict(value, _extra_vram_reserve_bytes=kept['extra'])
+                kept['reruns'] += 1
+                self.progress(dict(gpu_wait=dict(oom_reruns=kept['reruns'])))
                 self.again()
                 continue
             if stats.get('placement_refused') and not value.get('_try_card') and not self.stop.is_set() and self.give_card():
                 # The figures refused it: every idle model of ours is let go, and the run is made, whatever they say then.
-                exclusive = True
+                exclusive = kept['exclusive'] = True
                 value = dict(value, _try_card=True)
                 self.again()
                 continue
             needed, free = stats.get('gpu_free_needed_bytes'), stats.get('gpu_allocator_budget_bytes')
             short = needed - free if type(needed) is int and type(free) is int and needed > free else None
-            freed = False
-            if wait and short is not None:
-                waiting = time.monotonic()
-                try:
-                    freed = self.wait_for_gpu(machine, short, until)
-                finally:
-                    # Counts and seconds only: the programs' names stay on the page.
-                    waited.update(waits=waited['waits'] + 1, seconds=waited['seconds'] + time.monotonic() - waiting,
-                                  freed=waited['freed'] + freed)
-                    self.progress(dict(gpu_wait=dict(waited)))
-            if not freed and short is None and not exclusive and not self.stop.is_set() and self.give_card():
-                # The last try before the user sees it: every idle model is let go and the card is this model's alone.
-                exclusive = True
+            if short is None and not exclusive and not self.stop.is_set() and self.give_card():
+                # Every idle model is let go and the card is this model's alone.
+                exclusive = kept['exclusive'] = True
                 self.again()
                 continue
-            if not freed:
-                failure = dict(phase='failed', error='out_of_memory', gpu_holders=self.gpu_holders(machine))
-                # How much more the model needed than it could use: the page says when closing the listed programs cannot free it.
-                if short is not None:
-                    failure['gpu_short_bytes'] = short
-                self.progress(failure)
-                return
-            self.again()
+            kept['value'] = value
+            from .worker import NON_ALLOCATOR_VRAM
+            with self.mutex:
+                said = {key: self.state[key] for key in ('exception', 'error_details', 'oom_source') if key in self.state}
+            self.again()        # no failure yet
+            return dict(need=needed + NON_ALLOCATOR_VRAM if type(needed) is int else None, short=short, placed=placed, said=said)
 
     def again(self):
         """The state of a run that is made again: the failure is gone from it, and the page goes on waiting."""
@@ -812,39 +854,6 @@ class Service:
             return holders(machine.get('gpu_uuid'))
         except Exception:
             return None
-
-    def wait_for_gpu(self, machine, short, until):
-        """True once the GPU has `short` more bytes free than now; False at `until`
-        or when free memory cannot be read. Raises InterruptedError on cancel."""
-        from ..background_room import Gpu
-        try:
-            gpu = Gpu(machine.get('gpu_uuid'))
-        except Exception:
-            return False
-        try:
-            reading = gpu.memory()
-            if reading is None:
-                return False
-            # The worker measured its shortfall against what it could use; ask
-            # for that much more than is free now, after it has exited.
-            target = reading[1] - reading[0] + short
-            listed = 0.
-            while time.monotonic() < until:
-                self.check()
-                reading = gpu.memory()
-                if reading is None:
-                    return False
-                free = reading[1] - reading[0]
-                if free >= target:
-                    return True
-                if time.monotonic() - listed >= 2:
-                    listed = time.monotonic()
-                    self.progress(dict(phase='waiting_gpu', gpu_short_bytes=target - free,
-                                       gpu_holders=self.gpu_holders(machine)))
-                self.stop.wait(1)
-            return False
-        finally:
-            gpu.close()
 
     def _infer(self, root, machine, descriptor, value):
         from .. import processes, slept
@@ -990,6 +999,9 @@ class Service:
                     rules.validate_image(result.get('text'), value)
                 elif value.get('mode') == 'reverse':
                     rules.validate_reverse(result.get('text'), value)
+                elif (any((result.get('diagnostics') or {}).get(name) for name in ('timing_kept_original', 'subject_kept_original'))
+                      and result.get('text') == value['text']):
+                    pass        # The user's own text, given back with the reason (worker.own_words): no rewrite, so without its sections.
                 else:
                     try:
                         rules.validate_output(result.get('text'), value)
@@ -1095,7 +1107,7 @@ def register():
                 root, machine = service.installation()
                 result = dict(state=service.prestart(root, machine, generating=STEWARD.video_busy(server)))
             else:
-                if STEWARD.video_busy(server):
+                if STEWARD.video_ahead(server):
                     raise ValueError('busy')
                 if name in ('ask', 'split', 'rewrite', 'reverse'):
                     # A moved modified time is checked by content here, off the event loop;

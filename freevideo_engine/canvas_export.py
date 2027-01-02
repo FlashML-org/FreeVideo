@@ -233,7 +233,21 @@ def asked_refs(document, items, nodes=None):
     for identity, version in chosen_items(document, items):
         ref = version_ref(table[identity], version)
         found += [one for one in (ref, *(item for _, item in made_beside(table[identity], version, ref, nodes))) if one and isinstance(one, str)]
-    return found
+        if version is not None:  # what its number is told from (numbers)
+            found += [one for one in versions_of(table[identity]).values() if one and isinstance(one, str)]
+    return list(dict.fromkeys(found))
+
+
+def versions_of(card):
+    return {v['id']: v.get('ref') for v in card.get('versions') or () if isinstance(v, dict) and v.get('id')}
+
+
+def numbers(card, views):
+    """{version: the number the page gives it} (app/src/core/counted.ts): one that failed, or was stopped with nothing there, has none."""
+    def nothing(view):
+        return view.get('state') in ('failed', 'cancelled') and not (view.get('video') or view.get('image') or view.get('audio'))
+    made = [version for version, ref in versions_of(card).items() if not nothing(views.get(ref) or {})]
+    return {version: number for number, version in enumerate(made, 1)}
 
 
 def view_file(view, roots):
@@ -288,12 +302,14 @@ def plan(document, items, views, roots, nodes=None):
                        title=titles.of(card, view or file['view'], (ref if view else file['ref']) or '')) for file in here]
     together = Counter((e['card'], e['version']) for e in found)
     several = {card for card, count in Counter(card for card, _ in together).items() if count > 1}
+    counted = {card: numbers(table[card], views) for card in several}
     digits = max(2, len(str(len(found))))
     taken = set()
     for number, entry in enumerate(found, 1):
         stem = '%0*d %s' % (digits, number, safe_name(entry['title'], KIND_NAMES.get(entry['view'].get('kind'), 'Card')))
         if entry['card'] in several and entry['version']:
-            stem += ' ' + safe_name(entry['version'], '')
+            number_of = counted[entry['card']]
+            stem += ' v%d' % number_of[entry['version']] if entry['version'] in number_of else ' ' + safe_name(entry['version'], '')
         if together[entry['card'], entry['version']] > 1 and entry.get('output'):
             stem += ' ' + safe_name(entry['output'], '')
         suffix = '.txt' if 'text' in entry else entry['path'].suffix.lower()

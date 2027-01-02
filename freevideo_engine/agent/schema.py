@@ -504,7 +504,7 @@ def export(*, local=False):
 LISTEN_FIELDS = dict(
     mode=enum(('align', 'transcribe'), description='align: time the lines you give against the sound; transcribe: write down what is said.'),
     language=string(8, pattern=r'^(auto|[a-z]{2,3})$', default='auto', description='Spoken language, e.g. zh or en; auto detects it.'),
-    lines=array(string(2000), 1, 1000, description='align only: the lines to time, in order.'),
+    lines=array(string(2000), 1, 5000, description='align only: the lines to time, in order.'),
     range=obj(dict(start=EDITOR_FRAME, frames=number(1, 10**7, integer=True)), ('start', 'frames'),
               description='Timeline frames to listen to; omit for the whole timeline.'))
 
@@ -608,7 +608,7 @@ VOICE_ESTIMATE_FIELDS = dict(
                 description='Every line of the selection; with start and end on the lines, each changed line also gets the room it has.'),
     limit=number(0, 36000, description='The end of the selection in seconds, where the last line may reach; with the lines\' start and end.'))
 VOICE_SAY_FIELDS = dict(
-    text=string(2000, description='What is said.'),
+    text=string(300_000, description='What is said; at most 2000 characters with seconds.'),
     seconds=number(.5, 60, description='How long the line is to last: the length of the empty stretch it goes on. Left out, the text is read aloud and takes the time it needs.'),
     voice=obj(dict(reference=obj(dict(clip_id=string(64), source=string(1024, pattern=r'^(?:import|generated):.+$', description='Instead of clip_id, a sound that is on no track: a recording or an added file. Only without seconds; its seconds count from the start of the file.'),
                                       character=string(64, description='Instead of clip_id, the voice of a character card (GET /cast). Only without seconds.'),
@@ -780,6 +780,8 @@ def contracts(*, local=False, plugins=None):
         # The library page edits cards as the user: no token, page session for writes.
         routes[method, '/freevideo/agent' + suffix] = route('Studio cast library: ' + summary[0].lower() + summary[1:],
             auth=False, local=True, **extra)
+    routes['POST', '/freevideo/agent/cast/{id}/duplicate'] = route('Studio cast library: the same card once more, right after its own.', auth=False, local=True,
+        status=201, path=obj({'id': CAST}, ('id',)), body=obj({}), idempotent=True, optional_body=True)
     for name, (method, suffix, summary) in PROJECT_OPERATIONS.items():
         shape = project_schema(name)
         extra = dict(path=obj({'id': PROJECT}, ('id',))) if '{id}' in suffix else {}
@@ -848,6 +850,12 @@ def contracts(*, local=False, plugins=None):
             ('/chat/confirm', 'POST', obj({'id': CONFIRM_ID, 'approve': {'type': 'boolean'},
                                            'session': SESSION}, ('id', 'approve')))):
         routes[(method, '/freevideo/agent' + suffix)] = route('Studio Agent controls', body=body, auth=False, local=True)
+    for suffix, summary in (('/delete', 'The page moves several cards to Recently deleted'), ('/restore', 'The page restores cards from Recently deleted'),
+                            ('/purge', 'The page deletes cards in Recently deleted for good')):
+        routes['POST', '/freevideo/agent/cast' + suffix] = route(summary, body=obj({'ids': array(CAST, 1, 500)}, ('ids',)), auth=False, local=True)
+    routes['GET', '/freevideo/agent/cast/deleted'] = route('The cards in Recently deleted, for the page', auth=False, local=True)
+    routes['GET', '/freevideo/agent/cast/deleted/picture'] = route('The small picture of a card in Recently deleted, for the page',
+        query=obj({'id': CAST}, ('id',)), auth=False, local=True)
     # These existing ComfyUI handlers are registered outside the Agent dispatcher.
     # /chain is a creation POST; monitoring reads /chains and /chain/{id}.
     for suffix in ('/freevideo/progress', '/freevideo/chains', '/freevideo/chain/{id}'):
@@ -1008,13 +1016,14 @@ CAST_OPERATIONS = {
 def cast_schema(name, *, local=False):
     """Card requests. Pictures and voices are media references; the server stores input copies."""
     picture = media(True, local=local)
-    picture['oneOf'][1]['properties']['url'] = string(2048, description='Ignored; returned card media can be sent back unchanged.')
+    picture['oneOf'][1]['properties']['url'] = string(2048, description='Ignored when media is sent back.')
     sound = media(local=local)
     sound['x-media'] = dict(image=False, clip=False, video=False)
     sound['oneOf'][1]['properties'] = {k: v for k, v in sound['oneOf'][1]['properties'].items() if k not in ('frame', 'edit')}
     sound['oneOf'][1]['properties']['url'] = picture['oneOf'][1]['properties']['url']
     sound['oneOf'][1]['allOf'] = sound['oneOf'][1]['allOf'][:1]
     fields = dict(name=string(None), description=nullable(string(None)),
+                  also={'type': 'array', 'items': {'type': 'string'}, 'description': 'Nicknames'},      # blank ones are left out (cast.other_names)
                   images=array(obj(dict(media=picture, label=enum(LABELS)), ('media',)), 0, CARD_PICTURES_READ),
                   voice=nullable(obj(dict(media=sound, start=number(0, LONGEST_FILE, default=0), end=number(0, LONGEST_FILE)), ('media',))),
                   loras=image_loras())
@@ -1198,13 +1207,13 @@ PUBLISH_BY_PERSON = (
     'unpublish tools. Say one sentence, then listen again. '
     'To publish: zh “请按“发布”。在“做插件”面板里，插件做好后会出现这个键；在别处，它在插件的详情页上。” / en “Press "Publish". In the '
     'Make a plugin panel it appears once the plugin is made; elsewhere it is on the plugin\'s own page.” '
-    'Changes: zh “请按插件详情页上的“发布更新”；在“做插件”面板里，这个键叫“发布”。” / en “Press "Publish update" on the '
-    'plugin\'s own page; in the Make a plugin panel this key is called "Publish".” '
+    'Changes: zh “请按“发布更新”。它在插件的详情页上，在“做插件”面板里也有。” / en “Press "Publish update". It is on the '
+    'plugin\'s own page, and in the Make a plugin panel too.” '
     'To stop sharing: zh “这个版本还不能下架已发布的插件。” / en “This version cannot withdraw a published plugin yet.” '
     'Key names: '
     + '; '.join('%s %s / %s' % (lang, *keys) for lang, keys in PUBLISH_KEYS.items() if lang not in ('en', 'zh-Hans')) + '.')
 PLUGIN_PUBLISH_OPERATIONS = {
-    'login': ('POST', '/plugins/github-login', 'Not for use in this version: the person signs in to GitHub on the page, after pressing Publish there. ' + PUBLISH_BY_PERSON),
+    'login': ('POST', '/plugins/github-login', 'Not for use in this version: the person signs in to GitHub on the page, after pressing Publish there, and publishes with a key on the page.'),
     'status': ('GET', '/plugins/publishing', 'Whether the person is signed in to GitHub; with id, the plugin\'s versions on this computer, the published version, whether it changed since, whether it is withdrawn and the review state.'),
     'publish': ('POST', '/plugins/{owner}/{name}/publish', 'Not for use in this version: the person publishes a plugin on the page. Answer with the sentence freevideo_github_login gives.'),
     'update': ('POST', '/plugins/{owner}/{name}/update', 'Not for use in this version: the person publishes the changes to a published plugin on the page. Answer with the sentence freevideo_github_login gives.'),
@@ -2260,7 +2269,7 @@ def mcp_tool_schema(name):
         def brief(node):
             if node.get('x-editor-recipe'):
                 return {'type': 'object', 'required': ['operations'],
-                        'description': 'Image edit recipe: the operations %s takes.' % RECIPE_TOOL}
+                        'description': 'Image edit recipe, as %s takes.' % RECIPE_TOOL}
             node = dict(node)
             for keyword, key, child in list(schema_children(node)):
                 _replace(node, keyword, key, brief(child))

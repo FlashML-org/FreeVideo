@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 
-from .canvas_box import card_size
+from .canvas_box import CARD_SIZE, card_size, over
 from .canvas_store import EARLIER_MOST, earlier_runs, is_node, results, running_jobs
 from .plugin_models import would_fetch
 
@@ -458,6 +458,13 @@ def natural(view, ref):
     return dict(width=size['width'], height=size['height'])
 
 
+def _same_shape(card, size):
+    """Whether a card is as good as in the shape of `size`: a film is made in sizes of its own, a hair off the frame it was made
+    from, and the card stays as it is rather than become two pixels narrower as its film comes (app canvasNodes.tsx sameShape)."""
+    was, now = over(card.get('natural')) or CARD_SIZE['w'] / CARD_SIZE['h'], size['width'] / size['height']
+    return now != was and abs(now / was - 1) < .03
+
+
 def tries_of(answer):
     """{tries} of a run whose result was looked at and never was as asked for: the best of so many is kept (plugin_look)."""
     looked = answer.get('looked')
@@ -490,7 +497,7 @@ def finished(document, identity, job, at, answer, node, *, view=None):
         change = dict(versions=versions, **({} if kept else dict(current=versions[-1]['id'] if versions else None)))
     showing = next((version['ref'] for version in versions if version['id'] == card.get('current')), None)
     size = natural(view, main) if isinstance(main, str) and showing == main else None
-    if size:   # a tall result makes the card tall, and what comes down stands beside it as it is then
+    if size and not _same_shape(card, size):   # a tall result makes the card tall, and what comes down stands beside it as it is then
         change['natural'] = size
         cards[identity] = dict(card, natural=size)
     if versions != was:
@@ -544,5 +551,5 @@ def finished(document, identity, job, at, answer, node, *, view=None):
             operations.append(dict(op='add', card=new))
             made.setdefault(name, []).append(new['id'])
     earlier = kept_runs([*earlier_runs(card), before], versions)
-    operations.append(dict(op='results', id=identity, outputs=outputs, made=made, ran=dict(job=job, at=at, **tries_of(answer)), **left, **(dict(earlier=dict(runs=earlier)) if earlier else {})))
+    operations.append(dict(op='results', id=identity, outputs=outputs, made=made, ran=dict(job=job, at=at, **tries_of(answer), **(dict(unasked=True) if answer.get('unasked') is True else {})), **left, **(dict(earlier=dict(runs=earlier)) if earlier else {})))
     return operations

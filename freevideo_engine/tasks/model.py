@@ -232,6 +232,11 @@ def _error(value, status):
     need = value.get('need')
     if isinstance(need, dict):
         out['need'] = {k: need[k] for k in ('need_bytes', 'free_bytes', 'references') if _number(need.get(k)) is not None}
+    stop = value.get('memory_stop')
+    if isinstance(stop, dict) and stop.get('at') in ('prompt', 'sample', 'decode'):
+        # Where a video stopped for want of the card's memory (`cause`: as the computer began again), and after which step the same request goes on.
+        out['memory_stop'] = dict(at=stop['at'], again=stop.get('again') is True, **{k: stop[k] for k in ('step', 'total', 'kept') if type(stop.get(k)) is int},
+                                  **({'cause': 'restart'} if stop.get('cause') == 'restart' else {}))
     usage = value.get('other_usage')
     if isinstance(usage, dict):
         # The engine's own reading (other_usage.notice): anonymous numbers and which memory, nothing else.

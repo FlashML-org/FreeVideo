@@ -5,9 +5,8 @@
 import * as model from './editor_model.js';
 import {FPS} from './editor_model.js';
 import {percent, maxFrames} from './editor_speed_model.js';
-import {MAX_LINE_TEXT, RECORDING_TRACK, isNarrationPart, narrationTrack, withRecordingTrack} from './editor_narration_model.js';
+import {RECORDING_TRACK, isNarrationPart, narrationTrack, withRecordingTrack} from './editor_narration_model.js';
 
-export const MAX_SPEECH_TEXT = MAX_LINE_TEXT;
 export const SPEECH_VOICE = /^(?:clip|import|character|builtin):[A-Za-z0-9_-]{1,80}$/;
 const fail = code => { throw new model.EditError(code); };
 const end = clip => clip.start + clip.frames;
@@ -45,7 +44,7 @@ export function speechPlace(record, frame, text = '') {
     return {track: id, start: room(track?.clips || [], frame, frames), frames, locked: !!track?.locked};
 }
 function words(text, voice) {
-    if (typeof text !== 'string' || !sayable(text) || text.length > MAX_SPEECH_TEXT) fail('text');
+    if (typeof text !== 'string' || !sayable(text)) fail('text');
     if (typeof voice !== 'string' || !SPEECH_VOICE.test(voice)) fail('voice');
     return {text: text.trim(), speech: {voice}};
 }

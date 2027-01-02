@@ -237,6 +237,8 @@ def sections(text, fields):
     text = re.sub(r'(?m)^(?:#{1,3} +)?\*{0,2}(%s)\*{0,2}:\*{0,2}' % names, r'\1:', text)
     text = re.sub(r'(?<=\S)[ \t]+(%s):' % '|'.join(fields[1:]), r'\n\n\1:', text)
     text = re.sub(r'[ \t]+\n', '\n', text)
+    # A scene and a prop are told among the subjects (agent/cast_mention.expand_cast); on a line of its own each looked like a section too many.
+    text = re.sub(r'(?<=\S)\n+(?:[-*] +|#{1,3} +)?\*{0,2}(setting|prop)\*{0,2}:\*{0,2}(?= )', r' \1:', text)
     return re.sub(r'\n+(?=(?:%s):)' % names, '\n\n', text).strip()
 
 
@@ -911,15 +913,44 @@ def kept_words(scene):
     return [words for words in held if words]
 
 
+# A name as the definitions in front of a scene give it (agent/cast_mention.expand_cast), and the letters of one that is not Latin.
+_TOLD_NAME = re.compile(r'(?<!\S)(?:<Subject \d+> is|setting:|prop:) (.+?)(?=: |\. <(?:Picture|Audio) \d+>)')
+_CALLED_TOO = re.compile(r' \(also called ([^()\n]*)\)$')
+_OTHER_LETTERS = re.compile('[\u0370-\u1fff\u2e80-\ud7ff\uf900-\ufaff]')
+NAMES_RULE = ('\n\nThese are names. Wherever you mention one, write it exactly so, in these letters, also in an English sentence; never '
+              'translate it or spell it in Latin letters: %s.')
+
+
+def told_names(scene):
+    """The names the definitions in front of `scene` give its characters, scenes and props, where they are not in Latin letters.
+    Translated, a name is no longer the one its definition and its picture go by."""
+    front = scene.partition('\n\n')[0]
+    told = [name for found in _TOLD_NAME.findall(front) for name in _CALLED_TOO.sub(r', \1', found).split(', ')]
+    return list(dict.fromkeys(name for name in told if _OTHER_LETTERS.search(name))) if re.match(r'(?:subject_definitions|setting|prop): ', front) else []
+
+
+def story(scene):
+    """The scene without the definitions in front of it: those say what the pictures of its cards show."""
+    front, _, rest = scene.partition('\n\n')
+    return rest if rest and re.match(r'(?:subject_definitions|setting|prop): ', front) else scene
+
+
+def _without(names, text):
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, ' ')
+    return text
+
+
 def left_words(text, scene):
     """The words an English rewrite of `scene` left in Chinese, Japanese or Korean ("A宇航员 in a white suit"), each once;
     none for a rewrite in one of those languages. Spoken lines, what the user or the rewrite put in quotes or title marks, and
-    writing named right before it (a sign reads 欢迎光临) stay as the user gave them."""
+    writing named right before it (a sign reads 欢迎光临) stay as the user gave them, and so do the names of characters, scenes and props."""
     rest = re.sub(r'<d>.*?</d>', ' ', text, flags=re.S)
     for each in (QUOTED, MARKED):
         rest = each.sub(' ', rest)
     for words in kept_words(scene):
         rest = rest.replace(words, ' ')
+    rest = _without(told_names(scene), rest)
     found = list(CJK_RUN.finditer(rest))
     if sum(len(each.group()) for each in found) * 5 > len(re.findall('[A-Za-z]', rest)):
         return []
@@ -936,7 +967,7 @@ def facts_retry(facts):
 
 def lost_facts(text, scene):
     """The names, numbers and colours of `scene` (names.lost) that its rewrite does not have."""
-    return names.lost(described(scene), text)
+    return names.lost(_without(told_names(scene), described(scene)), text)
 
 
 def notes_left(before, after):
@@ -1085,7 +1116,9 @@ def user_text(value):
     if lines:
         text += '\n\nSpoken lines to keep verbatim inside <d>[Language] ...</d>:\n' + '\n'.join(
             '- [%s] %s' % (language(line, value['text']), line) for line in lines)
-    return text + (PLACE_RULE if pictured(value) else '') + names.shown(described(value['text']))
+    told = told_names(value['text'])
+    return (text + (PLACE_RULE if pictured(value) else '') + names.shown(_without(told, described(value['text'])))
+            + (NAMES_RULE % '; '.join(told) if told else ''))
 
 
 ASK_SYSTEM = """You are a precise visual assistant for video production. The user supplies images
@@ -1620,6 +1653,9 @@ def timed_notation(text, told_by_length=False):
 
 def hide_other_times(text, end=None):
     hide = lambda match: re.sub(r'(?<=\d):(?=\d)', HIDDEN, match.group(0))
+    rows = text.split('\n')
+    shapes = timed_prompt.shape_lines(rows)
+    text = '\n'.join(re.sub(r'(?<=\d):(?=\d)', HIDDEN, row, count=1) if index in shapes else row for index, row in enumerate(rows))
     text = NOT_ITS_TIME.sub(hide, QUOTED.sub(hide, text))
     # Far past the end of the video it is the time of day (a bus leaves at 8:30).
     return text if end is None else _ANY.sub(lambda match: hide(match) if timed_ms(*match.groups()) >= 2 * end else match.group(0), text)

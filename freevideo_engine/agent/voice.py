@@ -484,6 +484,20 @@ def _resample(samples, rate):
     return resample_poly(np.asarray(samples, dtype=np.float32), RATE // divisor, int(rate) // divisor).astype(np.float32)
 
 
+def _resampled(path):
+    """The sound of a mono wav at 44.1 kHz, piece by piece: _resample of the whole, without the whole in memory."""
+    import wave
+    from ..dubbing import wavio
+    with wave.open(str(path), 'rb') as file:
+        rate = file.getframerate()
+    divisor = gcd(RATE, rate)
+    up, down = RATE // divisor, rate // divisor
+    # Whole periods of the two rates, and more neighbours than the filter reaches (ten samples of the lower rate each side).
+    for samples, before, own in wavio.blocks(path, down * max(1, 2 ** 20 // down), down * (64 // down + 1)):
+        first = before * up // down
+        yield _resample(samples, rate)[first:first + (own * up + down - 1) // down]
+
+
 # ---------------------------------------------------------------------------------------------- voice_lines
 
 def run_voice_lines(jobs, row):
@@ -689,15 +703,28 @@ def _recognise(row, path, first, last, language):
     return first + found[0], first + found[1], found[2]
 
 
-def _placed(jobs, row, data):
-    """The mono samples as a sound of the edit, in a folder of its own; its source."""
+# The exact samples are kept beside a sound for taking the voice again from it. Of a longer reading the sound itself is good enough:
+# they are 600 MB an hour, and past 6.7 hours a wav file cannot say its own length.
+EXACT_SECONDS = 3600
+
+
+def _placed(jobs, row, pieces):
+    """The mono samples `pieces()` gives, piece by piece, as a sound of the edit, in a folder of its own; (its source, its length
+    in samples)."""
     from ..stems.separate import write_mp4, write_wav
     folder = '%s/%s-%s' % (FOLDER, row['id'], secrets.token_hex(2))
     out = jobs.port.output_path(folder + '/line.mp4', create=True).parent
-    stereo = np.stack([data, data])
-    write_wav(out / 'line.wav', stereo, exact=True)
-    write_mp4(out / 'line.mp4', stereo)
-    return 'generated:%s/line.mp4' % folder
+    length = 0
+
+    def counted():
+        nonlocal length
+        for data in pieces():
+            length += len(data)
+            yield np.stack([data, data])
+    write_mp4(out / 'line.mp4', counted())
+    if length <= EXACT_SECONDS * RATE:
+        write_wav(out / 'line.wav', (np.stack([data, data]) for data in pieces()), exact=True)
+    return 'generated:%s/line.mp4' % folder, length
 
 
 def _run_read(jobs, row, poll):
@@ -709,16 +736,15 @@ def _run_read(jobs, row, poll):
     reference = dict(file=str(path), start=first, **({} if last is None else {'end': float(last)}))
     seed = spec['seed'] if spec.get('seed') is not None else secrets.randbelow(2 ** 30)      # each press reads it a little differently
     made, cancelled = _round(jobs, row, [dict(key='read', text=spec['text'])], reference, seed,
-                             Pace([dict(id='read', text=spec['text'], original_text='')]), 0, 1, [], poll, action='read')
+                             Pace([dict(id='read', text=spec['text'], original_text='')]), 0, 1, [], poll, action='read',
+                             place=lambda path: (_phase(row, 'placing'), _placed(jobs, row, lambda: _resampled(path)))[1])
     made = made.get('read')
     if cancelled or made is None:
         raise JobError('cancelled', 'Cancelled')
-    if 'data' not in made:
+    if 'placed' not in made:
         raise JobError('voice_failed', 'The text could not be read aloud')
-    _phase(row, 'placing')
-    data = np.asarray(made['data'], dtype=np.float32)
-    length = len(data) / RATE
-    return dict(editor_project=spec['editor_project'], revision=spec['revision'], source=_placed(jobs, row, data),
+    source, length = made['placed'][0], made['placed'][1] / RATE
+    return dict(editor_project=spec['editor_project'], revision=spec['revision'], source=source,
                 seconds=round(length, 3), frames=max(1, int(length * FPS + 1e-6)), text=spec['text'].strip(), seed=seed,
                 seconds_taken=round(time.monotonic() - started, 1))
 
@@ -774,7 +800,7 @@ def run_voice_say(jobs, row, *, poll=.25):
         raise JobError(DUB_CODES.get(code, 'voice_failed'), 'The line could not be said (%s)' % code)
     _phase(row, 'placing')
     data = np.asarray(made['data'], dtype=np.float32)
-    source = _placed(jobs, row, data)
+    source, _ = _placed(jobs, row, lambda: iter([data]))
     length = len(data) / RATE
     overrun = round(max(float(made.get('overrun') or 0.), length - seconds, 0.), 3)
     warning = made.get('warning') or ('too_long' if overrun > align.FIT_SECONDS else None)
@@ -804,10 +830,11 @@ class Pace:
         return round(sum(self.guess.get(key, 0.) for key in self.order[done:]), 1)
 
 
-def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25, action='dub'):
+def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25, action='dub', place=None):
     """One dubbing job for `items` ([{key, text, seconds, onset, offset, reference?}]), or one text read aloud (`action` read).
 
-    Returns ({key: line row with 'data' (mono float32, 44.1 kHz) when a file was made}, cancelled)."""
+    Returns ({key: line row with 'data' (mono float32, 44.1 kHz) when a file was made}, cancelled). With `place`, a file that
+    may be hours long is not read: the row has 'placed', what `place` makes of its path."""
     from ..dubbing import wavio
     service = getattr(jobs.port.server, '_freevideo_dubbing', None)
     if service is None:
@@ -841,7 +868,6 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25,
             except ValueError:
                 raise JobError('voice_failed', 'The dubbing service lost the job') from None
             phase = state.get('phase')
-            folder = service.folder
             made = state.get('lines') or []
             while seen < len(made):
                 pace.mark()
@@ -851,8 +877,8 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25,
             if not cancelled:
                 if phase in ('starting', 'preparing'):
                     _phase(row, 'preparing')
-                elif phase in ('loading', 'loaded'):
-                    _phase(row, 'loading')
+                elif phase in ('loading', 'loaded', 'waiting_card'):
+                    _phase(row, 'loading' if phase == 'loaded' else phase)
                 elif action == 'read':
                     # The sentence being read, of all of them.
                     at, parts = int(state.get('index') or 0), int(state.get('count') or 1)
@@ -864,9 +890,8 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25,
                     _phase(row, 'dubbing', index=index, count=count, remaining_seconds=pace.left(base + seen),
                            line=pace.order[index - 1], done=done + [names.get(item['id']) for item in made])
             time.sleep(poll)
-        waited = time.monotonic()
-        while service.busy() and time.monotonic() - waited < 60:
-            time.sleep(.1)
+        # Its own, also where the canvas's next reading has begun since; a job that is over holds nothing any more.
+        folder = service.folder_of(key)
         try:
             if phase == 'failed':
                 if state.get('error') == 'busy' and waits < BUSY_WAITS:
@@ -887,8 +912,11 @@ def _round(jobs, row, items, reference, seed, pace, base, count, done, poll=.25,
             for item in made:
                 target = dict(item, key=names[item['id']])
                 if item.get('file') and not item.get('code'):
-                    samples, rate = wavio.read(root / item['file'])
-                    target['data'] = _resample(samples[:, 0], rate)
+                    if place:
+                        target['placed'] = None if cancelled else place(root / item['file'])
+                    else:
+                        samples, rate = wavio.read(root / item['file'])
+                        target['data'] = _resample(samples[:, 0], rate)
                 rows[target['key']] = target
             return rows, cancelled
         finally:

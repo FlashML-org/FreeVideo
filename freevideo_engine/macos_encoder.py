@@ -61,19 +61,14 @@ def install_weight_reader(encoder, backend, checkpoint, *, decoder=nvfp4_weight,
     """Adapt only this encoder instance; never patch shared encoder code."""
     import torch
     from .text_encoder.layers import DenseLinear, Embedding, NVFP4Linear
-    from .macos_encoder_linear import buffer_release, linear_bias, nvfp4_source, pool_scale, smooth
+    from .macos_encoder_linear import linear_bias, nvfp4_source, smooth
     from .encoder_checkpoint import release_mapped_pages
     from .system import system_memory
     handles, restores = [], []
     stats = dict(linear_calls=0, embedding_calls=0, largest_weight_bytes=0,
                  weight_decode_seconds=0., host_storage='original read-only checkpoint',
                  weight_decode_seconds_scope='Host read/decode/submit time; Metal completion is included in encoding elapsed time')
-    release_buffers = buffer_release(backend, pool_scale(pool_bytes), lambda: system_memory()['available_bytes'], stats)
     def guard():
-        if system_memory()['available_bytes'] >= 2**30:
-            return
-        # Buffers kept for the next slice count as used: they go back before the floor is judged.
-        backend.empty_cache()
         if system_memory()['available_bytes'] < 2**30:
             raise MemoryError('MPS encoding reached the 1 GiB physical RAM emergency floor')
     def linear(module, input, *args, **kwargs):
@@ -96,7 +91,7 @@ def install_weight_reader(encoder, backend, checkpoint, *, decoder=nvfp4_weight,
             return output
         finally:
             del weight, bias
-            release_buffers()
+            backend.empty_cache()
             release_mapped_pages([checkpoint])
     def embedding(module, ids, dtype=None):
         guard()
@@ -139,7 +134,7 @@ def install_weight_reader(encoder, backend, checkpoint, *, decoder=nvfp4_weight,
         [module for module, function in selected if function is linear], model.layers,
         decoder=decoder, quantized_type=NVFP4Linear, backend=backend,
         guard=guard, release=lambda: release_mapped_pages([checkpoint]), reader_stats=stats,
-        pool_bytes=pool_bytes, release_buffers=release_buffers)
+        pool_bytes=pool_bytes)
     handles.extend(slice_handles)
     return stats, restores, handles
 

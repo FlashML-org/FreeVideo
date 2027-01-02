@@ -85,10 +85,6 @@ class MPSBackend(DeviceBackend):
     def empty_cache(self):
         return self.torch.mps.empty_cache()
 
-    def cached_bytes(self):
-        """What Metal's allocator keeps of released buffers for the next ones (empty_cache gives it back)."""
-        return max(0, self.torch.mps.driver_allocated_memory() - self.torch.mps.current_allocated_memory())
-
     def memory_stats(self):
         from ..macos_memory import memory_status
         return dict(memory_model='unified', host=memory_status(),

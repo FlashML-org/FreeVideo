@@ -17,10 +17,11 @@ from .accel_link import STEPS_FROM
 FILE = 'accel-switches.json'        # in the installation: what the last videos were made with, where that changed
 LEVEL_FILE = 'video.accel-level.json'     # beside a video: the level and the request it was made with, for the page alone; not packed into a report
 KEPT = 5
-WHYS = ('graphics_memory', 'piece_missing', 'kernel_not_built', 'failed_twice', 'set_failed', 'continues_other_model')
+WHYS = ('graphics_memory', 'piece_missing', 'kernel_not_built', 'failed_twice', 'set_failed', 'continues_other_model', 'piece_failed',
+        'plugin_off', 'plugin_removed', 'piece_given_up', 'piece_left_out')
 FAILURES = re.compile(r'[a-z_]{1,32}\Z')
 # The places of a stack in which what was chosen and what was used are compared.
-SLOTS = ('model', 'precision', 'sampler', 'attention_global', 'attention_window', 'step_cache', 'attention_view')
+SLOTS = ('model', 'precision', 'sampler', 'attention_global', 'attention_window', 'step_cache', 'attention_view', 'step_rule')
 PRECISIONS = {'int8': 'precision/int8', 'native-fp8': 'precision/fp8', 'fp8': 'precision/fp8', 'bf16-weight-only': 'precision/bf16', 'bf16': 'precision/bf16'}
 ATTENTIONS = ('sage2', 'cudnn', 'torch-flash', 'fa2', 'fa4', 'dense')
 BUILT = ('light', 'medium', 'high', 'max', 'fast')
@@ -77,13 +78,15 @@ def _chosen(root, level, at):
     return dict(**({'level': name} if name else {}), **accel_report.stack(data, stack)), identity
 
 
-def request(*, two_pass, base_steps, refine_steps, upscale_factor, step_cache, fast_mode, attention, model, model_lora, model_sparse):
+def request(*, two_pass, base_steps, refine_steps, upscale_factor, step_cache, fast_mode, attention, model, model_lora, model_sparse, step_rule=None):
     """What a video was asked with, as accel_page.as_request writes a set, from what the engine received and before it chose anything."""
     from .chosen_model import OWN
     out = dict(two_pass=bool(two_pass), base_steps=base_steps, refine_steps=refine_steps, upscale_factor='%g' % upscale_factor,
                step_cache=step_cache or 'none', fast_mode=fast_mode or 'none', attention=attention or '')
     if model and model != OWN:
         out.update(model=model, model_lora=model_lora or '', model_sparse=model_sparse is not False)
+    if step_rule:
+        out['step_rule'] = step_rule
     return out
 
 
@@ -131,7 +134,8 @@ def _sampler(data, command, model, lora):
     if not model:
         return 'sampler/turbo'
     if not lora:
-        return 'sampler/h3-plain' if model == 'h3' else None
+        plain = 'sampler/%s-plain' % model
+        return plain if plain in data['pieces'] else None
     for identity, piece in data['pieces'].items():
         if 'sampler' not in piece.get('slots', ()):
             continue
@@ -148,6 +152,13 @@ def used_stack(data, command, engine, model='', lora=''):
     def put(slot, identity, **more):
         if identity in data['pieces']:
             out.append(dict(slot=slot, id=identity, **more))
+
+    def own(kind, name):
+        """This model's own piece of that name where it has one, else the one for all."""
+        mine = '%s/%s-%s' % (kind, model, name)
+        return mine if model and mine in data['pieces'] else '%s/%s' % (kind, name)
+    spec = data['specs'].get(model)
+    windowless = spec is not None and not any(slot['id'] == 'attention_window' for slot in spec['slots'])
     put('model', 'model/' + model if model else 'model/vdn')
     two = '--no-two-pass' not in command
     params = dict(steps=int(_argument(command, '--base-steps') or 8), two_pass=two)
@@ -159,19 +170,27 @@ def used_stack(data, command, engine, model='', lora=''):
     config = _map(engine.get('config'))
     precision = PRECISIONS.get(config.get('linear_compute')) or PRECISIONS.get(config.get('precision'))
     if precision:
-        put('precision', 'precision/h3-int8' if precision == 'precision/int8' and model == 'h3' else precision)
+        put('precision', own('precision', 'int8') if precision == 'precision/int8' else precision)
     passes = [_map(row) for row in _list(engine.get('sampling_passes'))] or ([engine] if config else [])
     names = str(_map(passes[0].get('compute_configuration') if passes else None).get('attention') or config.get('attention') or '').split('/')
     for slot, name in zip(('attention_global', 'attention_window'), names):
-        if slot == 'attention_window' and model in ('h3', 'h3-image'):
-            continue        # these have no local attention: the engine names the one kernel for both halves
+        if slot == 'attention_window' and windowless:
+            continue        # it has no local attention: the engine names the one kernel for both halves
         if name in ATTENTIONS:
             put(slot, 'attention/' + name)
     said = _map(passes[0].get('step_cache') if passes else None)
-    if said.get('kind') and not said.get('disabled_reason'):
-        put('step_cache', 'step_cache/' + str(said['kind']))
+    if said.get('kind') and not said.get('disabled_reason') and not said.get('fault'):
+        from .plugin_code import about
+        brought = about(said['kind'])
+        put('step_cache', 'plugin/' + brought['id'] if brought else 'step_cache/' + str(said['kind']))
+    rules = [said for said in (_map(row.get('step_rule')) for row in passes) if said.get('kind')]
+    if rules and not any(said.get('fault') for said in rules):
+        from .plugin_code import about
+        brought = about(rules[0]['kind'])
+        if brought:
+            put('step_rule', 'plugin/' + brought['id'])
     if any(_map(row.get('sparse_attention')).get('sparse_steps') for row in passes):
-        put('attention_view', 'attention/h3-sparse' if model == 'h3' else 'attention/sparse')
+        put('attention_view', own('attention', 'sparse'))
     return out
 
 
@@ -230,6 +249,13 @@ def _missing(machine, data, chosen):
                 yield row['slot']
 
 
+def _plugin_why(data, chosen):
+    """Why the engine was not asked for what a plugin brings, where that is known. Its files are not what is missing."""
+    brought = _map(_map(data['pieces'].get(chosen)).get('brought'))
+    gone = brought.get('gone')
+    return 'plugin_' + gone if gone in ('off', 'removed') else 'piece_given_up' if brought.get('failed') else 'piece_left_out'
+
+
 def differences(data, chosen, used, *, after='', command=(), engine=None, report=None, machine=None):
     """[{slot, chosen, used, why?}] where the two stacks are not the same; only places the records say something of."""
     engine, report = _map(engine), _map(report)
@@ -250,7 +276,7 @@ def differences(data, chosen, used, *, after='', command=(), engine=None, report
     out = []
     for slot in SLOTS:
         one, two = have.get(slot), got.get(slot)
-        if slot in ('precision', 'attention_global', 'attention_window', 'step_cache', 'attention_view') and not ran:
+        if slot in ('precision', 'attention_global', 'attention_window', 'step_cache', 'attention_view', 'step_rule') and not ran:
             continue        # it never came to sampling
         if slot in ('precision', 'attention_global', 'attention_window') and two is None:
             continue        # the engine's record does not name it
@@ -261,16 +287,26 @@ def differences(data, chosen, used, *, after='', command=(), engine=None, report
         why = _after(after) if after else 'continues_other_model' if film else None
         if why is None:
             backend = str(said(one) or '').partition('/')[2]
-            if slot in gone:
+            if slot in gone and not str(said(one)).startswith('plugin/'):
                 why = 'piece_missing'
             elif slot.startswith('attention_') and slot != 'attention_view' and (backend in withheld or report.get('compat_route')):
                 why = 'kernel_not_built'
             elif slot == 'step_cache' and one and '--step-cache' in command:
                 # The placement leaves the first-block cache out where the card has no room for it (policy, runtime).
                 passes = _list(engine.get('sampling_passes'))
-                reason = _map(_map(passes[0] if passes else engine).get('step_cache')).get('disabled_reason')
+                ran_as = _map(_map(passes[0] if passes else engine).get('step_cache'))
+                reason = ran_as.get('disabled_reason')
+                if ran_as.get('fault'):             # the code of a plugin: those steps and the rest were computed
+                    why = 'piece_given_up' if _map(ran_as['fault']).get('kind') == 'GivenUp' else 'piece_failed'
                 if reason == 'residual_offload' or said(one) == 'step_cache/fbcache' and not _map(engine['config']).get('step_cache'):
                     why = 'graphics_memory'
+            elif slot == 'step_rule' and '--step-rule' in command:
+                passes = _list(engine.get('sampling_passes'))
+                fault = _map(_map(_map(passes[0] if passes else engine).get('step_rule')).get('fault'))
+                # From the step it failed at on, the model's own sampling took the steps.
+                why = 'piece_given_up' if fault.get('kind') == 'GivenUp' else 'piece_failed'
+            elif slot in ('step_cache', 'step_rule') and str(said(one)).startswith('plugin/'):
+                why = _plugin_why(data, said(one))
         out.append(dict(slot=slot, chosen=said(one), used=said(two), **({'why': why} if why else {})))
     return out
 
@@ -554,7 +590,21 @@ def _made(folder, state):
     other = any(_map(row).get('why') == 'continues_other_model' for row in _list(_map(_map(state).get('accel')).get('differences')))
     named, request = _as_made(command, said.get('id'), said.get('request'), said.get('at'))
     level = None if other else named
+    left = said['not_used'] if isinstance(said.get('not_used'), dict) else _plugin_left(data, _map(state.get('accel')).get('differences'))
     second = None if '--no-two-pass' in command else int(_argument(command, '--refine-steps') or 3)
     return dict(level=level, own=bool(level) and level not in BUILT, pieces=pieces, first=int(_argument(command, '--base-steps') or 8),
                 second=second, second_from=used.get('second_from'), at='' if other else said.get('at') or '', request=request,
-                **({'acceleration_not_used': said['not_used']} if isinstance(said.get('not_used'), dict) else {}))
+                **({'acceleration_not_used': left} if left else {}))
+
+
+def _plugin_left(data, rows):
+    """{name, why} of a plugin's piece that was chosen and that the video was made without: 'partway' where it went on without it,
+    'left_out' where no more is known than that."""
+    whys = dict(piece_failed='partway', piece_given_up='failed_twice', plugin_off='plugin_off', plugin_removed='plugin_removed', piece_left_out='left_out',
+                piece_missing='left_out')
+    for row in map(_map, _list(rows)):
+        chosen = str(row.get('chosen') or '')
+        if chosen.startswith('plugin/') and row.get('why') in whys:
+            name = _map(_map(data['pieces'].get(chosen)).get('show')).get('name')
+            return dict(name=name or chosen.rpartition('/')[2], why=whys[row['why']])
+    return None

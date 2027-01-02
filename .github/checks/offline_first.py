@@ -6,6 +6,8 @@ nothing of it is fetched again, when it is opened with the network closed once m
 
     python offline_first.py <work folder> <new FreeVideo.exe> <environment package .zip, or its address> [<bytes> <SHA-256>]
 
+OFFLINE_PART=starts leaves the acceleration out, OFFLINE_PART=acceleration does what it needs and then the acceleration; without it all is done.
+
 The launcher's own functions from this run's FreeVideo.exe, with the published package and its own Python. No graphics card
 here: the card and its kernel check are stand-ins (whether long paths are opened is really asked, and tried), and the added model is a few bytes. The acceleration is the published one, whole
 (about 22 GB), fetched as the model page has it fetched: by the installation's own downloader, with its own Python and settings.
@@ -474,6 +476,14 @@ def room(work, name):
     print('     %s: %d GB free' % (name, shutil.disk_usage(work).free // 10**9), flush=True)
 
 
+def begun_before_the_start(work, source, runtime, python):
+    """The acceleration page is opened before the first start, and a download that begins there is stopped: it is gone on with much later."""
+    record, text = ask(python, RECORD, source, runtime)
+    check('before the first start, the installation says what its acceleration page asks', record and record['written'] and not record['ready'], record, text)
+    other, text = ask(sys.executable, EARLY, source, runtime, work / 'launcher-settings-early', 'beside-%s-base' % MODEL, 'beside-%s-%s' % (MODEL, PACKAGE), limit=3600)
+    check('before the first start, an acceleration begins to download, and stops when asked', other and not other['error'] and other['done'] > 0 and other['files'] and other['stopped'], other, text)
+
+
 def before_the_start(work, source, runtime, python):
     """The keys for a model are there as soon as the package is imported; nobody has to start FreeVideo first."""
     early = lambda *wanted: ask(sys.executable, EARLY, source, runtime, work / 'launcher-settings-early', *wanted, limit=3600)
@@ -483,10 +493,7 @@ def before_the_start(work, source, runtime, python):
         print('     the installation %s which Python runs it; the image model: %s after %d s, %d MB' % (
             'said' if image['record'] else 'had no record yet of', image['state'], image['seconds'], sum(image['files'].values()) // 10**6), flush=True)
     check('before the first start, the image model is downloaded whole', image and not image['error'] and image['state'] == 'ready' and image['files'], image, text)
-    record, text = ask(python, RECORD, source, runtime)
-    check('before the first start, the installation says what its acceleration page asks', record and record['written'] and not record['ready'], record, text)
-    other, text = early('beside-%s-base' % MODEL, 'beside-%s-%s' % (MODEL, PACKAGE))
-    check('before the first start, an acceleration begins to download, and stops when asked', other and not other['error'] and other['done'] > 0 and other['files'] and other['stopped'], other, text)
+    begun_before_the_start(work, source, runtime, python)
     return sorted(image['files']) if image else []
 
 
@@ -497,6 +504,11 @@ def as_most_computers():
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\FileSystem', 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
             print('     long paths in Windows: %s, now 0' % winreg.QueryValueEx(key, 'LongPathsEnabled')[0], flush=True)
             winreg.SetValueEx(key, 'LongPathsEnabled', 0, winreg.REG_DWORD, 0)
+
+
+PART = os.environ.get('OFFLINE_PART') or None
+if PART not in (None, 'starts', 'acceleration'):
+    raise SystemExit('no such part: ' + PART)
 
 
 def main():
@@ -548,23 +560,31 @@ def main():
             check(name + ': the page opens and says that there is no video model', page == dict(page=200, video=False), page)
         else:
             print('NOTE', name + ': the page was not opened on this computer without a graphics card:', text[-1500:], flush=True)
-    network.open()
-    check('before the first start, the network is there', any((network.reached(python) or [False])[:-1]))
-    early = before_the_start(work, source, runtime, python)
-    network.close()
-    if not closed('after it', python, sys.executable):
-        return
-    # A first start finds no record at all, unless the acceleration page was opened before it: both are started from, the latter below.
-    machine, begun = runtime / 'engine/machine.json', work / 'machine-before-the-start.json'
-    if machine.is_file():
-        machine.replace(begun)
-    start('first start')
-    if early:
-        looks, text = ask(sys.executable, LOOKS, source, runtime, work / 'launcher-settings-early', *early)
-        check('after the first start the image model is known, whole, where it was downloaded to', looks and looks['ready'] and looks['said'] == 'ready' and all(looks['there']), looks, early, text)
-    if begun.is_file():
-        begun.replace(machine)
-    start('next start')
+    if PART != 'acceleration':
+        network.open()
+        check('before the first start, the network is there', any((network.reached(python) or [False])[:-1]))
+        early = before_the_start(work, source, runtime, python)
+        network.close()
+        if not closed('after it', python, sys.executable):
+            return
+        # A first start finds no record at all, unless the acceleration page was opened before it: both are started from, the latter below.
+        machine, begun = runtime / 'engine/machine.json', work / 'machine-before-the-start.json'
+        if machine.is_file():
+            machine.replace(begun)
+        start('first start')
+        if early:
+            looks, text = ask(sys.executable, LOOKS, source, runtime, work / 'launcher-settings-early', *early)
+            check('after the first start the image model is known, whole, where it was downloaded to', looks and looks['ready'] and looks['said'] == 'ready' and all(looks['there']), looks, early, text)
+        if begun.is_file():
+            begun.replace(machine)
+        start('next start')
+    else:
+        network.open()
+        check('before the first start, the network is there', any((network.reached(python) or [False])[:-1]))
+        begun_before_the_start(work, source, runtime, python)
+        network.close()
+        if not closed('after it', python, sys.executable):
+            return
     packages = small_models(work, json.loads((runtime / 'runtime.json').read_text(encoding='utf-8')).get('configuration') or record(), prefix)
     models, text = ask(sys.executable, IMPORT, source, work / 'FreeVideo', *packages)
     state, more = ask(sys.executable, PREPARE, source, runtime, *(models or ()))
@@ -574,11 +594,15 @@ def main():
         check(name + ': the model is there', machine and machine['ready'] is True and not {'video_model', 'engine_only'} & set(machine) and machine.get('cache')
               and (runtime / 'models/edge/weights.bin').is_file(), machine, text)
 
-    if 'def restore_offline(' in (Path(source) / 'freevideo_engine/launcher_session.py').read_text(encoding='utf-8'):
+    if PART == 'acceleration':
+        pass
+    elif 'def restore_offline(' in (Path(source) / 'freevideo_engine/launcher_session.py').read_text(encoding='utf-8'):
         repair(work, source, runtime, package.resolve(), python)
     else:
         print('NOTE Repair of an offline installation is not in this version, and was not tried', flush=True)
 
+    if PART == 'starts':
+        return
     network.open()
     if not check('the network is there again', any((network.reached(python) or [False])[:-1])):
         return

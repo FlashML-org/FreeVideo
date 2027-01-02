@@ -69,6 +69,15 @@ LEGACY_MAC_HIGH = dict(steps=16, two_pass=False, step_cache=None, upscale=2)
 # so the same conservative .88 share also applies at 16 steps.
 SAMPLING_SHARE = {None: 1., 'easycache-av': .88, 'fbcache': .9}
 
+
+def step_cache_known(name):
+    """Whether the engine has that step cache: one of its own, or the file of a plugin (plugin_code)."""
+    if name in STEP_CACHES:
+        return True
+    from .plugin_code import is_name
+    return is_name(name)
+
+
 # Sampling time (both passes) of a two-pass request with this upscale factor,
 # as a share of the same request at 2x, for estimates without a run of that
 # factor. 1.5: H200, 1344x768 20 s, 221.5 s against 177.8 s; the stage model

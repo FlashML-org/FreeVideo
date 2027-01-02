@@ -170,7 +170,7 @@ def _nodes(file, place, wrong, pointed):
             wrong.append((where, 'video_model asks for %s, which there is not' % ', '.join(sorted(asked - set(ASKED))[:3]), 'True, or a list of %s' % ', '.join(ASKED)))
         if asked is not None and not _nothing(keywords.get('gpu')):
             wrong.append((where, 'gpu and video_model stand together', 'leave gpu out: run has no graphics card of its own here; what needs one goes in context.on_card'))
-        _named(keywords, where, wrong, pointed)
+        _named(keywords, where, pointed)
         if run is None:
             continue
         if file.videos(run) and asked is None:
@@ -189,7 +189,7 @@ def _nodes(file, place, wrong, pointed):
                 break
 
 
-def _named(keywords, where, wrong, pointed):
+def _named(keywords, where, pointed):
     """The name of an edit stands in a menu between FreeVideo's own."""
     kind, label = keywords.get('kind'), keywords.get('label')
     if _nothing(kind) or not isinstance(label, ast.Dict):
@@ -199,7 +199,7 @@ def _named(keywords, where, wrong, pointed):
             continue
         most = MENU.get(str(key.value).split('-')[0])
         if most and len(value.value) > most:
-            wrong.append((where, 'the name %r is too long for a menu' % value.value[:40], 'A feature name can have up to 8 Chinese characters or 24 letters'))
+            pointed.append((where, 'the name %r is too long for a menu' % value.value[:40], 'A feature name can have up to 8 Chinese characters or 24 letters'))
         elif re.search(r'(?i)\bAI\b|智能|一键|\bsmart\b|\bone.click\b', value.value) or value.value in ('Remove', '去掉', 'Edit', '编辑'):
             pointed.append((where, 'the name %r does not say what people get' % value.value[:40], 'a verb and what it is done to: Remove object, 去掉物体'))
 

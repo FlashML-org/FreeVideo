@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
-from . import disk_space, download_parts
+from . import disk_space, download_hash, download_parts
 from . import execution_paths
 from . import subprocess_output
 from .windows_ux import external_python, hidden_console
@@ -1632,9 +1632,49 @@ class DownloadError(RuntimeError):
     """Every permitted source failed; an alternate artifact may be tried."""
 
 
+MOST_SECONDS = 10**6          # of one curl: its numbers end at 2**31 milliseconds or seconds on some computers
+REDIRECTS, MOST_REDIRECTS = ('301', '302', '303', '307', '308'), 5
+
+
+def gives_parts(command, address, config, env, *, validate=None):
+    """Whether the address answers a request for one byte with that byte, so that a download from it can be left and gone on with:
+    None where it could not be asked. `command`: curl_command; `config(address)`: curl_config. `validate`: the caller's rule for
+    addresses (download's validate_url): where a redirect leads is then asked only once it has passed."""
+    command = [*command, '--range', '0-0', '--max-filesize', '1024', '--max-time', '5', '--output', os.devnull, '--write-out', '%{http_code}\n%{redirect_url}']
+    if validate:
+        command += ['--disable', '--max-redirs', '0']
+        command.insert(1, command.pop(command.index('--disable')))
+    until = time.monotonic() + 7
+    for _ in range(MOST_REDIRECTS + 1):
+        try:
+            process = curl_process(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except CurlUnavailable:
+            return None
+        try:
+            tell_curl(process, config(address))
+            status, destination = _redirect_fields(process.stdout.read(65536).decode(errors='replace'))
+            process.wait(timeout=max(.1, until - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()
+        if not validate or status not in REDIRECTS or not destination or time.monotonic() > until:
+            break
+        address = urljoin(address, destination)
+        try:
+            validate(address)
+        except ValueError:
+            return None
+    return True if status == '206' else False if status == '200' else None
+
+
 def _faster_source(compare, now, started, offset, done, size, alternatives, timeout, env, network, category, headers_for,
-                   full_restart=False):
-    """Return the untried candidate worth moving to, or None. Never blocks the transfer loop."""
+                   full_restart=False, most=None):
+    """Return the untried candidate worth moving to, or None. Never blocks the transfer loop. `most`: the bytes a second this file
+    may have, which no other source changes."""
     thread = compare['thread']
     if thread is None:
         if now < compare['at']:
@@ -1662,7 +1702,7 @@ def _faster_source(compare, now, started, offset, done, size, alternatives, time
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 value = None
             if value:
-                compare['rates'][row[0], row[2]] = value
+                compare['rates'][row[0], row[2]] = value if most is None else min(value, most)
         compare['thread'] = threading.Thread(target=lambda: [measure(r) for r in list(names.values())[:3]], daemon=True)
         compare['thread'].start()
         return None
@@ -1906,7 +1946,17 @@ def _no_room(partial, size):
         return False
 
 
-def download_here(candidates, path, expected, progress=None, *, network=None, env=None, size=None,
+def download_here(candidates, path, expected, progress=None, *, network=None, **options):
+    """_download_here, and what it may use of the speed and the connections the person allows (download_limits)."""
+    from .download_limits import Share
+    share = Share(network, Path(path).name)
+    try:
+        return _download_here(candidates, path, expected, progress, network=network, share=share, **options)
+    finally:
+        share.leave()
+
+
+def _download_here(candidates, path, expected, progress=None, *, share, network=None, env=None, size=None,
              algorithm='sha256', git_blob=False, headers_for=None, stall_seconds=None, category='download',
              low_speed_limit=1024, max_seconds=None, cycles=2, slow_seconds=None, keep_partial=False,
              validate_url=None, verify=None, fallbacks=None, patient=False, skip_unresolved=False,
@@ -2015,6 +2065,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     model = category in ('models', 'vdn-models', 'edge-models', 'encoder-models', 'image-models')
     stall_seconds = stall_seconds if stall_seconds is not None else 120 if model else 20
 
+    partial = path.with_suffix(path.suffix + '.partial')
+    following = download_hash.Following(algorithm, git_blob, size) if size and size >= download_hash.FROM_BYTES else None
+
     def matches(candidate, source='local'):
         observed.pop('digest', None)
         if size is not None and candidate.stat().st_size != size:
@@ -2029,10 +2082,15 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 check()
             if model:
                 report(done, total)
-        observed['digest'], observed['source'] = hash_file(
-            candidate, algorithm, git_blob, discard_cache=category in ('models', 'vdn-models', 'encoder-models', 'image-models'),
-            progress=verification if model or check else None), source
+        told = verification if model or check else None
+        digest = following.finish(candidate, told) if following is not None and candidate == partial else None
+        if digest != expected:          # nothing was read on the way, or before it is called wrong: from the first byte
+            digest = hash_file(candidate, algorithm, git_blob, progress=told,
+                               discard_cache=category in ('models', 'vdn-models', 'encoder-models', 'image-models'))
+        observed['digest'], observed['source'] = digest, source
         matched = observed['digest'] == expected
+        if matched:
+            download_hash.remember(candidate, digest, algorithm, git_blob)
         if matched and verify is not None:
             matched = verify(candidate)
         return matched
@@ -2048,7 +2106,6 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         retain_partial(path, 'set-aside', observed=observed.pop('digest', None),
                        algorithm=algorithm + ('-git-blob' if git_blob else ''), network=network, category=category)
     io_path(path.parent).mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(path.suffix + '.partial')
     download_parts.join(partial)
     if partial.is_file() and (size is None or partial.stat().st_size == size):
         if matches(partial):
@@ -2088,6 +2145,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
         """Python's own HTTPS for the sources this computer's curl refused outright (43) or could not be asked with (no_curl), or
         for that one; whether the file is there now. The caller's rule for addresses holds here too; never where it sends
         headers."""
+        from . import download_limits
         from .python_fetch import Failed, Slow, Unsupported, fetch
         nonlocal integrity_failed
         unreached.clear()
@@ -2109,19 +2167,25 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 while len(began) > 2 and began[1][0] < now - slow_seconds:
                     began.popleft()
                 seconds, got = now - began[0][0], done - began[0][1]
-                if seconds >= slow_seconds and got / seconds < low_speed_limit:
+                allowed = share.each(1)
+                if seconds >= slow_seconds and got / seconds < (low_speed_limit if allowed is None else min(low_speed_limit, allowed / 2)):
                     slow_rates[name, route] = got / seconds
                     raise Slow('slower than %d bytes per second' % low_speed_limit)
                 if progress:
                     progress(done, total, rate)
             weigh = no_curl and slow_seconds is not None and waiting and (name, route) not in slow_rates
             shown = arrived if weigh else progress
-            def heard(*said, shown=shown):
+            pace, read = download_limits.Pace(share), [partial.stat().st_size if partial.exists() else 0]
+            def heard(done, *said, shown=shown, pace=pace, read=read):
                 _arrived[0] = time.monotonic()      # as with curl: a connection that was there is waited for when it is gone
                 if shown:
-                    shown(*said)
+                    shown(done, *said)
+                pace.take(max(0, done - read[0]), network.get('resource_check'))
+                read[0] = done
             event(network, category=category, source=name, route=route, file=path.name, action='attempt', method='python',
-                  resume_bytes=partial.stat().st_size if partial.exists() else 0)
+                  resume_bytes=partial.stat().st_size if partial.exists() else 0, **share.noted())
+            if following is not None:
+                following.forget()          # it may begin the file anew
             try:
                 fetch(url, partial, size=size, env=route_environment(network, category, name, env, route),
                       check=network.get('resource_check'), progress=heard, validate=validate_url)
@@ -2139,6 +2203,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 if not isinstance(error, Unsupported):
                     unreached.add((name, route))
                 continue
+            share.leave()
             if matches(partial, name):
                 publish(partial)
                 if keep_going:
@@ -2170,6 +2235,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
     # Sources whose answer ended early without an error and is part of the prefix that is there now. Mostly the connection
     # ended; a source with another, shorter file looks the same until the whole file is checked.
     early = set()
+    from .download_limits import BLOCK_BYTES, CHECKED_AGAIN_SECONDS, MOST_CONNECTIONS, UNUSED_SECONDS, another
+    held_back = False           # whether the person's speed limit held for a part of this file
+    refused = set()             # of no_parts and one_connection, those where the source wanted it so
     cycle, reached = 0, partial.stat().st_size if partial.exists() else 0
     unreached_since, held = None, reached        # when this file first found no connection since it last grew to `held`
     while cycle < cycles:
@@ -2201,6 +2269,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 note_failure(name, route, 'curl-unavailable', address=original_url)
                 continue
             url, redirects, restart, aside = original_url, 0, 0, None
+            renewed = False         # left for other numbers of the person, to be gone on with at once
             # Redirects are individual curl requests when a caller supplies a
             # policy. Never let curl contact an unchecked redirect destination.
             tries, attempt = (16 if validate_url else (3 if model else 2)), 0
@@ -2215,7 +2284,10 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         failed_sources.add(name)
                         break
                 offset = download_parts.join(partial)
-                if (keep_partial or size and size >= download_parts.FROM_BYTES) and size is not None and offset == size:
+                if renewed and size is None and offset and matches(partial, name):
+                    publish(partial)        # it ended in the moment it was left
+                    return
+                if (keep_partial or renewed or size and size >= download_parts.FROM_BYTES) and size is not None and offset == size:
                     if matches(partial, name):
                         publish(partial)
                         return
@@ -2241,28 +2313,48 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                 except CurlUnavailable as error:
                     without_curl(error, name, route, url)
                     break
-                way = name, route
-                connections = 1 if (validate_url or updating or max_seconds is not None or way in no_parts
-                                    ) else download_parts.wanted(partial, size, network)
-                parts = None
-                if connections > 1:
-                    if way in one_connection or way in alone:
-                        connections = 1
-                    if connections > 1 or way in alone or any(count for _, count, _ in download_parts.pieces(partial)):
-                        parts = download_parts.Parts(partial, size, connections, few=way in alone)
+                way, renewed = (name, route), False
+                def most_of(chosen):
+                    """How many connections the rest of this file is worth, should the source take them."""
+                    return 1 if (validate_url or updating or max_seconds is not None or way in no_parts
+                                 ) else min(download_parts.wanted(partial, size, network, chosen and max(2, chosen)), MOST_CONNECTIONS)
+                def worth(chosen):
+                    return 1 if chosen == 1 or way in one_connection or way in alone else most_of(chosen)
+                chosen = share.asked().connections
+                connections, parts = worth(chosen), None
+                if connections > 1 or most_of(chosen) > 1 and (way in alone or any(count for _, count, _ in download_parts.pieces(partial))):
+                    split = connections > 1 and (chosen or share.asked().rate is not None)
+                    parts = download_parts.Parts(partial, size, connections, few=way in alone, chosen=connections if split else None)
                 if parts:
                     offset = parts.held()
+                streams = max(1, min(connections, len(parts.rows))) if parts else 1
+                def share_told():
+                    share.tell(streams)
+                    return share.each(streams)
+                allowed = share_told()      # bytes a second of each connection; None: no limit
                 event(network, category=category, source=name, route=route, file=path.name, action='attempt', method='curl', cycle=cycle, resume_bytes=offset,
-                      **(dict(connections=connections) if parts else {}))
+                      **(dict(connections=connections) if parts else {}), **share.noted())
+                if connections == 1 and (chosen or 1) > 1 and size and size >= download_parts.FROM_BYTES and way not in refused | alone:
+                    # Where addresses are checked one by one, and with a curl that knows no more than one.
+                    share.without_effect(network, 'connections', category=category, source=name, route=route)
                 command += ['--output', str(partial), '--write-out', '%{http_code}']
                 if validate_url:
                     command += ['--disable', '--max-redirs', '0', '--write-out', '%{http_code}\n%{redirect_url}']
                     # --disable must be the first option to suppress .curlrc.
                     command.insert(1, command.pop(command.index('--disable')))
+                # A source that gives all it may is not slow, and what waits in curl's buffers is not silence.
+                slow_below, silent_after, most_seconds = low_speed_limit, stall_limit, max_seconds
+                if allowed is not None:
+                    held_back = True
+                    command += ['--limit-rate', str(allowed)]
+                    slow_below = min(low_speed_limit, max(1, allowed * streams // 2))
+                    silent_after = stall_limit + BLOCK_BYTES / allowed
+                    if max_seconds is not None:
+                        most_seconds = min(MOST_SECONDS, max(max_seconds, int(2 * (size - offset) / allowed))) if size else None
                 if not model and slow_seconds is None and not updating:
-                    command += ['--speed-limit', str(low_speed_limit), '--speed-time', str(stall_seconds)]
-                if max_seconds is not None:
-                    command += ['--max-time', str(max_seconds)]
+                    command += ['--speed-limit', str(slow_below), '--speed-time', str(stall_seconds if allowed is None else int(silent_after))]
+                if most_seconds is not None:
+                    command += ['--max-time', str(most_seconds)]
                 if url.startswith('https://'):
                     command += ['--proto-redir', '=https']
                 if (name, route) in revocation_best_effort:
@@ -2282,7 +2374,10 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     else:
                         no_parts.add(way)
                         parts.ended('')
-                        parts, offset = None, download_parts.join(partial)
+                        parts, offset, connections, streams = None, download_parts.join(partial), 1, 1
+                        if allowed is not None:
+                            allowed = share_told() or allowed
+                            command[command.index('--limit-rate') + 1] = str(allowed)
                 if not parts:       # what lies ahead stays: should this one break off before it gets there, the next goes on with it
                     if offset:
                         command += ['--continue-at', str(offset)]
@@ -2314,12 +2409,17 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                                            if row[0] != name or (updating and row[2] != route)}.values())
                 last_body, previous_done = started, offset
                 reported_done = offset
+                asked_again, without_effect = 0., False
                 recent = deque([(started, offset)])
                 try:
-                    said = curl_config(url, tuple(headers_for(name) if headers_for else ()) + extra_headers
-                                       if urlsplit(url).netloc == urlsplit(original_url).netloc else ())
-                    tell_curl(process, parts.config(said, slowest=1 if model or slow_seconds is not None else low_speed_limit,
-                                                    stall_seconds=stall_limit) if parts else said)
+                    if following is not None:
+                        following.start(partial, offset)
+                    def config_of(address):
+                        return curl_config(address, tuple(headers_for(name) if headers_for else ()) + extra_headers
+                                           if urlsplit(address).netloc == urlsplit(original_url).netloc else ())
+                    said = config_of(url)
+                    tell_curl(process, parts.config(said, slowest=1 if model or slow_seconds is not None else slow_below,
+                                                    stall_seconds=silent_after) if parts else said)
                     while process.poll() is None:
                         if network.get('resource_check'):
                             network['resource_check']()
@@ -2334,9 +2434,27 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         if parts and parts.too_far():
                             too_far = True
                             break
-                        if now-last_body > stall_limit:
+                        if now-last_body > silent_after:
                             stalled = True
                             break
+                        latest, numbers = share_told(), share.asked()
+                        # With a limit, a connection that is done gives its share to none of the others, so what is left is split anew.
+                        unused = bool(parts and allowed is not None and (left := parts.left()) < streams
+                                      and size - done > UNUSED_SECONDS * allowed * max(1, left))
+                        if (not without_effect and now >= asked_again and
+                                (unused or another(allowed, latest) or numbers.connections != chosen and worth(numbers.connections) != connections)):
+                            # Left and gone on with from the bytes that are there. Where nothing shows yet that this source can go on
+                            # from the middle of a file, it is asked first: one that cannot would have to give everything again.
+                            able = parts or offset or done == offset or gives_parts(
+                                curl_command(connect_timeout, attempt_env), original_url, config_of, attempt_env, validate=validate_url)
+                            if able:
+                                renewed = True
+                                break
+                            asked_again = time.monotonic() + CHECKED_AGAIN_SECONDS
+                            if able is False:
+                                without_effect = True
+                                share.without_effect(network, 'speed_limit', 'connections', category=category, source=name, route=route,
+                                                     reason='source-does-not-support-range')
                         if size is not None and done > size:
                             # Also cover chunked responses and curl versions
                             # whose size cap relies on Content-Length. Never
@@ -2354,7 +2472,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                             recent.popleft()
                         if (slow_seconds is not None and cycle == 0 and len(candidates) > 1
                                 and now - recent[0][0] >= slow_seconds
-                                and (done - recent[0][1]) / (now - recent[0][0]) < low_speed_limit):
+                                and (done - recent[0][1]) / (now - recent[0][0]) < slow_below):
                             slow = True
                             left_slow.add((name, route))
                             break
@@ -2365,9 +2483,11 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         if ((not validate_url or network.get('resolve_url')) and cycle == 0 and size and alternatives_ahead
                                 and compare['checks'] < SWITCH_MAX_CHECKS
                                 # An address of the person's own is not left for speed; FreeVideo's own updates have a source of the same name.
-                                and not network.get('manual_source_switch') and not (name == 'mirror' and network.get('download_settings_path'))):
+                                and not network.get('manual_source_switch') and not (name == 'mirror' and network.get('download_settings_path'))
+                                and (allowed is None or compare['thread'] or (done - offset) / max(.001, now - started) < allowed * streams / 2)):
                             faster = _faster_source(compare, now, started, offset, done, size, alternatives_ahead,
-                                                    timeout, env, network, category, headers_for)
+                                                    timeout, env, network, category, headers_for,
+                                                    **(dict(most=allowed * streams) if allowed is not None else {}))
                             if faster is not None:
                                 break
                         if not says_away(network) and progress:      # how far it is would take the word away again
@@ -2382,6 +2502,9 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                         except subprocess.TimeoutExpired:
                             pass
                 finally:
+                    share.leave()
+                    if following is not None:
+                        following.stop()
                     thread = compare['thread']
                     if thread is not None and thread.is_alive():
                         thread.join(timeout=timeout + SPEED_SAMPLE_SECONDS + 3)
@@ -2402,11 +2525,21 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     stderr = process.stderr.read(2048) if process.returncode else b''
                     curl_message = _package_failure(SimpleNamespace(stderr=stderr))[1] if stderr.strip() else ''
                     process.stderr.close()
+                if renewed and process.returncode:
+                    # Left for the person's other numbers: no failure, no word against the source, and none of its tries.
+                    current_size = parts.held() if parts else partial.stat().st_size if partial.exists() else 0
+                    spent[name, route] = spent.get((name, route), 0.) + time.monotonic() - started
+                    event(network, category=category, source=name, route=route, file=path.name, action='limits-changed', resume_bytes=current_size)
+                    # From its own address again: where that led to may have been good for a while only.
+                    tries += 1 + redirects
+                    url, redirects = original_url, 0
+                    continue
+                renewed = False
                 if validate_url:
                     status, destination = _redirect_fields(status)
-                    if process.returncode == 47 and status in ('301', '302', '303', '307', '308'):
+                    if process.returncode == 47 and status in REDIRECTS:
                         redirects += 1
-                        if not destination or redirects > 5:
+                        if not destination or redirects > MOST_REDIRECTS:
                             failed_sources.add(name)
                             break
                         url = urljoin(url, destination)
@@ -2444,8 +2577,11 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                             alone_did.discard(way)
                         if parts.no_parts(process.returncode, status):
                             no_parts.add(way)
+                            if process.returncode != 2:         # an option this curl does not know: nothing the source said
+                                refused.add(way)
                         elif parts.refused(process.returncode, status) or broke_early[way] == 2 and way in alone_did:
                             one_connection.add(way)
+                            refused.add(way)
                         elif broke_early[way] == 2:
                             alone.add(way)
                         event(network, category=category, source=name, route=route, file=path.name, action='parts-ended',
@@ -2520,7 +2656,7 @@ def download_here(candidates, path, expected, progress=None, *, network=None, en
                     if matches(partial, name):
                         publish(partial)
                         # One of several side by side had only its share of the connection: not a speed to remember.
-                        if network.get('download_settings_path') and not network.get('side_by_side'):
+                        if network.get('download_settings_path') and not network.get('side_by_side') and not held_back:
                             from .download_settings import record_speed
                             record_speed(Path(network['download_settings_path']).parent,
                                          max(0, current_size - offset), time.monotonic() - started)

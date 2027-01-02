@@ -11,18 +11,20 @@ const FAMILIES = {
     mono: {family: 'FreeVideo Mono SC', files: {400: 'FreeVideoMonoSC-Regular.woff2', 700: 'FreeVideoMonoSC-Bold.woff2'}},
 };
 // Regular-only faces for the scripts the Chinese faces lack: Traditional Chinese characters,
-// Hangul, Vietnamese, Arabic and Persian, Thai and Devanagari. They follow the sans in a stack, and
+// Hangul, Vietnamese, Arabic and Persian, Thai, Devanagari, and Japanese kanji with signs such as €. They follow the sans in a stack, and
 // registering only weight 400 lets the browser synthesize their bold. In the Kai stack the same files
 // are registered a second time for every weight, so the browser draws them as they are: Kai's own bold is
 // only its Medium, and a synthesized bold on these characters would make one line half heavy and half thin.
-// Video text and subtitles ('alone' stacks) do not use them.
+// Video text and subtitles ('alone' stacks) are drawn character by character, by the page and by the export alike: they take these
+// too, as the Kai stack does (the export has no synthesized bold), but not the `shaped` ones, whose letters change by their neighbours.
 const EXTRA = [
     {family: 'FreeVideo Sans TC', file: 'FreeVideoSansTC-Regular.woff2'},
     {family: 'FreeVideo Sans KR', file: 'FreeVideoSansKR-Regular.woff2'},
     {family: 'FreeVideo Sans Vietnamese', file: 'FreeVideoSansVietnamese-Regular.woff2'},
-    {family: 'FreeVideo Sans Arabic', file: 'FreeVideoSansArabic-Regular.woff2'},
+    {family: 'FreeVideo Sans Arabic', file: 'FreeVideoSansArabic-Regular.woff2', shaped: true},
     {family: 'FreeVideo Sans Thai', file: 'FreeVideoSansThai-Regular.woff2'},
-    {family: 'FreeVideo Sans Devanagari', file: 'FreeVideoSansDevanagari-Regular.woff2'},
+    {family: 'FreeVideo Sans Devanagari', file: 'FreeVideoSansDevanagari-Regular.woff2', shaped: true},
+    {family: 'FreeVideo Sans JP', file: 'FreeVideoSansJP-Regular.woff2'},
 ];
 // One face for every weight, so a bold line never gets a synthesized bold box.
 const BOX = {family: 'FreeVideo Box', file: 'FreeVideoBox.woff2', weights: '100 900'};
@@ -34,15 +36,15 @@ const key = name => FAMILIES[name] ? name : 'sans';
 export const fontWeight = weight => Number(weight) >= 550 ? 700 : 400;
 export function fontFamily(name) { return FAMILIES[key(name)].family; }
 // The faces of the other scripts a family's stack takes: bold synthesized, except in the Kai stack.
-const extraFor = k => k === 'kai'
-    ? EXTRA.map(extra => ({family: `${extra.family} (Kai)`, file: extra.file, weights: '100 900'}))
+const extraFor = (k, alone = false) => k === 'kai' || alone
+    ? EXTRA.filter(extra => !alone || !extra.shaped).map(extra => ({family: `${extra.family} (Kai)`, file: extra.file, weights: '100 900'}))
     : EXTRA.map(extra => ({family: extra.family, file: extra.file, weights: '400'}));
 // The CSS font list for a family: itself, the sans for what it lacks, the faces for other scripts, then the box.
-// Alone, the family goes straight to the box, so what it lacks shows as missing.
+// Alone (video text), without the faces that cannot be drawn character by character: what is missing then shows as the box.
 export function fontStack(name, {alone = false} = {}) {
     const k = key(name), names = [FAMILIES[k].family];
-    if (k !== 'sans' && !alone) names.push(FAMILIES.sans.family);
-    if (!alone) names.push(...extraFor(k).map(extra => extra.family));
+    if (k !== 'sans') names.push(FAMILIES.sans.family);
+    names.push(...extraFor(k, alone).map(extra => extra.family));
     names.push(BOX.family);
     return names.map(family => `"${family}"`).join(',');
 }

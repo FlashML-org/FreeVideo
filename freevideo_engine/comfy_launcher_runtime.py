@@ -1008,6 +1008,7 @@ class Controller:
         # The ComfyUI this launcher started that ran out its start wait without ever answering: its pid and when it
         # was created, so the next Connect stops that one process tree and no other program (_connect_comfy).
         self.unanswered_start = None
+        self.opened_server = None       # the server this launcher started, once it answered as FreeVideo
         self._exit_seen = None
         self.server_url = None
         self.server_address = None
@@ -1090,15 +1091,17 @@ class Controller:
                         # Even failure to start the bounded helper must not
                         # prevent the original process-tree cleanup.
                         pass
-                was_open = self.server.poll() is None and self.state.get('status') == 'open'
+                alive = self.server.poll() is None
+                was_open = alive and self.state.get('status') == 'open'
                 processes.stop(self.server, grace=0 if again else grace)
                 if was_open:
                     self._record_own_stop(self.server)
                 root = (self.selection or {}).get('root')
-                if root:
+                # One that ended by itself lists what waited at its next start, which may be ended before it did so.
+                if root and alive and self.server is self.opened_server:
                     from . import kept_queue
                     kept_queue.forget(root)
-                self.server = None
+                self.server = self.opened_server = None
                 self.server_address = None
                 self.unanswered_start = None
 
@@ -1527,7 +1530,11 @@ class Controller:
         if self.owns_server() and self.server_url:
             announce_stop(self.server_url)
         url, again = self.server_url, bool(root and again)
+        ours = self.owns_server()
         self.stop_owned_server(again=again)
+        if root and ours and not again:
+            from . import kept_queue
+            kept_queue.forget_loops(root)
         if again and url:
             wait_unanswered(url)
         if self.cancelled.is_set():
@@ -1549,7 +1556,8 @@ class Controller:
         root = (self.selection or {}).get('root')
         if root:
             from . import kept_queue
-            kept_queue.give_up(root)
+            if kept_queue.give_up(root) and self.stop_reason == 'stop':
+                kept_queue.forget_loops(root)
 
     def tell_exit(self):
         """Before Exit ends an open FreeVideo: its pages say it was stopped here, as after Stop, not that it crashed. One that
@@ -2108,6 +2116,7 @@ class Controller:
                 python = selected.get('python')
             else:
                 python = page_environment.python(selected['engine'], current=True)
+            engine_bytecode.mend(selected['engine'])
             view = launch_view.for_engine(selected['engine'])
             if not python or not io_path(python).is_file() or view.used:
                 return False
@@ -2194,11 +2203,13 @@ class Controller:
             return 'left'
         return 'closed'
 
-    def _without_bytecode(self, source):
-        """Whether to start once more after a start that ended before it answered: its source's compiled modules are gone
-        now, one of which may have been damaged, and the source is whole. A damaged source has its own way (BrokenCodeExit)."""
+    def _without_bytecode(self, selected):
+        """Whether to start once more after a start that ended before it answered: the compiled modules of its source and of its
+        libraries are gone now, one of which may have been damaged, and the source is whole. A damaged source has its own way
+        (BrokenCodeExit)."""
         from .desktop_runtime import source_damaged
-        return source_bytecode.remove(source) > 0 and not source_damaged(source, self.source)
+        gone = source_bytecode.remove(selected['source']) + engine_bytecode.remove(selected['engine'])
+        return gone > 0 and not source_damaged(selected['source'], self.source)
 
     def _connect_pages(self, moved=False, again=False, recompiled=False):
         """Open FreeVideo's own page service on the selected installation, or join the one already open on it.
@@ -2259,6 +2270,7 @@ class Controller:
                 selected, matched = self.selection, True
         if matched:
             self.attach_console(info)
+            self.opened_server = self.server
             self.stage('open', done=1, label='Ready')
             self.state = dict(self.state, status='open', url=page_url(url))
             if self.port_move is not None:
@@ -2320,6 +2332,7 @@ class Controller:
                     continue
                 raise ValueError(PORT_TAKEN) from error
         bring_works_back(selected)
+        engine_bytecode.mend(selected['engine'])
         if package_updates.pending_at_start(selected['engine']) and (not (moves or moved) or package_updates.unfinished(selected['engine'])):
             # An update that was offline or stopped midway left packages behind. Nothing of this installation runs here: what
             # held the address before a move may be an earlier FreeVideo of it that cannot be asked, so that start replaces
@@ -2367,7 +2380,7 @@ class Controller:
                 server = processes.popen(command, cwd=selected['source'], env=dict(env, **own), stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True, supervise=True)
             self.server = server
-            note = service_note.started(directory, token, urlsplit(url).port or 80, lambda: server.poll() is None)
+            service_note.started(directory, token, urlsplit(url).port or 80, lambda: server.poll() is None)
             self.unanswered_start = None
             # When it was started, so a crash record of Windows can be matched to this run (crash_event).
             self.server_started_at = time.time()
@@ -2421,7 +2434,7 @@ class Controller:
                         self.stop_owned_server(grace=3)
                 raise StartStopped('FreeVideo startup cancelled')
             if server.poll() is not None:
-                if server.returncode != 0 and not answered and not recompiled and self._without_bytecode(selected['source']):
+                if server.returncode != 0 and not answered and not recompiled and self._without_bytecode(selected):
                     logging.getLogger(__name__).warning('[FreeVideo] The page ended before it opened (exit code %s); starting '
                                                         'once more without its compiled modules.', server.returncode)
                     return self._connect_pages(moved=moved, again=again, recompiled=True)
@@ -2468,6 +2481,7 @@ class Controller:
                                                     'Another program answered at the page address', check)
                 return self._connect_pages(moved=True, again=again, recompiled=recompiled)
             if not wrong_answer(info, token) and matches_server(info, selected['root'], selected['engine'], selected['source']):
+                self.opened_server = server
                 self.stage('open', done=1, label='Ready')
                 self.state = dict(self.state, status='open', url=page_url(url))
                 if self.port_move is not None:

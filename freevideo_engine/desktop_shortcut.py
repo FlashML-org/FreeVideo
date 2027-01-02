@@ -69,7 +69,8 @@ def program_digest(engine, path, keep=True):
     else:
         with Path(path).open('rb') as stream:
             stream.read(1)
-    if keep and rows.get(name) != row:
+    # (A folder whose name is not text, as Linux allows, cannot be written down.)
+    if keep and rows.get(name) != row and name.encode('utf-8', 'ignore').decode() == name:
         try:
             save(record, dict({other: kept for other, kept in rows.items() if os.path.exists(io_path(other))}, **{name: row}))
         except OSError:

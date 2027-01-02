@@ -31,13 +31,12 @@ from .keep_awake import awake_for
 
 FPS = 24
 RATE = 16000
-MAX_SECONDS = 2 * 3600          # longest sound analysed in one job
-MAX_LINES = 1000
+MAX_LINES = 5000                # four hours of speech are about 3000
 MAX_LINE_CHARS = 2000
 MAX_JOBS = 200
 _JOB_ID = re.compile(r's-[0-9a-f]{32}')
 _LANGUAGE = re.compile(r'auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})?')
-_REASONS = ('no_engine', 'no_sound', 'language', 'too_long', 'source_missing', 'unreadable', 'disk_full', 'memory', 'failed')
+_REASONS = ('no_engine', 'no_sound', 'language', 'source_missing', 'unreadable', 'disk_full', 'memory', 'failed')
 
 
 class EarsError(Exception):
@@ -152,7 +151,6 @@ def decode_mono(path, *, cancelled=None):
     import av
     import numpy as np
     pieces, total = [], 0
-    limit = MAX_SECONDS * RATE
     try:
         with av.open(str(path)) as container:
             stream = next((s for s in container.streams if s.type == 'audio'), None)
@@ -171,8 +169,6 @@ def decode_mono(path, *, cancelled=None):
                 if cancelled and cancelled():
                     raise Cancelled('cancelled')
                 take(resampler.resample(frame))
-                if total > limit:
-                    raise EarsError('too_long')
             take(resampler.resample(None) or [])
     except (EarsError, Cancelled):
         raise
@@ -184,7 +180,18 @@ def decode_mono(path, *, cancelled=None):
         raise EarsError('unreadable') from None
     if not total:
         raise EarsError('no_sound')
-    return np.concatenate(pieces).astype('float32', copy=False)
+    # Each piece is let go once it is in its place: an hour is 230 MB, and is not held twice.
+    try:
+        audio = np.empty(total, np.float32)
+    except MemoryError as error:
+        raise EarsError('memory', type(error).__name__) from None
+    pieces.reverse()
+    at = 0
+    while pieces:
+        piece = pieces.pop()
+        audio[at:at + piece.size] = piece
+        at += piece.size
+    return audio
 
 
 def _silent(audio):
@@ -323,8 +330,6 @@ def run_job(request, *, root, loader=None, resolver=None, mixer=None, engine=Non
     check()
     if _silent(audio):
         raise EarsError('no_sound')
-    if audio.size > MAX_SECONDS * RATE:
-        raise EarsError('too_long')
     started = time.monotonic()
     with (gate() if gate else nullcontext()):
         check()

@@ -8,6 +8,8 @@ import re
 import shutil
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,7 +18,7 @@ from freevideo_engine import component_licenses, disk_space, model_downloader, m
 from freevideo_engine.beside_install import SMALL_RESERVE, Stopped
 from freevideo_engine.locking import runtime_lock
 from freevideo_engine.model_store import ModelError, Paused, Store
-from freevideo_engine.video_part_setup import program_row
+from freevideo_engine.video_part_setup import go_back, not_refused, program_row, settled
 
 ROOT = Path(__file__).resolve().parents[1]
 sha = lambda data: hashlib.sha256(data).hexdigest()
@@ -78,9 +80,10 @@ class InstallTests(unittest.TestCase):
         self.root.mkdir()
         (self.root / 'machine.json').write_text('{"device_backend": "cuda", "comfy_python": "/env/python"}')
         self.weights, self.home = video_models.weights(self.base, self.model), video_models.folder(self.root, self.model)
-        self.site = Site()
+        self.site, self.fixed = Site(), False        # fixed: the model has the files of the made-up repository
         for one in (patch.object(model_reuse, 'bring_in', lambda rows, check=None, **more: set()),
                     patch('freevideo_engine.comfy_bridge.engine_model_root', lambda *_, **__: self.base),
+                    patch.object(pack, 'catalogue', lambda part, real=pack.catalogue: self.site.spec if part == 'magi-2' and self.fixed else real(part)),
                     patch('freevideo_engine.image_gen.image_pack._download_plan', lambda root: {})):
             one.start()
             self.addCleanup(one.stop)
@@ -129,7 +132,7 @@ class InstallTests(unittest.TestCase):
                     patch('freevideo_engine.comfy_bridge.engine_model_root', lambda *args, **more: self.base):
                 words, folder, environment = video_part._command(self.model, self.root, dict(comfy_python='/env/python'), dict(PYTHONPATH='/engine', PATH='/bin'))
                 self.assertEqual((words, folder), (['/env/python', '-B', *before, str(program), '--models', str(self.weights)], self.home))
-                self.assertEqual(environment, dict(PATH='/bin', FREEVIDEO_PART_WEIGHTS=str(self.weights)))
+                self.assertEqual(environment, dict(PATH='/bin', FREEVIDEO_PART_WEIGHTS=str(self.weights), FREEVIDEO_ROOM=str(Path(video_part.__file__).with_name('room'))))
 
     def test_a_download_that_ended_goes_on_with_the_slice_it_was_at(self):
         self.site.breaks['weights.bin.part-02'] = 1000
@@ -216,8 +219,111 @@ class InstallTests(unittest.TestCase):
         newer.asked.clear()
         self.install(newer)
         self.assertEqual((newer.asked, self.version()), (['program.tar.gz'], '2'))
-        self.assertEqual([path.name for path in self.home.iterdir() if path.is_dir()], [program_name(newer)])
+        self.assertEqual(self.programs(), {program_name(self.site), program_name(newer)})
+        settled(self.root, self.model)              # the new one has made a video
+        self.assertEqual(self.programs(), {program_name(newer)})
         self.assertEqual(list(self.weights.glob('program.tar.gz.*')), [])       # the earlier one was fetched here: it goes
+
+    def programs(self):
+        return {path.name for path in self.home.iterdir() if path.is_dir()}
+
+    def bring(self, site, **more):
+        pack._missed.clear()
+        self.fixed = True
+        return pack.bring_program(self.root, self.model, pack=self.pack(site), **more)
+
+    def test_the_program_of_an_update_comes_when_a_video_is_wanted(self):
+        # After an update the model is there as before, with the program from before: nothing else would ever fetch the newer one.
+        self.install()
+        newer = Site(archive({'serve.py': b'print(2)\n'}), version='2')
+        self.assertTrue(video_models.installed(self.root, self.model))
+        self.assertTrue(self.bring(newer))
+        self.assertEqual((newer.asked, self.version(), self.look(newer)['ready']), (['program.tar.gz'], '2', True))
+        self.whole()
+        self.assertFalse(self.bring(newer))             # it is set up: nothing is asked
+        self.assertEqual(newer.asked, ['program.tar.gz'])
+
+    def test_without_it_the_video_is_made_with_the_program_from_before(self):
+        self.install()
+        newer, before = Site(archive({'serve.py': b'print(2)\n'}), version='2'), video_models.part(self.root, self.model)
+        newer.breaks['program.tar.gz'] = 3
+        self.assertFalse(self.bring(newer))
+        self.assertFalse(pack.bring_program(self.root, self.model, pack=self.pack(newer)))      # not once more for each video
+        self.assertEqual((newer.asked, video_models.part(self.root, self.model)), (['program.tar.gz'], before))
+        self.assertTrue(video_models.installed(self.root, self.model))
+        hangs, go = Site(archive({'serve.py': b'print(2)\n'}), version='2'), threading.Event()
+        self.addCleanup(go.set)
+        hangs.fetch = lambda *_: go.wait(20)
+        began = time.monotonic()
+        self.assertFalse(self.bring(hangs, seconds=.3))
+        self.assertFalse(self.bring(hangs, stopped=lambda: True))
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(video_models.part(self.root, self.model), before)
+        self.assertTrue(video_models.installed(self.root, self.model))
+
+    def test_a_program_that_is_not_the_published_one_is_not_used(self):
+        self.install()
+        newer, before = Site(archive({'serve.py': b'print(2)\n'}), version='2'), video_models.part(self.root, self.model)
+        newer.holds['program.tar.gz'] = archive({'serve.py': b'print(4)\n'})
+        self.assertFalse(self.bring(newer))
+        self.assertEqual((video_models.part(self.root, self.model), self.programs()), (before, {program_name(self.site)}))
+        self.assertTrue(video_models.installed(self.root, self.model))
+
+    def test_one_that_comes_slowly_goes_on_for_the_next_video(self):
+        self.install()
+        newer, parts = Site(archive({'serve.py': b'print(2)\n'}), version='2'), []
+
+        def slowly(plan, row, path, progress, check):
+            parts.append(1)
+            for done in range(1, 200):
+                time.sleep(.05)
+                progress(done, row['bytes'], 1)         # which looks whether it is to go on
+        newer.fetch = slowly
+        self.assertFalse(self.bring(newer, seconds=.4))
+        for one in threading.enumerate():
+            if one.name == 'freevideo-part-program':
+                one.join(5)
+        self.assertFalse(pack.bring_program(self.root, self.model, pack=self.pack(newer), seconds=.4))
+        self.assertEqual(len(parts), 2)
+        with patch.object(pack, 'STILL_SECONDS', .2):           # and one from which nothing comes is let go sooner
+            newer.fetch, began = lambda *_: time.sleep(3), time.monotonic()
+            self.assertFalse(self.bring(newer))
+            self.assertLess(time.monotonic() - began, 2)
+        for one in threading.enumerate():           # it still holds the lock: Windows cannot take the folder away meanwhile
+            if one.name == 'freevideo-part-program':
+                one.join(5)
+
+    def test_one_that_does_not_start_gives_way_to_the_one_before(self):
+        self.install()
+        newer, before = Site(archive({'serve.py': b'print(2)\n'}), version='2'), video_models.part(self.root, self.model)
+        self.assertFalse(go_back(self.root, self.model))
+        self.assertTrue(self.bring(newer))
+        self.assertTrue(go_back(self.root, self.model))
+        self.assertEqual(video_models.part(self.root, self.model), dict(before, refused='2'))
+        self.assertTrue(video_models.installed(self.root, self.model))
+        self.assertFalse(self.bring(newer))             # not this one again
+        self.assertFalse(go_back(self.root, self.model))
+        last = Site(archive({'serve.py': b'print(3)\n'}), version='3')
+        self.assertTrue(self.bring(last))
+        self.assertEqual((self.version(), self.programs()), ('3', {program_name(self.site), program_name(last)}))
+        self.assertTrue(go_back(self.root, self.model))
+        not_refused(self.root, self.model)              # the one before did not start either
+        self.assertEqual(video_models.part(self.root, self.model), before)
+        self.assertTrue(self.bring(last))
+
+    def test_only_the_program_is_fetched_without_being_asked_for(self):
+        self.install()
+        newer = Site(archive({'serve.py': b'print(2)\n'}), version='2')
+        next(row for row in newer.spec['files'] if row['file'] == 'small.bin').update(sha256=sha(b'other'))
+        newer.holds['small.bin'] = b'other'
+        self.assertFalse(self.bring(newer))
+        newer = Site(archive({'serve.py': b'print(2)\n'}), version='2')
+        with patch.object(pack, 'PROGRAM_BYTES', 10):
+            self.assertFalse(self.bring(newer))
+        self.assertEqual((newer.asked, self.version()), ([], '1'))
+        self.pack().remove('magi-2')
+        self.assertFalse(self.bring(newer))             # and nothing where the model is not installed
+        self.assertEqual(newer.asked, [])
 
     def test_a_newer_version_leaves_the_program_a_video_is_made_with(self):
         self.install()
@@ -227,8 +333,12 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.version(), '2')
         self.assertEqual({path.name for path in self.home.iterdir() if path.is_dir()}, {program_name(self.site), program_name(newer)})
         last = Site(archive({'serve.py': b'print(3)\n'}), version='3')
-        self.install(last)
-        self.assertEqual([path.name for path in self.home.iterdir() if path.is_dir()], [program_name(last)])
+        self.install(last)          # the second never made a video: the first is the one to go back to
+        self.assertEqual(self.programs(), {program_name(self.site), program_name(last)})
+        with runtime_lock(self.root / 'engine.lock', inherit=False):
+            settled(self.root, self.model)
+        self.assertEqual(self.programs(), {program_name(self.site), program_name(last)})
+        self.assertNotIn('before', video_models.part(self.root, self.model))
 
     def test_files_that_were_deleted_or_left_in_another_folder_are_offered_again(self):
         self.install()
@@ -400,6 +510,18 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual((one['repo'], one['revision']), (value['repo'], 'a' * 40))
                 self.assertEqual(one['modelscope'], dict(repo='Some/Copy', revision='v1', file=one.get('remote_file', one['file'])))
                 self.assertTrue(network.model_urls({}, one))
+
+    def test_a_newer_program_has_an_address_of_its_own_and_the_weights_keep_theirs(self):
+        """Its file is beside the earlier one, in a later state of the repository; every other file is named as it was when people fetched it."""
+        found = pack.catalogue('magi-2')
+        pieces = [one for row in found['files'] for one in (row, *row.get('slices', ()))]
+        program = next(one for one in pieces if one['file'] == found['program'])
+        self.assertEqual((program['repo'], program['modelscope']['repo'], program['modelscope']['file']), (found['repo'], found['modelscope']['repo'], program['remote_file']))
+        self.assertNotIn(program['revision'], (found['revision'], program['modelscope']['revision']))
+        self.assertEqual((found['revision'], found['modelscope']['revision']), ('d50525fd87f195399e9dd7303e60a809bca566e2', 'a0cbee3e1af69e365e038eba3f79a9793ca1bfd9'))
+        for one in pieces:
+            if one is not program and one['repo'] == found['repo']:
+                self.assertEqual((one['revision'], one['modelscope']['revision']), (found['revision'], found['modelscope']['revision']), one['file'])
 
     def test_the_model_that_finds_speech_is_the_one_the_music_files_have(self):
         music = json.loads((ROOT / 'freevideo_engine/image_gen/image_models.json').read_text(encoding='utf-8'))

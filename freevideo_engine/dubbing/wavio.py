@@ -15,6 +15,19 @@ def read(path):
     return data.reshape(-1, channels), rate
 
 
+def blocks(path, size, around=0):
+    """The mono samples of a 16-bit wav, `size` at a time, each with up to `around` of its neighbours on both sides:
+    (samples, how many before are its neighbour's, how many are its own)."""
+    with wave.open(str(path), 'rb') as file:
+        if file.getsampwidth() != 2 or file.getnchannels() != 1:
+            raise ValueError('unsupported_wav')
+        count = file.getnframes()
+        for at in range(0, count, size):
+            first, last = max(0, at - around), min(count, at + size + around)
+            file.setpos(first)
+            yield (np.frombuffer(file.readframes(last - first), dtype='<i2').astype(np.float32) / 32768., at - first, min(size, count - at))
+
+
 def write(path, samples, rate):
     """Write mono (n,) or (n, channels) float samples in [-1, 1] as 16-bit PCM."""
     data = np.asarray(samples, dtype=np.float32)

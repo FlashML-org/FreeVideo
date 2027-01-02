@@ -12,8 +12,11 @@ A ``source`` (``Encoder.reader``) brings a unit's weights to the device from the
 unit it does not have, the copy is made from host memory.
 """
 from contextlib import contextmanager
+import time
 
 import torch
+
+from .. import room
 
 
 class Streamer:
@@ -58,9 +61,22 @@ class Streamer:
 def run_units(units, device, step, source=None):
     """Call ``step(index, unit)`` for each unit with its weights on ``device``, prefetching the next unit."""
     streamer = Streamer(device, source)
-    fetched = streamer.fetch(units[0]) if units else None
+    started, waited = time.monotonic(), 0.
+
+    def fetch(index):
+        nonlocal waited
+        begun = time.monotonic()
+        found = streamer.fetch(units[index])
+        waited += time.monotonic() - begun      # most of it is the drive's
+        return found
+    fetched = fetch(0) if units else None
+    watched = room.pace.watched()
     for index, unit in enumerate(units):
-        following = streamer.fetch(units[index + 1]) if index + 1 < len(units) else None
+        following = fetch(index + 1) if index + 1 < len(units) else None
         with streamer.use(fetched):
             step(index, unit)
         fetched = following
+        if watched:
+            if streamer.cuda:
+                torch.cuda.synchronize(streamer.device)     # else the time of a unit is that of queueing it
+            room.beat('encode', index, type(unit).__name__, waited=waited, fresh=not index, left=len(units) - index - 1, lost=time.monotonic() - started)

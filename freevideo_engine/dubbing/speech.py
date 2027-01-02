@@ -150,7 +150,7 @@ def sentences(text):
             one = one.strip()
             if not WORD.search(one):
                 continue
-            if here and (_length(here[-1]) < SHORT or _length(one) < SHORT):
+            if here and (_length(here[-1][:SHORT]) < SHORT or _length(one) < SHORT):
                 here[-1] += ('' if CLOSE.search(here[-1][-6:]) else ' ') + one
             else:
                 here.append(one)
@@ -304,17 +304,25 @@ def read_aloud(text, source, out, *, tone='', speed=1., progress=lambda fraction
         raise
     except ValueError as error:      # no sound in the file
         raise NoVoice(str(error)) from error
+    def aloud(backend):
+        try:
+            return read(text, voice, out, backend=backend, tone=tone, speed=speed, seed=seed,
+                        progress=lambda index, count: progress(.25 + .75 * index / count))[0]
+        finally:
+            backend.close()
     if backend is None:
+        from .. import room
+        from ..card_again import KEEP
         from ..comfy_bridge import installation_root
         root = installation_root()
         pack.activate(pack.runtime_path(root))
-        backend = backends.CosyVoice3Backend(str(pack.directory(root)), device=backends.compute_device())
-        once(backend.model.frontend)
-    try:
-        made = read(text, voice, out, backend=backend, tone=tone, speed=speed, seed=seed,
-                    progress=lambda index, count: progress(.25 + .75 * index / count))[0]
-    finally:
-        backend.close()
+        device = backends.compute_device()
+        with room.limited(device, keep=KEEP), room.pace.guard(device=device):
+            backend = backends.CosyVoice3Backend(str(pack.directory(root)), device=device)
+            once(backend.model.frontend)
+            made = aloud(backend)
+    else:
+        made = aloud(backend)
     progress(1.)
     return made
 

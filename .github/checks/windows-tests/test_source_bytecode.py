@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from freevideo_engine import comfy_launcher_runtime as launcher, desktop_runtime, processes, source_bytecode, startup_work, version_cleanup
+from freevideo_engine import comfy_launcher_runtime as launcher, desktop_runtime, engine_bytecode, processes, source_bytecode, startup_work, version_cleanup
 from freevideo_engine.tasks.activity import Activity
 
 FILES = {'freevideo_engine/__init__.py': '', 'freevideo_engine/one.py': "VALUE = 'one'\n",
@@ -372,6 +372,30 @@ class StartAgainTests(Case):
                     self.assertEqual((controller.state['status'], self.starts()), ('open', 2))
                     self.assertEqual(self.opened.read_text(), 'one')
                     self.assertEqual(self.bytecode(), [])
+                finally:
+                    processes.stop(controller.server, grace=6)
+
+    def test_a_damaged_library_opens_at_the_second_start_and_after_a_power_cut_at_the_first(self):
+        for name, stopped, starts in (('damaged', False, 2), ('the computer stopped', True, 1)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                self.root = Path(folder).resolve()
+                self.opened = self.root / 'opened'
+                packages = self.root / 'engine/envs/unified/lib/python3/site-packages'
+                packages.mkdir(parents=True)
+                (packages / 'a_library.py').write_text("VALUE = 'the library'\n")
+                with patch('freevideo_engine.precompile.lower_priority'):
+                    self.assertEqual(engine_bytecode.main(str(self.root / 'engine')), 0)
+                compiled = source_bytecode.compiled(packages / 'a_library.py')
+                data = compiled.read_bytes()
+                compiled.write_bytes(data[:HEADER + (len(data) - HEADER) // 2])
+                controller = self.controller({'freevideo_engine/one.py': 'import sys\nsys.path.insert(0, %r)\nfrom a_library import VALUE\n' % str(packages)})
+                written = engine_bytecode.read(self.engine)['written']
+                try:
+                    with patch('psutil.boot_time', return_value=written + (30 if stopped else -9000)):
+                        controller._connect_pages()
+                    self.assertEqual((controller.state['status'], self.starts()), ('open', starts))
+                    self.assertEqual(self.opened.read_text(), 'the library')
+                    self.assertFalse(compiled.exists())
                 finally:
                     processes.stop(controller.server, grace=6)
 

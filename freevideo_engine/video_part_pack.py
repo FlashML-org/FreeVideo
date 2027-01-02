@@ -19,6 +19,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import threading
 import time
 
 from . import download_parts, part_places, video_models
@@ -31,6 +32,8 @@ from .shared_file import patiently, remove
 
 RECEIPT, LOCK, COPY = 'weights.json', 'video-part-download.lock', '.moving'
 PIECE = 8 * 2**20            # bytes copied at once
+PROGRAM_BYTES = 32 * 10**6    # bring_program: a program is no larger;
+PROGRAM_SECONDS, STILL_SECONDS, NOT_AGAIN = 20., 5., 600.       # it is waited for so long, so long without a byte, and where none came it is not asked for again so soon
 
 
 def catalogue(part):
@@ -514,3 +517,57 @@ def providers(base, engine_root):
         if spec is not None:
             found.append(PartPack(base, engine_root, model, spec))
     return found
+
+
+_missed = {}                # {installation: when nothing of its program came}
+
+
+def bring_program(root, model, *, stopped=lambda: False, seconds=PROGRAM_SECONDS, pack=None):
+    """The program this version of FreeVideo has for the model, fetched before a video is made where the one from before is still set up and
+    nothing else is missing: an update brings no files of a model, and such a model works on without a word about it. A few MB, and only
+    when a person wants a video. Returns whether it is set up now; where it does not come in time the video is made with the one that is there, and
+    the next one goes on where this stopped."""
+    from .beside_install import Stopped
+    try:
+        said, spec = video_models.part(root, model), pack.spec if pack else catalogue(model['part'])
+        if said is None or spec is None or said['version'] == spec['version'] or said.get('refused') == spec['version'] or time.monotonic() - _missed.get(str(root), -NOT_AGAIN) < NOT_AGAIN:
+            return False
+        pack = pack or PartPack(video_models._models(root), root, model, spec)
+        whole = pack._whole()
+        left = [row for row in pack._wanted(whole) if row['file'] not in whole]
+        if any(row['file'] != spec['program'] or row['bytes'] > PROGRAM_BYTES for row in left) or part_places.of(pack.root, pack.part)['to'] or pack.of_another():
+            return False            # more than that: the person is asked for it where models are downloaded
+    except (OSError, ValueError, KeyError):
+        return False
+    until, ended, came = time.monotonic() + seconds, threading.Event(), []
+    there, moved = [], []       # bytes that are here, and when the last of them came
+
+    def over():
+        now = time.monotonic()
+        return stopped() or now >= until or bool(moved) and now - moved[-1] >= STILL_SECONDS
+
+    def check():
+        if over():
+            raise Stopped('stopped')
+
+    def progress(done, total):
+        if not there or done != there[-1]:          # not more: the first number counts the earlier file, which lies there still
+            there.append(done)
+            moved.append(time.monotonic())
+
+    def fetch():
+        try:
+            pack.run(model['id'], progress, check)
+            came.append(True)
+        except Exception as error:      # noqa: BLE001 - the video is made all the same
+            logging.info('[FreeVideo] The newer program of %s did not come: %s', model['label'], type(error).__name__)
+        finally:
+            ended.set()
+    threading.Thread(target=fetch, name='freevideo-part-program', daemon=True).start()
+    while not ended.wait(.1) and not over():        # a connection that hangs does not look by itself
+        pass
+    if came:
+        return True
+    if not stopped() and len(there) < 2:
+        _missed[str(root)] = time.monotonic()
+    return False

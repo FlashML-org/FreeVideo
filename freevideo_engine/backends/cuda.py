@@ -30,7 +30,8 @@ class CUDABackend(DeviceBackend):
         return self.torch.cuda.empty_cache()
 
     def memory_info(self):
-        return self.torch.cuda.mem_get_info()
+        from .. import room
+        return room.says(torch=self.torch)
 
     def max_memory_allocated(self):
         return self.torch.cuda.max_memory_allocated()
@@ -48,10 +49,10 @@ class CUDABackend(DeviceBackend):
         return self.torch.cuda.memory.host_memory_stats()
 
     def configure_budget(self, budget_bytes, allocator_limit_bytes=None, *,
-                         reserve_bytes=0, capacity_trial=False):
+                         reserve_bytes=0, capacity_trial=False, **held):
         from ..gpu_budget import configure
         return configure(self.torch, budget_bytes, allocator_limit_bytes,
-                         reserve_bytes=reserve_bytes, capacity_trial=capacity_trial)
+                         reserve_bytes=reserve_bytes, capacity_trial=capacity_trial, **held)
 
     def arithmetic_identity(self):
         import hashlib

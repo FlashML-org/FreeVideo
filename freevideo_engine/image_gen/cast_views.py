@@ -55,10 +55,6 @@ def _eyewear(card):
     description = card.get('description') or ''
     if _HAS_GLASSES.search(description) and not _NO_GLASSES.search(description):
         return 'wearing the same glasses'
-    if card.get('photo') and not _NO_GLASSES.search(description):
-        # The front comes from a user's photo and the text is silent: the truth is in the picture,
-        # and naming glasses either way makes the model add or drop them.
-        return 'the same face exactly as in image 1, with nothing added to it or removed from it'
     return 'bare eyes, no glasses'
 
 
@@ -204,20 +200,30 @@ def figure_prompt(description, who, view, *, h3=False, one_picture=False, animal
                    'the head and the body point the same way; its face, its chest and what is on them cannot be seen. ') + keep
 
 
-def photo_prompt(subject=cast_subject.PERSON):
-    """Edit a user's photo (image 1) into the clean front picture of a card."""
-    if subject == cast_subject.FIGURE:
-        return ('Image 1 shows the character. Make it a clean reference picture: this one character in a neutral pose, facing the viewer, the whole of '
-                'it from the top to the very bottom in the frame, %s. Keep exactly the same character, build, materials, colours, clothes, '
-                'accessories and style as in image 1.' % BACKDROP)
-    if subject != cast_subject.PERSON:
-        stands, extent = _ANIMAL_BODY[subject][:2]
-        return ('Image 1 shows the animal. Make it a clean reference photo: one real animal that %s, facing the camera, the whole '
-                'body %s, %s. Keep exactly the same animal, colours and markings as in image 1.' % (stands, extent, BACKDROP))
-    return ('Image 1 shows the person. Make it a clean character reference photo: the whole body from head to '
-            'feet. Turn the head and body to face us. Neutral pose with the arms relaxed, %s. Keep exactly '
-            'the same person, face, hair and clothes as in image 1, with the same body shape and proportions. Preserve all existing accessories; '
-            'add no new accessories.' % BACKDROP)
+_GIVEN_STAYS = ('Everything else is exactly as in <Picture 1>: the very same individual with the same shapes, proportions, colours, materials and accessories. '
+                'It is the same kind of picture as <Picture 1>, with the same surfaces, the same texture and the same fineness of detail. '
+                'One picture of this one character.')
+_GIVEN = dict(
+    face=("Change the view of <Picture 1>: move in on the character's head until it fills most of the picture, with the neck and the tops of the "
+          'shoulders, if it has them, below, and turn it to face the viewer straight on at eye level, with the expression it has in <Picture 1>, all of its '
+          'head in the picture from its very top. Put a plain light grey background behind it.'),
+    front=('Change the view of <Picture 1>: show the whole character from the front, from its very top down to the ground it stands on, with some empty '
+           'space above and below. Where <Picture 1> cuts it off, it goes on from there until all of it is in the picture; where it is whole already, '
+           'nothing is added. It stands straight in a calm, neutral pose, the way its kind stands, and faces the viewer. Put a plain '
+           'light grey background behind it.'),
+    side=('Change the view of <Picture 1>: show the whole character exactly from its side, the head and the whole body turned 90 degrees to the left, its '
+          'front pointing to the left edge of the picture, from its very top down to the ground it stands on, in the same calm pose. The background is plain '
+          'light grey.'),
+    back=('Change the view of <Picture 1>: show the whole character from directly behind, the back of the head and the back of the body towards the viewer '
+          'and its face out of sight, from its very top down to the ground it stands on, in the same calm pose. The background is plain light grey.'))
+
+
+def given_prompt(view):
+    """One view of a character somebody gave a picture of: the front is made from that picture, the others from the front. Whatever it is, a photo or
+    a drawing, a person or a toy, it stays that; the sentences are the page's (app/src/studio/cast/words.ts), for one picture."""
+    if view not in VIEWS:
+        raise ValueError('unknown view')
+    return '%s %s' % (_GIVEN[view], _GIVEN_STAYS)
 
 
 def page_views(description, kind='character', subject=None):

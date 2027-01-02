@@ -134,14 +134,20 @@ def compose(out, caption, frames, *, seed, quiet=(), fps=24, server=None, cancel
     try:
         # Listed while it composes; a video that starts stops it, so it never makes the GPU busy for others.
         with ACTIVITY.using('audio', task='music', owner='music', yields=True):
-            from ..oom_guard import oom_guard
+            from ..oom_guard import Waits, oom_guard
             modes = []
 
             def run(mode):
                 modes.append(mode)
                 return _run(out, caption, frames, seconds, seed, quiet, fps, server, cancelled, root, machine, avoid, mode)
             try:
-                value = oom_guard('audio', run, RETRY_MODE, server=server, label='music')
+                value = oom_guard('audio', run, RETRY_MODE, server=server, label='music', waits=Waits(
+                    'music', device=machine.get('gpu_uuid'), stopped=lambda: cancelled() or ACTIVE.preempted,
+                    said=lambda waits: phase('waiting_card' if waits else 'composing')) if machine.get('device_backend') != 'mps' else None)
+            except InterruptedError:
+                if ACTIVE.preempted and not cancelled():
+                    raise Preempted() from None
+                raise
             except MusicError as error:
                 if error.reason not in RETRIED or RETRY_MODE in modes or cancelled():
                     raise

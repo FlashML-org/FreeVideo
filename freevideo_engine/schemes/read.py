@@ -74,6 +74,7 @@ HOSTS = ('huggingface', 'modelscope')
 TARGETS = ('video', 'image')
 USER = 'user/'
 PART = 'freevideo_engine.video_part:'       # the adapter of a model that is made in a process of its own
+PLUGIN = 'plugin/'         # the code of a plugin (plugin_pieces)
 
 
 class Invalid(ValueError):
@@ -366,7 +367,19 @@ def load(root=ROOT, family=OWN):
     if problems:
         raise Invalid(problems)
     data = published(dict(specs=specs, pieces=pieces, rows=rows, order=[row['id'] for row in loras(root)]))
-    return data if family is None else of_family(data, family)
+    if family is None:
+        return data
+    data = of_family(data, family)
+    return _with_plugins(data) if root == ROOT else data
+
+
+def _with_plugins(data):
+    """And what plugins bring to these models; the data itself where there is none, or only this folder is here (the launcher's)."""
+    try:
+        from ..plugin_pieces import joined
+    except ImportError:
+        return data
+    return joined(data)
 
 
 def packages():

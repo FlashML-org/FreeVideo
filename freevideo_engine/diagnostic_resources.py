@@ -322,7 +322,7 @@ def attempt_metrics(value):
         'load_seconds', 'sample_seconds', 'latent_save_seconds', 'decode_save_seconds',
         'load_peak_allocated_bytes', 'load_peak_reserved_bytes', 'torch_peak_allocated_bytes',
         'torch_peak_reserved_bytes', 'final_stage_peak_allocated_bytes', 'final_stage_peak_reserved_bytes',
-        'step_seconds', 'sampling_memory', 'sampling_passes', 'latent_upscale') if key in value}
+        'step_seconds', 'sampling_memory', 'sampling_passes', 'latent_upscale', 'steps_kept') if key in value}
     if 'failure_cleanup' in value:
         result['failure_cleanup'] = failure_cleanup(value['failure_cleanup'])
     if 'decoder_read_ahead' in value:
@@ -342,6 +342,9 @@ def attempt_metrics(value):
 PIXEL_HEAD_LAYOUT = re.compile(r'(?:card|host)/(?:card|host)/(?:whole|[0-9]{1,6})/[0-9]{1,3}')    # dwd_head.LAYOUTS
 
 
+STAGE_MEMORY = ('budget_bytes', 'used_bytes', 'over_bytes', 'shared_bytes', 'moved_bytes')     # room.facts()
+
+
 def decoder_measurements(value):
     """Observed VAE work/placement, never checkpoint paths or tensor contents."""
     value = mapping(value)
@@ -357,6 +360,13 @@ def decoder_measurements(value):
                        ('vae_int8_kernels', ('fused', 'separate'))):
         if value.get(key) in known:
             result[key] = value[key]
+    memory = numbers(value.get('decode_memory'), STAGE_MEMORY)
+    if memory:
+        result['decode_memory'] = memory        # what Windows left the decoding, what was used and what was over it
+    gave = [dict(did=row['did'], **numbers(row, ('unit', 'bytes'))) for row in map(mapping, sequence(value.get('decode_gave_way'))[:16])
+            if row.get('did') in ('cache', 'idle', 'give', 'smaller', 'stop')]
+    if gave:
+        result['decode_gave_way'] = gave
     if value.get('decode_without_compiling'):
         result['decode_without_compiling'] = True   # the reason is an error text and stays in the log
     # The fastest mode has no VAE: what draws its frames, where that lay, and how many times it did not fit before.
@@ -687,6 +697,8 @@ def resources(value):
             result['ram'][key] = ram[key]
     if isinstance(value.get('ram_budget_warning'), dict):
         result['ram_budget_warning'] = guard(value['ram_budget_warning'])
+    if given := [numbers(row, ('over_bytes', 'asked_bytes', 'gave_bytes')) for row in sequence(value.get('host_given'))[:8]]:
+        result['host_given'] = given      # locked memory given back where a limit set by hand was passed (host_give)
     if isinstance(value.get('gpu_monitor_error'), str):      # why the card's readings are missing (generate.child)
         result['gpu_monitor_error'] = value['gpu_monitor_error'][:200]
     for key in ('ram_start', 'ram_last'):
@@ -738,9 +750,9 @@ def dynamic_budget(value):
         row = mapping(row)
         item = numbers(row, ('elapsed_seconds', 'previous_limit_bytes', 'candidate_limit_bytes',
             'allocator_limit_bytes', 'live_free_bytes', 'reserved_bytes', 'non_torch_local_bytes', 'driver_budget_bytes',
-            'device_used_bytes', 'workspace_bytes', 'settle_seconds', 'settle_samples', 'settled_candidate_bytes'))
+            'device_used_bytes', 'workspace_bytes', 'settle_seconds', 'settle_samples', 'settled_candidate_bytes', 'given_bytes'))
         for key, allowed in (('stage', ('load', 'sample', 'upscale', 'decode')),
-                             ('action', ('hold', 'pending', 'shrink', 'settled', 'grow'))):
+                             ('action', ('hold', 'pending', 'shrink', 'settled', 'grow', 'over_allowed'))):
             if row.get(key) in allowed:
                 item[key] = row[key]
         if type(row.get('driver_available')) is bool:
@@ -768,6 +780,28 @@ def allocator(value):
                                 for segment in ('local', 'nonlocal')}
     if value.get('dynamic_budget'):
         result['dynamic_budget'] = dynamic_budget(value['dynamic_budget'])
+    if value.get('held_budget'):
+        result['held_budget'] = held_budget(value['held_budget'])
+    return result
+
+
+def held_budget(value):
+    """What Windows really left this process while other programs held the card, and whether the attempt kept to it."""
+    value = mapping(value)
+    result = numbers(value, ('limit_bytes', 'card_free_bytes', 'step_seconds'))
+    for key in ('applied', 'lifted'):
+        if type(value.get(key)) is bool:
+            result[key] = value[key]
+    if value.get('reason') in ('returned', 'not_lower', 'no_faster'):
+        result['reason'] = value['reason']
+    for key in ('given', 'observed'):
+        row = numbers(value.get(key), ('budget_bytes', 'first_budget_bytes', 'usage_bytes', 'native_bytes', 'seconds',
+                                       'readings', 'over_readings'))
+        if row:
+            result[key] = row
+    over = numbers(value.get('over_step'), ('seconds',))
+    if over:
+        result['over_step'] = over
     return result
 
 
@@ -883,15 +917,17 @@ def sampling_passes(value):
         preparation = mapping(row.get('refinement_schedule_preparation'))
         if preparation.get('schedule') == 'community-sigma3-v1':
             item['schedule_cache'] = numbers(preparation, ('seconds', 'table_cache_hits'))
+        if planned := mapping(row.get('planned_layers')):
+            item['planned_layers'] = numbers(planned, ('most_off', 'off_at_end', 'copy_seconds'))
         pressure = mapping(row.get('step_pressure'))
         if pressure:
             item['step_pressure'] = dict(numbers(pressure, ('planned_head_chunk', 'head_chunk_at_end', 'polls', 'unread',
-                'over_polls', 'held_up_layers', 'wide_peak_reserved_bytes')),
+                'over_polls', 'held_up_layers', 'wide_peak_reserved_bytes', 'most_over_bytes', 'slow_units', 'slow_within_budget')),
                 narrowed_at_end=pressure.get('narrowed_at_end') is True,
                 actions=[dict(action=row['action'], **numbers(row, ('step', 'layer', 'budget_bytes', 'usage_bytes',
-                    'freed_bytes', 'head_chunk_from', 'head_chunk_to', 'layer_seconds', 'layer_seconds_before')))
+                    'freed_bytes', 'head_chunk_from', 'head_chunk_to', 'layer_seconds', 'layer_seconds_before', 'seconds', 'usual_seconds')))
                     for row in map(mapping, sequence(pressure.get('actions'))[:32])
-                    if row.get('action') in ('release_idle', 'narrow', 'undo', 'restore', 'nothing_left')],
+                    if row.get('action') in ('release_idle', 'cached_layers_off', 'planned_layers_off', 'narrow', 'undo', 'restore', 'nothing_left', 'stop')],
                 # What each step ran under: the group, the budget's ends, and how many reads were over it.
                 steps=[numbers(row, ('step', 'seconds', 'head_chunk', 'polls', 'unread', 'over_polls', 'low_budget_bytes',
                     'high_budget_bytes', 'usage_bytes', 'room_bytes')) for row in map(mapping, sequence(pressure.get('steps'))[:64])])

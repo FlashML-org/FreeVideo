@@ -12,6 +12,7 @@ video's tokens and one batch of windows. For a card with less room those arrays 
 tiles too, or lie in host memory (LAYOUTS): slower, the same picture to a few levels of 255. Weights are
 read from the adapter file when the head runs, after the transformer has been released.
 """
+import contextlib
 import math
 
 import torch
@@ -28,7 +29,8 @@ PREFIX = 'dwd_pixel_refiner.'
 # attend at once. A matrix product of fewer rows can round differently on a card, so the first way, for cards with room,
 # keeps the whole one.
 ROWS = 8192
-LAYOUTS = (('card', 'card', None, 8), ('card', 'card', ROWS, 2), ('card', 'host', ROWS, 2), ('host', 'host', ROWS, 2))
+TOGETHER = 8            # windows between two looks at the card, however many of them attend at once
+LAYOUTS = (('card', 'card', None, TOGETHER), ('card', 'card', ROWS, 2), ('card', 'host', ROWS, 2), ('host', 'host', ROWS, 2))
 
 
 def _rope(frames, height, width, shift, time_shift, device):
@@ -87,9 +89,9 @@ class _Layer:
 
 
 class Head:
-    def __init__(self, weights, device, *, tile=4096, layout=LAYOUTS[0], progress=None):
+    def __init__(self, weights, device, *, tile=4096, layout=LAYOUTS[0], progress=None, looked=None):
         """weights: the adapter's tensors whose names start with dwd_pixel_refiner. (consumed). layout: one of LAYOUTS.
-        progress: called with the part done, 0 to 1."""
+        progress: called with the part done, 0 to 1. looked(done, left): after every TOGETHER windows, where off_card and fewer may be called."""
         self.layers = [_Layer(weights, index, device) for index in range(8)]
         get = lambda name: weights.pop(PREFIX + name).to(device, compute_type(device))
         self.registers = get('register_tokens')
@@ -99,15 +101,49 @@ class Head:
         self.project, self.project_bias = get('proj_out.weight'), get('proj_out.bias')
         self.first, self.first_bias = get('first_frame_proj_out.weight'), get('first_frame_proj_out.bias')
         self.device, self.tile, self.dtype = device, tile, compute_type(device)
-        self.progress = progress or (lambda part: None)
+        self.progress, self.looked = progress or (lambda part: None), looked or (lambda done, left: None)
         self.lay_out(layout)
 
     def lay_out(self, layout):
-        """How the next call lies in memory: one of LAYOUTS."""
+        """How the next call lies in memory: one of LAYOUTS. What a call that failed left is dropped."""
         tokens, added, self.rows, self.window_batch = layout
         self.tokens_on, self.added_on = (self.device if place == 'card' else torch.device('cpu') for place in (tokens, added))
+        self.drop()
 
-    def _layer(self, layer, depth, x, registers, frames, height, width, cache):
+    def drop(self):
+        """The arrays of the whole video: nowhere else is one of them held, so that they can leave the card between two windows."""
+        self.x = self.out = None
+        self.cache = {}
+
+    def off_card(self, fits):
+        """Between two windows: the arrays of the whole video's tokens lie in host memory from now on, and the bytes that gives back. The numbers
+        are made on the card as before, of as many rows at a time, so the picture is the same to the bit. fits(bytes): whether the host has room."""
+        host = torch.device('cpu')
+        mine = [each for each in (self.x, self.out) if each is not None and each.device != host]
+        rest = [each for kept in self.cache.values() for each in kept if each.device != host]
+        size = sum(each.numel() * each.element_size() for each in mine)
+        # One of them may be made anew for the next layer.
+        whole = 0 if self.x is None else self.x.numel() * self.x.element_size()
+        if not size or not fits(max(size, 2 * whole if self.added_on != host else whole)):
+            return 0
+        self.tokens_on = self.added_on = host
+        self.x = self.x.to(host)
+        self.out = None if self.out is None else self.out.to(host)
+        for key, kept in self.cache.items():
+            # Of the windows only the tokens' numbers are looked up where the tokens are.
+            self.cache[key] = (kept[0].to(host), *kept[1:]) if 'windows' in key else tuple(each.to(host) for each in kept)
+        del mine, rest
+        return size
+
+    def fewer(self):
+        """Fewer windows and rows at once from the next one on. False: it is at the smallest."""
+        rows, together = LAYOUTS[-1][2:]
+        if (self.rows, self.window_batch) == (rows, together):
+            return False
+        self.rows, self.window_batch = rows, together
+        return True
+
+    def _layer(self, layer, depth, registers, frames, height, width):
         count = frames * height * width
         blocks, per_block = registers.shape[:2]
         shift, time_shift = (WINDOW // 2, TIME_SHIFT) if depth % 2 else (0, 0)
@@ -116,14 +152,13 @@ class Head:
         def qkv(rows):
             z = F.linear(_norm(rows, layer.norm1), layer.qkv, layer.qkv_bias).view(-1, HEADS, 3, HEAD_DIM)
             return _norm(z[:, :, 0]), _norm(z[:, :, 1]), z[:, :, 2]
-        if (shift, time_shift) not in cache:
-            cache[shift, time_shift] = tuple(part.to(self.tokens_on) for part in
+        if (shift, time_shift) not in self.cache:
+            self.cache[shift, time_shift] = tuple(part.to(self.tokens_on) for part in
                                              _rope(frames, height, width, shift, time_shift, self.device))
-        rope = cache[shift, time_shift]
 
         def take(ids):  # rotary on the tokens only; ids lie where the tokens do
-            q, k, v = qkv(x.index_select(0, ids).to(self.device, self.dtype))
-            cos_sin = tuple(part.index_select(0, ids).to(self.device) for part in rope)
+            q, k, v = qkv(self.x.index_select(0, ids).to(self.device, self.dtype))
+            cos_sin = tuple(part.index_select(0, ids).to(self.device) for part in self.cache[shift, time_shift])
             return _rotate(q, cos_sin), _rotate(k, cos_sin), v
         gq, gk, gv = qkv(flat_registers)
         # Register tokens attend to their own five-frame block and its registers.
@@ -143,7 +178,7 @@ class Head:
         out_registers = torch.cat(out_registers).flatten(1)
         # Window attention; a window's keys end with the registers of the time blocks it overlaps.
         key = (shift, time_shift, 'windows')
-        if key not in cache:
+        if key not in self.cache:
             ids, nt, per = _windows(frames, height, width, shift, time_shift, self.device)
             spans = [(max(t * BLOCK_FRAMES - time_shift, 0) // BLOCK_FRAMES,
                       (min((t + 1) * BLOCK_FRAMES - time_shift, frames) - 1) // BLOCK_FRAMES) for t in range(nt)]
@@ -151,30 +186,38 @@ class Head:
                                         device=self.device)
             register_valid = torch.tensor([[True] * per_block + [p1 != p0] * per_block for p0, p1 in spans],
                                           device=self.device)
-            cache[key] = (ids.to(self.tokens_on), register_ids.repeat_interleave(per, 0), register_valid.repeat_interleave(per, 0))
-        ids, register_ids, register_valid = cache[key]
-        out = torch.zeros(count, HEADS * HEAD_DIM, dtype=x.dtype, device=self.added_on)
-        for start in range(0, len(ids), self.window_batch):
-            rows = ids[start:start + self.window_batch]
+            self.cache[key] = (ids.to(self.tokens_on), register_ids.repeat_interleave(per, 0), register_valid.repeat_interleave(per, 0))
+            del ids
+        _, register_ids, register_valid = self.cache[key]
+        windows, start = len(register_ids), 0
+        self.out = torch.zeros(count, HEADS * HEAD_DIM, dtype=self.x.dtype, device=self.added_on)
+        while start < windows:
+            # Where the arrays lie and how many windows attend at once may change after any of them (looked).
+            end = min(start + self.window_batch, windows)
+            rows = self.cache[key][0][start:end]
             present = rows >= 0
             flat = rows.clamp(min=0)
             q, k, v = take(flat.reshape(-1))
             tokens = flat.shape[1]
             q, k, v = (t.view(len(rows), tokens, HEADS, HEAD_DIM) for t in (q, k, v))
-            picked = register_ids[start:start + self.window_batch]
+            picked = register_ids[start:end]
             k = torch.cat((k, gk[picked]), 1)
             v = torch.cat((v, gv[picked]), 1)
-            mask = torch.cat((present.to(self.device), register_valid[start:start + self.window_batch]), 1)
+            mask = torch.cat((present.to(self.device), register_valid[start:end]), 1)
             o = _attention(q, k, v, mask[:, None, None, :]).flatten(2)
-            out.index_copy_(0, rows[present].to(self.added_on), o[present.to(self.device)].to(self.added_on, x.dtype))
-            self.progress((depth - LAYERS + 8 + min(start + self.window_batch, len(ids)) / len(ids)) / 8 * .97)
-            del q, k, v, o
-        rows = self.rows or count
+            self.out.index_copy_(0, rows[present].to(self.added_on), o[present.to(self.device)].to(self.added_on, self.x.dtype))
+            self.progress((depth - LAYERS + 8 + end / windows) / 8 * .97)
+            del q, k, v, o, rows, present, flat, picked, mask
+            if end // TOGETHER > start // TOGETHER:
+                # Groups of as many windows take the same time, however they are cut.
+                self.looked(end // TOGETHER, (windows - end + (LAYERS - 1 - depth) * windows) / TOGETHER)
+            start = end
+        x, rows = self.x, self.rows or count
         for start in range(0, count, rows):
-            added = F.linear(out[start:start + rows].to(self.device, self.dtype), layer.out, layer.out_bias) * layer.scale1
+            added = F.linear(self.out[start:start + rows].to(self.device, self.dtype), layer.out, layer.out_bias) * layer.scale1
             x[start:start + rows] += added.to(self.tokens_on, x.dtype)
             del added
-        del out
+        self.out = None
         registers = flat_registers + F.linear(out_registers, layer.out, layer.out_bias) * layer.scale1
 
         def feed_forward(h):
@@ -183,14 +226,15 @@ class Head:
         for start in range(0, len(x), self.tile):
             x[start:start + self.tile] += (feed_forward(x[start:start + self.tile].to(self.device, self.dtype)) * layer.scale2).to(self.tokens_on, x.dtype)
         registers = registers + feed_forward(registers) * layer.scale2
-        return x, registers.view(blocks, per_block, DIM)
+        return registers.view(blocks, per_block, DIM)
 
     @torch.no_grad()
     def __call__(self, features, grid):
         """features (frames * h * w, 5376), on the host or the head's device; grid (latent frames, h, w). Float pixels per block."""
         frames, h, w = grid
         height, width = h * 2, w * 2
-        x = torch.empty(frames * height * width, DIM, dtype=torch.bfloat16, device=self.tokens_on)
+        self.drop()
+        x = self.x = torch.empty(frames * height * width, DIM, dtype=torch.bfloat16, device=self.tokens_on)
         for a in range(0, len(features), ROWS):
             grown = F.linear(features[a:a + ROWS].to(self.device, self.dtype), self.expand, self.expand_bias).view(-1, DIM)
             at = torch.arange(a, a + len(grown) // 4, device=self.tokens_on)
@@ -200,9 +244,11 @@ class Head:
                           grown.to(self.tokens_on, x.dtype))
         blocks = -(-frames // BLOCK_FRAMES)
         registers = torch.cat((self.registers[0], self.registers.new_zeros(1, DIM))).unsqueeze(0).expand(blocks, -1, -1).contiguous()
-        cache = {}
+        del x
         for depth, layer in enumerate(self.layers, LAYERS - 8):
-            x, registers = self._layer(layer, depth, x, registers, frames, height, width, cache)
+            registers = self._layer(layer, depth, registers, frames, height, width)
+        x = self.x
+        self.drop()
         for a in range(0, frames, BLOCK_FRAMES):
             c = F.layer_norm(x[a * height * width:(a + BLOCK_FRAMES) * height * width].to(self.device).float(), (DIM,),
                              self.norm_weight, self.norm_bias, 1e-5).to(self.dtype).view(-1, height, width, DIM)
@@ -501,7 +547,20 @@ def host_bytes(layout, device, tokens):
     return arrays * tokens * DIM * 2
 
 
-def render(features, grid, adapter, device, model_cache=None, progress=None):
+def host_has(size, model_cache=None):
+    """Whether host memory takes `size` bytes more and keeps room to work in. What cannot be read is no."""
+    try:
+        if model_cache is not None:
+            return bool(model_cache.ram_fits(size + (2 << 30)))
+        from .system import system_memory
+        said = system_memory()
+        room = [said[name] for name in ('available_bytes', 'commit_available_bytes') if type(said.get(name)) is int]
+        return bool(room) and min(room) >= size + (2 << 30)
+    except Exception:
+        return False
+
+
+def render(features, grid, adapter, device, model_cache=None, progress=None, give_way=None):
     """uint8 frames (count, height, width, 3) on the CPU and the head's timings and peak.
 
     The sampling behind the features took minutes, so a card without room for them ends nothing here: the next of LAYOUTS
@@ -510,7 +569,9 @@ def render(features, grid, adapter, device, model_cache=None, progress=None):
     The peak is the CUDA allocator's (reserved and allocated) or, on a Mac, what the Metal driver held at the end
     (unified memory has no separate reserved peak); the CPU reports none. ``model_cache``: the resident worker's
     model bank, which keeps the head's host tensors for the next video (head_weights), and gives up its other models
-    before the head is laid out leaner. progress(done, total, seconds): about once a second, in frames.
+    before the head is laid out leaner. progress(done, total, seconds): about once a second, in frames. give_way(bytes): models
+    nobody uses now leave the card. Where other programs take the card meanwhile they go first, then the head's own arrays
+    (off_card), then it works in smaller pieces (decode._Way, room.pace).
     """
     import time
     asked = torch.device(device)
@@ -529,32 +590,49 @@ def render(features, grid, adapter, device, model_cache=None, progress=None):
         if progress is not None and now - told[0] >= 1.:
             told[0] = now
             progress(int(count * part), count, round(now - started, 1))
-    for at, (on, layout) in enumerate(choices):
-        try:
-            if head is None or head.device != on:
-                head = None
-                head = Head(dict(weights), on, progress=tell)
-                loaded = time.perf_counter()
-            head.lay_out(layout)
-            drawn = draw(head, features, grid)
-        except (RuntimeError, torch.cuda.OutOfMemoryError) as error:
-            if not out_of_memory(error) or at + 1 == len(choices):
-                raise
-        if drawn is not None:
-            break
-        # Outside the handler: the error's own frames held the arrays.
-        short += 1
+    class Own:
+        fewer = staticmethod(lambda: head.fewer())
+    def off_card(over):
+        moved = head.off_card(lambda size: host_has(size, model_cache))
         empty_cache(asked)
-        if model_cache is not None:
-            # Kept models leave the card first, and the host when the next layout puts its arrays there.
-            following, layout = choices[at + 1]
-            model_cache.make_room(ROLE, model_cache.gpu_budget,
-                                  ram_need=(2 << 30) + host_bytes(layout, following, tokens))
+        return moved
+    from .decode import _Way
+    with _Way(give_way, Own, smallest=False, give=off_card) if asked.type == 'cuda' else contextlib.nullcontext() as way:
+        def looked(done, left):
+            # The first windows of all also warm the card up.
+            way.room.beat('decode', done, 'windows', fresh=way.done == 0, left=left, lost=time.perf_counter() - started)
+            way.done += 1
+        for at, (on, layout) in enumerate(choices):
+            if way is not None and on.type == 'cuda' and choices[at + 1][0].type != 'cuda':
+                # After this only the CPU is left, which takes many times longer: no limit of ours sends the video there.
+                way.room.let_go()
+            try:
+                if head is None or head.device != on:
+                    head = None
+                    head = Head(dict(weights), on, progress=tell, looked=looked if on.type == 'cuda' else None)
+                    loaded = time.perf_counter()
+                head.lay_out(layout)
+                drawn = draw(head, features, grid)
+            except (RuntimeError, torch.cuda.OutOfMemoryError) as error:
+                if not out_of_memory(error) or at + 1 == len(choices):
+                    raise
+            if drawn is not None:
+                break
+            # Outside the handler: the error's own frames held the arrays.
+            short += 1
+            head.drop() if head is not None else None
+            empty_cache(asked)
+            if model_cache is not None:
+                # Kept models leave the card first, and the host when the next layout puts its arrays there.
+                following, layout = choices[at + 1]
+                model_cache.make_room(ROLE, model_cache.gpu_budget,
+                                      ram_need=(2 << 30) + host_bytes(layout, following, tokens))
+        gave = way.report() if way is not None else {}
     result, invalid = drawn
     synchronize(on)
     report = dict(head_load_seconds=round(loaded - started, 3), head_seconds=round(time.perf_counter() - loaded, 3),
                   frames=len(result), decoded_nonfinite_values=invalid, head_weights_reused=reused,
-                  head_device=on.type, head_layout='/'.join(str(part or 'whole') for part in layout), head_memory_retries=short)
+                  head_device=on.type, head_layout='/'.join(str(part or 'whole') for part in layout), head_memory_retries=short, **gave)
     if asked.type == 'cuda':
         report.update(head_peak_reserved_bytes=torch.cuda.max_memory_reserved(asked),
                       head_peak_allocated_bytes=torch.cuda.max_memory_allocated(asked))

@@ -57,16 +57,17 @@ def checked(made):
 # ---- in the plugin's process, once it has made its video
 
 def write(node, values, given, outputs, out, words=None, answer=None, again=0):
-    """The questions and their pictures into `out`/look. What goes wrong is said in the log and the film stays as it is."""
+    """The questions and their pictures into `out`/look, or why there are none, for the log; the film stays as it is then."""
     from . import plugin_ask, plugin_edit
+    folder, why = Path(out) / FOLDER, None
     try:
+        folder.mkdir()
         asked = checked(node['look'](dict(plugin_ask.told(node, values, words), again=again), answer))
         before = plugin_edit.edited(node.get('kind'), node['inputs'])
         after = next(port['name'] for port in node['outputs'] if port['type'] == 'video')
         if asked is None or not given.get(before):
+            why = 'the plugin asks nothing about this one'
             return
-        folder = Path(out) / FOLDER
-        folder.mkdir()
         marks = next((given.get(port['name']) for port in node['inputs'] if port['type'] in ('mask', 'move') and port.get('of') == before), None)
         marks = [marks['from'], marks['to']] if isinstance(marks, dict) else [marks] if marks else []      # a move: where it was, and where it goes
         span = next((given.get(port['name']) for port in node['inputs'] if port['type'] == 'range' and port.get('of') == before), None)
@@ -87,8 +88,16 @@ def write(node, values, given, outputs, out, words=None, answer=None, again=0):
             pairs.append(pair)
         if pairs:
             (folder / FILE).write_text(json.dumps(dict(asked, pairs=pairs)), encoding='utf-8')
+        else:
+            why = 'nothing is chosen in any of the pictures'
     except Exception as error:   # noqa: BLE001 - the film is made: it stays, looked at or not
         traceback.print_exception(error)
+        where = traceback.extract_tb(error.__traceback__)[-1]
+        why = '%s in %s, line %s' % (type(error).__name__, Path(where.filename).name, where.lineno)      # not what it said: that may be the person's words
+    finally:
+        if why:
+            with suppress(OSError):
+                (folder / FILE).write_text(json.dumps(dict(why=why)), encoding='utf-8')
 
 
 def _part(marks, second, size):
@@ -124,6 +133,9 @@ def read(out):
         if (folder / FILE).stat().st_size > 64 * 1024:
             return None
         found = json.loads((folder / FILE).read_text(encoding='utf-8'))
+        if set(found) == {'why'}:
+            log.info('What a plugin made is not looked at: %s', re.sub(r'[^\w ,.-]', '', str(found['why']))[:200])
+            return None
         pairs = found.pop('pairs')
         asked = checked(found)
         if not isinstance(pairs, list) or not 1 <= len(pairs) <= MOMENTS or not all(

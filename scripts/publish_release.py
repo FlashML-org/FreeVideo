@@ -344,8 +344,38 @@ def published(releases, builds, sha, folder):
     return problems
 
 
+# What a release says of itself. Everything else in the update metadata binds the package.
+WORDS = ('release_notes', 'release_history', 'media')
+
+
+def with_words(value, words):
+    """Update metadata (or a build record) with other words; the order stays, so that the same words give the same bytes."""
+    rest = {k: v for k, v in value.items() if k != 'asset' and (k not in WORDS or k in words)}
+    return {**rest, **words, **({'asset': value['asset']} if 'asset' in value else {})}
+
+
+def online(tag, name):
+    """Update metadata as it is on a release now."""
+    return gh('Read %s of %s' % (name, tag), 'release', 'download', tag, '--pattern=' + name, '--output=-', parse=True)
+
+
+def take_words(builds, tag):
+    """The notes may have been corrected on the page since it was published (reword_release.py): the release is offered with
+    those. Only the words are taken; published() still wants everything else to be this run's. A file that only leaves out the
+    oldest notes (fitted) was not corrected: this run's own stay, and are fitted, and the log names what goes, as always."""
+    for channel in platforms(builds):
+        value, raw = online(tag, RELEASE_ASSETS[channel][1]), builds[channel]['raw']
+        words, mine = {k: value[k] for k in WORDS if k in value}, {k: raw[k] for k in WORDS if k in raw}
+        kept = (mine.pop('release_history', None) or [])[:len(words.get('release_history') or [])]
+        if words != dict(mine, **({'release_history': kept} if kept else {})):
+            builds[channel]['raw'] = with_words(raw, words)
+
+
 def offer_stable(releases, builds, sha, folder):
     """Every launcher offers the release from here on."""
+    there = releases.find('v' + builds[CHANNEL]['identity']['product_version'])
+    if there is not None and {RELEASE_ASSETS[c][1] for c in platforms(builds)} <= {a['name'] for a in there['assets']}:
+        take_words(builds, there['tag_name'])
     problems = published(releases, builds, sha, folder)
     if problems:
         raise SystemExit('::error::Nothing was offered: ' + '; '.join(problems))

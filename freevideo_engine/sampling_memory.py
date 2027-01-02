@@ -46,7 +46,7 @@ class SamplingMemory:
         self.process = None
         self.previous_compiler = compilation.snapshot()
         if reader_factory is None and os.name == 'nt':
-            from .windows_gpu_memory import AdapterMemory
+            from .room.windows import AdapterMemory
             reader_factory = AdapterMemory
         if reader_factory is not None:
             try:

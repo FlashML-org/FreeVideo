@@ -170,7 +170,9 @@ class Download:
             value['state'] = 'running'          # its turn is now: the downloader takes it in a moment
         if value['state'] == 'running':
             value.update({key: more[key] for key in ('phase', 'verify_done', 'verify_total') if key in more})
-            if kept.get('reason') and kept['reason'] != 'offline':      # without a network it goes on by itself: nothing holds it
+            if kept.get('reason') == 'offline':
+                value['offline'] = True         # it goes on by itself when there is a network again: nothing holds it
+            elif kept.get('reason'):
                 # Behind another pack's download it waits its turn; else it says what holds the card.
                 value.update(dict(state='queued') if more.get('waiting_for') == 'pack' else
                              dict(state='paused_for_generation', reason=self._holder(kept['reason'])))

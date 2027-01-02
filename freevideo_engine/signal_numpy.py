@@ -107,9 +107,10 @@ def resample_poly(values, up, down):
     padded = np.zeros(max(last, size + taps) + 1)
     padded[taps:taps + size] = values
     out = np.empty(wanted)
-    back = np.arange(taps)
-    for start in range(0, wanted, 1 << 15):
-        t = (np.arange(start, min(wanted, start + (1 << 15))) + remove) * down
-        index = (t // up + taps)[:, None] - back[None, :]
-        out[start:start + t.size] = np.einsum('ij,ij->i', phases[t % up], padded[index])
+    windows = np.lib.stride_tricks.sliding_window_view(padded, taps)
+    for first in range(min(up, wanted)):
+        # Every `up`-th output has the same phase, and its samples lie `down` further on.
+        t, count = (first + remove) * down, (wanted - 1 - first) // up + 1
+        at = t // up + 1
+        out[first::up] = np.einsum('ij,j->i', windows[at:at + (count - 1) * down + 1:down], phases[t % up][::-1])
     return out.astype(np.result_type(values.dtype, np.float32), copy=False)

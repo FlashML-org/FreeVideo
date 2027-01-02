@@ -129,6 +129,13 @@ def click(name):
     if not (0 <= at.x() < window.width() and 0 <= at.y() < window.height()): picture('outside'); raise SystemExit(name + ' cannot be brought into the window')
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, at); pump(4)
 
+def piece(name):
+    # From 0.9.3 five rows of a kind are seen and the others are under one key, which is pressed first.
+    name = 'accelPiece_' + name
+    until(lambda: item(name) or item('accelRest'), name)
+    if not item(name): click('accelRest')
+    click(name)
+
 def choose(level):
     # In a narrow window one key stands for the levels once there are some of one's own; its list is opened first.
     until(lambda: item('accelSet_' + level) or item('accelLevel'), 'the level ' + level)
@@ -175,7 +182,7 @@ if step not in ('off', 'first', 'mac'):
 if step == 'sets':
     picture('first'); cut_off('first')
     click('accelTab_attention_global') if item('accelTab_attention_global') else click(next(one.objectName() for one in every() if one.objectName().startswith('accelTab_attention')))
-    click('accelPiece_' + CUDNN)
+    piece(CUDNN)
     until(lambda: CUDNN in state()['layers'], 'the piece on the stack')
     picture('chosen'); cut_off('chosen')
     settled = lambda: state()['apply'] == 'same' and not item('accelGo')
@@ -223,7 +230,7 @@ elif step == 'again':
     said['state'] = state(); picture('reopened'); cut_off('reopened')
 elif step == 'fetch':
     click(next(one.objectName() for one in every() if one.objectName().startswith('accelTab_sampler')))
-    click('accelPiece_' + FASTEST)
+    piece(FASTEST)
     until(lambda: FASTEST in state()['layers'], 'the piece on the stack'); picture('needs'); cut_off('needs')
     said['key'] = text('accelGo'); click('accelGo')
     until(lambda: state()['apply'] == 'downloading', 'the download')

@@ -110,7 +110,7 @@ def start(publisher, plugin_id, digest, confirmed):
     if preview['update'] and record.get('repository'):
         at = urllib.parse.quote(record.get('branch') or 'main') + ('/' + record['folder'] if record.get('folder') else '')
         return dict(out, upload='%s/%s/upload/%s' % (GITHUB, record['repository'], at),
-                    repository='%s/%s%s' % (GITHUB, record['repository'], '/tree/' + at if record.get('folder') else ''))
+                    repository=plugin_publishing.address(record))
     return dict(out, create='%s/new?%s' % (GITHUB, urllib.parse.urlencode(dict(
         name=REPOSITORY_NAME + plugin_id.split('/')[1], description=(preview['sentence'] or '')[:350], visibility='public'))))
 

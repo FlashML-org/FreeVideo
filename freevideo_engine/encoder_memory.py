@@ -3,6 +3,8 @@ import gc
 import os
 import sys
 
+from . import room
+
 GiB = 2**30
 GPU_FIELDS = ('free_bytes', 'total_bytes', 'allocated_bytes', 'reserved_bytes',
               'peak_allocated_bytes', 'peak_reserved_bytes', 'loaded_weight_bytes',
@@ -31,8 +33,7 @@ def snapshot(torch, clip=None, *, windows_memory=False):
             row['frames'] = []  # The named counter identifies this optional query.
         result.setdefault('collection_errors', {}).setdefault(section, details)
     try:
-        free, total = torch.cuda.mem_get_info()
-        result.update(free_bytes=int(free), total_bytes=int(total))
+        result.update(free_bytes=room.free(torch=torch), total_bytes=room.size(torch=torch))
     except Exception as error:
         failed('cuda_memory', error)
     try:
@@ -67,11 +68,9 @@ def snapshot(torch, clip=None, *, windows_memory=False):
     except Exception as error:
         failed('native_placement', error)
     if windows_memory and sys.platform == 'win32':
-        reader = None
         try:
-            from .windows_gpu_memory import AdapterMemory
-            reader = AdapterMemory()
-            observed = reader.sample()
+            from .room.windows import once
+            observed = once()
             for segment in ('local', 'nonlocal'):
                 for field in ('budget_bytes', 'usage_bytes'):
                     value = observed.get(segment, {}).get(field)
@@ -79,12 +78,6 @@ def snapshot(torch, clip=None, *, windows_memory=False):
                         result[segment + '_' + field] = value
         except Exception as error:
             failed('windows_memory', error)
-        finally:
-            if reader is not None:
-                try:
-                    reader.close()
-                except Exception as error:
-                    failed('windows_memory', error)
     return result
 
 

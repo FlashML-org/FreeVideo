@@ -45,12 +45,14 @@ import time
 from . import beside_places, disk_space, video_weights
 from .long_paths import io_path, plain, resolved
 from .monitoring import on_disk
+from .shared_file import patiently
 
 RESERVE, SMALL_RESERVE = 15 * 10**9, 2 * 10**9      # left free beside a second model: an update and a long video still fit; beside less than that
 INSTALLED = 'installed'     # among the notes: the packages that were whole
 NOTE_SECONDS = 5.       # between two savings of the notes: what a power cut loses of them is read again
 READS_FASTER = 20       # a byte that is only read to be sure of it counts this much less than one that is fetched
 SMALL, AT_ONCE = 64 * 2**20, (6, 2)     # files up to this size, and larger ones, that are fetched at a time (as provision does)
+LOOKED_AT_TRIES = 20    # shared_file: 19 seconds in all, for an antivirus that looks at a large file put in its place a moment ago
 FULL = (errno.ENOSPC, errno.EDQUOT)
 
 
@@ -295,7 +297,7 @@ def _right(path, row, check, read=lambda size: None):
 def _away(path):
     """Remove a file that is not what was published: a download never writes over one."""
     try:
-        io_path(path).unlink(missing_ok=True)
+        patiently(lambda: io_path(path).unlink(missing_ok=True))
     except OSError as error:
         raise Stopped('in_use', 'Another program holds %s' % path.name) from error
 
@@ -627,7 +629,7 @@ def _install(root, name, spec, wanted, files, again, progress, check, fetch_file
                                       modelscope=spec.get('modelscope')), io_path(path), going, lambda current: moved(path, current))
             with suppress(OSError):         # where it was being fetched from: no use once it is whole
                 io_path(path.with_name(path.name + '.partial.source.json')).unlink(missing_ok=True)
-            on_disk(path)
+            on_disk(path, tries=LOOKED_AT_TRIES)
             ready(path, row)
         for small, workers in zip((True, False), AT_ONCE):
             some = [row for row in rows if (row['bytes'] <= SMALL) == small]

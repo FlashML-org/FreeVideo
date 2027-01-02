@@ -133,14 +133,38 @@ def snapshot_modules():
 
 
 _versions = {}     # (where a package's own description is, when it was written) -> the version it says
+_found = [None, {}]     # where packages were looked for, as it was -> {a package's name: its distribution, or None}
 
 
-def _version(name):
-    """The installed version of a package, or None. Its description is read again only where it was written since: three looks for each
-    plugin of a hundred would read every one of them three hundred times as FreeVideo starts."""
-    try:
-        found = importlib.metadata.distribution(name)
-    except importlib.metadata.PackageNotFoundError:
+def _places():
+    """Where packages are looked for, and when each of these folders was last written: one that comes, goes or is exchanged changes it."""
+    def written(place):
+        try:
+            return os.stat(place or '.').st_mtime_ns
+        except OSError:
+            return None
+    return tuple((place, written(place)) for place in sys.path), tuple(map(id, sys.meta_path))
+
+
+def _versions_now(names):
+    """{a package's name: its installed version, or None}. Each name is looked for again only where a folder of packages was written since,
+    and its description read again only where that was: three looks for each plugin of a hundred would go through every folder for every
+    name three hundred times as FreeVideo starts."""
+    places = _places()
+    if _found[0] != places:
+        _found[:] = [places, {}]
+    found = _found[1]
+    for name in names:
+        if name not in found:
+            try:
+                found[name] = importlib.metadata.distribution(name)
+            except importlib.metadata.PackageNotFoundError:
+                found[name] = None
+    return {name: _version(found[name]) for name in names}
+
+
+def _version(found):
+    if found is None:
         return None
     try:
         place = found._path / 'METADATA'
@@ -155,13 +179,13 @@ def _version(name):
 def snapshot():
     """Which module object and which version each core library is now."""
     rows = snapshot_modules()
-    return dict(modules=rows, versions={dist: _version(dist) for dist in LOCKED})
+    return dict(modules=rows, versions=_versions_now(LOCKED))
 
 
-def changed(before, versions=True):
+def changed(before, versions=True, now=None):
     """What differs in the core libraries from `before` (a snapshot): [str]. `versions=False` compares the module
-    objects only (cheap enough after every call a plugin handles)."""
-    now = snapshot() if versions else dict(modules=snapshot_modules(), versions={})
+    objects only (cheap enough after every call a plugin handles); `now`: a snapshot just taken."""
+    now = now or (snapshot() if versions else dict(modules=snapshot_modules(), versions={}))
     out = []
     for name, row in before['modules'].items():
         if now['modules'][name] != row and row[0] is not None:

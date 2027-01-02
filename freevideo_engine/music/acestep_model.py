@@ -23,6 +23,7 @@ from typing import Callable, Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
+from .. import room
 from .layers import linear, MusicMLP
 
 # Transformers imports (sorted by submodule, then alphabetically)
@@ -1516,6 +1517,7 @@ class AceStepConditionGenerationModel(AceStepPreTrainedModel):
                 dt = t - schedule[i + 1].item()
                 dt_tensor = dt * torch.ones((bsz,), device=device, dtype=dtype).unsqueeze(-1).unsqueeze(-1)
                 xt = xt - vt * dt_tensor
+            room.beat('sample', i + 1, 'step', left=7 - i)
             if progress:
                 progress(0.15 + (i + 1) * 0.075, desc=f"Generating music ({i + 1}/8)")
         return xt

@@ -8,6 +8,7 @@ whoever submitted it.
 Videos are not here: a video continues from what its chain kept.
 """
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import time
@@ -27,6 +28,11 @@ LATER = ()
 # How many times one job goes back in line by itself. A job that takes the process down with it would otherwise
 # come back on every start; past this it ends as interrupted and waits for someone to run it again.
 LIMIT = 3
+
+# A file of its own says that a video is being made here and where it is, by the time it was last written: all along, as a computer
+# that goes down says nothing. This long after it at most the computer begins again; later it was turned off for another reason.
+MAKING = 'making'
+SAID_SECONDS, BOOT_SECONDS = 15., 30 * 60.
 
 INTERRUPTED = 'failed', dict(code='interrupted')
 CANCELLED = 'cancelled', dict(code='cancelled', message='Cancelled')
@@ -116,6 +122,45 @@ def video_again(row):
             and row.get('cancelled_by') != 'user' and not row.get('cancel_requested')
             and not parent.get('production') and not parent.get('cast')
             and type(count) is int and 0 <= count < LIMIT)
+
+
+def say_making(folder, rows=()):
+    """rows: [(job, the step it is at, how many there are)], for those that say it."""
+    try:
+        (Path(folder) / MAKING).write_text(json.dumps({job: [step, total] for job, step, total in rows}), encoding='utf-8')
+    except OSError:
+        pass                    # then nothing is known, and a video goes on as ever
+
+
+def made_to_the_end(folder):
+    """No video is being made any more, or FreeVideo ends in order."""
+    try:
+        (Path(folder) / MAKING).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def computer_went(folder, booted=None):
+    """Whether the computer itself began again while a video was being made. Where that cannot be told: no."""
+    try:
+        said = (Path(folder) / MAKING).stat().st_mtime
+        if booted is None:
+            import psutil
+            booted = psutil.boot_time()
+    except Exception:  # noqa: BLE001 - no file, or a system that does not say
+        return False
+    return 0 < booted - said <= BOOT_SECONDS
+
+
+def was_at(folder, row, kept):
+    """Where the computer began again in this video, as the page says it (memory_stop), or None. `kept`: whether finished steps are there."""
+    try:
+        step, total = json.loads((Path(folder) / MAKING).read_text(encoding='utf-8'))[row['id']]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if type(step) is not int or type(total) is not int or not 1 <= step <= total < 10000:
+        return None
+    return dict(at='sample', step=step, total=total, kept=step - 1 if kept else 0, cause='restart')
 
 
 def landed(project, folder, job):

@@ -16,16 +16,20 @@ slot. For one from a repository that is open to all, the top bit is set and what
 repository, the file, the first 8 bytes of its SHA-256, and its details as above. Of any other only the slot is said, for the
 page to say that something is not in the code.
 
+One that a plugin brings makes it version 3: in the place of the site stands 255, and behind it the plugin, the piece of it, what both are
+called, and the details. Nothing of its code is in the text, and reading it installs nothing.
+
 Never in it: who chose a piece, a path or a file's name of this computer, a token, anything about the computer.
 """
 import hashlib
 import re
 
-from .accel_sets import named
+from .accel_sets import OFFICIAL, named
 from .schemes import read
 
-VERSION, OPEN = 1, 2          # the second: with pieces that did not come with FreeVideo
-SLOTS = ('model', 'precision', 'attention_global', 'attention_window', 'attention_view', 'sampler', 'step_cache')      # only added to
+VERSION, OPEN, BROUGHT = 1, 2, 3        # the second: with pieces that did not come with FreeVideo, the third: with one of a plugin
+PLUGIN = 255
+SLOTS = ('model', 'precision', 'attention_global', 'attention_window', 'attention_view', 'sampler', 'step_cache', 'step_rule')      # only added to
 SITES = ('huggingface', 'modelscope')                                                                              # this one too
 HEAD = 'FV'
 LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
@@ -37,6 +41,9 @@ FINE = 10000        # settings are kept to four decimals
 
 
 REPO = re.compile(r'[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}', re.ASCII)
+
+
+SHORT = re.compile(r'[a-z0-9][a-z0-9._-]{0,40}', re.ASCII)
 
 
 class Bad(ValueError):
@@ -185,13 +192,24 @@ def _elsewhere(data, entry):
     return bytes([SITES.index(source['host']), len(repo)]) + repo + bytes([len(file)]) + file + bytes.fromhex(source['sha256'][:16]) + bytes([len(more) << 3 | flags]) + more
 
 
+def _of_plugin(data, entry):
+    """The bytes that say which piece of which plugin it is."""
+    piece = data['pieces'][entry['id']]
+    said = piece['brought']
+    flags, more = _details(data, dict(id=entry['id'], slots=piece['slots'], details=dict(params=entry.get('params', {}), on=entry.get('on', True))))
+    words = [said['plugin'], entry['id'].rpartition('/')[2], named(piece['show']['name']), named(said['title']['name'])]
+    return bytes([PLUGIN]) + b''.join(bytes([len(one)]) + one for one in (word.encode('utf-8')[:255] for word in words)) + bytes([len(more) << 3 | flags]) + more
+
+
 def write(data, stack, name='', shared=()):
     """(text, names or ids of what could not go along). `shared`: the pieces that anyone can fetch from where they came from."""
-    rows, left, beside = [], [], bytearray()
+    rows, left, beside, plugins = [], [], bytearray(), False
     for entry in stack:
         piece = data['pieces'].get(entry['id'])
         if piece is None or 'code' not in piece:
-            where = _elsewhere(data, entry) if piece is not None and entry['id'] in shared else None
+            brought = piece is not None and 'brought' in piece
+            where = _of_plugin(data, entry) if brought else _elsewhere(data, entry) if piece is not None and entry['id'] in shared else None
+            plugins = plugins or brought
             if where is None:
                 left.append(piece['show']['name'] if piece else entry['id'])
             if entry['slot'] in SLOTS:
@@ -203,7 +221,7 @@ def write(data, stack, name='', shared=()):
             rows.append(dict(id=entry['id'], details=details, slots=[entry['slot']]))
         else:
             same['slots'].append(entry['slot'])
-    out = bytearray([OPEN if beside else VERSION])
+    out = bytearray([BROUGHT if plugins else OPEN if beside else VERSION])
     for row in rows:
         piece, (flags, more) = data['pieces'][row['id']], _details(data, row)
         if len(rows) > MOST_PIECES:
@@ -217,14 +235,14 @@ def write(data, stack, name='', shared=()):
 
 def scan(data, text):
     """{stack, name, newer, beside, left}: what a text says, checked by itself only; the engine still decides what runs here.
-    `newer`: how many pieces this FreeVideo does not know; `beside`: those to be looked for elsewhere (entries_of says what they
+    `newer`: how many pieces this FreeVideo does not know; `brought`: those of plugins; `beside`: those to be looked for elsewhere (entries_of says what they
     become once they are found); `left`: the slots of those that are not in it. Bad when it is not such a text."""
     raw = _raw(text)
     if len(raw) < 5 or hashlib.sha256(raw[:-3]).digest()[:3] != raw[-3:]:
         raise Bad('bad')
     source = _Bytes(raw[:-3])
     version = source.byte()
-    if version not in (VERSION, OPEN):
+    if version not in (VERSION, OPEN, BROUGHT):
         raise Bad('newer')
     known = {piece['code']: identity for identity, piece in data['pieces'].items() if 'code' in piece}
     stack, newer, count = [], 0, 0
@@ -247,15 +265,27 @@ def scan(data, text):
         name = named(source.take(source.byte()).decode('utf-8')) if mark else ''
     except UnicodeDecodeError:
         raise Bad('bad') from None
-    beside, left = [], []
-    while version == OPEN and not source.over():
+    beside, left, brought = [], [], []
+    while version != VERSION and not source.over():
         mark = source.byte()
-        if mark & 127 >= len(SLOTS) or len(beside) + len(left) > MOST_PIECES:
+        if mark & 127 >= len(SLOTS) or len(beside) + len(left) + len(brought) > MOST_PIECES:
             raise Bad('newer')
         if mark < 128:
             left.append(SLOTS[mark])
             continue
         site = source.byte()
+        if site == PLUGIN and version == BROUGHT:
+            try:
+                plugin, piece, called, title = (source.take(source.byte()).decode('utf-8') for _ in range(4))
+            except UnicodeDecodeError:
+                raise Bad('bad') from None
+            said = source.byte()
+            if not REPO.fullmatch(plugin) or not SHORT.fullmatch(piece):
+                raise Bad('bad')
+            called, title = ('' if OFFICIAL.search(text) else named(text) for text in (called, title))     # anybody can write a code
+            brought.append(dict(slot=SLOTS[mark & 127], id='%s%s/%s' % (read.PLUGIN, plugin, piece), plugin=plugin, name=called or piece, title=title or plugin,
+                                details=(said & 7, source.take(said >> 3))))
+            continue
         try:
             repo, file = (source.take(source.byte()).decode('utf-8') for _ in range(2))
         except UnicodeDecodeError:
@@ -269,7 +299,7 @@ def scan(data, text):
         beside.append(dict(slot=SLOTS[mark & 127], host=SITES[site], repo=repo, file=file, sha256=sha256, details=(said & 7, details)))
     if not source.over():
         raise Bad('bad')
-    return dict(stack=stack, name=name, newer=newer, beside=beside, left=left)
+    return dict(stack=stack, name=name, newer=newer, beside=beside, left=left, brought=brought)
 
 
 def address_of(row):

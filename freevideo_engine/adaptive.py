@@ -220,6 +220,23 @@ def local_build_refusal(error, text=None):
     return refusal(error) or any(words in (text if text is not None else said(error).lower()) for words in REFUSAL_WORDS)
 
 
+HELD_UP_EXIT = 76       # the process ended itself: worker.never_ends
+
+
+def held_up_failure(judge, metrics, kept=None):
+    """What the metrics say of a piece of work that `judge` found never to end, in the words of one that was stopped after a piece."""
+    from .room.pace import Stopped
+    from .step_resume import steps_kept
+    stage, _ = key = judge.key
+    error = Stopped('sampling' if stage == 'sample' else stage, judge.under_way(), judge.normal(key), judge.over, judge.used)
+    said = dict(error=repr(error), failure=classify_failure(error))
+    try:
+        said['steps_kept'] = steps_kept(metrics, kept)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass    # how many are kept is only said
+    return said
+
+
 def classify_failure(error, metrics=None):
     """Only positively identified resource failures are retriable.
 
@@ -227,6 +244,7 @@ def classify_failure(error, metrics=None):
     An unexplained native exit is not reclassified using post-reboot health.
     """
     from .diagnostic_resources import CPU_ALLOCATOR
+    from .room.pace import Stopped
     metrics = metrics if isinstance(metrics, dict) else {}
     details = metrics.get('failure', {})
     details = details if isinstance(details, dict) else {}
@@ -251,7 +269,7 @@ def classify_failure(error, metrics=None):
     elif isinstance(getattr(error, 'details', None), dict) and error.details.get('ram_requirement') == 'paging_stop':
         # A run of the memory fallback stopped because paging slowed it (paging_guard): a refusal, not a retry.
         kind, outcome, retry = 'paging_stop', 'resource_failure', False
-    elif details.get('kind') == 'gpu_oom' or 'cuda out of memory' in text or 'cuda error: out of memory' in text:
+    elif isinstance(error, Stopped) or details.get('kind') == 'gpu_oom' or 'cuda out of memory' in text or 'cuda error: out of memory' in text:
         kind, outcome, retry = 'gpu_oom', 'resource_failure', True
     elif (isinstance(error, MemoryError) or details.get('kind') == 'ram_pressure' or commit_exhausted(error)
           or CPU_ALLOCATOR.search(text)
@@ -280,6 +298,10 @@ def classify_failure(error, metrics=None):
     if isinstance(details.get('runtime_libraries'), dict):
         # Found by the worker that loaded the libraries; the parent cannot see them.
         result['runtime_libraries'] = details['runtime_libraries']
+    held_up = error.record if isinstance(error, Stopped) else details.get('held_up')
+    if isinstance(held_up, dict):
+        # Stopped because its memory was taken and every layer waited for it: answered as a card that ran out is.
+        result['held_up'] = held_up
     allocation = getattr(error, 'freevideo_allocation', details.get('allocation'))
     if isinstance(allocation, dict) and type(allocation.get('fp8_ff_activation_stash_bytes')) is int and allocation['fp8_ff_activation_stash_bytes'] > 0:
         result['allocation'] = {'fp8_ff_activation_stash_bytes': allocation['fp8_ff_activation_stash_bytes']}
@@ -922,6 +944,18 @@ def floor_placement(profile, kind='gpu_oom'):
     return updated if changed else None
 
 
+def smallest_placement(profile, failure, canvas=None, *, tries=0):
+    """Where the ladder ends for a card that ran out while sampling, or None where it is there. It goes down a part at a time and its tries are
+    counted: a large video on a small card would be given up before it came to what fits."""
+    value = profile
+    for more in range(16):
+        after, _ = next_placement(value, failure, 'sample', canvas, previous_gpu_retries=tries + more)
+        if after is None or after == value:
+            break
+        value = after
+    return value if value != profile else None
+
+
 def four_heads(profile, first_pass=None):
     """The profile with the tables' own four heads where the pass that failed was planned with eight by the count
     (step_budget.eight_heads), or None where it was not. `first_pass`: its policy, where that is the pass that failed. Everything else
@@ -949,6 +983,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     uses failed measurements to certify a profile.
     """
     current = copy.deepcopy(profile)
+    from . import held_budget
     from .diagnostic_resources import attempt_metrics
     if type(max_retries) is not int or not 0 <= max_retries <= 2:
         raise ValueError('Resource retries must be an integer between zero and two.')
@@ -956,6 +991,8 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     evidence = {'reason': 'Initial automatic placement' if automatic else 'Explicit reproducible profile'}
     rescue, failure_kind, first_oom = False, None, None
     portable = bool(current.get('portable'))   # the route that builds nothing here: one try of its own
+    smallest = False     # the end of the ladder where its tries were used up before it: a try of its own
+    lifted = False       # the last placement again without the limit other programs' memory set: a try of its own
     recompiled = False   # kernels compiled again in a clean folder: one try of its own
     alone = False   # sampling without the decoders beside it: one try of its own
     narrowed = False   # four heads where eight were planned by the count: one try of its own
@@ -964,7 +1001,7 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
     index, first_started = -1, None
     while True:
         index += 1
-        if index > max_retries + rescue + recompiled + alone + narrowed + beside + (portable and not profile.get('portable')):
+        if index > max_retries + rescue + smallest + lifted + recompiled + alone + narrowed + beside + (portable and not profile.get('portable')):
             break
         if prepare is not None:
             prepare(current)
@@ -1062,21 +1099,49 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                 if on_retry is not None:
                     on_retry(index, row, current, evidence)
                 continue
-            last = index >= max_retries + rescue + recompiled + alone + narrowed
+            last = index >= max_retries + rescue + smallest + recompiled + alone + narrowed + lifted
             if (last and automatic and max_retries and not rescue and failure['kind'] in ('gpu_oom', 'ram_pressure')
                     and failure['retryable'] and not resume):
                 # The ladder is used up: one more try with the card to this request alone and the floor settings.
                 floor = floor_placement(current, failure['kind'])
+                kept = held_budget.capped(metrics)
                 if floor is not None:
                     rescue, last, failure_kind = True, False, failure['kind']
                     row['recovery_note'] = 'Last try with the memory-saving settings at their floor.'
                     row['retained'] = archive(index, row)
+                    # Under the same limit as before: it is smaller, and may fit.
                     current, evidence = floor, dict(reason=row['recovery_note'], numerical_class='unchanged',
-                                                    oom_rescue=True)
+                                                    oom_rescue=True, **({'held_kept': True} if kept else {}))
                     persist()
                     if on_retry is not None:
                         on_retry(index, row, current, evidence)
                     continue
+            least = (smallest_placement(current, failure, canvas, tries=index) if last and automatic and max_retries and not smallest and failure['kind'] == 'gpu_oom'
+                     and failure['retryable'] and not resume and not completed_sampling(metrics)
+                     and (metrics or {}).get('phase', 'sample') in ('load', 'sample') else None)
+            if least is not None:
+                # The tries are used up and the ladder is not.
+                smallest, last, failure_kind = True, False, failure['kind']
+                row['recovery_note'] = 'Last try with the smallest compute partitions; floating-point reduction order may differ.'
+                row['retained'] = archive(index, row)
+                current, evidence = least, dict(reason=row['recovery_note'], numerical_class='compute-partition', smallest=True,
+                                                **({'held_kept': True} if held_budget.capped(metrics) else {}))
+                persist()
+                if on_retry is not None:
+                    on_retry(index, row, current, evidence)
+                continue
+            if (last and automatic and max_retries and not lifted and failure['kind'] == 'gpu_oom' and not resume
+                    and held_budget.capped(metrics)):
+                # Every smaller placement ran out under the limit. Without it the same one is watched: it is stopped where
+                # it is held up (room.pace), and goes on where being over the budget costs it little.
+                lifted, last = True, False
+                row['recovery_note'] = 'No smaller placement is left under the memory other programs leave; the same one without that limit.'
+                row['retained'] = archive(index, row)
+                evidence = dict(reason=row['recovery_note'], numerical_class='unchanged', held_lifted=True)
+                persist()
+                if on_retry is not None:
+                    on_retry(index, row, current, evidence)
+                continue
             if failure['kind'] == 'local_build_refused' and automatic and not portable:
                 # Its own try, outside the resource ladder: the computer refused a module built on it (application
                 # control, #1373). The same request goes on in a fresh worker that builds nothing here.
@@ -1157,6 +1222,16 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
                                                    previous_ram_retries=previous_ram_retries,
                                                    previous_gpu_retries=previous_gpu_retries,
                                                    sampling_complete=completed_sampling(metrics))
+            if updated is None and failure['kind'] == 'gpu_oom' and held_budget.capped(metrics):
+                updated = None if rescue else floor_placement(current)
+                if updated is not None:
+                    rescue, decision = True, dict(reason='Last try with the memory-saving settings at their floor.',
+                                                  numerical_class='unchanged', oom_rescue=True, held_kept=True)
+                elif not lifted:
+                    lifted = True
+                    updated, decision = copy.deepcopy(current), dict(
+                        reason='No smaller placement is left under the memory other programs leave; the same one without that limit.',
+                        numerical_class='unchanged', held_lifted=True)
             if updated is None:
                 row['recovery_note'] = decision['reason']
                 persist()

@@ -19,6 +19,8 @@
 import torch
 from torch.nn import functional as F
 
+from .... import room
+
 
 class CosyVoice3Model:
 
@@ -69,6 +71,7 @@ class CosyVoice3Model:
             else:
                 silent_run = 0
             tokens.append(token)
+            room.beat('speech', len(tokens), 'token')
         return tokens
 
     def token2wav(self, token, prompt_token, prompt_feat, embedding, speed=1.0):
@@ -93,4 +96,5 @@ class CosyVoice3Model:
         tokens = self.speech_tokens(text, prompt_text, llm_prompt_speech_token, llm_embedding)
         speech = self.token2wav(torch.tensor(tokens).unsqueeze(dim=0), flow_prompt_speech_token,
                                 prompt_speech_feat, flow_embedding, speed=speed)
+        room.beat('speech', len(tokens), 'sound')
         return speech.cpu()

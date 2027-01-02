@@ -20,7 +20,7 @@ from .music.words import drop_clauses, split as split_words
 
 FPS = 24
 FOLDER = 'freevideo-music'
-MAX_JOBS = 20
+KEPT = 20        # finished pieces the page can still ask about; those that wait are never counted or refused
 MAX_QUIET = 500
 MAX_TEXT = 512
 # A video that starts while the music is made stops it; the job waits and composes again (as the Agent's job does).
@@ -134,9 +134,10 @@ def _gpu_busy(server):
     if server is None:
         return False
     # The host's queue, the picture service and the prompt model, as the GPU activity register knows them.
+    from .card_wait import aside
     from .locking import sound_on_card
     from .tasks.activity import ACTIVITY
-    return ACTIVITY.busy('video', 'image', 'vlm') or sound_on_card() is not None
+    return ACTIVITY.busy(*(() if aside() else ('video',)), 'image', 'vlm') or sound_on_card() is not None
 
 
 def run_job(request, *, root, out, phase, cancelled, server=None, service=None, busy=None, poll=POLL_SECONDS):
@@ -144,6 +145,16 @@ def run_job(request, *, root, out, phase, cancelled, server=None, service=None, 
     if service is None:
         from .music import service
     busy = busy or (lambda: _gpu_busy(server))
+
+    def wait():
+        # Wait out the video (and anything queued with it) before the GPU is taken.
+        phase('waiting')
+        while busy():
+            if cancelled():
+                raise InterruptedError('cancelled')
+            time.sleep(poll)
+    if busy():
+        wait()
     for attempt in range(PREEMPTIONS + 1):
         try:
             extra = dict(avoid=request['avoid']) if request.get('avoid') else {}
@@ -153,13 +164,11 @@ def run_job(request, *, root, out, phase, cancelled, server=None, service=None, 
             if attempt == PREEMPTIONS:
                 raise service.MusicError('music_failed', 'preempted') from None
             phase('waiting')
-            # Wait out the video (and anything queued with it) before the GPU is taken again.
-            while True:
-                if cancelled():
-                    raise InterruptedError('cancelled') from None
-                time.sleep(poll)
-                if not busy():
-                    break
+            # The video that stopped it may not be in the lists yet: looked at only after a moment.
+            time.sleep(poll)
+            if cancelled():
+                raise InterruptedError('cancelled') from None
+            wait()
 
 
 def fetch_model(pack, *, phase, cancelled, poll=1.):
@@ -200,7 +209,7 @@ def fetch_model(pack, *, phase, cancelled, poll=1.):
 
 
 class MusicQueue:
-    """One worker, first in first out, cancellable; keeps the last MAX_JOBS jobs for the page to read back."""
+    """One worker, first in first out, cancellable; keeps the last KEPT finished jobs for the page to read back."""
     def __init__(self, root, *, runner=None, read=None, clock=time.monotonic, pack=None, **kwargs):
         self.root = Path(root).absolute()
         self.runner = runner or run_job
@@ -238,13 +247,9 @@ class MusicQueue:
         job = dict(id='m-' + hexid, state='queued', phase=None, fraction=0., reason=None, result=None, began=None,
                    request=request, relative='%s/%s-%s.mp4' % (FOLDER, request['stem'], hexid), stop=threading.Event())
         with self.lock:
-            for old in list(self.jobs):
-                if len(self.jobs) < MAX_JOBS:
-                    break
-                if self.jobs[old]['state'] not in ('queued', 'running'):
-                    del self.jobs[old]
-            if len(self.jobs) >= MAX_JOBS:
-                raise MusicBusy()
+            done = [key for key, row in self.jobs.items() if row['state'] not in ('queued', 'running')]
+            for old in done[:max(0, len(done) - KEPT + 1)]:
+                del self.jobs[old]
             self.jobs[job['id']] = job
             self.pending.append(job['id'])
             initial = self._view(job)

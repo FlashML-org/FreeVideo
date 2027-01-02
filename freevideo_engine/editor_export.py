@@ -660,6 +660,7 @@ def _checked_target(target, root=None):
 def render(project: dict, resolve, target: Path, *, progress=None, cancelled=None, options=None):
     """Render exactly the saved timeline, publishing atomically after encoder flush.
 
+    progress gets the share done, and None while the frames in between wait for room on the graphics card.
     Resolve returns local Paths, never HTTP URLs. Memory contains at most one
     video decoder, at most two native audio decoders per audio track, small
     seam windows, one separate extra reader at a time and the current output
@@ -714,8 +715,9 @@ def _render_faster(project, resolve, target, settings, clips, *, progress, cance
             raise ExportError('disk_full')
 
         def moved(value):
-            if progress and value.get('stage') == frame_interp.STAGE and value.get('total'):
-                progress(_FIRST_PASS_SHARE + (1 - _FIRST_PASS_SHARE) * .99 * value['done'] / value['total'])
+            if progress and value.get('stage') == frame_interp.STAGE:
+                progress(None if 'card_wait' in value else
+                         _FIRST_PASS_SHARE + (1 - _FIRST_PASS_SHARE) * .99 * (value['done'] / value['total'] if value.get('total') else 0))
         try:
             frame_interp.convert(base, faster, fps=settings.fps, video_options=settings.video_options,
                                  cuts=frame_interp.cuts_of(clips, settings.start, settings.frames),
@@ -1312,8 +1314,9 @@ class ExportQueue:
         self.worker = None
 
     def _view(self, job):
-        # queued: still waiting for its turn; state stays 'running' for older readers.
+        # queued: still waiting for its turn; state stays 'running' for older readers. waits: for room on the graphics card.
         return {**{key: job[key] for key in ('id', 'state', 'fraction', 'work', 'reason')},
+                'waits': job['state'] == 'running' and job['waits'],
                 'queued': job['state'] == 'running' and job['id'] in self.pending,
                 **job['options'].status(), 'path': job.get('path'), 'url': job.get('url'), 'file_name': job.get('file_name'),
                 'class': job.get('error_class'), 'project_id': job['project'].get('id'), 'revision': job['project'].get('revision')}
@@ -1336,7 +1339,7 @@ class ExportQueue:
         settings = editor_export_options.validate({} if options is None else options, width, height, frames)
         if settings.only != 'sound':
             check_export_text(_without_subtitles(project, settings))
-        job = dict(id='x-' + uuid.uuid4().hex, state='running', fraction=0., work=None, reason=None,
+        job = dict(id='x-' + uuid.uuid4().hex, state='running', fraction=0., waits=False, work=None, reason=None,
                    project=project, options=settings, stop=threading.Event())
         with self.lock:
             # Prune completed entries only; never drop queued/running jobs.
@@ -1400,7 +1403,9 @@ class ExportQueue:
 
             def progress(fraction):
                 with self.lock:
-                    job['fraction'] = max(job['fraction'], min(.99, float(fraction)))
+                    job['waits'] = fraction is None
+                    if fraction is not None:
+                        job['fraction'] = max(job['fraction'], min(.99, float(fraction)))
 
             owned, named = False, None
             try:

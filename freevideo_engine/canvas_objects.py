@@ -22,7 +22,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import canvas_cast, canvas_nodes, canvas_origin, canvas_sent, canvas_words, request_paths, video_colour, video_request
+from . import canvas_cast, canvas_nodes, canvas_origin, canvas_rewrite, canvas_sent, canvas_words, request_paths, video_colour, video_request
 from .agent import canvas_words as plugin_words
 from .canvas_box import DEFAULT_FRAME, card_size
 from .canvas_store import (ENHANCED_KEY, RESULT_EACH, RESULTS, TURN, TURN_NAME, CanvasError, is_node, is_result_ref,
@@ -688,14 +688,17 @@ class Objects:
         if self.jobs is None:
             return missing('cast')
         from .agent import cast as cast_cards
-        card = self.jobs.cast.get(identity)
+        # One in Recently deleted is shown as it was and said to be there; nothing is made with it, and restored it is here again.
+        removed = self.jobs.cast.deleted_card(identity) if hasattr(self.jobs.cast, 'deleted_card') else None
+        card = removed or self.jobs.cast.get(identity)
         # The poster is the full-length picture and the close-up goes as face: the page crops
         # the poster from the top where a card has no close-up, and each version shows its own. The same two pictures as
         # the cast shelf's (cast.full_view, cast.face_view), so a card shows alike on the shelf and on the canvas.
         picture, face = cast_cards.full_view(card), cast_cards.face_view(card)
         value = dict(kind='cast', cast_kind=card['kind'], state='done', title=title_of(card.get('name'), 'Character'),
                      voice=card.get('voice') is not None, pictures=len(cast_media(card, voice=False)),
-                     created_at=card.get('created_at'))
+                     created_at=card.get('created_at'), **({'also': list(card['also'])} if card.get('also') else {}),
+                     **(dict(removed=True) if removed else {}))
         size = canvas_cast.frame(picture, self.input_root) if card['kind'] != 'character' else None
         if size:
             value['frame'] = dict(width=size[0], height=size[1])
@@ -732,6 +735,9 @@ def failure(error, *, node=False):
         value['report_id'] = error['report_id']
     if isinstance(error.get('resumable'), bool):
         value['resumable'] = error['resumable']
+    # Stopped as its memory no longer fitted: where, and how many steps are kept (agent/jobs.py memory_stop).
+    if isinstance(error.get('memory_stop'), dict):
+        value['memory_stop'] = error['memory_stop']
     # Refused for want of memory: the sizes the planner admitted on this computer just now (numbers only).
     fits = fits_now(error.get('details'))
     if fits:
@@ -803,6 +809,10 @@ def failed_at(error):
         size = error.get(key)
         if isinstance(size, (list, tuple)) and len(size) == 2 and all(type(n) is int and 0 < n <= 65536 for n in size):
             at[key] = list(size)
+    from .plugin_finds import boxes
+    places = boxes(error.get('boxes'))
+    if places and type(error.get('at')) in (int, float) and 0 <= error['at'] < 1e9:       # several things the words may mean
+        at.update(at=error['at'], boxes=places)
     for key, most in (('said', CAUSE), ('said_next', NEXT)):
         words = shown(error.get(key), most)
         if words:
@@ -1285,6 +1295,12 @@ def enhance_pictures(card, into, table):
     return found[:ENHANCE_PICTURES]
 
 
+def enhance_reads(card, into, table, cast_card):
+    """enhance_pictures with those of the characters, scenes and props after them, as enhance_labels takes both."""
+    own, read = enhance_pictures(card, into, table), canvas_rewrite.cast_read(card, into, table, cast_card)
+    return own + [(key, key) for key in map(canvas_rewrite.picture_key, read['items'] if read else ())]
+
+
 def enhance_labels(pictures, places):
     """{an enhance card's <Picture N>: the same picture's label in the card that takes its words, '' for one it does not
     have}. `places` is [(picture card, its picture, label)] of what that card sends."""
@@ -1301,7 +1317,7 @@ def enhance_sig(words, pictures, target, skills=()):
     return text_mark('\n'.join([target, words, *pictures, *(json.dumps([skill.get('text') for skill in skills], ensure_ascii=False),) * bool(skills)]))
 
 
-def enhance_need(document, card, into, table, *, force=False):
+def enhance_need(document, card, into, table, *, force=False, cast_card=None):
     """What to write for an enhance card before the cards after it run, or None when its words stand: written by the
     person, nothing to write from, or written from the same (unless forced: the card's own re-enhance)."""
     state = enhance_state(card)
@@ -1313,13 +1329,19 @@ def enhance_need(document, card, into, table, *, force=False):
     target, skills = enhance_target(document, card['id']), enhance_skills(card, into, table)
     video = enhance_video(document, card['id']) if target == 'video' else None
     # Words written for one video model are not another's: a change of the shot's model writes them again.
-    sig = enhance_sig(words, pictures, 'video:' + video['video_model'] if video else target, skills)
+    read = canvas_rewrite.cast_read(card, into, table, cast_card)
+    brief = canvas_rewrite.card_brief(words, len(pictures), read, target) if read else None
+    # Another description, name or picture of somebody in them is something else to write from too.
+    told = [brief['text'], *map(canvas_rewrite.picture_key, brief['media'])] if brief else []
+    sig = enhance_sig(words, [*pictures, *told], 'video:' + video['video_model'] if video else target, skills)
+    marks.update({link['from']['card']: input_mark(table[link['from']['card']]) for link in into.get(card['id'], ()) if link['use'] == 'reference'
+                  and link.get('enabled') is not False and (table.get(link['from']['card']) or {}).get('type') == 'cast'})
     marks = {**marks, **{skill['id']: input_mark(skill) for skill in skills}}
     if not force and state.get('sig') == sig and (card.get('text') or '').strip() and not state.get('failed'):
         return None
     again = force and state.get('sig') == sig and bool((card.get('text') or '').strip()) and not state.get('failed')
     return dict(card=card['id'], words=words, pictures=pictures, target=target, sig=sig, marks=marks, seconds=None, force=force, again=again,
-                **(dict(video=video) if video else {}),
+                **(dict(video=video) if video else {}), **(dict(brief=brief) if brief else {}),
                 **(dict(skills=[dict(card=skill['id'], name=skill_name(skill), text=skill_text(skill)) for skill in skills]) if skills else {}))
 
 
@@ -1355,7 +1377,14 @@ def enhance_request(info, canvas, ref, pictures_of):
     skills = usable([dict(name=skill['name'], text=skill['text']) for skill in info.get('skills') or ()])
     if skills:
         request['skills'] = skills
-    items = [item for item in map(pictures_of, info['pictures']) if item]
+    own = [(number, item) for number, item in enumerate(map(pictures_of, info['pictures']), 1) if item]
+    items, brief = [item for _, item in own], info.get('brief')
+    if brief:       # the characters, scenes and props it is written from, after its own pictures (canvas_rewrite.card_brief)
+        items += brief['media']
+        request['text'] = brief['text']
+        if brief['media']:
+            numbers = [number for number, _ in own] + list(range(len(info['pictures']) + 1, len(info['pictures']) + len(brief['media']) + 1))
+            request['metadata'][canvas_rewrite.NOTE] = dict(brief['note'], numbers=numbers)
     if items:
         request['media'] = dict(references=items)
     return request
@@ -1433,7 +1462,7 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                 if source['type'] == 'enhance':
                     if source['id'] not in enhancing:
                         # Asked for by name together with this card: written again, and this card waits for it.
-                        enhancing[source['id']] = enhance_need(document, source, into, table, force=source['id'] in explicit)
+                        enhancing[source['id']] = enhance_need(document, source, into, table, force=source['id'] in explicit, cast_card=cast_card)
                     if enhancing[source['id']] is not None:
                         # Should the rewrite fail, one that has words keeps them, and they are what is sent.
                         kept = (source.get('text') or '').strip() if enhancing[source['id']]['force'] else ''
@@ -1448,7 +1477,7 @@ def compile_cards(document, order, *, canvas=None, explicit=(), cast_card=None, 
                 from_card = dict(card, settings=dict(card.get('settings') or {}, prompt=''))
             try:
                 if picture:
-                    request, cast_revisions = image_request(document, card, links, names, pictures or {}, prompts, shared, bring, size_of=size_of), {}
+                    request, cast_revisions = image_request(document, card, links, names, pictures or {}, prompts, shared, bring, size_of=size_of, cast_card=cast_card), {}
                 else:
                     request, cast_revisions = card_request(document, from_card, links, names, cast_card=cast_card,
                                                            shot_prompt=shot_prompt, accepts=accepts, unsupported=unsupported,
@@ -1734,10 +1763,12 @@ def with_rewrites(requests):
             continue
         ref = 'w%d' % len(batch)
         by = (request.get('metadata') or {}).get(plugin_words.WROTE)
+        read = enhance.get('read') or {}        # who is in it and the pictures that show them (canvas_rewrite.shot_brief)
+        note = {**({plugin_words.WROTE: by} if by else {}), **({canvas_rewrite.NOTE: read['note']} if read.get('note') else {})}
         batch.append(dict(kind='enhance', ref=ref, text=body.get('text') if isinstance(body.get('text'), str) else words,
                           seconds=body.get('seconds') or request.get('seconds') or 10,
                           **({'skills': styles} if (styles := usable(body.get('skills'))) else {}),
-                          **(dict(metadata={plugin_words.WROTE: by}) if by else {})))
+                          **(dict(media=read['media']) if read.get('media') else {}), **(dict(metadata=note) if note else {})))
         places.append(len(batch))
         batch.append({**{k: v for k, v in request.items() if k != 'freevideo_enhance'},
                       'prompt': dict(from_job='@' + ref, fallback=words, **(dict(then=enhance['then']) if enhance.get('then') else {}))})
@@ -2217,6 +2248,9 @@ def image_link_problems(document, card, links, bring=None, *, many_to_h3=None, m
         problems.append(dict(code='too_many_references', most=most))
     if refines > 1:
         problems.append(dict(code='one_refine'))
+    # Made to change a part of its picture, and nobody has marked which yet: the whole picture is not made again instead.
+    if refines and settings.get('part') is True and not any(link.get('mask') for link in links if link['use'] == 'refine' and link.get('enabled') is not False):
+        problems.append(dict(code='area_missing'))
     return problems + lora_problems(document, links)
 
 
@@ -2233,7 +2267,7 @@ def picture_file(ref, pictures):
     return pictures.get(ref) if kind == 'job' else None
 
 
-def image_request(document, card, links, names, pictures, prompts=None, shared=(), bring=None, *, size_of=None):
+def image_request(document, card, links, names, pictures, prompts=None, shared=(), bring=None, *, size_of=None, cast_card=None):
     """A picture card's request. ObjectError when a source has no picture yet, or makes its picture in this same run
     (the request takes files, not a job of the batch). `shared`: the words put after its prompt (shared_cards)."""
     table = card_table(document)
@@ -2266,15 +2300,21 @@ def image_request(document, card, links, names, pictures, prompts=None, shared=(
         source = table.get(link['from']['card']) if link.get('enabled') is not False and link['use'] == 'prompt' else None
         if source is None or source['type'] not in TEXT_CARDS:
             continue
-        labels = enhance_labels(enhance_pictures(source, incoming_index(document), table), places) if source['type'] == 'enhance' else {}
+        labels, reads = {}, []
+        if source['type'] == 'enhance':
+            into = incoming_index(document)
+            labels, reads = enhance_labels(enhance_reads(source, into, table, cast_card), places), canvas_rewrite.read_before(source, into, table, cast_card)
+        people = canvas_rewrite.nobody(reads) if reads else None        # a picture card has none: its words have their plain names
         if source['id'] in prompts:  # an enhance card to be written first: what it is written from is the fallback
             prompt = prompts[source['id']]
             if prompt == (source.get('text') or '').strip():    # its own words, which number its own pictures
                 prompt = canvas_words.placed(prompt, labels)
-            request['words'] = canvas_words.frame(labels)
+            request['words'] = canvas_words.frame(labels, people)
         elif source.get('text'):
             prompt = canvas_words.placed(source['text'], labels)
         if prompt:
+            if people and isinstance(prompt, str):
+                prompt = canvas_words.named(prompt, people['names'], people['instead'], people.get('also'))
             break
     if bring is not None:
         prompt = next((words for words in (node_words(bring, link) for link in links if link.get('enabled') is not False and link['use'] == 'prompt') if words), prompt)
@@ -2282,7 +2322,7 @@ def image_request(document, card, links, names, pictures, prompts=None, shared=(
         prompt = settings['prompt'].strip()
     then = canvas_words.with_shared('', shared).rstrip()     # the end of the prompt, to the letter (canvas_words.shared_with)
     if then and any(source in prompts for source in (link['from']['card'] for link in links)):
-        request['words'] = canvas_words.frame((request.get('words') or {}).get('labels'), shared=len(then))
+        request['words'] = canvas_words.frame((request.get('words') or {}).get('labels'), (request.get('words') or {}).get('people'), shared=len(then))
     if isinstance(prompt, dict):        # a plugin's node writes it in this same run: they go after that (plugin_jobs.fill)
         prompt = dict(prompt, then=then) if then else prompt
     else:
@@ -2545,7 +2585,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     library can tell (a card linked for a voice it does not have, more voices linked alone than the model takes).
     The card's own prompt, or its text card's, is sent as the creation panel sends one: without the placeholders of
     media that is gone, time lines of one run as the timed prompt, and "@name" of a linked character, scene or prop
-    written out (mention_prompt). A card nobody has chosen a quality on has the settings `starts` (the launcher's set in
+    written out (mention_people). A card nobody has chosen a quality on has the settings `starts` (the launcher's set in
     use, accel_use.card_start), as its page shows it; one that has made a video, or goes on from one, does not.
     `shared` are the words put after its prompt (shared_cards): with this request's media numbers, never rewritten."""
     table = card_table(document)
@@ -2565,13 +2605,15 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
     besides = None  # what the script's table has of the shot, for words that are still to be written
     after = ''  # the same as words, where that is too much to keep
     rows = None  # the reference rows of a script's shot whose people are said in front
+    voiced = {}  # id of a voice that goes alone -> whose it is
     rewrites = False  # whether a script shot's own prompt enhance writes them
 
     def marked(item, cast):
         """The item with whose it is, as the panel's rows carry it (a part that continues keeps pictures by this)."""
         kind = cast.get('kind') if cast.get('kind') in ('setting', 'prop') else None
         item['cast'] = dict(id=cast['id'], **({kind: True} if kind else {}))
-        shown[id(item)] = dict(item['cast'], name=cast.get('name') or '', description=cast.get('description') or '')
+        shown[id(item)] = dict(item['cast'], name=cast.get('name') or '', description=cast.get('description') or '',
+                               **({'also': cast['also']} if cast.get('also') else {}))
         return item
 
     def take(link, frame=None):
@@ -2669,7 +2711,8 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
                     raise ObjectError('The library card is gone')     # never a video quietly made without them
                 if cast is not None:
                     cast_revisions[cast['id']] = cast.get('revision', 0)
-                    view = dict(name=cast.get('name'), description=cast.get('description'), kind=cast.get('kind') or 'character')
+                    view = dict(name=cast.get('name'), description=cast.get('description'), kind=cast.get('kind') or 'character',
+                                **({'also': cast['also']} if cast.get('also') else {}))
                     cast_views.append(view)
                     # A shot that extends a video takes one voice at most (below); else the model's number of them, in link order.
                     from .agent import drama
@@ -2711,6 +2754,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
                     continue
                 cast_revisions[cast['id']] = cast.get('revision', 0)
                 item = dict(file=clip)
+                voiced[id(item)] = {key: cast[key] for key in ('id', 'name', 'also') if cast.get(key)}
                 # The voice of a character that is here with its pictures too is that character's.
                 if link.get('mode') != 'original' and any(other and other['id'] == cast['id'] for other in cast_links.values()):
                     marked(item, cast)
@@ -2754,20 +2798,36 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             return text
         sounds = [item for item in sent.values() if cast_mention.AUDIO.search(reference_file(item))]
         sounds = [number for number, item in enumerate(sounds, 1) if item.get('use') != 'original']     # that one is heard as it is, nobody's voice
-        return english if same_marks(text, english, strip_names(table, links, cast_card).values(), sounds) else text
+        return english if same_marks(text, english, strip_names(table, links, cast_card), sounds, strip_others(table, links, cast_card)) else text
+
+    def wrote():
+        """Who is in the words of the enhance card linked in (canvas_rewrite.read_before)."""
+        return canvas_rewrite.read_before(worded, incoming_index(document), table, cast_card) if worded and worded['type'] == 'enhance' else []
+
+    def called():
+        """The names these words have people by: this card's, and those of the enhance card that wrote them."""
+        return [*strip_names(table, links, cast_card).values(), *(name for read in wrote() for name in read['names'].values())]
+
+    def others():
+        """The other names of the same: {another name: the one in called}."""
+        return {**{said: name for read in reversed(wrote()) for said, name in read['others'].items()}, **strip_others(table, links, cast_card)}
+
+    def people():
+        """Who the @names of the prompt are here, whichever card they were written on."""
+        return canvas_rewrite.with_names(mention_people(strip_names(table, links, cast_card), linked, media['references'], shown, continued=continued), wrote())
 
     if (card.get('settings') or {}).get('shot') and shot_prompt is not None:
         from .prompt_english import noted
         given = without_gaps(request.pop('prompt', None) or '').strip()     # of the text or enhance card linked in: the box shows those
         if given:
             waits = worded['id'] in (prompts or {})
-            read = enhance_pictures(worded, incoming_index(document), table) if worded['type'] == 'enhance' else []
+            read = enhance_reads(worded, incoming_index(document), table, cast_card) if worded['type'] == 'enhance' else []
             labels = enhance_labels(read, picture_places(table, links, sent, media)) if read else {}
             own = not waits or prompts[worded['id']] == (worded.get('text') or '').strip()
             given = canvas_words.placed(given, labels) if labels and own else relabelled(given, links, sent, media['references'])
             # The script names its people without "@", and so are they found below.
             from .agent.cast_mention import unmarked
-            given = unmarked(given, strip_names(table, links, cast_card).values())
+            given = unmarked(given, called(), others())
         with noted() as as_written:
             # '': agreed to be made without words, with some still on the card that its box does not show.
             unsaid = not settings.get('prompt') and ((table.get(card['id']) or {}).get('settings') or {}).get('prompt')
@@ -2783,13 +2843,13 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         if not continued and isinstance(request['prompt'], str) and request['prompt']:
             # The script names its people and the pictures go with no word of whose they are.
             rows = [dict(file=reference_file(item), use=item.get('use'), voice_only=item.get('voice_only'),
-                         cast=dict(item['cast'], name=shown[id(item)]['name']) if item.get('cast') else None)
+                         cast={**item['cast'], **{key: shown[id(item)][key] for key in ('name', 'also') if key in shown[id(item)]}} if item.get('cast') else voiced.get(id(item)))
                     for item in media['references']]
         rewrites = not waits and isinstance(settings.get('freevideo_enhance'), dict) and bool(given or (settings.get('prompt') or '').strip())
         if waits or rewrites:
             # Its description only is written, by an enhance card or its own switch: the table's lines, camera and people are put to it after.
             from .canvas_script import shot_frame
-            besides = shot_frame(document, card['id'], cast_views, rows, list(strip_names(table, links, cast_card).values()))
+            besides = shot_frame(document, card['id'], cast_views, rows, [*called(), *others()])
             if waits and not besides:       # too long a table to keep: its words go after the written ones as they are
                 from .canvas_script import shot_besides
                 after = shot_besides(document, card['id'], cast_views)
@@ -2805,7 +2865,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
             request['prompt'] = said
         elif 'prompt' in request:
             written = in_english(typed)
-            read = enhance_pictures(worded, incoming_index(document), table) if worded and worded['type'] == 'enhance' else []
+            read = enhance_reads(worded, incoming_index(document), table, cast_card) if worded and worded['type'] == 'enhance' else []
             labels = enhance_labels(read, picture_places(table, links, sent, media)) if read else {}
             # What a card to be written first is written from numbers this shot's pictures; words of its own number its own.
             waits = bool(worded) and worded['id'] in (prompts or {})
@@ -2819,7 +2879,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         then = relabelled(shared[1], links, sent, media['references']).rstrip()
         if (card.get('settings') or {}).get('shot') and shot_prompt is not None:
             from .agent.cast_mention import unmarked
-            then = unmarked(then, strip_names(table, links, cast_card).values())       # as the script names them
+            then = unmarked(then, strip_names(table, links, cast_card).values(), strip_others(table, links, cast_card))       # as the script names them
     accepts = accepts or dict(top=set(TOP_SETTINGS) | {'sampling'}, sampling=set(SAMPLING_SETTINGS) | {'two_pass'}, enums={})
     unsupported = unsupported if unsupported is not None else []
     settings = with_level(settings, continued)
@@ -2880,14 +2940,14 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         if rewrites and given:
             request['freevideo_enhance'] = dict(enhance, body=dict(enhance['body'], text=given))
     elif waits:
-        request['words'] = canvas_words.frame(labels, mention_people(strip_names(table, links, cast_card), linked,
-                                                                     media['references'], shown, continued=continued))
+        request['words'] = canvas_words.frame(labels, people())
     elif 'freevideo_enhance' in request and numbered:
         # The card's own prompt enhance writes from these words, which number this request's media already; the people in what
-        # it writes are put in as it arrives (with_rewrites).
-        request['freevideo_enhance'] = dict(enhance, body=dict(enhance['body'], text=numbered))
-        request['words'] = canvas_words.frame({}, mention_people(strip_names(table, links, cast_card), linked,
-                                                                 media['references'], shown, continued=continued))
+        # it writes are put in as it arrives (with_rewrites). Who they are and the pictures go along, as from the creation page.
+        who = people()
+        brief = canvas_rewrite.shot_brief(numbered, who, media)
+        request['freevideo_enhance'] = dict(enhance, body=dict(enhance['body'], text=brief.pop('text')), **(dict(read=brief) if any(brief.values()) else {}))
+        request['words'] = canvas_words.frame({}, who)
     if then and later:      # a plugin's node writes the prompt in this same run: they go after that (plugin_jobs.fill)
         later[-1] = dict(later[-1], then=then)
     elif then:
@@ -2909,8 +2969,7 @@ def card_request(document, card, links, names, *, cast_card=None, shot_prompt=No
         if not continued:
             request['prompt'] = timed_prompt_of(dict(request, media=media), one_run or one_generation)
         if '@' in written:
-            request['prompt'] = mention_prompt(request['prompt'], strip_names(table, links, cast_card), linked,
-                                               media['references'], shown, continued=continued)
+            request['prompt'] = canvas_words.said(request['prompt'], **people())
     if continued and not any(item.get('use') == 'original' for item in media['references']):
         # The recording of the one character who speaks in it; each run judges its final words again (ComfyHost.continued).
         from .agent import drama
@@ -3076,7 +3135,8 @@ def picture_places(table, links, sent, media):
     numbers = cast_mention.picture_numbers([dict(file=reference_file(item)) for item in media['references']])
     by_item = {id(media['references'][index]): number for index, number in numbers.items()}
     frames = [use for use in ('first', 'last') if use in media] if not media['references'] and not media.get('middle') else []
-    places = []
+    places = [(key, key, '<Picture %d>' % number) for index, number in numbers.items() if media['references'][index].get('cast')
+              for key in [canvas_rewrite.picture_key(media['references'][index])]]
     for link in links:
         source = table.get(link['from']['card'])
         if source is None or link.get('enabled') is False:
@@ -3108,20 +3168,26 @@ def strip_names(table, links, cast_card):
     return names
 
 
-def same_marks(one, other, names, sounds=()):
+def strip_others(table, links, cast_card):
+    """{another name: the name in strip_names} of the same, by which a prompt may call them too (cast_mention.other_handles)."""
+    from .agent.cast_mention import other_handles
+    people = {}
+    for card, name in strip_names(table, links, cast_card).items():
+        cast = cast_lookup(cast_card, table[card]) or {}
+        if name:        # one library card on two cards of the canvas is one
+            people.setdefault(cast.get('id') or card, dict(handle=name, also=cast.get('also')))
+    return other_handles(list(people.values()))
+
+
+def same_marks(one, other, names, sounds=(), also=None):
     """Whether `other`, the English of a prompt, names the same people ("@name") and media (<Picture 1>) as `one`. It may
     name one of the `sounds` linked besides, by its number: whose voice it is ("<Audio 1> is her voice") is said to the video model
     alone, the user's own words carry no mark for it."""
     from .agent import cast_mention
-    names = [name for name in names if name]
-    marks = [{name for _, _, name in cast_mention.mention_ranges(text, names)} | set(re.findall(r'<(?:Picture|Video|Audio) \d+>', text))
+    names = [name for name in (names.values() if isinstance(names, dict) else names) if name]
+    marks = [{name for _, _, name in cast_mention.mention_ranges(text, names, also)} | set(re.findall(r'<(?:Picture|Video|Audio) \d+>', text))
              for text in (one, other)]
     return marks[0] <= marks[1] and marks[1] - marks[0] <= {'<Audio %d>' % number for number in sounds}
-
-
-def mention_prompt(prompt, names, linked, references, shown, *, continued):
-    """A canvas card's prompt as the creation panel would send it for the same references (mention_people says who)."""
-    return canvas_words.said(prompt, **mention_people(names, linked, references, shown, continued=continued))
 
 
 def mention_people(names, linked, references, shown, *, continued):
@@ -3147,7 +3213,9 @@ def mention_people(names, linked, references, shown, *, continued):
             instead[handle] = cast.get('name') or handle
         elif first[cast['id']] != handle:
             instead[handle] = '@' + first[cast['id']]
-    return dict(names=list(handles.values()), instead=instead, rows=rows, continued=continued)
+    others = cast_mention.other_handles(list({linked[card]['id']: dict(handle=handle, also=linked[card].get('also'))
+                                              for card, handle in reversed(handles.items())}.values()))
+    return dict(names=list(handles.values()), instead=instead, rows=rows, continued=continued, **({'also': others} if others else {}))
 
 
 def cast_lookup(cast_card, source):
@@ -4072,7 +4140,7 @@ class Runner:
         for identity in dict.fromkeys(cards):
             card = table.get(identity)
             if card is not None and card['type'] == 'enhance':
-                need = enhance_need(document, card, into, table, force=True)
+                need = enhance_need(document, card, into, table, force=True, cast_card=self.cast_card)
                 if need is not None:
                     found.append(need)
         return found

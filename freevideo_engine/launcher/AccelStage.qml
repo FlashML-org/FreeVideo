@@ -7,7 +7,7 @@ import QtQuick.Shapes
 // here knows what a piece is. One that does nothing for the video asked for (`idle`) is an outline.
 Item {
     id: stage
-    property var layers: []             // [{key, spot, title, note, busy, idle, lost}], bottom first; `spot`: the place it is in
+    property var layers: []             // [{key, spot, title, note, busy, idle, lost, lack}], bottom first; `lack`: what is said of one that is lost, where it is not its file; `spot`: the place it is in
     property var names: []              // every name a layer may come to have: the blocks keep clear of the longest from the start
     property string at: ""              // the chosen layer's key
     property bool small: false
@@ -79,16 +79,16 @@ Item {
             if (old >= 0) blocks.setProperty(old, "gone", true)
             blocks.setProperty(brought, "spot", taken.spot); letGo = false
         }
-        if (drag && !drag.has) wanted[loose] = {key: drag.key, title: drag.title, note: "", busy: "", idle: false, lost: false}
+        if (drag && !drag.has) wanted[loose] = {key: drag.key, title: drag.title, note: "", busy: "", idle: false, lost: false, lack: ""}
         else if (letGo && findSpot(loose) >= 0) wanted[loose] = blocks.get(findSpot(loose))
         for (i = 0; i < blocks.count; i++) if (!wanted[blocks.get(i).spot] && !blocks.get(i).gone) blocks.setProperty(i, "gone", true)
         Object.keys(wanted).forEach(function(spot, turn) {
             var row = wanted[spot], found = findSpot(spot)
-            if (found < 0) blocks.append({spot: spot, key: row.key, title: row.title, note: row.note || "", busy: row.busy || "", idle: row.idle === true, lost: row.lost === true, gone: false, drop: opened ? 90 : 70 + turn * 46})
+            if (found < 0) blocks.append({spot: spot, key: row.key, title: row.title, note: row.note || "", busy: row.busy || "", idle: row.idle === true, lost: row.lost === true, lack: row.lack || "", gone: false, drop: opened ? 90 : 70 + turn * 46})
             else {
                 blocks.setProperty(found, "key", row.key)
                 blocks.setProperty(found, "title", row.title); blocks.setProperty(found, "note", row.note || ""); blocks.setProperty(found, "busy", row.busy || ""); blocks.setProperty(found, "idle", row.idle === true)
-                blocks.setProperty(found, "lost", row.lost === true)
+                blocks.setProperty(found, "lost", row.lost === true); blocks.setProperty(found, "lack", row.lack || "")
             }
         })
         if (layers.length) opened = true
@@ -132,6 +132,7 @@ Item {
             required property string note
             required property string busy
             required property bool idle
+            required property string lack
             required property bool lost         // its file is not there any more
             required property bool gone
             required property real drop
@@ -291,7 +292,7 @@ Item {
                     objectName: "accelMissing_" + block.key
                     visible: block.lost && !stage.narrow; x: 12; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: stage.small ? 7 : 11; spacing: 5
                     AccelGlyph { id: missingMark; anchors.verticalCenter: parent.verticalCenter; path: "M12 4 21 20H3zM12 10v4M12 17.2v.1"; ink: theme.warning; size: 16 }
-                    FText { id: missingWords; anchors.verticalCenter: parent.verticalCenter; text: t("File missing", "文件不在了"); wrapMode: Text.NoWrap; font.pixelSize: 13; color: stage.tone.quiet }
+                    FText { id: missingWords; anchors.verticalCenter: parent.verticalCenter; text: block.lack || t("File missing", "文件不在了"); wrapMode: Text.NoWrap; font.pixelSize: 13; color: stage.tone.quiet }
                 }
                 MouseArea {
                     id: hover

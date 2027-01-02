@@ -29,6 +29,21 @@
         "tr": "Yatay videoyu dikey yap",
         "uk": "Зробити відео вертикальним"
       },
+      "note": {
+        "en": "Use your own video, then choose \"Generate\".",
+        "zh-Hans": "换成自己的视频，点“生成”。",
+        "zh-Hant": "換成自己的影片，點一下「生成」。",
+        "de": "Verwenden Sie Ihr eigenes Video und wählen Sie „Generieren“.",
+        "es": "Use su propio video y elija \"Generar\".",
+        "fr": "Utilisez votre propre vidéo, puis choisissez « Générer ».",
+        "pt-BR": "Use seu próprio vídeo e escolha \"Gerar\".",
+        "id": "Gunakan video Anda sendiri, lalu pilih “Hasilkan”.",
+        "it": "Usare un proprio video, poi scegliere “Genera”.",
+        "pl": "Użyj własnego wideo i wybierz „Generuj”.",
+        "ru": "Возьмите свое видео и нажмите «Создать».",
+        "tr": "Kendi videonuzu kullanın ve “Üret” düğmesine basın.",
+        "uk": "Візьміть своє відео й натисніть «Згенерувати»."
+      },
       "picture": "workflows/vertical.webp",
       "media": {
         "c0": {

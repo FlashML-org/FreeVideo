@@ -7,7 +7,7 @@ Somebody else wrote them, so they are read as any style is: in a frame of ours (
 no settings. They can be copied, not changed. A plugin that is turned off, stopped or removed takes its styles out of the list; a card
 on the canvas that was given one keeps the words it has.
 
-rows() is what is listed, taking what it can; problems() is the maker's check, and says all that is wrong."""
+rows() is what is listed, taking what it can; looked() is the maker's check, and says all that is wrong."""
 import hashlib
 import json
 from pathlib import Path
@@ -37,7 +37,7 @@ def labelled(rows, use=None):
     from .plugin_registry import plain_text
     for row in rows[:MOST] if isinstance(rows, list) else ():
         try:
-            label = _label(row['label'], None) if row.get('for') == use and isinstance(row['file'], str) else None
+            label = _label(row['label'], '') if row.get('for') == use and isinstance(row['file'], str) else None
         except (KeyError, TypeError, AttributeError, ValueError):
             continue
         label = {tag: plain_text(name).strip() for tag, name in label.items() if isinstance(name, str)} if isinstance(label, dict) else {}
@@ -100,27 +100,35 @@ def declared(folder):
 
 
 def problems(folder, rows):
-    """[(where, problem, fix)] of what is wrong with them."""
-    if rows is None:
-        return []
-    if not isinstance(rows, list) or not rows:
-        return [('skills', 'skills is a list with one at least', FORM)]
+    """[(where, problem, fix)] of those that cannot be used as they are."""
+    return looked(folder, rows)[0]
+
+
+def looked(folder, rows):
+    """(what keeps one from being used, what is only pointed out), each [(where, problem, fix)]."""
+    if rows is None or rows == []:
+        return [], []
+    if not isinstance(rows, list):
+        return [('skills', 'skills is a list', FORM)], []
     from . import plugin_guides
-    out, seen = [], set()
+    out, looks, seen = [], [], set()
     if len(rows) > MOST:
-        out.append(('skills', '%d writing styles, and only the first %d are listed' % (len(rows), MOST), 'keep those people will choose'))
+        looks.append(('skills', '%d writing styles, and only the first %d are listed' % (len(rows), MOST), 'keep those people will choose'))
     for number, row in enumerate(rows[:MOST]):
         def say(problem, fix):
             out.append(('skills[%d]' % number, problem, fix))
+
+        def point(problem, fix):
+            looks.append(('skills[%d]' % number, problem, fix))
         if not isinstance(row, dict):
             say('is not an object', FORM)
             continue
         for key in sorted(set(row) - {'file', 'label', 'lang', 'for'})[:3]:
-            say('nothing reads the key %r' % str(key)[:40], FORM)
+            point('nothing reads the key %r' % str(key)[:40], FORM)
         label = row.get('label')
         if not isinstance(label, dict) or not all(isinstance(text, str) and 0 < len(text.strip()) <= NAMES['zh' if str(tag).startswith('zh') else 'other'] for tag, text in label.items()) \
                 or not label.get('en') or not any(label.get(tag) for tag in ('zh', 'zh-Hans', 'zh-CN')):
-            say('label needs a Chinese name of at most %(zh)d characters and an English one of at most %(other)d, as any other language' % NAMES, '"label": {"en": "Rain at night", "zh": "雨夜"}')
+            (point if next(labelled([dict(row, file='-', **{'for': None})]), None) else say)('label needs a Chinese name of at most %(zh)d characters and an English one of at most %(other)d, as any other language' % NAMES, '"label": {"en": "Rain at night", "zh": "雨夜"}')
         if row.get('lang') not in LANGUAGES + (None,):
             say('lang is "zh" or "en"', 'leave it out: then it is listed in every language')
         name = row.get('file')
@@ -132,7 +140,7 @@ def problems(folder, rows):
         if path is None:
             say('file is not a %s file of this plugin of at most %d KB' % (' or '.join(ends), most // 1024), form)
         elif name in seen:
-            say('the same file as another one', 'one file for each')
+            point('the same file as another one', 'one file for each')
         elif _text(path) is None:
             say('its file says nothing, or is not text in UTF-8', 'write how the prompt is to be worded, for example: one movement in each sentence')
         elif guide:
@@ -141,4 +149,4 @@ def problems(folder, rows):
         elif not skills.plain(skills.body(_text(path))).strip():
             say('nothing is left of its words: what stands in it are marks, not words', 'plain sentences')
         seen.add(name) if isinstance(name, str) else None
-    return out
+    return out, looks

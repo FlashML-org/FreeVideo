@@ -36,15 +36,15 @@ ENGINE = {
               'agent', 'sessions', 'setup-runs', 'logs', 'tmp', 'install-temp', 'cache', 'cards', 'kernel-cache', 'derived-cache', 'input-cache', 'sampling-cache',
               'release-media', 'tuning', 'diagnostics', 'measurement', 'prompt-vlm-runs', 'image-failure-reports', '.freevideo', '.gitignore', 'machine.json',
               'verified-models.json', 'verified-cache.json', 'prepared-cache.json', 'file-hash-receipts.json', 'local-model-scan.json', 'local-build.json', 'uninstall.json', 'uninstall-list.json',
-              'kernel-capabilities.json', 'resource-history.sqlite3', 'compatibility.sqlite3', 'encoder-workspace.json', 'startup-prewarm.json', 'speed-history.jsonl', 'downloads.jsonl',
-              'upscale-times.json', 'download-speed.json', 'download-mirror.json', 'download-list-checks.json', 'download-places.json', 'video-model-places.json', 'model-queue.json', 'model-shelf.json',
+              'kernel-capabilities.json', 'compiled-modules.json', 'resource-history.sqlite3', 'compatibility.sqlite3', 'encoder-workspace.json', 'startup-prewarm.json', 'speed-history.jsonl', 'downloads.jsonl',
+              'upscale-times.json', 'download-speed.json', 'download-shares', 'download-mirror.json', 'download-list-checks.json', 'download-places.json', 'video-model-places.json', 'model-queue.json', 'model-shelf.json',
               'model-downloader.stop', 'model-downloader.log', 'image-download-reports', 'weights-used.json', 'comfy-host-stats.json', 'model-upgrade-plan.json', 'precompile.json', 'precompile.log', 'precompile.stop', 'precompile_state.json', 'accel-switches.json',
               'accel-changing', 'idle-models.json', 'one-base.json', 'last-exit.json', 'last-video-model.json', 'lent-cards.json', 'loop-stalls.json', 'length-limit-assumed.json',
               'lora-fingerprints.json', 'check-receipt.json', 'portable-verified.json', 'prompt-vlm-report.json', 'prompt-vlm-check-counts.json', 'dubbing-report.json',
               'video-warm.json', 'video-warm-fast.log', 'video-warm-fast-request.json', 'video-warm-fast-result.json'),
-    SETTINGS: ('user-data', 'canvas', 'skills', 'plugins', 'accel.json', 'accel.json.kept', 'added-loras.json', 'lora-triggers.json', 'encoder-paths.yaml', 'download-settings.json', 'optimization.json',
+    SETTINGS: ('user-data', 'canvas', 'skills', 'plugins', 'plugin-code', 'accel.json', 'accel.json.kept', 'added-loras.json', 'lora-triggers.json', 'encoder-paths.yaml', 'download-settings.json', 'optimization.json',
                'resource-settings.json', 'output-settings.json', 'preview-settings.json', 'prompt-english.json', 'awake-settings.json', 'image-model.json', 'video-model.json', 'comfy-launcher.json', 'comfy-launcher.previous.json'),
-    WORKS: ('chains', 'continuations', 'library-tags.json'),
+    WORKS: ('chains', 'continuations', 'library-tags.json', 'private'),       # `private`: the private folder, sealed (private_folder)
     BOTH: ('private-store',),
 }
 # Written beside another file and given its name at the end (monitoring.save), a lock, or what SQLite keeps beside a database.
@@ -75,6 +75,7 @@ OUTPUT = tuple((folder, re.compile(names, re.S)) for folder, names in (
     ('FreeVideo', RUN + r'|\.[a-z][a-z-]*(?:\.json)?(?:/.+)?'),
     ('freevideo-image', PICTURES),
     ('plugin-files', r'\d{4}-\d{2}-\d{2}/[0-9a-f]{32}/.+|\.(?:jobs\.json|running/.+)'),
+    ('freevideo-speech', r'\.?[0-9a-f]{32}\.[^/]+'),
     *((name, HEX + r'(?:\.[^/]+|/.+)') for name in ('freevideo-music', 'freevideo-sound', 'freevideo-stems', 'freevideo-stems-saved', 'freevideo-voice'))))
 # Beside the uploads in `input`: the pictures that were made (those in `output` are copies), and what was dubbed.
 INPUT = re.compile(r'freevideo-image/(?:%s)|freevideo-dubbing/[0-9a-f]{12}/.+' % PICTURES, re.S)

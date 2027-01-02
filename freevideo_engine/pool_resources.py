@@ -15,6 +15,7 @@ from .admission import Envelope, Held, HostMemory
 from .hardware import Hardware, cgroup_memory
 from . import model_folder
 from .media_request import MAX_LISTED
+from .tiers import step_cache_known
 from .policy import (BLOCK_BYTES, ENCODER_HOST_BYTES, STEP_CACHES, adaln_extra_bytes, decoder_workspace,
                      resource_budget)
 from .preparation import expected_groups
@@ -249,7 +250,7 @@ class PromptEnvelope:
                    'voice_reference', 'hide_tail', 'allow_empty_prompt', 'upscale_from'}
         if (set(inputs) - allowed or any(isinstance(v, (list, dict)) for v in inputs.values())
                 or inputs.get('refine_from') or inputs.get('upscale_from')
-                or inputs.get('step_cache', 'none') not in ('none', *STEP_CACHES)):
+                or inputs.get('step_cache', 'none') not in ('none', *STEP_CACHES) and not step_cache_known(inputs['step_cache'])):
             return None
         # What a step cache keeps is as large as the latents, or lies on the card (policy.choose reserves it there).
         step_cache = inputs.get('step_cache', 'none')

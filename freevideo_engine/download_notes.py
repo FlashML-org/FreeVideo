@@ -19,6 +19,8 @@ FILE = 'downloads.jsonl'
 MOST_BYTES, KEPT_LINES = 256 * 1024, 200       # over so many bytes, the last so many lines stay
 SMALL = 2**20               # a smaller file says nothing about a speed: noted only when a source did not give it
 REPORTED = 40
+NUMBERS = ('speed_limit',)  # MB a second of all downloads together, where a person had set one: then the speed says nothing about the source
+FACTS = ('one_connection', 'no_effect')     # the source did not take several; the numbers a person had set and this try did not follow
 ENDS = ('whole', 'left', 'stopped')
 CATALOGUES = ('beside_models', 'prepared_models', 'model_files', 'dependencies', 'image_gen/image_models', 'fast_pack', 'video_parts/magi-2', 'subtitle_pack',
               'frame_upscale_model', 'depth_reference_model', 'rife_interp_model', 'torch_downloads', 'large_packages', 'uv_downloads',
@@ -68,6 +70,12 @@ def heard(network, row):
             if mine['tried']:
                 _close(key, mine, 'left', held=row.get('resume_bytes'))
             mine['tried'] = dict(row, began=time.monotonic(), ended=None)
+        elif mine['tried'] and action == 'parts-ended' and row.get('connections') == 1:
+            mine['tried']['one_connection'] = True              # it went on over one, at least for some parts
+        elif mine['tried'] and action == 'limits-without-effect':
+            mine['tried']['no_effect'] = sorted({*mine['tried'].get('no_effect', ()), *row['values']})
+        elif mine['tried'] and action == 'limits-changed':
+            _close(key, mine, 'left', action, row.get('resume_bytes'))
         elif mine['tried'] and row.get('reason') and 'wait_seconds' in row or mine['tried'] and action == 'route-retry':
             _close(key, mine, 'left', row.get('reason'), row.get('resume_bytes'))
         elif mine['tried'] and action == 'verifying':
@@ -92,7 +100,7 @@ def _close(key, mine, end, reason=None, held=None):
     if end == 'whole' and came < SMALL:
         return
     _write(Path(key[0]).parent / FILE, dict(at=round(time.time()), file=key[1], end=end, seconds=round(seconds, 1),
-           **({} if came is None else {'bytes': came}), **{name: tried[name] for name in ('category', 'source', 'route', 'method') if tried.get(name)}, **({'reason': reason} if reason else {})))
+           **({} if came is None else {'bytes': came}), **{name: tried[name] for name in ('category', 'source', 'route', 'method', *NUMBERS, *FACTS) if tried.get(name)}, **({'reason': reason} if reason else {})))
 
 
 def _write(path, row):
@@ -142,11 +150,15 @@ def collect(root, *, since=None):
             continue
         if row.get('end') not in ENDS or since is not None and not (isinstance(row.get('at'), (int, float)) and row['at'] >= since):
             continue
-        clean = dict(diagnostic.numbers(row, ('at', 'bytes', 'seconds')), end=row['end'])
+        clean = dict(diagnostic.numbers(row, ('at', 'bytes', 'seconds', *NUMBERS)), end=row['end'])
         for key in ('category', 'source', 'route', 'method', 'reason'):
             value = diagnostic.name(row.get(key))
             if value:
                 clean[key] = value
+        if row.get('one_connection') is True:
+            clean['one_connection'] = True
+        if unfollowed := [name for name in ('speed_limit', 'connections') if name in diagnostic.sequence(row.get('no_effect'))]:
+            clean['no_effect'] = unfollowed
         if clean.get('bytes') and clean.get('seconds'):
             clean['bytes_per_second'] = round(clean['bytes'] / clean['seconds'])
         rows.append((clean, row.get('file')))

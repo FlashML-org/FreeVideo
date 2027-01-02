@@ -20,7 +20,7 @@ def _said(text):
     if library._DEFINITIONS.match(text):
         head = text.lstrip()
         end = library._DEFINED.search(head) or library._AFTER.search(head)
-        names = dict(re.findall(r'<Subject (\d+)> is ([^\n]*?)[:.](?=\s|$)', head[:end.end()] if end else head))
+        names = dict(re.findall(r'<Subject (\d+)> is ([^\n]*?)(?: \(also called [^()\n]*\))?[:.](?=\s|$)', head[:end.end()] if end else head))
         text = re.sub(r'<Subject (\d+)>', lambda found: names.get(found[1], found[0]), head[end.end():] if end else '')
     return _MEDIA.sub(' ', _AT.sub('', text)).lower()
 

@@ -449,7 +449,7 @@ def _count_success(plugin_id):
 def _packages(plugin_id, manifest, folder, error):
     """None when the package a node missed was installed now (its requirements.txt, into the plugin's own folder; once for a
     version), so it can run again; else the error to count, saying why its packages could not be installed."""
-    if not isinstance(error, ModuleNotFoundError) or not (folder / 'requirements.txt').is_file() \
+    if not isinstance(error, ModuleNotFoundError) or not host._names_packages(folder) \
             or folder.parent == host.official_root() or host._repaired_once(plugin_id, manifest['version'], 'run'):
         return error
     return None if host.repair_requirements(folder) else host.unrepaired(error, folder, plugin_id, 'run')

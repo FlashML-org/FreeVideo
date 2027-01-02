@@ -464,6 +464,31 @@ def look_at_source(app, session):
         target=look_again, args=(session.source,), name='freevideo-source', daemon=True).start())
 
 
+def beside(app, ask, then):
+    """Runs `ask` on a thread of its own and, when it says so, `then` on the window's: what loads a dozen modules or reads files the first
+    time would hold the window that has just come up."""
+    from PySide6.QtCore import QObject, Qt, Signal
+
+    class Said(QObject):
+        yes = Signal()
+    said = Said(app)
+    said.yes.connect(then, Qt.ConnectionType.QueuedConnection)
+
+    def run():
+        try:
+            if ask():
+                said.yes.emit()
+        except Exception:       # noqa: BLE001 - nothing to open then; the window goes on
+            from .launcher_session import log_error
+            log_error(traceback.format_exc())
+    threading.Thread(target=run, name='freevideo-beside', daemon=True).start()
+
+
+def brings_plugin(session):
+    from . import link_scheme
+    return link_scheme.enabled() and session.first_start()
+
+
 def open_brought_plugin(app, session):
     """A new installation's first start opens the plugin the person downloaded FreeVideo for (link_scheme)."""
     from . import link_scheme
@@ -508,6 +533,15 @@ def serve_instance(app, session, bridge, name):
                 pending.extend(bytes(socket.readAll()))
                 if len(pending) < 4:
                     return
+                answer(socket, pending)
+            def answer(socket, pending):
+                if not pending:
+                    return          # answered, or it did not wait
+                if getattr(session, 'update_launch', None):
+                    # A newer version is being started: whether this window closes for it is known in a moment. "ok" now would leave no window at all.
+                    from PySide6.QtCore import QTimer
+                    QTimer.singleShot(100, lambda: answer(socket, pending))
+                    return
                 if pending.startswith(b'open') and not pending.endswith(b'\n') and len(pending) <= 300:
                     return  # the rest of the link is on its way
                 link = _opened_link(bytes(pending))
@@ -518,9 +552,11 @@ def serve_instance(app, session, bridge, name):
                     socket.write(b'ok')
                 else:
                     socket.write(b'closing' if session.closing else b'no')
+                pending.clear()
                 socket.flush()
                 socket.disconnectFromServer()
             socket.readyRead.connect(ready)
+            socket.disconnected.connect(pending.clear)
             socket.disconnected.connect(socket.deleteLater)
     server.newConnection.connect(accept)
     return server
@@ -633,7 +669,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             self.font_value = fonts_for(self.value.get('ui_language'))
             self.timer = QTimer(self)
             self.timer.setInterval(250)
-            self.timer.timeout.connect(self.refresh)
+            self.timer.timeout.connect(self.draw)
             self.timer.start()
 
         @Property('QVariantMap', notify=changed)
@@ -670,6 +706,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             return True
 
         def invoke(self, function, *args, **kwargs):
+            session.acted()
             try:
                 function(*args, **kwargs)
             except Exception:
@@ -679,6 +716,11 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
 
         @Slot()
         def refresh(self):
+            """After something was done: with what the disk says now. The timer's own turns (draw) show what it said last."""
+            session.acted()
+            self.draw()
+
+        def draw(self):
             try:
                 session.tick()
                 value = session.snapshot()
@@ -739,7 +781,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
                 try:
                     session.edit(key, value)
                 except ValueError as exc:
-                    if key not in ('token', 'url', 'destination', 'engine', 'proxy_address', 'mirror_address'):
+                    if key not in ('token', 'url', 'destination', 'engine', 'proxy_address', 'mirror_address', 'speed_limit', 'connections'):
                         raise
                     session.field_error = dict(key=key, message=str(exc))
             self.invoke(edit_field)
@@ -1240,7 +1282,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
         @Slot(result=str)
         def closeChoice(self):
             # Closing already decided (an update hand-over, or Exit chosen): nothing more to ask.
-            if session.closing:
+            if session.closing or session.update_launch:
                 return ''
             try:
                 return session.close_choice()
@@ -1352,7 +1394,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
         asks is asked here. Refusing the event keeps the program open; a sign-out is then cancelled by the system."""
         def eventFilter(self, watched, event):
             # The launcher's own quit comes this way too: once it is closing (an answer, an update) nothing is asked.
-            if event.type() != QEvent.Type.Quit or session.closing or session.smoke:
+            if event.type() != QEvent.Type.Quit or session.closing or session.update_launch or session.smoke:
                 return False
             from PySide6.QtCore import QMetaObject
             window = engine.rootObjects()[0]
@@ -1368,6 +1410,11 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             return True
 
     from .model_guidance import cloud_models, runtime_links
+    if sys.platform == 'win32':
+        # Windows calls a window "not responding" the moment it shows when its thread took no message for five seconds before, as at the first
+        # start after an update, which writes the source. None of ours is there yet: this only tells it that we listen.
+        from PySide6.QtCore import QEventLoop
+        app.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
     engine = ahead.pop(0) if ahead else QQmlApplicationEngine()
     bridge = Bridge()
     engine.rootContext().setContextProperty('backend', bridge)
@@ -1739,6 +1786,8 @@ def main(session=None):
         run = unattended.Unattended(session)
         ended = follow(app, run, bridge)
     elif not smoke:
+        from .launcher_aside import Aside
+        after_first_picture(window, lambda: setattr(session, 'aside', Aside()))
         watch_opened_links(app, session)
         if frozen:
             after_first_picture(window, lambda: look_at_source(app, session))
@@ -1746,7 +1795,7 @@ def main(session=None):
             session.open_link(link)
         else:
             # After the first picture: the window does not wait for what it may open.
-            after_first_picture(window, lambda: open_brought_plugin(app, session))
+            after_first_picture(window, lambda: beside(app, lambda: brings_plugin(session), lambda: open_brought_plugin(app, session)))
     if smoke:
         from PySide6.QtCore import QTimer
         destination = sys.argv[sys.argv.index('--smoke-test')+1]

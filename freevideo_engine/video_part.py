@@ -11,7 +11,7 @@ To the process, on its input, a JSON object a line:
 From the process, added to the file `events` of the video, a JSON object a line:
     {event: stage, stage}                         one of STAGES
     {event: step, done, total}
-    {event: note, ...}                            numbers for the report
+    {event: note, ...}                            numbers for the report; while it decodes, decoded: [pieces done, all of them], shown like the steps
     {event: made, width, height, frames, fps}     the file is written
     {event: failed, kind, text}                   kind: one of KINDS
 `frames` counts the ones the model makes beyond the video as well (video_models, `tail`): it leaves those out of the file. What
@@ -430,7 +430,26 @@ def _command(model, root, machine, environment):
     program = next((at for at, word in enumerate(words) if at and word.endswith('.py')), None)
     if is_windows() and program is not None:        # first what every process of the engine does there, then the program (video_part_start)
         words.insert(program, str(Path(__file__).with_name('video_part_start.py')))
-    return words, folder, dict(environment, FREEVIDEO_PART_WEIGHTS=weights)
+    # FREEVIDEO_ROOM: the one account of the card, which its program keeps as well (room/).
+    return words, folder, dict(environment, FREEVIDEO_PART_WEIGHTS=weights, FREEVIDEO_ROOM=plain(Path(__file__).with_name('room')))
+
+
+def steps_file(root, model):
+    """Where a model's process writes down the steps that are done: the same request goes on after them when its video stopped. One file for a model, of the
+    last video only; it is gone once that is made."""
+    return Path(root) / 'cache' / 'part-steps' / (model['id'] + '.safetensors')
+
+
+def steps_kept(notes):
+    """The step after which the same request goes on, as its program said it: steps it wrote down, or began after. 0: none."""
+    said = [notes.get(name) for name in ('steps_kept', 'resumed')] if isinstance(notes, dict) else []
+    return max((one for one in said if type(one) is int and one > 0), default=0)
+
+
+def steps_begun(notes):
+    """How many steps of this video were there before it began."""
+    begun = notes.get('resumed') if isinstance(notes, dict) else None
+    return begun if type(begun) is int and begun > 0 else 0
 
 
 def kept_of(notes, step):
@@ -469,6 +488,28 @@ class StepRead:
         return dict(what='read', done=self.most, total=int(total), unit='bytes')
 
 
+def pace_of(notes):
+    """What its program says of being slower than it was where memory is not the reason: (whether it is, seconds left at this pace or None)."""
+    said = notes.get('pace') if isinstance(notes, dict) else None
+    if not isinstance(said, dict) or said.get('slow') is not True:
+        return False, None
+    left = said.get('remaining_seconds')
+    return True, float(left) if type(left) in (int, float) and 0 <= left < 1e7 else None
+
+
+def memory_stop(error, count):
+    """Where a video stopped for want of the card's memory, as its page says it; None for every other end.
+    `again`: it went on after the steps of an earlier one and did not finish a single step more."""
+    at = dict(load='prompt', encode='prompt', sample='sample', decode='decode', save='decode').get(error.stage)
+    if error.kind != 'gpu_oom' or at is None:
+        return None
+    begun = steps_begun(error.notes)
+    found = dict(at=at, kept=steps_kept(error.notes), again=begun > 0 and not error.times)
+    if at == 'sample':
+        found.update(step=min(count, begun + len(error.times) + 1), total=count)
+    return found
+
+
 class Shown:
     """What the page is told while a video is made: each stage and step, and between them what still moves."""
 
@@ -476,29 +517,65 @@ class Shown:
         self.publish, self.count, self.report_id, self.told, self.started = publish, count, report_id, told, started
         self.stood, self.clock, self.reading = stood, clock, None
         self.fraction, self.message, self.inner, self.times = 0., None, None, ()
-        self.left, self.left_at, self.stepped, self.looked, self.sent = None, 0., 0., 0., 0.
+        self.left, self.left_at, self.stepped, self.looked, self.sent, self.began = None, 0., 0., 0., 0., 0.
+        self.waits, self.told_waits = None, False       # where it is, while it waits for room on the card: {at, step, total}
+        self.frame = None       # the newest small picture of what is being made (sampling_preview)
+        self.pace, self.pace_at, self.slow = (False, None), 0., False      # what its program said of its pace last, when, and what the page was told
 
     def say(self, fraction):
         now = self.sent = self.clock()
         self.fraction = max(self.fraction, fraction)
         # Counted down from when it was worked out: a message said again must not put the time left back.
         left = None if self.left is None else max(0., self.left - (now - self.left_at))
+        slow, rest = self.pace
+        self.slow = slow
+        pace = dict(pace=dict(slow=True, remaining_seconds=None if rest is None else max(0., rest - (now - self.pace_at)))) if slow else {}
         overall = dict(status='running', estimated=True, fraction=self.fraction, remaining_seconds=left, elapsed_seconds=now - self.started)
-        self.publish(self.told.on(dict(self.message, overall=overall, **({'inner': self.inner} if self.inner else {}))))
+        if self.waits:
+            pace = {}
+            overall.update(card_wait=self.waits, remaining_seconds=None)
+        self.publish(self.told.on(dict(self.message, overall=overall, **pace, **({'inner': self.inner} if self.inner else {}),
+                                      **({'frame_preview': self.frame} if self.frame else {}))))
+
+    def picture(self, event):
+        """Its program wrote a new small picture, or took the last one away."""
+        from .comfy_bridge import preview_update
+        self.frame = preview_update(self.frame, event)
+        if self.message is not None and self.message['phase'] == 'sampling':
+            self.say(self.fraction)
+
+    def waiting(self, at):
+        """There is no room on the card: what is done stays, and it goes on by itself."""
+        self.waits, self.pace = at, (False, None)
+        if self.message is not None and self.clock() - self.sent >= (SAY_SECONDS if self.told_waits else 0.):
+            self.told_waits = True
+            self.say(self.fraction)
 
     def tell(self, stage, done, total, times):
-        now = self.clock()
+        now, self.waits, self.told_waits = self.clock(), None, False
+        if stage != 'sample':
+            self.frame = None
+        if stage == 'decode' and done is not None:
+            return self.decoding(done, total)
         if stage == 'sample':
             done, total = done or 0, total or self.count
-            self.reading.begin(done)
+            self.reading.begin(done if times else 0)        # the first one reads the model, also where it goes on after the steps of another video
         self.times, self.stepped = times, now
-        self.left, self.left_at = left_after(times, done, total), now
+        self.left, self.left_at, self.began = left_after(times, done, total), now, now
         self.message = dict(label=STAGES[stage], phase=dict(load='load', encode='encoding', sample='sampling', decode='decode', save='decode')[stage],
                             report_id=self.report_id, **(dict(done=done, total=total, detail='%d / %d' % (done, total)) if done is not None else {}))
         self.inner = None
         self.told.heard(self.message)
         # The steps are most of the work and the only part that is counted; the rest has no estimate of its own yet.
         self.say(.05 if stage in ('load', 'encode') else .9 if stage in ('decode', 'save') else .1 + .8 * done / total)
+
+    def decoding(self, done, total):
+        """So many pieces of the picture are decoded. They take about the same time each."""
+        now, self.waits = self.clock(), None
+        self.left, self.left_at = (now - self.began) / done * (total - done), now
+        self.message = dict(self.message, done=done, total=total, detail='%d / %d' % (done, total))
+        self.told.heard(self.message)
+        self.say(.9 + .09 * done / total)
 
     def tick(self, notes):
         now = self.clock()
@@ -507,6 +584,8 @@ class Shown:
         self.looked = now
         self.told.look()
         self.stood()
+        if (pace := pace_of(notes)) != self.pace:
+            self.pace, self.pace_at = pace, now
         if self.message is None:
             return
         done, total = self.message.get('done'), self.message.get('total')
@@ -518,12 +597,12 @@ class Shown:
             share = min(.9, (now - self.stepped) * len(recent) / sum(recent)) if sum(recent) > 0 else None
         fraction = self.fraction if share is None else .1 + .8 * (done + share) / total
         # Said again every few seconds with nothing new, too: that a step is long is only said with a message.
-        if inner != self.inner or fraction > self.fraction + .001 or now - self.sent >= SAY_SECONDS:
+        if inner != self.inner or self.pace[0] != self.slow or fraction > self.fraction + .001 or now - self.sent >= SAY_SECONDS:
             self.inner = inner
             self.say(fraction)
 
 
-def wait_for(run_events, identity, *, label, part, tell, interrupted, cancelled, tick=None):
+def wait_for(run_events, identity, *, label, part, tell, interrupted, cancelled, tick=None, picture=None):
     """Reads what the process says until the video is made; returns (made, notes, steps' seconds, seconds of each stage)."""
     notes, times, stages, stage, since, stepped = {}, [], {}, None, time.monotonic(), None
     asked = None
@@ -543,6 +622,13 @@ def wait_for(run_events, identity, *, label, part, tell, interrupted, cancelled,
                 tell('sample', row['done'], row['total'], times)
             elif name == 'note':
                 notes.update({key: value for key, value in list(row.items())[:NOTE_KEYS] if key != 'event'})
+                if stage == 'sample' and type(row.get('resumed')) is int and row['resumed'] > 0:       # it goes on after the steps of a video that stopped
+                    tell('sample', row['resumed'], None, times)
+                if stage == 'decode' and (pieces := decoded(row)):
+                    tell('decode', *pieces, times)
+            elif name in ('frame_preview', 'frame_preview_clear'):
+                if picture is not None:
+                    picture(row)
             elif name in ('made', 'failed'):
                 if stage:
                     stages[stage] = stages.get(stage, 0.) + now - since
@@ -572,6 +658,12 @@ def moved(before):
     return disk_traffic.said(max(0, now[0] - before[0]), max(0, now[1] - before[1])) if now else {}
 
 
+def decoded(row):
+    """(pieces of the picture that are decoded, all of them) in a note of the model's process, or None."""
+    said = row.get('decoded')
+    return tuple(said) if isinstance(said, list) and len(said) == 2 and all(type(n) is int for n in said) and 0 < said[0] <= said[1] else None
+
+
 def left_after(times, done, total):
     """Seconds the other steps still take, by the last ones. The first also reads the model where it is not in memory yet, which can be many
     times a step: it is no measure of the others, and nothing is said until there is a second one."""
@@ -586,6 +678,7 @@ def run(inputs, host):
     from . import comfy_bridge, interrupted_runs
     from .comfy_assets import output_summary
     from .comfy_progress import REPORTS
+    from . import frame_preview, sampling_preview
     from .wait_log import current as waited
     model = video_models.row(inputs['video_model'])
     canvas, count = check(model['id'], inputs), steps(video_models.row(model['id']), inputs)
@@ -595,6 +688,9 @@ def run(inputs, host):
     host.publish({'label': 'Preparing video', 'new_request': True})
     host.make_room(None, 'part')
     host.hand_over()
+    from .video_part_pack import bring_program
+    from .video_part_setup import go_back, not_refused, settled
+    bring_program(root, model, stopped=host.cancel_requested)
     source = comfy_bridge.source_root()
     environment = comfy_bridge.engine_environment(root, source)
     environment.update(FREEVIDEO_HOME=str(root), PYTHONPATH=str(source), PYTHONUNBUFFERED='1', PYTHONUTF8='1', PYTHONIOENCODING='utf-8', NO_COLOR='1')
@@ -604,6 +700,7 @@ def run(inputs, host):
     folder = output_root / 'FreeVideo' / time.strftime('%Y-%m-%d', time.gmtime()) / identity
     folder.mkdir(parents=True, exist_ok=False)
     output, printed, disk, started = folder / 'video.mp4', 0, None, time.monotonic()
+    small = folder / frame_preview.FILE         # what it looks like so far, written by its program after a step
     (folder / 'prompt.txt').write_text(inputs['text'], encoding='utf-8')
     metadata, _, _ = host.request_metadata(None)
     used = dict(id=model['id'], version=(video_models.part(root, model) or {}).get('version'), weights=(video_models.part(root, model) or {}).get('weights'))
@@ -631,9 +728,15 @@ def run(inputs, host):
                 save(folder / 'comfy-request.json', state)
             except OSError:     # only for the report
                 pass
-    shown = Shown(host.publish, count, report_id, told, started, stood)
+    given, shown = environment, Shown(host.publish, count, report_id, told, started, stood)
     from .locking import runtime_lock, wait_for_own_holders
-    try:
+    from .card_wait import AGAIN, CANCELLED, Wait
+    waiting, tries, earlier, spent = Wait(machine.get('gpu_uuid'), 'part'), 0, [], {}
+
+    def made_once():
+        """One try, which goes on after the steps that are kept: (made, notes, steps' seconds, seconds of each stage, whether the model was there)."""
+        nonlocal printed, disk
+        environment = dict(given)
         wait_for_own_holders(said=lambda task: host.publish(dict(label='Waiting for another FreeVideo task', waiting_task=task, report_id=report_id)),
                              stopped=host.cancel_requested)
         host.interrupted()
@@ -645,23 +748,83 @@ def run(inputs, host):
                 kept = PART.start(model, command, cwd, environment, Path(root) / 'logs' / 'video-part.log')
             except OSError as error:        # its program or its Python is not there, or may not be run
                 raise PartFailed(model['label'], 'start', str(error)) from error
-            printed, disk = PART.said() if kept else 0, (PART.disk() or (0, 0)) if kept else (0, 0)
+            if not tries or not kept:
+                printed, disk = PART.said() if kept else 0, (PART.disk() or (0, 0)) if kept else (0, 0)
             shown.reading = StepRead(PART, video_models.first_read(root, model), kept)
             state.update(status='running', pid=PART.process.pid, kept=kept, started_at=round(time.time(), 3), log_from=printed)
             save(folder / 'comfy-request.json', state)
-            events = Events(folder / 'events.jsonl')
-            PART.tell(dict(do='make', id=identity, events=str(events.path), out=str(output), prompt=named(inputs['text'], assets), width=canvas['width'],
+            events = Events(folder / ('events-%d.jsonl' % (tries + 1) if tries else 'events.jsonl'))
+            steps_done = steps_file(root, model)
+            try:
+                steps_done.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:             # only that it could not go on after a stop
+                pass
+            PART.tell(dict(do='make', id=identity, keep=str(steps_done), events=str(events.path), out=str(output), prompt=named(inputs['text'], assets), width=canvas['width'],
                            height=canvas['height'], frames=canvas['frames'] + tail, fps=canvas['fps'], steps=count, seed=inputs['seed'], media=assets,
-                           options=inputs.get('video_options') or {}))
-            made, notes, times, stages = wait_for(events, identity, label=model['label'], part=PART, tell=shown.tell, interrupted=host.interrupted, cancelled=host.cancel_requested, tick=shown.tick)
-            PART.kept_gb = kept_of(notes, len(times))
+                           options=inputs.get('video_options') or {}, **({} if sampling_preview.disabled() else {'preview': str(small)})))
+            return *wait_for(events, identity, label=model['label'], part=PART, tell=shown.tell, interrupted=host.interrupted, cancelled=host.cancel_requested, tick=shown.tick, picture=shown.picture), kept
+
+    def room_again(error):
+        """After a stop for want of the card's memory: whether there is room now, which is waited for, and the same video goes on."""
+        nonlocal started
+        stop = error.stop = memory_stop(error, count)
+        if stop is None or model['card_bytes'] is None:
+            return False
+        # Its process has let the card go and keeps the model in memory. Meanwhile it may be ended for other work of ours, and nothing is locked.
+        PART.active = False
+        at, held = dict(at=stop['at']), []
+        if stop['at'] == 'sample':
+            at.update(step=min(count, stop['kept'] + 1), total=count)        # the one it goes on with
+
+        def said(seconds):
+            if not held:
+                held.append(True)
+                state['waiting_card'] = True
+                try:
+                    save(folder / 'comfy-request.json', state)
+                except OSError:     # only for the report
+                    pass
+            shown.waiting(at)
+        began = time.monotonic()
+        try:
+            ended = waiting.again(stop['at'], stop['kept'], need=model['card_bytes'], stopped=host.cancel_requested, said=said)
+        finally:
+            state.pop('waiting_card', None)
+            state['waited_for_card'] = waiting.record()
+            stood_still = time.monotonic() - began
+            started, shown.started = started + stood_still, shown.started + stood_still       # no part of how long it took to make
+        if ended == CANCELLED:
+            host.interrupted()
+        return ended == AGAIN
+    try:
+        while True:
+            try:
+                made, notes, times, stages, kept = made_once()
+            except PartFailed as error:
+                if error.kind == 'start' and go_back(root, model):          # the newer program an update brought: this video is made with the one before
+                    used.update(version=video_models.part(root, model)['version'], went_back=True)
+                    tries += 1
+                    continue
+                if error.kind == 'start' and used.get('went_back'):
+                    not_refused(root, model)
+                again = room_again(error)
+                error.times, error.stages = [*earlier, *error.times], {key: spent.get(key, 0.) + error.stages.get(key, 0.) for key in {**spent, **error.stages}}
+                if not again:
+                    raise
+                earlier, spent, tries = error.times, error.stages, tries + 1
+                host.make_room(None, 'part')
+                continue
+            PART.kept_gb = kept_of(notes, len(times) + steps_begun(notes))
+            times, stages = [*earlier, *times], {key: spent.get(key, 0.) + stages.get(key, 0.) for key in {**spent, **stages}}
             traffic = moved(disk)
+            settled(root, model)
+            break
         found = looked_at(output, made, model['label'])
         seconds = time.monotonic() - started
         canvas = dict(canvas, width=found['width'], height=found['height'], frames=found['frames'], fps=found['fps'], seconds=found['frames'] / found['fps'])
         report = dict(success=True, geometry=canvas, request_seconds=seconds, output_frames=found['frames'], seed=inputs['seed'], video_model=used,
                       steps=count, sound=found['sound'], kept_model=kept, stage_seconds={key: round(value, 3) for key, value in stages.items()},
-                      step_seconds=[round(value, 3) for value in times], part=notes, **traffic,
+                      step_seconds=[round(value, 3) for value in times], part=notes, **traffic, **({'waited_for_card': row} if (row := waiting.record()) else {}),
                       video=dict(sample_seconds=round(stages.get('sample', 0.), 3), torch_peak_reserved_bytes=notes.get('gpu_peak_bytes')))
         save(output.with_suffix('.request.json'), report)
         state.update(status='complete', output_saved=True, geometry=canvas, request_seconds=seconds, stage_seconds=report['stage_seconds'], **traffic)
@@ -672,13 +835,18 @@ def run(inputs, host):
                      step_seconds=[round(value, 3) for value in getattr(error, 'times', ())], **moved(disk))
         if isinstance(error, PartFailed):
             state['error_code'] = error.kind
+            if kept_steps := steps_kept(error.notes):
+                state['steps_kept'] = kept_steps
+            if stopped := getattr(error, 'stop', None):
+                state['memory_stop'] = stopped
         phase = 'cancelled' if cancelled else 'failed'
-        host.publish({'label': 'Generation cancelled' if cancelled else 'Generation stopped', 'phase': phase, 'report_id': report_id, 'overall': {'status': phase}})
+        host.publish({'label': 'Generation cancelled' if cancelled else 'Generation stopped', 'phase': phase, 'report_id': report_id, 'overall': {'status': phase}, **{key: state[key] for key in ('steps_kept', 'memory_stop') if key in state}})
         raise
     finally:
         card.close()
         PART.active = False
         PART.keep_said(printed, folder / 'run.log')
+        sampling_preview.take_away(small)       # its program does, except where it was ended or failed
         if not getattr(host, 'keeps_part', True):
             PART.quit()
         if not PART.alive():        # what one that was ended had written of the video

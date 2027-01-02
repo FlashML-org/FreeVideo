@@ -239,6 +239,7 @@ class Setup:
         self.state = {'status': 'idle'}
         self.read_error = None, False
         self.plan = self.selection = None
+        self.follower = None    # what waits for the installation that is checked for (later.py), and agreed to it
         self.token = secrets.token_urlsafe(32)
         # An installation in two steps (fetched_beside): None, 'fetch' while the model is downloaded beside the one in use,
         # 'turn' while the video in hand is finished; then the setup itself begins, by `then`.
@@ -424,10 +425,19 @@ class Setup:
                 except ValueError:
                     return dict(self.downloads(root), proxy_address_wrong=True)      # nothing is saved; the page has its own words for it
             from .download_mirror import Refused
-            try:
-                self.download_probe.select(root,value.get('source'),proxy_mode=value.get('proxy_mode'),mirror=value.get('mirror'))
-            except Refused as error:
-                return dict(self.downloads(root), mirror_wrong=error.reason)         # as with the proxy's address
+            from .download_settings import NUMBERS, NotUsable
+            numbers = {name: value[name] for name in NUMBERS if name in value}
+            if numbers:
+                try:
+                    self.download_probe.set_numbers(root, **numbers)
+                except NotUsable as error:
+                    return dict(self.downloads(root), number_wrong=dict(field=error.field, reason=error.reason))      # as above
+            # A number alone is no choice of a source: that would stop the download under way and ask the source anew.
+            if not numbers or any(name in value for name in ('source', 'proxy_mode', 'mirror')):
+                try:
+                    self.download_probe.select(root,value.get('source'),proxy_mode=value.get('proxy_mode'),mirror=value.get('mirror'))
+                except Refused as error:
+                    return dict(self.downloads(root), mirror_wrong=error.reason)         # as with the proxy's address
         return self.downloads(root)
 
     def compatibility_settings(self, value, action):
@@ -525,6 +535,7 @@ class Setup:
             if value['only'] == 'image' and value.get('image_choice') in ('h3', 'qwen'):
                 arguments += ['--image-choice', value['image_choice']]
         self.selection = dict(root=str(root), arguments=arguments)
+        self.follower = value['later'] if isinstance(value.get('later'), str) else None
         self.plan = None
         self.state = dict(status='running', action='plan', libraries=libraries)
         self.events.reset()
@@ -877,7 +888,12 @@ def register():
             elif name == 'launcher-models':
                 result = open_launcher_models()
             elif name == 'cancel':
-                result = setup.cancel()
+                setup.cancel()
+                waits = getattr(server, '_freevideo_later', None)
+                if waits is not None:       # the videos that were to follow this download
+                    from .later import brought
+                    await asyncio.to_thread(waits.let_go, *brought((setup.selection or {}).get('arguments', ())))
+                result = setup.status()
             else:
                 raise ValueError('Unknown setup action')
             return web.json_response(result)

@@ -12,7 +12,7 @@ nothing unsigned can stop or start a plugin. When the index cannot be read or do
 answer stays as it was, the switch included: being offline never stops a plugin, and never lifts a stop either. Where it
 was never read, nothing it could say is known, and plugins work as if it let them: a place that cannot reach it has them too.
 
-The index is read on a thread of its own a little after the server comes up, then every CHECK_EVERY seconds (an hour) (a failed
+The index is read on a thread of its own a little after the server comes up, then every CHECK_EVERY seconds (a failed
 read is tried again after RETRY_AFTER); installs read it too (plugin_install.index), which keeps the switch current.
 """
 import base64
@@ -25,8 +25,8 @@ import time
 from . import plugin_host
 
 STOPS = '.stops.json'          # {at, tried, signed: {roots, snapshot, shards: {entries/<xx>.json: base64}}}
-CHECK_EVERY = 3600              # a switch turned on reaches every running FreeVideo within about an hour
-RETRY_AFTER = 30 * 60
+CHECK_EVERY = 290               # a switch turned on, or a newer list, reaches every running FreeVideo within some minutes: one small file is asked for, the rest only when it changed
+RETRY_AFTER = 290
 FIRST_AFTER = 20
 LOOK_EVERY = 300
 NO_STOP = {'all_third_party': False, 'plugins': []}
@@ -43,7 +43,7 @@ def _read(name):
         stamp = os.stat(path).st_mtime_ns
     except OSError:
         return {}
-    kept = _cache.get(name)
+    kept = _cache.get(str(path))
     if kept and kept[0] == stamp:
         return kept[1]
     try:
@@ -51,7 +51,7 @@ def _read(name):
     except (OSError, ValueError):
         value = {}
     value = value if isinstance(value, dict) else {}
-    _cache[name] = (stamp, value)
+    _cache[str(path)] = (stamp, value)
     return value
 
 
@@ -297,7 +297,7 @@ def check(*, now=None):
     try:
         ids = sorted({m['id'] for f, m, _ in plugin_host.discover() if m is not None and f.parent != plugin_host.official_root()})
         try:
-            fetch, snapshot, state = plugin_install.refreshed()   # each mirror in turn (a changed one is passed over)
+            fetch, snapshot, state = plugin_install.refreshed(by_itself=True)   # each mirror in turn (a changed one is passed over)
             shards = {}
 
             def keeping(path):   # the shards' bytes are kept, so the takedowns can be checked again later (known())
@@ -328,12 +328,14 @@ def check(*, now=None):
 
 
 FIRST_WAIT = 5   # seconds a start waits for the first read when nothing verified is kept here
+AGAIN_WAIT = 1   # and where it was never read and the last try failed: a place that cannot reach it does not wait so at every start
 
 
 def before_load(*, wait=FIRST_WAIT):
     """At a start, before any plugin is imported: when this computer keeps no verified index (a new install, or the
     file removed), it is read now, waiting at most `wait` seconds, so a plugin the registry stops is not imported first
-    and stopped only later. Offline or slow: the start goes on as before (the read finishes on its own thread)."""
+    and stopped only later. Offline or slow: the start goes on as before (the read finishes on its own thread, and what it
+    stops ends then)."""
     if index_ready() and stops_ready():
         return None
     has_third_party = any(m is not None and m.get('engine_entry') and f.parent != plugin_host.official_root()
@@ -341,6 +343,7 @@ def before_load(*, wait=FIRST_WAIT):
     if not has_third_party:
         return None
     worker = threading.Thread(target=check, name='plugin-stops-first', daemon=True)
+    wait = min(wait, AGAIN_WAIT) if said() is None and _read(STOPS).get('tried') else wait
     worker.start()
     worker.join(wait)
     _cache.clear()
@@ -396,10 +399,21 @@ def _unregister_voices(loaded):
 
 def due(*, now=None):
     """Whether the index should be read again: CHECK_EVERY after the last good read, RETRY_AFTER after a failed one."""
+    from . import plugin_install
     now = time.time() if now is None else now
     known = _read(STOPS)
+    if plugin_install.list_paused():
+        return False
     at, tried = known.get('at') or 0, known.get('tried') or 0
-    return now - at >= CHECK_EVERY and now - tried >= RETRY_AFTER
+    return now - at >= CHECK_EVERY and (tried <= at or now - tried >= RETRY_AFTER)
+
+
+def _newer():
+    """What is newer of the installed ones (plugin_row_actions), asked on a thread of its own."""
+    from . import plugin_row_actions
+    ids = [m['id'] for f, m, _ in plugin_host.here() if m is not None and f.parent != plugin_host.official_root()]
+    if ids and not shut():
+        plugin_row_actions.refresh_latest(ids)
 
 
 def start():
@@ -417,6 +431,7 @@ def start():
                 # read was tried a moment ago (a start that keeps failing does not keep asking).
                 if due() or (first and time.time() - (_read(STOPS).get('tried') or 0) >= 60):
                     check()
+                _newer()
             except Exception:   # noqa: BLE001 - never in the engine's way
                 pass
             first = False

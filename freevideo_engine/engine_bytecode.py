@@ -91,6 +91,12 @@ def cut_short(value):
     return started > written - 60 and (bool(value.get('running')) or started < written + SETTLED_SECONDS)
 
 
+def mend(root):
+    """Before anything loads the libraries: where the computer stopped while they were written, none of the compiled files is trusted."""
+    if cut_short(read(root)):
+        remove(root)
+
+
 def owed(root):
     value, now = read(root), state(root)
     return value.get('done') != now and not (value.get('tried') == now and value.get('tries', 0) >= TRIES)
@@ -130,8 +136,7 @@ def compile_file(path):
 
 def compile_when_quiet(root, python, busy, *, environment, cwd, delay=source_bytecode.DELAY):
     """As source_bytecode's, for the libraries; `environment()` is the engine's, asked for when it is needed."""
-    if cut_short(read(root)):
-        remove(root)        # at once: the next process would load them
+    mend(root)
     if not owed(root):
         return False
     return source_bytecode.run_when_quiet(lambda: processes.popen(

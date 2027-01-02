@@ -9,7 +9,7 @@ The 4K size: the long side is 3840 and the other side follows the picture's shap
 a picture over 36864 16x16 macroblocks (the usual H.264 decoding limit, 4096 x 2304) is scaled down in proportion
 until it fits, so a square becomes 3072 x 3072 and 4:3 becomes 3544 x 2656.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from fractions import Fraction
 import functools
 import hashlib
@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import time
 
-from . import processes, video_colour, video_threads
+from . import processes, room, video_colour, video_threads
 from .moved_works import same_work
 from .request_paths import on_network
 
@@ -387,31 +387,59 @@ def load(weights, device):
     return model.half() if device != 'cpu' else model
 
 
+NO_ROOM = 'Not enough GPU memory to upscale. Try again when more of it is free'
 SMALLEST_TILE = 64
+AGAIN = 48      # frames made with smaller tiles before the usual ones are tried again
+
+
+class Tiles:
+    """The tile the frames of one video are made with: what one frame had no room for the next has none for either, and
+    each of them would fail once before it is made."""
+    def __init__(self):
+        self.size, self.left = TILE, 0
+
+    def next(self):
+        if self.left:
+            self.left -= 1
+            if not self.left:
+                self.size = TILE
+        return self.size
+
+    def smaller(self, size):
+        self.size, self.left = size, AGAIN
 
 
 def memory_ran_out(error):
     """Whether the device's memory ran out: on a Mac that is a plain RuntimeError, told by its words."""
-    import torch
-    return isinstance(error, torch.OutOfMemoryError) or 'MPS backend out of memory' in str(error)
+    return room.card_full(error) or 'MPS backend out of memory' in str(error)
 
 
-def enlarge_alone(model, picture):
+def enlarge_alone(model, picture, tiles=None):
     """enlarge() with the usual tile; when this one frame runs out of memory, the same frame again with tiles half the
-    size (down to SMALLEST_TILE), the next frame starts at the usual size again. Only the cut changes, not the model:
-    the tiles overlap by the network's reach, so every pixel has the same inputs."""
+    size (down to SMALLEST_TILE), which `tiles` keeps for the frames after it. Only the cut changes, not the model:
+    the tiles overlap by the network's reach, so every pixel has the same inputs. Where not even the smallest fits
+    beside what other programs hold, this one frame is made without our limit."""
     import torch
-    tile = TILE
+    from .card_again import unbounded
+    tiles = Tiles() if tiles is None else tiles
+    tile = tiles.next()
+    loose = False
     while True:
         try:
-            return enlarge(model, picture, tile=tile)
+            with unbounded(picture.device) if loose else nullcontext():
+                return enlarge(model, picture, tile=tile)
         except RuntimeError as error:
-            if not memory_ran_out(error) or tile <= SMALLEST_TILE:
+            if not memory_ran_out(error) or tile <= SMALLEST_TILE and (loose or not picture.is_cuda or not room.held(picture.device)):
                 raise
+            loose = tile <= SMALLEST_TILE       # nothing smaller is left
         # The failed try's tensors are released with its traceback, which ends with the handler above.
-        tile //= 2
+        if tile > SMALLEST_TILE:
+            tile //= 2
+            tiles.smaller(tile)
         if picture.is_cuda:
             torch.cuda.empty_cache()
+            if room.held(picture.device):
+                room.hold(picture.device)
         elif picture.is_mps:
             torch.mps.empty_cache()
 
@@ -552,6 +580,7 @@ def write(source, target, video, frame, emit, check, kind='4k'):
                     output.mux(packet)
                 count += 1
                 emit(done=count, total=max(count, video['frames']), unit='frames', downloading=False)
+                room.beat('upscale', count, 'frame', left=max(0, video['frames'] - count))
             for packet in picture_stream.encode(None):
                 check()
                 output.mux(packet)
@@ -566,21 +595,21 @@ def model_frame(weights, device):
     """frame(rgb uint8 HxWx3, width, height) -> uint8 at width x height, by the model in this process."""
     import torch
     from torch.nn import functional
-    model = load(weights, device)
+    model, tiles = load(weights, device), Tiles()
     dtype = torch.float16 if device != 'cpu' else torch.float32
 
     @torch.inference_mode()
     def frame(rgb, width, height):
         try:
             picture = torch.from_numpy(rgb).to(device).permute(2, 0, 1)[None].to(dtype).div_(255)
-            larger = enlarge_alone(model, picture)
+            larger = enlarge_alone(model, picture, tiles)
             fitted = functional.interpolate(larger.float(), size=(height, width), mode='bicubic', antialias=True,
                                             align_corners=False)
             return fitted.clamp_(0, 1).mul_(255).round_().to(torch.uint8)[0].permute(1, 2, 0).contiguous().cpu().numpy()
         except RuntimeError as error:
             if not memory_ran_out(error):
                 raise
-            raise UpscaleError('upscale_memory', 'Not enough GPU memory to upscale. Try again when more of it is free') from error
+            raise UpscaleError('upscale_memory', NO_ROOM) from error
     return frame
 
 
@@ -599,11 +628,12 @@ def _convert(request, emit, check):
                            % (needed // 10**6))
     weights = ensure_weights(root, emit, check)
     import torch
+    from .card_again import KEEP
     if device == 'cuda':
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA is unavailable for the 4K upscale')
         # Models other requests keep in the GPU stay unless this small one does not fit beside them.
-        if torch.cuda.mem_get_info()[0] < NEEDED_GPU_BYTES:
+        if not room.ask(NEEDED_GPU_BYTES, device):
             emit(stage=STAGE, label=label, waiting_for_device=True)
             while not (work / 'device-ready').is_file():
                 check()
@@ -612,11 +642,12 @@ def _convert(request, emit, check):
         raise RuntimeError('Metal is unavailable for the 4K upscale')
     torch.set_num_threads(min(8, os.cpu_count() or 1))
     emit(stage=STAGE, label=label, done=0, total=video['frames'], unit='frames', waiting_for_device=False)
-    frame = model_frame(weights, device)
-    started = time.monotonic()
-    if device == 'cuda':
-        torch.cuda.reset_peak_memory_stats()
-    frames = write(source, target, video, frame, emit, check, kind)
+    with room.limited(device, keep=KEEP), room.pace.guard(device=device):
+        frame = model_frame(weights, device)
+        started = time.monotonic()
+        if device == 'cuda':
+            torch.cuda.reset_peak_memory_stats()
+        frames = write(source, target, video, frame, emit, check, kind)
     return dict(frames=frames, width=width, height=height, kind=kind,
                 seconds=round(time.monotonic() - started, 2), device=device, model='realesr-general-x4v3',
                 weights_sha256=catalog()['files'][0]['sha256'], tile=TILE, sound=video['sound'],
@@ -624,8 +655,35 @@ def _convert(request, emit, check):
                 torch=torch.__version__)
 
 
-def upscale(source, target, *, root, device='cuda', python=None, environ=None, progress=None, interrupted=None,
-            release_models=None, kind='4k', shown=False):
+def upscale(source, target, *, interrupted=None, progress=None, device='cuda', card=None, **how):
+    """_upscale, and where there is no room on the card for its smallest pieces, once more by itself when there is.
+    `card`: the graphics card's id, for what it holds."""
+    from .oom_guard import Waits, oom_guard
+
+    def stopped():
+        try:
+            if interrupted:
+                interrupted()
+        except BaseException as error:      # the caller's own way to end it
+            ended.append(error)
+            return True
+        return False
+
+    def said(waits):
+        if waits and progress:
+            progress(dict(stage=STAGE, label='', done=0, total=None, unit='frames', card_wait={}))
+    ended = []
+    try:
+        return oom_guard('video', lambda floor: _upscale(source, target, interrupted=interrupted, progress=progress, device=device, **how), None,
+                         label='upscale', waits=Waits('part', device=card, stopped=stopped, said=said) if device == 'cuda' else None)
+    except InterruptedError:
+        if ended:
+            raise ended[0] from None
+        raise
+
+
+def _upscale(source, target, *, root, device='cuda', python=None, environ=None, progress=None, interrupted=None,
+             release_models=None, kind='4k', shown=False):
     """Upscale in a supervised child, writing target; returns the child's summary.
 
     progress receives {stage, label, done, total, unit}: bytes while the model downloads, then frames. Cancelling
@@ -715,6 +773,8 @@ def main():
             result = _convert(request, emit, check)
         save(work / 'result.json', result)
     except Exception as error:
+        if isinstance(error, room.pace.Stopped):
+            error = UpscaleError('upscale_memory', NO_ROOM)
         save(work / 'error.json', dict(error=str(error) if isinstance(error, UpscaleError) else type(error).__name__ + ': ' + str(error),
                                        code=getattr(error, 'code', None)))
         return 1

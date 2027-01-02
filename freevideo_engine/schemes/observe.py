@@ -173,7 +173,7 @@ def record(report, **facts):
 @functools.lru_cache(maxsize=1)
 def _shipped():
     """The ids of the pieces that come with FreeVideo; one a person or a plugin adds is not among them."""
-    return frozenset(read.load()['pieces'])
+    return frozenset(name for name in read.load()['pieces'] if not name.startswith(read.PLUGIN))
 
 
 @functools.lru_cache(maxsize=1)

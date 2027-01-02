@@ -202,7 +202,7 @@ def match_lines(lines, heard, threshold=THRESHOLD):
                 picked[end] = True
                 by_end[end] = (edit, confidence, pairs)
         costs = current
-        parents.append(previous)
+        parents.append(previous.astype(np.int32))       # kept for every line: 5000 lines over eight hours of words are 700 MB
         chosen.append(picked)
         candidates.append(by_end)
     state = int(np.argmin(costs))

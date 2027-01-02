@@ -109,7 +109,7 @@ Item {
                     onReleased: if (!dragger.drop() && containsMouse) card.act(cell.row)
                     onCanceled: dragger.cancel()
                 }
-                FToolTip { visible: text !== "" && over.containsMouse && !win.dialogShown; text: !cell.can ? host.whyNot(cell.row) : host.stepWords ? "" : t("{a} steps", "{a} 步", {a: cell.row.steps}) }
+                FToolTip { objectName: "accelStepTip"; visible: text !== "" && over.containsMouse && !host.rolled && !win.dialogShown; text: !cell.can ? host.whyNot(cell.row) : host.stepWords ? "" : t("{a} steps", "{a} 步", {a: cell.row.steps}) }
             }
         }
     }
@@ -124,7 +124,7 @@ Item {
         text: card.state1; wrapMode: Text.NoWrap; elide: Text.ElideRight; lineHeight: 1; font.pixelSize: 13; font.weight: card.lit ? Font.DemiBold : Font.Normal; color: card.ink1
     }
     AccelGlyph { objectName: "accelRowTick"; visible: ending.tick; anchors.right: ending.right; anchors.verticalCenter: parent.verticalCenter; size: 18; path: card.hitch ? "M12 4 21 20H3zM12 10v4M12 17.2v.1" : "M5 12.5l4.5 4.5L19 7.5"; ink: card.hitch ? theme.warning : card.ink1 }
-    FToolTip { visible: hover.containsMouse && !win.dialogShown && text !== ""; text: [name.truncated ? card.title : "", card.against, ending.visible && (ending.truncated || ending.tick) ? card.state1 : ""].filter(Boolean).join(" · ") }
+    FToolTip { visible: hover.containsMouse && !host.rolled && !win.dialogShown && text !== ""; text: [name.truncated ? card.title : "", card.against, ending.visible && (ending.truncated || ending.tick) ? card.state1 : ""].filter(Boolean).join(" · ") }
 
     activeFocusOnTab: can
     Accessible.role: Accessible.RadioButton; Accessible.name: full; Accessible.checked: on

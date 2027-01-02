@@ -42,7 +42,10 @@ def working(app=None):
         return None
     server = None if app is None else app.get('page_host')
     jobs = getattr(server, '_freevideo_agent', None)
+    later = getattr(server, '_freevideo_later', None)
     try:
+        if later is not None and later.loops.going()[0]:
+            return True         # also one that waits for room on the disk
         return bool(jobs is not None and jobs.active())   # held back by the user, too: closing would leave them undone
     except Exception:  # noqa: BLE001
         logging.warning('[FreeVideo] The tasks could not be read', exc_info=True)

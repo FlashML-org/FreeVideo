@@ -17,6 +17,7 @@ import shutil
 import threading
 
 from .long_paths import io_path, is_windows, plain
+from .shared_file import patiently
 
 FROM_BYTES = 100 * 10**6        # smaller files are over before several connections help
 PART_BYTES = 16 * 2**20
@@ -26,6 +27,7 @@ PART_BYTES = 16 * 2**20
 LARGE_BYTES = 256 * 2**20
 AHEAD_BYTES = 512 * 2**20       # no more than this lies ahead: it is what a pause or a stop would lose
 ALONE_PARTS = 4                 # so much comes over one connection before several are tried once more
+SMALLEST_BYTES = 2**20           # of a part, where a person asks for more connections than the file has parts
 CONNECTIONS, SIDE_BY_SIDE = 4, 2        # of one file; of each of several files that are fetched at once
 WINDOWS_PATH = 260
 _running, _mutex = set(), threading.Lock()       # the unfinished files this process fetches in parts now
@@ -75,7 +77,9 @@ def join(partial, coming=None):
         if start > have or coming and count != coming.get(start, count):
             break
         if start + count > have:
-            with path.open('rb') as source, partial.open('ab') as output:
+            # Each part was written a moment ago: an antivirus that looks at it, or at the file it goes into, may refuse both for
+            # as long. There are a thousand parts in a large model, and one refusal would end the whole download.
+            with patiently(lambda: path.open('rb')) as source, patiently(lambda: partial.open('ab')) as output:
                 source.seek(have - start)
                 shutil.copyfileobj(source, output, 4 * 2**20)
                 output.flush()
@@ -88,10 +92,13 @@ def join(partial, coming=None):
     return have
 
 
-def missing(partial, size):
-    """[(first byte, how many)] of what is neither in the unfinished file nor in a part beside it, part by part."""
+def missing(partial, size, chosen=None):
+    """[(first byte, how many)] of what is neither in the unfinished file nor in a part beside it, part by part. `chosen`: so many
+    connections are each to have a part of their own."""
     at, rows = partial.stat().st_size if partial.exists() else 0, []
     most = PART_BYTES * (2 if size >= LARGE_BYTES else 1)
+    if chosen:
+        most = min(most, max(SMALLEST_BYTES, (size - at) // chosen + 1))
     for start, count, _ in [*pieces(partial), (size, 0, None)]:
         while at < start:
             rows.append((at, min(most, start - at)))
@@ -106,8 +113,8 @@ def folder(partial):
     return plain(partial.parent)
 
 
-def wanted(partial, size, network):
-    """How many connections this file is worth: 1 is the usual way."""
+def wanted(partial, size, network, chosen=None):
+    """How many connections this file is worth: 1 is the usual way. `chosen`: the number the person asked for, for a file that is worth more."""
     if not size or size < FROM_BYTES or not partial.name.isascii():
         return 1
     if is_windows() and len(folder(partial)) + len(partial.name) > WINDOWS_PATH - 20:
@@ -115,6 +122,8 @@ def wanted(partial, size, network):
     have = partial.stat().st_size if partial.exists() else 0
     if size - have <= PART_BYTES and not pieces(partial):
         return 1
+    if chosen:
+        return chosen
     with _mutex:
         others = _running - {str(partial)}
     return SIDE_BY_SIDE if others or network.get('side_by_side') else CONNECTIONS
@@ -122,13 +131,15 @@ def wanted(partial, size, network):
 
 class Parts:
     """The several connections of one try of one source, or one that fetches part after part around what lies ahead; `few`: only the
-    next parts, to see whether one connection does better."""
-    def __init__(self, partial, size, connections, few=False):
+    next parts, to see whether one connection does better; `chosen`: missing()."""
+    def __init__(self, partial, size, connections, few=False, chosen=None):
         self.partial, self.connections = partial, connections
         self.joined = join(partial)
-        self.rows = missing(partial, size)
+        self.rows = missing(partial, size, chosen)
+        # Many connections that a person asked for are far apart from the first: only what is more than that is a slow part's doing.
+        self.far = max(AHEAD_BYTES, 2 * connections * max((count for _, count in self.rows), default=0)) if chosen else AHEAD_BYTES
         beyond = [(start, count) for start, count, _ in pieces(partial) if count]
-        self.gaps = connections > 1 and sum(count for _, count in beyond) >= AHEAD_BYTES // 2
+        self.gaps = connections > 1 and sum(count for _, count in beyond) >= self.far // 2
         if self.gaps:
             last = max(start for start, _ in beyond)
             self.rows = [row for row in self.rows if row[0] < last]
@@ -182,7 +193,12 @@ class Parts:
 
     def too_far(self):
         """Whether so much lies beyond a slow part that the gaps are to come first, over new connections."""
-        return self.connections > 1 and not self.gaps and self.ahead > AHEAD_BYTES
+        return self.connections > 1 and not self.gaps and self.ahead > self.far
+
+    def left(self):
+        """How many of the parts asked for are not whole yet."""
+        there = {start: count for start, count, _ in pieces(self.partial)}
+        return sum(start + count > self.joined and there.get(start, 0) < count for start, count in self.due.items())
 
     def ended(self, status):
         """The same once curl writes no more; `status`: what it said of each part it has finished."""

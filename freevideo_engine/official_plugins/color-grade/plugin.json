@@ -26,6 +26,21 @@
         "tr": "Videoya film görünümü ver",
         "uk": "Надати відео вигляд плівки"
       },
+      "note": {
+        "en": "Use your own video, pick a look, then choose \"Generate\".",
+        "zh-Hans": "换成自己的视频，选一种风格，点“生成”。",
+        "zh-Hant": "換成自己的影片，選一種風格，點一下「生成」。",
+        "de": "Verwenden Sie Ihr eigenes Video, wählen Sie einen Look und dann „Generieren“.",
+        "es": "Use su propio video, elija un estilo y luego \"Generar\".",
+        "fr": "Utilisez votre propre vidéo, choisissez un rendu, puis « Générer ».",
+        "pt-BR": "Use seu próprio vídeo, escolha um estilo e depois \"Gerar\".",
+        "id": "Gunakan video Anda sendiri, pilih gaya, lalu pilih “Hasilkan”.",
+        "it": "Usare un proprio video, scegliere uno stile, poi “Genera”.",
+        "pl": "Użyj własnego wideo, wybierz styl, a potem „Generuj”.",
+        "ru": "Возьмите свое видео, выберите стиль и нажмите «Создать».",
+        "tr": "Kendi videonuzu kullanın, bir görünüm seçin ve “Üret” düğmesine basın.",
+        "uk": "Візьміть своє відео, виберіть стиль і натисніть «Згенерувати»."
+      },
       "picture": "workflows/video.webp",
       "media": {
         "c0": {
@@ -51,6 +66,21 @@
         "ru": "Сделать фото чёрно-белым",
         "tr": "Fotoğrafı siyah beyaz yap",
         "uk": "Зробити фото чорно-білим"
+      },
+      "note": {
+        "en": "Use your own image, then choose \"Generate\".",
+        "zh-Hans": "换成自己的图片，点“生成”。",
+        "zh-Hant": "換成自己的圖片，點一下「生成」。",
+        "de": "Verwenden Sie Ihr eigenes Bild und wählen Sie „Generieren“.",
+        "es": "Use su propia imagen y elija \"Generar\".",
+        "fr": "Utilisez votre propre image, puis choisissez « Générer ».",
+        "pt-BR": "Use sua própria imagem e escolha \"Gerar\".",
+        "id": "Gunakan gambar Anda sendiri, lalu pilih “Hasilkan”.",
+        "it": "Usare una propria immagine, poi scegliere “Genera”.",
+        "pl": "Użyj własnego obrazu i wybierz „Generuj”.",
+        "ru": "Возьмите свое изображение и нажмите «Создать».",
+        "tr": "Kendi görselinizi kullanın ve “Üret” düğmesine basın.",
+        "uk": "Візьміть своє зображення й натисніть «Згенерувати»."
       },
       "picture": "workflows/photo.webp",
       "media": {

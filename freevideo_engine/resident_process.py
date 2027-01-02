@@ -59,6 +59,10 @@ SESSIONS_KEPT = 10
 SESSION_NAME = re.compile(r'interactive-[0-9a-f]{16}')
 
 
+# A worker that stopped taking requests, or that left with this one already at its door.
+GONE = (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, BrokenPipeError, EOFError)
+
+
 class SessionRestarted(RuntimeError):
     """No new GPU work started; the old worker was confirmed stopped."""
 
@@ -220,11 +224,15 @@ def connect(path):
         raise SessionBusy('Resident engine is executing another request')
     try:
         connection = Client(record['address'], family=record['family'], authkey=bytes.fromhex(record['key']))
-    except (FileNotFoundError, ConnectionRefusedError) as error:
+        try:
+            hello = receive(connection, 5.)
+        except BaseException:
+            connection.close()
+            raise
+    except GONE as error:
         # The pipe closes before the process has left: this names the worker that is exiting.
         error.resident_worker = (ready['pid'], ready['created'])
         raise
-    hello = receive(connection, 5.)
     if (hello['pid'] != ready['pid'] or hello['created'] != ready['created'] or
             not alive(hello['pid'], hello['created'])):
         connection.close()
@@ -373,11 +381,13 @@ class RemoteProcess:
             raise ValueError('Invalid resident operation')
         try:
             self.connection, hello = connect(endpoint)
-        except (FileNotFoundError, ConnectionRefusedError) as error:
+        except GONE as error:
             worker = getattr(error, 'resident_worker', None)
             if worker is None:
                 raise
             if not _exited(*worker):
+                if not isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
+                    raise           # it is there, and something else is wrong between us
                 raise _still_running('it no longer accepts requests: %s' % error) from error
             raise SessionRestarted('The previous resident worker has stopped; resume in a fresh worker') from error
         self.pid, self.created = hello['pid'], hello['created']

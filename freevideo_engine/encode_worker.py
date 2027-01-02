@@ -13,7 +13,7 @@ import time
 from .monitoring import save
 from .processes import worker_signals
 from .encoder_checkpoint import resolve_encoder
-from . import gpu_memory, shared_file
+from . import gpu_memory, room, shared_file
 from .picture_open import open_picture
 
 
@@ -102,16 +102,16 @@ def preload(clip, request, resident):
         else:
             check()
             save(request['metrics'], result)
-            _, total = torch.cuda.mem_get_info()
             # The native planner already honors the live budget; the allocator
             # additionally bounds an unexpected speculative allocation.
-            torch.cuda.set_per_process_memory_fraction(min(1., resident.gpu_budget/total))
+            total = room.size(torch=torch)
+            room.allow(min(total, resident.gpu_budget), total, torch=torch)
             try:
                 # Only what the resident models leave: their working room (available) less a GiB for the rest of the plan.
                 clip.place('cuda', budget_bytes=min(resident.gpu_budget, room_cap_for(resident, GiB)), check=check)
                 torch.cuda.synchronize()
             finally:
-                torch.cuda.set_per_process_memory_fraction(1.)
+                room.allow(None, torch=torch)
             result.update(state='ready' if encoder_on_gpu(clip) else 'partial',
                           reason='Prepared weights in spare VRAM without encoding a prompt')
     except (PreloadCancelled, MemoryError, torch.OutOfMemoryError) as error:
@@ -170,6 +170,8 @@ def main():
                                        ('torch_peak_reserved_bytes', 'peak_reserved_bytes')):
                     if source in record['gpu']:
                         record[target] = record['gpu'][source]
+                if record['failure']['kind'] != 'cuda_error' and (memory := room.facts()):
+                    record['failed_memory'] = memory        # of the stage it failed in
             save(request['metrics'], record)
         raise
 
@@ -195,42 +197,6 @@ def stop_read_ahead(trace):
     reader = getattr(trace, 'read_ahead', None)
     if reader is not None and 'encoder_read_ahead' not in trace.data:
         trace.data['encoder_read_ahead'] = reader.close()
-
-
-def start_layer_window(trace, clip, path):
-    """Read the streamed layers ahead of the forward pass when the whole-file read-ahead could not.
-
-    Speculative like the readers above: any failure leaves the encode exactly as before. Once per request."""
-    if getattr(trace, 'layer_window', None) is not None or 'encoder_window' in trace.data:
-        return
-    if os.environ.get('FREEVIDEO_ENCODER_WINDOW', 'auto').lower() in ('off', '0', 'false'):
-        trace.data['encoder_window'] = dict(state='skipped', reason='Disabled by FREEVIDEO_ENCODER_WINDOW')
-        return
-    if (trace.data.get('encoder_read_ahead') or {}).get('state') == 'ready':
-        trace.data['encoder_window'] = dict(state='skipped', reason='The whole checkpoint is already in the OS cache')
-        return
-    try:
-        from .encoder_checkpoint import owns_readonly_tensor
-        from .encoder_window import LayerWindow, layer_modules
-        modules = layer_modules(clip.cond_stage_model, owns_readonly_tensor)
-        release = os.environ.get('FREEVIDEO_ENCODER_WINDOW_RELEASE', 'auto').lower() not in ('off', '0', 'false')
-        trace.layer_window = window = LayerWindow(path, modules, release=release)
-        window.start()
-    except Exception as error:
-        trace.data['encoder_window'] = dict(state='failed', reason=type(error).__name__ + ': ' + str(error))
-
-
-def stop_layer_window(trace):
-    """Stop the layer window, once, and keep what it did in the metrics."""
-    window = getattr(trace, 'layer_window', None)
-    if window is None:
-        return
-    if 'encoder_window' not in trace.data:
-        trace.data['encoder_window'] = window.close()
-    # The window's table of layers would keep every encoder layer (and its weights on the card) alive
-    # for as long as the request's trace lives, after the encoder itself has left.
-    window.modules = {}
-    trace.layer_window = None
 
 
 def start_model_read_ahead(trace, request):
@@ -301,7 +267,6 @@ def encode(args, request, resident=None, diagnostics=None):
         metrics = _encode(args, request, resident, trace)
     except BaseException:
         stop_read_ahead(trace)
-        stop_layer_window(trace)
         stop_model_read_ahead(trace)
         trace.finish(False)
         raise
@@ -352,9 +317,8 @@ def _encode(args, request, resident, trace):
     if idle:
         from .idle_encoder import gpu_preload_budget
         from .image_gen.card_room import idle_free
-        free, total = torch.cuda.mem_get_info()
         decision = gpu_preload_budget(resident.gpu_budget, request.get('idle_resources'),
-            free=idle_free(torch, free), total=total, reserved=torch.cuda.memory_reserved())
+            free=idle_free(torch, room.free(torch=torch)), total=room.size(torch=torch), reserved=torch.cuda.memory_reserved())
         request['idle_resource_decision'] = decision
         resident.configure(decision['budget_bytes'], resident.ram_budget,
                            gpu_reserve=decision['system_reserve_bytes'])
@@ -371,11 +335,10 @@ def _encode(args, request, resident, trace):
             # The planner's own floor for a request it tries (policy.TRIAL_GPU_FLOOR); the encoder's layers stream. A
             # picture's words are tried in what there is.
             raise ValueError('GPU budget must be at least 2 decimal GB')
-        available, total = torch.cuda.mem_get_info()
         # A budget above the device's capacity is the automatic policy on a
         # large card, not a bad request: an H200's own plan is about 145 GB and
         # a fixed 128 GB ceiling refused the request before encoding started.
-        budget = min(budget, total / 1e9)
+        budget = min(budget, room.size(torch=torch) / 1e9)
         # Windows commit backs the card's allocations: the encoder is placed within the headroom, and the layers
         # beyond it stream from the checkpoint (not charged to commit) instead of taking the headroom to the guard.
         from .encoder_commit import live_cap
@@ -516,6 +479,9 @@ def _encode(args, request, resident, trace):
     workspace = Workspace.for_encoder(torch, path)
     reader = adapter_reader()
     guard = SpillGuard(torch, reader)
+    from .held_budget import Sampler
+    budget_left = Sampler(reader, torch.cuda.memory_reserved)
+    budget_left.read()      # what Windows names before the encoder is there
     # What this process may hold under FreeVideo's plan, beside the physical room.
     budget_bytes = int(float(request['gpu_budget_gb']) * 1e9) if request.get('gpu_budget_gb') else None
 
@@ -555,6 +521,7 @@ def _encode(args, request, resident, trace):
     loading['readonly_registration'] = False
     from .encoder_memory import snapshot
     from .encoder_session import encode_with_recovery
+    room.facts()        # the account of the card starts here
     checkpoint_paths = [path]
     transfer_seconds = [0.]   # placement is timed inside the load phase now; kept for the report's shape
 
@@ -574,6 +541,7 @@ def _encode(args, request, resident, trace):
             # retry's placement closes the reader above and does not start it again (it is recorded as stopped).
             start_model_read_ahead(trace, request)
     try:
+        budget_left.start()
         phase('encoder_device_load', load_seconds=load_seconds)
         if not encoder_cache_hit:
             start_read_ahead(trace, path, request)
@@ -621,6 +589,8 @@ def _encode(args, request, resident, trace):
         # Finish async forward work at the existing conditioning boundary, so
         # it is not attributed to packing/saving on the host.
         torch.cuda.synchronize()
+        if memory := room.facts():
+            loading['prompt_memory'] = memory
         phase('encoder_conditioning_pack', gpu=snapshot(torch, clip, windows_memory=True))
         if getattr(clip, 'streamed', None) is not None:
             loading['encoder_streamed'] = clip.streamed
@@ -631,10 +601,9 @@ def _encode(args, request, resident, trace):
                 # What was found before the reads counts: a container counts the file's own pages as taken afterwards.
                 getattr(clip, 'file_kept', False) or can_keep(Path(path).stat().st_size))
     finally:
-        stop_layer_window(trace)
         guard.disarm()
-        if reader is not None:
-            reader.close()
+        if (left := budget_left.close()) is not None:
+            loading['held_budget'] = left
     del tokens
     task = 'fl2va' if images is not None else 'ref2va' if request.get('h3_image_references') else task
     value = to_cache(encoded, prompt, task=task)
@@ -771,6 +740,8 @@ def _encode(args, request, resident, trace):
         from .media_conditioning import describe
         keyframe_metrics['conditioning_info'] = describe(value, **{
             k: request['geometry'][k] for k in ('width', 'height', 'frames')})
+    if (normalized is not None or early_reference is not None) and (memory := room.facts()):
+        keyframe_metrics['reference_memory'] = memory
     phase('encoder_save')
     output = Path(request['output'])
     output.parent.mkdir(parents=True, exist_ok=True)

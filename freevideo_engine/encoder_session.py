@@ -5,8 +5,8 @@ block mode chosen for the request never changes, because the two do not produce 
 real checkpoint. A retry therefore gives the forward more room by placing less, and the layers left in host
 memory are streamed in during the pass.
 """
-from . import text_encoder
-from .encoder_workspace import SharedMemorySpill, dedicated_room
+from . import room, text_encoder
+from .encoder_workspace import SMALLEST_CHUNK, SharedMemorySpill, dedicated_room
 
 
 def room_cap_for(bank, keep_bytes=10**9):
@@ -38,7 +38,7 @@ def encode_with_recovery(encoder, tokens, torch, phase, *, workspace, reader, gu
     from .adaptive import classify_failure
     from .encoder_memory import snapshot
     size = tokens.input_size()
-    attempts, mode, failed = [], None, False
+    attempts, mode, chunk, bare = [], None, None, False
     for index in range(max_attempts):
         if index and make_way is not None:
             room_cap_bytes, make_way = make_way(), None
@@ -65,10 +65,19 @@ def encode_with_recovery(encoder, tokens, torch, phase, *, workspace, reader, gu
             details['around_file_cache'] = placed['drive']
         if on_placed is not None:
             on_placed(details)
-        # With nothing of the encoder placed on the card another try would be the same one.
-        guard.arm(stops=index + 1 < max_attempts and need < capacity)
+        # With nothing of the encoder placed on the card another try would be the same one, but for smaller blocks.
+        if mode == 'blocks' and (bare or 1 < max_attempts == index + 1):
+            chunk = details['chunk'] = SMALLEST_CHUNK
+        bare = need >= capacity
+        stops = index + 1 < max_attempts and not bare
+        guard.arm(stops=stops)
+        capped = False
         try:
-            conditioning = text_encoder.encode(encoder, tokens, mode=mode)
+            # With another try after it, it takes no more of the card than there is: Windows would move the rest out without a word. The
+            # last one runs to its end although it is over the budget, unless it stands still for it.
+            with room.limited() if stops else room.pace.guard():
+                capped = stops and room.held()
+                conditioning = text_encoder.encode(encoder, tokens, mode=mode, **({'chunk': chunk} if chunk else {}))
             torch.cuda.synchronize()
             workspace.learn(mode, size, guard.used(), spilled=guard.spill is not None)
             return conditioning, attempts
@@ -82,12 +91,24 @@ def encode_with_recovery(encoder, tokens, torch, phase, *, workspace, reader, gu
             if index + 1 == max_attempts:
                 raise
             error_frames = error
+        except room.pace.Stopped as error:
+            record = snapshot(torch, encoder, windows_memory=True)
+            record.update(attempt=index + 1, kind='held_up', **error.record)
+            attempts.append(record)
+            phase('encoder_spill', gpu=record, encoder_attempts=list(attempts))
+            if index + 1 == max_attempts or mode != 'blocks' or chunk is not None:
+                raise
+            error_frames = error
         except Exception as error:
             failure = classify_failure(error)
             if failure['kind'] != 'gpu_oom':
                 raise
             record = snapshot(torch, encoder, windows_memory=True)
             record.update(attempt=index + 1, kind='gpu_oom', exception=failure['exception'])
+            if capped:
+                # Refused by our own limit: the next prompt of this length is given more room at once.
+                workspace.learn(mode, size, guard.used(), spilled=True)
+                record['held_to_budget'] = True
             attempts.append(record)
             phase('encoder_oom', gpu=record, encoder_attempts=list(attempts))
             if index + 1 == max_attempts:

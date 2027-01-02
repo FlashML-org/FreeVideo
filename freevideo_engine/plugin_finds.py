@@ -7,9 +7,12 @@ where it is. A run that finds nothing, or more than one thing, ends before the g
 
 With the person's own AI agent linked to the card (an input of the type "agent"), the agent is asked in place of that model, for any place
 that is chosen on a video."""
+from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
+import hashlib
 import math
+import threading
 
 from . import picture_size, plugin_edit
 
@@ -18,6 +21,44 @@ AGENT_OFF, AGENT = 'agent_off', dict(away='agent_away', busy='agent_busy', late=
 SAID = 300      # characters of why an agent could not do it
 WHOLE = .95     # of the picture: a place as large as this is no thing to follow, it is the picture
 MOST = 12       # places told to the page
+
+
+class Known:
+    """What the prompt model said of a picture and some words, in memory alone: what was looked for while the person wrote is there when the
+    run begins (plugin_finds_ahead), and one who asks the same meanwhile waits for that answer."""
+    KEPT, WAITS = 32, .1
+
+    def __init__(self):
+        self.lock, self.said, self.asking = threading.Lock(), OrderedDict(), {}
+
+    def answer(self, key, ask, stopped):
+        while True:
+            with self.lock:
+                if key in self.said:
+                    self.said.move_to_end(key)
+                    return self.said[key]
+                under_way = self.asking.get(key)
+                if under_way is None:
+                    done = self.asking[key] = threading.Event()
+                    break
+            while not under_way.wait(self.WAITS):
+                if stopped():
+                    return None
+        try:
+            made = ask()
+            if isinstance(made, dict) and made.get('state') in ('found', 'several', 'none'):      # no answer is asked for anew
+                with self.lock:
+                    self.said[key] = made
+                    while len(self.said) > self.KEPT:
+                        self.said.popitem(last=False)
+            return made
+        finally:
+            with self.lock:
+                self.asking.pop(key, None)
+            done.set()
+
+
+KNOWN = Known()
 
 
 def findable(node, port):
@@ -76,20 +117,39 @@ def look(node, values, ask, inputs, identity, find=None, agent=False):
         target = 'freevideo/plugin-ask/%s-find.png' % identity
         kept = Path(inputs) / target
         kept.parent.mkdir(parents=True, exist_ok=True)
+        parts = []
         try:
             shown = plugin_ask.frame(clip['part'] if isinstance(clip, dict) else clip, begins + at)
-            shown = picture_size.within(shown, plugin_ask.LONGER, Image.Resampling.LANCZOS)
+            full, shown = shown, picture_size.within(shown, plugin_ask.LONGER, Image.Resampling.LANCZOS)
             shown.save(kept, 'PNG')
-            made = find(str(values[words_of(node, port, agent)]), target, ask, **(dict(move=True) if moves and agent else {}))
+            words = str(values[words_of(node, port, agent)])
+
+            def closer(box):
+                wide, high = full.size
+                part = full.crop((int(box[0] * wide), int(box[1] * high), max(int(box[0] * wide) + 1, round(box[2] * wide)), max(int(box[1] * high) + 1, round(box[3] * high))))
+                larger = plugin_ask.LONGER / max(part.size)
+                name = 'freevideo/plugin-ask/%s-find-%d.png' % (identity, len(parts) + 1)
+                parts.append(Path(inputs) / name)
+                part.resize([max(1, round(side * larger)) for side in part.size], Image.Resampling.LANCZOS).save(parts[-1], 'PNG')
+                return name
+
+            def asked():        # the person's own agent is asked once only: each look is a question to it
+                return find(words, target, ask, **(dict(move=True) if moves else {}) if agent else dict(closer=closer))
+            if agent:       # asked anew each time: it may know more by then, and says itself what became of it
+                made = asked()
+            else:
+                key = hashlib.sha256(shown.tobytes() + repr((shown.size, words)).encode('utf-8', 'surrogatepass')).digest()
+                made = KNOWN.answer(key, asked, getattr(ask, 'stop', None) or (lambda: False))
         finally:
-            with suppress(OSError):
-                kept.unlink()
+            for one in (kept, *parts):
+                with suppress(OSError):
+                    one.unlink()
         made = made if isinstance(made, dict) else {}
         places, state = boxes(made.get('boxes')), made.get('state')
         if places:
             found[name] = dict(at=at, boxes=places)
         if state == 'several':
-            return found, given, SEVERAL, told
+            return found, given, SEVERAL, dict(told, at=at, boxes=places)
         if state != 'found' or not places:
             why = getattr(ask, 'why', None) if agent and state != 'none' else None
             if why in AGENT:

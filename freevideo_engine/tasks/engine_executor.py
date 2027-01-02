@@ -519,7 +519,7 @@ def _inputs(**values):
                   step_cache='none', upscale_factor='2', allow_empty_prompt=False, upscale_from='', upscale_to='',
                   fast_mode='none', shown_estimate=None, not_rewritten=False, requested_level=None, region_edit='',
                   attention='', chosen_set='', model='', model_lora='', model_sparse=None, not_used=None,
-                  video_model='', video_options=None, fps=None)
+                  video_model='', video_options=None, fps=None, step_rule='')
     inputs.update(values)
     return inputs
 

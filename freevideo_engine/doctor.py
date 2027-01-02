@@ -2,13 +2,14 @@
 import json
 import os
 import subprocess
+import time
 from contextlib import nullcontext
 from .hardware import detect, installed_backends
 from .log_tail import tail as log_tail
 from .paths import vdn_root, base_path, checkpoint_path
 from .locking import LOCK_ENV, runtime_lock
-from .kernel_capabilities import (app_start, identity, package_versions, readiness, receipt_path, temp_root,
-                                  view_root, with_previous)
+from .kernel_capabilities import (NO_RESULT, app_start, ended_loading, file_held, identity, package_versions, readiness,
+                                  receipt_path, temp_root, view_root, with_previous)
 from .monitoring import save
 from . import processes, subprocess_output
 
@@ -37,8 +38,33 @@ def run_probe(command, env, descriptor, timeouts=PROBE_TIMEOUTS):
                 raise
 
 
-def check(backend, env, descriptor):
-    """One kernel check in a process of its own, as a row of the receipt."""
+LOAD_AGAIN_AFTER = 2        # seconds; what kept a file from being loaded is often over by then
+HELD_AGAIN_AFTER = (4, 8)   # and then, while another program still has the file open
+
+
+def check(backend, env, descriptor, patient=True):
+    """One kernel check in a process of its own, as a row of the receipt. One that ended while Python or a library was still being
+    loaded has said nothing about the graphics card: it runs once more, and a few times more while another program has a file of it open
+    (`patient`: not where a check before this one already waited for that in vain). A kernel that ran and failed does not."""
+    row = _check(backend, env, descriptor)
+    if not _ended_loading(row):
+        return row
+    for loads, wait in enumerate((LOAD_AGAIN_AFTER, *(HELD_AGAIN_AFTER if patient else ())), 2):
+        if loads > 2 and not file_held(row):
+            break
+        time.sleep(wait)
+        row = dict(_check(backend, env, descriptor), loads=loads)
+    return row
+
+
+def _ended_loading(row):
+    from .local_build import refusal
+    if not ended_loading(row) or refusal('%s\n%s' % (row.get('error'), row.get('stderr_tail'))):
+        return False            # refused by Windows: on_the_compatible_route() has the answer to that
+    return True
+
+
+def _check(backend, env, descriptor):
     # The check finds this source itself (through the launch view, as compilers need): ComfyUI
     # loads the engine by file location and starts without PYTHONPATH.
     command = processes.module_command('freevideo_engine.probe', backend)
@@ -49,7 +75,7 @@ def check(backend, env, descriptor):
             if not isinstance(row, dict) or row.get('backend') != backend:
                 raise ValueError('Malformed kernel probe result')
         except (ValueError, IndexError):
-            row = {'backend': backend, 'status': 'error', 'error': 'Kernel probe produced no valid result'}
+            row = {'backend': backend, 'status': 'error', 'error': NO_RESULT}
         if child.returncode or row.get('status') != 'complete':
             row.update(status='error', returncode=child.returncode,
                        stdout_tail=log_tail(child.stdout, 4000), stderr_tail=log_tail(child.stderr, 8000))
@@ -117,7 +143,8 @@ def doctor(*, probe=False, hardware=None, backends=None, progress=None, lease=No
             for index, backend in enumerate(probes):
                 if progress:
                     progress('GPU tests running', index, len(probes))
-                result['kernel_probes'].append(check(backend, env, descriptor))
+                in_vain = any(row.get('loads', 1) > 2 and file_held(row) for row in result['kernel_probes'])
+                result['kernel_probes'].append(check(backend, env, descriptor, patient=not in_vain))
                 if progress:
                     progress('GPU tests running', index + 1, len(probes))
             on_the_compatible_route(result['kernel_probes'], env, descriptor)

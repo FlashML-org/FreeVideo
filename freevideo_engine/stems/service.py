@@ -118,9 +118,16 @@ def separate(source, out_dir, *, server=None, cancelled=lambda: False, phase=lam
     try:
         # Listed while it splits; a video that starts stops it, so it never makes the GPU busy for others.
         with ACTIVITY.using('audio', task='stems', owner='stems', yields=True):
-            from ..oom_guard import oom_guard
+            from ..oom_guard import Waits, oom_guard
             return oom_guard('audio', lambda floor: _run(source, out_dir, server, cancelled, root, machine, floor), True,
-                             server=server, label='stems')
+                             server=server, label='stems', waits=Waits(
+                                 'stems', device=machine.get('gpu_uuid'), stopped=lambda: cancelled() or ACTIVE.preempted,
+                                 said=lambda waits: phase('waiting_card' if waits else 'separating'))
+                             if machine.get('device_backend') != 'mps' else None)
+    except InterruptedError:
+        if ACTIVE.preempted and not cancelled():
+            raise Preempted() from None
+        raise
     except BlockingIOError:
         raise Preempted() from None
     finally:

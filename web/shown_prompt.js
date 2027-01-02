@@ -30,7 +30,7 @@ function namesBack(sent) {
     const text = sent.trimStart();
     const end = DEFINED.exec(text) ?? AFTER.exec(text);
     const cut = end ? end.index + end[0].length : text.length;
-    const names = new Map([...text.slice(0, cut).matchAll(/<Subject (\d+)> is ([^\n]*?)[:.](?=\s|$)/g)].map(found => [found[1], found[2]]));
+    const names = new Map([...text.slice(0, cut).matchAll(/<Subject (\d+)> is ([^\n]*?)(?: \(also called [^()\n]*\))?[:.](?=\s|$)/g)].map(found => [found[1], found[2]]));
     let body = text.slice(cut);
     if (!body.trim()) return [...names.values()].map(name => '@' + name).join(' ');
     const field = VISUAL_FIELD.exec(body);

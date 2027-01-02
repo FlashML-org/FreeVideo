@@ -1,6 +1,6 @@
 """A page service that is alive, writes nothing and never listens: what the launcher makes of it. No card is needed.
 
-    python silent_start.py <source> <a new folder>
+    python silent_start.py <source> <a new folder> [early | stuck | without | rest]      (one part of it; without a word all of it)
 
 The launcher's own Controller starts the real page service of a copy of <source>, in this Python, the way the packaged launcher does on
 Windows: suspended, put in its Job, then let go. The copy differs in one thing: it can be told to stand still at a start, before
@@ -31,6 +31,10 @@ import time
 from unittest.mock import patch
 
 WINDOWS = os.name == 'nt'
+PARTS = ('early', 'stuck', 'without', 'rest')
+PART = sys.argv[3] if len(sys.argv) > 3 else None
+if PART not in (None, *PARTS):
+    raise SystemExit('no such part: ' + PART)
 IDLE, LIMIT = (12, 60) if WINDOWS else (4, 18)     # seconds until a start that does nothing is given up for the one more start (90 in the product), and until it has run out (600)
 SOURCE, PLACE = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 COPY, TOLD = PLACE / 'source', PLACE / 'told'
@@ -330,6 +334,12 @@ def as_it_is():
         say(len(notes) == 2 and 'nothing listens' in str(notes[0].get('start_checks')) and notes[1].get('started_again') is True, 'both starts keep their note')
     opened, alive, _, took = case('slow', ('slow', 1))
     say(opened and len(alive) == 1 and took > 2 * IDLE, 'it loads slowly and reads all the while: no second start, it opens')
+
+
+def stuck():
+    """Each of its starts stands still."""
+    if AGAIN is None:
+        return
     opened, alive, error, _ = case('suspended', ('slow', 9), frozen=2)
     say(not opened and len(alive) == 2, 'another program suspends each start while it loads: one more start, no third')
     if WINDOWS and TELLS:
@@ -352,6 +362,10 @@ def turned_off():
             opened, alive, error, _ = case(where + '-off', (where, 9))
             say(not opened and len(alive) == 1 and words in error and 'nothing listens' in error, 'no second start (%s): one start, and the report says where it stands' % where)
             say(str(PLACE) not in error, 'the report names no folder')
+
+
+def held_off():
+    """The same for a process that another program holds."""
     if WINDOWS:
         with without(win32, 'HELD_SECONDS'):
             if AGAIN is not None:
@@ -409,11 +423,13 @@ def main():
     with patch.object(launcher, 'START_WAIT_LIMIT_SECONDS', LIMIT), patch.object(launcher, 'START_WAIT_SECONDS', LIMIT):
         for one in more:
             one.start()
-        as_it_is()
-        turned_off()
-    if hasattr(start_steps, 'IDLE_FAULTS') and (WINDOWS or os.environ.get('SILENT_REST')):
+        for name, part in ('early', as_it_is), ('stuck', stuck), ('without', turned_off), ('rest', held_off):
+            if PART in (None, name):
+                part()
+    last = PART in (None, 'rest')
+    if last and hasattr(start_steps, 'IDLE_FAULTS') and (WINDOWS or os.environ.get('SILENT_REST')):
         at_rest()
-    if WINDOWS:
+    if last and WINDOWS:
         used()
         if ANSWERS.is_file():
             same_answers()

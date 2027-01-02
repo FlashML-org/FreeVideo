@@ -19,12 +19,6 @@ MLP_WORKING_BYTES = 256 * 2**20
 # The limits above were sized for the 3 GiB trial pool. A larger live pool
 # scales them by the same ratio; a smaller one keeps them as they are.
 REFERENCE_POOL_BYTES = 3 * 2**30
-# Released buffers the allocator may keep between two slices, so that the next slice takes the same ones: giving
-# 128 MiB back to the system after every slice and asking for it again takes several times as long as the slice's own
-# product. The MLP's share of the pool above (no more than one projection's buffers are kept while it is in use).
-KEPT_BUFFER_BYTES = 256 * 2**20
-# With less than this available in the system, nothing is kept: every slice gives its buffers back.
-KEEP_ABOVE_AVAILABLE_BYTES = 2 * 2**30
 # Output rows of one slice never drop below this, however large the assembled
 # output is: one row per slice means one decode, fence and cache release each.
 MIN_SLICE_ROWS = 256
@@ -62,20 +56,6 @@ def pool_scale(pool_bytes):
     if type(pool_bytes) is not int or pool_bytes < 1:
         raise ValueError('Expected a positive encoder pool size')
     return max(1, pool_bytes // REFERENCE_POOL_BYTES)
-
-
-def buffer_release(backend, pool, available, stats=None):
-    """The call after a slice: gives the allocator's released buffers back when they are more than the share kept for the
-    next slice, or when the system is short of memory. `available()`: the system's available bytes. `stats` counts the
-    slices and the times all was given back: as many of both means that nothing was kept."""
-    stats = {} if stats is None else stats
-    stats.update(buffer_releases=0, buffers_given_back=0)
-    def release():
-        stats['buffer_releases'] += 1
-        if backend.cached_bytes() > KEPT_BUFFER_BYTES * pool or available() < KEEP_ABOVE_AVAILABLE_BYTES:
-            stats['buffers_given_back'] += 1
-            backend.empty_cache()
-    return release
 
 
 def linear_plan(tokens, inputs, outputs, itemsize=4, *, packed_columns=None, packed_rows=None, pool=1):
@@ -187,15 +167,14 @@ class _Restore:
 
 
 def install(linears, layers, *, decoder, quantized_type, backend, guard, release, reader_stats,
-            pool_bytes=None, release_buffers=None):
+            pool_bytes=None):
     """Select before the layer's forward looks up its projection/MLP callable.
 
     Below the thresholds do not assign anything: the weight reader's forward
-    and the MLP's own forward remain intact. `release_buffers` runs after every slice (default: give all back). MLP selection occurs at the
+    and the MLP's own forward remain intact. MLP selection occurs at the
     parent layer because Module reads its own forward before pre-hooks.
     """
     pool = pool_scale(pool_bytes)
-    release_buffers = release_buffers or backend.empty_cache
     stats = dict(pool_scale=pool, linear_sliced_calls=0, linear_slices=0, mlp_sliced_calls=0, mlp_slices=0,
                  plans=[], full_linear_max_bytes=FULL_LINEAR_MAX_BYTES * pool,
                  linear_working_bytes=LINEAR_WORKING_BYTES * pool,
@@ -243,7 +222,7 @@ def install(linears, layers, *, decoder, quantized_type, backend, guard, release
                 return weight
 
             def cleanup():
-                release_buffers()
+                backend.empty_cache()
                 release()
 
             stats['linear_sliced_calls'] += 1
@@ -275,7 +254,7 @@ def install(linears, layers, *, decoder, quantized_type, backend, guard, release
                 stats['mlp_sliced_calls'] += 1
                 stats['mlp_slices'] += (input.shape[1] + selected['token_rows'] - 1) // selected['token_rows']
                 return sliced_mlp(input, selected['token_rows'], original,
-                                  synchronize=backend.synchronize, release=release_buffers)
+                                  synchronize=backend.synchronize, release=backend.empty_cache)
 
             mlp.forward = types.MethodType(forward, mlp)
             active = True

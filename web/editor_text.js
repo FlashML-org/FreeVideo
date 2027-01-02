@@ -79,8 +79,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
     const speechFailed=()=>t('Could not create subtitles. Try again; if it keeps failing, report the problem.','未能生成字幕。请重试；仍然失败时，请提交问题。'),speechSilent=()=>t('No speech found','未检测到说话声');
     const speechDisk=()=>t('The disk is full. Free some space, then try again.','磁盘空间不足，请清理出空间后重试。');
     // Causes the person can act on are named and carry no issue button; anything else is unexplained.
-    const speechReasons={no_sound:speechSilent,language:()=>t('Language not supported yet','暂不支持这种语言'),too_long:()=>t('Auto subtitles work on up to 2 hours of sound.','自动字幕最多处理 2 小时的声音。'),
-        source_missing:()=>t('A source file is missing. Import the file again, then use it in place of the old clip on the timeline.','有素材的原文件找不到了。请重新导入这个文件，再换掉时间线上原来的片段。'),unreadable:()=>t('The sound in a clip could not be read, so subtitles were not created. Remove or replace the clip, then try again.','有素材的声音无法读取，未能生成字幕。请移除或更换这个素材后重试。'),disk_full:speechDisk};
+    const speechReasons={no_sound:speechSilent,language:()=>t('Language not supported yet','暂不支持这种语言'),        source_missing:()=>t('A source file is missing. Import the file again, then use it in place of the old clip on the timeline.','有素材的原文件找不到了。请重新导入这个文件，再换掉时间线上原来的片段。'),unreadable:()=>t('The sound in a clip could not be read, so subtitles were not created. Remove or replace the clip, then try again.','有素材的声音无法读取，未能生成字幕。请移除或更换这个素材后重试。'),disk_full:speechDisk};
     const speechReason=reason=>(Object.hasOwn(speechReasons,reason)?speechReasons[reason]:speechFailed)();
     function speechResult(job){
         if(job.state==='running'){speechLabel(job.fraction);return true;}
@@ -156,7 +155,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
         const font=el('select','fv-ed-text-font');font.setAttribute('aria-label',t('Font','字体'));
         for(const key of FONT_KEYS){const option=el('option','',names[key]);option.value=key;option.style.fontFamily=textFontStack(key);font.append(option);}
         font.onchange=()=>modifyStyle({font:font.value});host.append(row(t('Font','字体'),skinSelect(font)));
-        const sizeNumber=number({min:16,max:200,step:1,label:t('Size','大小'),onChange:v=>modifyStyle({size:v/1080})});
+        const sizeNumber=number({min:16,max:1080,step:1,label:t('Size','大小'),onChange:v=>modifyStyle({size:v/1080})});
         const size=slider({min:16,max:200,value:kind==='text'?64:44,onInput:v=>{sizeNumber.value=Math.round(v);modifyStyle({size:v/1080},true);},onChange:v=>modifyStyle({size:v/1080})});
         size.input.classList.add('fv-ed-text-size');host.append(row(t('Size','大小'),size,sizeNumber));
         const colors=el('div','fv-ed-text-colors');
@@ -375,7 +374,7 @@ export function createEditorText({element,state,t,actions,adjust,player,toolbar,
     boundsLayer.onpointermove=e=>{
         if(!drag||drag.pointer!==e.pointerId)return;e.preventDefault();const d=drag,dx=(e.clientX-d.x)/d.rect.width,dy=(e.clientY-d.y)/d.rect.height;
         boundsLayer.querySelectorAll('.fv-ed-text-guide').forEach(n=>n.remove());let change;
-        if(d.corner){const horizontal=dx*(d.corner.includes('r')?1:-1),vertical=dy*(d.corner.includes('b')?1:-1);change={size:clamp(d.style.size*(1+3*(Math.abs(horizontal)>Math.abs(vertical)?horizontal:vertical)),16/1080,200/1080)};}
+        if(d.corner){const horizontal=dx*(d.corner.includes('r')?1:-1),vertical=dy*(d.corner.includes('b')?1:-1);change={size:clamp(d.style.size*(1+3*(Math.abs(horizontal)>Math.abs(vertical)?horizontal:vertical)),16/1080,1)};}
         else if(d.kind==='subtitle'){change={margin:clamp(d.style.margin+(d.style.position==='bottom'?-dy:dy),0,1)};}
         else{change={x:clamp(d.style.x+dx,0,1),y:clamp(d.style.y+dy,0,1)};const l=layouts.get(d.id);for(const axis of ['x','y']){
             const half=(l?.bounds[axis==='x'?2:3]||0)/(axis==='x'?state.record.width:state.record.height)/2;

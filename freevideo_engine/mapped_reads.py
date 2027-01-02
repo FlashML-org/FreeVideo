@@ -19,7 +19,7 @@ import stat
 import sys
 import threading
 
-from .around_cache import supported
+from .room.disk import supported
 from . import streamed_weights
 from .streamed_weights import SafetensorLayers, _file_identity, _STRONG
 

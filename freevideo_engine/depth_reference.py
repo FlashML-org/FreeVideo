@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from . import picture_size, processes, video_colour, video_threads
+from . import picture_size, processes, room, video_colour, video_threads
 from .editor_frames import orientation, shown_pixels, shown_size
 from .hdr_frames import is_hdr
 from .paths import data_root
@@ -457,9 +457,6 @@ def _infer(source, stage, video, weights, device, emit, check):
     if device == 'cuda':
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA is unavailable for depth reference; select the CPU backend to use FP32')
-        # Tried with what the card has: only a real failure sends it to the processor (_convert).
-        from .stems.separate import card_ready
-        card_ready()
     torch.set_num_threads(min(8, os.cpu_count() or 1))
     shape = (video['frames'], video['height'], video['width'])
     from .disk_space import free_bytes
@@ -487,6 +484,7 @@ def _infer(source, stage, video, weights, device, emit, check):
                 small[count] = torch.nn.functional.interpolate(torch.from_numpy(depth)[None, None],
                                                                (136, 240), mode='area')[0, 0].numpy()
                 count += 1
+                room.beat('depth', count, 'frame', left=video['frames'] - count)
                 emit(done=count, total=video['frames'], unit='frames', phase='depth_reference',
                      detail='%d/%d frames' % (count, video['frames']))
             if count != video['frames']:
@@ -573,10 +571,11 @@ def _convert_depth(source, root, work, cache, device, emit, check):
         stage.mkdir()
         with _lock(Path(os.environ.get('FREEVIDEO_LOCK_PATH', root / 'engine.lock')), check, inherit=True):
             try:
-                metrics = _infer(source, stage, video, weights, device, emit, check)
+                # Tried with what the card has: only what really does not fit sends it to the processor (_convert).
+                with room.limited(keep=256 * 2**20), room.pace.guard():
+                    metrics = _infer(source, stage, video, weights, device, emit, check)
             except Exception as error:
-                from .stems.separate import card_full
-                if device != 'cuda' or not card_full(error):
+                if device != 'cuda' or not (room.card_full(error) or isinstance(error, room.pace.Stopped)):
                     raise
                 # Without the cause: its traceback holds the model and its tensors on the card.
                 ran_out = _CardRanOut(str(error)[:300])

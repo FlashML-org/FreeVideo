@@ -510,6 +510,19 @@ def connection():
     return connection_of(data_root)
 
 
+def settings_file():
+    """Where the speed limit for all downloads is kept, or None; the launcher's session puts its own here as well."""
+    from .paths import data_root
+    return settings_file_of(data_root)
+
+
+def settings_file_of(folder):
+    try:
+        return str(folder() / 'download-settings.json')
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def connection_of(folder):
     from .download_settings import read
     try:
@@ -1072,7 +1085,8 @@ def fetch(candidates, target, sha256, size, report, root, operation, *, cancelle
             elif done > switch['done']:
                 switch['on'] = False
         report(done, total, speed, switching=switch['on'])
-    settings = dict(quiet=True, resource_check=cancelled, event_callback=on_event, resolve_url=resolved_url, proxy_mode=connection())
+    settings = dict(quiet=True, resource_check=cancelled, event_callback=on_event, resolve_url=resolved_url, proxy_mode=connection(),
+                    limits_path=settings_file())
     rates = route_rates(candidates, settings) if size >= PROBE_MIN_BYTES else {}
     if rates:
         settings['route_rates'] = rates   # network.download starts on the fastest source and route

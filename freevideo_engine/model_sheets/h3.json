@@ -1,0 +1,160 @@
+{
+ "schema": 1,
+ "id": "h3",
+ "label": "MiniMax H3",
+ "kind": "video",
+ "sound": true,
+ "program": null,
+ "license": {
+  "name": "MiniMax H3 Community License Agreement",
+  "url": "https://huggingface.co/OpenVDN/vdn-minimax-h3-edge/blob/main/LICENSE",
+  "consent": true,
+  "words": {
+   "en": "MiniMax H3 Community License Agreement",
+   "zh": "MiniMax H3 社区许可协议"
+  },
+  "of": {
+   "en": "MiniMax H3 model",
+   "zh": "MiniMax H3 模型"
+  },
+  "note": {
+   "en": "The MiniMax H3 Community License Agreement grants rights only outside the European Union, the United Kingdom, the Republic of Korea and the United States, and restricts how the model and its outputs may be used (for example, content posted publicly must be disclosed as AI-generated, and outputs may not be used to improve other AI models). See the agreement and its Exhibit A.",
+   "zh": "MiniMax H3 社区许可协议只授权在欧盟、英国、韩国和美国以外的地区使用，并对模型及其生成内容的用途有限制（例如公开发布生成的内容时须标明由 AI 生成，生成的内容不得用于改进其他 AI 模型），详见协议原文及附件 A。"
+  },
+  "also": [
+   {
+    "of": {
+     "en": "H3 text encoder",
+     "zh": "H3 文本编码器"
+    },
+    "name": {
+     "en": "MiniMax H3 Community License Agreement, with the Qwen3-VL Apache License 2.0 notice",
+     "zh": "MiniMax H3 社区许可协议，附 Qwen3-VL 的 Apache 2.0 声明"
+    },
+    "url": "https://huggingface.co/t8star/Vdn-Minimax-H3-Comfy/blob/main/LICENSE"
+   },
+   {
+    "of": "NVIDIA CUDA",
+    "name": {
+     "en": "NVIDIA CUDA Toolkit End User License Agreement",
+     "zh": "NVIDIA CUDA 工具包最终用户许可协议"
+    },
+    "url": "https://docs.nvidia.com/cuda/eula/index.html"
+   }
+  ]
+ },
+ "files": "model_files.json",
+ "parts": {
+  "text": {
+   "own": "freevideo_engine.text_encoder.loader:load_model",
+   "weights": [
+    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+   ]
+  },
+  "model": {
+   "own": "freevideo_engine.base_model:skeleton",
+   "weights": [
+    "h3-base/transformer/diffusion_pytorch_model-00001-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00002-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00003-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00004-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00005-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00006-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00007-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00008-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00009-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00010-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00011-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00012-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00013-of-00014.safetensors",
+    "h3-base/transformer/diffusion_pytorch_model-00014-of-00014.safetensors"
+   ]
+  },
+  "decode": {
+   "own": "freevideo_engine.decode:decode_to_file",
+   "weights": [
+    "h3-base/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+    "h3-base/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+    "h3-base/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+    "h3-base/audio_vae/diffusion_pytorch_model.safetensors"
+   ]
+  }
+ },
+ "names": [],
+ "sampling": {
+  "method": "flow-euler",
+  "steps": {
+   "usual": 8,
+   "least": 2,
+   "most": null
+  },
+  "shift": null,
+  "guidance": null,
+  "negative": "none"
+ },
+ "does": {
+  "side": {
+   "multiple": 32,
+   "min": 256,
+   "max": 16384
+  },
+  "size": {
+   "usual": 0.98
+  },
+  "rates": [
+   {
+    "fps": 24,
+    "step": 17,
+    "plus": 5,
+    "least": 39,
+    "tail": 0
+   }
+  ],
+  "seconds": {
+   "usual": 10.0
+  },
+  "takes": {
+   "first": 1,
+   "last": 1,
+   "middle": 9,
+   "references": 32
+  },
+  "references": {
+   "image": {
+    "most": 32
+   },
+   "video": {
+    "most": 32
+   },
+   "audio": {
+    "most": 32
+   }
+  },
+  "state": {
+   "channels": 24,
+   "cell": 16,
+   "redraw_cell": 32
+  },
+  "ways": [
+   "second_pass",
+   "extend",
+   "redraw",
+   "step_cache",
+   "fast",
+   "lora",
+   "preview",
+   "parts",
+   "swap"
+  ]
+ },
+ "words": "h3",
+ "needs": {
+  "vendor": [
+   "nvidia",
+   "amd",
+   "apple"
+  ]
+ },
+ "room": [],
+ "feed": null
+}

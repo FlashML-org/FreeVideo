@@ -119,6 +119,8 @@ def clean_words(own, sent, *, loras=False):
     sent: as the model was given them, which may be a rewrite. loras: its trigger words may stand in what was sent."""
     if library._DEFINITIONS.match(sent):
         rows, subjects, body = _people(sent)
+        if ' (also called ' in sent[:len(sent) - len(body)]:
+            return None                 # written only where another name of somebody stands in the words without its "@"
     else:
         rows, subjects, body = [], {}, sent
     if own is None:

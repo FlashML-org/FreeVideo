@@ -12,7 +12,7 @@ import time
 
 from . import LINE_LIMIT, card_room, card_steps, keep, reference_fit
 from .failure import Context, built_kernel_failed, classify_exception, ended_short, exception_details, host_memory_shortage, safe_plan
-from .step_preview import LIMIT as PREVIEW_LIMIT
+from ..sampling_preview import LIMIT as PREVIEW_LIMIT
 from ..picture_open import open_picture
 from ..system import windows
 
@@ -421,7 +421,7 @@ def placement(runner):
     """What the picture under way was planned with, for card_room.Watch (H3 Image says its own, see note)."""
     plan = getattr(runner, 'last_plan', None)
     return dict(room_bytes=getattr(plan, 'budget_bytes', None), resident_layers=getattr(plan, 'dit_resident_layers', None),
-                given_layers=card_steps.given)
+                given_layers=card_steps.given, given_bytes=card_steps.gave)
 
 
 def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None, factory=None, h3_factory=None,
@@ -509,7 +509,7 @@ def serve(pack_dir, *, device='cuda', idle_seconds=45., stream=None, output=None
             started = time.monotonic()
             context = Context('generate', value)
             result = None
-            card_steps.given, made = 0, True
+            card_steps.given, card_steps.gave, made = 0, 0, True
             card_room.lift(value.get('without_limit'))
             card = card_room.Watch(send, lambda: placement(runner))
             try:

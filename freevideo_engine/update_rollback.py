@@ -17,6 +17,7 @@ import sys
 import time
 
 from .long_paths import io_path
+from .shared_file import remove
 
 LEDGER = 'versions.json'
 LEDGER_COPY = 'versions.kept.json'
@@ -715,7 +716,7 @@ def stopped_anywhere(root):
 
 def forget_stop(root):
     try:
-        io_path(_updates(root) / STOPPED).unlink()
+        remove(io_path(_updates(root) / STOPPED))      # the window's own thread may be reading it
     except OSError:
         pass
 
@@ -727,7 +728,7 @@ def stop_ended(root, build):
     if not note or build.get('built_at', 0) <= note['built_at']:
         return None
     try:
-        io_path(_updates(root) / STOPPED).unlink()
+        remove(io_path(_updates(root) / STOPPED))
     except OSError:
         return None     # it would be done again at every start, over what the person chose since
     return _setting(note) if note.get('on') is True else None

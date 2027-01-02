@@ -7,6 +7,9 @@ import { KEYWORDS, keywordList, keywordSource } from './i18n.js';
 // A line may say until when (0:02-0:05, 0:02 - 0:05:): it begins at the first.
 const TIME = /^[ \t　]*(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?(?:[ \t　]*[-\u2013\u2014~\uff5e\u301c\u5230\u81f3][ \t　]*\d{1,3}:[0-5]\d(?:\.\d{1,3})?(?!\d)[:：]?)?(?![\d.:])[ \t　]*([^\r\n]*)$/;
 const LOOSE = /^[ \t　]*\d{1,3}:\d{1,2}(?![\d:])/;
+// The shape of the picture at the start of a line ("9:16 vertical", "16:9, film grain"): no time, unless the times before it lead up to it.
+const SHAPE = /^[ \t　]*(1:1|16:9|9:16|4:3|3:4|3:2|2:3|4:5|5:4|21:9|9:21|2:1|1:2|16:10)(?![\d.:]|[ \t　]*[-\u2013\u2014~\uff5e\u301c\u5230\u81f3][ \t　]*\d)/;
+const LEADS_UP = 30;      // seconds
 const SPEECH = /^@?([^:：\s　][^:：]{0,11}?)[ \t　]*[:：][ \t　]*(\S[^\r\n]*)$/;
 const NAME_BREAK = /[,.;!?，。；！？]/;
 const WRITTEN = /\[Shot \d+\]|\bAt \d{2,}:\d{2}\.\d{3}/;
@@ -214,12 +217,26 @@ function sentence(words) {
     return words + (CJK.test(words) ? '。' : '.');
 }
 
+// The places in `rows` (the lines of a text) of those that begin with the shape of the picture.
+function shapeLines(rows) {
+    const found = new Set();
+    let before = null;
+    rows.forEach((row, index) => {
+        const shape = SHAPE.exec(row), time = TIME.exec(row);
+        const [minutes, seconds] = (shape ? shape[1].split(':') : time ? time.slice(1, 3) : [0, 0]).map(Number), at = minutes * 60 + seconds;
+        if (shape && (before === null || at <= before || at - before > LEADS_UP)) found.add(index);
+        else if (time) before = at;
+    });
+    return found;
+}
+
 export function parse(text, cutWords = KEYWORDS.cut) {
     const head = [], lines = [], errors = [], {line: CUT, bare: CUT_BARE} = cuts(cutWords);
-    text.split(/\r\n|\r|\n/).forEach((raw, index) => {
-        const n = index + 1, found = TIME.exec(raw);
+    const rows = text.split(/\r\n|\r|\n/), shapes = shapeLines(rows);
+    rows.forEach((raw, index) => {
+        const n = index + 1, shape = shapes.has(index), found = shape ? null : TIME.exec(raw);
         if (!found) {
-            if (LOOSE.test(raw)) errors.push({line: n, code: 'bad_time'});
+            if (!shape && LOOSE.test(raw)) errors.push({line: n, code: 'bad_time'});
             else if (raw.trim()) head.push(raw.trim());
             return;
         }

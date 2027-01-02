@@ -21,13 +21,16 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import threading
 from types import SimpleNamespace
+import weakref
 
 from aiohttp import web, WSMsgType
 from aiohttp.abc import AbstractAccessLogger
 
 from . import host, open_lines, proxy_identity, route_groups, service_ready, start_steps, startup_work
 from .app_entry import CREATE
+from .system import windows
 
 WEB = Path(__file__).resolve().parents[1] / 'web'
 STATIC = '/fv/'
@@ -40,6 +43,24 @@ def file_hash(path):
         for block in iter(lambda: file.read(1 << 20), b''):
             digest.update(block)
     return digest.hexdigest()[:16]
+
+
+def ready_threads(count=None):
+    """The threads behind asyncio.to_thread, all of them running before anything else is begun.
+
+    Windows lets a new thread run nothing while a library is being loaded, which takes seconds the first time. asyncio makes its
+    threads only when a request needs one, and waits for it on the loop: the page then stood still until the library was there."""
+    from concurrent.futures import ThreadPoolExecutor
+    count = count or min(32, (os.cpu_count() or 1) + 4)         # as many as asyncio's own would have
+    pool, go = ThreadPoolExecutor(count, thread_name_prefix='asyncio'), threading.Event()
+    try:
+        for _ in range(count):
+            pool.submit(go.wait)        # held, so that the next one needs another thread
+    except RuntimeError:                # no more of them to be had: those that are there do
+        pass
+    finally:
+        go.set()
+    return pool
 
 
 class PageFiles:
@@ -109,6 +130,7 @@ class PageHost:
         self.app['page_host'] = self
         self.app['any_site'] = []
         self.sockets = {}
+        self.local_pages = weakref.WeakSet()    # the sockets of pages opened on this computer, not through the access proxy
         self.client_id = None
         self.loop = None
         self.app.on_startup.append(self._started)
@@ -116,6 +138,8 @@ class PageHost:
 
     async def _started(self, app):
         self.loop = asyncio.get_running_loop()
+        if windows():
+            self.loop.set_default_executor(ready_threads())
 
     def add_own_routes(self):
         """The service's own routes; added last so FreeVideo's route groups are matched first."""
@@ -165,6 +189,9 @@ class PageHost:
             ws = web.WebSocketResponse(heartbeat=30)
             await ws.prepare(request)
             self.sockets[sid] = ws
+            from . import private_routes
+            if private_routes.here(request):
+                self.local_pages.add(ws)
             self.client_id = sid
             try:
                 await ws.send_json(dict(type='status', data=dict(status=dict(exec_info=dict(queue_remaining=0)), sid=sid)))
@@ -174,6 +201,7 @@ class PageHost:
                     elif message.type == WSMsgType.ERROR:
                         break
             finally:
+                self.local_pages.discard(ws)
                 if self.sockets.get(sid) is ws:
                     del self.sockets[sid]
             return ws
@@ -204,6 +232,17 @@ class PageHost:
             self.loop.create_task(self.send(event, data, sid))
         else:
             asyncio.run_coroutine_threadsafe(self.send(event, data, sid), self.loop)
+
+    def tell_local(self, event):
+        """The bare word `event` to the pages of this computer, from any thread; no other device learns of it."""
+        async def tell():
+            for ws in list(self.local_pages):
+                try:
+                    await ws.send_str(json.dumps(dict(type=event, data={})))
+                except (ConnectionError, RuntimeError):
+                    pass
+        if self.loop is not None and not self.loop.is_closed():
+            asyncio.run_coroutine_threadsafe(tell(), self.loop)
 
     def send_progress_text(self, text, node_id, sid=None):
         self.send_sync('progress_text', dict(node=node_id, text=text), sid)
@@ -384,8 +423,11 @@ def main(argv=None):
     start_steps.step('loopback')
     page = build(args.base, models=args.models, listen=args.listen, port=args.port, engine=os.environ.get('FREEVIDEO_INSTALL_ENGINE'),
                  engine_python=os.environ.get('FREEVIDEO_INSTALL_PYTHON'), engine_source=os.environ.get('FREEVIDEO_INSTALL_SOURCE'))
-    from . import kept_queue
+    from . import kept_queue, later
+    page.app.on_startup.append(later.started)
     page.app.on_startup.append(kept_queue.started)
+    page.app.on_startup.append(later.begun)
+    page.app.on_cleanup.append(later.ended)
     start_steps.step('built')
     page.app.on_startup.append(startup_work.started)
     if 'torch' in sys.modules:

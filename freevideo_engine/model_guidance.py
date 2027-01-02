@@ -514,12 +514,17 @@ def share_files():
     return {k: files[k] for k in PACKAGE_KEYS}
 
 
+_shares_read = {}        # a file of the package: the same for as long as this runs, and the launcher's window asks several times a second
+
+
 @plain_errors
 def _shares():
     path = io_path(Path(__file__).with_name('model_shares.json'))
-    if not path.exists():
-        return {}
-    return json.loads(path.read_text(encoding='utf-8'))
+    if str(path) not in _shares_read:
+        if not path.exists():
+            return {}
+        _shares_read[str(path)] = path.read_text(encoding='utf-8')
+    return json.loads(_shares_read[str(path)])
 
 
 def cloud_models():

@@ -33,6 +33,8 @@ PIXELS = (.5, .75, .98, 1.5, 2)
 SECONDS = (2, 7200)
 FIELDS = ('slot', 'id', 'by', 'params', 'where', 'on')
 
+OFFICIAL = re.compile(r'(?i)\bofficial\b|官方')      # what a plugin and its pieces do not call themselves
+
 
 def named(name, taken=()):
     """A name as it may be kept: one line of at most NAME characters, a number added when it is taken; '' for nothing.
@@ -349,10 +351,11 @@ class Sets:
                 del value['waiting']
         self.change(change)
 
-    def keep(self, name, stack, before=None):
-        """A set of one's own; `before`: what its count of steps took away (level_choices.move)."""
+    def keep(self, name, stack, before=None, brought=None):
+        """A set of one's own; `before`: what its count of steps took away (level_choices.move). `brought`: which set of a plugin it was
+        made of (accel_page.Page.wear_set)."""
         def change(value):
-            row = dict(new_set(value, name, stack), **(dict(before=before) if before else {}))
+            row = dict(new_set(value, name, stack), **(dict(before=before) if before else {}), **(dict(brought=brought) if brought else {}))
             value['sets'] = value['sets'] + [row]
             return row
         return self.change(change)

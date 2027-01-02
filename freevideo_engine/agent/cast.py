@@ -3,9 +3,10 @@
 One JSON file per card under <jobs>/cast, written atomically under Jobs' lock,
 the same way films are kept. Pictures and voices enter a card only as input
 references (a file under ComfyUI input, or a saved library video); a card never
-stores or shows a local path. Deleting leaves only a tombstone in cast/.deleted:
-the card's id, when it went and its operation receipts, never its name,
-description, pictures or voice.
+stores or shows a local path. A deleted card waits in Recently deleted (cast_bin.Bin)
+and leaves a tombstone in cast/.deleted: the card's id, when it went and its
+operation receipts, never its name, description, pictures or voice. The tombstone
+is all that stays once its time is over.
 """
 from copy import deepcopy
 import hashlib
@@ -20,6 +21,7 @@ import threading
 import uuid
 
 from . import assets, errors, operation_receipts, schema, spec, voice_clean
+from .cast_bin import Bin
 from .jobs import ACTIVE, DONE, JobError, iso
 from .. import picture_size, reference_words, shared_file, work_tags
 from ..picture_open import open_picture
@@ -28,7 +30,7 @@ CARD = re.compile(r'c[0-9a-f]{12}')
 KINDS = ('character', 'setting', 'prop', 'image')
 ORIGINS = ('user', 'agent', 'builtin')
 LABELS = schema.LABELS
-EDITABLE = ('name', 'description', 'images', 'voice')
+EDITABLE = ('name', 'also', 'description', 'images', 'voice')
 # Pictures of one card. 0.7.15 reads this many; it would set a card with more aside as damaged.
 MOST_READ = schema.CARD_PICTURES_READ
 LANDS = 6           # pictures made here join the card up to as many as its dialog shows; the others are offered with it
@@ -191,6 +193,12 @@ def media_view(item):
     return assets.view(item['file'])
 
 
+def _place(card):
+    """Where a card stands among the others, the newest change first; a copy right after the one it is of until it is changed."""
+    beside = card.get('_beside') if card['updated_at'] == card['created_at'] else None
+    return [*(beside or (card['updated_at'], card['id'])), '~']
+
+
 def view(card):
     """The public card: input references with URLs, no internal bookkeeping, no local paths."""
     value = {k: deepcopy(v) for k, v in card.items() if not k.startswith('_')}
@@ -248,10 +256,21 @@ def row_view(card):
     when it is the whole sheet on a clear ground, which is shown from its middle."""
     small = small_view(card)
     return dict(dict(small=small) if small is not None else {}, id=card['id'], kind=card['kind'], name=card['name'], description=card['description'],
-                origin=card['origin'], revision=card['revision'], updated_at=card['updated_at'],
+                **({'also': list(card['also'])} if card.get('also') else {}), origin=card['origin'], revision=card['revision'], updated_at=card['updated_at'],
                 images=len(card['images']), voice=card['voice'] is not None,
                 generating=card.get('generating') is not None, thumbnail=thumbnail(card),
                 generate_error=errors.with_reason(card.get('generate_error')))
+
+
+def other_names(name, also):
+    """The names a card goes by besides its own, each once and as written; several may come in one text with marks between them."""
+    from ..canvas_script import _plain as plain
+    found = {plain(name): None}
+    for text in also or []:
+        for one in re.split(r'[,，、;；\r\n]+', text):
+            if one.strip():
+                found.setdefault(plain(one) or one.strip(), one.strip())
+    return [one for one in found.values() if one]
 
 
 def _loras(rows):
@@ -308,7 +327,8 @@ def _check(record, stem):
     normalized = {k: marks.get(k, False) for k in EDITABLE}
     if not all(type(v) is bool for v in normalized.values()):
         raise ValueError('Invalid edit marks')
-    if marks != normalized:
+    # A card of a version without other names has no mark for them: nothing is wrong with it.
+    if {'also': False, **marks} != normalized:
         logging.getLogger(__name__).warning('Normalized edit marks on a readable cast card')
     card['edited_by_user'] = normalized
     unknown_labels = False
@@ -319,6 +339,9 @@ def _check(record, stem):
             if not isinstance(row['label'], str) or not isinstance(row['media']['file'], str):
                 raise ValueError('Invalid picture')
             unknown_labels |= row['label'] not in LABELS
+    also = card.get('also', [])
+    if not isinstance(also, list) or not all(isinstance(one, str) for one in also):
+        raise ValueError('Invalid names')
     loras = card.setdefault('loras', [])
     if not isinstance(loras, list) or not all(
             isinstance(row, dict) and isinstance(row.get('name'), str) for row in loras):
@@ -349,7 +372,9 @@ def _revision(body, header):
     return body if body is not None else header
 
 
-class Cast:
+class Cast(Bin):
+    on_named = None     # called, from any thread, after a card is made or gets another name
+
     def __init__(self, jobs):
         self.jobs = jobs
         self.directory = jobs.directory / 'cast'
@@ -404,6 +429,7 @@ class Cast:
                     logging.getLogger(__name__).warning('Isolated an invalid cast card; other cards remain available')
         if released:
             self._released(released)
+        self.load_bin()
 
     def _released(self, files, *, immediate=False):
         """Note the input files a card the user deleted named, for the cleanup to remove without waiting once nothing
@@ -640,10 +666,11 @@ class Cast:
             if replay is not None:
                 return replay
             stamp = self._now()
-            supplied = dict(name=True, description=value.get('description') is not None,
+            also = other_names(value['name'], value.get('also'))
+            supplied = dict(name=True, also=bool(also), description=value.get('description') is not None,
                             images=bool(images), voice=voice is not None)
             card = dict(id=identity, kind=value['kind'], name=value['name'], description=value.get('description'),
-                        images=images, voice=voice, loras=loras, revision=1, created_at=stamp, updated_at=stamp, by=by,
+                        **({'also': also} if also else {}), images=images, voice=voice, loras=loras, revision=1, created_at=stamp, updated_at=stamp, by=by,
                         origin=by, made_for=made_for, used_by=[],
                         edited_by_user={k: by == 'user' and supplied[k] for k in EDITABLE},
                         candidates=[], generating=None, generate_error=None, generated=None, _user_images=0, **({'_device': True} if device else {}))
@@ -651,11 +678,51 @@ class Cast:
             result = view(card)
             self._remember(record, ref, digest, result, client)
             self._save(record)
-            return result
+        self._named()
+        return result
+
+    def duplicate(self, identity, value=None, *, by='user', ref=None, revision=None, client=None, device=False):
+        """The same card once more, "Anna 2", listed right after its own: its pictures, voice, words and image LoRAs. Not its
+        other names: two cards would go by each of them. The files are named by both and stay until neither does."""
+        with self.changed:
+            digest, replay = self._receipt('cast:duplicate:' + str(identity), value or {}, ref, client)
+            if replay is not None:
+                return replay
+            card = deepcopy(self._record(identity)['card'])
+            taken = {one['card']['name'].casefold() for one in self.records.values()}
+            numbered = re.fullmatch(r'(.*\S) \d{1,4}', card['name'], re.DOTALL)
+            base = numbered[1] if numbered and numbered[1].casefold() in taken else card['name']
+            number = next(n for n in range(2, len(taken) + 3) if ('%s %d' % (base, n)).casefold() not in taken)
+            stamp = self._now()
+            card = dict(id='c' + uuid.uuid4().hex[:12], kind=card['kind'], name='%s %d' % (base, number),
+                        description=card.get('description'), images=card['images'], voice=card.get('voice'), loras=card.get('loras') or [],
+                        revision=1, created_at=stamp, updated_at=stamp, by=by, origin=by, made_for=None, used_by=[],
+                        edited_by_user={k: by == 'user' and k != 'also' and bool(card.get(k)) for k in EDITABLE},
+                        candidates=[], generating=None, generate_error=None, generated=None, _user_images=card.get('_user_images', 0),
+                        _beside=[*_place(card)[:-1], '%020d' % int(self.jobs.clock() * 1e6)],
+                        **({'_device': True} if device or card.get('_device') else {}))
+            record = dict(card=card, receipts=[])
+            result = view(card)
+            self._remember(record, ref, digest, result, client)
+            self._save(record)
+        self.small(card)
+        self._named()
+        return result
+
+    def _named(self):
+        """A card is new or has another name."""
+        if self.on_named is not None:
+            try:
+                self.on_named()
+            except Exception:
+                logging.getLogger(__name__).warning('The library was not told of a name', exc_info=True)
 
     def get(self, identity):
         with self.changed:
             card = deepcopy(self._record(identity)['card'])
+        return self._whole_view(card)
+
+    def _whole_view(self, card):
         if card.get('kind') == 'character':
             sheet = self.sheet(card)
             if sheet is not None:
@@ -681,8 +748,8 @@ class Cast:
             text = q.casefold() if q else None
             rows = [c for c in cards if (not kind or c['kind'] == kind) and (not origin or c['origin'] == origin)
                     and (not production or production in c['used_by'] or c['made_for'] == production)
-                    and (not text or text in c['name'].casefold() or text in (c['description'] or '').casefold())]
-            rows.sort(key=lambda c: (c['updated_at'], c['id']), reverse=True)
+                    and (not text or any(text in one.casefold() for one in (c['name'], *c.get('also', []))) or text in (c['description'] or '').casefold())]
+            rows.sort(key=_place, reverse=True)
             unreadable = 0
             if production is None:
                 quarantined = {path for path in self.directory.glob('*.json.bad-*') if path.is_file()}
@@ -756,7 +823,9 @@ class Cast:
             self._remember(record, ref, digest, result, client)
             if resolved or ref is not None:
                 self._save(record)
-            return result
+        if 'name' in resolved or 'also' in resolved:
+            self._named()
+        return result
 
     def _changes(self, card, value, by):
         """What this request changes, checked against the user's edits before any media work."""
@@ -764,6 +833,10 @@ class Cast:
         for key in ('name', 'description'):
             if key in value and value[key] != card[key]:
                 changes[key] = value[key]
+        # A card never goes by its own name twice: one it is given drops out of the others.
+        also = other_names(value.get('name', card['name']), value.get('also', card.get('also')))
+        if ('also' in value or 'name' in changes) and also != card.get('also', []):
+            changes['also'] = also
         if 'images' in value:
             known = {row['media']['file']: row for row in card['images']}
             offered = {row['media']['file']: row for row in card['candidates']}
@@ -807,6 +880,8 @@ class Cast:
         if by != 'user':
             for key in changes:
                 # The LoRAs are the card's own record of how its picture was made: the card dialog sets them, nobody guards them.
+                if key == 'also' and 'also' not in value:
+                    continue        # follows from the name
                 if key not in ('images', 'loras') and card['edited_by_user'][key]:
                     raise self._by_user(card, key)
         return changes
@@ -816,7 +891,8 @@ class Cast:
                          "Keep the user's change; do not change it back. Go on with the rest, and say once at the end what was left as it is.",
                          card=view(card))
 
-    def delete(self, identity, value=None, *, by='builtin', ref=None, revision=None, client=None):
+    def delete(self, identity, value=None, *, by='builtin', ref=None, revision=None, client=None, keep=True):
+        """keep: it can be restored from Recently deleted (cast_bin.Bin); else nothing of it stays but its tombstone."""
         value = value or {}
         schema.validate(schema.cast_schema('delete'), value)
         ref = ref if ref is not None else value.get('ref')
@@ -843,14 +919,21 @@ class Cast:
             result = dict(id=card['id'], deleted=True)
             self._remember(record, ref, digest, result, client)
             slim, files = _check_tombstone(deepcopy(record), card['id'])
+            if keep:
+                kept = dict(record, deleted=self.jobs.clock())
+                self._write(self._bin(), kept)          # first: wherever this stops, the card is in one of the two places (load_bin)
             self._write(self.directory / '.deleted', slim)
             (self.directory / (card['id'] + '.json')).unlink(missing_ok=True)
             self.records.pop(card['id'], None)
             self.deleted[card['id']] = slim
-            self._released(files, immediate=True)
-            self.jobs.forget_children_of('cast', card['id'])  # its finished shots keep no prompts or pictures either
+            if keep:
+                self.binned[card['id']] = kept
+            else:
+                self._released(files, immediate=True)
+                self.jobs.forget_children_of('cast', card['id'])  # its finished shots keep no prompts or pictures either
             self.changed.notify_all()
-        work_tags.forget(['cast:' + card['id']])  # outside the lock: it reads and writes a file
+        if not keep:
+            work_tags.forget(['cast:' + card['id']])  # outside the lock: it reads and writes a file
         return result
 
     def _before_delete(self, card):
@@ -1065,9 +1148,8 @@ class Cast:
             return result
 
     def _image_items(self, card, views, seed, front=None, from_photo=False, loras=None):
-        from ..image_gen import cast_subject
-        from ..image_gen.cast_views import size, uses_front, view_prompt, photo_prompt
-        # A picture somebody put on the card (the user, or an agent passing on the user's photo) is the person.
+        from ..image_gen.cast_views import given_prompt, size, uses_front, view_prompt
+        # A picture somebody put on the card (the user, or an agent passing on the user's) is the character.
         photo = next((row['media'] for row in card.get('images', []) if not row.get('generated')), None)
         items = []
         # Each view draws from a seed of its own, as on the page: one started from the seed of the front it is made from grows
@@ -1075,10 +1157,9 @@ class Cast:
         for index, part in enumerate(views, 1 if front else 0):
             width, height = size(part)
             images = [front] if uses_front(part) else [photo] if part == 'front' and photo else []
-            # When the front was made from a photo, the photo and not the text says what the person looks like. The later views
-            # are edits of the front alone here (the page sends the close-up too).
-            prompt = (photo_prompt(cast_subject.chosen_subject(card.get('description') or '', card.get('subject'))) if part == 'front' and photo else
-                      view_prompt(dict(card, photo=True) if from_photo else card, part, one_picture=True))
+            # The picture and not the text says what the character looks like, and what kind of picture it is. The later views are edits of the
+            # front alone here (the page sends the close-up too).
+            prompt = given_prompt(part) if (photo if part == 'front' else from_photo) else view_prompt(card, part, one_picture=True)
             items.append(dict(kind='image', prompt=prompt, width=width, height=height, seed=(seed + index) % (spec.MAX_SEED + 1),
                               images=images, label=('Cast · %s · %s' % (card['name'], part))[:120],
                               metadata=dict(cast_card=card['id'], cast_part=part),
@@ -1140,6 +1221,7 @@ class Cast:
         Several callers tick at once (the scheduler, job submissions, resumes); each card is landed by one
         of them at a time. Never raises: a landing that cannot be saved is recorded on its card."""
         try:
+            self.expire()
             finished = self._finished()
         except Exception as error:  # noqa: BLE001 - submissions that tick must not fail because of a card
             logging.getLogger(__name__).warning('Reference pictures could not be checked (%s)', type(error).__name__)

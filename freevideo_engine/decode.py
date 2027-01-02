@@ -30,7 +30,8 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                    stream_output=False, stream_weights=False, resident_blocks=0, model_cache=None,
                    linear_compute_cache=False, continuation=None, audio_lead_in_callback=None, output_size=None,
                    hide_tail_frames=0, ram_budget_bytes=None, original_audio=None, output_10bit=None, wide_numbers=False,
-                   compile_decoder=True, decoder_int8=True, decoded_sound=None):
+                   compile_decoder=True, decoder_int8=True, decoded_sound=None, give_way=None):
+    # give_way: lets go of the models no part of this decode uses, where other programs take the card while it runs.
     # decoded_sound: dict(audio, rate, decoder_was_resident), the sound of audio_latents as decode_ahead has decoded it.
     from .continuation import validate_hide_tail
     validate_hide_tail(hide_tail_frames)
@@ -204,11 +205,12 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                    original_audio is not None, output_size is not None, held=64 if stream_output else None)
     if writer is not None and decoded_sound is not None and decoded_sound['rate'] == writer.rate:
         writer.sound(decoded_sound['audio'])        # encoded beside the picture
+    way = _Way(give_way, tile_decoder, smallest=offload and not resident_blocks)
     try:
         # Autocast follows the original renderer. The opt-in Linear cache stores
         # its existing FP16 compute values once; all other weights stay FP32.
         with torch.autocast(device_type='cuda', dtype=torch.bfloat16 if wide_numbers else torch.float16,
-                            cache_enabled=not offload):
+                            cache_enabled=not offload), way:
             def decoded(done, total, elapsed):
                 print(json.dumps(dict(event='decode_progress', done=done, total=total,
                                       elapsed_seconds=elapsed)), flush=True)
@@ -216,6 +218,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                 if getattr(tile_decoder, 'together', None) is not None:
                     row['tiles_together'] = tile_decoder.together
                 chunks.append(row)
+                way.clip_done(done, total, elapsed)
             if stream_output:
                 from .decode_stream import render_rgb
                 directory = Path(artifacts_dir) if artifacts_dir else Path(out_path).with_suffix('.artifacts')
@@ -241,6 +244,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             offload_stats = offloader.stats()
         if int8:
             int8_metrics = tile_decoder.report()
+        int8_metrics = dict(int8_metrics, **way.report())
     except BaseException as error:
         if writer is not None:
             writer.stop()
@@ -344,7 +348,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             if decoded_sound is not None:
                 audio, rate, audio_cache_hit = (decoded_sound[name] for name in ('audio', 'rate', 'decoder_was_resident'))
             else:
-                from .decode_ahead import decode_sound, sound_key
+                from .decode_ahead import decode_sound, sound_key, within_room
                 if model_cache is not None:
                     audio_key = sound_key(base)
                     audio_vae = model_cache.take('audio_vae', audio_key)
@@ -357,7 +361,7 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
                     model_cache.put('audio_vae', audio_key, audio_vae)
                 audio_vae.eval().requires_grad_(False)
                 print(json.dumps({'event': 'decode_phase', 'phase': 'Decoding audio'}), flush=True)
-                audio = decode_sound(audio_vae, audio_latents, 'cuda')
+                audio = within_room(lambda: decode_sound(audio_vae, audio_latents, 'cuda'), give_way=give_way)
                 rate = audio_vae.config.sampling_rate
             if continuation is not None:
                 if audio_lead_in_callback is not None:
@@ -477,11 +481,46 @@ def decode_to_file(latents, audio_latents, out_path, *, base, offload=False, pre
             'vae_offload': offload_stats, 'frames': frame_count, 'output': str(destination)}
 
 
+# For a decoder that was planned whole on the card and now comes from the disk, layer by layer.
+BY_LAYERS = dict(offload=True, pin_weights=False, preload=False, stream_weights=True, tile_group=True, prefetch=True)
+
+
+def fp16_within_the_card(latents, options, budget=None):
+    """The options of an FP16 decode that begins where the INT8 one ran out: with as many blocks on the card as it has room for now. The plan
+    was made for an emptier card, and its blocks alone may be more than the INT8 decoder took. The picture does not depend on their number.
+    `budget`: the least Windows gave this process while that decode ran. To a process that holds next to nothing, as this one does now, it
+    offers the whole card again, and takes it back as soon as it is used."""
+    from . import room
+    from .policy import decoder_block_bytes
+    from .resident_models import DECODE_SLACK_BYTES, DECODE_SLACK_FRACTION, STREAMED_DECODE_BYTES
+    from .vae_int8 import card_room, tiles_of
+    options, kept = dict(options), options.get('model_cache')
+    if getattr(kept, 'decoder_for_int8', None) is True:
+        # First what it may put off the card.
+        options['resident_blocks'] = min(options.get('resident_blocks', 0), kept.room_without_int8().get('resident_blocks', 0))
+    left = room.left()
+    if left is None:
+        return options
+    left = min(left, card_room(kept))
+    if budget is not None and (said := room.read()) is not None:
+        left = max(0, min(left, budget - max(said['local']['usage_bytes'], room.reserved())))
+    clip = STREAMED_DECODE_BYTES * max(1, tiles_of(dict(width=latents.shape[-1] * 16, height=latents.shape[-2] * 16)) / 28)
+    fit = max(0, int((min(left - DECODE_SLACK_BYTES, left / (1 + DECODE_SLACK_FRACTION)) - clip)
+                     // decoder_block_bytes(linear_compute_cache=bool(options.get('linear_compute_cache')))))
+    if options.get('offload'):
+        options['resident_blocks'] = min(options['resident_blocks'] if 'resident_blocks' in options else 0, fit)
+    elif fit < 36:
+        # By layers, as a plan that reads blocks does: each one that is off the card comes once for a clip, not once for each of its tiles.
+        options.update(BY_LAYERS, resident_blocks=fit)
+    print(json.dumps(dict(event='decode_fp16_within', left_bytes=int(left), resident_blocks=options.get('resident_blocks', 0))), flush=True)
+    return options
+
+
 def decode_without_int8_when_it_fails(decode):
     """A failure of the INT8 decoder (vae_int8) does not lose the sampled video: the FP16 decoder decodes it from the start."""
     @functools.wraps(decode)
     def run(latents, audio_latents, out_path, **options):
-        from . import vae_int8
+        from . import room, vae_int8
         try:
             return decode(latents, audio_latents, out_path, **options)
         except vae_int8.Failed as error:
@@ -489,12 +528,29 @@ def decode_without_int8_when_it_fails(decode):
             vae_int8.remember('separate', reason, error.__cause__ or error)
         # Outside the handler: the failed decode's frames, and the weights they hold, are released before loading.
         print(json.dumps(dict(event='decode_without_int8', reason=reason, error=text)), flush=True)
-        if options.get('model_cache') is not None:
-            options['model_cache'].drop('video_vae', 'Decoding without the INT8 decoder')
-        gc.collect()
-        torch.cuda.empty_cache()
-        result = decode(latents, audio_latents, out_path, **dict(options, decoder_int8=False))
-        return dict(result, vae_int8=False, vae_int8_not_used=reason)
+        budget = room.facts().get('budget_bytes') if reason == 'gpu_memory' else None      # asked before the card is emptied
+
+        def release():
+            if options.get('model_cache') is not None:
+                options['model_cache'].drop('video_vae', 'Decoding without the INT8 decoder')
+            gc.collect()
+            torch.cuda.empty_cache()
+        release()
+        if reason == 'gpu_memory':
+            options = fp16_within_the_card(latents, options, budget)
+        said = dict(vae_int8=False, vae_int8_not_used=reason)
+        try:
+            return dict(decode(latents, audio_latents, out_path, **dict(options, decoder_int8=False)), **said)
+        except Exception as error:
+            smallest = options.get('offload') and not options.get('resident_blocks')
+            if reason != 'gpu_memory' or smallest or not room.card_full(error):
+                raise
+        if not options.get('offload'):
+            options = dict(options, **BY_LAYERS)
+        # Less than was counted on: with no block staying on the card there is no smaller decoder.
+        print(json.dumps(dict(event='decode_fp16_within', left_bytes=None, resident_blocks=0)), flush=True)
+        release()
+        return dict(decode(latents, audio_latents, out_path, **dict(options, decoder_int8=False, resident_blocks=0)), **said)
     return run
 
 
@@ -561,8 +617,8 @@ def decode_again_when_invalid(decode):
         if damaged:
             decoder_files.forget(options.get('base'), damaged)
             raise decoder_files.DecoderFilesDamaged(damaged, report)
-        again = dict(options, offload=True, resident_blocks=0, pin_weights=False, preload=False, stream_weights=True,
-                     linear_compute_cache=False, model_cache=None, wide_numbers=True, compile_decoder=False)
+        again = dict(dict(options, **BY_LAYERS), resident_blocks=0, linear_compute_cache=False, model_cache=None, wide_numbers=True,
+                     compile_decoder=False)
         try:
             result = decode(latents, audio_latents, out_path, **again)
         except InvalidPixels as error:
@@ -580,6 +636,50 @@ decode_to_file = decode_again_when_invalid(decode_without_int8_when_it_fails(dec
 CHUNK_RECORDS = 64
 
 
+class _Way:
+    """What a decode gives up while it runs, clip by clip, where other programs take the card: models it does not use, then clips of fewer
+    tiles at once. The picture is the same either way. The finished latents are kept, so a decode that stands still can begin again.
+    give(bytes): what else of its own may leave the card with the picture the same to the bit, before anything is made smaller."""
+    def __init__(self, give_way, tiles, smallest, give=None):
+        from . import room
+        self.give = give
+        self.room, self.give_way, self.tiles, self.smallest, self.done = room, give_way, tiles, smallest, 0
+
+    def idle(self, size):
+        held = torch.cuda.memory_reserved()
+        self.give_way(size)
+        torch.cuda.empty_cache()
+        return max(0, held - torch.cuda.memory_reserved())
+
+    def smaller(self):
+        fewer = getattr(self.tiles, 'fewer', None)
+        return fewer is not None and fewer()
+
+    def __enter__(self):
+        from contextlib import ExitStack
+        self.room.facts()       # the account of the card starts here: what was before was another stage's
+        self.open = ExitStack()
+        self.open.enter_context(self.room.limited())
+        self.guard = self.open.enter_context(self.room.pace.guard(give=self.give, smaller=self.smaller, idle=None if self.give_way is None else self.idle))
+        if self.smallest:
+            # No smaller decoder is left to try where this one runs out: it is not limited, only watched.
+            self.room.let_go()
+        return self
+
+    def __exit__(self, *failed):
+        self.open.close()
+        self.tiles = self.give = self.give_way = None       # the decoder leaves the card before the sound is decoded; this stays for its report
+
+    def clip_done(self, done, total, elapsed):
+        size, self.done, first = done - self.done, done, not self.done
+        # The first clip also compiles; the last one is often a shorter one and is nobody's measure.
+        self.room.beat('decode', done, 'clip', fresh=first, left=(total - done) / size if size > 0 else None, lost=elapsed)
+
+    def report(self):
+        memory = self.room.facts()
+        return dict(**(dict(decode_gave_way=self.guard.done[:16]) if self.guard.done else {}), **(dict(decode_memory=memory) if memory else {}))
+
+
 class _ChunkReader:
     """One decoded chunk for the report: frames done, seconds since the decode began, and the device's memory, clock,
     power and clock-limit reasons at that moment, so a decode that slows part way can be told apart (memory running
@@ -587,12 +687,7 @@ class _ChunkReader:
     left out, and none of this may stop the decode. On Windows also what this process has on the card and what the system
     grants it, and what all programs hold: the driver's free memory does not show that part of it was moved to the host."""
     def __init__(self):
-        self.windows = None
-        try:
-            from .windows_gpu_memory import AdapterMemory
-            self.windows = AdapterMemory()
-        except Exception:
-            pass
+        self.windows = False        # whether Windows has said anything so far
         try:
             from .monitoring import nvml_device
             self.lib, self.handle, _ = nvml_device()
@@ -602,22 +697,21 @@ class _ChunkReader:
     def read(self, done, elapsed):
         import ctypes
         import torch
+        from . import room
         row = dict(done=done, elapsed_seconds=round(float(elapsed), 3))
         for name, read in (('allocated_bytes', torch.cuda.memory_allocated), ('reserved_bytes', torch.cuda.memory_reserved),
-                           ('device_free_bytes', lambda: torch.cuda.mem_get_info()[0])):
+                           ('device_free_bytes', room.free)):
             try:
                 row[name] = int(read())
             except Exception:
                 pass
-        if self.windows is not None:
-            try:
-                local = self.windows.sample()['local']
-                row.update(local_usage_bytes=int(local['usage_bytes']), local_budget_bytes=int(local['budget_bytes']))
-            except Exception:
-                pass
+        said = room.read()
+        if said is not None:
+            self.windows = True
+            row.update(local_usage_bytes=int(said['local']['usage_bytes']), local_budget_bytes=int(said['local']['budget_bytes']))
         if self.lib is None:
             return row
-        if self.windows is not None:
+        if self.windows:
             from .monitoring import Memory
             memory = Memory()
             try:
@@ -636,12 +730,6 @@ class _ChunkReader:
         return row
 
     def close(self):
-        windows, self.windows = self.windows, None
-        if windows is not None:
-            try:
-                windows.close()
-            except Exception:
-                pass
         lib, self.lib = self.lib, None
         if lib is not None:
             try:
