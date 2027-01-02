@@ -1,6 +1,6 @@
 name: only-cases
 
-# The cases that only a Mac or a real Windows can run, with the packages of one run. Only where one of these files itself changes.
+# The cases that only a Mac or a real Windows can run, with the packages of the latest release. Only where one of these files itself changes.
 on:
   pull_request:
     types: [labeled]
@@ -11,14 +11,10 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: only-cases-${{ github.event.pull_request.number }}
   cancel-in-progress: true
-
-env:
-  PACKAGES: '53168167594'
 
 jobs:
   mac:
@@ -34,12 +30,11 @@ jobs:
           python-version: '3.12'
           architecture: arm64
       - run: python -m pip install -r constraints/macos-launcher.txt
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: macos-launcher
-          path: new
-          run-id: ${{ env.PACKAGES }}
-          github-token: ${{ github.token }}
+      - name: FreeVideo for Mac of the latest release
+        run: |
+          mkdir new
+          for name in FreeVideo-Mac-arm64.dmg update-macos.json; do curl -fsSL --retry 5 --retry-all-errors --max-time 600 -o "new/$name" "https://github.com/FlashML-org/FreeVideo/releases/latest/download/$name"; done
+          python3 -c "import hashlib, json; said = json.load(open('new/update-macos.json')); assert hashlib.sha256(open('new/FreeVideo-Mac-arm64.dmg', 'rb').read()).hexdigest() == said['asset']['sha256']; print(said['product_version'], said['revision'])"
       - name: This run's app and its code
         if: ${{ !cancelled() }}
         run: |
