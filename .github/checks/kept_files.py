@@ -221,6 +221,21 @@ def why(program, front, start_program, computer, work, icon):
     print('what Windows noted of programs that broke down:', asked.stdout[-5000:] or 'nothing', flush=True)
 
 
+def named(program, kept, computer):
+    """What the small program must not hand on (start.c): FreeVideo begun as one whose title is its name for the taskbar, and without a title."""
+    env = {name: value for name, value in computer.env.items() if name.upper() not in start_program.FIRST and name.upper() != 'PYINSTALLER_RESET_ENVIRONMENT'}
+    env.update(_PYI_ARCHIVE_FILE=str(program), _PYI_APPLICATION_HOME_DIR=str(kept / '_MEI00000000'), _PYI_PARENT_PROCESS_LEVEL='0')
+    for title, flags in (('as it is now', 0), ('with that said of it', 0x1000)):        # STARTF_TITLEISAPPID
+        how = subprocess.STARTUPINFO()
+        how.dwFlags = flags
+        made, began = subprocess.Popen([str(program)], env=env, cwd=program.parent, startupinfo=how), time.monotonic()
+        while made.poll() is None and not first_click.windows_now() and time.monotonic() - began < 30:
+            time.sleep(.02)
+        print('NOTE begun %s: after %.2f s %s' % (title, time.monotonic() - began, 'its window is there' if made.returncode is None else 'it ended with %#x' % (made.returncode & 0xffffffff)), flush=True)
+        first_click.nothing_runs(computer)
+        time.sleep(1)
+
+
 def moved(program):
     """{process: MB it has read} of every process of this FreeVideo.exe."""
     import psutil
@@ -300,6 +315,9 @@ def main():
         if unpacked() != before or not (kept / 'files.txt').is_file():      # the rest would only say the same again
             why(program, front, start_program, computer, work, icon)
             raise back_check.CannotTell('the start with the kept files ended before its window')
+        first_click.nothing_runs(computer)
+        named(program, kept, computer)
+        opening(icon)
         os.utime(kept / 'sums.txt', (time.time() - 2 * 86400,) * 2)         # two days later they are read again
         since = time.monotonic()
         while time.monotonic() - since < 150 and time.time() - (kept / 'sums.txt').stat().st_mtime > 86400 and (kept / 'files.txt').is_file():
