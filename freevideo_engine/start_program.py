@@ -362,9 +362,27 @@ class _Stopped(Exception):
     pass
 
 
-def unpack(program, cancel=None):
+def _pace(making):
+    """Called between two files. While a video is being made, which reads its model from the same drive, three quarters of the time go to
+    that. The thread keeps its rank: one of a low rank that holds Python's lock holds up the window as well."""
+    last, asked, slow = time.monotonic(), None, False
+
+    def between():
+        nonlocal last, asked, slow
+        now = time.monotonic()
+        if slow:
+            time.sleep(min(.5, 3 * (now - last)))
+        if asked is None or now - asked >= 2:
+            slow = bool(making())
+            asked = time.monotonic()
+        last = time.monotonic()
+    return between if making else lambda: None
+
+
+def unpack(program, cancel=None, making=None):
     """Before a downloaded version runs for the first time: its files are unpacked where it finds them kept, while the version before it
-    is still open. Whether they are there. Where they are not, it unpacks its own as it starts. `program` has been checked already."""
+    is still open. Whether they are there. Where they are not, it unpacks its own as it starts. `program` has been checked already.
+    `making`: whether a video is being made just now."""
     place = _updated(program)
     if place is None or starter(place.parent.parent) is None:
         return False
@@ -373,13 +391,14 @@ def unpack(program, cancel=None):
             return True
     except PermissionError:
         return False
-    stage = place.with_name(place.name + '.' + uuid.uuid4().hex)
+    stage, pace = place.with_name(place.name + '.' + uuid.uuid4().hex), _pace(making)
 
     def write(name, data, source=None):
         if cancel is not None and cancel.is_set():
             raise _Stopped
         if '..' in name or ':' in name or name.startswith('\\') or len(plain(place / KEPT / name.replace('\\', os.sep))) >= LONGEST:
             raise ValueError('a name that cannot be kept')
+        pace()
         path = stage / KEPT / name.replace('\\', os.sep)
         path.parent.mkdir(parents=True, exist_ok=True)
         if data is not None:

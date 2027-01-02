@@ -449,6 +449,7 @@ class Session:
             identity = current_build()
             if identity:
                 self.updater = UpdateClient(identity, launcher_root(), language=self.language)
+                self.updater.making = self._makes_videos
                 from . import launcher_update
                 launcher_update.connection = lambda: launcher_update.connection_of(self.engine_root)
         candidate = None
@@ -3448,6 +3449,13 @@ class Session:
             self.queue_thread = threading.Thread(target=poll, name='freevideo-queue', daemon=True)
             self.queue_thread.start()
         return self.queue_state
+
+    def _makes_videos(self):
+        """For a thread of its own: it waits for the answer. Not where the person restarts without waiting for the video."""
+        from .comfy_launcher_runtime import queue_busy
+        if self.update_force or self.controller.state.get('status') not in ('open', 'restart-required'):
+            return False
+        return queue_busy((self.controller.selection or self.selected or {}).get('url') or self.form['url'])
 
     queue_held = 0   # of the queue the last poll found busy: the videos, or the pictures alone, a paused queue holds back
     queue_pictures = False   # it is busy with pictures alone

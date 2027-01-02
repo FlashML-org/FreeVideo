@@ -1672,6 +1672,7 @@ class UpdateClient:
         self.current, self.root = build_identity(current), Path(plain(resolved(root)))
         self.token = token if token is not None else os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN', '')
         self.language = language
+        self.making = None          # asked from the download's own thread: whether a video is being made, for what else uses the drive
         self.state = dict(status='idle')
         self.available = None
         # Older launchers saved this as a mandatory update. Read it only as a
@@ -1850,6 +1851,12 @@ class UpdateClient:
                         if self.current.get('packaging') == 'app' and Path(target) == executable_path(self.root, selected):
                             self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
                             prepare_app(target)
+                        elif windows() and Path(target) == executable_path(self.root, selected):
+                            from . import start_program         # what it would unpack at its first start, with no window yet, is there by then
+                            self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
+                            start_program.unpack(target, self.cancelled, self.making)
+                            if self.cancelled.is_set():
+                                raise InterruptedError('Update stopped before activation')
                     self.state = dict(status='ready', candidate=selected, **({'offered_at': offered_at} if ask else {}))
                 self.failures = 0
             except Exception as error:

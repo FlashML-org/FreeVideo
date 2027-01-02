@@ -741,11 +741,12 @@ class Updated(Case):
         from types import SimpleNamespace
         stopped = threading.Event()
         stopped.set()
-        harm = archive((('..\\..\\harm.dll', b'1'),))
+        up, top, top_too, drive = (archive(((name, b'1'),)) for name in ('..\\..\\harm.dll', '/harm.dll', '\\harm.dll', 'C:harm.dll'))
         for why, change, cancel in (('stopped', None, stopped),
                                     ('a full drive', patch.object(start_program.shutil, 'disk_usage', return_value=SimpleNamespace(free=start_program.SPARE)), None),
                                     ('not written', patch.object(Path, 'write_bytes', side_effect=OSError(28, 'full')), None),
-                                    ('a damaged file', LARGE[:20] + bytes(20) + LARGE[40:], None), ('a name outside', harm, None)):
+                                    ('a damaged file', LARGE[:20] + bytes(20) + LARGE[40:], None), ('above the folder', up, None),
+                                    ('at the top of the drive', top, None), ('at the top, written otherwise', top_too, None), ('on a drive', drive, None)):
             with self.subTest(why=why):
                 if isinstance(change, bytes):
                     self.program.write_bytes(change)
@@ -755,6 +756,24 @@ class Updated(Case):
                 self.assertEqual([path.name for path in (self.home / 'opened').iterdir() if path.is_dir()], [])
                 self.assertFalse((self.home / 'harm.dll').exists() or (self.home / 'opened/harm.dll').exists())
                 self.assertIn('PYINSTALLER_RESET_ENVIRONMENT', start_program.environment(self.program, {}))
+
+    def test_while_a_video_is_being_made_it_takes_a_quarter_of_the_time(self):
+        for making, expected in ((None, 0), (lambda: False, 0), (lambda: True, 12)):
+            now, slept = [100.], []
+            clock = patch.object(start_program.time, 'monotonic', lambda: now[0])
+            with self.subTest(expected=expected), clock, patch.object(start_program.time, 'sleep', side_effect=lambda seconds: (slept.append(seconds), now.__setitem__(0, now[0] + seconds))):
+                between = start_program._pace(making)
+                for _ in range(41):
+                    between()
+                    now[0] += .1            # one file
+                self.assertAlmostEqual(sum(slept), expected, delta=.01)
+        answers = iter((True, False))
+        with patch.object(start_program.time, 'monotonic', lambda: now[0]), patch.object(start_program.time, 'sleep') as sleep:
+            between = start_program._pace(lambda: next(answers))         # the video is done meanwhile: at full speed again
+            for _ in range(4):
+                between()
+                now[0] += 1
+            self.assertEqual(sleep.call_count, 2)
 
     def test_only_for_an_installation_whose_icon_opens_them(self):
         self.small.unlink()
