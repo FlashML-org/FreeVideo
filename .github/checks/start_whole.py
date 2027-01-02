@@ -318,7 +318,8 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
     """One opening. `seen()` gives the names of what is on the screen now: 'window', 'own', 'page'."""
     work = Work()
     try:
-        began, clock, row, session, tried = time.time(), time.monotonic(), dict(began=began, window=None, own=None, pressed=None, answers=None, page=None, drawn=None, typed=None), None, 0
+        began, clock, row, session, tried = time.time(), time.monotonic(), dict(window=None, own=None, pressed=None, answers=None, page=None, drawn=None, typed=None), None, 0
+        row['began'] = began
         click()
         passed, notes, covered, there = (lambda: round(time.monotonic() - clock, 2)), [], None, False
         while passed() < until:
