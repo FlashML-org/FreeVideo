@@ -6,7 +6,7 @@
     "changes": [
       "Plugins: choose \"Install\" on the Plugins page and paste a plugin's GitHub address to install it; new versions are updated there too.",
       "Plugin workflows: after a plugin is installed, the workflows that come with it appear under \"Workflows\" on the canvas, grouped by plugin.",
-      "Video editing: with the FreeDirector plugin installed, mark something in a video and describe the change in a sentence, such as making a teapot golden or adding another one like it; it works on the canvas, in Create, in Edit and in Creations.",
+      "Video editing: with the FreeDirector plugin installed, mark something in a video and describe the change in a sentence, such as making a chair red; it works on the canvas, in Create, in Edit and in Creations.",
       "Agent: add an Agent card on the canvas, connect your own Claude Code, and link it to an Edit video card; a sentence is then enough to change a video, without marking anything.",
       "Canvas: once a shot card is done, Download, View, Duplicate and Delete stand under it.",
       "ComfyUI workflows: drop a .json file on the canvas or the creation panel, and the prompt, size, length and LoRAs that can be read from it are filled in.",
@@ -21,7 +21,7 @@
     "changes": [
       "插件：在插件页点“安装”，粘贴插件的 GitHub 地址就能安装；有新版时，在插件页更新。",
       "插件工作流：安装插件后，它自带的工作流会出现在画布的“工作流”里，按插件名排列。",
-      "视频编辑：安装 FreeDirector 插件后，圈出要改的东西，写一句话就能修改视频，例如把茶壶改成金色，或再放一个一样的；画布、创作面板、剪辑视图和作品库都能用。",
+      "视频编辑：安装 FreeDirector 插件后，圈出要改的东西，写一句话就能修改视频，例如把椅子改成红色；画布、创作面板、剪辑视图和作品库都能用。",
       "Agent：在画布上添加 Agent 卡，连接自己的 Claude Code，再连到视频编辑卡，写一句话就能修改视频，不用圈选。",
       "画布：视频卡做好以后，下载、查看、创建副本、删除等按钮排在卡片下方。",
       "ComfyUI 工作流：把 .json 文件拖到画布或创作面板，能读出的提示词、尺寸、时长和 LoRA 会填好。",

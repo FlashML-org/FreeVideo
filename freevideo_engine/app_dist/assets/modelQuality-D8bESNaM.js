@@ -1,0 +1,1 @@
+export{Kr as watchModel}from"./cardparts--Z3aOM12.js";

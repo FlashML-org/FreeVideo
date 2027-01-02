@@ -1,1 +1,0 @@
-export{Jc as afterDrop}from"./opening-D54Jx1mz.js";

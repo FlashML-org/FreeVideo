@@ -1,1 +1,0 @@
-export{n as sayGone}from"./shared-B2SBODou.js";
