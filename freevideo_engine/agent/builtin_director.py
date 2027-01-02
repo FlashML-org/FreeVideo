@@ -27,6 +27,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from . import drama, spec, take_qa
+from .. import loopback
 
 
 @dataclass(frozen=True)
@@ -290,7 +291,7 @@ class ChatAsk(_Ask):
         except Exception:
             raise ValueError('ChatAsk requires a loopback HTTP URL and valid options') from None
         self._key, self.model, self.timeout = key, model, timeout
-        self._opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        self._opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), loopback.Handler(), _NoRedirect())
 
     def _request(self, path, payload=None):
         headers = {'Accept': 'application/json'}

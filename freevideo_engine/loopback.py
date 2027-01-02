@@ -83,9 +83,13 @@ def connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None
     if os.name != 'nt' or not _itself(host):
         return socket.create_connection(address, timeout, source_address)
     for turn in range(AGAIN):
-        refused = None
+        refused = other = None
         for family, kind, protocol, _, there in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
-            connection = socket.socket(family, kind, protocol)
+            try:
+                connection = socket.socket(family, kind, protocol)
+            except OSError as error:        # a computer without this kind of address
+                other = error
+                continue
             try:
                 if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
                     connection.settimeout(timeout)
@@ -97,11 +101,14 @@ def connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None
             except ConnectionRefusedError as error:
                 connection.close()
                 refused = error
+            except OSError as error:        # the next address may be reached, as with the system's own way
+                connection.close()
+                other = error
             except BaseException:
                 connection.close()
                 raise
-        if not quick or turn == AGAIN - 1:
-            raise refused
+        if refused is None or not quick or turn == AGAIN - 1:
+            raise refused or other
         time.sleep(PAUSE)
 
 
@@ -111,7 +118,8 @@ class _Connection(http.client.HTTPConnection):
         self._create_connection = connect
 
 
-class _Handler(HTTPHandler):
+class Handler(HTTPHandler):
+    """For an opener that has more to do than opener()."""
     def http_open(self, request):
         return self.do_open(_Connection, request)
 
@@ -127,4 +135,4 @@ class _Unused(HTTPSHandler):
 
 def opener():
     """For FreeVideo's own addresses on this computer: no proxy, no certificates, and no wait where nothing listens."""
-    return build_opener(ProxyHandler({}), _Handler(), _Unused())
+    return build_opener(ProxyHandler({}), Handler(), _Unused())

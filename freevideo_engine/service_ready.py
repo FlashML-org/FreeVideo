@@ -15,7 +15,6 @@ import sys
 import threading
 
 ENV = 'FREEVIDEO_SERVICE_WAITS'
-FILE = 'service_ready.py'
 OWN = 'loopback', 'page_native', 'kept_queue', 'later', 'startup_work', 'service_note'        # what page_service.main loads beside the groups
 
 
@@ -45,7 +44,21 @@ def wait():
 # The launcher ------------------------------------------------------------------------------------------------------
 def written_by(source):
     """Whether the FreeVideo at `source` has this: the launcher can be newer than it."""
-    return os.path.isfile(os.path.join(str(source), 'freevideo_engine', FILE))
+    from .long_paths import io_path
+    return (io_path(source) / 'freevideo_engine' / os.path.basename(__file__)).is_file()
+
+
+def _written(source):
+    """When the source at this place was written: another window can put another one there while this one is open."""
+    from .long_paths import io_path
+    found = []
+    for name in ('launcher-source.json', 'freevideo_engine/__init__.py'):
+        try:
+            state = (io_path(source) / name).stat()
+            found.append((state.st_mtime_ns, state.st_size))
+        except OSError:
+            found.append(None)
+    return found
 
 
 class Ready:
@@ -53,7 +66,7 @@ class Ready:
 
     def __init__(self, command, cwd, env):
         from . import processes
-        self.what, self.lock = (list(command), str(cwd), dict(env)), threading.Lock()
+        self.what, self.lock = (list(command), str(cwd), dict(env), _written(cwd)), threading.Lock()       # before it reads the first module
         self.process = processes.popen(command, cwd=cwd, env=dict(env, **{ENV: '1'}), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, start_new_session=True, supervise=True)
 
@@ -63,7 +76,7 @@ class Ready:
             process, self.process = self.process, None
         if process is None:
             return None
-        if (list(command), str(cwd), dict(env)) == self.what and process.poll() is None:
+        if (list(command), str(cwd), dict(env), _written(cwd)) == self.what and process.poll() is None:
             try:
                 process.stdin.write(json.dumps(dict(env=more, log=str(log))).encode('utf-8') + b'\n')
                 process.stdin.close()

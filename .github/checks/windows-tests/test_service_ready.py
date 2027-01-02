@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -52,6 +53,20 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(log.read_text().split('\n'), ['the launcher wrote this', 'goes on with x', 'a child too', "''", ''])
         self.assertIsNone(made.take(self.command, self.folder, self.env, more={}, log=log))         # once
 
+    def test_what_it_starts_writes_where_that_of_an_ordinary_start_does(self):
+        """Its output was changed while it ran: a process it starts later, as those that make a video, has the new one too, and no window."""
+        child = 'import subprocess, sys\nsubprocess.run([sys.executable, "-c", "import sys; print(1); print(2, file=sys.stderr)"], creationflags=%d)\n' % getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        logs = [self.folder / 'ordinary.log', self.folder / 'ahead.log']
+        with logs[0].open('wb') as log:
+            self.assertEqual(processes.popen([sys.executable, '-B', '-c', child], cwd=self.folder, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                             start_new_session=True, supervise=True).wait(60), 0)
+        command = [*self.command[:3], WAITS.split("print('goes on")[0] + child, str(ROOT)]
+        process = self.ready(command).take(command, self.folder, self.env, more={}, log=logs[1])
+        self.assertEqual(ended(process, 60), 0)
+        ordinary, ahead = (sorted(log.read_text().split()) for log in logs)
+        print('a process started later writes: ordinary start %s, loaded ahead %s' % (ordinary, ahead), flush=True)
+        self.assertEqual(ahead, ordinary)
+
     def test_it_ends_when_its_input_ends(self):
         made = self.ready()
         process = made.process
@@ -65,6 +80,14 @@ class WaitTests(unittest.TestCase):
             process = made.process
             self.assertIsNone(made.take(command, folder, env, more={}, log=self.folder / 'log'))
             self.assertIsNotNone(ended(process))
+
+    def test_not_when_the_source_was_written_again_meanwhile(self):
+        """Another window put a newer one in its place: what was loaded is the old one."""
+        made = self.ready()
+        process = made.process
+        (self.folder / 'launcher-source.json').write_text('{}', encoding='utf-8')
+        self.assertIsNone(made.take(self.command, self.folder, self.env, more={}, log=self.folder / 'log'))
+        self.assertIsNotNone(ended(process))
 
     def test_one_that_ended_by_itself_is_no_failure(self):
         made = self.ready([sys.executable, '-c', 'raise SystemExit(3)'])

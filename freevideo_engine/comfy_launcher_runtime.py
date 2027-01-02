@@ -55,7 +55,6 @@ START_WAIT_LIMIT_SECONDS = 600
 # Each start of the page service carries a one-time token; its handshake (/freevideo/launcher) returns it, so the launcher
 # knows the answer is this start's and not another program's at the same address.
 START_TOKEN_ENV = 'FREEVIDEO_START_TOKEN'
-UNSAID_SECONDS = 15, 5      # a service that can write down that it is open and did not is asked at its address: after the first, then each second one
 # Answers that are not this start's for this long (another program answers at the address, or something on the computer
 # breaks local connections): the service moves once to a free port; if that does not help either, the start ends.
 WRONG_ANSWER_SECONDS = 30
@@ -2391,7 +2390,6 @@ class Controller:
         # service that writes down when it is open has only not opened yet: another port would change nothing for it.
         wrong_since = None
         says_open = service_note.written_by(selected['source'])
-        ask_at = waiting_since + UNSAID_SECONDS[0]
         notes_steps = start_steps.written_by(selected['source'])
         still = start_steps.Still(directory, server) if notes_steps and not again else None
 
@@ -2447,11 +2445,6 @@ class Controller:
                 if server.returncode != 0 and own_code_broken(self._last_output(directory / 'comfy.log')):
                     raise BrokenCodeExit(message)
                 raise RuntimeError(message)
-            if says_open and now < ask_at and note.info() is None:
-                # It writes down that it is open the moment it is. Asking an address where nothing listens yet takes Windows seconds.
-                self.cancelled.wait(.05)
-                continue
-            ask_at = now + UNSAID_SECONDS[1]
             info = server_info(url)
             check = start_check(info, selected['root'], selected['engine'], selected['source'], token)
             checks[check] = checks.get(check, 0) + 1

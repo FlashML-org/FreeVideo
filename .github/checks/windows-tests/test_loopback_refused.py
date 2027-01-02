@@ -100,6 +100,46 @@ class RefusedTests(unittest.TestCase):
             self.assertEqual(loopback.connect(('192.0.2.1', 80), 3), 'there')
         create.assert_called_once_with(('192.0.2.1', 80), 3, None)
 
+    def test_an_address_that_is_not_there_leaves_the_next_one(self):
+        """localhost is ::1 first, also on a computer that has no such address."""
+        self.windows(True)
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            there = listener.getsockname()
+            found = [(socket.AF_INET6, socket.SOCK_STREAM, 0, '', ('::1', there[1], 0, 0)), (socket.AF_INET, socket.SOCK_STREAM, 0, '', there)]
+            real = socket.socket
+
+            def without(family, *more):
+                if family == socket.AF_INET6:
+                    raise OSError(97, 'no such addresses')
+                return real(family, *more)
+            with patch.object(socket, 'getaddrinfo', return_value=found), patch.object(socket, 'socket', without):
+                loopback.connect(('localhost', there[1]), timeout=2).close()
+            with patch.object(socket, 'getaddrinfo', return_value=found[:1]), patch.object(socket, 'socket', without), self.assertRaises(OSError) as raised:
+                loopback.connect(('localhost', there[1]), timeout=2)
+            self.assertEqual(raised.exception.errno, 97)
+
+    def test_everybody_who_asks_this_computer_asks_in_this_way(self):
+        from freevideo_engine import comfy_service, lan_page, start_steps
+        from freevideo_engine.agent import builtin_director, client
+        port = closed_port()
+        url = 'http://127.0.0.1:%d' % port
+
+        def page():
+            with patch.object(lan_page, 'Store') as store, patch.object(lan_page, 'lan_password'), patch.object(lan_page, 'lan_auth'):
+                store.return_value.read.return_value = dict(installation=dict(lan_access=True, lan_port=port))
+                lan_page.read('nowhere')
+        for name, ask in dict(program=lambda: client.Client(url, token='x').request('GET', '/capabilities'), helper=lambda: builtin_director.ChatAsk(url)._request('/models'),
+                              service=lambda: comfy_service.request(url), report=lambda: start_steps.address('127.0.0.1', port), network=page).items():
+            with self.subTest(name), patch.object(loopback, 'connect', side_effect=ConnectionRefusedError('asked')) as connect:
+                try:
+                    ask()
+                except Exception:      # noqa: BLE001 - what each makes of it is its own
+                    pass
+                self.assertTrue(connect.called)
+                self.assertEqual(connect.call_args.args[0], ('127.0.0.1', port))
+
     @unittest.skipUnless(os.name == 'nt', 'what Windows does')
     def test_windows_takes_the_word(self):
         with socket.socket() as connection:

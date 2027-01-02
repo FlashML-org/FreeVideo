@@ -20,6 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .. import loopback
+
 DONE = ('succeeded', 'failed', 'cancelled', 'interrupted')
 
 
@@ -138,6 +140,7 @@ class HeldHandler(urllib.request.HTTPHandler):
     def http_open(self, req):
         def connection(host, **options):
             made = self.held[threading.get_ident()] = http.client.HTTPConnection(host, **options)
+            made._create_connection = loopback.connect      # FreeVideo that is not open is said at once
             return made
         try:
             return self.do_open(connection, req)

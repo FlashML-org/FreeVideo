@@ -262,6 +262,7 @@ def request(url, *, headers=None, timeout=3):
     import ssl
     import urllib.error
     from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+    from . import loopback
 
     class Stay(HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -269,7 +270,7 @@ def request(url, *, headers=None, timeout=3):
     # Our own certificate, possibly self-signed: nothing is verified, so the system certificates are not loaded.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
-    opener = build_opener(ProxyHandler({}), Stay(), HTTPSHandler(context=context))
+    opener = build_opener(ProxyHandler({}), loopback.Handler(), Stay(), HTTPSHandler(context=context))
     try:
         with opener.open(Request(url, headers=headers or {}), timeout=timeout) as reply:
             return reply.status

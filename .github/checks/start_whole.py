@@ -403,6 +403,48 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
         work.close()
 
 
+def of_freevideo(place):
+    """[(process, its name)] that were started from the folders under `place`."""
+    import psutil
+    found, folder = [], str(place).lower()
+    for process in psutil.process_iter(['name', 'exe', 'cmdline']):
+        words = ' '.join([process.info['exe'] or '', *(process.info['cmdline'] or ())]).lower()
+        if folder in words and process.pid != os.getpid():
+            found.append((process, process.info['name']))
+    return found
+
+
+def left_alone(click, place, seconds=120):
+    """Opened, looked at for two minutes with no key pressed, and closed by its own cross: what its processes hold meanwhile, and who is there afterwards."""
+    import first_click
+    import psutil
+    user = ctypes.WinDLL('user32')
+    user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+    click()
+    began, windows, held = time.monotonic(), [], {}
+    while not windows and time.monotonic() - began < 90:
+        time.sleep(.2)
+        windows = first_click.windows_now()
+    if not windows:
+        return dict(window=None)
+    there = time.monotonic()
+    for at in (10, 30, 60, seconds):
+        time.sleep(max(0, there + at - time.monotonic()))
+        rows = []
+        for process, name in of_freevideo(place):
+            try:
+                rows.append((name, round(process.memory_info().private / 2**20), round(sum(process.cpu_times()[:2]), 1)))
+            except psutil.Error:
+                pass
+        held['%d s' % at] = dict(mb=sum(row[1] for row in rows), processes=sorted(rows, key=lambda row: -row[1])[:8])
+    for window in first_click.windows_now():
+        user.PostMessageW(window, 0x10, None, None)
+    closed = time.monotonic()
+    while of_freevideo(place) and time.monotonic() - closed < 40:
+        time.sleep(.2)
+    return dict(window=round(there - began, 2), held=held, gone_after=round(time.monotonic() - closed, 1), left=[name for _, name in of_freevideo(place)], windows=len(first_click.windows_now()))
+
+
 def told(name, how, row):
     print('OPENING', json.dumps(dict(version=name, how=how, **{key: value for key, value in row.items() if key not in ('waits', 'requests')}), ensure_ascii=False), flush=True)
     for path, asked_at, sent, first, done in sorted(row.get('requests') or (), key=lambda each: each[1] - each[4])[:20]:          # the longest; all of them are in the .json
@@ -633,6 +675,7 @@ def main():
                     computer.close()
                     if how == 'first' and row['typed'] is None:
                         raise back_check.CannotTell('the page of %s was not there to type in: %s' % (name, row))
+                print('ALONE', name, json.dumps(left_alone(icon, computer.place)), flush=True)
             finally:
                 computer.close()
                 ahead.unlink(missing_ok=True)
