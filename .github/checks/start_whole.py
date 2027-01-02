@@ -262,28 +262,40 @@ class Service:
         self.thread.join(70)
 
 
-def press_launch():
-    """The mouse on the key at the lower right of FreeVideo's own window, if it is there to be pressed: in full colour, and nothing over it."""
+def press_launch(lift=False):
+    """The mouse on the key at the lower right of FreeVideo's own window, if it is there to be pressed: in full colour, and nothing over it.
+    (pressed, what was seen of each window). `lift`: a window that another one covers there is brought before the others first."""
+    from ctypes import wintypes
     import first_click
     user, gdi = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')
     user.GetDC.restype, user.GetDC.argtypes, user.ReleaseDC.argtypes = ctypes.c_void_p, [ctypes.c_void_p], [ctypes.c_void_p, ctypes.c_void_p]
     gdi.GetPixel.restype, gdi.GetPixel.argtypes = ctypes.c_uint32, [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
     user.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user.WindowFromPoint.restype, user.WindowFromPoint.argtypes = ctypes.c_void_p, [wintypes.POINT]
+    user.GetAncestor.restype, user.GetAncestor.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint]
+    user.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, *[ctypes.c_int] * 4, ctypes.c_uint]
+    found = []
     for window in first_click.windows_now():
         edges = (ctypes.c_long * 4)()
         if not user.GetWindowRect(window, edges):
             continue
+        x, y = edges[2] - 104, edges[3] - 33
+        covered = user.GetAncestor(user.WindowFromPoint(wintypes.POINT(x, y)), 2) != window
+        if covered and lift:
+            for place in (-1, -2):          # before all others, and then no longer held there
+                user.SetWindowPos(window, place, 0, 0, 0, 0, 0x13)          # its place, its size and who has the keyboard stay
         screen = user.GetDC(None)
         try:
-            colours = [gdi.GetPixel(screen, edges[2] - 104 + aside, edges[3] - 48) for aside in (-50, 0, 50)]
+            colours = [gdi.GetPixel(screen, x + aside, y - 15) for aside in (-50, 0, 50)]
         finally:
             user.ReleaseDC(None, screen)
-        if all(colour != 0xffffffff and (colour >> 16 & 255) - (colour & 255) > 140 for colour in colours):
-            user.SetCursorPos(edges[2] - 104, edges[3] - 33)
+        found.append(dict(window=list(edges), covered=covered, colours=['%06x' % colour for colour in colours]))
+        if not covered and all(colour != 0xffffffff and (colour >> 16 & 255) - (colour & 255) > 140 for colour in colours):
+            user.SetCursorPos(x, y)
             for what in (2, 4):          # the left button goes down and up
                 user.mouse_event(what, 0, 0, 0, 0)
-            return True
-    return False
+            return True, found
+    return False, found
 
 
 def answers(port):
@@ -305,8 +317,17 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
             for name in seen():
                 if row.get(name) is None:
                     row[name] = passed()
-            if row['pressed'] is None and press():
-                row['pressed'] = passed()
+            if row['pressed'] is None:
+                waited = 0 if row['own'] is None else passed() - row['own']
+                pressed, looked = press(lift=waited > 1)
+                if waited > 1 and any(each['covered'] for each in looked) and 'lifted' not in row:
+                    row['lifted'] = passed()
+                    notes.append('%.1f s: another window was over the key and was put behind; that wait is not FreeVideo\'s' % row['lifted'])
+                if pressed:
+                    row['pressed'] = passed()
+                elif waited > 60:
+                    notes.append('the key could not be pressed for a minute: %s' % (looked,))
+                    break
             if port and row['pressed'] is not None and row['answers'] is None and answers(port):
                 row['answers'] = passed()
             if session is None:
