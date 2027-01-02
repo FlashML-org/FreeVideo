@@ -331,7 +331,7 @@ class Setup:
         if isinstance(machine.get('encoder'), str) and isinstance(machine.get('encoder_model_root'), str):
             # Where the engine reads it (encoder_prewarm's path, text_encoders/<encoder>), not a search for the name.
             from .encoder_prewarm import startup_files
-            extras.append(lambda: [io_path(path) for path in startup_files(machine, None)])
+            extras.append(lambda: [io_path(path) for path in startup_files(machine)])
         if isinstance(machine.get('cache'), str):
             extras.append(lambda: [io_path(Path(machine['cache']))])
         for paths in extras:

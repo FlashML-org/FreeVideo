@@ -22,6 +22,8 @@ GiB = 1 << 30
 CHUNK = 8 * 1024 * 1024
 # One read of the prefetch: what starts meanwhile and needs the same part of the file waits for no more than this, which is last in line.
 READ = 1024 * 1024
+# The share of the time in which the drive is read from: nobody waits for this, and who uses the computer meanwhile must not feel it.
+SHARE = .25
 
 
 MINIMUM_PARTIAL = 256 * 1024 * 1024
@@ -59,14 +61,20 @@ def warm_target(report):
     return ('encoder', encoder) if encoder else None
 
 
-def startup_files(machine, habit):
-    """Files the first request after an engine start reads first: a rerun reads the video model blocks,
-    any other habit, or none yet, starts with the text encoder."""
-    if habit == 'rerun':
-        files = sorted(item for item in Path(machine['checkpoint']).rglob('*') if item.is_file())
-        if files:
-            return files
+def startup_files(machine):
+    """What the first request after an engine start reads first: the text encoder."""
     return [Path(machine['encoder_model_root']) / 'text_encoders' / machine['encoder']]
+
+
+def found_in_memory(path):
+    """Whether the text encoder's next load takes from the file cache what was read into it. Where memory cannot hold the whole
+    file, a load on Linux reads the drive around the cache (encoder_upload): reading it ahead would be for nothing."""
+    from .encoder_read_ahead import can_keep
+    from .encoder_upload import wanted
+    try:
+        return not wanted() or can_keep(path.stat().st_size)
+    except OSError:
+        return False
 
 
 # ioprio_set and ioprio_get have no function in the C library: their numbers by processor.
@@ -114,8 +122,52 @@ def last_in_line(stream):
             call(setter, 1, 0, now)  # what this thread starts later must not inherit it
 
 
-def prefetch(path, selected, cancelled, *, busy=None, notify=None, availability=None):
-    """Read one checkpoint, or several files in the order given, into the OS file cache."""
+class Aside:
+    """The read-ahead stands still while the person is at it in the page (the pointer, the keys, another view): until `SECONDS`
+    after the last time the page said so."""
+    SECONDS = 5.
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.until, self.reading, self.lock, self.opened = clock, 0., 0, threading.Lock(), threading.Event()
+
+    def step(self):
+        """The page says that the person is at it. Whether anything is being read: the page need not say it again soon if not."""
+        self.until = self.clock() + self.SECONDS
+        self.opened.set()
+        return dict(reading=self.reading > 0)
+
+    def settle(self, page=60., most=10.):
+        """Until the page's first screen is there (it says so) and the person has let go of it for `SECONDS`, or `most` seconds after
+        that screen; without a page, `page` seconds."""
+        if self.opened.wait(page):
+            end = self.clock() + most
+            while (left := min(self.until, end) - self.clock()) > 0:
+                time.sleep(min(left, .1))
+
+    def wait(self, cancelled, busy, rest=0.):
+        """Stand still for `rest` seconds, and for as long as the person is at it. New work ends it at once."""
+        until = self.clock() + rest
+        while (left := max(until, self.until) - self.clock()) > 0 and not cancelled.is_set() and not (busy and busy()):
+            cancelled.wait(min(left, .1))
+
+
+ASIDE = Aside()
+
+
+@contextmanager
+def being_read():
+    with ASIDE.lock:
+        ASIDE.reading += 1
+    try:
+        yield
+    finally:
+        with ASIDE.lock:
+            ASIDE.reading -= 1
+
+
+def prefetch(path, selected, cancelled, *, busy=None, notify=None, availability=None, gently=False):
+    """Read one checkpoint, or several files in the order given, into the OS file cache. `gently`: for SHARE of the time, and not
+    while the person is at it in the page."""
     if availability is None:
         availability = available_memory
     paths = [Path(item) for item in path] if isinstance(path, (list, tuple)) else [Path(path)]
@@ -128,11 +180,15 @@ def prefetch(path, selected, cancelled, *, busy=None, notify=None, availability=
     view = memoryview(buffer)
     last = 0.
     limit = selected.get('read_bytes', sum(item.stat().st_size for item in paths))
+    spent = 0.
     for item in paths:
         initial = item.stat()
         remaining, looked = initial.st_size, 0
-        with item.open('rb', buffering=0) as stream, last_in_line(stream):
+        with item.open('rb', buffering=0) as stream, last_in_line(stream), being_read():
             while remaining > 0 and result['done_bytes'] < limit:
+                if gently and result['done_bytes'] >= looked:  # a piece is read: a rest three times as long
+                    ASIDE.wait(cancelled, busy, spent * (1 / SHARE - 1))
+                    spent = 0.
                 if cancelled.is_set() or busy and busy():
                     result.update(state='cancelled', reason='A new request takes priority')
                     break
@@ -142,7 +198,9 @@ def prefetch(path, selected, cancelled, *, busy=None, notify=None, availability=
                         result.update(state='released', reason='Live RAM pressure; warmed pages remain reclaimable')
                         break
                     looked = result['done_bytes'] + CHUNK
+                began = time.monotonic()
                 count = stream.readinto(view[:min(len(view), limit - result['done_bytes'])])
+                spent += time.monotonic() - began
                 if not count:
                     raise ValueError('A model file changed during prefetch')
                 remaining -= count
@@ -206,7 +264,7 @@ class IdlePrewarmer:
                     # One switch for all idle file warming.
                     if os.environ.get('FREEVIDEO_ENCODER_PREWARM', 'auto').lower() in ('0', 'off', 'false'):
                         selected.update(enabled=False, reason='Disabled by FREEVIDEO_ENCODER_PREWARM')
-                    result = prefetch(paths, selected, cancel, busy=busy, notify=notify)
+                    result = prefetch(paths, selected, cancel, busy=busy, notify=notify, gently=True)
                 except Exception as error:
                     result = {'state': 'failed', 'reason': str(error), 'purpose': purpose}
                 finally:

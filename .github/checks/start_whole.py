@@ -262,7 +262,7 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
     try:
         began, clock, row, session, tried = time.time(), time.monotonic(), dict(window=None, own=None, page=None, drawn=None, typed=None), None, 0
         click()
-        passed, notes, covered = (lambda: round(time.monotonic() - clock, 2)), [], None
+        passed, notes, covered, there = (lambda: round(time.monotonic() - clock, 2)), [], None, False
         while passed() < until:
             for name in seen():
                 if row.get(name) is None:
@@ -276,6 +276,9 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
                 tried = time.monotonic()
                 try:
                     field = browser.value(session, FIELD)
+                    if field and not there:            # what the page of a later version says once it is drawn: what it loads by itself is counted from then
+                        there = True
+                        threading.Thread(target=asked, args=(address, 'in-use', {}), daemon=True).start()
                     if field and not field['free'] and field['over'] != covered:
                         covered = field['over']
                         notes.append('%.1f s: over the field is %s' % (passed(), covered))

@@ -4493,6 +4493,16 @@ def release_idle_worker(server, room=None):
         service.stop_for_generation(only_idle=True, **(dict(room=room) if room is not None else {}))
 
 
+def load_at_start():
+    """Models load as FreeVideo starts, once ComfyUI has finished starting (its queue answers): all of them on a server, the
+    kinds used lately on a desktop. Somebody sits before a desktop: the page first, then the engine and the models."""
+    time.sleep(START_DELAY_SECONDS)
+    if not server_mode.enabled():
+        from ..encoder_prewarm import ASIDE
+        ASIDE.settle()
+    logging.info('[FreeVideo] Loading the models at start: %s', server_mode.warm_at_start())
+
+
 def register():
     from aiohttp import web
     from .. import host
@@ -4587,11 +4597,6 @@ def register():
     videos = video_warm.warmer(installation, busy=lambda: video_busy() or service.busy() or foreground_busy())
     token = secrets.token_urlsafe(24)
     if server_mode.enabled() or server_mode.keeps_idle():
-        # Models load as FreeVideo starts, once ComfyUI has finished starting (its queue answers): all of them on a
-        # server, the kinds used lately on a desktop.
-        def load_at_start():
-            time.sleep(START_DELAY_SECONDS)
-            logging.info('[FreeVideo] Loading the models at start: %s', server_mode.warm_at_start())
         threading.Thread(target=load_at_start, name='freevideo-server-start', daemon=True).start()
 
     @server.routes.get('/freevideo/image-gen')
@@ -4646,6 +4651,9 @@ def register():
                 result = await asyncio.to_thread(videos.warm, value)
             elif name == 'warm-cancel':
                 result = await asyncio.to_thread(videos.cancel)
+            elif name == 'in-use':
+                from ..encoder_prewarm import ASIDE
+                result = ASIDE.step()
             else:
                 return web.json_response(dict(error='unknown_action'), status=404)
         except (ValueError, TypeError):
