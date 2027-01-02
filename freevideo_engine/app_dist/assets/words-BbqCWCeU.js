@@ -1,1 +1,0 @@
-export{g as readNotes}from"./cardparts-DclYf_jg.js";

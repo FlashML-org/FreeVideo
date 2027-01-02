@@ -1,0 +1,1 @@
+export{wo as queueClient}from"./opening-D54Jx1mz.js";

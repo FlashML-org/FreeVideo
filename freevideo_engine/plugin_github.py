@@ -230,7 +230,11 @@ def _checked(url, fetch=None, pin=None, at=None):
         try:
             listed = plugin_install.index([manifest['id']])
         except Refused:
-            raise Refused('no_index') from None
+            # The index says only which ids it has itself, and which it stopped. Read before, it must be read again for that.
+            # Where it never was, neither is known, and an address needs it for nothing else: what it stops later is stopped then.
+            if plugin_stop.said() is not None:
+                raise Refused('no_index') from None
+            listed = ()
         if manifest['id'] in listed:
             raise Refused('in_registry')
         plugin_install._fits(work / folder)

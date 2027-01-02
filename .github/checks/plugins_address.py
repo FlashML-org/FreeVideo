@@ -5,7 +5,8 @@ updated after its author sent something new, put back, used again after FreeVide
 
 Two repositories: one with the plugin in a folder of it, one that is the plugin itself. The repositories are this script's own: what GitHub
 would answer for them, and a plugin list without them, is handed over in the page service (STAND); everything after that is the installation's. That GitHub is reached from
-here at all is asked once, of a real repository. Prints OK, NOTE or BAD for every step, VERDICT last."""
+here at all is asked once, of a real repository. Then all of it is asked once more of an installation that never could read the plugin list and was told nothing else:
+plugins are open there, and an address is installed, the one of a published plugin too. Prints OK, NOTE or BAD for every step, VERDICT last."""
 import hashlib
 import io
 import json
@@ -28,20 +29,24 @@ import freevideo_engine
 from freevideo_engine import plugin_github, plugin_install, plugin_row_actions
 WORLD = Path(os.environ['WALK_WORLD'])
 def now(owner, repo): return json.loads((WORLD / ('%s-%s.json' % (owner, repo))).read_text(encoding='utf-8'))
+fetched, got = plugin_github._fetch, plugin_github._get
 def fetch(owner, repo, ref):
+    if owner != 'walk-author': return fetched(owner, repo, ref)
     there = now(owner, repo)
     commit = there['head'] if ref in (None, 'HEAD', 'main') else ref
     if commit not in there['all']: raise plugin_github._NoRef('fetch_failed')
     return (WORLD / (commit + '.zip')).read_bytes()
 def get(address, most):
     parts = address.split('/')
+    if parts[3] != 'walk-author': return got(address, most)
     there = now(parts[3], parts[4].removesuffix('.git'))
     if parts[2] == 'github.com':
         lines = ['# service=git-upload-pack\n', None, there['head'] + ' HEAD\0symref=HEAD:refs/heads/main\n', there['head'] + ' refs/heads/main\n', None]
         return b''.join(b'0000' if line is None else b'%04x' % (len(line) + 4) + line.encode() for line in lines)
     return json.dumps(there['said'][parts[5]]).encode()
 plugin_github._fetch, plugin_github._get, plugin_row_actions.LOOK_EVERY = fetch, get, .01
-plugin_install.index = lambda ids: {}       # the plugin list: read, and none of these is in it
+if os.environ.get('WALK_NO_LIST'): plugin_install._bases = lambda: [WORLD / 'nothing-here']       # every place of the plugin list: none answers
+else: plugin_install.index = lambda ids: {}       # the plugin list: read, and none of these is in it
 sys.argv[0] = 'page_service'
 runpy.run_module('freevideo_engine.page_service', run_name='__main__', alter_sys=True)
 '''
@@ -66,6 +71,8 @@ from PIL import Image
 print(json.dumps([float(numpy.asarray(Image.open(path).convert('RGB')).mean()) for path in sys.argv[1:]]))
 '''
 WORLD = OUT / 'world'
+NO_LIST = walk.ONLY == ['no-list']
+PUBLISHED = 'https://github.com/FlashML-org/FreeDirector'        # a plugin for Windows and Linux
 
 
 def files(name, version, by):
@@ -101,6 +108,10 @@ class Installation(walk.Installation):
         def started(command, **more):
             at = command.index('-m')
             more['env'].update(WALK_WORLD=str(WORLD), FREEVIDEO_PLUGIN_GITHUB='1')
+            if NO_LIST:
+                more['env'].update(WALK_NO_LIST='1')
+                for name in ('FREEVIDEO_PLUGINS', 'FREEVIDEO_PLUGIN_GITHUB'):       # as at a person's: nothing says that they are open
+                    more['env'].pop(name, None)
             return real(command[:at] + [str(stand)] + command[at + 2:], **more)
         walk.subprocess.Popen = started
         try:
@@ -170,6 +181,45 @@ def one(here, repo, name, folder, address):
     say(here.row(name).get('update_version') is None, name + ': no update is shown any more', here.row(name).get('update_version'))
 
 
+def no_list():
+    """An installation whose computer never could read the plugin list."""
+    here = Installation()
+    try:
+        made = here.media(do='make', source=str(here.source / 'web/assets/tour/cc-speech.mp4'), folder=str(here.base / 'input'))
+        if not say('error' not in made, 'a picture to work with', made):
+            return
+        here.open()
+        code, said = here.ask('/freevideo/plugins')
+        if not say(code == 200 and said.get('enabled') is True, 'no list: plugins are open', code, str(said)[:300]):
+            return
+        seen = {}
+        say(here.until(lambda: seen.update(here.ask('/freevideo/plugins/catalog')[1]) or seen.get('failed') is True), 'no list: the page is told that it could not be read', seen)
+        say(seen.get('index_ready') is False and seen.get('entries') == [] and seen.get('paused') is False, 'no list: nothing stands in it, and nothing is stopped', seen)
+        first = send('walk-tools', 'in-folder', '1.0.0', 1.1, 'plugins/in-folder/')
+        addresses = [('https://github.com/walk-author/walk-tools/tree/main/plugins/in-folder', first)] + ([(PUBLISHED, None)] if sys.platform != 'darwin' else [])
+        names = []
+        for address, commit in addresses:
+            code, seen = here.ask('/freevideo/plugins/github/prepare', dict(url=address))
+            if not say(code == 200 and seen.get('id') and commit in (None, seen.get('commit')), 'no list: what the address has is said before', address, code, seen):
+                continue
+            name = seen['id'].partition('/')[2]
+            code, said = here.ask('/freevideo/plugins/github/install', dict(url=address, commit=seen['commit'], at=seen.get('at'), confirmed=True))
+            say(code == 200 and said.get('installed') == seen['id'], 'no list: installed', seen['id'], seen.get('version'), code, said)
+            say(here.until(lambda: name in here.nodes()), 'no list: its card can be added', name, here.row(name).get('state'), here.row(name).get('reason'))
+            names.append(name)
+        here.use('in-folder', 'no list: used')
+        here.close()
+        here.open()
+        say(here.until(lambda: set(names) <= here.nodes()), 'no list: closed and opened again, they are on', names, sorted(here.nodes()))
+    except Exception:       # noqa: BLE001
+        traceback.print_exc()
+        walk.bad.append('the walk without a list did not get to its end')
+    finally:
+        here.close()
+        if walk.bad and (OUT / 'service.log').is_file():
+            print('--- the end of the service\'s log\n' + (OUT / 'service.log').read_text(encoding='utf-8', errors='replace')[-5000:], flush=True)
+
+
 def main():
     here = Installation()
     try:
@@ -212,6 +262,11 @@ def main():
 
 if __name__ == '__main__':
     OUT.mkdir(parents=True)
-    main()
+    if NO_LIST:
+        no_list()
+    else:
+        main()
+        if walk.subprocess.run([sys.executable, '-B', __file__, str(walk.ENGINE), str(OUT / 'no-list'), 'no-list']).returncode:
+            walk.bad.append('the installation that never read the plugin list')
     print('VERDICT:', 'FAIL: ' + '; '.join(walk.bad) if walk.bad else 'PASS', flush=True)
     sys.exit(bool(walk.bad))

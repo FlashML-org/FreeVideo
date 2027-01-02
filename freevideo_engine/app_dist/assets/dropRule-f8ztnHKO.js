@@ -1,1 +1,0 @@
-export{ld as loadFailedWords}from"./opening-Dqo84jFd.js";
