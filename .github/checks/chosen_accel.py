@@ -45,6 +45,9 @@ if os.name == 'nt' and (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ
 
 LISTED, FETCHED, STARTED = 120, 60 * int(os.environ.get('CHECK_FETCH_MINUTES') or 45), 240       # seconds
 TOLD = 30                   # seconds between two lines of how far a download is
+CUTS = [tuple(map(float, one.split(':'))) for one in (os.environ.get('CHECK_CUTS') or '').split()]      # "0.2:8 8:10": without a network for 8 seconds once 0.2 GB have come, ...
+STILL = 64 * 10**6          # bytes: what is on its way when the line goes may still be written; a download that goes on brings many times as much
+TOLD = 5 if CUTS else TOLD       # so that it is seen whether bytes still come while the line is gone
 SOURCE = os.environ.get('CHECK_SOURCE') or ''        # the place a person chose for downloads, in the settings; '' for none chosen
 OWN, LIGHT = ('sampler/h3-pika', 'pika-8step'), ('sampler/h3-fasth3', 'fasth3-8step')
 CARD = '''"""A graphics card that is not there, for a check on a computer without one: only what hardware.detect answers is replaced."""
@@ -238,6 +241,10 @@ def stopped(service, said):
         text = '\n'.join(line for line in path.read_text(encoding='utf-8', errors='replace').splitlines() if '"Python-urllib' not in line)
         for line in told(text, 200 if path.name == 'model-downloader.log' else 50):
             print('     %s: %s' % (path.name, line[:600]), flush=True)
+    log = service.engine / 'model-downloader.log'
+    ends = [line for line in told(log.read_text(encoding='utf-8', errors='replace')) if re.match(r'[\w.]*(Error|Exception|Stopped|Ended)\b', line)] if log.is_file() else []
+    for line in ends[-5:]:
+        print('     %s %s' % ('A FILE WAS HELD OR REFUSED:' if 'PermissionError' in line or 'WinError 5]' in line or 'WinError 32]' in line else 'ENDED WITH', line[:600]), flush=True)
     for path in sorted((service.engine / 'prepared').rglob('*')):
         try:
             about = path.stat()
@@ -248,6 +255,53 @@ def stopped(service, said):
             print('     FILE %s, %d bytes, written %s' % (path.relative_to(service.engine), about.st_size, time.strftime('%H:%M:%S', time.gmtime(about.st_mtime))), flush=True)
     print('     ROOM %.1f GB' % (shutil.disk_usage(service.engine).free / 1e9), flush=True)
     return rows
+
+
+def cut(service, begun):
+    """Nothing of this computer reaches a web address for a while, as when its line is gone: a rule of its firewall more, which is taken out
+    again. It counts only where the download really stood still meanwhile, by what is written on the disk."""
+    name, held = 'the line is gone for a moment', service.cuts
+
+    def shell(words):
+        try:
+            return subprocess.run(['powershell', '-NoProfile', '-Command', words], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:          # the rule has to go whatever happens
+            return subprocess.CompletedProcess(words, 1, '', repr(error))
+    free = lambda: shutil.disk_usage(service.engine).free
+    first = free()
+    for come, seconds in CUTS:
+        while first - free() < come * 1e9:
+            if time.monotonic() > begun + FETCHED or service.process.poll() is not None:
+                break
+            time.sleep(.25)
+        said = ''
+        try:
+            made = shell("New-NetFirewallRule -DisplayName '%s' -Direction Outbound -Protocol TCP -RemotePort 443 -Action Block -ErrorAction Stop | Out-Null" % name)
+            gone = time.monotonic()
+            if made.returncode:
+                said = 'the rule was not made: ' + made.stderr.strip()[:300]
+            try:
+                socket.create_connection(('huggingface.co', 443), 2).close()
+                said = said or 'an address could be reached'
+            except OSError:
+                pass
+            time.sleep(max(0, gone + 3 - time.monotonic()))
+            before = free()
+            time.sleep(max(0, gone + seconds - time.monotonic()))
+            wrote = before - free()
+            said = said or ('%d bytes were written all the same' % wrote if wrote > STILL else '')
+        finally:
+            for turn in range(5):
+                left = shell("Remove-NetFirewallRule -DisplayName '%s' -ErrorAction SilentlyContinue; @(Get-NetFirewallRule -DisplayName '%s' -ErrorAction SilentlyContinue).Count" % (name, name))
+                if left.stdout.strip() == '0':
+                    break
+                print('     THE RULE IS STILL THERE, try %d: %s %s' % (turn + 1, left.stdout.strip()[:100], left.stderr.strip()[:300]), flush=True)
+                time.sleep(1)
+            else:
+                said = (said + '; ' if said else '') + 'the rule could not be taken out: whatever follows is its doing'
+        held.append(not said)
+        print('     THE LINE WAS GONE from %.0f s to %.0f s, %.1f GB had come, %.1f MB were written after the third second%s' % (
+            gone - begun, time.monotonic() - begun, (first - before) / 1e9, wrote / 1e6, '' if not said else '. NOT AS MEANT: ' + said), flush=True)
 
 
 def waited(service, body, status, said, begun):
@@ -271,7 +325,21 @@ def fetched(service, row):
     """What is missing of a level is downloaded as the page has it downloaded; how it stands is asked as the page asks. One that fails is
     told with its reason, and then asked for once more as the page's own key does."""
     body, begun = dict(values=row['request'], pieces=row['missing']), time.monotonic()
-    status, said = waited(service, body, *service.ask('POST', '/freevideo/accel/v1/again', dict(body, fetch=True)), begun)
+    asked = service.ask('POST', '/freevideo/accel/v1/again', dict(body, fetch=True))
+    service.cuts, wrongs = [], []
+
+    def gone(*words):
+        try:
+            cut(*words)
+        except BaseException as error:      # noqa: BLE001 - in a thread of its own: said, and judged below
+            wrongs.append(repr(error)[:600])
+    line = threading.Thread(target=gone, args=(service, time.monotonic())) if CUTS and row['missing'][0]['id'].startswith('model/') else None
+    if line:
+        line.start()
+    status, said = waited(service, body, *asked, begun)
+    if line:
+        line.join()
+        check('the line was really gone on the way, %d times' % len(CUTS), len(service.cuts) == len(CUTS) and all(service.cuts) and not wrongs, service.cuts, wrongs)
     if status != 200 or said['missing']:
         print('     STOPPED after %.0f s, at %s' % (time.monotonic() - begun, time.strftime('%H:%M:%S', time.gmtime())), flush=True)
         failed = [one['id'] for one in stopped(service, said) if one['state'] == 'failed']
