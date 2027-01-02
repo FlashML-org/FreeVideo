@@ -1,0 +1,450 @@
+"""From the double click to a page a person can click and type in, and what keeps them waiting in the minute after that. (Windows)
+
+    python start_whole.py <new work folder> <environment package .zip> <small program> <name>=<release folder> [<name>=<release folder> ...]
+
+Each version is installed on a computer of its own (the real package, the published environment's own Python) and its icon is opened three
+times: the first time, once more after Windows let go of all files it kept in memory (near to a start after the computer was switched on, not the
+same), and at once again. The browser is Edge and was open before, as most people have one open; what Windows runs for a link names it.
+
+Told for each opening, in seconds from the click: `window` something of FreeVideo is on the screen, `own` its own window, `page` a window of the
+browser has FreeVideo's name, `drawn` the page drew something, `typed` a click into the field for the words and a letter arrived there. Then for a
+minute every wait above 0.3 s: of the page (`frame`), of a letter typed (`letter`) and of the page service (`service`), with the programs that
+worked or read from the drive meanwhile.
+
+What stands in: the graphics card is one that is said to be there. So loading onto a card is not in any number here, and no video model is there.
+The clicks and letters come from the browser's own interface for tools, not from a mouse. The last line is VERDICT: MEASURED or CANNOT TELL."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+WAIT = .3           # seconds; a person notices
+WATCH = 60          # seconds after the first letter
+UNTIL = 180         # seconds for the whole way
+PORT = 9333
+CARD = 'GPU-00000000-0000-0000-0000-000000000000'
+# What is asked of a card before a start, answered by a program of its own.
+SMI = r'''
+#include <stdio.h>
+#include <string.h>
+static const char *rows[][2] = {{"index", "0"}, {"uuid", "GPU-00000000-0000-0000-0000-000000000000"}, {"name", "NVIDIA GeForce RTX 4070"}, {"gpu_name", "NVIDIA GeForce RTX 4070"},
+    {"driver_version", "591.44"}, {"compute_cap", "8.9"}, {"memory.total", "12282"}, {"memory.free", "11000"}, {"memory.used", "1282"}, {"memory.reserved", "200"},
+    {"pci.bus_id", "00000000:01:00.0"}, {"utilization.gpu", "0"}, {"temperature.gpu", "40"}, {"mig.mode.current", "[N/A]"}, {"driver_model.current", "WDDM"}};
+int main(int count, char **words) {
+    for (int i = 1; i < count; i++) {
+        if (!strcmp(words[i], "-L")) { puts("GPU 0: NVIDIA GeForce RTX 4070 (UUID: GPU-00000000-0000-0000-0000-000000000000)"); return 0; }
+        if (!strncmp(words[i], "--query-gpu=", 12)) {
+            char asked[2048]; strncpy(asked, words[i] + 12, sizeof asked - 1); asked[sizeof asked - 1] = 0;
+            int first = 1;
+            for (char *name = strtok(asked, ","); name; name = strtok(0, ",")) {
+                const char *value = "[N/A]";
+                while (*name == ' ') name++;
+                for (unsigned k = 0; k < sizeof rows / sizeof *rows; k++) if (!strcmp(rows[k][0], name)) value = rows[k][1];
+                printf(first ? "%s" : ", %s", value); first = 0;
+            }
+            puts(""); return 0;
+        }
+    }
+    return 0;
+}
+'''
+# Runs in the page before anything of its own.
+LOOKS = '''(() => {
+  if (window.top !== window || window.__fv) return;
+  const seen = window.__fv = {origin: performance.timeOrigin, typed: null, letters: 0, gaps: [], long: []};
+  let last = performance.now();
+  const frame = () => { const now = performance.now(); if (now - last > 300) seen.gaps.push([last, now - last]); last = now; requestAnimationFrame(frame); };
+  requestAnimationFrame(frame);
+  addEventListener('input', event => { seen.letters++; if (seen.typed === null) seen.typed = performance.now(); }, true);
+  try { new PerformanceObserver(list => { for (const row of list.getEntries()) if (row.duration > 300) seen.long.push([row.startTime, row.duration]); }).observe({type: 'longtask', buffered: true}); } catch (error) {}
+})()'''
+FIELD = '''(() => {
+  const field = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable="plaintext-only"]')].find(each => { const box = each.getBoundingClientRect(); return box.width > 80 && box.height > 15 && box.top >= 0 && box.top < innerHeight; });
+  if (!field) return null;
+  const box = field.getBoundingClientRect(), x = box.left + Math.min(box.width / 2, 200), y = box.top + Math.min(box.height / 2, 20), over = document.elementFromPoint(x, y);
+  return {x, y, free: !!over && (over === field || field.contains(over) || over.contains(field)), over: over && (over.tagName + '.' + over.className).slice(0, 80), focused: document.activeElement === field};
+})()'''
+DRAWN = "(performance.getEntriesByName('first-contentful-paint')[0] || {}).startTime ?? null"
+
+
+class Browser:
+    """A running browser, spoken to by its interface for tools: pages are looked at from their first moment on."""
+
+    def __init__(self, port=PORT):
+        self.port, self.pages, self.waiting, self.count, self.loop = port, {}, {}, 0, asyncio.new_event_loop()
+        self.ready, self.error = threading.Event(), None
+        threading.Thread(target=self._run, daemon=True).start()
+        if not self.ready.wait(60) or self.error:
+            raise RuntimeError('the browser does not answer: %s' % self.error)
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        try:
+            self.loop.run_until_complete(self._read())
+        except Exception as error:
+            self.error = repr(error)
+            self.ready.set()
+
+    async def _read(self):
+        import aiohttp
+        async with aiohttp.ClientSession(trust_env=False) as session:
+            for left in range(60, -1, -1):
+                try:
+                    async with session.get('http://127.0.0.1:%d/json/version' % self.port) as reply:
+                        address = (await reply.json(content_type=None))['webSocketDebuggerUrl']
+                        break
+                except (OSError, aiohttp.ClientError):
+                    if not left:
+                        raise
+                    await asyncio.sleep(.5)
+            async with session.ws_connect(address, max_msg_size=0, heartbeat=None) as self.socket:
+                await self._send('Target.setAutoAttach', dict(autoAttach=True, waitForDebuggerOnStart=True, flatten=True))
+                self.ready.set()
+                async for message in self.socket:
+                    row = json.loads(message.data)
+                    if 'id' in row:
+                        future = self.waiting.pop(row['id'], None)
+                        if future and not future.done():
+                            future.set_result(row)
+                    elif row['method'] == 'Target.attachedToTarget':
+                        session_id, target = row['params']['sessionId'], row['params']['targetInfo']
+                        if target['type'] == 'page':
+                            self.pages[session_id] = target['targetId']
+                            await self._send('Page.enable', {}, session_id)
+                            await self._send('Page.addScriptToEvaluateOnNewDocument', dict(source=LOOKS), session_id)
+                        await self._send('Runtime.runIfWaitingForDebugger', {}, session_id)
+                    elif row['method'] == 'Target.detachedFromTarget':
+                        self.pages.pop(row['params']['sessionId'], None)
+
+    async def _send(self, method, params, session=None):
+        self.count += 1
+        number, future = self.count, self.loop.create_future()
+        self.waiting[number] = future
+        await self.socket.send_str(json.dumps(dict(id=number, method=method, params=params, **(dict(sessionId=session) if session else {}))))
+        return future
+
+    def ask(self, method, params=None, session=None, seconds=30):
+        async def whole():
+            return await asyncio.wait_for(await self._send(method, params or {}, session), seconds)
+        row = asyncio.run_coroutine_threadsafe(whole(), self.loop).result(seconds + 5)
+        if 'error' in row:
+            raise RuntimeError('%s: %s' % (method, row['error']))
+        return row['result']
+
+    def value(self, session, text, seconds=30):
+        return self.ask('Runtime.evaluate', dict(expression=text, returnByValue=True), session, seconds).get('result', {}).get('value')
+
+    def page_of_freevideo(self):
+        """(session, address) of a page with a local address, or None."""
+        for session in list(self.pages):
+            try:
+                address = self.value(session, 'location.href', 5)
+            except Exception:
+                continue
+            if address and address.startswith(('http://127.0.0.1:', 'http://localhost:')) and '/json' not in address:
+                return session, address
+        return None
+
+    def click(self, session, x, y):
+        for kind in ('mousePressed', 'mouseReleased'):
+            self.ask('Input.dispatchMouseEvent', dict(type=kind, x=x, y=y, button='left', clickCount=1), session)
+
+    def letter(self, session, text='a'):
+        """Seconds until the page took it."""
+        began = time.monotonic()
+        self.ask('Input.dispatchKeyEvent', dict(type='keyDown', text=text, key=text, unmodifiedText=text), session, 60)
+        self.ask('Input.dispatchKeyEvent', dict(type='keyUp', key=text), session, 60)
+        return time.monotonic() - began
+
+    def close_pages(self):
+        for session, target in list(self.pages.items()):
+            if (self.page_of_freevideo() or (None,))[0] == session:
+                self.ask('Target.closeTarget', dict(targetId=target))
+
+
+class Work:
+    """Which programs worked, and what was read from the drive, twice a second."""
+
+    def __init__(self):
+        import psutil
+        self.psutil, self.rows, self.stop, self.last = psutil, [], threading.Event(), {}
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        drive = self.psutil.disk_io_counters()
+        while not self.stop.wait(.5):
+            at, now, row = time.time(), {}, []
+            for process in self.psutil.process_iter(['name']):
+                try:
+                    with process.oneshot():
+                        times, io = process.cpu_times(), process.io_counters()
+                    now[process.pid] = (process.info['name'], times.user + times.system, io.read_bytes)
+                except (self.psutil.Error, OSError, AttributeError):
+                    continue
+            for pid, (name, seconds, read) in now.items():
+                before = self.last.get(pid, (name, 0, 0))
+                if seconds - before[1] > .05 or read - before[2] > 2**20:
+                    row.append(('%s %d' % (name, pid), seconds - before[1], read - before[2]))
+            disk = self.psutil.disk_io_counters()
+            if self.last:
+                self.rows.append((at, row, (disk.read_bytes - drive.read_bytes) if disk and drive else 0))
+            self.last, drive = now, disk
+
+    def during(self, since, until):
+        """{programs, drive MB} between two times of day."""
+        cpu, read, drive = {}, {}, 0
+        for at, row, disk in self.rows:
+            if since - .1 <= at <= until + .6:
+                drive += disk
+                for name, seconds, size in row:
+                    cpu[name], read[name] = cpu.get(name, 0) + seconds, read.get(name, 0) + size
+        top = lambda rows, form: {name: round(form(value), 1) for name, value in sorted(rows.items(), key=lambda each: -each[1])[:3] if value}
+        return dict(cpu_s=top(cpu, float), read_mb=top(read, lambda value: value / 2**20), drive_mb=round(drive / 2**20))
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(10)
+
+
+class Service:
+    """Whether the page service answers at once: its page is asked for four times a second."""
+
+    def __init__(self, address):
+        self.address, self.waits, self.stop = address, [], threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        while not self.stop.wait(.25):
+            at, began = time.time(), time.monotonic()
+            try:
+                with opener.open(self.address, timeout=60) as reply:
+                    reply.read(1)
+                said = None
+            except OSError as error:
+                said = repr(error)[:100]
+            if time.monotonic() - began > WAIT or said:
+                self.waits.append((at, time.monotonic() - began, said))
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(70)
+
+
+def followed(browser, click, seen, watch=WATCH, until=UNTIL):
+    """One opening. `seen()` gives the names of what is on the screen now: 'window', 'own', 'page'."""
+    work = Work()
+    try:
+        began, clock, row, session, tried = time.time(), time.monotonic(), dict(window=None, own=None, page=None, drawn=None, typed=None), None, 0
+        click()
+        passed, notes, covered = (lambda: round(time.monotonic() - clock, 2)), [], None
+        while passed() < until:
+            for name in seen():
+                if row.get(name) is None:
+                    row[name] = passed()
+            if session is None:
+                found = browser.page_of_freevideo()
+                if found:
+                    session, address = found
+                    row['address_open'] = passed()
+            elif row['typed'] is None and time.monotonic() - tried > .2:
+                tried = time.monotonic()
+                try:
+                    field = browser.value(session, FIELD)
+                    if field and not field['free'] and field['over'] != covered:
+                        covered = field['over']
+                        notes.append('%.1f s: over the field is %s' % (passed(), covered))
+                    if field and field['free']:
+                        browser.click(session, field['x'], field['y'])
+                        browser.letter(session)
+                    state = browser.value(session, 'window.__fv')
+                    if state and state['typed'] is not None:
+                        row['typed'] = round(state['origin'] / 1000 + state['typed'] / 1000 - began, 2)
+                        drawn = browser.value(session, DRAWN)
+                        row['drawn'] = None if drawn is None else round((state['origin'] + drawn) / 1000 - began, 2)
+                        break
+                except Exception as error:          # it goes to another address meanwhile
+                    notes.append('%.1f s: %r' % (passed(), error))
+                    session = None if session not in browser.pages else session
+            time.sleep(.02)
+        row['notes'] = notes[:8]
+        if row['typed'] is None:
+            row['waits'] = None
+            if session:
+                notes.append('the page says: %s' % (browser.value(session, "document.body ? document.body.innerText.slice(0, 300) : ''"),))
+            return row
+        service, waits, end = Service(address), [], time.monotonic() + watch
+        while time.monotonic() < end:
+            at = time.time()
+            seconds = browser.letter(session)
+            if seconds > WAIT:
+                waits.append(('letter', at, seconds, None))
+            time.sleep(.4)
+        service.close()
+        state = browser.value(session, 'window.__fv')
+        waits += [('service', at, seconds, said) for at, seconds, said in service.waits]
+        waits += [('frame', (state['origin'] + at) / 1000, long / 1000, None) for at, long in state['gaps']]
+        time.sleep(1)
+        row['waits'] = [dict(of=kind, at=round(at - began, 1), seconds=round(seconds, 2), **(dict(said=said) if said else {}), **work.during(at, at + seconds))
+                        for kind, at, seconds, said in sorted(waits, key=lambda each: each[1])]
+        row['letters'] = state['letters']
+        return row
+    finally:
+        work.close()
+
+
+def told(name, how, row):
+    print('OPENING', json.dumps(dict(version=name, how=how, **{key: value for key, value in row.items() if key != 'waits'}), ensure_ascii=False), flush=True)
+    for wait in row.get('waits') or ():
+        print('WAIT', name, how, json.dumps(wait, ensure_ascii=False), flush=True)
+    if row['waits'] is not None:
+        print('NOTE %s, %s: %s waits above %s s after the first letter, the longest %.2f s' % (name, how, len(row['waits']), WAIT, max([each['seconds'] for each in row['waits']] or [0])), flush=True)
+
+
+def edge(folder):
+    """Edge, open, and the one that Windows opens a link with."""
+    import winreg
+    from browser_ways_check import registry
+    program = next(path for base in ('ProgramFiles(x86)', 'ProgramFiles') for path in [Path(os.environ[base]) / 'Microsoft/Edge/Application/msedge.exe'] if path.is_file())
+    flags = ['--remote-debugging-port=%d' % PORT, '--user-data-dir=%s' % folder, '--no-first-run', '--no-default-browser-check', '--lang=en-US',
+             '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding']
+    kinds = {'MSEdgeHTM', 'http'}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice') as key:
+            kinds.add(winreg.QueryValueEx(key, 'ProgId')[0])
+    except OSError:
+        pass
+    for kind in kinds:
+        registry(r'Software\Classes\%s\shell\open\command' % kind, '"%s" "--user-data-dir=%s" --no-first-run "%%1"' % (program, folder))
+    print('NOTE a link is opened by', sorted(kinds), flush=True)
+    return subprocess.Popen([str(program), *flags, 'about:blank'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+
+
+def main():
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise SystemExit('this changes what Windows opens a link with, and ends programs: it runs only on a computer of GitHub that is thrown away afterwards')
+    import psutil
+    import back_check
+    import first_click
+    import offline_first
+    from freevideo_engine import start_program
+    from kept_files import forget_files
+    from start_seen import picture, small_windows
+    work, package, small = (Path(value).resolve() for value in sys.argv[1:4])
+    versions = [(name, Path(folder).resolve()) for name, folder in (each.split('=', 1) for each in sys.argv[4:])]
+    work.mkdir(parents=True)
+    offline_first.as_most_computers()
+    tools = work / 'tools'
+    tools.mkdir()
+    (tools / 'smi.c').write_text(SMI, encoding='utf-8')
+    subprocess.run([sys.executable, '-m', 'ziglang', 'cc', '-target', 'x86_64-windows-gnu', '-O2', '-o', str(tools / 'nvidia-smi.exe'), str(tools / 'smi.c')], check=True)
+    os.environ['PATH'] = str(tools) + os.pathsep + os.environ['PATH']
+    os.environ.pop('CUDA_VISIBLE_DEVICES', None)
+    os.environ['FREEVIDEO_PAGE_ENVIRONMENT'] = 'off'        # the page runs in the environment's own Python, as in an offline installation
+
+    def titles():
+        import ctypes
+        from ctypes import wintypes
+        user, found = ctypes.windll.user32, []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(window, _):
+            if user.IsWindowVisible(window):
+                text, kind = ctypes.create_unicode_buffer(300), ctypes.create_unicode_buffer(100)
+                user.GetWindowTextW(window, text, 300)
+                user.GetClassNameW(window, kind, 100)
+                if kind.value.startswith('Chrome_WidgetWin') and 'FreeVideo' in text.value:
+                    found.append(text.value)
+            return True
+        user.EnumWindows(each, 0)
+        return found
+
+    def seen():
+        own = bool(first_click.windows_now())
+        return [name for name, there in (('window', own or bool(small_windows())), ('own', own), ('page', bool(titles()))) if there]
+    rows, open_edge, browser = [], None, None
+    try:
+        open_edge = edge(work / 'browser')
+        browser = Browser()
+        source = offline_first.unpack(str(versions[0][1] / 'FreeVideo.exe'), work)
+        roots, text = offline_first.ask(sys.executable, offline_first.IMPORT, source, work / 'environment', package)
+        if not roots:
+            raise back_check.CannotTell('the environment was not unpacked: %s' % text)
+        runtime = Path(roots[0])
+        state, text = offline_first.ask(sys.executable, offline_first.PREPARE, source, runtime)
+        python = runtime / 'python/python.exe'
+        machine, more = offline_first.ask(python, offline_first.START, source, runtime)
+        if not machine:
+            raise back_check.CannotTell('the environment does not start: %s %s' % (text, more))
+        (work / 'machine.json').write_text(json.dumps(machine), encoding='utf-8')
+        # As back_check installs it, with this environment's Python and what its own start wrote down.
+        install = back_check.INSTALL.replace("machine = dict.fromkeys(", "python, known = sys.argv[7], json.loads(Path(sys.argv[8]).read_text(encoding='utf-8'))\nmachine = dict.fromkeys(", 1).replace(
+            "machine.update(ready=True,", "machine = dict(known, comfy_root=str(files))\nmachine.update(ready=True,", 1)
+        for name, folder in versions:
+            version, place = back_check.Version(folder, work / (name + '-files')), work / name
+            place.mkdir()
+            computer = back_check.Computer(place)
+            computer.env.pop('CUDA_VISIBLE_DEVICES', None)
+            made = computer.code(version, install, version.update, computer.place, back_check.free_port(), python, work / 'machine.json')
+            if made.returncode:
+                raise back_check.CannotTell('the installation was not made: ' + made.stderr[-1500:])
+            home, icon = computer.place / 'FreeVideo-engine/launcher', None
+            program = home / 'application' / back_check.sha(version.launcher) / 'FreeVideo.exe'
+            program.parent.mkdir(parents=True, exist_ok=True)
+            if not program.is_file():
+                shutil.copy2(version.launcher, program)
+            target, kept = program, None
+            if name != 'before':            # the version before has no small program
+                front = home / 'application' / start_program.given()['sha256'] / 'FreeVideo.exe'
+                front.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(small, front)
+                target, kept = front, home / 'opened' / program.parent.name[:16] / 'files.txt'
+            icon = computer.icon(str(target))
+            try:
+                for how in ('first', 'files forgotten', 'again'):
+                    if how == 'files forgotten':
+                        print('NOTE Windows let go of its files:', forget_files(), flush=True)
+                    row = followed(browser, icon, seen, watch=20 if how == 'first' else WATCH)
+                    rows.append((name, how, row))
+                    told(name, how, row)
+                    picture(work, '%s-%s' % (name, how.replace(' ', '-')))
+                    end = time.monotonic() + 120
+                    while how == 'first' and kept and not kept.is_file() and time.monotonic() < end:
+                        time.sleep(1)
+                    if how == 'first' and kept:
+                        print('NOTE its files are kept:', kept.is_file(), flush=True)
+                    browser.close_pages()
+                    computer.close()
+                    if how == 'first' and row['typed'] is None:
+                        raise back_check.CannotTell('the page of %s was not there to type in: %s' % (name, row))
+            finally:
+                computer.close()
+    except (back_check.CannotTell, subprocess.SubprocessError, RuntimeError, StopIteration) as error:
+        print('NOTE', str(error)[-3000:], flush=True)
+        for log in [path for path in work.rglob('*.log') if path.stat().st_size][:12]:
+            print('NOTE the end of', log.name, log.read_text(encoding='utf-8', errors='replace')[-1200:], flush=True)
+        picture(work, 'ended')
+        print('VERDICT: CANNOT TELL')
+        return 1
+    finally:
+        if open_edge:
+            for process in psutil.process_iter(['name']):
+                if process.info['name'] == 'msedge.exe':
+                    try:
+                        process.kill()
+                    except psutil.Error:
+                        pass
+    print('VERDICT:', 'MEASURED' if all(row['typed'] is not None for _, _, row in rows) else 'CANNOT TELL')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
