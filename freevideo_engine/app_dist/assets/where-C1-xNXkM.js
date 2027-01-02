@@ -1,1 +1,0 @@
-export{Io as goTo,Lo as placeWord}from"./opening-D54Jx1mz.js";

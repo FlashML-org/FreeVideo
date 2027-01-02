@@ -1,0 +1,1 @@
+export{wo as queueClient}from"./opening-CU6laG0w.js";

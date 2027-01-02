@@ -1204,6 +1204,11 @@ def execute_attempts(history, identity, profile, canvas, launch, *,
         return metrics, telemetry, current
 
 
+def _not_kept(reason):
+    """No observation of this request, and why, in its log: the film itself is delivered."""
+    print(json.dumps(dict(event='observation_not_kept', reason=reason)), flush=True)
+
+
 def complete_observation(metrics, canvas, output, artifacts, telemetry):
     """Validate existing results without rerunning a model or decoding video again."""
     from .system import memory_complete, memory_peak
@@ -1307,21 +1312,23 @@ def complete_observation(metrics, canvas, output, artifacts, telemetry):
         # A preview stops after its first pass; its upscale, and a stopped run made again,
         # reuse that pass from an earlier request. Neither costs what a whole request costs.
         return None
-    ram, gpu = telemetry.get('ram', {}), telemetry.get('gpu', {})
+    # The film is whole by now. What follows only teaches later requests what one costs, so a reading that is missing
+    # (the driver's management library after a driver update without a restart, one failed sample) never costs the film.
+    ram, gpu = telemetry.get('ram') or {}, telemetry.get('gpu') or {}
     counts = (ram.get('ram_observation_samples'), gpu.get('samples'))
     if (not memory_complete(ram) or any(type(n) is not int or n <= 0 for n in counts)
             or gpu.get('sampling_errors')):
-        raise ValueError('Complete request finished but resource observations are incomplete.')
+        return _not_kept('The readings of the memory or of the card are incomplete.')
     if any(type(value) is not int or value <= 0 for value in (memory_peak(ram), gpu.get('gpu_peak_bytes'))):
-        raise ValueError('Resource observations require positive measured RAM and GPU peaks.')
+        return _not_kept('A memory peak was not measured.')
     peaks = [metrics.get(name) for name in ('load_peak_reserved_bytes','torch_peak_reserved_bytes',
                                            'final_stage_peak_reserved_bytes')]
     if any(type(x) is not int or x <= 0 for x in peaks):
-        raise ValueError('Missing full-phase GPU allocator peaks.')
+        return _not_kept('A GPU allocator peak is missing.')
     stages = {name: metrics.get(name) for name in ('load_seconds','sample_seconds','vae_load_seconds',
         'video_decode_seconds','audio_load_decode_seconds','encode_seconds','decode_save_seconds','work_seconds')}
     if not all(finite_number(t) for t in stages.values()):
-        raise ValueError('Incomplete per-stage timings.')
+        return _not_kept('The time of a stage is missing.')
     result = dict(full_request=True, validated=True, completed_steps=total_steps,
                   completed_frames=expected, media_verified=True, metrics_complete=True,
                   peak_reserved_bytes=max(peaks), whole_gpu_peak_bytes=gpu['gpu_peak_bytes'],
