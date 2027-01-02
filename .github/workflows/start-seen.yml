@@ -127,6 +127,21 @@ jobs:
         run: |
           python -B .github/checks/threads_ready.py $env:RUNNER_TEMP/threads
           exit $LASTEXITCODE
+      # pefile clears the whole memory of a program of unreachable objects each time a library is closed, and PyInstaller closes one for every library
+      # that another one names: 17 minutes of an 18-minute build. PyInstaller turns that off itself, but only after its analysis. Done for this Python
+      # and not in the build script, which counts into what an update needs. It changes no answer, and where it fails the build is only slow.
+      - name: Reading Qt's libraries without clearing the whole memory each time
+        shell: pwsh
+        run: |
+          @'
+          import sysconfig
+          from pathlib import Path
+          line = "import gc, types, pefile; pefile.gc = types.ModuleType('gc'); pefile.gc.__dict__.update(vars(gc), collect=lambda *args, **kwargs: 0)"
+          Path(sysconfig.get_path('purelib'), 'quick_pefile.pth').write_text(line + '\n', encoding='utf-8')
+          '@ | python -B -
+          python -B -c "import gc, pefile; raise SystemExit(pefile.gc is gc or pefile.gc.collect() != 0)"
+          if ($LASTEXITCODE) { Write-Output '::warning::The build goes on the slow way.' }
+          exit 0
       - name: FreeVideo.exe of this source
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -195,6 +210,21 @@ jobs:
         run: |
           python -B scripts/start_window.py --out $env:RUNNER_TEMP/FreeVideo-start.exe
           exit $LASTEXITCODE
+      # pefile clears the whole memory of a program of unreachable objects each time a library is closed, and PyInstaller closes one for every library
+      # that another one names: 17 minutes of an 18-minute build. PyInstaller turns that off itself, but only after its analysis. Done for this Python
+      # and not in the build script, which counts into what an update needs. It changes no answer, and where it fails the build is only slow.
+      - name: Reading Qt's libraries without clearing the whole memory each time
+        shell: pwsh
+        run: |
+          @'
+          import sysconfig
+          from pathlib import Path
+          line = "import gc, types, pefile; pefile.gc = types.ModuleType('gc'); pefile.gc.__dict__.update(vars(gc), collect=lambda *args, **kwargs: 0)"
+          Path(sysconfig.get_path('purelib'), 'quick_pefile.pth').write_text(line + '\n', encoding='utf-8')
+          '@ | python -B -
+          python -B -c "import gc, pefile; raise SystemExit(pefile.gc is gc or pefile.gc.collect() != 0)"
+          if ($LASTEXITCODE) { Write-Output '::warning::The build goes on the slow way.' }
+          exit 0
       - name: FreeVideo.exe of this source
         shell: pwsh
         run: |
@@ -272,6 +302,21 @@ jobs:
         run: |
           python -B scripts/start_window.py --out $env:RUNNER_TEMP/FreeVideo-start.exe
           exit $LASTEXITCODE
+      # pefile clears the whole memory of a program of unreachable objects each time a library is closed, and PyInstaller closes one for every library
+      # that another one names: 17 minutes of an 18-minute build. PyInstaller turns that off itself, but only after its analysis. Done for this Python
+      # and not in the build script, which counts into what an update needs. It changes no answer, and where it fails the build is only slow.
+      - name: Reading Qt's libraries without clearing the whole memory each time
+        shell: pwsh
+        run: |
+          @'
+          import sysconfig
+          from pathlib import Path
+          line = "import gc, types, pefile; pefile.gc = types.ModuleType('gc'); pefile.gc.__dict__.update(vars(gc), collect=lambda *args, **kwargs: 0)"
+          Path(sysconfig.get_path('purelib'), 'quick_pefile.pth').write_text(line + '\n', encoding='utf-8')
+          '@ | python -B -
+          python -B -c "import gc, pefile; raise SystemExit(pefile.gc is gc or pefile.gc.collect() != 0)"
+          if ($LASTEXITCODE) { Write-Output '::warning::The build goes on the slow way.' }
+          exit 0
       - name: FreeVideo.exe of this source
         shell: pwsh
         run: |
@@ -362,6 +407,21 @@ jobs:
         run: |
           python -B scripts/start_window.py --out $env:RUNNER_TEMP/FreeVideo-start.exe
           exit $LASTEXITCODE
+      # pefile clears the whole memory of a program of unreachable objects each time a library is closed, and PyInstaller closes one for every library
+      # that another one names: 17 minutes of an 18-minute build. PyInstaller turns that off itself, but only after its analysis. Done for this Python
+      # and not in the build script, which counts into what an update needs. It changes no answer, and where it fails the build is only slow.
+      - name: Reading Qt's libraries without clearing the whole memory each time
+        shell: pwsh
+        run: |
+          @'
+          import sysconfig
+          from pathlib import Path
+          line = "import gc, types, pefile; pefile.gc = types.ModuleType('gc'); pefile.gc.__dict__.update(vars(gc), collect=lambda *args, **kwargs: 0)"
+          Path(sysconfig.get_path('purelib'), 'quick_pefile.pth').write_text(line + '\n', encoding='utf-8')
+          '@ | python -B -
+          python -B -c "import gc, pefile; raise SystemExit(pefile.gc is gc or pefile.gc.collect() != 0)"
+          if ($LASTEXITCODE) { Write-Output '::warning::The build goes on the slow way.' }
+          exit 0
       - name: FreeVideo.exe of this source, as the version before the latest
         shell: pwsh
         run: |

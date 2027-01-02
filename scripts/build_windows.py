@@ -116,21 +116,6 @@ a.binaries = [e for e in _combined if e[2] in ('BINARY', 'EXTENSION')]
 '''
 
 
-# pefile clears the whole program's memory of unreachable objects (gc.collect) each time a library is closed, and
-# PyInstaller closes one for every library that another one names, with its module graph in memory: 17 minutes of an
-# 18-minute build. PyInstaller turns this off itself, but only after its analysis. It frees memory and changes no answer.
-QUICK_PEFILE = '''import gc as _gc
-import types as _types
-try:
-    import pefile as _pefile
-except ImportError:
-    pass
-else:
-    _pefile.gc = _types.ModuleType('gc')
-    _pefile.gc.__dict__.update(_gc.__dict__, collect=lambda *args, **kwargs: 0)
-'''
-
-
 def build_pyinstaller(command, out, *, onefolder, workpath=None, datas=()):
     # Windows onefile has no tree to prune after EXE: use exactly the same
     # globs on Analysis TOCs before PyInstaller writes its compressed archive.
@@ -174,7 +159,7 @@ write_data_report({str(out)!r}, deduplicated)
     text = spec.read_text(encoding='utf-8')
     if text.count('pyz = PYZ(') != 1:
         raise ValueError('Unexpected PyInstaller spec layout')
-    spec.write_text(QUICK_PEFILE + text.replace('pyz = PYZ(', injection + '\npyz = PYZ('), encoding='utf-8')
+    spec.write_text(text.replace('pyz = PYZ(', injection + '\npyz = PYZ('), encoding='utf-8')
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm',
                     '--distpath', str(out / 'dist'), '--workpath', str(workpath or out / 'build'), str(spec)],
                    cwd=ROOT, check=True)
